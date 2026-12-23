@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::Ssa;
 use vlk_ir::ir::cfg::{BlockSuccessors, all_edges};
 use vlk_ir::ir::semantics::{evaluate, holds, mask, operand_width};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt, StmtKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lattice {
@@ -53,7 +53,7 @@ impl Solver<'_> {
             return Lattice::Varying;
         }
         let mut reads = FxHashSet::default();
-        vlk_ir::ir::visit::expr_reads(expr, &mut reads);
+        vlk_ir::ir::visit::collect_reads(expr, &mut reads);
         if reads
             .iter()
             .any(|value| self.of(*value) == Lattice::Unknown)
@@ -114,7 +114,7 @@ impl Solver<'_> {
             }
             let stmts = &ssa.ir.blocks[block].stmts;
             for (position, stmt) in stmts.iter().enumerate() {
-                if let Stmt::Assign { dest, value, .. } = stmt {
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                     let lattice = match self.expression(value) {
                         Lattice::Constant(value) => {
                             Lattice::Constant(value & mask(u32::from(dest.width)))
@@ -125,7 +125,7 @@ impl Solver<'_> {
                         changed |= self.set(dest.index, lattice);
                     }
                 }
-                if let Stmt::Machine { outputs, .. } = stmt {
+                if let StmtKind::Machine { outputs, .. } = &stmt.kind {
                     for output in outputs {
                         changed |= self.set(output.index, Lattice::Varying);
                     }
@@ -149,11 +149,15 @@ impl Solver<'_> {
             }
             let fallthrough = (block + 1 < ssa.ir.blocks.len()).then_some(block + 1);
             match stmts.last() {
-                Some(Stmt::Brif {
-                    cond,
-                    lhs,
-                    rhs,
-                    target,
+                Some(Stmt {
+                    kind:
+                        StmtKind::Brif {
+                            cond,
+                            lhs,
+                            rhs,
+                            target,
+                            ..
+                        },
                     ..
                 }) => match (self.expression(lhs), self.expression(rhs)) {
                     (Lattice::Constant(a), Lattice::Constant(b)) => {
@@ -171,10 +175,14 @@ impl Solver<'_> {
                         changed |= self.mark(block, fallthrough);
                     }
                 },
-                Some(Stmt::Switch {
-                    index,
-                    cases,
-                    default,
+                Some(Stmt {
+                    kind:
+                        StmtKind::Switch {
+                            index,
+                            cases,
+                            default,
+                            ..
+                        },
                     ..
                 }) => match self.expression(index) {
                     Lattice::Constant(value) => {
@@ -340,40 +348,41 @@ pub fn propagate(ssa: &mut Ssa) -> bool {
         let stmts = &mut ssa.ir.blocks[block].stmts;
         for stmt in stmts.iter_mut() {
             let before = (!changed).then(|| stmt.clone());
-            match stmt {
-                Stmt::Assign { dest, value, .. } => match constants.get(&dest.index) {
+            match &mut stmt.kind {
+                StmtKind::Assign { dest, value, .. } => match constants.get(&dest.index) {
                     Some(constant) if !matches!(value, Expr::Const(_)) => {
                         *value = Expr::Const(*constant);
                     }
                     _ => substitute(value, &constants, false),
                 },
-                Stmt::Store { addr, value, .. } => {
-                    replace(addr, &constants);
-                    replace(value, &constants);
-                }
-                Stmt::Ret { value, .. } => replace(value, &constants),
-                Stmt::Call { through, args, .. } => {
-                    for value in through.iter_mut().chain(args.iter_mut().flatten()) {
-                        replace(value, &constants);
-                    }
-                }
-                Stmt::Brif { lhs, rhs, .. } => {
+                StmtKind::Brif { lhs, rhs, .. } => {
                     substitute(lhs, &constants, true);
                     substitute(rhs, &constants, true);
                 }
-                _ => {}
+                _ => {
+                    for operand in stmt.operands_mut() {
+                        replace(operand, &constants);
+                    }
+                }
             }
             changed |= before.is_some_and(|before| *stmt != before);
         }
         // A branch only one side of which can run becomes a jump, or falls through.
         if let Some(Some(target)) = decided.get(&block) {
             match stmts.last() {
-                Some(Stmt::Brif { .. }) | Some(Stmt::Switch { .. }) => {
+                Some(Stmt {
+                    kind: StmtKind::Brif { .. },
+                    ..
+                })
+                | Some(Stmt {
+                    kind: StmtKind::Switch { .. },
+                    ..
+                }) => {
                     let at = stmts.pop().and_then(|stmt| stmt.origin());
                     if Some(*target) != next {
-                        stmts.push(Stmt::Br {
-                            target: Some(*target),
+                        stmts.push(Stmt {
                             at,
+                            kind: StmtKind::Br { target: *target },
                         });
                     }
                     changed = true;

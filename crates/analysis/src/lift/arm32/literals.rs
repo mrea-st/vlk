@@ -3,7 +3,7 @@ use rustc_hash::FxHashSet;
 use yaxpeax_arm::armv7::{self, Instruction, Opcode, Operand};
 
 use super::instruction_fallback;
-use vlk_ir::ir::{Block, Expr, Stmt};
+use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 use vlk_loader::loader::{ArmMode, Image};
 use vlk_program::program::Program;
 
@@ -13,17 +13,17 @@ pub(in crate::lift) fn resolve_internal_pc_loads(
     blocks: &mut [Block],
     starts: &FxHashSet<u64>,
 ) -> FxHashSet<u64> {
-    let image = &program.image;
+    let image = program.image();
     if !blocks.iter().any(|block| {
         matches!(block.stmts.last(),
-        Some(Stmt::BrIndirect { target, .. }) if *target == Expr::reg(vlk_ir::ir::EXCHANGE, 64))
+        Some(Stmt { kind: StmtKind::BrIndirect { target, .. }, .. }) if *target == Expr::reg(vlk_ir::ir::EXCHANGE, 64))
     }) {
         return FxHashSet::default();
     }
     let proven = crate::analysis::constant_branch_targets(blocks, program);
     let mut targets = FxHashSet::default();
     for block in blocks {
-        if !matches!(block.stmts.last(), Some(Stmt::BrIndirect { target, .. })
+        if !matches!(block.stmts.last(), Some(Stmt { kind: StmtKind::BrIndirect { target, .. }, .. })
             if *target == Expr::reg(vlk_ir::ir::EXCHANGE, 64))
         {
             continue;
@@ -42,9 +42,11 @@ pub(in crate::lift) fn resolve_internal_pc_loads(
             && (mode == ArmMode::Thumb || destination & 3 == 0)
         {
             targets.insert(destination);
-            *block.stmts.last_mut().expect("indirect branch") = Stmt::Br {
-                target: Some(destination),
+            *block.stmts.last_mut().expect("indirect branch") = Stmt {
                 at: block.stmts.last().and_then(Stmt::origin),
+                kind: StmtKind::Br {
+                    target: destination,
+                },
             };
         }
     }
@@ -170,25 +172,8 @@ pub fn fold_literals(ir: &mut vlk_ir::ir::FunctionIr, image: &Image) {
     }
     for block in &mut ir.blocks {
         for stmt in &mut block.stmts {
-            match stmt {
-                Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => fold(value, image),
-                Stmt::Store { addr, value, .. } => {
-                    fold(addr, image);
-                    fold(value, image);
-                }
-                Stmt::Brif { lhs, rhs, .. } => {
-                    fold(lhs, image);
-                    fold(rhs, image);
-                }
-                Stmt::Call { through, args, .. } => {
-                    if let Some(through) = through {
-                        fold(through, image);
-                    }
-                    for arg in args.iter_mut().flatten() {
-                        fold(arg, image);
-                    }
-                }
-                _ => {}
+            for operand in stmt.operands_mut() {
+                fold(operand, image);
             }
         }
     }

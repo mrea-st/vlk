@@ -3,7 +3,7 @@ use rustc_hash::FxHashSet;
 use super::{decode, function_starts, text};
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{FunctionIr, StmtKind};
 use vlk_loader::loader::Image;
 
 const RETURN: u32 = 0x4e80_0020;
@@ -257,7 +257,7 @@ fn the_frame_link_and_the_saved_return_address_are_not_stores() {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter(|stmt| matches!(stmt, Stmt::Store { .. }))
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
         .count();
     assert_eq!(stores, 0, "{}", ir.render());
 }
@@ -306,8 +306,8 @@ fn an_unsupported_conditional_call_names_its_whole_64_bit_target() {
     let texts: Vec<&str> = blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Unsupported { text, .. } => Some(text.as_str()),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Unsupported { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect();

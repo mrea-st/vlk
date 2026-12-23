@@ -27,7 +27,7 @@ pub(super) fn place_parameters(types: &FunctionTypes, ir: &mut FunctionIr) {
 /// standard passes them: each register word of a composite is a parameter
 /// of its own, and the address of a result returned in memory comes first.
 pub(super) fn place_composites(types: &FunctionTypes, ir: &mut FunctionIr) {
-    let Ok((placed, hidden)) = super::abi::aapcs32_arguments(types, ir.float_abi) else {
+    let Some((placed, hidden)) = super::abi::arm32_arguments(types, ir.float_abi) else {
         return;
     };
     let Some(params) = types
@@ -310,7 +310,7 @@ fn place(
                 ty,
             }),
             Location::Float(first) => single(first, name, ty, &mut registers),
-            Location::Leading(index) => registers.push(Param { index, name, ty }),
+            Location::Whole(index) => registers.push(Param { index, name, ty }),
             Location::Stack(offset) => stack.push(StackParam {
                 offset,
                 size: if wide { 8 } else { 4 },
@@ -319,26 +319,6 @@ fn place(
                 position,
             }),
         }
-    }
-    if let Some(entry) = ir.blocks.first_mut() {
-        let mut setup = Vec::new();
-        for (index, value) in reads {
-            ir.value_types.insert(index, vlk_types::types::CType::U32);
-            setup.push(vlk_ir::ir::Stmt::Assign {
-                dest: vlk_ir::ir::RegRef { index, width: 64 },
-                value,
-                at: None,
-            });
-        }
-        for (index, value) in floats {
-            setup.push(vlk_ir::ir::Stmt::Assign {
-                dest: vlk_ir::ir::RegRef { index, width: 64 },
-                value,
-                at: None,
-            });
-        }
-        setup.append(&mut entry.stmts);
-        entry.stmts = setup;
     }
     // The word of the stack holding a split value's high half reads as it.
     if !high_words.is_empty() {
@@ -355,6 +335,24 @@ fn place(
                 }
             }
         }
+    }
+    if let Some(entry) = ir.blocks.first_mut() {
+        let mut setup = Vec::new();
+        for (index, value) in reads {
+            ir.value_types.insert(index, vlk_types::types::CType::U32);
+            setup.push(vlk_ir::ir::Stmt::assign(
+                vlk_ir::ir::RegRef { index, width: 64 },
+                value,
+            ));
+        }
+        for (index, value) in floats {
+            setup.push(vlk_ir::ir::Stmt::assign(
+                vlk_ir::ir::RegRef { index, width: 64 },
+                value,
+            ));
+        }
+        setup.append(&mut entry.stmts);
+        entry.stmts = setup;
     }
     ir.params = registers;
     ir.stack_params = stack;
@@ -475,7 +473,7 @@ mod tests {
                         lhs: Box::new(value),
                         rhs: Box::new(Expr::Const(shift)),
                     };
-                    let mut ir = FunctionIr::single_block(isa, vec![Stmt::Ret { value, at: None }]);
+                    let mut ir = FunctionIr::single_block(isa, vec![Stmt::ret(value)]);
                     ir.stack_params.push(StackParam {
                         offset: 0,
                         size: 4,

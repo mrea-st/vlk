@@ -2,18 +2,17 @@ use super::{Definitions, Reads};
 use crate::ir::{Block, Expr, RegRef, Stmt};
 
 fn double(dest: u16, source: u16) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef {
+    Stmt::assign(
+        RegRef {
             index: dest,
             width: 64,
         },
-        value: Expr::Bin {
+        Expr::Bin {
             op: crate::ir::BinOp::Add,
             lhs: Box::new(Expr::reg(source, 64)),
             rhs: Box::new(Expr::reg(source, 64)),
         },
-        at: None,
-    }
+    )
 }
 
 fn blocks() -> Vec<Block> {

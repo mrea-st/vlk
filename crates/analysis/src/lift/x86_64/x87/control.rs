@@ -275,15 +275,8 @@ impl Modes {
 fn sets_control(mnemonic: Mnemonic) -> bool {
     matches!(
         mnemonic,
-        Mnemonic::Fldcw
-            | Mnemonic::Fldenv
-            | Mnemonic::Fninit
-            | Mnemonic::Frstor
-            | Mnemonic::Fxrstor
-            | Mnemonic::Fxrstor64
-            | Mnemonic::Xrstor
-            | Mnemonic::Xrstor64
-    )
+        Mnemonic::Fldcw | Mnemonic::Fldenv | Mnemonic::Fninit | Mnemonic::Fnsave
+    ) || super::restores_registers(mnemonic)
 }
 
 struct Step<'a> {

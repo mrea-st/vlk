@@ -50,31 +50,29 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                 CType::U64,
                 vec![
                     if stack {
-                        Stmt::Store {
-                            addr: Expr::bin(
+                        Stmt::store(
+                            Expr::bin(
                                 BinOp::Add,
                                 Expr::reg(vlk::arch::stack_pointer(Isa::X86_64), 64),
                                 Expr::Const(8),
                             ),
-                            value: Expr::Const(66),
-                            width: 1,
-                            at: None,
-                        }
+                            Expr::Const(66),
+                            1,
+                        )
                     } else {
-                        Stmt::Assign {
-                            dest: vlk::ir::RegRef {
+                        Stmt::assign(
+                            vlk::ir::RegRef {
                                 index: 0,
                                 width: 64,
                             },
-                            value: Expr::bin(
+                            Expr::bin(
                                 BinOp::Or,
                                 Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(!255u64)),
                                 Expr::Const(66),
                             ),
-                            at: None,
-                        }
+                        )
                     },
-                    Stmt::Ret { value, at: None },
+                    Stmt::ret(value),
                 ],
             );
             ir.convention = if stack {
@@ -145,22 +143,17 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                 .collect(),
             CType::U64,
             vec![
-                Stmt::Call {
-                    kind: vlk::types::CallKind::Invoke,
-                    target: Some(10),
-                    through: None,
-                    convention: Convention::GoAmd64,
-                    args: Some(words),
-                    floats_named: true,
-                    outputs: Vec::new(),
-                    clobbers: Some(Default::default()),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Call(Call {
+                        target: Some(10),
+                        args: Some(words),
+                        floats_named: true,
+                        clobbers: Some(Default::default()),
+                        ..Call::new(vlk::types::CallKind::Invoke, Convention::GoAmd64)
+                    }),
                 },
-                Stmt::Ret { value, at: None },
+                Stmt::ret(value),
             ],
         );
         ir.convention = Convention::GoAmd64;
@@ -194,25 +187,5 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
         source.push_str(&format!("if (forward_{runtime_function}(a,b{}) != (a ^ b{}) || observed_{runtime_function} != (a ^ b{})) return 1;\n", if count == 3 { ",c" } else { "" }, if count == 3 { " ^ c" } else { "" }, if count == 3 { " ^ c" } else { "" }));
     }
     source.push_str("} return 0; }\n");
-    let scratch = scratch_dir("go-values");
-    let input = scratch.join("values.c");
-    std::fs::write(&input, source).unwrap();
-    for level in ["-O0", "-O2"] {
-        let executable = scratch.join(format!("values{level}"));
-        let output = Command::new(compiler())
-            .args(FLAGS)
-            .args(["-Werror=implicit-function-declaration", level])
-            .arg(&input)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(Command::new(executable).status().unwrap().success());
-    }
-    std::fs::remove_dir_all(scratch).ok();
+    common::compiler::run_c("go-values", &source);
 }

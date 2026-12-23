@@ -29,7 +29,7 @@ impl Runner<'_> {
                 }
                 if !self
                     .program
-                    .image
+                    .image()
                     .section_at(args[2])
                     .is_some_and(|section| section.executable)
                 {
@@ -43,10 +43,8 @@ impl Runner<'_> {
                         "Windows thread handles exceed 128 entries".to_owned(),
                     ));
                 }
-                if args[5] != 0
-                    && let Err(stop) = self.check_memory_range(args[5], 4, /* write */ true)
-                {
-                    return Err(stop);
+                if args[5] != 0 {
+                    self.check_memory_range(args[5], 4, /* write */ true)?;
                 }
                 let handle = self.allocate(1);
                 let id = self.windows_state().next_thread_id;
@@ -81,12 +79,12 @@ impl Runner<'_> {
             }
             "GetExitCodeThread" => {
                 let mask = vlk_ir::ir::semantics::mask(
-                    u32::from(vlk_arch::arch::pointer_bytes(self.program.image.isa)) * 8,
+                    u32::from(vlk_arch::arch::pointer_bytes(self.program.image().isa)) * 8,
                 );
                 if args[0] == mask - 1 {
-                    return match self.store_bytes(args[1], &259u32.to_le_bytes()) {
-                        Ok(()) => Ok(1),
-                        Err(stop) => Err(stop),
+                    return {
+                        self.store_bytes(args[1], &259u32.to_le_bytes())?;
+                        Ok(1)
                     };
                 }
                 let handle = self.thread_handle(args[0]);
@@ -94,14 +92,12 @@ impl Runner<'_> {
                     return self.windows_failure(6);
                 };
                 let exit = thread.exit.unwrap_or(259);
-                match self.store_bytes(args[1], &exit.to_le_bytes()) {
-                    Ok(()) => Ok(1),
-                    Err(stop) => Err(stop),
-                }
+                self.store_bytes(args[1], &exit.to_le_bytes())?;
+                Ok(1)
             }
             "WaitForSingleObject" => {
                 let mask = vlk_ir::ir::semantics::mask(
-                    u32::from(vlk_arch::arch::pointer_bytes(self.program.image.isa)) * 8,
+                    u32::from(vlk_arch::arch::pointer_bytes(self.program.image().isa)) * 8,
                 );
                 if args[0] == mask - 1 {
                     if args[1] as u32 == 0 {
@@ -135,10 +131,8 @@ impl Runner<'_> {
                         "Windows thread waits require zero or INFINITE timeout".to_owned(),
                     ));
                 }
-                match self.windows_run_thread(handle) {
-                    Ok(()) => Ok(0),
-                    Err(stop) => Err(stop),
-                }
+                self.windows_run_thread(handle)?;
+                Ok(0)
             }
             _ => unreachable!("thread API dispatch"),
         }
@@ -146,7 +140,7 @@ impl Runner<'_> {
 
     fn thread_handle(&self, handle: u64) -> u64 {
         let mask = vlk_ir::ir::semantics::mask(
-            u32::from(vlk_arch::arch::pointer_bytes(self.program.image.isa)) * 8,
+            u32::from(vlk_arch::arch::pointer_bytes(self.program.image().isa)) * 8,
         );
         if handle == mask - 1 {
             self.windows_state().active_thread.unwrap_or(handle)
@@ -163,7 +157,7 @@ impl Runner<'_> {
         }
         let thread = &self.windows_state().threads[&handle];
         let (start, parameter, id) = (thread.start, thread.parameter, thread.id);
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         let parent_teb = self.windows_teb();
         let peb = self.machine.load(parent_teb + u64::from(width) * 12, width);
         let memory = self.machine.strict_memory.as_mut().expect("strict memory");
@@ -181,14 +175,14 @@ impl Runner<'_> {
         let saved_cleanup = self.return_cleanup;
         self.machine.registers.clear();
         self.facts.clear();
-        for register in super::super::physical_registers(self.program.image.isa) {
+        for register in super::super::physical_registers(self.program.image().isa) {
             self.machine.registers.insert(register, 0);
         }
         self.machine
             .registers
             .insert(vlk_analysis::lift::execution::DIRECTION, 0);
         let tls_register =
-            crate::emulation::tls::register(&self.program.image).expect("Windows TLS register");
+            crate::emulation::tls::register(self.program.image()).expect("Windows TLS register");
         self.machine.registers.insert(tls_register, teb);
         let stack_end = stack + (1 << 20);
         for (offset, value) in [
@@ -204,7 +198,7 @@ impl Runner<'_> {
         }
         self.assign_fact(
             RegRef {
-                index: vlk_arch::arch::stack_pointer(self.program.image.isa),
+                index: vlk_arch::arch::stack_pointer(self.program.image().isa),
                 width: width * 8,
             },
             Fact::constant(stack_end - 0x100),
@@ -215,17 +209,13 @@ impl Runner<'_> {
         }
         self.windows_state_mut().active_thread = Some(handle);
         self.windows_state_mut().teb = teb;
-        if let Err(stop) = self.windows_callbacks(TlsReason::ThreadAttach) {
-            return Err(stop);
-        }
+        self.windows_callbacks(TlsReason::ThreadAttach)?;
         let exit = match self.windows_invoke(start, &[parameter], Convention::Stdcall) {
             Ok(value) => value as u32,
             Err(Stop::ThreadExit(code)) => code,
             Err(stop) => return Err(stop),
         };
-        if let Err(stop) = self.windows_callbacks(TlsReason::ThreadDetach) {
-            return Err(stop);
-        }
+        self.windows_callbacks(TlsReason::ThreadDetach)?;
         if let Some(thread) = self.windows_state_mut().threads.get_mut(&handle) {
             thread.exit = Some(exit);
         }
@@ -233,6 +223,7 @@ impl Runner<'_> {
         self.windows_state_mut().teb = parent_teb;
         self.machine.registers = saved_registers;
         self.facts = saved_facts;
+        self.windows_state_mut().overwritten.clear();
         self.address = saved_address;
         self.return_cleanup = saved_cleanup;
         let memory = self.machine.strict_memory.as_mut().expect("strict memory");

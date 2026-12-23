@@ -80,10 +80,11 @@ input error.
 - Sections keep their addresses and write protection; sections without file data read as
   zero, and executable sections cannot be modified.
 - The writable stack is 1 MiB around the initial stack pointer. The 16 MiB heap starts at
-  `0x10000000` when that range is free, or in another free range. Both start zeroed. To learn
-  `heapBase` before preparing inputs, stop at the entry address with `end`. Images that
-  overlap the stack or leave no heap range are rejected. Stream objects and argv reserve
-  heap space before `malloc` runs.
+  `0x10000000` when that range is free, or in another free range; for a PE image it lies above
+  the image, so that a rebuilt file can hold it. Both start zeroed. To learn `heapBase` before
+  preparing inputs, stop at the entry address with `end`. Images that overlap the stack or
+  leave no heap range are rejected. Stream objects and argv reserve heap space before
+  `malloc` runs.
 
 ELF and Mach-O runs get a separate 4 KiB thread-local mapping, pointed to by the x86-64 FS
 base, the i386 GS base and AArch64 `tpidr_el0`; `tlsBase` overrides its base. The stack guard
@@ -129,12 +130,14 @@ is not implemented and stops.
 in-memory peer, never host sockets. `socketPeer` takes the same forms as `stdin` and supplies
 what `recv` returns, shared by every socket.
 
-C++ stream models recognize mangled libstdc++ and libc++ imports in 64-bit ELF and Mach-O.
-They capture C strings, `std::string`, characters, decimal integers, `endl` and `flush` on
-`std::cout`, and read words, lines and decimal integers from `std::cin`. String construction
-and destruction, `std::ios_base::Init` and `__cxa_atexit` registration are modeled. Formatting
-changes, input failure, integer overflow and unrecognized C++ calls stop with a diagnostic;
-custom locales and general string operations are not modeled.
+C++ models replace the functions of libstdc++ and libc++ in 64-bit ELF and Mach-O programs,
+recognized by class, name and parameter types under any inline namespace. `std::cout`,
+`std::cerr` and `std::clog` take C strings, `std::string`, characters, integers and `bool`
+with base, sign, width, fill and adjustment; `std::cin` gives words, lines, characters and
+decimal integers. `std::string` has its constructors, assignment, access, search, comparison
+and changes by position. Floating-point output, stream exceptions, custom locales, iterator
+arguments and unrecognized C++ imports stop with a diagnostic. Functions of the library whose
+code is in the program run as code, except those that use a stream or its locale.
 
 Linux ELF `read`, `write`, `exit` and `exit_group` system calls use the same stream models
 on x86-64 (`syscall`), i386 (`int 0x80`) and AArch64 (`svc 0`). Other system calls stop with a
@@ -321,8 +324,9 @@ reservation alignment and a separate 16 MiB total. `VirtualFree` supports decomm
 release of a whole reservation at its original address. Recommitted pages are zeroed.
 `VirtualProtect` changes committed pages in one reservation and returns the first page's old
 protection. Read and write permissions are enforced for `PAGE_NOACCESS`, `PAGE_READONLY`,
-`PAGE_READWRITE` and their execute variants. Executing virtual memory, changing image or heap
-protection, guard pages and other flags stop rather than report success.
+`PAGE_READWRITE` and their execute variants. It also changes sections of the image and the
+heap. Executing virtual memory, writing to code whose protection was changed, guard pages and
+other flags stop rather than report success.
 
 ### Strings
 
@@ -399,8 +403,8 @@ written and saved bytes, with no time limit; maximums are 10,000,000 IR statemen
 60,000 milliseconds.
 
 An ELF rebuild keeps the input's load regions with emulation's writes applied, and adds
-written heap pages as executable load regions, but not stack or TLS data. `mprotect` is
-modeled without touching host protection.
+written heap pages as executable load regions, but not stack or TLS data. Writes to
+sections succeed whatever their protection.
 
 A PE runs in the modeled process with calls skipped: `LoadLibraryA/W` gives any library a
 modeled image, `GetProcAddress` gives any name its own address there, and `VirtualProtect` on
@@ -427,7 +431,7 @@ runs this page's CLI and JavaScript examples.
 
 The Windows tests compile both architectures at `-O0` and `-O2`, check process state, export
 calls, heap contents, virtual-memory transitions and rejected accesses, and compare reports
-across interfaces. `windows_matches_wine` compares the output, exit codes and file bytes of the
+across interfaces. `windows_programs_run_as_in_wine` compares the output, exit codes and file bytes of the
 Windows fixtures with those of a Windows-compatible runtime, and skips with a reason when that
 runtime cannot start. `uv run tools/compare_windows_reference.py target/wine-reference` compares
 saved executables with adjacent `.exe.stdout` and `.exe.status` files and reports every

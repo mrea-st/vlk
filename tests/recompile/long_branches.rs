@@ -37,7 +37,7 @@ fn printed_branches_reach_code_after_many_instructions() {
         );
         let program = vlk::program::Program::new(vlk::lift::load(&object).expect("load object"));
         let function = program
-            .image
+            .image()
             .functions
             .values()
             .find(|function| function.name.as_deref() == Some(name))
@@ -52,7 +52,10 @@ fn printed_branches_reach_code_after_many_instructions() {
         assert!(
             matches!(
                 blocks.last().expect("shared return").stmts.last(),
-                Some(Stmt::Ret { .. })
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
             ),
             "{blocks:?}"
         );
@@ -67,8 +70,8 @@ fn printed_branches_reach_code_after_many_instructions() {
             Vec::new(),
         );
         ir.addr = function.addr;
-        ir.isa = program.image.isa;
-        ir.convention = vlk::lift::convention_of(&program.image, function.addr);
+        ir.isa = program.image().isa;
+        ir.convention = vlk::lift::convention_of(&program, function.addr);
         ir.blocks = blocks;
         candidates.push(printed_candidate(
             ir,

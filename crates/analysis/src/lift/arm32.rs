@@ -21,7 +21,7 @@ use super::flags::{Flags, Test};
 use super::{Machine, Summaries, Write};
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt, StmtKind};
 #[cfg(test)]
 use vlk_loader::loader::ArmMode;
 use vlk_loader::loader::Image;
@@ -55,7 +55,7 @@ pub(super) fn lift_in_mode(
     summaries: Summaries<'_>,
     mode: super::execution::Mode,
 ) -> Result<Vec<Block>, LiftError> {
-    let image = &program.image;
+    let image = program.image();
     if (image.byte_order() != Some(object::Endianness::Little) && !image.arm_be8)
         || addr > u64::from(u32::MAX)
         || addr
@@ -74,10 +74,12 @@ pub(super) fn lift_in_mode(
             || {
                 super::execution::Located::new(
                     Lifter {
+                        program,
                         image,
                         out: super::Emitter::default(),
-                        float_flags: FloatFlags::Slot,
+                        float_compared: false,
                         float_control: FloatControl::Unwritten,
+                        guarded: false,
                         extra: Vec::new(),
                     },
                     mode,
@@ -96,7 +98,7 @@ pub(super) fn lift_in_mode(
         let split = !found.is_subset(&targets);
         targets.extend(found);
         for block in &mut blocks {
-            if !matches!(block.stmts.last(), Some(Stmt::BrIndirect { target, .. })
+            if !matches!(block.stmts.last(), Some(Stmt { kind: StmtKind::BrIndirect { target, .. }, .. })
                 if *target == Expr::reg(vlk_ir::ir::EXCHANGE, 64))
             {
                 continue;
@@ -104,13 +106,13 @@ pub(super) fn lift_in_mode(
             // A tail call cannot convey a changed non-argument register.
             if mode == super::execution::Mode::Analysis
                 && matches!(block.stmts.iter().rev().nth(1),
-                    Some(Stmt::Assign { dest, .. })
+                    Some(Stmt { kind: StmtKind::Assign { dest, .. }, .. })
                         if dest.index > 3 && dest.index != vlk_ir::ir::EXCHANGE)
             {
                 *block.stmts.last_mut().expect("indirect branch") = Stmt::unsupported(
                     "ARM PC load with writeback requires a proven internal target",
                 );
-                block.stmts.push(Stmt::Trap { at: None });
+                block.stmts.push(Stmt::trap());
             }
         }
         if !split {
@@ -135,23 +137,17 @@ pub(super) fn lift_in_mode(
 }
 
 struct Lifter<'a> {
+    program: &'a Program,
     image: &'a Image,
     out: super::Emitter,
-    float_flags: FloatFlags,
+    /// Whether the floating-point flags are those of the block's last
+    /// comparison, whose operands are still at hand.
+    float_compared: bool,
     float_control: FloatControl,
+    /// Whether the block came here past the branch of the run of
+    /// conditional instructions it is in.
+    guarded: bool,
     extra: Vec<(Block, super::carry::Exit)>,
-}
-
-/// Where `vmrs APSR_nzcv, fpscr` finds the floating-point condition flags.
-#[derive(Clone, Copy, PartialEq)]
-enum FloatFlags {
-    /// In their register slot, as on entry to the block or after VMSR.
-    Slot,
-    /// From the operands of the block's last comparison.
-    Compared,
-    /// Nowhere known: a call or an unsupported instruction in the block
-    /// may have changed them.
-    Unknown,
 }
 
 /// What the block has written to the floating-point status register.
@@ -295,11 +291,9 @@ impl Lifter<'_> {
         } else {
             low(value)
         };
-        self.out.stmts.push(Stmt::Assign {
-            dest: RegRef { index, width: 64 },
-            value,
-            at: None,
-        });
+        self.out
+            .stmts
+            .push(Stmt::assign(RegRef { index, width: 64 }, value));
     }
 
     fn memory(&self, op: Operand, pc: u64, thumb: bool) -> Option<(Expr, Option<(u8, Expr)>)> {
@@ -374,7 +368,7 @@ impl Lifter<'_> {
             && target == Some(next)
             && !self.image.functions.contains_key(&next);
         if matches!(instruction.opcode, Opcode::BL | Opcode::BLX) && !links_only {
-            self.float_flags = FloatFlags::Unknown;
+            self.float_compared = false;
         }
         let [a, b, c, d] = instruction.operands;
         let carry = self
@@ -395,30 +389,25 @@ impl Lifter<'_> {
         match instruction.opcode {
             Opcode::NOP | Opcode::IT => {}
             Opcode::B => {
-                self.out.stmts.push(Stmt::Br { target, at: None });
+                self.out.stmts.push(Stmt::branch(target?));
                 return Some(true);
             }
             Opcode::CBZ | Opcode::CBNZ => {
                 let (Some(lhs), Some(target)) = (operand(a), target) else {
                     return None;
                 };
-                self.out.stmts.push(Stmt::Brif {
-                    cond: if instruction.opcode == Opcode::CBZ {
-                        Cond::Eq
-                    } else {
-                        Cond::Ne
+                self.out.stmts.push(Stmt {
+                    at: None,
+                    kind: StmtKind::Brif {
+                        cond: if instruction.opcode == Opcode::CBZ {
+                            Cond::Eq
+                        } else {
+                            Cond::Ne
+                        },
+                        lhs,
+                        rhs: Expr::constant(0),
+                        target,
                     },
-                    lhs,
-                    rhs: Expr::constant(0),
-                    target,
-                    at: None,
-                });
-                return Some(true);
-            }
-            Opcode::BX if matches!(a, Operand::Reg(reg) if reg.number() == 14) => {
-                self.out.stmts.push(Stmt::Ret {
-                    value: Expr::reg(0, 32),
-                    at: None,
                 });
                 return Some(true);
             }
@@ -450,25 +439,18 @@ impl Lifter<'_> {
                     width,
                     signed: false,
                 };
-                self.out.stmts.push(Stmt::BrIndirect {
-                    target: low(Expr::bin(
-                        BinOp::Add,
-                        table,
-                        Expr::bin(BinOp::Shl, entry, Expr::constant(1)),
-                    )),
-                    at: None,
-                });
+                self.out.stmts.push(Stmt::jump(low(Expr::bin(
+                    BinOp::Add,
+                    table,
+                    Expr::bin(BinOp::Shl, entry, Expr::constant(1)),
+                ))));
                 return Some(true);
             }
             Opcode::BX => {
                 let Some(value) = operand(a) else {
                     return None;
                 };
-                self.out.stmts.push(Stmt::BrIndirect {
-                    target: low(value),
-                    at: None,
-                });
-                return Some(true);
+                return Some(self.branch_to(value, next));
             }
             Opcode::BL if links_only => {
                 self.assign(14, Expr::constant(next | u64::from(instruction.thumb)));
@@ -491,35 +473,21 @@ impl Lifter<'_> {
                     // Capture a target in lr before the call writes its link.
                     self.assign_temp(through);
                     self.assign(14, Expr::constant(next | u64::from(instruction.thumb)));
-                    self.out.stmts.push(super::call_through(
-                        CallKind::Invoke,
-                        self.image,
-                        Expr::reg(vlk_ir::ir::EXCHANGE, 64),
-                    ));
+                    self.call_held();
                 } else {
                     self.assign(14, Expr::constant(next | u64::from(instruction.thumb)));
                     self.out
                         .stmts
-                        .push(super::calls::bare(CallKind::Invoke, self.image, target));
+                        .push(super::calls::bare(CallKind::Invoke, self.program, target));
+                    self.out.flags.pending = None;
+                    self.out.flags.touched = true;
                 }
-                self.out.flags.pending = None;
-                self.out.flags.touched = true;
             }
             Opcode::MOV | Opcode::MVN | Opcode::MOVT => {
                 let Operand::Reg(reg) = a else {
                     return None;
                 };
-                if reg.number() == 15 {
-                    if matches!(b, Operand::Reg(reg) if reg.number() == 14)
-                        && instruction.opcode == Opcode::MOV
-                        && !instruction.s
-                    {
-                        self.out.stmts.push(Stmt::Ret {
-                            value: Expr::reg(0, 32),
-                            at: None,
-                        });
-                        return Some(true);
-                    }
+                if reg.number() == 15 && (instruction.s || instruction.opcode == Opcode::MOVT) {
                     return None;
                 }
                 let source = if instruction.opcode == Opcode::MVN && c != Operand::Nothing {
@@ -550,6 +518,9 @@ impl Lifter<'_> {
                         None => Flags::result(low(value.clone())),
                     };
                     self.set_flags(flags);
+                }
+                if reg.number() == 15 {
+                    return Some(self.branch_to(value, next));
                 }
                 self.assign(reg.number(), value);
             }
@@ -595,7 +566,7 @@ impl Lifter<'_> {
             | Opcode::LSL
             | Opcode::LSR
             | Opcode::ASR
-            | Opcode::ROR => return self.arithmetic(instruction, pc, carry, overflow),
+            | Opcode::ROR => return self.arithmetic(instruction, pc, next, carry, overflow),
             Opcode::ADC | Opcode::SBC | Opcode::RSC => {
                 return self.carry_arithmetic(instruction, pc, carry);
             }
@@ -778,12 +749,11 @@ impl Lifter<'_> {
                         self.assign(register.number(), value);
                     } else {
                         self.out.preserve(Write::Memory);
-                        self.out.stmts.push(Stmt::Store {
-                            addr: address,
-                            value: Self::read(register.number(), pc, instruction.thumb),
-                            width: 4,
-                            at: None,
-                        });
+                        self.out.stmts.push(Stmt::store(
+                            address,
+                            Self::read(register.number(), pc, instruction.thumb),
+                            4,
+                        ));
                     }
                 }
                 if let Some((base, value)) = writeback {
@@ -815,7 +785,7 @@ impl Lifter<'_> {
                 };
                 if load {
                     if reg.number() == 15 {
-                        return self.load_program_counter(instruction, addr, back);
+                        return self.load_program_counter(instruction, next, addr, back);
                     }
                     if let Some((_, value)) = &back {
                         let mut reads = FxHashSet::default();
@@ -840,12 +810,7 @@ impl Lifter<'_> {
                         return None;
                     };
                     self.out.preserve(Write::Memory);
-                    self.out.stmts.push(Stmt::Store {
-                        addr,
-                        value,
-                        width,
-                        at: None,
-                    });
+                    self.out.stmts.push(Stmt::store(addr, value, width));
                     if let Some((base, value)) = back {
                         self.assign(base, value);
                     }
@@ -897,7 +862,7 @@ impl Lifter<'_> {
                 );
             }
             Opcode::UDF | Opcode::BKPT => {
-                self.out.stmts.push(Stmt::Trap { at: None });
+                self.out.stmts.push(Stmt::trap());
                 return Some(true);
             }
             _ => return None,
@@ -909,6 +874,7 @@ impl Lifter<'_> {
         &mut self,
         instruction: &Instruction,
         pc: u64,
+        next: u64,
         carry: Option<Expr>,
         overflow: Option<Expr>,
     ) -> Option<bool> {
@@ -1011,6 +977,7 @@ impl Lifter<'_> {
                 | Opcode::EOR
                 | Opcode::TST
                 | Opcode::TEQ => self.shifter_carry(instruction, right, pc, carry.clone()),
+                Opcode::MUL => carry.clone(),
                 _ => None,
             };
             let shifted = out.map(|out| shift_flags(value.clone(), out, overflow.clone()));
@@ -1021,15 +988,11 @@ impl Lifter<'_> {
                 return None;
             };
             if reg.number() == 15 {
-                // A jump through a table of offsets: `add pc, table, offset`.
-                if instruction.opcode != Opcode::ADD || instruction.s || instruction.thumb {
+                // One that sets the flags returns from an exception.
+                if instruction.s {
                     return None;
                 }
-                self.out.stmts.push(Stmt::BrIndirect {
-                    target: low(value),
-                    at: None,
-                });
-                return Some(true);
+                return Some(self.branch_to(value, next));
             }
             let value = if frame || (reg.number() == 13 && matches!(op, BinOp::Add | BinOp::Sub)) {
                 let left = if matches!(left, Operand::Reg(reg) if reg.number() == 13) {
@@ -1166,12 +1129,74 @@ impl Lifter<'_> {
         Some(false)
     }
 
+    /// Writes the program counter, as `ALUWritePC` and `BXWritePC` do: a
+    /// return where the value is the link register, a call where that holds
+    /// the address of the next instruction, and otherwise a jump. Whether
+    /// the block ends.
+    fn branch_to(&mut self, value: Expr, next: u64) -> bool {
+        if value == Expr::reg(14, 32) {
+            self.out.stmts.push(Stmt::ret(Expr::reg(0, 32)));
+            return true;
+        }
+        if self
+            .constant_in(14)
+            .is_some_and(|link| u64::from(link & !1) == next)
+        {
+            self.assign_temp(low(value));
+            self.call_held();
+            return false;
+        }
+        // What a load put in the temporary is a word already.
+        let target = if value == Expr::reg(vlk_ir::ir::EXCHANGE, 64) {
+            value
+        } else {
+            low(value)
+        };
+        self.out.stmts.push(Stmt::jump(target));
+        true
+    }
+
+    /// Calls the address the temporary holds.
+    fn call_held(&mut self) {
+        self.out.stmts.push(super::call_through(
+            CallKind::Invoke,
+            self.image,
+            Expr::reg(vlk_ir::ir::EXCHANGE, 64),
+        ));
+        self.float_compared = false;
+        self.out.flags.pending = None;
+        self.out.flags.touched = true;
+    }
+
+    /// The constant a general register holds, when the block's last write
+    /// of it assigns one.
+    fn constant_in(&self, register: u8) -> Option<u32> {
+        let register = u16::from(register);
+        let last = self
+            .out
+            .stmts
+            .iter()
+            .rfind(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register));
+        match last {
+            Some(Stmt {
+                kind:
+                    StmtKind::Assign {
+                        value: Expr::Const(value),
+                        ..
+                    },
+                ..
+            }) => Some(*value as u32),
+            _ => None,
+        }
+    }
+
     /// A load into the program counter: a return where it pops the stack, as
     /// `ldr pc, [sp], #imm` does, and otherwise a jump through the loaded
     /// word, which `LoadWritePC` takes to Thumb code when its bit 0 is set.
     fn load_program_counter(
         &mut self,
         instruction: &Instruction,
+        next: u64,
         addr: Expr,
         back: Option<(u8, Expr)>,
     ) -> Option<bool> {
@@ -1184,10 +1209,7 @@ impl Lifter<'_> {
                 if **lhs == Expr::reg(13, 64) && matches!(**rhs, Expr::Const(4..)))
         {
             self.assign(13, value.clone());
-            self.out.stmts.push(Stmt::Ret {
-                value: Expr::reg(0, 32),
-                at: None,
-            });
+            self.out.stmts.push(Stmt::ret(Expr::reg(0, 32)));
             return Some(true);
         }
         if matches!(back, Some((15, _))) {
@@ -1202,11 +1224,7 @@ impl Lifter<'_> {
         if let Some((base, value)) = back {
             self.assign(base, value);
         }
-        self.out.stmts.push(Stmt::BrIndirect {
-            target: Expr::reg(vlk_ir::ir::EXCHANGE, 64),
-            at: None,
-        });
-        Some(true)
+        Some(self.branch_to(Expr::reg(vlk_ir::ir::EXCHANGE, 64), next))
     }
 
     fn transfer_multiple(&mut self, instruction: &Instruction, pc: u64, next: u64) -> Option<bool> {
@@ -1249,11 +1267,7 @@ impl Lifter<'_> {
             }
             _ => return None,
         };
-        if list == 0
-            || base == 15
-            || (list & (1 << base) != 0 && back)
-            || (!load && list & 0x8000 != 0)
-        {
+        if list == 0 || base == 15 || (list & (1 << base) != 0 && back) {
             return None;
         }
         let count = i64::from(list.count_ones()) * 4;
@@ -1262,42 +1276,41 @@ impl Lifter<'_> {
         } else {
             -count + if pre { 0 } else { 4 }
         };
-        let mut address = if base == 13 {
-            Expr::reg(13, 64)
-        } else {
-            Self::read(base, pc, instruction.thumb)
-        };
-        if list & (1 << base) != 0 {
-            self.assign_temp(address);
-            address = Expr::reg(vlk_ir::ir::EXCHANGE, 64);
+        let address = Self::read(base, pc, instruction.thumb);
+        // A load that brings back the stack pointer with the program
+        // counter, or pops it, returns.
+        let branches = load && list & 0x8000 != 0;
+        let returns = branches && (base == 13 || list & 1 << 13 != 0);
+        let mut slots: Vec<(u8, i64)> = (0..16)
+            .filter(|index| list & 1 << index != 0)
+            .zip((0..).map(|position| first + position * 4))
+            .collect();
+        if load {
+            // The word for the program counter goes to the temporary before
+            // the registers change, and the base changes last.
+            slots.sort_by_key(|(index, _)| (*index != 15, *index == base));
         }
-        let mut offset = first;
-        for index in 0..16u8 {
-            if list & (1 << index) == 0 {
-                continue;
-            }
+        for (index, offset) in slots {
             let addr = Expr::bin(BinOp::Add, address.clone(), Expr::constant(offset as u64));
             if load {
-                if index != 15 {
-                    self.assign(
-                        index,
-                        Expr::Load {
-                            addr: Box::new(addr),
-                            width: 4,
-                            signed: false,
-                        },
-                    );
+                let value = Expr::Load {
+                    addr: Box::new(addr),
+                    width: 4,
+                    signed: false,
+                };
+                match index {
+                    15 if returns => {}
+                    15 => self.assign_temp(value),
+                    _ => self.assign(index, value),
                 }
             } else {
                 self.out.preserve(Write::Memory);
-                self.out.stmts.push(Stmt::Store {
+                self.out.stmts.push(Stmt::store(
                     addr,
-                    value: Self::read(index, pc, instruction.thumb),
-                    width: 4,
-                    at: None,
-                });
+                    Self::read(index, pc, instruction.thumb),
+                    4,
+                ));
             }
-            offset += 4;
         }
         if back {
             self.assign(
@@ -1309,31 +1322,24 @@ impl Lifter<'_> {
                 ),
             );
         }
-        if load && list & 0x8000 != 0 {
-            // A stack return restores the caller's pc; other computed loads need indirect control flow.
-            if base != 13 {
-                return None;
-            }
-            self.out.stmts.push(Stmt::Ret {
-                value: Expr::reg(0, 32),
-                at: None,
-            });
-            return Some(true);
+        if returns {
+            self.out.stmts.push(Stmt::ret(Expr::reg(0, 32)));
+        } else if branches {
+            return Some(self.branch_to(Expr::reg(vlk_ir::ir::EXCHANGE, 64), next));
         }
-        Some(false)
+        Some(branches)
     }
 
     fn assign_temp(&mut self, value: Expr) {
         self.out
             .preserve(Write::Register(vlk_ir::ir::EXCHANGE, Some(&value)));
-        self.out.stmts.push(Stmt::Assign {
-            dest: RegRef {
+        self.out.stmts.push(Stmt::assign(
+            RegRef {
                 index: vlk_ir::ir::EXCHANGE,
                 width: 64,
             },
             value,
-            at: None,
-        });
+        ));
     }
 
     fn set_flags(&mut self, mut flags: Flags) {
@@ -1479,8 +1485,9 @@ impl Machine for Lifter<'_> {
     }
 
     fn enter_block(&mut self) {
-        self.float_flags = FloatFlags::Slot;
+        self.float_compared = false;
         self.float_control = FloatControl::Unwritten;
+        self.guarded = false;
     }
 
     fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {
@@ -1491,7 +1498,14 @@ impl Machine for Lifter<'_> {
 impl Lifter<'_> {
     fn step_instruction(&mut self, instruction: &Step) -> bool {
         match instruction {
-            Step::Guard { condition, target } => {
+            Step::Guard {
+                condition,
+                target,
+                first,
+            } => {
+                if self.guarded && !first {
+                    return false;
+                }
                 let test = self
                     .out
                     .flags
@@ -1505,35 +1519,28 @@ impl Lifter<'_> {
                 false
             }
             Step::Execute {
-                condition: None,
+                condition,
+                guarded,
                 instruction,
                 additional,
                 pc,
                 next,
                 target,
-            } => self.run(instruction, additional.as_ref(), *pc, *next, *target),
-            Step::Execute {
-                condition: Some(condition),
-                instruction,
-                additional,
-                pc,
-                next,
-                target,
-            } => match self.out.test(*condition, Isa::Arm32) {
-                Test::Never => false,
-                Test::Always => self.run(instruction, additional.as_ref(), *pc, *next, *target),
-                _ => self.conditional(
-                    *condition,
-                    instruction,
-                    additional.as_ref(),
-                    *pc,
-                    *next,
-                    *target,
-                ),
-            },
+            } => {
+                let additional = additional.as_ref();
+                let Some(condition) = condition.filter(|_| !guarded) else {
+                    self.guarded = *guarded;
+                    return self.run(instruction, additional, *pc, *next, *target);
+                };
+                match self.out.test(condition, Isa::Arm32) {
+                    Test::Never => false,
+                    Test::Always => self.run(instruction, additional, *pc, *next, *target),
+                    _ => self.conditional(condition, instruction, additional, *pc, *next, *target),
+                }
+            }
             Step::Undecodable { text } => {
                 self.out.stmts.push(Stmt::unsupported(text.clone()));
-                self.out.stmts.push(Stmt::Trap { at: None });
+                self.out.stmts.push(Stmt::trap());
                 true
             }
         }
@@ -1563,7 +1570,7 @@ impl Lifter<'_> {
                     .stmts
                     .push(Stmt::unsupported(format!("ARM {instruction} at 0x{pc:x}")));
                 self.out.flags.pending = None;
-                self.float_flags = FloatFlags::Unknown;
+                self.float_compared = false;
                 self.out.flags.touched = true;
                 false
             }
@@ -1585,7 +1592,7 @@ impl Lifter<'_> {
         target: Option<u64>,
     ) -> bool {
         let before = self.out.flags.pending.clone();
-        let float = (self.float_flags, self.float_control);
+        let float = (self.float_compared, self.float_control);
         let touched = std::mem::take(&mut self.out.flags.touched);
         let first = self.out.stmts.len();
         self.out.conditional = true;
@@ -1595,7 +1602,7 @@ impl Lifter<'_> {
         self.out.flags.touched = touched;
         if !ended
             && !changed
-            && float == (self.float_flags, self.float_control)
+            && float == (self.float_compared, self.float_control)
             && let Test::Compare(cond, lhs, rhs) = self.out.test(condition, Isa::Arm32)
             && select_writes(&mut self.out.stmts[first..], cond, &lhs, &rhs)
         {
@@ -1603,17 +1610,14 @@ impl Lifter<'_> {
         }
         let mut body = self.out.stmts.split_off(first);
         for stmt in &mut body {
-            if !matches!(stmt, Stmt::Assign { dest, .. }
+            if !matches!(&mut stmt.kind, StmtKind::Assign { dest, .. }
                 if vlk_ir::ir::is_temp(dest.index) || dest.index == super::execution::ADDRESS)
             {
                 stmt.set_origin(Some(pc));
             }
         }
         if !ended {
-            body.push(Stmt::Br {
-                target: Some(next),
-                at: None,
-            });
+            body.push(Stmt::branch(next));
         }
         let after = std::mem::replace(&mut self.out.flags.pending, before);
         self.out.flags.written = false;
@@ -1648,10 +1652,10 @@ fn select_writes(stmts: &mut [Stmt], cond: Cond, lhs: &Expr, rhs: &Expr) -> bool
             || vlk_ir::ir::FLAG_OPERANDS.contains(&index)
     };
     let mut read = FxHashSet::default();
-    vlk_ir::ir::visit::expr_reads(lhs, &mut read);
-    vlk_ir::ir::visit::expr_reads(rhs, &mut read);
+    vlk_ir::ir::visit::collect_reads(lhs, &mut read);
+    vlk_ir::ir::visit::collect_reads(rhs, &mut read);
     for stmt in stmts.iter() {
-        let Stmt::Assign { dest, value, .. } = stmt else {
+        let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             return false;
         };
         let copy = vlk_ir::ir::FLAG_OPERANDS.contains(&dest.index);
@@ -1663,11 +1667,11 @@ fn select_writes(stmts: &mut [Stmt], cond: Cond, lhs: &Expr, rhs: &Expr) -> bool
             return false;
         }
     }
-    let copies = |stmt: &Stmt| matches!(stmt, Stmt::Assign { dest, .. } if vlk_ir::ir::FLAG_OPERANDS.contains(&dest.index));
+    let copies = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if vlk_ir::ir::FLAG_OPERANDS.contains(&dest.index));
     // A stable sort by key keeps the order within copies and within the rest.
     stmts.sort_by_key(|stmt| !copies(stmt));
     for stmt in stmts.iter_mut() {
-        if let Stmt::Assign { dest, value, .. } = stmt
+        if let StmtKind::Assign { dest, value, .. } = &mut stmt.kind
             && !scratch(dest.index)
         {
             let written = std::mem::replace(value, Expr::constant(0));

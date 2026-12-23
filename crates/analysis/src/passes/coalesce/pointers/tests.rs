@@ -1,26 +1,17 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, RegRef};
+use vlk_ir::ir::{BinOp, Call, RegRef, Stmt};
 use vlk_types::types::{Access, Convention, Param, Structure};
 
 const FIRST: u16 = VARIABLE_BASE;
 const SECOND: u16 = VARIABLE_BASE + 1;
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn store(index: u16, width: u8) -> Stmt {
-    Stmt::Store {
-        addr: Expr::reg(index, 64),
-        value: Expr::Const(7),
-        width,
-        at: None,
-    }
+    Stmt::store(Expr::reg(index, 64), Expr::Const(7), width)
 }
 
 fn pointers() -> FunctionIr {
@@ -41,10 +32,7 @@ fn pointers() -> FunctionIr {
                 Expr::bin(BinOp::Add, Expr::reg(SECOND, 64), Expr::Const(8)),
             ),
             store(SECOND, 8),
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     ir.params = ["src", "dst"]
@@ -61,20 +49,14 @@ fn pointers() -> FunctionIr {
 }
 
 fn call(args: Option<Vec<Expr>>) -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::Aapcs64,
-        args,
-        floats_named: true,
-        clobbers: None,
-        outputs: Vec::new(),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args,
+            floats_named: true,
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
+        }),
     }
 }
 
@@ -140,10 +122,7 @@ fn different_element_widths_and_integer_values_stay_separate() {
     ir.blocks[0].stmts[4] = store(SECOND, 1);
     assert_separate(ir);
     let mut ir = pointers();
-    ir.blocks[0].stmts[5] = Stmt::Ret {
-        value: Expr::bin(BinOp::Mul, Expr::reg(SECOND, 64), Expr::Const(2)),
-        at: None,
-    };
+    ir.blocks[0].stmts[5] = Stmt::ret(Expr::bin(BinOp::Mul, Expr::reg(SECOND, 64), Expr::Const(2)));
     assert_separate(ir);
 }
 
@@ -177,15 +156,12 @@ fn different_origins_and_unknown_layouts_stay_separate() {
 fn partial_writes_and_reads_stay_separate() {
     for width in [8, 16, 32] {
         let mut ir = pointers();
-        if let Stmt::Assign { dest, .. } = &mut ir.blocks[0].stmts[2] {
+        if let StmtKind::Assign { dest, .. } = &mut ir.blocks[0].stmts[2].kind {
             dest.width = width;
         }
         assert_separate(ir);
         let mut ir = pointers();
-        ir.blocks[0].stmts[5] = Stmt::Ret {
-            value: Expr::reg(SECOND, width),
-            at: None,
-        };
+        ir.blocks[0].stmts[5] = Stmt::ret(Expr::reg(SECOND, width));
         assert_separate(ir);
     }
 }
@@ -233,7 +209,7 @@ fn call_arguments_results_and_implicit_reads_stay_separate() {
     assert_separate(ir);
     let mut ir = pointers();
     let mut result = call(Some(Vec::new()));
-    if let Stmt::Call { outputs, .. } = &mut result {
+    if let StmtKind::Call(Call { outputs, .. }) = &mut result.kind {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 9,
             dest: RegRef {
@@ -253,22 +229,13 @@ fn exception_edges_and_unknown_control_flow_prevent_reuse() {
         ir.blocks[0].stmts.insert(2, call(Some(Vec::new())));
         ir.blocks.push(vlk_ir::ir::Block {
             start: 0x20,
-            stmts: vec![
-                store(FIRST, 8),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
-            ],
+            stmts: vec![store(FIRST, 8), Stmt::ret(Expr::Const(0))],
         });
         ir.landing_pads.push((pad, vec![(0, 0x10)]));
         assert_separate(ir);
     }
     let mut ir = pointers();
-    ir.blocks[0].stmts.push(Stmt::Br {
-        target: None,
-        at: None,
-    });
+    ir.blocks[0].stmts.push(Stmt::jump(Expr::reg(1, 64)));
     assert_separate(ir);
 }
 

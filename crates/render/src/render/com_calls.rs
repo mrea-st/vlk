@@ -1,6 +1,6 @@
 use vlk_analysis::passes::call_targets::{com_method, receiver_type, same_pointer, slot};
 use vlk_base::target::Format;
-use vlk_ir::ir::{Expr, Stmt};
+use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
 use vlk_types::types::CType;
 
 use super::expr::Ctx;
@@ -9,13 +9,13 @@ pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
     if !matches!(ctx.symbols.target_format, Some(Format::Pe | Format::Coff)) {
         return None;
     }
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target: None,
         through: Some(through),
         args: Some(args),
         convention,
         ..
-    } = call
+    }) = &call.kind
     else {
         return None;
     };
@@ -80,19 +80,18 @@ pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
     let mut arguments = Vec::new();
     for (arg, ty) in args.iter().zip(params) {
         let text = super::expr::print_value_at(arg, ctx, 64, false);
-        let pointer = ty.is_pointer().then(|| ty.to_string());
-        arguments.push(super::conformed(arg, text, pointer.as_deref(), ctx));
+        arguments.push(super::conformed(arg, text, Some(ty), ctx).text);
     }
     let Some(receiver_ty) = receiver_type(ctx.ir, receiver, 8) else {
         return None;
     };
-    let pointer = receiver_ty.to_string();
     let receiver = super::conformed(
         receiver,
         super::expr::print_value_at(receiver, ctx, 64, false),
-        Some(&pointer),
+        Some(&receiver_ty),
         ctx,
-    );
+    )
+    .text;
     let receiver = if receiver.starts_with(['(', '*', '&']) {
         format!("({receiver})")
     } else {

@@ -1,4 +1,4 @@
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::Program;
 
 use super::summary;
@@ -29,14 +29,14 @@ pub(super) fn name_indirect_result(ir: &mut FunctionIr) {
     };
     let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
     let returns_it = stmts()
-        .filter_map(|stmt| match stmt {
-            Stmt::Ret { value, .. } => Some(value),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Ret { value, .. } => Some(value),
             _ => None,
         })
         .all(|value| matches!(value, Expr::Reg { index, width: 64 } if *index == first));
     let writes_through =
-        stmts().any(|stmt| matches!(stmt, Stmt::Store { addr, .. } if based(addr)));
-    let returns = stmts().any(|stmt| matches!(stmt, Stmt::Ret { .. }));
+        stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Store { addr, .. } if based(addr)));
+    let returns = stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Ret { .. }));
     if returns && returns_it && writes_through {
         ir.params[param].name = "result".to_owned();
     }
@@ -49,7 +49,7 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
     if ir.isa != vlk_base::target::Isa::AArch64 {
         return;
     }
-    let before = |stmt: &Stmt, after: bool| match stmt {
+    let before = |stmt: &Stmt, after: bool| match &stmt.kind {
         _ if stmt
             .operands()
             .into_iter()
@@ -57,11 +57,11 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
         {
             true
         }
-        Stmt::Call {
+        StmtKind::Call(Call {
             target: Some(target),
             args: Some(_),
             ..
-        } if !summary::summary(program, *target).indirect_result => {
+        }) if !summary::summary(program, *target).indirect_result => {
             after && !stmt.call_clobbers().contains(&INDIRECT)
         }
         _ => {
@@ -69,27 +69,30 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
                 || (after && !vlk_ir::ir::visit::statement_writes_register(stmt, INDIRECT))
         }
     };
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
-    let out = |index: usize, leaving: bool| leaving || vlk_ir::ir::cfg::opaque(&ir.blocks[index]);
-    let live = vlk_ir::ir::cfg::backward(
-        &successors,
-        &false,
-        |leaving, entry| *leaving |= *entry,
-        |index, live| {
-            *live = ir.blocks[index]
-                .stmts
-                .iter()
-                .rev()
-                .fold(out(index, *live), |after, stmt| before(stmt, after));
-        },
-    );
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let out = |index: usize, live: &[bool]| {
+        cfg.successors[index].iter().any(|next| live[*next])
+            || vlk_ir::ir::cfg::opaque(&ir.blocks[index])
+    };
+    let live = vlk_ir::ir::cfg::backward(&cfg, &false, |index, entries, live| {
+        let unwound = cfg.landing_pads(index).iter().any(|pad| entries[*pad]);
+        *live = ir.blocks[index]
+            .stmts
+            .iter()
+            .rev()
+            .fold(out(index, entries), |after, stmt| {
+                before(stmt, after) || unwound && matches!(&stmt.kind, StmtKind::Call(_))
+            });
+    });
     let outs: Vec<bool> = (0..ir.blocks.len())
-        .map(|index| out(index, successors[index].iter().any(|next| live[*next])))
+        .map(|index| out(index, &live))
         .collect();
     for (block, mut after) in ir.blocks.iter_mut().zip(outs) {
         let mut dead = Vec::new();
         for (position, stmt) in block.stmts.iter().enumerate().rev() {
-            if matches!(stmt, Stmt::Assign { dest, .. } if dest.index == INDIRECT) && !after {
+            if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == INDIRECT)
+                && !after
+            {
                 dead.push(position);
             }
             after = before(stmt, after);
@@ -126,6 +129,7 @@ pub fn result_memory(
     written: &dyn Fn(&Stmt, usize) -> Option<u64>,
 ) -> Option<ResultMemory> {
     use crate::passes::stack_origins::{contains_origin, origin};
+    use vlk_ir::ir::cfg;
     if ir.isa != vlk_base::target::Isa::AArch64
         || !ir.stack_params.is_empty()
         || ir.variadic
@@ -137,41 +141,29 @@ pub fn result_memory(
     if !ir.params.iter().any(|param| param.index == register) {
         return None;
     }
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
-    let mut entries: Vec<Option<Derived>> = vec![None; ir.blocks.len()];
-    entries[0] = Some(Derived::from([(register, Some(0))]));
-    let mut pending = std::collections::VecDeque::from([0]);
-    while let Some(index) = pending.pop_front() {
-        let mut state = entries[index].clone()?;
-        for stmt in &ir.blocks[index].stmts {
-            derive(stmt, &mut state);
-        }
-        for &next in &successors[index] {
-            let joined = match &entries[next] {
-                None => state.clone(),
-                Some(old) => {
-                    let mut joined = old.clone();
-                    for (key, value) in &state {
-                        joined
-                            .entry(*key)
-                            .and_modify(|known| {
-                                if known != value {
-                                    *known = None;
-                                }
-                            })
-                            .or_insert(*value);
-                    }
-                    joined
-                }
-            };
-            if entries[next].as_ref() != Some(&joined) {
-                entries[next] = Some(joined);
-                if !pending.contains(&next) {
-                    pending.push_back(next);
-                }
+    let mut analysis = cfg::analysis(
+        |state: &mut Derived, _, stmt| derive(stmt, state),
+        |known, other| {
+            let before = known.clone();
+            for (key, value) in other {
+                known
+                    .entry(*key)
+                    .and_modify(|known| {
+                        if known != value {
+                            *known = None;
+                        }
+                    })
+                    .or_insert(*value);
             }
-        }
-    }
+            *known != before
+        },
+    );
+    let entries = cfg::forward(
+        &mut analysis,
+        &ir.blocks,
+        &cfg::Cfg::of(ir),
+        [(0, Derived::from([(register, Some(0))]))],
+    );
     let mut extent = 0u64;
     let mut passed = Vec::new();
     let mut reach = |offset: i64, bytes: u64| -> Option<()> {
@@ -184,27 +176,29 @@ pub fn result_memory(
             continue;
         };
         for stmt in &block.stmts {
-            match stmt {
-                Stmt::Unsupported { .. } | Stmt::BrIndirect { .. } | Stmt::Machine { .. }
+            match &stmt.kind {
+                StmtKind::Unsupported { .. }
+                | StmtKind::BrIndirect { .. }
+                | StmtKind::Machine { .. }
                     if !state.is_empty() =>
                 {
                     return None;
                 }
-                Stmt::Store { value, .. } | Stmt::Ret { value, .. }
+                StmtKind::Store { value, .. } | StmtKind::Ret { value, .. }
                     if contains_origin(value, &state) =>
                 {
                     return None;
                 }
-                Stmt::Store { addr, width, .. } => {
+                StmtKind::Store { addr, width, .. } => {
                     if let Some(offset) = origin(addr, &state) {
                         reach(offset?, u64::from(*width))?;
                     }
                 }
-                Stmt::Call {
+                StmtKind::Call(Call {
                     target,
                     args: Some(args),
                     ..
-                } => {
+                }) => {
                     for (position, arg) in args.iter().enumerate() {
                         let Some(offset) = origin(arg, &state) else {
                             continue;
@@ -256,13 +250,13 @@ fn loads(
 /// registers where its arguments are unknown, may return it.
 fn derive(stmt: &Stmt, state: &mut Derived) {
     use crate::passes::stack_origins::{contains_origin, origin};
-    let derived = match stmt {
-        Stmt::Assign { dest, value, .. } => match origin(value, state) {
+    let derived = match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } => match origin(value, state) {
             Some(offset) if dest.width == 64 => Some(vec![(dest.index, offset)]),
             _ if contains_origin(value, state) => Some(vec![(dest.index, None)]),
             _ => None,
         },
-        Stmt::Call { args, through, .. }
+        StmtKind::Call(Call { args, through, .. })
             if through
                 .iter()
                 .chain(args.iter().flatten())
@@ -306,9 +300,9 @@ pub fn result_reads(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool, from: u64) -
             continue;
         };
         for stmt in &block.stmts {
-            if let Stmt::Call {
+            if let StmtKind::Call(Call {
                 args: Some(args), ..
-            } = stmt
+            }) = &stmt.kind
             {
                 let result = args.len().checked_sub(1).filter(|_| calls(stmt));
                 for (position, arg) in args.iter().enumerate() {
@@ -324,7 +318,7 @@ pub fn result_reads(ir: &FunctionIr, calls: &dyn Fn(&Stmt) -> bool, from: u64) -
                     }
                 }
             }
-            if let Stmt::Store { addr, width, .. } = stmt
+            if let StmtKind::Store { addr, width, .. } = &stmt.kind
                 && let Some(Some(start)) = origin(addr, &state)
             {
                 stored.push((start, start + i64::from(*width)));
@@ -384,16 +378,16 @@ pub const READ_CALLERS: usize = 16;
 /// structure spans what the callee and the callees it passes the memory on
 /// to reach, and what every caller reads of it that it never writes itself.
 pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], root: u64) {
-    let image = &program.image;
+    let image = program.image();
     if image.isa != vlk_base::target::Isa::AArch64 {
         return;
     }
     let written = |stmt: &Stmt, position: usize| -> Option<u64> {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             target: Some(target),
             args: Some(args),
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             return None;
         };
@@ -510,11 +504,11 @@ pub fn settle(program: &Program, functions: &mut [crate::analysis::Analysis], ro
         .iter()
         .flat_map(|block| &block.stmts)
     {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             target: Some(target),
             through: None,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             continue;
         };
@@ -576,12 +570,12 @@ fn declared_result(ir: &FunctionIr) -> Option<(u16, vlk_types::types::CType)> {
 /// Whether `stmt` calls `target` with the result address as its last
 /// argument, which a call passes after the `count - 1` others.
 fn calls_with_result(stmt: &Stmt, target: u64, count: usize) -> bool {
-    matches!(stmt, Stmt::Call {
+    matches!(&stmt.kind, StmtKind::Call(Call {
         target: Some(called),
         through: None,
         args: Some(args),
         ..
-    } if *called == target && args.len() == count)
+    }) if *called == target && args.len() == count)
 }
 
 /// The structure the result address points at.
@@ -691,7 +685,7 @@ fn declaration(
     (bytes, size): (u64, u64),
 ) -> vlk_types::types::DeclaredSignature {
     use vlk_types::types::{
-        AbiLocation, AbiPiece, AbiProfile, CType, DeclaredSignature, Passing, RegisterClass,
+        AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, RegisterClass,
         SignatureAbi, ValueAbi,
     };
     let floats = callee.convention.float_arguments();
@@ -718,7 +712,7 @@ fn declaration(
         ret: callee.ret_type.clone(),
         variadic: false,
         abi: Ok(SignatureAbi {
-            profile: AbiProfile::Aapcs64,
+            convention: Convention::Aapcs64,
             arguments: params
                 .iter()
                 .map(|param| ValueAbi {
@@ -727,6 +721,8 @@ fn declaration(
                     alignment: 8,
                     defined_bits: vec![(0, 64)],
                     passing: Passing::Direct(vec![AbiPiece {
+                        low: 0,
+                        copy: None,
                         location: AbiLocation::Register(param.index),
                         object_offset: 0,
                         bytes: 8,

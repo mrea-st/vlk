@@ -288,6 +288,11 @@ pub enum Op {
         target_multiplies: bool,
     },
     VectorScalarUnary(FloatUnary),
+    /// xscvdpspn and xscvspdpn: between a double and the single in the first
+    /// word of a register.
+    VectorScalarWord {
+        to_word: bool,
+    },
     VectorScalarRound(Rounding),
     VectorScalarCompare {
         ordered: bool,
@@ -323,6 +328,9 @@ pub enum Op {
     VectorLogical(Logic),
     /// xxpermdi: a doubleword of the first source, then one of the second.
     VectorPermuteDoublewords,
+    /// xxsldwi: four words of a pair of registers, from the word the
+    /// instruction names.
+    VectorShiftWords,
     /// xxmrghw and xxmrglw: the words of the first, or second, doublewords
     /// of both sources, taken in turn.
     VectorMergeWords {
@@ -515,7 +523,7 @@ impl Instruction {
     #[must_use]
     pub fn element(&self) -> u8 {
         match self.op {
-            Op::VectorPermuteDoublewords => self.field(8, 2),
+            Op::VectorPermuteDoublewords | Op::VectorShiftWords => self.field(8, 2),
             _ => self.field(16, 4),
         }
     }
@@ -800,6 +808,7 @@ fn vector_scalar(word: u32) -> Option<Op> {
             },
             record: xx3 & 0x80 != 0,
         },
+        _ if xx3 & 0x9f == 2 => Op::VectorShiftWords,
         _ if xx3 & 0x9f == 10 => Op::VectorPermuteDoublewords,
         _ => {
             let xx2 = (word >> 2) & 0x1ff;
@@ -831,6 +840,9 @@ fn vector_scalar(word: u32) -> Option<Op> {
                 361 => Op::VectorScalarUnary(FloatUnary::NegativeAbsolute),
                 377 => Op::VectorScalarUnary(FloatUnary::Negate),
                 281 => Op::VectorScalarUnary(FloatUnary::RoundToSingle),
+                267 | 331 => Op::VectorScalarWord {
+                    to_word: xx2 == 267,
+                },
                 73 => Op::VectorScalarRound(Rounding::NearestAway),
                 89 => Op::VectorScalarRound(Rounding::TowardZero),
                 105 => Op::VectorScalarRound(Rounding::Up),

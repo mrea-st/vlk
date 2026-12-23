@@ -6,7 +6,7 @@ mod objects;
 use rustc_hash::FxHashSet;
 
 use super::stack_origins::{Origins, origin, origins, transfer};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind};
 use vlk_types::types::Convention;
 
 /// A variadic function's register save area is left alone: its end names the area, not
@@ -20,6 +20,7 @@ pub fn rebase(ir: &mut FunctionIr) -> Vec<(i64, i64)> {
             Convention::SysV
                 | Convention::Win64
                 | Convention::Aapcs64
+                | Convention::AppleArm64
                 | Convention::Lp64
                 | Convention::N64
         )
@@ -50,7 +51,8 @@ fn rebase_addresses(ir: &mut FunctionIr, entries: Vec<Option<Origins>>, sp: u16)
         };
         for stmt in &mut block.stmts {
             let original = stmt.clone();
-            let moves_sp = matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp);
+            let moves_sp =
+                matches!(&mut stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp);
             if !moves_sp && let Some(Some(frame)) = state.get(&sp).copied() {
                 for value in stmt.operands_mut() {
                     rebase_value(value, &state, sp, frame, true);
@@ -70,7 +72,7 @@ fn drop_unread_frame_addresses(ir: &mut FunctionIr, sp: u16) {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
+        .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
     {
         return;
     }
@@ -87,7 +89,7 @@ fn drop_unread_frame_addresses(ir: &mut FunctionIr, sp: u16) {
         }
         let mut keep = vec![true; block.stmts.len()];
         for (position, stmt) in block.stmts.iter().enumerate().rev() {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.width == 64
                 && base_register(value) == Some(sp)
                 && vlk_ir::ir::is_temp(dest.index)
@@ -105,7 +107,7 @@ fn drop_unread_frame_addresses(ir: &mut FunctionIr, sp: u16) {
                 live.remove(written);
             }
             live.extend(reads);
-            if matches!(stmt, Stmt::Call { .. }) {
+            if matches!(&stmt.kind, StmtKind::Call(_)) {
                 live.insert(sp);
             }
         }
@@ -180,8 +182,8 @@ fn unspill(ir: &mut FunctionIr, sp: u16) {
             continue;
         };
         for stmt in &block.stmts {
-            match stmt {
-                Stmt::Store {
+            match &stmt.kind {
+                StmtKind::Store {
                     addr, value, width, ..
                 } => match origin(addr, &state) {
                     Some(Some(offset)) => {
@@ -190,11 +192,17 @@ fn unspill(ir: &mut FunctionIr, sp: u16) {
                     Some(None) => return,
                     None => {}
                 },
-                Stmt::Unsupported { .. } => return,
+                StmtKind::Unsupported { .. } => return,
+                StmtKind::Machine { instruction, .. }
+                    if instruction.access() == vlk_ir::ir::MachineAccess::Unknown =>
+                {
+                    return;
+                }
                 _ => {}
             }
             for value in stmt.operands() {
-                let address = matches!(stmt, Stmt::Store { addr, .. } if std::ptr::eq(value, addr));
+                let address =
+                    matches!(&stmt.kind, StmtKind::Store { addr, .. } if std::ptr::eq(value, addr));
                 frame_uses(
                     value,
                     &state,
@@ -281,13 +289,13 @@ fn frame_address_escapes(
             continue;
         };
         for stmt in &block.stmts {
-            let escapes = match stmt {
-                Stmt::Store { addr, value, .. } => {
+            let escapes = match &stmt.kind {
+                StmtKind::Store { addr, value, .. } => {
                     held(value, &state)
                         && !matches!(origin(addr, &state), Some(Some(slot)) if spills.contains_key(&slot))
                 }
-                Stmt::Ret { value, .. } => held(value, &state),
-                Stmt::Call { .. } | Stmt::Machine { .. } => {
+                StmtKind::Ret { value, .. } => held(value, &state),
+                StmtKind::Call(_) | StmtKind::Machine { .. } => {
                     stmt.operands()
                         .into_iter()
                         .any(|operand| held(operand, &state))

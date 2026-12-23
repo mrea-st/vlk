@@ -7,7 +7,7 @@ use crate::passes;
 use vlk_base::deadline::passed;
 use vlk_base::error::Error;
 use vlk_ir::ir::temporaries::{X86_HELD, X86_HELD_COUNT};
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{Call, FunctionIr, StmtKind};
 
 use super::call_arguments::set_up_arguments;
 use super::call_return::apply_call_return;
@@ -22,7 +22,7 @@ pub(super) fn optimize(
     lifted: Lifted,
     deadline: Option<Instant>,
 ) -> Result<Analysis, Error> {
-    let image = &program.image;
+    let image = program.image();
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
@@ -34,15 +34,15 @@ pub(super) fn optimize(
     passes::x87::read_floats(&mut ir);
     if !vlk_arch::arch::x87_registers(ir.isa).is_empty() {
         passes::checked("x87::drop_unread", &mut ir, |ir| {
-            crate::lift::drop_unread_x87(&mut ir.blocks);
+            passes::x87::drop_unread(&mut ir.blocks);
         });
     }
     let consumed = passes::checked("analysis::call_arguments::consumed_writes", &mut ir, |ir| {
-        super::call_arguments::consumed_writes(ir, Some(image))
+        super::call_arguments::consumed_writes(ir, Some(program))
     });
     prepare_frame(&mut ir, image, types.as_ref());
     let declared_return = types.as_ref().is_some_and(|types| types.ret.is_some())
-        || go_types::runtime(image, ir.addr).is_some();
+        || go_types::runtime(program, ir.addr).is_some();
     let (uniform_32, mut simplification) =
         match simplify_registers(&mut ir, program, estimated_tables, deadline) {
             Ok(value) => value,
@@ -70,15 +70,15 @@ pub(super) fn optimize(
     };
     ir.addresses = refs::addresses(&references);
     ir.pointer_values = pointer_arguments(&ir, program);
-    if let Err(error) = apply_prototype_types(&mut ir, image, deadline) {
+    if let Err(error) = apply_prototype_types(&mut ir, program, deadline) {
         return Err(error);
     }
-    let changes = passes::deobfuscation::simplify(&mut ir);
-    if changes.simplified {
+    let (found, changed) = passes::deobfuscation::simplify(&mut ir);
+    if changed {
         references = refs::collect(&ir, program);
         ir.addresses = refs::addresses(&references);
     }
-    simplification.add(changes);
+    simplification.add(found);
     passes::checked("dce::drop_unread_state", &mut ir, |ir| {
         passes::dce::drop_unread_state(ir);
     });
@@ -142,7 +142,7 @@ fn simplify_registers(
     estimated_tables: bool,
     deadline: Option<Instant>,
 ) -> Result<(FxHashSet<u16>, passes::deobfuscation::Simplification), Error> {
-    let image = &program.image;
+    let image = program.image();
     let narrow_return = |target| summary::summary(program, target).narrow_return;
     let called = callees(ir, program);
     let uniform_32 =
@@ -163,7 +163,7 @@ fn simplify_registers(
         return Err(error);
     }
     crate::ssa::undefine_clobbered_reads(ir);
-    let reached = vlk_ir::ir::cfg::reached(&*ir);
+    let reached = vlk_ir::ir::cfg::Cfg::of(ir);
     let simplification =
         match cleanup_before_split(ir, program, estimated_tables, &reached, deadline) {
             Ok(value) => value,
@@ -180,7 +180,7 @@ fn split_into_variables(
     estimated_tables: bool,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
-    let image = &program.image;
+    let image = program.image();
     // Guessed register arguments do not bound a callee's stack arguments.
     // Calls that save execution state can also reach the frame implicitly.
     let promote_slots = may_promote_frame_slots(ir, image);
@@ -241,13 +241,13 @@ fn split_into_variables(
 
 fn may_promote_frame_slots(ir: &FunctionIr, image: &vlk_loader::loader::Image) -> bool {
     ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             kind,
             target,
             through,
             args,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             return true;
         };
@@ -283,18 +283,18 @@ fn may_promote_frame_slots(ir: &FunctionIr, image: &vlk_loader::loader::Image) -
 pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let fp = vlk_arch::arch::frame_pointer(ir.isa);
-    let addresses_frame = ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| match stmt {
-            Stmt::Assign { dest, value, .. } if dest.index == fp => {
-                let mut read = FxHashSet::default();
-                vlk_ir::ir::visit::collect_reads(value, &mut read);
-                read.contains(&sp)
-            }
-            _ => false,
-        });
+    let addresses_frame =
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } if dest.index == fp => {
+                    let mut read = FxHashSet::default();
+                    vlk_ir::ir::visit::collect_reads(value, &mut read);
+                    read.contains(&sp)
+                }
+                _ => false,
+            });
     let word_temporaries: &[u16] = if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
         &crate::lift::pairs32::TEMPORARIES
     } else {
@@ -317,7 +317,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
                 let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
                 writes.into_iter().chain(reads)
             })
-            .filter(|register| vlk_arch::arch::avx512_slot(ir.isa, *register))
+            .filter(|register| vlk_arch::arch::rarely_named_slot(ir.isa, *register))
             .collect()
     };
     let general: Vec<u16> = match ir.isa {
@@ -338,11 +338,11 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
                 });
             }
             let locals = vlk_arch::arch::wasm::LOCAL0..vlk_arch::arch::wasm::LOCAL_END;
-            let mut general: Vec<u16> = (0..vlk_arch::arch::wasm::TRANSFER)
-                .chain(
-                    used.into_iter()
-                        .filter(|register| locals.contains(register)),
-                )
+            let mut general: Vec<u16> = used
+                .into_iter()
+                .filter(|register| {
+                    *register < vlk_arch::arch::wasm::TRANSFER || locals.contains(register)
+                })
                 .collect();
             general.sort_unstable();
             general
@@ -361,8 +361,8 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| match stmt {
-            Stmt::Assign { dest, .. } => x87_slots.contains(&dest.index),
+        .any(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, .. } => x87_slots.contains(&dest.index),
             _ => stmt
                 .call_outputs()
                 .iter()
@@ -383,7 +383,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
                 .filter(|register| vlk_arch::arch::vector_half(ir.isa, *register).is_some())
                 .chain(vlk_arch::arch::mask_registers(ir.isa))
                 .filter(|register| {
-                    !vlk_arch::arch::avx512_slot(ir.isa, *register)
+                    !vlk_arch::arch::rarely_named_slot(ir.isa, *register)
                         || wide
                         || named.contains(register)
                 }),
@@ -403,7 +403,6 @@ fn apply_types(
     uniform_32: &FxHashSet<u16>,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
-    let image = &program.image;
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
@@ -454,7 +453,7 @@ fn apply_types(
         typing::apply_dwarf_types(types, ir)
     });
     passes::checked("analysis::go_types::apply_runtime_signature", ir, |ir| {
-        go_types::apply_runtime_signature(ir, image)
+        go_types::apply_runtime_signature(ir, program)
     });
     if let Some((params, ret)) = inferred {
         passes::checked("analysis::pairs32::place_inferred", ir, |ir| {
@@ -513,7 +512,7 @@ fn settle_frame(
     program: &Program,
     deadline: Option<Instant>,
 ) -> Result<Vec<refs::Reference>, Error> {
-    let image = &program.image;
+    let image = program.image();
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     if let Err(error) = passed(deadline) {
         return Err(error);
@@ -571,9 +570,9 @@ fn settle_frame(
     }
     // Folding the last frame loads can leave their stores unused.
     let plain_frame_stores = ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
-        let Stmt::Store {
+        let StmtKind::Store {
             addr, value, width, ..
-        } = stmt
+        } = &stmt.kind
         else {
             return true;
         };
@@ -597,11 +596,11 @@ fn settle_frame(
 fn pointer_arguments(ir: &FunctionIr, program: &Program) -> Vec<u16> {
     let mut pointer_values = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             target: Some(target),
             args: Some(args),
             ..
-        } = stmt
+        }) = &stmt.kind
         {
             let pointers = summary::parameter_kinds(program, *target).pointers;
             let first_arguments = args.iter().enumerate().take(32);
@@ -620,9 +619,10 @@ fn pointer_arguments(ir: &FunctionIr, program: &Program) -> Vec<u16> {
 
 fn apply_prototype_types(
     ir: &mut FunctionIr,
-    image: &vlk_loader::loader::Image,
+    program: &Program,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
+    let image = program.image();
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
@@ -639,7 +639,8 @@ fn apply_prototype_types(
         return Err(error);
     }
     passes::checked("analysis::variadic::mark_variadic", ir, |ir| {
-        variadic::mark_variadic(ir)
+        variadic::mark_variadic(ir);
+        variadic::mark_stack_variadic(ir, program);
     });
     if let Err(error) = passed(deadline) {
         return Err(error);
@@ -657,16 +658,16 @@ fn apply_prototype_types(
 }
 
 fn record_callees(ir: &mut FunctionIr, program: &Program) {
-    let image = &program.image;
+    let image = program.image();
     ir.callee_signatures = crate::analysis::calls::printable_signatures(program, &*ir);
-    ir.untyped_parameters = crate::analysis::calls::untyped_parameters(&program.image, &*ir);
+    ir.untyped_parameters = crate::analysis::calls::untyped_parameters(program.image(), &*ir);
     ir.wide_parameters = crate::analysis::calls::wide_parameters(program, &*ir);
     ir.callee_float_returns = crate::analysis::results::callee_float_returns(program, &*ir);
     ir.callee_composites = crate::analysis::abi::callee_composites(program, &*ir);
-    // A structure the code of a callee shows it returns is defined here too,
-    // and on AArch64 one the callee's debug information declares it returns.
+    // A structure a callee is declared to return, or its code shows it
+    // returns, is defined here too.
     for target in ir.callee_composites.keys() {
-        if image.isa != vlk_base::target::Isa::AArch64
+        if image.isa == vlk_base::target::Isa::Arm32
             && vlk_loader::loader::dwarf::function_types(image, *target).is_some()
         {
             continue;
@@ -696,13 +697,13 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            vlk_ir::ir::Stmt::Call {
+        .filter_map(|stmt| match &stmt.kind {
+            vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
                 target: Some(target),
                 args: Some(_),
                 convention,
                 ..
-            } if convention.indirect_result().is_some() => Some(*target),
+            }) if convention.indirect_result().is_some() => Some(*target),
             _ => None,
         })
         .filter(|target| summary::summary(program, *target).indirect_result)
@@ -711,12 +712,12 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            vlk_ir::ir::Stmt::Call {
+        .filter_map(|stmt| match &stmt.kind {
+            vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
                 target: Some(target),
                 convention: vlk_types::types::Convention::O32 | vlk_types::types::Convention::N64,
                 ..
-            } => Some(*target),
+            }) => Some(*target),
             _ => None,
         })
         .filter_map(|target| {
@@ -729,12 +730,12 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match stmt {
-                vlk_ir::ir::Stmt::Call {
+            .filter_map(|stmt| match &stmt.kind {
+                vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
                     target: Some(target),
                     through: None,
                     ..
-                } => Some(*target),
+                }) => Some(*target),
                 _ => None,
             })
             .filter(|target| vlk_loader::loader::go::argument_registers(image, *target).is_some())
@@ -743,14 +744,14 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match stmt {
-                vlk_ir::ir::Stmt::Call {
+            .filter_map(|stmt| match &stmt.kind {
+                vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
                     target: Some(target),
                     through: None,
                     floats_named: true,
                     convention,
                     ..
-                } if convention.go_registers() => Some(*target),
+                }) if convention.go_registers() => Some(*target),
                 _ => None,
             })
             .filter_map(|target| {
@@ -765,24 +766,30 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter(|stmt| matches!(stmt, vlk_ir::ir::Stmt::Call { args: Some(_), .. }))
-        .filter_map(|stmt| crate::lift::called(&program.image, stmt))
+        .filter(|stmt| {
+            matches!(
+                &stmt.kind,
+                vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { args: Some(_), .. })
+            )
+        })
+        .filter_map(|stmt| crate::lift::called(program.image(), stmt))
         .filter_map(|target| {
             let bits = Some(target)
-                .filter(|target| program.image.functions.contains_key(target))
+                .filter(|target| program.image().functions.contains_key(target))
                 .and_then(|target| crate::lift::soft_float::bits(program, target))
                 .or_else(|| super::import_arguments::floats(program, target, &*ir))?;
             Some((target, bits))
         })
         .collect();
-    ir.undecided_calls = super::import_arguments::undecided_calls(program, &*ir);
+    let undecided = super::import_arguments::undecided_calls(program, &*ir);
+    ir.undecided_calls.extend(undecided);
 }
 
 fn cleanup_before_split(
     ir: &mut FunctionIr,
     program: &Program,
     estimated_tables: bool,
-    reached: &FxHashSet<u64>,
+    reached: &vlk_ir::ir::cfg::Cfg,
     deadline: Option<Instant>,
 ) -> Result<passes::deobfuscation::Simplification, Error> {
     if let Err(error) = passed(deadline) {
@@ -820,7 +827,7 @@ fn cleanup_after_split(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    passes::copies::copy_propagate_guarded(ir);
+    passes::copies::copy_propagate(ir);
     if !estimated_tables {
         if let Err(error) = passed(deadline) {
             return Err(error);
@@ -852,7 +859,7 @@ fn cleanup_after_types(ir: &mut FunctionIr, deadline: Option<Instant>) -> Result
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    passes::copies::copy_propagate_guarded(ir);
+    passes::copies::copy_propagate(ir);
     super::extensions::assume(ir);
     if let Err(error) = passed(deadline) {
         return Err(error);
@@ -885,10 +892,10 @@ fn callees(ir: &FunctionIr, program: &Program) -> passes::Callees {
         return callees;
     }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             target: Some(target),
             ..
-        } = stmt
+        }) = &stmt.kind
         {
             let summary = summary::summary(program, *target);
             if summary.narrow_return {

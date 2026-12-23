@@ -1,62 +1,111 @@
+use std::collections::BTreeMap;
+use std::ops::Bound;
+
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{ArgumentReach, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{ArgumentReach, Call, Expr, FunctionIr, Stmt, StmtKind};
 
 use super::{FrameAccess, frame_after};
 use crate::passes::stack_origins::{Origins, origin, transfer};
 
-/// Slots below are its own elements as `indexed_end` takes those above, down to a saved
-/// register, a non-element slot or the frame bottom. A buffer below already reaches up
-/// here unless it is in `crossed`.
-pub(super) fn indexed_start(
-    slot: i64,
-    element: Option<u8>,
-    accesses: &[FrameAccess],
-    buffers: &rustc_hash::FxHashSet<i64>,
-    crossed: &rustc_hash::FxHashSet<i64>,
-    saved: &[i64],
-    bottom: i64,
-) -> Option<i64> {
-    let mut below: Vec<i64> = accesses
-        .iter()
-        .filter_map(|(other, ..)| *other)
-        .chain(saved.iter().copied())
-        .filter(|other| *other < slot && *other >= bottom)
-        .collect();
-    below.sort_unstable_by(|a, b| b.cmp(a));
-    below.dedup();
-    let mut start = bottom;
-    for other in below {
-        let end = accesses
-            .iter()
-            .filter(|(at, ..)| *at == Some(other))
-            .map(|(_, _, width, _)| other.saturating_add(i64::from(*width).max(1)))
-            .max()
-            .unwrap_or_else(|| other.saturating_add(8))
-            .min(slot);
-        if saved.contains(&other) {
-            start = end;
-            break;
+/// What is known of the bytes that start at a frame offset.
+#[derive(Default)]
+struct Slot {
+    widest: u8,
+    widths: Vec<u8>,
+    buffer: bool,
+    indexed: bool,
+    saved: bool,
+}
+
+/// The frame offsets the function accesses, takes the address of or saves a register at.
+pub(super) struct Slots(BTreeMap<i64, Slot>);
+
+impl Slots {
+    pub fn of(accesses: &[FrameAccess], saved: &[i64]) -> Self {
+        let mut slots: BTreeMap<i64, Slot> = BTreeMap::new();
+        for (slot, _, width, signed) in accesses {
+            let Some(slot) = slot else { continue };
+            let slot = slots.entry(*slot).or_default();
+            slot.widest = slot.widest.max(*width);
+            if *width == 0 {
+                slot.buffer = true;
+                slot.indexed |= *signed == Some(false);
+            } else if !slot.widths.contains(width) {
+                slot.widths.push(*width);
+            }
         }
-        if buffers.contains(&other) && !crossed.contains(&other) {
+        for saved in saved {
+            slots.entry(*saved).or_default().saved = true;
+        }
+        Self(slots)
+    }
+
+    pub fn lowest(&self) -> Option<i64> {
+        self.0
+            .iter()
+            .find(|(_, slot)| slot.accessed())
+            .map(|(at, _)| *at)
+    }
+
+    /// Where the buffer at `slot` ends. A slot above is an element of it when it is a whole
+    /// number of elements away and accessed at the element's width, or 4, 8 or 16 bytes at
+    /// a time as an initializer is copied. Another slot, a buffer, a saved register or the
+    /// frame's top ends it; an indexed buffer does not where `crossing`.
+    pub fn end(&self, slot: i64, element: Option<u8>, crossing: bool) -> i64 {
+        if slot >= 0 {
+            return 0;
+        }
+        self.0
+            .range((Bound::Excluded(slot), Bound::Excluded(0)))
+            .find(|(at, other)| other.bounds(crossing) || other.foreign(slot, **at, element))
+            .map_or(0, |(at, _)| *at)
+    }
+
+    /// Where an indexed buffer at `slot` starts, whose index may be negative: the slots
+    /// below are taken as [`Slots::end`] takes those above. A buffer below that is not
+    /// indexed already reaches up here.
+    pub fn start(&self, slot: i64, element: Option<u8>, bottom: i64) -> Option<i64> {
+        if bottom >= slot {
             return None;
         }
-        let Some(element) = element.filter(|element| *element > 0) else {
-            continue;
-        };
-        let element = i64::from(element);
-        let foreign = (slot - other) % element != 0
-            || accesses.iter().any(|(at, _, width, _)| {
-                *at == Some(other)
-                    && *width != 0
-                    && i64::from(*width) > element
-                    && !(matches!(width, 4 | 8 | 16) && i64::from(*width) % element == 0)
-            });
-        if foreign {
-            start = end;
-            break;
+        for (at, other) in self.0.range(bottom..slot).rev() {
+            if !other.saved && other.bounds(true) {
+                return None;
+            }
+            if other.saved || other.foreign(slot, *at, element) {
+                let bytes = if other.accessed() {
+                    i64::from(other.widest).max(1)
+                } else {
+                    8
+                };
+                let end = at.saturating_add(bytes);
+                return (end < slot).then_some(end);
+            }
         }
+        Some(bottom)
     }
-    (start < slot).then_some(start)
+}
+
+impl Slot {
+    fn accessed(&self) -> bool {
+        self.buffer || self.widest > 0
+    }
+
+    fn bounds(&self, crossing: bool) -> bool {
+        self.saved || self.buffer && !(crossing && self.indexed)
+    }
+
+    /// Whether the slot at `at` is no element of the buffer at `buffer`, as far as the size
+    /// of its elements is known.
+    fn foreign(&self, buffer: i64, at: i64, element: Option<u8>) -> bool {
+        let Some(element) = element.filter(|element| *element > 0) else {
+            return false;
+        };
+        !at.abs_diff(buffer).is_multiple_of(u64::from(element))
+            || self.widths.iter().any(|width| {
+                *width > element && !(matches!(width, 4 | 8 | 16) && width % element == 0)
+            })
+    }
 }
 
 /// The lowest the stack pointer goes in the function: below it nothing is
@@ -78,59 +127,15 @@ pub(super) fn lowest_frame(ir: &FunctionIr, frames: &[Option<i64>], sp: u16) -> 
     bottom
 }
 
-/// A slot above a whole number of elements away, accessed only at the element width or
-/// 4, 8 or 16 bytes at a time as an initializer is copied, is an element. Another slot,
-/// buffer, a `saved` slot or the frame top ends it; one in `crossed` does not.
-pub(super) fn indexed_end(
-    slot: i64,
-    element: Option<u8>,
-    accesses: &[FrameAccess],
-    buffers: &rustc_hash::FxHashSet<i64>,
-    crossed: &rustc_hash::FxHashSet<i64>,
-    saved: &[i64],
-) -> i64 {
-    let mut above: Vec<i64> = accesses
-        .iter()
-        .filter_map(|(other, ..)| *other)
-        .chain(saved.iter().copied())
-        .filter(|other| *other > slot && *other < 0)
-        .collect();
-    above.sort_unstable();
-    above.dedup();
-    for other in above {
-        if saved.contains(&other) {
-            return other;
-        }
-        if buffers.contains(&other) && !crossed.contains(&other) {
-            return other;
-        }
-        let Some(element) = element.filter(|element| *element > 0) else {
-            continue;
-        };
-        let element = i64::from(element);
-        let foreign = (other - slot) % element != 0
-            || accesses.iter().any(|(at, _, width, _)| {
-                *at == Some(other)
-                    && *width != 0
-                    && i64::from(*width) > element
-                    && !(matches!(width, 4 | 8 | 16) && i64::from(*width) % element == 0)
-            });
-        if foreign {
-            return other;
-        }
-    }
-    0
-}
-
 /// The bytes a call writes at the result address it passes last, to a
 /// callee returning a structure in memory: those of the structure it defines.
 fn returned_bytes(ir: &FunctionIr, stmt: &Stmt) -> Option<i64> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target: Some(target),
         through: None,
         convention,
         ..
-    } = stmt
+    }) = &stmt.kind
     else {
         return None;
     };
@@ -161,7 +166,7 @@ pub(super) fn buffer_extents(
     ir: &FunctionIr,
     entries: &[Option<Origins>],
     call_names: &dyn Fn(&Stmt) -> Option<String>,
-    accesses: &[FrameAccess],
+    slots: &Slots,
 ) -> (FxHashMap<i64, i64>, Vec<ArgumentReach>) {
     let mut extents = FxHashMap::default();
     let mut reaches = Vec::new();
@@ -174,7 +179,7 @@ pub(super) fn buffer_extents(
             continue;
         };
         for stmt in &block.stmts {
-            if let Stmt::Store { addr, value, .. } = stmt
+            if let StmtKind::Store { addr, value, .. } = &stmt.kind
                 && let Some(Some(slot)) = origin(addr, &state)
                 && let Some(Some(address)) = origin(value, &state)
             {
@@ -189,10 +194,12 @@ pub(super) fn buffer_extents(
         };
         let mut loaded: FxHashMap<u16, i64> = FxHashMap::default();
         for stmt in &block.stmts {
-            if let Stmt::Call {
-                args: Some(args),
+            if let Stmt {
                 at,
-                ..
+                kind:
+                    StmtKind::Call(Call {
+                        args: Some(args), ..
+                    }),
             } = stmt
             {
                 let name = call_names(stmt);
@@ -229,34 +236,19 @@ pub(super) fn buffer_extents(
                         Expr::Reg { index, .. } => loaded.get(index).copied(),
                         _ => None,
                     };
-                    let slots = match origin(arg, &state) {
+                    let buffers = match origin(arg, &state) {
                         Some(Some(slot)) => vec![slot],
                         _ => holder
                             .and_then(|holder| kept.get(&holder).cloned())
                             .unwrap_or_default(),
                     };
-                    for slot in slots {
+                    for slot in buffers {
                         if slot >= 0 {
                             continue;
                         }
                         let end = match reach {
                             Some(bytes) => slot.checked_add(bytes).filter(|end| *end <= 0),
-                            None => {
-                                let boundary = accesses
-                                    .iter()
-                                    .filter_map(|(offset, _, width, _)| {
-                                        let Some(offset) = offset else { return None };
-                                        (*offset > slot && *width == 0).then_some(*offset)
-                                    })
-                                    .chain(
-                                        ir.saved_slots
-                                            .iter()
-                                            .copied()
-                                            .filter(|saved| *saved > slot),
-                                    )
-                                    .min();
-                                boundary.or(Some(0))
-                            }
+                            None => Some(slots.end(slot, None, false)),
                         };
                         if let Some(end) = end {
                             extents
@@ -267,8 +259,8 @@ pub(super) fn buffer_extents(
                     }
                 }
             }
-            let holder = match stmt {
-                Stmt::Assign {
+            let holder = match &stmt.kind {
+                StmtKind::Assign {
                     value: Expr::Load { addr, .. },
                     ..
                 } => origin(addr, &state).flatten(),
@@ -277,7 +269,14 @@ pub(super) fn buffer_extents(
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 loaded.remove(&register);
             });
-            if let (Stmt::Assign { dest, .. }, Some(holder)) = (stmt, holder) {
+            if let (
+                Stmt {
+                    kind: StmtKind::Assign { dest, .. },
+                    ..
+                },
+                Some(holder),
+            ) = (stmt, holder)
+            {
                 loaded.insert(dest.index, holder);
             }
             transfer(stmt, &mut state);

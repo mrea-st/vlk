@@ -61,52 +61,37 @@ fn scan(image: &Image, value: Option<u64>, deadline: Option<Instant>) -> Result<
         };
         match image.isa {
             Isa::I386 | Isa::X86_64 => {
-                if let Err(error) = scan_x86(image.isa, bytes, section.vaddr, deadline, &mut add) {
-                    return Err(error);
-                }
+                scan_x86(image.isa, bytes, section.vaddr, deadline, &mut add)?;
             }
             Isa::AArch64 => {
-                if let Err(error) = scan_aarch64(bytes, section.vaddr, deadline, &mut add) {
-                    return Err(error);
-                }
+                scan_aarch64(bytes, section.vaddr, deadline, &mut add)?;
             }
             Isa::Arm32 => {
-                if let Err(error) = scan_arm32(image, bytes, section.vaddr, deadline, &mut add) {
-                    return Err(error);
-                }
+                scan_arm32(image, bytes, section.vaddr, deadline, &mut add)?;
             }
             Isa::RiscV32 | Isa::RiscV64 => {
                 let xlen = crate::lift::riscv64::decode::Xlen::of(image.isa);
-                if let Err(error) = scan_riscv64(bytes, section.vaddr, xlen, deadline, &mut add) {
-                    return Err(error);
-                }
+                scan_riscv64(bytes, section.vaddr, xlen, deadline, &mut add)?;
             }
             Isa::Mips32 | Isa::Mips64 => {
-                if let Err(error) = scan_mips32(
+                scan_mips32(
                     bytes,
                     section.vaddr,
                     crate::lift::mips32::decode::Variant::of(image),
                     deadline,
                     &mut add,
-                ) {
-                    return Err(error);
-                }
+                )?;
             }
             Isa::PowerPc | Isa::PowerPc64 => {
                 let variant = crate::lift::powerpc::Variant::of(image);
-                if let Err(error) = scan_powerpc(bytes, section.vaddr, variant, deadline, &mut add)
-                {
-                    return Err(error);
-                }
+                scan_powerpc(bytes, section.vaddr, variant, deadline, &mut add)?;
             }
             // A constant is an instruction's own operand, not an address
             // the code computes from parts.
             Isa::Wasm32 | Isa::Unsupported => {}
         }
     }
-    if let Err(error) = passed(deadline) {
-        return Err(error);
-    }
+    passed(deadline)?;
     Ok(result)
 }
 
@@ -121,10 +106,8 @@ fn scan_x86(
     let mut decoder = Decoder::with_ip(bitness, bytes, base, DecoderOptions::NONE);
     let mut count = 0usize;
     while decoder.can_decode() {
-        if count.is_multiple_of(1024)
-            && let Err(error) = passed(deadline)
-        {
-            return Err(error);
+        if count.is_multiple_of(1024) {
+            passed(deadline)?;
         }
         count += 1;
         let instruction = decoder.decode();
@@ -159,10 +142,8 @@ fn scan_aarch64(
     let mut reader = ReaderBuilder::<u64, u8>::read_at(bytes, 0);
     let decoder = a64::InstDecoder::default();
     for offset in 0..bytes.len() / 4 {
-        if offset.is_multiple_of(1024)
-            && let Err(error) = passed(deadline)
-        {
-            return Err(error);
+        if offset.is_multiple_of(1024) {
+            passed(deadline)?;
         }
         let Some(pc) = base.checked_add((offset as u64).saturating_mul(4)) else {
             break;
@@ -202,10 +183,8 @@ fn scan_riscv64(
     let mut count = 0usize;
     while offset + 1 < bytes.len() {
         count += 1;
-        if count.is_multiple_of(1024)
-            && let Err(error) = passed(deadline)
-        {
-            return Err(error);
+        if count.is_multiple_of(1024) {
+            passed(deadline)?;
         }
         let Some(pc) = base.checked_add(offset as u64) else {
             break;
@@ -259,10 +238,8 @@ fn scan_mips32(
     use crate::lift::mips32::decode::{Alu, Op, decode};
     let mut upper: Option<(u8, i64)> = None;
     for (index, word) in bytes.as_chunks::<4>().0.iter().enumerate() {
-        if index.is_multiple_of(1024)
-            && let Err(error) = passed(deadline)
-        {
-            return Err(error);
+        if index.is_multiple_of(1024) {
+            passed(deadline)?;
         }
         let Some(pc) = base.checked_add(index as u64 * 4) else {
             break;
@@ -311,10 +288,8 @@ fn scan_powerpc(
     let ones = if variant.wide { u64::MAX } else { 0xffff_ffff };
     let mut upper: Option<(u8, u64)> = None;
     for (index, word) in bytes.as_chunks::<4>().0.iter().enumerate() {
-        if index.is_multiple_of(1024)
-            && let Err(error) = passed(deadline)
-        {
-            return Err(error);
+        if index.is_multiple_of(1024) {
+            passed(deadline)?;
         }
         let Some(pc) = base.checked_add(index as u64 * 4) else {
             break;
@@ -397,9 +372,7 @@ fn scan_arm32(
 ) -> Result<()> {
     let mut offset = 0usize;
     while offset < bytes.len() {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         let Some(pc) = base.checked_add(offset as u64) else {
             break;
         };

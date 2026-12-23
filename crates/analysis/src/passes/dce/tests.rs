@@ -1,20 +1,19 @@
 use super::dce_flow;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 fn assign(register: u16, value: u64) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef {
+    Stmt::assign(
+        RegRef {
             index: register,
             width: 64,
         },
-        value: Expr::Const(value),
-        at: None,
-    }
+        Expr::Const(value),
+    )
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { value, at: None }
+    Stmt::ret(value)
 }
 
 #[test]
@@ -25,11 +24,14 @@ fn a_switch_keeps_what_one_of_its_cases_reads_and_drops_what_none_does() {
         vec![
             assign(9, 5),
             assign(10, 7),
-            Stmt::Switch {
-                index: Expr::reg(0, 64),
-                cases: vec![(0, 0x10), (1, 0x20)],
-                default: Some(0x20),
+            Stmt {
                 at: None,
+                kind: StmtKind::Switch {
+                    index: Expr::reg(0, 64),
+                    cases: vec![(0, 0x10), (1, 0x20)],
+                    default: Some(0x20),
+                    open: false,
+                },
             },
         ],
     );
@@ -44,7 +46,7 @@ fn a_switch_keeps_what_one_of_its_cases_reads_and_drops_what_none_does() {
     dce_flow(&mut ir);
     let first = &ir.blocks[0].stmts;
     assert!(
-        matches!(first.as_slice(), [Stmt::Assign { dest, .. }, Stmt::Switch { .. }] if dest.index == 9),
+        matches!(first.as_slice(), [Stmt { kind: StmtKind::Assign { dest, .. }, .. }, Stmt { kind: StmtKind::Switch { .. }, .. }] if dest.index == 9),
         "{}",
         ir.render()
     );

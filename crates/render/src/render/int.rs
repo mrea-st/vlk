@@ -3,11 +3,12 @@
 //! two to decide where a cast or a mask is needed.
 
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 use crate::render::expr::Ctx;
 use vlk_analysis::analysis::value_width::{sign_bits, value_width_in};
 use vlk_ir::ir::Expr;
-use vlk_types::types::type_of;
+use vlk_types::types::{CType, Precision, type_of};
 
 /// The agreement of a value equal to the IR's in every bit.
 pub(crate) const ALL: u32 = 128;
@@ -79,19 +80,36 @@ pub(crate) struct Printed {
     pub(crate) exact: u32,
     pub(crate) precedence: u8,
     pub(crate) range: Range,
-    pub(super) conversion: Option<Box<Conversion>>,
+    pub(crate) form: Form,
 }
 
+/// What the text is made of, where its reader may write it otherwise.
 #[derive(Clone, Debug)]
-pub(super) struct Conversion {
-    bits: u32,
-    operand: Printed,
+pub(crate) enum Form {
+    Plain,
+    /// A literal that is not negative.
+    Number,
+    /// The memory at an address, given as the operand of a cast to a pointer.
+    Memory(String),
+    /// A cast of an integer to `bits` bits.
+    Cast {
+        bits: u32,
+        operand: Rc<Printed>,
+    },
+    Binary {
+        operator: &'static str,
+        sides: Rc<(Printed, Printed)>,
+    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The C type of a printed expression: an integer's is its `ty`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ValueKind {
     Integer,
-    Pointer,
+    /// What it points to, unless that is not known.
+    Pointer(Option<CType>),
+    Float(Precision),
+    /// A value C computes neither integers nor addresses with, as a `long double`.
     Opaque,
 }
 
@@ -113,7 +131,45 @@ impl Printed {
             exact,
             precedence,
             range: Range::Any,
-            conversion: None,
+            form: Form::Plain,
+        }
+    }
+
+    /// `lhs operator rhs`, for an operator of binding strength `strength`.
+    pub(crate) fn binary(
+        operator: &'static str,
+        (lhs, rhs): (Printed, Printed),
+        ty: Int,
+        exact: u32,
+        strength: u8,
+    ) -> Printed {
+        Printed {
+            form: Form::Binary {
+                operator,
+                sides: Rc::new((lhs.clone(), rhs.clone())),
+            },
+            ..Printed::new(
+                format!(
+                    "{} {operator} {}",
+                    lhs.within(strength, false).text,
+                    rhs.within(strength, true).text
+                ),
+                ty,
+                exact,
+                strength,
+            )
+        }
+    }
+
+    /// `pointer operator offset`, itself a pointer.
+    pub(crate) fn moved(
+        operator: &'static str,
+        sides: (Printed, Printed),
+        target: Option<CType>,
+    ) -> Printed {
+        Printed {
+            kind: ValueKind::Pointer(target),
+            ..Printed::binary(operator, sides, Int::U64, ALL, 10)
         }
     }
 
@@ -148,7 +204,11 @@ impl Printed {
         }
     }
 
-    /// Text whose scalar type the printer does not follow, such as a float.
+    /// An unsigned 64-bit word.
+    pub(crate) fn word(text: String) -> Printed {
+        Printed::new(text, Int::U64, ALL, 13)
+    }
+
     pub(crate) fn opaque(text: String, precedence: u8) -> Printed {
         Printed {
             kind: ValueKind::Opaque,
@@ -156,21 +216,30 @@ impl Printed {
         }
     }
 
-    pub(crate) fn pointer(text: String, precedence: u8) -> Printed {
+    pub(crate) fn float(text: String, precision: Precision, precedence: u8) -> Printed {
         Printed {
-            kind: ValueKind::Pointer,
+            kind: ValueKind::Float(precision),
+            ..Printed::new(text, Int::U64, ALL, precedence)
+        }
+    }
+
+    pub(crate) fn pointer(text: String, precedence: u8, target: Option<CType>) -> Printed {
+        Printed {
+            kind: ValueKind::Pointer(target),
             ..Printed::new(text, Int::U64, ALL, precedence)
         }
     }
 
     pub(crate) fn is_pointer(&self) -> bool {
-        self.kind == ValueKind::Pointer
+        matches!(self.kind, ValueKind::Pointer(_))
     }
 
-    /// A pointer used as machine bits, without C's element scaling or
-    /// pointer subtraction restrictions.
+    /// The bits of a pointer or a float as an integer, which C computes with
+    /// without scaling by an element's size or converting to a number.
     pub(crate) fn address_integer(self) -> Printed {
-        if self.is_pointer() {
+        if let ValueKind::Float(precision) = self.kind {
+            crate::render::expr::float_bits(self.text, precision)
+        } else if self.is_pointer() {
             Printed::new(
                 format!("(uintptr_t){}", self.within(12, false).text),
                 Int::U64,
@@ -180,6 +249,47 @@ impl Printed {
         } else {
             self
         }
+    }
+
+    /// The value where C takes a pointer to `target`: only pointers convert without a cast.
+    pub(crate) fn converted_to(self, target: &CType) -> Printed {
+        match &self.kind {
+            ValueKind::Pointer(Some(source)) if source.points_as(target) => self,
+            ValueKind::Pointer(None) if target.unqualified() == CType::Void => self,
+            ValueKind::Pointer(_) => self.pointing(target),
+            _ => self
+                .address_integer()
+                .assigned(64)
+                .address_sized()
+                .pointing(target),
+        }
+    }
+
+    /// The operand of a cast to a pointer. C converts between pointers and integers as
+    /// wide as them, and the code may be compiled where pointers are wider than the
+    /// target's, so an integer narrower than 64 bits converts through `uintptr_t`, which
+    /// extends it as its type says.
+    pub(crate) fn address_sized(self) -> Printed {
+        if self.kind == ValueKind::Integer && self.ty.bits < 64 {
+            Printed::new(
+                format!("(uintptr_t){}", self.within(12, false).text),
+                Int::U64,
+                self.exact,
+                12,
+            )
+        } else {
+            self
+        }
+    }
+
+    /// The value cast to a pointer to `target`.
+    pub(crate) fn pointing(self, target: &CType) -> Printed {
+        let text = format!(
+            "({}){}",
+            CType::pointer_to(target.clone()),
+            self.within(12, false).text
+        );
+        Printed::pointer(text, 12, Some(target.clone()))
     }
 
     pub(crate) fn within(&self, parent: u8, right: bool) -> Printed {
@@ -200,11 +310,7 @@ impl Printed {
     /// The value cast to the `bits`-bit type of the given sign, which then
     /// agrees with the IR's in `exact` bits.
     pub(crate) fn cast(self, bits: u32, signed: bool, exact: u32) -> Printed {
-        if self
-            .conversion
-            .as_ref()
-            .is_some_and(|cast| cast.bits >= bits)
-        {
+        if matches!(self.form, Form::Cast { bits: cast, .. } if cast >= bits) {
             return self.without_casts(bits).cast(bits, signed, exact);
         }
         if self.kind == ValueKind::Integer
@@ -219,7 +325,7 @@ impl Printed {
             return Printed { exact, ..self };
         }
         // C converts a pointer only to an integer as wide as it.
-        let operand = if bits < 64 {
+        let operand = if bits < 64 || matches!(self.kind, ValueKind::Float(_)) {
             self.address_integer()
         } else {
             self
@@ -239,30 +345,48 @@ impl Printed {
         } else {
             Range::Unsigned(bits)
         });
-        if operand.kind == ValueKind::Integer {
-            printed.conversion = Some(Box::new(Conversion { bits, operand }));
+        if !operand.is_pointer() {
+            printed.form = Form::Cast {
+                bits,
+                operand: Rc::new(operand),
+            };
         }
         printed
+    }
+
+    /// The bits the value fits in with a sign, as far as its type and range tell.
+    pub(crate) fn with_sign_bits(&self) -> u32 {
+        self.signed_bits()
+            .min(self.unsigned_bits().saturating_add(1))
+    }
+
+    /// The value converted to the unsigned type of `bits` bits, a literal by
+    /// its suffix.
+    pub(crate) fn unsigned(self, bits: u32) -> Printed {
+        if !matches!(self.form, Form::Number) {
+            let ty = Int {
+                bits,
+                signed: false,
+            };
+            let exact = converted(&self, ty);
+            return self.cast(bits, false, exact);
+        }
+        let digits = self.text.trim_end_matches(['U', 'L']);
+        Printed {
+            text: format!("{digits}{}", if bits == 64 { "ULL" } else { "U" }),
+            ty: Int {
+                bits,
+                signed: false,
+            },
+            ..self
+        }
     }
 
     /// Omits outer integer casts when the destination keeps only `bits` bits.
     /// This must only be used at an integer assignment, return or fixed parameter,
     /// or where an integer is converted to a pointer.
     pub(crate) fn assigned(self, bits: u32) -> Printed {
-        if self.kind == ValueKind::Integer {
-            self.without_casts(bits)
-        } else {
-            self
-        }
-    }
-
-    /// `self` spelled as `text`, a cast of `operand` to `bits` bits.
-    pub(crate) fn spelled_cast(self, text: String, operand: Printed, bits: u32) -> Printed {
-        Printed {
-            text,
-            conversion: Some(Box::new(Conversion { bits, operand })),
-            ..self
-        }
+        self.without_casts(bits)
     }
 
     /// The value its outer integer casts of at least `bits` bits convert.
@@ -271,19 +395,27 @@ impl Printed {
     }
 
     fn without_casts(mut self, bits: u32) -> Printed {
-        while self
-            .conversion
-            .as_ref()
-            .is_some_and(|cast| cast.bits >= bits)
+        while let Form::Cast {
+            bits: cast,
+            operand,
+        } = &self.form
+            && *cast >= bits
         {
-            self = self
-                .conversion
-                .take()
-                .expect("outer cast was present")
-                .operand;
+            self = operand.as_ref().clone();
         }
         self
     }
+}
+
+/// Whether a sum, difference or product computed at the signed type `ty`, of
+/// operands that fit in `a` and `b` bits with their signs, may leave it.
+pub(crate) fn overflows(operator: &str, a: u32, b: u32, ty: Int) -> bool {
+    ty.signed
+        && match operator {
+            "+" | "-" => a.max(b) >= ty.bits,
+            "*" => a.saturating_add(b) > ty.bits,
+            _ => false,
+        }
 }
 
 /// How many low bits of `printed` still agree once C converts it to `to`.

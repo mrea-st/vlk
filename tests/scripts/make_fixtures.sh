@@ -12,6 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 ROOT=$(pwd)
+. tests/scripts/case_sources.sh
 OUT=tests/fixtures
 CASES=tests/cases
 
@@ -26,28 +27,13 @@ LLVM18=/usr/lib/llvm-18/bin
 LLVM21=/usr/lib/llvm-21/bin
 LLVM23=/usr/lib/llvm-23/bin
 export PATH="$LLVM18:$PATH"
-for tool in clang clang++ gcc strip ld.lld lld-link ld64.lld llvm-strip llvm-objcopy llvm-lipo rustc go strings uv upx \
+for tool in clang clang++ gcc strip ld.lld wasm-ld lld-link ld64.lld llvm-strip llvm-objcopy llvm-lipo rustc go strings uv upx \
     x86_64-w64-mingw32-gcc i686-w64-mingw32-gcc aarch64-linux-gnu-gcc "$LLVM21/clang" "$LLVM23/clang" /opt/go-newer/bin/go; do
   require "$tool"
 done
 
-# Kept: compilers/, built by make_compiler_fixtures.sh in its own image, and
-# Mach-O executables and libraries linked against the macOS SDK's libraries,
-# built on macOS: the Objective-C fixtures (make_objc_fixtures.sh), the AArch64
-# Rust fixtures (make_arm64_lang_fixtures.sh), the Mach-O type library fixtures
-# (make_type_library_fixtures.sh) and the Mach-O C++ libraries
-# (make_cpp_fixtures.sh).
-mkdir -p target
-kept=target/fixtures-kept
-rm -rf "$kept"
-mkdir -p "$kept/cpp"
-( cd "$OUT"
-  for file in compilers objc_* rust_demo_arm64 rust_probe_arm64 rust_probe_arm64_stripped arm64_lang_toolchain.txt \
-      type_library_arm64 type_library_x86_64 cpp/rtti.debug.dylib cpp/rtti.stripped.dylib; do
-    if [ -e "$file" ]; then mv "$file" "$ROOT/$kept/$file"; fi
-  done )
-rm -rf "$OUT"
-mv "$kept" "$OUT"
+# Nothing is deleted first: the Mach-O executables and libraries linked against
+# the macOS SDK are built on macOS, and compilers/ in an image of its own.
 mkdir -p "$OUT/metrics"
 
 # Build paths must not reach the fixtures.
@@ -181,14 +167,13 @@ done
 # Ground truth for the recovery metrics: each C case linked with debug info,
 # so the DWARF is relocated, and the same executable without symbols or debug
 # info, for both ISAs at -O0 and -O2.
-for source in "$CASES"/c/*.c; do
+for source in $(measured_cases); do
   case=$(basename "$source" .c)
-  case "$case" in pe64 | shared_pointers | crt_windows | frame_bounds | instruction_addresses | type_library*) continue ;; esac
   for isa in aarch64 x86_64; do
     emulation=aarch64elf; [ "$isa" = x86_64 ] && emulation=elf_x86_64
     for opt in O0 O2; do
       base="$OUT/metrics/$case.$isa.$opt"
-      "${CC[@]}" -g "--target=$isa-unknown-linux-gnu" "-$opt" -fno-inline -c "$source" -o "$base.o"
+      "${CC[@]}" -g "--target=$isa-unknown-linux-gnu" "-$opt" -fno-inline -c "${source#"$ROOT"/}" -o "$base.o"
       ld.lld -m "$emulation" --entry=0 --unresolved-symbols=ignore-all -o "$base.debug.elf" "$base.o"
       rm "$base.o"
       llvm-objcopy --strip-all "$base.debug.elf" "$base.stripped.elf"
@@ -198,22 +183,18 @@ done
 
 sh tests/scripts/make_type_library_fixtures.sh linux
 sh tests/scripts/make_com_fixtures.sh
-sh tests/scripts/make_inline_function_fixtures.sh
+sh tests/scripts/make_library_function_fixtures.sh inline_functions
 
 PATH="$LLVM21:$PATH" bash tests/scripts/make_cpp32_fixtures.sh
 PATH="$LLVM21:$PATH" bash tests/scripts/make_chained_fixtures.sh
-PATH="$LLVM21:$PATH" sh tests/scripts/make_string_function_fixtures.sh
+PATH="$LLVM21:$PATH" sh tests/scripts/make_library_function_fixtures.sh string_functions
 PATH="$LLVM21:$PATH" bash tests/scripts/make_upx_fixtures.sh tests/data/upx
 
 PATH="$LLVM23:$PATH" bash tests/scripts/make_i386_fixtures.sh
 PATH="$LLVM23:$PATH" sh tests/scripts/make_source_function_fixtures.sh
 PATH="$LLVM23:$PATH" bash tests/scripts/make_pe_fixtures.sh
 PATH="$LLVM23:$PATH" sh tests/scripts/make_arm32_fixtures.sh
-PATH="$LLVM23:$PATH" sh tests/scripts/make_mips32_fixtures.sh
-PATH="$LLVM23:$PATH" sh tests/scripts/make_mips64_fixtures.sh
-PATH="$LLVM23:$PATH" sh tests/scripts/make_powerpc_fixtures.sh
-PATH="$LLVM23:$PATH" sh tests/scripts/make_powerpc64_fixtures.sh
-PATH="$LLVM23:$PATH" sh tests/scripts/make_riscv64_fixtures.sh
+PATH="$LLVM23:$PATH" sh tests/scripts/make_target_fixtures.sh
 PATH="$LLVM23:$PATH" bash tests/scripts/make_seh_fixtures.sh
 PATH="$LLVM23:$PATH" bash tests/scripts/make_cpp_fixtures.sh
 PATH="$LLVM23:$PATH" sh tests/scripts/make_codeview.sh

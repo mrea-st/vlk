@@ -212,18 +212,15 @@ fn standalone_shapes_require_valid_runtime_types() {
         for (index, field) in fields.iter().enumerate() {
             let mut ir = FunctionIr::single_block(
                 Isa::X86_64,
-                vec![Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(Expr::bin(
-                            BinOp::Add,
-                            Expr::reg(7, 64),
-                            Expr::Const(index as u64 * 8),
-                        )),
-                        width: 8,
-                        signed: false,
-                    },
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::Load {
+                    addr: Box::new(Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(7, 64),
+                        Expr::Const(index as u64 * 8),
+                    )),
+                    width: 8,
+                    signed: false,
+                })],
             );
             ir.name = Some("read_value".into());
             ir.ret_type = CType::U64;
@@ -288,14 +285,11 @@ fn printed_shapes_and_record_layout_compile_with_exact_offsets() {
     let layout = reader.structure(0x1000).unwrap();
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(56))),
-                width: 8,
-                signed: false,
-            },
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Load {
+            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(56))),
+            width: 8,
+            signed: false,
+        })],
     );
     ir.name = Some("record_count".into());
     ir.ret_type = CType::U64;

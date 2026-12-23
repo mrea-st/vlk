@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
@@ -98,33 +98,14 @@ pub fn name_hints(strings: &[String]) -> Vec<String> {
 }
 
 pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
-    let image = &program.image;
+    let image = program.image();
     let relocated = relocated_constants(ir, program);
     let address = |value: u64| value > SMALL_CONSTANT || relocated.contains(&value);
     let mut candidates = Vec::new();
     for block in &ir.blocks {
         for stmt in &block.stmts {
-            match stmt {
-                Stmt::Assign { value, .. } => expr_constants(value, &address, &mut candidates),
-                Stmt::Store { addr, value, .. } => {
-                    expr_constants(addr, &address, &mut candidates);
-                    expr_constants(value, &address, &mut candidates);
-                }
-                Stmt::Brif { lhs, rhs, .. } => {
-                    expr_constants(lhs, &address, &mut candidates);
-                    expr_constants(rhs, &address, &mut candidates);
-                }
-                Stmt::Ret { value, .. } => expr_constants(value, &address, &mut candidates),
-                Stmt::BrIndirect { target, .. } => {
-                    expr_constants(target, &address, &mut candidates)
-                }
-                Stmt::Switch { index, .. } => expr_constants(index, &address, &mut candidates),
-                Stmt::Call { .. } => {
-                    for value in stmt.operands() {
-                        expr_constants(value, &address, &mut candidates);
-                    }
-                }
-                _ => {}
+            for operand in stmt.operands() {
+                expr_constants(operand, &address, &mut candidates);
             }
         }
     }
@@ -203,12 +184,12 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
                 .map(move |(index, stmt)| (block, index, stmt))
         });
     for (block, index, stmt) in calls {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             args: Some(args),
             target,
             through,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             continue;
         };
@@ -300,11 +281,7 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
                     vlk_prototypes::prototypes::import_name(image, through).is_some()
                 }) || target
                     .and_then(|target| image.functions.get(&target))
-                    .is_some_and(|function| {
-                        function
-                            .sources
-                            .contains(&vlk_loader::loader::NameSource::Plt)
-                    }))
+                    .is_some_and(|function| function.is_import_stub()))
         });
         for (position, pair) in args.windows(2).enumerate() {
             if c_string(position) {
@@ -338,14 +315,14 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
                 .map(move |(index, stmt)| (block, index, stmt))
         });
     for (block, index, stmt) in returns {
-        let Stmt::Ret {
+        let StmtKind::Ret {
             value:
                 Expr::Apply {
                     op: vlk_ir::ir::Operation::Results,
                     args,
                 },
             ..
-        } = stmt
+        } = &stmt.kind
         else {
             continue;
         };
@@ -371,7 +348,7 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
 /// The small constants of `ir` that are addresses, as relocations put them into the code
 /// of an object. One that an instruction without a relocation holds as well stays a number.
 fn relocated_constants(ir: &FunctionIr, program: &Program) -> FxHashSet<u64> {
-    let image = &program.image;
+    let image = program.image();
     let mut constants = FxHashSet::default();
     if image.relocated_addresses.is_empty() && image.relocated_distances.is_empty() {
         return constants;
@@ -419,7 +396,7 @@ fn relocated_constants(ir: &FunctionIr, program: &Program) -> FxHashSet<u64> {
             if image.relocated_addresses.contains_key(&word) {
                 relocated.insert(at);
             } else if image.relocated_distances.contains(&word)
-                && let Stmt::Assign { dest, .. } = stmt
+                && let StmtKind::Assign { dest, .. } = &stmt.kind
                 && let Some(distance) = image.read_vaddr(word, 4)
             {
                 distances.push((dest.index, image.value(distance)));
@@ -465,7 +442,7 @@ fn relocated_constants(ir: &FunctionIr, program: &Program) -> FxHashSet<u64> {
 /// page an `AArch64` instruction could address: the instructions of the object hold or
 /// compute them, where no relocation puts an address.
 pub fn numbers(ir: &FunctionIr, program: &Program) -> Option<BTreeSet<u64>> {
-    let image = &program.image;
+    let image = program.image();
     if !image.relocatable {
         return None;
     }
@@ -532,7 +509,7 @@ fn follow_numbers(
     candidates: &[u64],
     found: &mut Vec<u64>,
 ) {
-    let image = &program.image;
+    let image = program.image();
     let arm = image.isa == vlk_base::target::Isa::Arm32;
     // ARM code is decoded by the mode its address is in, and says where it reads the
     // program counter.
@@ -580,11 +557,13 @@ fn follow_numbers(
             expr_constants(value, &|_| true, &mut constants);
         }
         let relative = counters.iter().any(|counter| constants.contains(counter));
-        let computed = match stmt {
-            Stmt::Assign { value, .. } if literal.is_none() && fields.is_empty() && !relative => {
+        let computed = match &stmt.kind {
+            StmtKind::Assign { value, .. }
+                if literal.is_none() && fields.is_empty() && !relative =>
+            {
                 vlk_ir::ir::semantics::evaluate(value, &|register| known.get(&register).copied())
             }
-            Stmt::Assign { .. } => word,
+            StmtKind::Assign { .. } => word,
             _ => None,
         };
         if literal.is_none() && !relative {
@@ -594,7 +573,14 @@ fn follow_numbers(
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
             known.remove(&register);
         });
-        if let (Stmt::Assign { dest, .. }, Some(value)) = (stmt, computed) {
+        if let (
+            Stmt {
+                kind: StmtKind::Assign { dest, .. },
+                ..
+            },
+            Some(value),
+        ) = (stmt, computed)
+        {
             known.insert(dest.index, value);
         }
     }
@@ -816,12 +802,12 @@ fn reaching_pairs(
 /// What the last write to `register` among `stmts` leaves in it: `None`
 /// without a write, `Some(None)` when that write is not a constant.
 fn last_constant(stmts: &[Stmt], register: u16) -> Option<Option<u64>> {
-    stmts.iter().rev().find_map(|stmt| match stmt {
-        Stmt::Assign { dest, value, .. } if dest.index == register => Some(match value {
+    stmts.iter().rev().find_map(|stmt| match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } if dest.index == register => Some(match value {
             Expr::Const(value) => Some(*value),
             _ => None,
         }),
-        Stmt::Call { .. }
+        StmtKind::Call(_)
             if stmt.call_clobbers().contains(&register)
                 || stmt
                     .call_outputs()
@@ -830,7 +816,7 @@ fn last_constant(stmts: &[Stmt], register: u16) -> Option<Option<u64>> {
         {
             Some(None)
         }
-        Stmt::Machine { .. } | Stmt::Unsupported { .. } => Some(None),
+        StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => Some(None),
         _ => None,
     })
 }
@@ -880,33 +866,13 @@ fn sized_string(
 }
 
 fn expr_constants(expr: &Expr, address: &impl Fn(u64) -> bool, out: &mut Vec<u64>) {
-    match expr {
-        Expr::Reg { .. } => {}
-        Expr::Const(value) if address(*value) => out.push(*value),
-        Expr::Const(_) => {}
-        Expr::Bin { lhs, rhs, .. } => {
-            expr_constants(lhs, address, out);
-            expr_constants(rhs, address, out);
-        }
-        Expr::Load { addr, .. } => expr_constants(addr, address, out),
-        Expr::SignExtend { value, .. } => expr_constants(value, address, out),
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
-            expr_constants(lhs, address, out);
-            expr_constants(rhs, address, out);
-            expr_constants(then, address, out);
-            expr_constants(els, address, out);
-        }
-        Expr::Apply { args, .. } => {
-            for arg in args {
-                expr_constants(arg, address, out);
-            }
-        }
+    if let Expr::Const(value) = expr
+        && address(*value)
+    {
+        out.push(*value);
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        expr_constants(child, address, out);
     }
 }
 
@@ -975,24 +941,18 @@ mod tests {
     }
 
     fn call(target: u64, args: Vec<Expr>) -> Stmt {
-        Stmt::Call {
-            kind: CallKind::Invoke,
-            target: Some(target),
-            through: None,
-            convention: Convention::SysV,
-            args: Some(args),
-            floats_named: false,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            clobbers: None,
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
+        Stmt {
             at: None,
+            kind: StmtKind::Call(Call {
+                target: Some(target),
+                args: Some(args),
+                outputs: vlk_ir::ir::fallback_call_outputs(
+                    Convention::SysV,
+                    vlk_base::target::Isa::X86_64,
+                    None,
+                ),
+                ..Call::new(CallKind::Invoke, Convention::SysV)
+            }),
         }
     }
 
@@ -1008,36 +968,32 @@ mod tests {
     fn a_length_chosen_with_its_pointer_names_that_many_bytes() {
         let data = 0x20000;
         let program = program(data);
-        let assign = |register: u16, value: u64| Stmt::Assign {
-            at: None,
-            dest: vlk_ir::ir::RegRef {
-                index: register,
-                width: 8,
-            },
-            value: Expr::Const(value),
+        let assign = |register: u16, value: u64| {
+            Stmt::assign(
+                vlk_ir::ir::RegRef {
+                    index: register,
+                    width: 8,
+                },
+                Expr::Const(value),
+            )
         };
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
         ir.blocks = vec![
             vlk_ir::ir::Block {
                 start: 0,
-                stmts: vec![Stmt::Brif {
+                stmts: vec![Stmt {
                     at: None,
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(0, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
+                    kind: StmtKind::Brif {
+                        cond: vlk_ir::ir::Cond::Eq,
+                        lhs: Expr::reg(0, 64),
+                        rhs: Expr::Const(0),
+                        target: 0x20,
+                    },
                 }],
             },
             vlk_ir::ir::Block {
                 start: 0x10,
-                stmts: vec![
-                    assign(17, data),
-                    assign(18, 5),
-                    Stmt::Br {
-                        at: None,
-                        target: Some(0x30),
-                    },
-                ],
+                stmts: vec![assign(17, data), assign(18, 5), Stmt::branch(0x30)],
             },
             vlk_ir::ir::Block {
                 start: 0x20,
@@ -1047,10 +1003,7 @@ mod tests {
                 start: 0x30,
                 stmts: vec![
                     call(INTERNAL, vec![Expr::reg(17, 64), Expr::reg(18, 64)]),
-                    Stmt::Ret {
-                        at: None,
-                        value: Expr::Const(0),
-                    },
+                    Stmt::ret(Expr::Const(0)),
                 ],
             },
         ];
@@ -1083,7 +1036,7 @@ mod tests {
     fn in_language(data: u64, language: vlk_loader::loader::language::Language) -> Program {
         let program = program(data);
         program
-            .image
+            .image()
             .languages
             .set(vlk_loader::loader::language::Languages::uniform(language))
             .unwrap();
@@ -1091,14 +1044,13 @@ mod tests {
     }
 
     fn assign(value: u64) -> Stmt {
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: 0,
                 width: 64,
             },
-            value: Expr::Const(value),
-            at: None,
-        }
+            Expr::Const(value),
+        )
     }
 
     /// The read-only text from `RODATA` at each address.
@@ -1337,13 +1289,10 @@ mod tests {
     }
 
     fn returned(data: u64, length: u64) -> Stmt {
-        Stmt::Ret {
-            at: None,
-            value: Expr::Apply {
-                op: vlk_ir::ir::Operation::Results,
-                args: vec![Expr::Const(data), Expr::Const(length)],
-            },
-        }
+        Stmt::ret(Expr::Apply {
+            op: vlk_ir::ir::Operation::Results,
+            args: vec![Expr::Const(data), Expr::Const(length)],
+        })
     }
 
     /// A program whose data holds, at the returned address, a pointer to
@@ -1357,7 +1306,7 @@ mod tests {
         let mut words = data.to_le_bytes().to_vec();
         words.extend_from_slice(&length.to_le_bytes());
         let mut program = program_with(data, &words);
-        program.image.sections.push(Section {
+        program.image_mut().sections.push(Section {
             name: ".data.rel.ro".to_owned(),
             vaddr: header,
             size: 16,
@@ -1368,7 +1317,7 @@ mod tests {
             read_only: true,
         });
         program
-            .image
+            .image()
             .languages
             .set(vlk_loader::loader::language::Languages::uniform(language))
             .unwrap();

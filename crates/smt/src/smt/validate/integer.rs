@@ -347,7 +347,7 @@ impl Translation {
     /// An extraction or extension of the constant `value`, so a product
     /// with it stays linear; the same for the bits that may be one.
     fn folded(op: &str, indices: &[u32], value: u128, width: u32, result: u32) -> Option<u128> {
-        if result > WIDEST {
+        if width.max(result) > WIDEST {
             return None;
         }
         match (op, indices) {
@@ -474,6 +474,24 @@ impl Translation {
                     term.ones = then.ones | otherwise.ones;
                     term
                 })
+            }
+            "concat" => {
+                let [upper, lower] = terms else {
+                    return None;
+                };
+                let (Sort::Bits(high), Sort::Bits(low)) = (upper.sort, lower.sort) else {
+                    return None;
+                };
+                let ones = if high + low <= WIDEST {
+                    upper.ones << low | lower.ones
+                } else {
+                    u128::MAX
+                };
+                Some(Self::bits_with(
+                    format!("(+ (* {} {}) {})", upper.text, power(low), lower.text),
+                    high + low,
+                    ones,
+                ))
             }
             _ => {
                 if let Some(Symbol::Function(parameters, result)) = self.symbols.get(op) {
@@ -687,24 +705,6 @@ impl Translation {
                     format!("(- {dividend} (* {signed_divisor} {quotient}))")
                 };
                 Some(Self::bits(modulo(&result, width), width))
-            }
-            "concat" if terms.len() == 2 => {
-                let Sort::Bits(low) = terms[1].sort else {
-                    return None;
-                };
-                let Sort::Bits(high) = terms[0].sort else {
-                    return None;
-                };
-                let ones = if high + low <= WIDEST {
-                    terms[0].ones << low | terms[1].ones
-                } else {
-                    u128::MAX
-                };
-                Some(Self::bits_with(
-                    format!("(+ (* {} {}) {})", texts[0], power(low), texts[1]),
-                    high + low,
-                    ones,
-                ))
             }
             _ => None,
         }

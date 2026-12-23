@@ -8,7 +8,7 @@
 
 use rustc_hash::FxHashMap;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::EntryAlignment;
 
 /// The alignment compilers keep where they keep more than a word: the
@@ -33,7 +33,7 @@ pub(super) fn choose_alignment(ir: &mut FunctionIr) {
     let (Some(rounded), None) = (roundings.next(), roundings.next()) else {
         return;
     };
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     if unobserved(&ir.blocks, &successors, sp, rounded) {
         ir.entry_alignment = Some(CHOSEN);
     }
@@ -41,7 +41,7 @@ pub(super) fn choose_alignment(ir: &mut FunctionIr) {
 
 /// The multiple `stmt` rounds the stack pointer down to.
 fn rounding(stmt: &Stmt, sp: u16) -> Option<u32> {
-    let Stmt::Assign { dest, value, .. } = stmt else {
+    let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
     let mut value = value;
@@ -238,18 +238,30 @@ impl Follow {
     fn step(&mut self, stmt: &Stmt, registers: &mut Registers) -> Option<()> {
         let mut assigned = None;
         match stmt {
-            Stmt::Assign { dest, .. } if rounding(stmt, self.sp).is_some() => {
+            Stmt {
+                kind: StmtKind::Assign { dest, .. },
+                ..
+            } if rounding(stmt, self.sp).is_some() => {
                 assigned = Some((dest.index, Held::Rounded(Some(0))));
             }
-            Stmt::Assign { dest, value, .. } => {
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            } => {
                 assigned = Some((dest.index, self.value(value, registers)?));
             }
-            Stmt::Store { addr, value, .. } => {
+            Stmt {
+                kind: StmtKind::Store { addr, value, .. },
+                ..
+            } => {
                 let address = self.value(addr, registers)?;
                 let value = self.value(value, registers)?;
                 self.saved.store(address, value);
             }
-            Stmt::Brif { lhs, rhs, .. } => {
+            Stmt {
+                kind: StmtKind::Brif { lhs, rhs, .. },
+                ..
+            } => {
                 if !self
                     .value(lhs, registers)?
                     .comparable(self.value(rhs, registers)?)
@@ -257,12 +269,18 @@ impl Follow {
                     return None;
                 }
             }
-            Stmt::Call { through, args, .. } => {
+            Stmt {
+                kind: StmtKind::Call(Call { through, args, .. }),
+                ..
+            } => {
                 for value in through.iter().chain(args.iter().flatten()) {
                     self.value(value, registers)?;
                 }
             }
-            Stmt::Ret { value, .. } => {
+            Stmt {
+                kind: StmtKind::Ret { value, .. },
+                ..
+            } => {
                 self.value(value, registers)?;
             }
             other => {

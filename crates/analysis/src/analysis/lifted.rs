@@ -2,15 +2,15 @@ use rustc_hash::FxHashSet;
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, FunctionIr, Operation, Stmt};
-use vlk_loader::loader::{Function, Image, NameSource};
+use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
+use vlk_loader::loader::{Function, Image};
 use vlk_program::program::Program;
 use vlk_types::types::{
     AbiLocation, CType, Passing, Precision, SignatureAbi, StackParam, Structure, ValueAbi,
 };
 
 use super::dead_code::drop_unreached;
-use super::exceptions::{exception_starts, receive_exceptions};
+use super::exceptions::{exception_starts, receive_exceptions, split_at_unwinding_calls};
 use super::float_result::{float_result_of, float_return_slot};
 use super::go_entry::{drop_stack_growth_check, initialize_go_registers};
 use super::mips_calls::keep_registers_read_after_calls;
@@ -29,7 +29,7 @@ pub(super) struct Lifted {
 pub fn absorb_jump_table_cases(program: &mut Program) {
     for _ in 0..4 {
         let functions: Vec<_> = program
-            .image
+            .image()
             .functions
             .values()
             .filter(|function| {
@@ -44,7 +44,7 @@ pub fn absorb_jump_table_cases(program: &mut Program) {
             // Function extents are still settling, so no callee is summarized yet.
             let Ok(blocks) =
                 lift::lift_with(program, function.addr, size, &FxHashSet::default(), &|_| {
-                    vlk_loader::loader::Summary::default()
+                    vlk_program::program::Summary::default()
                 })
             else {
                 return cases;
@@ -64,18 +64,19 @@ pub fn absorb_jump_table_cases(program: &mut Program) {
         for found in found {
             cases.extend(found);
         }
-        if !program
-            .image
-            .drop_scanned_starts(&cases, crate::lift::scan(program.image.isa))
-        {
+        let (dropped, _) = program.rename(|image| {
+            let scan = crate::lift::scan(image.isa);
+            image.drop_scanned_starts(&cases, scan)
+        });
+        if !dropped {
             return;
         }
     }
 }
 
 pub(super) fn stack_results(program: &Program, addr: u64) -> Vec<vlk_ir::ir::Expr> {
-    let image = &program.image;
-    let convention = crate::lift::convention_of(image, addr);
+    let image = program.image();
+    let convention = crate::lift::convention_of(program, addr);
     let Some(start) = convention.stack_arguments() else {
         return Vec::new();
     };
@@ -110,7 +111,11 @@ pub(super) fn tail_calls_through_pointers(
         if switched.contains(&block.start) || height.is_some_and(|height| height != 0) {
             continue;
         }
-        let Some(Stmt::BrIndirect { target, .. }) = block.stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::BrIndirect { target, .. },
+            ..
+        }) = block.stmts.last()
+        else {
             continue;
         };
         // A copy of such a register is one too, as an argument moved aside
@@ -130,8 +135,8 @@ pub(super) fn tail_calls_through_pointers(
                     copied = lhs;
                 }
                 Expr::Reg { index, .. } => {
-                    match earlier.find_map(|stmt| match stmt {
-                        Stmt::Assign { dest, value, .. } if dest.index == *index => Some(value),
+                    match earlier.find_map(|stmt| match &stmt.kind {
+                        StmtKind::Assign { dest, value, .. } if dest.index == *index => Some(value),
                         _ => None,
                     }) {
                         None => break true,
@@ -146,25 +151,17 @@ pub(super) fn tail_calls_through_pointers(
         }
         let through = target.clone();
         let at = block.stmts.pop().and_then(|stmt| stmt.origin());
-        block.stmts.push(Stmt::Call {
-            kind: vlk_types::types::CallKind::Tail,
-            target: None,
-            through: Some(through),
-            convention,
-            args: None,
-            floats_named: false,
-            clobbers: None,
-            outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, None),
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
+        block.stmts.push(Stmt {
             at,
+            kind: StmtKind::Call(Call {
+                through: Some(through),
+                outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, None),
+                ..Call::new(vlk_types::types::CallKind::Tail, convention)
+            }),
         });
-        block.stmts.push(Stmt::Ret {
-            value: crate::lift::returned(image.isa),
-            at: None,
-        });
+        block
+            .stmts
+            .push(Stmt::ret(crate::lift::returned(image.isa)));
     }
 }
 
@@ -175,7 +172,7 @@ pub(super) fn recover_tables(
     blocks: &mut [vlk_ir::ir::Block],
     extent: std::ops::Range<u64>,
 ) -> Vec<jump_table::Recovered> {
-    let image = &program.image;
+    let image = program.image();
     let mut tables = jump_table::recover(blocks, program, extent.clone());
     if image.isa.mips() {
         for _ in 0..4 {
@@ -230,7 +227,7 @@ pub(super) fn tables_of<E>(
 
 pub(super) fn set_returns(blocks: &mut [Block], returned: &Expr) {
     for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        if let Stmt::Ret { value, .. } = stmt {
+        if let StmtKind::Ret { value, .. } = &mut stmt.kind {
             *value = returned.clone();
         }
     }
@@ -251,7 +248,7 @@ fn settle_register_return(
     stack_results: bool,
     abi: vlk_base::target::FloatAbi,
 ) -> RegisterReturn {
-    let image = &program.image;
+    let image = program.image();
     let declared_bits = declared.map(|ty| lift::pairs32::passed_as(ty, abi));
     if vlk_arch::arch::register_pairs(image.isa)
         && declared_bits.as_ref().is_some_and(lift::pairs32::wide)
@@ -269,7 +266,7 @@ fn settle_register_return(
     if x87.is_none() {
         // What the x87 stack holds is no result of this function.
         for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt::Ret { value, .. } = stmt
+            if let StmtKind::Ret { value, .. } = &mut stmt.kind
                 && x87_result::returns_extended(value)
             {
                 *value = lift::returned(image.isa);
@@ -314,7 +311,7 @@ fn settle_register_return(
         && float.is_none()
         && !stack_results
         && further == 0
-        && !function.sources.contains(&NameSource::Plt)
+        && !function.is_import_stub()
         && match listed {
             Some(results) => results == 0,
             None => {
@@ -322,7 +319,7 @@ fn settle_register_return(
                     program,
                     function.addr,
                     blocks,
-                    lift::convention_of(image, function.addr),
+                    lift::convention_of(program, function.addr),
                 ) || results::ignored_by_callers(program, function.addr)
             }
         };
@@ -357,7 +354,7 @@ fn settle_register_return(
             .map(|register| Expr::reg(*register, 64))
             .collect();
         for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt::Ret { value, .. } = stmt
+            if let StmtKind::Ret { value, .. } = &mut stmt.kind
                 && matches!(value, Expr::Reg { .. })
             {
                 *value = Expr::Apply {
@@ -382,7 +379,7 @@ fn declared_return(binding: &SignatureAbi) -> Option<Expr> {
                 .iter()
                 .map(|piece| match piece.location {
                     AbiLocation::Register(register) => Some(lift::pairs32::result_register(
-                        binding.profile,
+                        binding.convention,
                         register,
                         piece.bytes,
                     )),
@@ -404,13 +401,14 @@ fn declared_return(binding: &SignatureAbi) -> Option<Expr> {
 }
 
 fn recover_signature(
-    image: &Image,
+    program: &Program,
     function: &Function,
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
 ) -> signature::Signature {
+    let image = program.image();
     let mut signature = signature::recover_for(
-        image,
+        program,
         function,
         blocks,
         landing_pads,
@@ -419,7 +417,7 @@ fn recover_signature(
     // Go lists the registers that pass a function's arguments: one read
     // past them, as one handed on to a callee is, is no parameter.
     if let Some(listed) = vlk_loader::loader::go::argument_registers(image, function.addr) {
-        let arguments = lift::convention_of(image, function.addr).arguments();
+        let arguments = lift::convention_of(program, function.addr).arguments();
         signature.params.retain(|param| {
             param.name == "closure"
                 || arguments
@@ -615,8 +613,60 @@ fn add_indirect_result_parameter(ir: &mut FunctionIr) {
     }
 }
 
+/// A word of a declared result that is a declared argument the code leaves
+/// in its register is a parameter, though nothing else reads it.
+fn add_returned_parameters(ir: &mut FunctionIr) {
+    let Some(Ok(binding)) = ir
+        .declared_signature
+        .as_ref()
+        .map(|signature| &signature.abi)
+    else {
+        return;
+    };
+    if binding.convention == vlk_types::types::Convention::Aapcs32 {
+        return;
+    }
+    fn registers(value: &ValueAbi) -> Vec<u16> {
+        let Passing::Direct(pieces) = &value.passing else {
+            return Vec::new();
+        };
+        pieces
+            .iter()
+            .filter_map(|piece| match piece.location {
+                AbiLocation::Register(register) => Some(register),
+                AbiLocation::Stack(_) => None,
+            })
+            .collect()
+    }
+    let returned: Vec<u16> = binding.result.iter().flat_map(registers).collect();
+    let passed: Vec<u16> = binding.arguments.iter().flat_map(registers).collect();
+    let order = |register: u16| passed.iter().position(|passed| *passed == register);
+    for &register in returned.iter().filter(|register| passed.contains(register)) {
+        if ir.params.iter().any(|param| param.index == register) {
+            continue;
+        }
+        let at = ir
+            .params
+            .iter()
+            .position(|param| order(param.index) > order(register))
+            .unwrap_or(ir.params.len());
+        let name = (0..)
+            .map(|position| format!("a{position}"))
+            .find(|name| ir.params.iter().all(|param| param.name != *name))
+            .expect("a free name");
+        ir.params.insert(
+            at,
+            vlk_types::types::Param {
+                index: register,
+                name,
+                ty: CType::U64,
+            },
+        );
+    }
+}
+
 pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Lifted, LiftError> {
-    let image = &program.image;
+    let image = program.image();
     let size = function.size.unwrap_or(UNKNOWN_SIZE);
     let extent = function.addr..function.addr.saturating_add(size);
     let landing_pads = image.landing_pads_of(extent.clone());
@@ -636,10 +686,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     receive_exceptions(&mut blocks, &pads, image.isa);
     if !landing_pads.is_empty() {
         for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt::Call {
+            if let Stmt {
                 at: Some(at),
-                pushed_args,
-                ..
+                kind: StmtKind::Call(Call { pushed_args, .. }),
             } = stmt
             {
                 *pushed_args = image.arguments_pushed_at(*at);
@@ -669,8 +718,8 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     // A runtime function's known declaration says what it returns, Go's
     // as the runtime of the image passes it.
     let runtime = if go {
-        go_types::runtime(image, function.addr)
-    } else if types.is_none() && !function.sources.contains(&NameSource::Plt) {
+        go_types::runtime(program, function.addr)
+    } else if types.is_none() && !function.is_import_stub() {
         function
             .name
             .as_deref()
@@ -706,7 +755,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     );
     // The ARM standard's scalar results are settled above.
     if let Some(Ok(binding)) = declared_signature.as_ref().map(|signature| &signature.abi)
-        && (binding.profile != vlk_types::types::AbiProfile::Aapcs32
+        && (binding.convention != vlk_types::types::Convention::Aapcs32
             || binding.result.as_ref().is_some_and(|value| value.aggregate))
         && let Some(returned) = declared_return(binding)
     {
@@ -715,16 +764,16 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     jump_table::apply(&mut blocks, &tables);
     jump_table::drop_data(&mut blocks, &tables, &landing_pads);
     if matches!(image.isa, Isa::I386 | Isa::X86_64) {
-        lift::drop_unread_x87(&mut blocks);
+        crate::passes::x87::drop_unread(&mut blocks);
     }
     // Code no path reaches, through the calls' landing pads too, is dead; so is
     // a linkage stub's code for binding its import on first use. Exception
     // handlers other than landing pads enter code no modeled edge reaches.
-    if go || image.exception_handlers.is_empty() || function.sources.contains(&NameSource::Plt) {
+    if go || image.exception_handlers.is_empty() || function.is_import_stub() {
         drop_unreached(&mut blocks, &landing_pads);
     }
     super::import_arguments::hand_on(program, &mut blocks);
-    let mut signature = recover_signature(image, function, &blocks, &landing_pads);
+    let mut signature = recover_signature(program, function, &blocks, &landing_pads);
     // Go's runtime metadata types its arguments.
     if !go {
         signature::hand_on_pointers(&blocks, image.isa, &mut signature.params, &|target| {
@@ -752,8 +801,8 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     let (stack_params, structures) = stack_parameters(&signature, function, image);
     let mut ir = FunctionIr {
         isa: image.isa,
-        convention: lift::convention_of(image, function.addr),
-        stack_removed: lift::callee_cleanup(image, function.addr),
+        convention: lift::convention_of(program, function.addr),
+        stack_removed: lift::callee_cleanup(program, function.addr),
         params: signature.params,
         declared_signature,
         stack_params,
@@ -774,13 +823,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         variadic: false,
         ret_type: match float_return {
             _ if ignored => CType::Void,
-            Some(precision) => CType::Named(
-                match precision {
-                    Precision::Single => "float",
-                    Precision::Double => "double",
-                }
-                .to_owned(),
-            ),
+            Some(precision) => CType::Named(precision.name().to_owned()),
             None if extended => CType::Named("long double".to_owned()),
             None => inferred.map_or(signature.ret, |(_, ret)| ret),
         },
@@ -799,7 +842,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         saved_slots: Vec::new(),
         slot_types: Default::default(),
         frame_bottom: 0,
-        entry_alignment: entry_alignment(image, function.addr),
+        entry_alignment: entry_alignment(program, function.addr),
         entry_extensions: Default::default(),
         result_extensions: Default::default(),
         callee_signatures: Default::default(),
@@ -817,6 +860,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         callee_floats: Default::default(),
         callee_float_bits: Default::default(),
         undecided_calls: Default::default(),
+        double_arguments: Default::default(),
         value_types: std::collections::BTreeMap::new(),
         variable_registers: std::collections::BTreeMap::new(),
         frame_objects: Default::default(),
@@ -830,12 +874,13 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     super::realigned::choose_alignment(&mut ir);
     super::extensions::narrow_stack_reads(image, &mut ir);
     add_indirect_result_parameter(&mut ir);
-    go_types::apply_runtime_signature(&mut ir, image);
+    add_returned_parameters(&mut ir);
+    go_types::apply_runtime_signature(&mut ir, program);
     // Its callers take what a runtime function returns from its known
     // declaration; so does its definition.
     if !go
         && ir.declared_signature.is_none()
-        && !function.sources.contains(&NameSource::Plt)
+        && !function.is_import_stub()
         && let Some(prototype) = function
             .name
             .as_deref()
@@ -843,6 +888,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     {
         ir.ret_type = prototype.ret.clone();
     }
+    split_at_unwinding_calls(&mut ir);
     Ok(Lifted {
         ir,
         estimated_tables: tables.iter().any(|table| table.estimated),
@@ -853,9 +899,10 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
 /// The kernel enters an ELF entry point with the stack pointer at the argument count,
 /// which the x86-64 ABI aligns to 16 bytes.
 pub(super) fn entry_alignment(
-    image: &vlk_loader::loader::Image,
+    program: &Program,
     addr: u64,
 ) -> Option<vlk_types::types::EntryAlignment> {
+    let image = program.image();
     use vlk_base::target::{Format, Isa};
     if image.entry == Some(addr) {
         match image.format {
@@ -869,5 +916,5 @@ pub(super) fn entry_alignment(
             _ => {}
         }
     }
-    crate::lift::convention_of(image, addr).entry_alignment()
+    crate::lift::convention_of(program, addr).entry_alignment()
 }

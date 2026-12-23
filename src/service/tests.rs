@@ -80,18 +80,22 @@ fn exact_names_prefer_definitions_over_linkage_stubs() {
     stub.sources = vec![loader::NameSource::Plt];
     binary
         .program
-        .image
+        .image_mut()
         .functions
         .insert(stub.addr, stub.clone());
     assert_eq!(binary.find("pair_sum").unwrap().addr, definition.addr);
-    binary.program.image.functions.remove(&definition.addr);
+    binary
+        .program
+        .image_mut()
+        .functions
+        .remove(&definition.addr);
     assert_eq!(binary.find("pair_sum").unwrap().addr, stub.addr);
 }
 
 #[test]
 fn shared_layouts_do_not_depend_on_request_order() {
     let mut forward = fixture("cpp_virtual_x64.elf");
-    let addresses: Vec<_> = forward.program.image.functions.keys().copied().collect();
+    let addresses: Vec<_> = forward.program.image().functions.keys().copied().collect();
     let mut expected = FxHashMap::default();
     for addr in &addresses {
         expected.insert(*addr, forward.decompile(*addr, None, None).unwrap());
@@ -174,7 +178,7 @@ fn short_unnamed_functions_do_not_load_default_signatures() {
     let mut eager = fixture("pe64.exe");
     let result = eager
         .apply_signatures(
-            sigs::bundled_for_isa(eager.program.image.isa),
+            crate::sigs::bundled(eager.program.image().isa),
             None,
             MatchScope::Unnamed,
         )
@@ -195,7 +199,7 @@ fn single_function_analysis_is_bounded_and_reused() {
     assert!(
         binary
             .program
-            .image
+            .image()
             .functions
             .values()
             .all(|function| function.name.is_some()
@@ -205,7 +209,7 @@ fn single_function_analysis_is_bounded_and_reused() {
     assert!(
         binary
             .program
-            .image
+            .image()
             .functions
             .values()
             .all(|function| function.library.is_none())
@@ -269,13 +273,10 @@ fn decompile_keeps_dependencies_from_cached_analysis() {
     let addr = binary.find("smod3x").expect("fixture function").addr;
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt::Ret {
-            value: Expr::Reg {
-                index: crate::arch::x86::FS_BASE,
-                width: 64,
-            },
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Reg {
+            index: crate::arch::x86::FS_BASE,
+            width: 64,
+        })],
     );
     ir.addr = addr;
     ir.ret_type = CType::U64;
@@ -321,7 +322,7 @@ fn an_analysis_read_back_from_its_bytes_renders_as_it_did() {
                 .code
         };
         let mut compared = 0;
-        for function in binary.program.image.functions.values() {
+        for function in binary.program.image().functions.values() {
             let Ok(analysis) = analysis::analyze(&binary.program, function, None) else {
                 continue;
             };
@@ -354,7 +355,7 @@ fn a_binary_opened_again_without_a_cache_shares_the_structures_shared_before() {
 fn an_interrupted_sharing_pass_keeps_no_structures_and_a_retry_goes_on_from_it() {
     let mut binary = fixture("cpp_demo.o");
     let mut expected = Vec::new();
-    for function in binary.program.image.functions.values() {
+    for function in binary.program.image().functions.values() {
         if let Ok(analysis) = analysis::analyze(&binary.program, function, None) {
             expected.push(analysis::shared_structures::Summary::of(
                 &analysis.ir,

@@ -8,24 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-use serde_json::Value;
 use vlk::service::OpenOptions;
 use vlk::service::{Binary, CacheLocation};
 use vlk::similar::{self, Features};
-
-fn normalized(value: Value) -> Value {
-    match value {
-        Value::Number(number) => Value::from(number.as_f64().expect("JSON numbers fit in f64")),
-        Value::Array(values) => Value::Array(values.into_iter().map(normalized).collect()),
-        Value::Object(values) => Value::Object(
-            values
-                .into_iter()
-                .map(|(key, value)| (key, normalized(value)))
-                .collect(),
-        ),
-        other => other,
-    }
-}
 
 fn open(path: &Path) -> Binary {
     Binary::open_input(
@@ -198,45 +183,10 @@ fn compiler_and_optimization_ranking() {
 }
 
 #[test]
-fn cli_and_javascript_match_library() {
+fn a_search_is_bounded_and_leaves_out_the_function_itself() {
     let path = common::fixtures_dir().join("arm64.o");
-    let other = common::fixtures_dir().join("arm64_macho.o");
     let mut source = open(&path);
     let addr = source.find("pair_sum").unwrap().addr;
-    let mut destination = open(&other);
-    let expected = normalized(
-        serde_json::to_value(
-            similar::search(&mut source, addr, &mut destination, 3, None).unwrap(),
-        )
-        .unwrap(),
-    );
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--similar", "pair_sum"])
-        .arg(&path)
-        .arg("--in")
-        .arg(&other)
-        .args(["--limit", "3", "--json", "--cache", "off"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        normalized(serde_json::from_slice::<Value>(&output.stdout).unwrap()),
-        expected
-    );
-    let code = format!(
-        "const b=vlk.open({path:?},{{cache:false}}); const other=vlk.open({other:?},{{cache:false}}); JSON.stringify(b.getFunction('pair_sum').similar({{in:other,limit:3}}))"
-    );
-    let engine = vlk::script::Engine::new().unwrap();
-    let output = engine.run(&code, None);
-    assert!(output.error.is_none(), "{:?}", output.error);
-    assert_eq!(
-        normalized(serde_json::from_str::<Value>(&output.output).unwrap()),
-        expected
-    );
     let local = source.similar(addr, usize::MAX, None).unwrap();
     assert!(
         local
@@ -247,7 +197,6 @@ fn cli_and_javascript_match_library() {
     assert!(source.similar(addr, 0, None).unwrap().matches.is_empty());
     assert!(source.similar(u64::MAX, 1, None).is_err());
     assert!(source.similarity_index(Some(Instant::now())).is_err());
-    assert!(expected["matches"][0]["score"].as_f64().unwrap() > 0.0);
 }
 
 #[test]

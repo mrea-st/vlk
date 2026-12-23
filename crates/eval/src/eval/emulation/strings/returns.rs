@@ -24,23 +24,17 @@ impl Runner<'_> {
         if self.recovery.is_none() {
             return Ok(());
         }
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
-        let stack = match self.eval(&Expr::reg(
-            vlk_arch::arch::stack_pointer(self.program.image.isa),
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
+        let stack = self.eval(&Expr::reg(
+            vlk_arch::arch::stack_pointer(self.program.image().isa),
             width * 8,
-        )) {
-            Ok(stack) => stack,
-            Err(stop) => return Err(stop),
-        };
-        let target = match vlk_arch::arch::link_register(self.program.image.isa) {
+        ))?;
+        let target = match vlk_arch::arch::link_register(self.program.image().isa) {
             Some(link) => self
                 .register_fact(link, 64)
                 .ok()
                 .and_then(|fact| fact.singleton()),
-            None => match self.recovery_load(stack, width, false) {
-                Ok(fact) => fact.singleton(),
-                Err(stop) => return Err(stop),
-            },
+            None => self.recovery_load(stack, width, false)?.singleton(),
         };
         let Some(target) = target else {
             return Err(Stop::Error("unknown return address".to_owned()));
@@ -60,21 +54,18 @@ impl Runner<'_> {
         let Some(expected) = recovery.returns.get(&depth) else {
             return Err(Stop::Error("missing return address".to_owned()));
         };
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
-        let stack = match self.eval(&Expr::reg(
-            vlk_arch::arch::stack_pointer(self.program.image.isa),
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
+        let stack = self.eval(&Expr::reg(
+            vlk_arch::arch::stack_pointer(self.program.image().isa),
             width * 8,
-        )) {
-            Ok(stack) => stack,
-            Err(stop) => return Err(stop),
-        };
-        let actual = match self.program.image.isa {
+        ))?;
+        let actual = match self.program.image().isa {
             Isa::X86_64 | Isa::I386 if stack == expected.stack => self
                 .recovery_load(stack, width, false)
                 .ok()
                 .and_then(|fact| fact.singleton()),
             Isa::AArch64 => {
-                let Some(bytes) = self.program.image.read_vaddr(self.address, 4) else {
+                let Some(bytes) = self.program.image().read_vaddr(self.address, 4) else {
                     return Err(Stop::Error("missing return instruction".to_owned()));
                 };
                 let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
@@ -95,9 +86,7 @@ impl Runner<'_> {
     }
 
     fn arm_return_target(&self, stack: u64) -> Option<u64> {
-        let Some(bytes) = self.program.image.read_vaddr(self.address, 4) else {
-            return None;
-        };
+        let bytes = self.program.image().read_vaddr(self.address, 4)?;
         let half = u16::from_le_bytes([bytes[0], bytes[1]]);
         let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         let load = |address| {
@@ -110,7 +99,7 @@ impl Runner<'_> {
                 .ok()
                 .and_then(|fact| fact.singleton())
         };
-        match self.program.image.arm_mode(self.address) {
+        match self.program.image().arm_mode(self.address) {
             ArmMode::Arm => {
                 if word & 0x0fff_ffff == 0x012f_ff1e || word & 0x0fff_ffff == 0x01a0_f00e {
                     return link();
@@ -125,15 +114,9 @@ impl Runner<'_> {
                     let old_stack = if word & (1 << 21) == 0 {
                         stack
                     } else if add {
-                        match stack.checked_sub(count) {
-                            Some(value) => value,
-                            None => return None,
-                        }
+                        stack.checked_sub(count)?
                     } else {
-                        match stack.checked_add(count) {
-                            Some(value) => value,
-                            None => return None,
-                        }
+                        stack.checked_add(count)?
                     };
                     let offset = if add {
                         count as i64 - if pre_indexed { 0 } else { 4 }

@@ -2,35 +2,44 @@
 
 use std::collections::BTreeSet;
 
-use vlk_ir::ir::{Block, Expr, RegRef, Stmt};
+use vlk_ir::ir::{Block, Expr, RegRef, Stmt, StmtKind};
 
 use super::Application;
 use super::run::{observable, same_kind};
 use super::side::undefined_count;
-use crate::smt::validate::{expressions, expressions_mut, registers_read};
+use crate::smt::validate::registers_read;
 
-/// Why an application with such a statement is not checked where [`assigned`] does not
-/// have it proved.
+/// Why a refutation of a rewrite of such a statement may be of a right one.
 pub(super) const HANDED_ON: &str =
     "a statement other than an assignment hands on an undefined value";
+
+/// Whether a statement of `blocks` other than an assignment applies the undefined value.
+pub(super) fn handed_on(blocks: &[Block]) -> bool {
+    blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(applies_undefined)
+}
+
+fn applies_undefined(stmt: &Stmt) -> bool {
+    observable(stmt)
+        && stmt
+            .operands()
+            .into_iter()
+            .any(|expr| undefined_count(expr) > 0)
+}
 
 /// `application` with each operand that has an undefined value on either side, in a
 /// statement other than an assignment, assigned to a register before the statement on both
 /// sides and read from it. The assignments then pair as any two of one place do. None when
 /// there is no such operand, or the statements it is in do not pair.
 pub(super) fn assigned(application: &Application) -> Option<Application> {
-    let undefined = |stmt: &Stmt| {
-        observable(stmt)
-            && expressions(stmt)
-                .into_iter()
-                .any(|expr| undefined_count(expr) > 0)
-    };
     let sides = [&application.before, &application.after];
     let mut registers = BTreeSet::new();
     let mut found = false;
     for stmt in sides.into_iter().flatten().flat_map(|block| &block.stmts) {
-        found |= undefined(stmt);
-        for expr in expressions(stmt) {
+        found |= applies_undefined(stmt);
+        for expr in stmt.operands() {
             registers_read(expr, &mut registers);
         }
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -63,10 +72,13 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
         let mut next = first;
         for (&at_old, &at_new) in at_old.iter().zip(&at_new) {
             let (a, b) = (&old.stmts[at_old], &new.stmts[at_new]);
-            if !undefined(a) && !undefined(b) {
+            if !applies_undefined(a) && !applies_undefined(b) {
                 continue;
             }
-            let (x, y) = (expressions(a), expressions(b));
+            let (x, y): (Vec<_>, Vec<_>) = (
+                a.operands().into_iter().collect(),
+                b.operands().into_iter().collect(),
+            );
             if !same_kind(a, b) || x.len() != y.len() {
                 return None;
             }
@@ -89,20 +101,32 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
         .into_iter()
         .zip([true, false])
         {
+            let mut offsets = assigned.frames.as_mut().map(|frames| {
+                let side = if original {
+                    &mut frames.before
+                } else {
+                    &mut frames.after
+                };
+                let given = std::mem::take(&mut side[index]);
+                (&mut side[index], given)
+            });
             let mut stmts = Vec::new();
             for (at, mut stmt) in std::mem::take(&mut block.stmts).into_iter().enumerate() {
                 if let Some((_, operands)) = moved.next_if(|(moved, _)| *moved == at) {
                     let origin = stmt.origin();
-                    let mut values = expressions_mut(&mut stmt);
+                    let mut values: Vec<_> = stmt.operands_mut().into_iter().collect();
                     for (operand, register) in operands {
-                        let value = std::mem::replace(values[operand], Expr::reg(register, 64));
-                        stmts.push(Stmt::Assign {
+                        let value =
+                            std::mem::replace(&mut *values[operand], Expr::reg(register, 64));
+                        stmts.push(Stmt {
                             at: origin,
-                            dest: RegRef {
-                                index: register,
-                                width: 64,
+                            kind: StmtKind::Assign {
+                                dest: RegRef {
+                                    index: register,
+                                    width: 64,
+                                },
+                                value,
                             },
-                            value,
                         });
                     }
                 }
@@ -112,6 +136,10 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
                     assigned.scratch_reads.insert(place, scratch.clone());
                 }
                 stmts.push(stmt);
+                // An assignment before the statement leaves the stack pointer where it is.
+                if let Some((offsets, given)) = &mut offsets {
+                    offsets.resize(stmts.len(), given[at]);
+                }
             }
             block.stmts = stmts;
         }

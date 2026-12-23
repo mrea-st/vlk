@@ -62,15 +62,7 @@ fn unexpected(
 }
 
 fn ready() -> Option<oracle::Host> {
-    if std::process::Command::new(execution::compiler())
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        vlk_base::skip_test(format!(
-            "execution: no `{}` to compile the printed C with",
-            execution::compiler().display()
-        ));
+    if !common::tool_available(execution::compiler(), "execution") {
         return None;
     }
     let host = oracle::host();
@@ -441,9 +433,9 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {
 }
 
 /// The bits above a narrow argument are undefined: a function that passes
-/// them on agrees with C that extends the argument where its declaration is
-/// known, is not compared where only the printed C says it is narrow, and
-/// disagrees where the C loses bits within the argument.
+/// them on agrees with C that extends the argument where a declaration of
+/// the function or of its callee is known, and disagrees where the C loses
+/// bits within the argument.
 #[test]
 fn bits_above_a_narrow_argument_count_only_where_nothing_defines_them() {
     let Some(host) = ready() else {
@@ -465,17 +457,13 @@ fn bits_above_a_narrow_argument_count_only_where_nothing_defines_them() {
     assert_ne!(cut.code, case.code);
     let scratch = execution::scratch_dir("execution-widths");
     let checked = oracle::check_cases(&unit, &[case.clone(), unproved, cut], &host, &scratch, 1);
-    assert!(
-        matches!(checked[0].verdict, oracle::Verdict::Agree { .. }),
-        "{:?}",
-        checked[0].verdict
-    );
-    assert!(
-        matches!(&checked[1].verdict, oracle::Verdict::NotComparable(reason)
-            if reason.starts_with("width not known")),
-        "{:?}",
-        checked[1].verdict
-    );
+    for checked in &checked[..2] {
+        assert!(
+            matches!(checked.verdict, oracle::Verdict::Agree { .. }),
+            "{:?}",
+            checked.verdict
+        );
+    }
     assert!(
         matches!(checked[2].verdict, oracle::Verdict::Disagree { .. }),
         "{:?}",
@@ -691,7 +679,28 @@ fn seeded_faults_disagree() {
             "execle(path, path, a1, 0)",
         ),
         ("l6_abi_x64.o", 0x10, "tail_target(a0 + 2)", "(a0 + 2)"),
+        // An argument left out, which the callee's code reads.
+        ("l6_abi_x64.o", 0x10, "tail_target(a0 + 2)", "tail_target()"),
         ("cpp_virtual_x64.elf", 0x20_1440, "    a0->f_c = a2;\n", ""),
+        // Structures passed and returned in registers and by address.
+        (
+            "metrics/aggregate_abi.x86_64.O2.debug.elf",
+            0x20_1220,
+            " ^ value.high",
+            " ^ value.low",
+        ),
+        (
+            "metrics/aggregate_abi.x86_64.O2.debug.elf",
+            0x20_13a0,
+            "result.third = ",
+            "result.third = 1 + ",
+        ),
+        (
+            "metrics/aggregate_abi.aarch64.O2.debug.elf",
+            0x21_024c,
+            "result.b = ",
+            "result.b = 1 + ",
+        ),
     ];
     let scratch = execution::scratch_dir("execution-seeded");
     for (index, (fixture, address, from, to)) in faults.into_iter().enumerate() {
@@ -733,4 +742,71 @@ fn seeded_faults_disagree() {
         );
     }
     std::fs::remove_dir_all(&scratch).ok();
+}
+
+/// A register the machine code takes an argument from is a parameter, and
+/// a function returns what its callers or its declaration say it does.
+#[test]
+fn a_missing_parameter_or_result_disagrees() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let fixture = "l6_abi_x64.o";
+    let unit = oracle::prepare(
+        &common::fixtures_dir().join(fixture),
+        std::path::Path::new(fixture),
+        None,
+    );
+    let printed = unit
+        .cases
+        .iter()
+        .find(|case| case.address == 0x40)
+        .expect("wide_add is compared");
+    let mut missing = printed.clone();
+    missing.code = printed
+        .code
+        .replace(", uint64_t a1) {", ") {\n    uint64_t a1 = 0;");
+    assert_ne!(missing.code, printed.code);
+    missing.params.pop();
+    missing.param_types.pop();
+    missing.arguments.pop();
+    missing.proved.pop();
+    let scratch = execution::scratch_dir("execution-missing");
+    let checked = oracle::check_cases(&unit, &[missing], &host, &scratch, 1);
+    std::fs::remove_dir_all(&scratch).ok();
+    match &checked[0].verdict {
+        oracle::Verdict::Disagree { detail } => {
+            assert!(detail.contains("which is no parameter"), "{detail}");
+        }
+        verdict => panic!("{verdict:?}"),
+    }
+
+    let returns = |unit: &oracle::Unit, address, ret| {
+        oracle::returned_as_used(&unit.program, &unit.data, address, ret, false)
+    };
+    let integer = |bits| oracle::Kind::Integer { bits, signed: true };
+    let fixture = "metrics/calls.aarch64.O2.debug.elf";
+    let unit = oracle::prepare(
+        &common::fixtures_dir().join(fixture),
+        std::path::Path::new(fixture),
+        None,
+    );
+    let (address, _) = unit
+        .names
+        .iter()
+        .find(|(_, name)| *name == "sum9")
+        .expect("the callee");
+    assert!(returns(&unit, *address, None).is_err());
+    assert!(returns(&unit, *address, Some(oracle::Kind::Float { bits: 64 })).is_err());
+    assert!(returns(&unit, *address, Some(integer(32))).is_ok());
+}
+
+#[test]
+fn a_structure_tag_is_no_callee() {
+    let names = oracle::identifiers("fstat(0, (struct stat *)p); /* open */ q->close;");
+    assert!(names.contains("fstat"), "{names:?}");
+    for other in ["stat", "open", "close"] {
+        assert!(!names.contains(other), "{names:?}");
+    }
+    assert!(oracle::identifiers("struct stat s; stat(p, &s);").contains("stat"));
 }

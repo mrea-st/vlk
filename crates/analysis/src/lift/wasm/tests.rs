@@ -36,7 +36,7 @@ struct Function {
 }
 
 /// A module of the functions, each exported as `f` and its number, with one
-/// page of memory.
+/// page of memory and the stack pointer.
 fn module(functions: &[Function]) -> Vec<u8> {
     let mut types = Vec::new();
     let mut indexes = Vec::new();
@@ -58,11 +58,14 @@ fn module(functions: &[Function]) -> Vec<u8> {
         body.push(0x0b);
         sized(&body, &mut bodies);
     }
+    // The stack pointer starts at the end of the memory's first page.
+    let globals = vec![1, I32, 1, 0x41, 0x80, 0x80, 4, 0x0b];
     let mut out = b"\0asm\x01\0\0\0".to_vec();
     for (id, content) in [
         (1, &types),
         (3, &indexes),
         (5, &vec![1, 0, 1]),
+        (6, &globals),
         (7, &exports),
         (10, &bodies),
     ] {
@@ -72,8 +75,7 @@ fn module(functions: &[Function]) -> Vec<u8> {
     out
 }
 
-/// Loads the module and lifts each function, by its number.
-fn lifted(name: &str, functions: &[Function]) -> Vec<FunctionIr> {
+fn loaded(name: &str, functions: &[Function]) -> vlk_program::program::Program {
     let directory = std::env::temp_dir().join(format!("vlk-wasm-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("a scratch directory");
     let path = directory.join("module.wasm");
@@ -82,16 +84,22 @@ fn lifted(name: &str, functions: &[Function]) -> Vec<FunctionIr> {
         crate::lift::load(&path).unwrap_or_else(|error| panic!("{error}")),
     );
     std::fs::remove_dir_all(&directory).ok();
+    program
+}
+
+/// Loads the module and lifts each function, by its number.
+fn lifted(name: &str, functions: &[Function]) -> Vec<FunctionIr> {
+    let program = loaded(name, functions);
     (0..functions.len())
         .map(|index| {
             let name = format!("f{index}");
             let function = program
-                .image
+                .image()
                 .functions
                 .values()
                 .find(|function| function.name.as_deref() == Some(&name))
                 .expect("an exported function");
-            let mut ir = FunctionIr::single_block(program.image.isa, Vec::new());
+            let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
             ir.blocks = crate::lift::lift(
                 &program,
                 function.addr,
@@ -105,7 +113,10 @@ fn lifted(name: &str, functions: &[Function]) -> Vec<FunctionIr> {
 }
 
 fn run(ir: &FunctionIr, arguments: &[u64], memory: &[(u64, u64)]) -> Outcome {
-    let registers: Vec<(u16, u64)> = (0..).zip(arguments.iter().copied()).collect();
+    let registers: Vec<(u16, u64)> = (0..)
+        .zip(arguments.iter().copied())
+        .chain([(vlk_arch::arch::wasm::SP, 0x8000)])
+        .collect();
     eval::run(
         ir,
         &eval::Setup {
@@ -646,4 +657,101 @@ fn a_listing_line_exits_after_a_trap_branch_return_or_tail_call() {
     assert!(!exits(&[0x0d, 0x00]));
     assert!(!exits(&[0x10, 0x00]));
     assert!(!exits(&[0x11, 0x00, 0x00]));
+}
+
+/// Why decoding each function stops, by its number.
+fn stops(name: &str, functions: &[Function]) -> Vec<Option<String>> {
+    let program = loaded(name, functions);
+    let module = program.image().wasm.as_deref().expect("a module");
+    module
+        .functions
+        .iter()
+        .map(|(_, address)| {
+            let size = program.image().functions[address]
+                .size
+                .expect("a body size");
+            let bytes = program
+                .image()
+                .read_vaddr(*address, size)
+                .expect("the body");
+            super::decode::decode(module, bytes, *address).1
+        })
+        .collect()
+}
+
+#[test]
+fn a_body_that_breaks_its_operand_stack_is_not_lifted() {
+    let function = |results: &[u8], code: &[u8]| Function {
+        params: Vec::new(),
+        results: results.to_vec(),
+        code: code.to_vec(),
+    };
+    let broken = [
+        // Too few values at a return, a branch out and the end.
+        function(&[I32, I32], &[0x41, 1, 0x0f]),
+        function(&[I32, I32], &[0x41, 1, 0x0c, 0]),
+        function(&[I32], &[]),
+        // Too many values at the end of the body and of a block.
+        function(&[], &[0x41, 1]),
+        function(&[], &[0x02, 0x40, 0x41, 1, 0x0b]),
+        // A block takes a value from below it, by an operation and by a
+        // branch.
+        function(&[I32], &[0x41, 1, 0x02, 0x40, 0x1a, 0x0b, 0x41, 1]),
+        function(&[I32], &[0x41, 1, 0x02, I32, 0x0c, 0, 0x0b, 0x6a]),
+        // An arm of an `if` leaves nothing, and an `if` that leaves a
+        // value has no `else`.
+        function(&[I32], &[0x41, 1, 0x04, I32, 0x05, 0x41, 2, 0x0b]),
+        function(&[I32], &[0x41, 1, 0x04, I32, 0x41, 2, 0x0b]),
+    ];
+    for (index, stop) in stops("broken", &broken).iter().enumerate() {
+        assert!(stop.is_some(), "f{index}");
+    }
+    let sound = [
+        // Values below those a return or a branch carries are dropped, and
+        // code that cannot run may take any.
+        function(&[I32], &[0x41, 1, 0x41, 2, 0x0f]),
+        function(&[I32], &[0x41, 1, 0x41, 2, 0x0c, 0]),
+        function(&[I32], &[0x00, 0x6a]),
+        function(&[I32], &[0x41, 1, 0x04, I32, 0x41, 2, 0x05, 0x00, 0x0b]),
+    ];
+    assert_eq!(stops("sound", &sound), vec![None; sound.len()]);
+}
+
+/// A function of forty parameters stores the thirty-third in its frame and
+/// returns it plus the last; no parameter is the stack pointer.
+#[test]
+fn parameters_past_the_thirty_second_leave_the_stack_pointer_alone() {
+    let frame = [
+        &[0x23, 0, 0x41, 16, 0x6b, 0x24, 0][..],
+        &[0x23, 0, 0x20, 32, 0x36, 2, 12],
+        &[0x23, 0, 0x28, 2, 12, 0x20, 39, 0x6a],
+        &[0x23, 0, 0x41, 16, 0x6a, 0x24, 0],
+    ]
+    .concat();
+    let wide = Function {
+        params: vec![I32; 40],
+        results: vec![I32],
+        code: frame,
+    };
+    let ir = lifted("wide", &[wide]).remove(0);
+    let arguments: Vec<u64> = (100..140).collect();
+    match run(&ir, &arguments, &[]) {
+        Outcome::Return { value, .. } if value as u32 == 132 + 139 => {}
+        outcome => panic!("{outcome:x?}"),
+    }
+}
+
+#[test]
+fn bulk_operations_on_another_memory_do_not_decode() {
+    let decodes = |bytes: &[u8]| super::decode::operation(&mut Reader::new(bytes, 0)).is_some();
+    for (sound, other) in [
+        (&[0xfc, 8, 3, 0][..], &[&[0xfc, 8, 3, 1][..]][..]),
+        (&[0xfc, 10, 0, 0], &[&[0xfc, 10, 1, 0], &[0xfc, 10, 0, 1]]),
+        (&[0xfc, 11, 0], &[&[0xfc, 11, 1]]),
+    ] {
+        assert!(decodes(sound), "{sound:x?}");
+        for bytes in other {
+            assert!(!decodes(bytes), "{bytes:x?}");
+        }
+    }
 }

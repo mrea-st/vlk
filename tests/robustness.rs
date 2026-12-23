@@ -193,28 +193,9 @@ fn decompile_continues_after_an_undecodable_function() {
         assert!(code.contains("last("), "{code}");
         assert!(code.contains("return 42;"), "{code}");
         assert!(error.contains("no instruction could be decoded"), "{error}");
-        let executable = scratch.join(format!("continued-{}.exe", targets.len()));
         let source =
             format!("#include <stdint.h>\n{code}\nint main(void) {{ return last() != 42; }}\n");
-        let compiled = common::compiler::run(
-            std::process::Command::new("clang")
-                .args(["-x", "c", "-"])
-                .arg("-o")
-                .arg(&executable),
-            Some(&source),
-        );
-        assert!(
-            compiled.status.success(),
-            "{}",
-            String::from_utf8_lossy(&compiled.stderr)
-        );
-        assert!(
-            std::process::Command::new(&executable)
-                .status()
-                .unwrap()
-                .success()
-        );
-        std::fs::remove_file(executable).unwrap();
+        common::compiler::run_c("decompile-continues-after", &source);
     }
     std::fs::remove_file(path).unwrap();
 }

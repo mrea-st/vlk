@@ -42,7 +42,7 @@ def main():
         actual = subprocess.check_output([tool, "--version"], text=True).strip()
         if actual != expected:
             raise SystemExit(f"requires {tool}: {expected}; found {actual}")
-    database = {"version": 3, "entries": [], "sources": []}
+    database = {"version": 4, "entries": [], "sources": []}
     for arch, target in TARGETS.items():
         for level in ("O0", "O1", "O2", "O3", "Os"):
             common = ["clang", *target, f"-{level}", "-fno-stack-protector",

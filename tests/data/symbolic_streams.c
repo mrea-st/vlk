@@ -31,6 +31,7 @@ void *memrchr(const void *s, int c, unsigned long n) { (void)s; (void)c; (void)n
 int strcasecmp(const char *a, const char *b) { (void)a; (void)b; return 0; }
 char *strdup(const char *s) { return (char *)s; }
 void *realloc(void *p, unsigned long n) { (void)n; return p; }
+void *malloc(unsigned long n) { (void)n; return 0; }
 void free(void *p) { (void)p; }
 int atoi(const char *s) { (void)s; return 0; }
 long strtol(const char *s, char **e, int b) { (void)e; (void)b; return atoi(s); }

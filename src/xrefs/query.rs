@@ -91,10 +91,7 @@ pub fn run(binary: &mut Binary, query: Query, deadline: Option<Instant>) -> Resu
             type_name,
             count,
         } => {
-            let address = match binary.find_address(&target) {
-                Ok(address) => address,
-                Err(error) => return Err(error),
-            };
+            let address = binary.find_address(&target)?;
             crate::memory::read(binary.image(), address, &type_name, count, deadline)
         }
         Query::DetectConstants => crate::xrefs::tables::detect(binary, deadline),
@@ -106,33 +103,21 @@ pub fn run(binary: &mut Binary, query: Query, deadline: Option<Instant>) -> Resu
                 .map(|matches| json!({ "matches": matches }))
         }
         Query::CallSites { target, decompile } => {
-            let addr = match binary.find_address(&target) {
-                Ok(addr) => addr,
-                Err(error) => return Err(error),
-            };
+            let addr = binary.find_address(&target)?;
             binary.call_sites(addr, decompile, deadline)
         }
         Query::Summary { target } => {
-            let addr = match binary.find_address(&target) {
-                Ok(addr) => addr,
-                Err(error) => return Err(error),
-            };
+            let addr = binary.find_address(&target)?;
             binary.summary(addr, deadline)
         }
         Query::Strings { contains, decode } => {
             let decoded = if decode {
-                match binary.decoded_strings(deadline) {
-                    Ok(decoded) => decoded,
-                    Err(error) => return Err(error),
-                }
+                binary.decoded_strings(deadline)?
             } else {
                 Vec::new()
             };
             let configurations = crate::string_decoding::configurations(&decoded);
-            let index = match binary.navigation(deadline) {
-                Ok(index) => index,
-                Err(error) => return Err(error),
-            };
+            let index = binary.navigation(deadline)?;
             Ok(
                 json!({ "strings": index.strings().iter().filter(|s| contains.as_ref().is_none_or(|text| s.text.contains(text))).collect::<Vec<_>>(), "decodedStrings": decoded.iter().filter(|s| contains.as_ref().is_none_or(|text| s.text.contains(text))).collect::<Vec<_>>(), "decodedConfigurations": configurations.iter().filter(|config| contains.as_ref().is_none_or(|text| config.text.contains(text))).collect::<Vec<_>>(), "failures": index.failures }),
             )
@@ -141,40 +126,22 @@ pub fn run(binary: &mut Binary, query: Query, deadline: Option<Instant>) -> Resu
             .iocs(deadline)
             .map(|indicators| json!({ "indicators": indicators })),
         Query::Xrefs { target, from } => {
-            let addr = match binary.find_address(&target) {
-                Ok(addr) => addr,
-                Err(error) => return Err(error),
-            };
-            let index = match binary.navigation(deadline) {
-                Ok(index) => index,
-                Err(error) => return Err(error),
-            };
+            let addr = binary.find_address(&target)?;
+            let index = binary.navigation(deadline)?;
             Ok(
                 json!({ "xrefs": if from { index.from(addr) } else { index.to(addr) }, "failures": index.failures }),
             )
         }
         Query::Path { from, to, depth } => {
-            let from = match binary.find_address(&from) {
-                Ok(addr) => addr,
-                Err(error) => return Err(error),
-            };
-            let to = match binary.find_address(&to) {
-                Ok(addr) => addr,
-                Err(error) => return Err(error),
-            };
-            let index = match binary.navigation(deadline) {
-                Ok(index) => index,
-                Err(error) => return Err(error),
-            };
+            let from = binary.find_address(&from)?;
+            let to = binary.find_address(&to)?;
+            let index = binary.navigation(deadline)?;
             Ok(
                 json!({ "path": index.path(from, to, depth).into_iter().map(crate::addr::format).collect::<Vec<_>>(), "failures": index.failures }),
             )
         }
         Query::Callers { ref target, depth } | Query::Callees { ref target, depth } => {
-            let addr = match binary.find_address(target) {
-                Ok(addr) => addr,
-                Err(error) => return Err(error),
-            };
+            let addr = binary.find_address(target)?;
             let callers = matches!(query, Query::Callers { .. });
             let names: std::collections::BTreeMap<_, _> = binary
                 .functions()
@@ -188,10 +155,7 @@ pub fn run(binary: &mut Binary, query: Query, deadline: Option<Instant>) -> Resu
                         .map(|(addr, name)| (*addr, Some(name.clone()))),
                 )
                 .collect();
-            let index = match binary.navigation(deadline) {
-                Ok(index) => index,
-                Err(error) => return Err(error),
-            };
+            let index = binary.navigation(deadline)?;
             Ok(
                 json!({ "functions": index.graph(addr, callers, depth).into_iter().map(|addr| json!({ "addr": crate::addr::format(addr), "name": names.get(&addr).cloned().flatten() })).collect::<Vec<_>>(), "failures": index.failures }),
             )

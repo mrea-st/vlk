@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 use std::fmt::Write;
 
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, StmtKind};
 use vlk_loader::loader::Image;
 
 use super::Symbols;
@@ -31,11 +31,11 @@ pub fn comments(ir: &FunctionIr, image: &Image) -> String {
     let mut output = String::new();
     let mut seen = FxHashSet::default();
     for statement in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt::Store {
+        let StmtKind::Store {
             value: Expr::Const(address),
             width,
             ..
-        } = statement
+        } = &statement.kind
         else {
             continue;
         };

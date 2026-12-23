@@ -12,8 +12,6 @@ use vlk_base::error::Result;
 use vlk_base::target::Isa;
 use vlk_loader::loader::{ArmMode, Function, Image, NameSource};
 
-mod unwind;
-
 pub fn arm32(
     image: &mut Image,
     database: &Database,
@@ -22,10 +20,7 @@ pub fn arm32(
     if image.isa != Isa::Arm32 || image.byte_order() != Some(object::Endianness::Little) {
         return Ok(Vec::new());
     }
-    let targets = match call_targets(image, deadline) {
-        Ok(targets) => targets,
-        Err(error) => return Err(error),
-    };
+    let targets = call_targets(image, deadline)?;
     let mut sizes_by_prefix: FxHashMap<Vec<u32>, BTreeSet<usize>> = FxHashMap::default();
     let mut bodies = FxHashSet::default();
     for entry in &database.entries {
@@ -58,9 +53,7 @@ pub fn arm32(
         }
         let mut sizes = BTreeSet::new();
         for length in &lengths {
-            if let Err(error) = passed(deadline) {
-                return Err(error);
-            }
+            passed(deadline)?;
             let Some(bytes) = image.read_vaddr(target, *length as u64) else {
                 continue;
             };
@@ -115,17 +108,11 @@ fn call_targets(image: &Image, deadline: Option<Instant>) -> Result<BTreeSet<u64
         .copied()
         .filter(|address| image.arm_mode(*address) == ArmMode::Arm)
         .collect();
-    match unwind::arm_starts(image, deadline) {
-        Ok(starts) => pending.extend(starts),
-        Err(error) => return Err(error),
-    }
     let mut visited = FxHashSet::default();
     let mut targets: BTreeSet<_> = pending.iter().copied().collect();
     let decoder = InstDecoder::default().allow_nonconforming(false);
     while let Some(pc) = pending.pop_front() {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         if !pc.is_multiple_of(4)
             || image
                 .arm_modes
@@ -158,8 +145,7 @@ fn call_targets(image: &Image, deadline: Option<Instant>) -> Result<BTreeSet<u64
         };
         let word = u32::from_le_bytes(bytes.try_into().expect("four bytes were read"));
         if matches!(instruction.opcode, Opcode::B | Opcode::BL) {
-            let delta = i64::from(((word << 8) as i32) >> 6) + 8;
-            if let Some(target) = pc.checked_add_signed(delta) {
+            if let Some(target) = normalize::arm32::branch_target(word, pc) {
                 pending.push_back(target);
                 if instruction.opcode == Opcode::BL {
                     targets.insert(target);

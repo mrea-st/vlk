@@ -60,10 +60,7 @@ fn declaring(
     kind: Declared,
     name: &str,
 ) -> Option<&'static Declaring<'static>> {
-    let headers = match platform {
-        Platform::Linux => super::generated::linux_headers(),
-        Platform::MacOs => super::generated::macos_headers(),
-    };
+    let headers = super::generated::headers(platform);
     match kind {
         Declared::Function => &headers.functions,
         Declared::Variable => &headers.variables,

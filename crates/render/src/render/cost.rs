@@ -107,76 +107,42 @@ fn parameter_list(before: &str) -> bool {
     }
 }
 
-/// Counts casts using the narrower type recognition used to select memory transfers.
-pub(crate) fn transfer_casts(text: &str) -> usize {
-    let mut count = 0;
-    for ty in parenthesized_text(text) {
-        let ty = ty.trim_end_matches([' ', '*']);
-        if ty.ends_with("_t")
-            && ty
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            || ty.strip_prefix("struct ").is_some_and(|name| {
-                !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-            })
-            || matches!(ty, "float" | "double" | "bool" | "char")
-        {
-            count += 1;
-        }
-    }
-    count
-}
-
-fn parenthesized_text(code: &str) -> impl Iterator<Item = &str> {
-    code.match_indices('(').filter_map(|(start, _)| {
-        let rest = &code[start + 1..];
-        let Some(end) = rest.find(')') else {
-            return None;
-        };
-        Some(&rest[..end])
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn cast_policies_preserve_whitespace_and_qualifier_differences() {
+    fn casts_are_told_from_parameters_and_values() {
         let cases = [
-            ("(uint64_t)", 1, 1),
-            ("( uint64_t)", 1, 0),
-            ("(uint64_t\t)", 1, 0),
-            ("(const uint64_t *)", 1, 0),
-            ("(volatile const struct item *)", 1, 0),
-            ("(unsigned int)", 1, 0),
-            ("(void *)", 1, 0),
-            ("(void)", 0, 0),
-            ("(FILE *)", 1, 0),
-            ("(struct item *)", 1, 1),
-            ("(struct bad-name)", 0, 0),
-            ("(float)", 1, 1),
-            ("(uint_t + x)", 0, 0),
-            ("(outer(uint64_t))", 0, 1),
-            ("int (*f)(int)", 0, 0),
-            ("short (*pick(int))(int)", 0, 0),
-            ("x = (int)y", 1, 0),
-            ("(uint32_t)(int16_t)x", 2, 2),
-            ("(*p)(int)", 0, 0),
-            ("(int (*)(int))twice", 1, 0),
-            ("((uint64_t (*)())f)(x)", 1, 0),
-            ("(int (**)(int, char *))p", 1, 0),
-            ("(int (*f)(int))", 0, 0),
-            ("(struct item){ 1 }", 0, 1),
-            ("(struct item) { 1 }", 1, 1),
-            ("(uint64_t", 0, 0),
+            ("(uint64_t)", 1),
+            ("( uint64_t)", 1),
+            ("(uint64_t\t)", 1),
+            ("(const uint64_t *)", 1),
+            ("(volatile const struct item *)", 1),
+            ("(unsigned int)", 1),
+            ("(void *)", 1),
+            ("(void)", 0),
+            ("(FILE *)", 1),
+            ("(struct item *)", 1),
+            ("(struct bad-name)", 0),
+            ("(float)", 1),
+            ("(uint_t + x)", 0),
+            ("(outer(uint64_t))", 0),
+            ("int (*f)(int)", 0),
+            ("short (*pick(int))(int)", 0),
+            ("x = (int)y", 1),
+            ("(uint32_t)(int16_t)x", 2),
+            ("(*p)(int)", 0),
+            ("(int (*)(int))twice", 1),
+            ("((uint64_t (*)())f)(x)", 1),
+            ("(int (**)(int, char *))p", 1),
+            ("(int (*f)(int))", 0),
+            ("(struct item){ 1 }", 0),
+            ("(struct item) { 1 }", 1),
+            ("(uint64_t", 0),
         ];
-        for (text, general, transfer) in cases {
-            assert_eq!(casts(text), general, "{text}");
-            assert_eq!(transfer_casts(text), transfer, "{text}");
+        for (text, count) in cases {
+            assert_eq!(casts(text), count, "{text}");
         }
     }
 }

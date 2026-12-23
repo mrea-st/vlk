@@ -7,10 +7,10 @@
 
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{Call, FunctionIr, StmtKind};
 use vlk_types::types::{
-    AbiLocation, AbiPiece, AbiProfile, CType, Member, Param, Passing, RegisterClass, ValueAbi,
-    sanitize,
+    AbiLocation, AbiPiece, CType, Convention, Extension, Member, Param, Passing, Precision,
+    RegisterClass, ValueAbi, sanitize,
 };
 
 use super::abi_objects;
@@ -28,13 +28,19 @@ pub struct Capture {
     pub ty: CType,
     /// The logical parameter the word is of.
     pub parameter: usize,
-    /// The 32-bit field of the parameter the word is, when the body reads
-    /// the fields one at a time.
-    pub field: Option<String>,
+    /// The member of the parameter the variable holds, when the body reads the word a
+    /// member at a time.
+    pub field: Option<Member>,
     /// The integer members the word holds, in order.
     pub parts: Vec<Member>,
     /// Whether the body may read the parameter itself for the word.
     pub direct: bool,
+    /// How the register holds a parameter narrower than itself, where the
+    /// body reads the bits above it.
+    pub extension: Option<Extension>,
+    /// The float the register holds, as the path to it in the parameter, and
+    /// the precision it is held in, where that is not the bytes in order.
+    pub float: Option<(String, Precision)>,
 }
 
 /// A variable that holds the address of an object passed in memory.
@@ -54,8 +60,6 @@ pub struct ResultObject {
     pub pieces: Vec<AbiPiece>,
     /// Whether it is returned through memory the caller provides.
     pub indirect: bool,
-    /// The 32-bit fields the body sets one at a time.
-    pub fields: Vec<String>,
     /// The integer members each piece holds.
     pub parts: Vec<Vec<Member>>,
 }
@@ -72,7 +76,6 @@ pub struct Fixed {
 pub struct Plan {
     /// The logical parameters, with the names the declaration gives them.
     pub params: Vec<(String, CType)>,
-    pub variadic: bool,
     pub captures: Vec<Capture>,
     pub pointers: Vec<Pointer>,
     pub result: Option<ResultObject>,
@@ -89,7 +92,9 @@ pub struct Plan {
     pub result_address: Option<u16>,
 }
 
-fn mask(value: &ValueAbi, piece: &AbiPiece) -> u64 {
+/// The bits of the word holding `piece` that the value defines. A
+/// big-endian 64-bit register holds a structure's bytes from its top.
+fn mask(value: &ValueAbi, piece: &AbiPiece, from_top: bool) -> u64 {
     let start = piece.object_offset * 8;
     let end = start + piece.bytes * 8;
     let mut mask = 0;
@@ -99,7 +104,11 @@ fn mask(value: &ValueAbi, piece: &AbiPiece) -> u64 {
         if low < high {
             let bits = high - low;
             let range = u64::MAX >> (64 - bits);
-            mask |= range << (low - start);
+            mask |= if from_top && piece.class == Some(RegisterClass::Integer) {
+                range << (64 - bits - (low - start))
+            } else {
+                range << (low - start)
+            };
         }
     }
     mask
@@ -143,6 +152,8 @@ fn logical_type(ty: &CType, value: &ValueAbi, returned: bool) -> Option<CType> {
             && matches!(
                 pieces.as_slice(),
                 [AbiPiece {
+                    low: 0,
+                    copy: None,
                     location: AbiLocation::Stack(_),
                     object_offset: 0,
                     bytes: 16,
@@ -199,14 +210,14 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
             .arguments
             .iter()
             .chain(&abi.result)
-            .any(|value| value.aggregate)
+            .any(|value| value.aggregate || value.size > 8 && abi.convention != Convention::Aapcs32)
         || signature.variadic
-        || (abi.profile != AbiProfile::Aapcs32
+        || (abi.convention != Convention::Aapcs32
             && ir
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt, Stmt::Call { .. })))
+                .any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. }))))
     {
         return None;
     }
@@ -230,7 +241,7 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
             };
             if definition.size != value.size
                 || definition.alignment != Some(value.alignment)
-                || !definition.compatible_profiles.contains(&abi.profile)
+                || !definition.compatible_with.contains(&abi.convention)
             {
                 return None;
             }
@@ -253,16 +264,20 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
     if abi.result.as_ref().is_some_and(|value| matches!(&value.passing, Passing::Direct(pieces) if pieces.iter().any(|piece| !matches!(piece.location, AbiLocation::Register(_))))) {
         return None;
     }
+    let from_top = |value: &ValueAbi| {
+        ir.big_endian && value.aggregate && abi.convention != Convention::Aapcs32
+    };
     let return_masks: Vec<_> = match abi.result.as_ref().map(|value| (&value.passing, value)) {
         // The body returns a scalar as one value, whatever words carry it.
         Some((Passing::Direct(_), value))
-            if abi.profile == AbiProfile::Aapcs32 && !value.aggregate =>
+            if abi.convention == Convention::Aapcs32 && !value.aggregate =>
         {
             vec![u64::MAX >> (64 - value.size.min(8) * 8)]
         }
-        Some((Passing::Direct(pieces), value)) => {
-            pieces.iter().map(|piece| mask(value, piece)).collect()
-        }
+        Some((Passing::Direct(pieces), value)) => pieces
+            .iter()
+            .map(|piece| mask(value, piece, from_top(value)))
+            .collect(),
         _ => vec![0],
     };
     let Some(demanded) = crate::ssa::entry_demands(ir, &return_masks) else {
@@ -272,7 +287,7 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
     let mut padded = FxHashSet::default();
     for value in &abi.arguments {
         // A scalar on a 32-bit target stays the parameter the body reads.
-        if abi.profile == AbiProfile::Aapcs32 && !value.aggregate {
+        if abi.convention == Convention::Aapcs32 && !value.aggregate {
             continue;
         }
         if let Passing::Direct(pieces) = &value.passing {
@@ -283,11 +298,10 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
                 if !captured.insert(index) {
                     return None;
                 }
-                if demanded.get(&index).copied().unwrap_or(0) & !mask(value, piece) != 0 {
-                    // Copied whole, a word carries the padding the object has.
-                    if abi.profile != AbiProfile::Aapcs32 {
-                        return None;
-                    }
+                // Copied whole, a word carries the padding the object has.
+                if demanded.get(&index).copied().unwrap_or(0) & !mask(value, piece, from_top(value))
+                    != 0
+                {
                     padded.insert(index);
                 }
             }
@@ -303,10 +317,38 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
     })
 }
 
+/// The float narrower than its register that `piece` of a parameter is: a
+/// PowerPC register holds it as a double, others in their low bits. The
+/// outer `None` is one the declaration does not name.
+fn held_float(
+    ir: &FunctionIr,
+    ty: &CType,
+    value: &ValueAbi,
+    piece: &AbiPiece,
+) -> Option<Option<(String, Precision)>> {
+    if piece.class != Some(RegisterClass::Simd) || piece.bytes == 8 {
+        return Some(None);
+    }
+    let (path, precision) = if value.aggregate {
+        let leaf = crate::analysis::layouts::leaves(&ir.members, ty, &value.defined_bits)?
+            .into_iter()
+            .find(|leaf| leaf.offset == piece.object_offset)?;
+        (format!(".{}", leaf.path), leaf.ty.precision()?)
+    } else {
+        (String::new(), ty.precision()?)
+    };
+    let held = if ir.isa.powerpc() {
+        Precision::Double
+    } else {
+        precision
+    };
+    Some(Some((path, held)))
+}
+
 /// The plan of a function whose declared signature has an aggregate the
 /// plan covers, reading the objects passed in memory through variables
-/// that hold their addresses and the 32-bit fields of word pairs as
-/// variables of their own; `None` leaves the function as it was.
+/// that hold their addresses and words of several members as a variable
+/// for each; `None` leaves the function as it was.
 pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
     let Some(ValidatedAbi {
         signature,
@@ -322,8 +364,8 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
     let Ok(abi) = signature.abi.as_ref() else {
         unreachable!("ABI validation requires a supported signature");
     };
-    let words = abi.profile == AbiProfile::Aapcs32;
-    let variadic = signature.variadic;
+    let words = abi.convention == Convention::Aapcs32;
+    let arguments = &abi.arguments;
     let (mut storage, kept, fixed) = if words {
         words::storage(ir, &abi.arguments)?
     } else {
@@ -333,10 +375,31 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
         return None;
     };
     let Storage {
-        objects,
+        mut objects,
         pointer_parameters,
-        captures,
+        mut captures,
     } = storage;
+    if !words {
+        for (object, parameter) in objects.iter_mut().zip(&pointer_parameters) {
+            // The caller extends a scalar to a word, which its value ends on a
+            // big-endian target.
+            let Some(parameter) = parameter.filter(|parameter| !arguments[*parameter].aggregate)
+            else {
+                continue;
+            };
+            object.extension = ir
+                .convention
+                .result_extension(&params[parameter].1)
+                .filter(|extension| extension.width == 64);
+        }
+        for capture in &mut captures {
+            let value = &arguments[capture.parameter];
+            if abi.convention == Convention::Elfv2 || ir.big_endian {
+                capture.float =
+                    held_float(ir, &params[capture.parameter].1, value, &capture.piece)?;
+            }
+        }
+    }
     let pointer_registers: FxHashSet<_> = objects
         .iter()
         .filter_map(|object| match object.source {
@@ -355,10 +418,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
     }) {
         return None;
     }
-    let mut rewritten = ir.clone();
-    let Some(bindings) = abi_objects::prepare(&mut rewritten, &objects) else {
-        return None;
-    };
+    let bindings = abi_objects::prepare(ir, &objects)?;
     let pointers = bindings
         .into_iter()
         .zip(pointer_parameters)
@@ -370,7 +430,6 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
         .collect();
     let mut plan = Plan {
         params,
-        variadic,
         captures,
         pointers,
         result,
@@ -381,15 +440,18 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
         ret,
         result_address: None,
     };
-    fields::project(&mut rewritten, &mut plan);
-    fields::captures(&rewritten, &mut plan);
+    fields::captures(ir, &mut plan);
     for capture in &mut plan.captures {
         if padded.contains(&capture.register) {
             capture.parts.clear();
+            capture.extension = ir
+                .convention
+                .result_extension(&plan.params[capture.parameter].1)
+                .filter(|extension| extension.width == 64);
         }
     }
-    mark_direct_captures(&rewritten, &mut plan);
-    *ir = rewritten;
+    fields::split(ir, &mut plan);
+    mark_direct_captures(ir, &mut plan);
     Some(plan)
 }
 
@@ -422,32 +484,35 @@ fn returned_object(ir: &mut FunctionIr) -> Option<Plan> {
         .iter()
         .find(|structure| structure.name == tag)
         .and_then(|structure| {
+            let pointer = u64::from(vlk_arch::arch::pointer_bytes(ir.isa));
             structure.size.or_else(|| {
-                structure
+                let ends: Option<Vec<u64>> = structure
                     .fields
                     .iter()
                     .map(|(offset, ty)| {
-                        offset
-                            + CType::pointer_to(ty.clone())
-                                .pointee_size()
-                                .map_or(8, u64::from)
+                        let size = if ty.is_pointer() {
+                            pointer
+                        } else {
+                            u64::from(CType::pointer_to(ty.clone()).pointee_size()?)
+                        };
+                        offset.checked_add(size)
                     })
-                    .max()
+                    .collect();
+                ends?.into_iter().max()
             })
         })?;
-    let mut rewritten = ir.clone();
     let pointers = abi_objects::prepare(
-        &mut rewritten,
+        ir,
         &[abi_objects::Object {
             offset: 0,
             size,
             source: abi_objects::Source::Register(register),
             output: true,
+            extension: None,
             defined_bits: vec![(0, size * 8)],
         }],
     )
     .map(|bindings| {
-        *ir = rewritten;
         bindings
             .into_iter()
             .map(|binding| Pointer {
@@ -462,7 +527,6 @@ fn returned_object(ir: &mut FunctionIr) -> Option<Plan> {
             .iter()
             .map(|param| (param.name.clone(), param.ty.clone()))
             .collect(),
-        variadic: false,
         captures: Vec::new(),
         result_address: pointers.is_none().then_some(register),
         pointers: pointers.unwrap_or_default(),
@@ -470,7 +534,6 @@ fn returned_object(ir: &mut FunctionIr) -> Option<Plan> {
             ty: ir.ret_type.clone(),
             pieces: Vec::new(),
             indirect: true,
-            fields: Vec::new(),
             parts: Vec::new(),
         }),
         big_endian: ir.big_endian,
@@ -498,17 +561,52 @@ struct Storage {
     captures: Vec<Capture>,
 }
 
-/// The storage of each parameter; `None` where a parameter is split
-/// between registers and the stack or its stack pieces do not line up.
+/// The part of a value its stack pieces hold, from the first of them on;
+/// the outer `None` where they do not line up.
+fn stack_tail(value: &ValueAbi, pieces: &[AbiPiece]) -> Option<Option<abi_objects::Object>> {
+    let mut tail: Option<(u64, i64)> = None;
+    for piece in pieces {
+        let AbiLocation::Stack(offset) = piece.location else {
+            continue;
+        };
+        let base = offset.checked_sub(i64::try_from(piece.object_offset).ok()?)?;
+        match tail {
+            Some((_, previous)) if previous != base => return None,
+            Some((start, _)) if start <= piece.object_offset => {}
+            _ => tail = Some((piece.object_offset, base)),
+        }
+    }
+    let Some((start, base)) = tail else {
+        return Some(None);
+    };
+    Some(Some(abi_objects::Object {
+        offset: start,
+        size: value.size.checked_sub(start)?,
+        defined_bits: value
+            .defined_bits
+            .iter()
+            .filter_map(|&(offset, count)| {
+                let end = offset + count;
+                let low = offset.max(start * 8);
+                (low < end).then(|| (low - start * 8, end - low))
+            })
+            .collect(),
+        source: abi_objects::Source::Stack(base.checked_add(i64::try_from(start).ok()?)?),
+        output: false,
+        extension: None,
+    }))
+}
+
+/// The storage of each parameter; `None` where its stack pieces do not line
+/// up.
 fn parameter_storage(arguments: &[ValueAbi]) -> Option<Storage> {
     let mut storage = Storage::default();
     for (parameter, value) in arguments.iter().enumerate() {
         match &value.passing {
             Passing::Direct(pieces) => {
-                let mut stack_base = None;
                 for piece in pieces {
-                    match piece.location {
-                        AbiLocation::Register(register) => storage.captures.push(Capture {
+                    if let AbiLocation::Register(register) = piece.location {
+                        storage.captures.push(Capture {
                             register,
                             piece: piece.clone(),
                             ty: CType::U64,
@@ -516,37 +614,13 @@ fn parameter_storage(arguments: &[ValueAbi]) -> Option<Storage> {
                             field: None,
                             parts: Vec::new(),
                             direct: false,
-                        }),
-                        AbiLocation::Stack(offset) => {
-                            let Ok(object_offset) = i64::try_from(piece.object_offset) else {
-                                return None;
-                            };
-                            let Some(base) = offset.checked_sub(object_offset) else {
-                                return None;
-                            };
-                            if stack_base
-                                .replace(base)
-                                .is_some_and(|previous| previous != base)
-                            {
-                                return None;
-                            }
-                        }
+                            extension: None,
+                            float: None,
+                        });
                     }
                 }
-                if let Some(offset) = stack_base {
-                    if pieces
-                        .iter()
-                        .any(|piece| matches!(piece.location, AbiLocation::Register(_)))
-                    {
-                        return None;
-                    }
-                    storage.objects.push(abi_objects::Object {
-                        offset: 0,
-                        size: value.size,
-                        defined_bits: value.defined_bits.clone(),
-                        source: abi_objects::Source::Stack(offset),
-                        output: false,
-                    });
+                if let Some(tail) = stack_tail(value, pieces)? {
+                    storage.objects.push(tail);
                     storage.pointer_parameters.push(Some(parameter));
                 }
             }
@@ -560,6 +634,7 @@ fn parameter_storage(arguments: &[ValueAbi]) -> Option<Storage> {
                         AbiLocation::Stack(_) => return None,
                     },
                     output: false,
+                    extension: None,
                 });
                 storage.pointer_parameters.push(Some(parameter));
             }
@@ -590,6 +665,7 @@ fn result_object(
                         defined_bits: value.defined_bits.clone(),
                         source: abi_objects::Source::Register(*index),
                         output: true,
+                        extension: None,
                     });
                     storage.pointer_parameters.push(None);
                     (Vec::new(), true)
@@ -600,7 +676,6 @@ fn result_object(
                 ty: ret.clone(),
                 pieces,
                 indirect,
-                fields: Vec::new(),
                 parts: Vec::new(),
             })
         }
@@ -619,7 +694,6 @@ fn mark_direct_captures(ir: &FunctionIr, plan: &mut Plan) {
         .flat_map(|block| &block.stmts)
         .flat_map(vlk_ir::ir::visit::statement_writes)
         .collect();
-    let volatile = |ty: &CType| matches!(ty, CType::Named(name) if name.split_whitespace().any(|word| word == "volatile"));
     for capture in &mut plan.captures {
         if writes.contains(&capture.register)
             || capture.field.is_some()
@@ -629,7 +703,7 @@ fn mark_direct_captures(ir: &FunctionIr, plan: &mut Plan) {
             continue;
         }
         let ty = &plan.params[capture.parameter].1;
-        if volatile(ty) || capture.parts.iter().any(|member| volatile(&member.ty)) {
+        if ty.is_volatile() || capture.parts.iter().any(|member| member.ty.is_volatile()) {
             continue;
         }
         capture.direct = (capture.piece.object_offset == 0 && ty.integer() == Some((64, false)))

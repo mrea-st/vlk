@@ -1,0 +1,213 @@
+use super::*;
+use crate::ir::{Cond, RegRef};
+use vlk_base::target::Isa;
+
+const SP: u16 = vlk_arch::arch::x86::RSP;
+const FP: u16 = 5;
+
+fn set(register: u16, value: Expr) -> Stmt {
+    Stmt::assign(
+        RegRef {
+            index: register,
+            width: 64,
+        },
+        value,
+    )
+}
+
+fn past(register: u16, offset: i64) -> Expr {
+    Expr::Bin {
+        op: BinOp::Add,
+        lhs: Box::new(Expr::reg(register, 64)),
+        rhs: Box::new(Expr::Const(offset as u64)),
+    }
+}
+
+fn load(addr: Expr) -> Expr {
+    Expr::Load {
+        addr: Box::new(addr),
+        width: 8,
+        signed: false,
+    }
+}
+
+fn store(addr: Expr, value: Expr) -> Stmt {
+    Stmt::store(addr, value, 8)
+}
+
+fn less(lhs: Expr, op: BinOp, rhs: Expr) -> Expr {
+    Expr::Bin {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+    }
+}
+
+fn branch(target: u64) -> Stmt {
+    Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: Expr::reg(1, 64),
+            rhs: Expr::Const(0),
+            target,
+        },
+    }
+}
+
+fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
+    let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+    ir.blocks = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(index, stmts)| Block {
+            start: 0x10 * index as u64,
+            stmts,
+        })
+        .collect();
+    ir
+}
+
+/// What is known where the last block ends.
+fn end(ir: &FunctionIr) -> State {
+    let block = ir.blocks.len() - 1;
+    let mut state = Frame::of(ir).entry(block).expect("reached").clone();
+    for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+        state.step(Place { block, position }, stmt);
+    }
+    state
+}
+
+#[test]
+fn the_stack_pointer_is_followed_through_what_sets_it() {
+    let down = |by: i64| set(SP, past(SP, -by));
+    let unknown = less(Expr::reg(SP, 64), BinOp::Sub, Expr::reg(3, 64));
+    let rows: Vec<(&str, Vec<Stmt>, Option<i64>)> = vec![
+        ("constants", vec![down(8), down(0x20)], Some(-0x28)),
+        (
+            "a copy taken before an allocation of unknown size",
+            vec![
+                down(8),
+                set(FP, Expr::reg(SP, 64)),
+                set(SP, unknown.clone()),
+                set(SP, past(FP, -0x10)),
+            ],
+            Some(-0x18),
+        ),
+        (
+            "an allocation of unknown size",
+            vec![down(8), set(SP, unknown)],
+            None,
+        ),
+        (
+            "a register from elsewhere",
+            vec![down(8), set(SP, load(Expr::reg(3, 64)))],
+            None,
+        ),
+        (
+            "an offset out of range",
+            vec![down(8), set(SP, past(SP, i64::MIN))],
+            None,
+        ),
+        (
+            "a rounding the alignment on entry fixes",
+            vec![set(
+                SP,
+                less(Expr::reg(SP, 64), BinOp::And, Expr::Const(-16i64 as u64)),
+            )],
+            Some(-8),
+        ),
+        (
+            "a rounding finer than that",
+            vec![set(
+                SP,
+                less(Expr::reg(SP, 64), BinOp::And, Expr::Const(-32i64 as u64)),
+            )],
+            None,
+        ),
+    ];
+    for (name, stmts, expected) in rows {
+        let mut ir = function(vec![stmts]);
+        ir.entry_alignment = Some(EntryAlignment {
+            residue: 8,
+            modulus: 16,
+        });
+        assert_eq!(end(&ir).displacement(), expected, "{name}");
+    }
+}
+
+#[test]
+fn paths_that_disagree_leave_a_register_that_may_point() {
+    let ir = function(vec![
+        vec![set(2, past(SP, -8)), branch(0x20)],
+        vec![set(2, Expr::Const(0)), set(3, Expr::Const(1))],
+        vec![],
+    ]);
+    let state = end(&ir);
+    assert_eq!(state.register(2), Value::MayPoint);
+    assert_eq!(state.register(3), Value::Outside);
+    assert_eq!(state.displacement(), Some(0));
+}
+
+#[test]
+fn a_saved_register_is_known_when_it_is_read_back() {
+    let saved = vec![
+        set(SP, past(SP, -8)),
+        store(Expr::reg(SP, 64), Expr::reg(FP, 64)),
+        set(FP, Expr::reg(SP, 64)),
+    ];
+    let restored = |between: Vec<Stmt>| {
+        let mut stmts = saved.clone();
+        stmts.extend(between);
+        stmts.push(set(9, load(Expr::reg(FP, 64))));
+        end(&function(vec![stmts])).register(9)
+    };
+    let entry = Value::At(Address {
+        base: Base::Entry(FP),
+        offset: 0,
+    });
+    assert_eq!(restored(vec![]), entry);
+    let elsewhere = store(Expr::reg(3, 64), Expr::Const(0));
+    assert_eq!(restored(vec![elsewhere.clone()]), entry);
+    // Once the address of a slot is stored elsewhere, any store may write it.
+    let given = store(Expr::reg(3, 64), past(SP, 0));
+    assert_eq!(restored(vec![given, elsewhere]), Value::MayPoint);
+    let over = store(past(FP, 4), Expr::Const(0));
+    assert_eq!(restored(vec![over]), Value::Outside);
+}
+
+#[test]
+fn an_allocation_in_a_loop_leaves_no_address_of_the_round_before() {
+    let allocate = set(SP, less(Expr::reg(SP, 64), BinOp::Sub, Expr::reg(3, 64)));
+    let ir = function(vec![
+        vec![],
+        vec![
+            allocate,
+            set(6, Expr::reg(2, 64)),
+            set(2, past(SP, 0)),
+            branch(0x10),
+        ],
+        vec![],
+    ]);
+    let state = end(&ir);
+    assert_eq!(state.register(6), Value::MayPoint);
+    assert_eq!(state.register(2), state.register(SP));
+}
+
+#[test]
+fn a_slot_kept_across_a_rounding_is_apart_from_what_lies_below_it() {
+    let rounded = Base::Moved {
+        at: Place {
+            block: 0,
+            position: 3,
+        },
+        below: Some(-0x10),
+    };
+    let below = Address {
+        base: rounded,
+        offset: -8,
+    };
+    assert!(Address::stack(-0x10).apart(8, below, 8));
+    assert!(!Address::stack(-0x20).apart(8, below, 8));
+    assert!(below.apart(8, Address::stack(-0x10), 8));
+}

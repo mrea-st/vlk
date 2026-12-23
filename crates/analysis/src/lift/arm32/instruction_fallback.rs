@@ -306,6 +306,15 @@ pub(super) fn decode(bytes: &[u8], mode: ArmMode) -> Option<Instruction> {
 }
 
 impl Instruction {
+    /// Whether the instruction may change the condition flags.
+    pub(super) fn changes_flags(&self) -> bool {
+        matches!(
+            self,
+            Self::Float(float::Instruction::ReadFlags)
+                | Self::Media(media::Instruction::WriteStatus { flags: true, .. })
+        )
+    }
+
     pub(super) fn execute(self, lifter: &mut Lifter<'_>, pc: u64, thumb: bool) {
         match self {
             Self::Float(instruction) => instruction.execute(lifter, pc, thumb),
@@ -644,42 +653,6 @@ mod tests {
             assert!(decode(&bytes, ArmMode::Thumb).is_none(), "{bytes:x?}");
         }
     }
-    #[test]
-    fn vmrs_after_a_call_is_unsupported() {
-        use rustc_hash::FxHashSet;
-        use vlk_base::target::Isa;
-        use vlk_loader::loader::Image;
-
-        for (words, supported) in [
-            (vec![0xeef1_fa10, 0xe12f_ff1e], true),
-            (vec![0xeeb4_0b41, 0xeef1_fa10, 0xe12f_ff1e], true),
-            (
-                vec![0xeeb4_0b41, 0xeb00_0100, 0xeef1_fa10, 0xe12f_ff1e],
-                false,
-            ),
-        ] {
-            let code: Vec<u8> = words
-                .iter()
-                .flat_map(|word: &u32| word.to_le_bytes())
-                .collect();
-            let size = code.len() as u64;
-            let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
-            let blocks = super::super::lift(
-                &program,
-                0,
-                program.image.read_vaddr(0, size).unwrap(),
-                &FxHashSet::default(),
-                &|_| Default::default(),
-            )
-            .unwrap();
-            let unsupported = blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt, vlk_ir::ir::Stmt::Unsupported { .. }));
-            assert_eq!(!unsupported, supported, "{blocks:?}");
-        }
-    }
-
     #[test]
     fn bit_field_inserts_and_byte_pair_extensions_decode_in_both_modes() {
         let thumb = |word: u32| {

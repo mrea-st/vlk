@@ -1,7 +1,6 @@
 """Encode the same signatures as public JSON and compact embedded byte arrays."""
 
 import gzip
-import hashlib
 import json
 from pathlib import Path
 import struct
@@ -13,6 +12,8 @@ import gzip_output
 ROOT = Path(__file__).resolve().parents[2]
 GENERATED = ROOT / 'target/library-signatures'
 OUT = GENERATED / 'libraries'
+# What the embedded signatures may add to the executable.
+BUDGET = 2 * 1024 * 1024
 
 
 def encode_length_prefixed(value):
@@ -107,7 +108,6 @@ def select(database):
     covered = set().union(*(coverage.get(name, set()) for name in chosen))
     closures = {name: required_entries(indices & eligible) for name, indices in by_set.items() if name not in chosen}
     remaining = set(closures)
-    budget = 2 * 1024 * 1024
     decisions = []
     costs = None
     while remaining:
@@ -128,7 +128,7 @@ def select(database):
             continue
         proposed = selected | closures[name]
         compressed = compressed_size(proposed)
-        if compressed > budget:
+        if compressed > BUDGET:
             continue
         selected = proposed
         chosen.add(name)
@@ -137,7 +137,7 @@ def select(database):
         decisions.append({'set': name, 'additional_full_database_matches': benefit,
                           'embedded_bytes': compressed})
         print(f'{name}: {benefit} additional names; {compressed} bytes', flush=True)
-    path.write_text(json.dumps({'budget_bytes': budget,
+    path.write_text(json.dumps({'budget_bytes': BUDGET,
         'method': 'Remove entries with unavailable callees recursively. Choose x86-64 and AArch64 sets before i386 and ARM32 sets, then by additional full-database fixture matches per gzip-1 bytes of entries not yet selected, enforcing the budget with gzip-9. Retain body aliases and every eligible callee variant.',
         'sets': sorted(chosen), 'decisions': decisions}, indent=2) + '\n')
     return selected
@@ -180,9 +180,9 @@ def main():
         compressed = gzip_output.compress(binary)
         (GENERATED / f'{arch}.bin.gz').write_bytes(compressed)
         sizes[arch] = {'entries': len(entries), 'compressed_bytes': len(compressed), 'uncompressed_bytes': len(binary)}
-    if sum(part['compressed_bytes'] for part in sizes.values()) > 2 * 1024 * 1024:
-        raise SystemExit('embedded signatures exceed 2 MiB; rerun pack_database.py --select after measuring')
-    (GENERATED / 'sets.json').write_text(json.dumps({'sets':sets,'embedded':sizes,'sha256':{str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT / 'tools/signatures').glob('*.py')) + sorted((ROOT / 'tools/signatures/programs').glob('*'))}}, indent=2)+'\n')
+    if sum(part['compressed_bytes'] for part in sizes.values()) > BUDGET:
+        raise SystemExit('embedded signatures exceed the budget; rerun pack_database.py --select after measuring')
+    (GENERATED / 'sets.json').write_text(json.dumps({'sets':sets,'embedded':sizes}, indent=2)+'\n')
     print(json.dumps(sizes, indent=2))
 
 

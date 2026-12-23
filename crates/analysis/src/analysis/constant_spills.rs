@@ -1,9 +1,7 @@
 //! Constant frame values kept across calls that cannot write the caller's memory.
 
-use rustc_hash::FxHashMap;
-
 use crate::passes::frame_slots::frame_slot;
-use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::Program;
 
 struct StoredConstant {
@@ -21,15 +19,15 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
     {
         return;
     }
     if !ir.blocks.iter().any(|block| {
         block.stmts.iter().any(|stmt| {
             matches!(
-                stmt,
-                Stmt::Store {
+                &stmt.kind,
+                StmtKind::Store {
                     value: Expr::Const(_),
                     width: 8,
                     ..
@@ -45,10 +43,10 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     for (block, mut frame) in ir.blocks.iter().zip(frames) {
         let mut calls = Vec::new();
         for stmt in &block.stmts {
-            if matches!(stmt, Stmt::Call { .. }) {
+            if matches!(&stmt.kind, StmtKind::Call(_)) {
                 calls.push(frame);
             }
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.index == sp
             {
                 frame = frame.and_then(|frame| frame_slot(value, frame, sp));
@@ -68,7 +66,6 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     {
         return;
     }
-    let mut callees = FxHashMap::default();
     let mut changed = false;
     for (block, frames) in normalized.blocks.iter_mut().zip(call_frames) {
         let mut frames = frames.into_iter();
@@ -76,14 +73,12 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
         let mut calls = Vec::new();
         for stmt in &mut block.stmts {
             let mut preserved = |first_call| {
-                let preserved = calls[first_call..].iter().all(|target| {
-                    *callees
-                        .entry(*target)
-                        .or_insert_with(|| writes_only_frame(program, *target))
-                });
+                let preserved = calls[first_call..]
+                    .iter()
+                    .all(|target| super::summary::summary(program, *target).writes_only_frame);
                 preserved.then_some(calls.len())
             };
-            if let Stmt::Brif { cond, lhs, rhs, .. } = stmt {
+            if let StmtKind::Brif { cond, lhs, rhs, .. } = &mut stmt.kind {
                 let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
                 let original = (lhs.clone(), rhs.clone());
                 let replaced = replace(lhs, sp, &mut pending, &mut preserved)
@@ -98,12 +93,12 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
                     changed |= replace(operand, sp, &mut pending, &mut preserved);
                 }
             }
-            if matches!(stmt, Stmt::Call { .. }) {
+            if matches!(&mut stmt.kind, StmtKind::Call(_)) {
                 let frame = frames.next().flatten();
                 pending.retain(|stored| frame.is_some_and(|frame| stored.offset >= frame));
             }
-            match stmt {
-                Stmt::Store {
+            match &mut stmt.kind {
+                StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     let Some(offset) = frame_slot(addr, 0, sp) else {
@@ -132,21 +127,21 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
                         });
                     }
                 }
-                Stmt::Call {
+                StmtKind::Call(Call {
                     target: Some(target),
                     kind: vlk_types::types::CallKind::Invoke,
                     ..
-                } => {
+                }) => {
                     // Prove preservation only if a later load needs a stored value.
                     if !pending.is_empty() {
                         calls.push(*target);
                     }
                 }
-                Stmt::Assign { .. }
-                | Stmt::Brif { .. }
-                | Stmt::Br { .. }
-                | Stmt::Ret { .. }
-                | Stmt::Switch { .. } => {}
+                StmtKind::Assign { .. }
+                | StmtKind::Brif { .. }
+                | StmtKind::Br { .. }
+                | StmtKind::Ret { .. }
+                | StmtKind::Switch { .. } => {}
                 _ => pending.clear(),
             }
         }
@@ -172,13 +167,16 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
     for (index, block) in ir.blocks.iter().enumerate() {
         for stmt in &block.stmts {
             if vlk_ir::ir::visit::statement_writes_register(stmt, sp)
-                || matches!(stmt, Stmt::Unsupported { .. } | Stmt::Machine { .. })
+                || matches!(
+                    &stmt.kind,
+                    StmtKind::Unsupported { .. } | StmtKind::Machine { .. }
+                )
             {
                 return false;
             }
-            if let Stmt::Store {
+            if let StmtKind::Store {
                 addr, value, width, ..
-            } = stmt
+            } = &stmt.kind
             {
                 uses.of(value, sp);
                 let Some(offset) = frame_slot(addr, 0, sp) else {
@@ -204,7 +202,7 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
                 uses.of(operand, sp);
             }
             // The callee owns the slots its arguments are in.
-            if let Stmt::Call { args, .. } = stmt {
+            if let StmtKind::Call(Call { args, .. }) = &stmt.kind {
                 for arg in args.iter().flatten() {
                     if let Expr::Load { addr, width, .. } = arg
                         && let Some(offset) = frame_slot(addr, 0, sp)
@@ -370,26 +368,36 @@ fn replace(
     changed
 }
 
-fn writes_only_frame(program: &Program, address: u64) -> bool {
-    let image = &program.image;
-    let Some(function) = image.functions.get(&address) else {
-        return false;
-    };
-    if function.size.is_none() {
+/// Whether the function lifted as `blocks` calls nothing, always returns and stores only
+/// below the stack pointer it was entered with.
+pub(super) fn writes_only_frame(program: &Program, address: u64, blocks: &[Block]) -> bool {
+    let image = program.image();
+    let plain = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .all(|stmt| match &stmt.kind {
+            StmtKind::Store { addr, .. } => !matches!(addr, Expr::Const(_)),
+            StmtKind::Assign { .. }
+            | StmtKind::Brif { .. }
+            | StmtKind::Br { .. }
+            | StmtKind::Ret { .. } => true,
+            _ => false,
+        });
+    if !plain || !closed_control_flow(blocks) {
         return false;
     }
-    let mut ir = match super::lift_function(program, function) {
-        Ok(lifted) => lifted.ir,
-        Err(_) => return false,
-    };
+    let mut ir = FunctionIr::single_block(image.isa, Vec::new());
+    ir.convention = crate::lift::convention_of(program, address);
+    ir.entry_alignment = super::lifted::entry_alignment(program, address);
+    ir.blocks = blocks.to_vec();
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     crate::passes::frame_slots::settle(&mut ir);
     if !closed_control_flow(&ir.blocks) {
         return false;
     }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Store { addr, width, .. } => {
+        match &stmt.kind {
+            StmtKind::Store { addr, width, .. } => {
                 if frame_slot(addr, 0, sp).is_none_or(|offset| {
                     offset
                         .checked_add(i64::from(*width))
@@ -398,12 +406,8 @@ fn writes_only_frame(program: &Program, address: u64) -> bool {
                     return false;
                 }
             }
-            Stmt::Assign { dest, .. } if dest.index != sp => {}
-            Stmt::Brif { .. }
-            | Stmt::Br {
-                target: Some(_), ..
-            }
-            | Stmt::Ret { .. } => {}
+            StmtKind::Assign { dest, .. } if dest.index != sp => {}
+            StmtKind::Brif { .. } | StmtKind::Br { .. } | StmtKind::Ret { .. } => {}
             _ => return false,
         }
     }
@@ -417,18 +421,32 @@ fn closed_control_flow(blocks: &[Block]) -> bool {
     for (index, block) in blocks.iter().enumerate() {
         let target_exists = |target| blocks.iter().any(|block| block.start == target);
         let closed_control_flow = match block.stmts.last() {
-            Some(Stmt::Ret { .. }) => true,
+            Some(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            }) => true,
             Some(
-                Stmt::Br { target: None, .. }
-                | Stmt::BrIndirect { .. }
-                | Stmt::Switch { .. }
-                | Stmt::BrifFlags { .. },
+                Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Switch { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::BrifFlags { .. },
+                    ..
+                },
             ) => false,
-            Some(Stmt::Br {
-                target: Some(target),
+            Some(Stmt {
+                kind: StmtKind::Br { target, .. },
                 ..
             }) => target_exists(*target),
-            Some(Stmt::Brif { target, .. }) => target_exists(*target) && index + 1 < blocks.len(),
+            Some(Stmt {
+                kind: StmtKind::Brif { target, .. },
+                ..
+            }) => target_exists(*target) && index + 1 < blocks.len(),
             _ => index + 1 < blocks.len(),
         };
         if !closed_control_flow {
@@ -477,43 +495,30 @@ mod tests {
             let mut ir = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    Stmt::Assign {
-                        dest: vlk_ir::ir::RegRef {
+                    Stmt::assign(
+                        vlk_ir::ir::RegRef {
                             index: sp,
                             width: 64,
                         },
-                        value: Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(16)),
+                        Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(16)),
+                    ),
+                    Stmt::store(slot(), Expr::Const(5), 8),
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Call(Call {
+                            target: Some(0x100),
+                            args: Some(vec![slot()]),
+                            ..Call::new(
+                                vlk_types::types::CallKind::Invoke,
+                                vlk_types::types::Convention::SysV,
+                            )
+                        }),
                     },
-                    Stmt::Store {
-                        addr: slot(),
-                        value: Expr::Const(5),
+                    Stmt::ret(Expr::Load {
+                        addr: Box::new(slot()),
                         width: 8,
-                        at: None,
-                    },
-                    Stmt::Call {
-                        kind: vlk_types::types::CallKind::Invoke,
-                        target: Some(0x100),
-                        through: None,
-                        convention: vlk_types::types::Convention::SysV,
-                        args: Some(vec![slot()]),
-                        floats_named: false,
-                        outputs: Vec::new(),
-                        clobbers: None,
-                        via: None,
-                        pushed_args: 0,
-                        stack_depth: 0,
-                        argument_bytes: None,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::Load {
-                            addr: Box::new(slot()),
-                            width: 8,
-                            signed: false,
-                        },
-                        at: None,
-                    },
+                        signed: false,
+                    }),
                 ],
             );
             forward(&mut ir, &program);
@@ -521,8 +526,8 @@ mod tests {
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .find_map(|stmt| match stmt {
-                    Stmt::Ret { value, .. } => Some(value),
+                .find_map(|stmt| match &stmt.kind {
+                    StmtKind::Ret { value, .. } => Some(value),
                     _ => None,
                 });
             assert_eq!(
@@ -576,25 +581,21 @@ mod tests {
             stmts: Vec::new(),
         }];
         assert!(!closed_control_flow(&blocks));
-        blocks[0].stmts.push(Stmt::Br {
-            target: Some(32),
-            at: None,
-        });
+        blocks[0].stmts.push(Stmt::branch(32));
         assert!(!closed_control_flow(&blocks));
         blocks.push(Block {
             start: 32,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(0))],
         });
         assert!(closed_control_flow(&blocks));
-        blocks[1].stmts = vec![Stmt::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: Expr::Const(0),
-            rhs: Expr::Const(0),
-            target: 16,
+        blocks[1].stmts = vec![Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: vlk_ir::ir::Cond::Eq,
+                lhs: Expr::Const(0),
+                rhs: Expr::Const(0),
+                target: 16,
+            },
         }];
         assert!(!closed_control_flow(&blocks));
     }
@@ -605,12 +606,7 @@ mod tests {
         use vlk_base::target::Isa;
         let sp = vlk_arch::arch::stack_pointer(Isa::I386);
         let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
-        let store = |offset, value| Stmt::Store {
-            addr: at(offset),
-            value,
-            width: 4,
-            at: None,
-        };
+        let store = |offset, value| Stmt::store(at(offset), value, 4);
         let load = |offset| Expr::Load {
             addr: Box::new(at(offset)),
             width: 4,
@@ -629,30 +625,27 @@ mod tests {
                 false,
             ),
         ] {
-            let call = Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: vlk_types::types::Convention::Cdecl,
-                args: Some(vec![load(-28)]),
-                floats_named: false,
-                outputs: Vec::new(),
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            let call = Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x1000),
+                    args: Some(vec![load(-28)]),
+                    ..Call::new(
+                        vlk_types::types::CallKind::Invoke,
+                        vlk_types::types::Convention::Cdecl,
+                    )
+                }),
             };
             let mut stmts = vec![store(-16, Expr::Const(0x2000)), before, call];
             stmts.extend(after);
-            stmts.push(Stmt::Ret {
-                value: load(-16),
-                at: None,
-            });
+            stmts.push(Stmt::ret(load(-16)));
             let mut ir = FunctionIr::single_block(Isa::I386, stmts);
             assert_eq!(forward_unshared(&mut ir), read, "{name}");
-            let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+            let Some(Stmt {
+                kind: StmtKind::Ret { value, .. },
+                ..
+            }) = ir.blocks[0].stmts.last()
+            else {
                 panic!("{name}");
             };
             assert_eq!(*value == Expr::Const(0x2000), read, "{name}");

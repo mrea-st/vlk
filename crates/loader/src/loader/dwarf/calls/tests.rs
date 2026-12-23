@@ -1,6 +1,9 @@
 use super::super::testing::{abbreviations, information, patch, reference};
 
 use gimli::SectionId;
+use vlk_base::target::Format;
+use vlk_types::types::Convention;
+
 #[test]
 fn generated_member_recipes_preserve_existing_field_and_gap_choices() {
     let mut field_count = 0;
@@ -199,8 +202,14 @@ fn inherited_call_declaration_keeps_return_and_parameter_types() {
     let dwarf = dwarf(&info, &abbrev, &[]);
     let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
     let entry = unit.entry(function).unwrap();
-    layout::function_profile(&unit, &entry).unwrap();
-    let types = call_function_types(&dwarf, &unit, &entry, AbiProfile::Aapcs64).unwrap();
+    layout::plain_function(&unit, &entry).unwrap();
+    let types = call_function_types(
+        &dwarf,
+        &unit,
+        &entry,
+        Abi::new(Convention::Aapcs64, Format::Elf),
+    )
+    .unwrap();
     assert_ne!(types.ret, Some(CType::Void));
     assert_eq!(types.params.len(), 1);
     assert_eq!(types.source.result, source_id(&unit, integer));
@@ -232,7 +241,12 @@ fn cyclic_and_cross_unit_origins_do_not_become_void_declarations() {
         let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
         let entry = unit.entry(function).unwrap();
         assert!(matches!(
-            call_function_types(&dwarf, &unit, &entry, AbiProfile::Aapcs64),
+            call_function_types(
+                &dwarf,
+                &unit,
+                &entry,
+                Abi::new(Convention::Aapcs64, Format::Elf)
+            ),
             Err(AbiIssue::UnknownLayout)
         ));
     }
@@ -252,7 +266,12 @@ fn inconsistent_inherited_parameter_lists_are_unknown() {
     let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
     let entry = unit.entry(function).unwrap();
     assert!(matches!(
-        call_function_types(&dwarf, &unit, &entry, AbiProfile::Aapcs64),
+        call_function_types(
+            &dwarf,
+            &unit,
+            &entry,
+            Abi::new(Convention::Aapcs64, Format::Elf)
+        ),
         Err(AbiIssue::UnknownLayout)
     ));
 }
@@ -280,7 +299,12 @@ fn inherited_prototype_and_calling_convention_remain_required() {
         let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
         let entry = unit.entry(function).unwrap();
         assert!(matches!(
-            call_function_types(&dwarf, &unit, &entry, AbiProfile::Aapcs64),
+            call_function_types(
+                &dwarf,
+                &unit,
+                &entry,
+                Abi::new(Convention::Aapcs64, Format::Elf)
+            ),
             Err(AbiIssue::UnsupportedProfile)
         ));
     }
@@ -315,7 +339,13 @@ fn range_only_functions_have_an_entry_and_keep_explicit_entry_pc() {
         let (address, ranges) = call_entry(&dwarf, &unit, &entry).unwrap();
         assert_eq!(address, Some(if explicit { 0x1008 } else { 0x1000 }));
         assert_eq!(ranges, vec![0x1000..0x1010, 0x2000..0x2010]);
-        let types = call_function_types(&dwarf, &unit, &entry, AbiProfile::Aapcs64).unwrap();
+        let types = call_function_types(
+            &dwarf,
+            &unit,
+            &entry,
+            Abi::new(Convention::Aapcs64, Format::Elf),
+        )
+        .unwrap();
         assert_ne!(types.ret, Some(CType::Void));
     }
 }

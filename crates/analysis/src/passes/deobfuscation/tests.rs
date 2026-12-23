@@ -1,4 +1,5 @@
 use super::*;
+use crate::passes::simplify::algebraic;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Cond, RegRef, VARIABLE_BASE};
 use vlk_smt::smt::{self, Proofs, raw_bin};
@@ -11,15 +12,11 @@ fn identities_are_proved_at_every_integer_width() {
     let mut proofs = Proofs::default();
     for bits in [8, 16, 32, 64] {
         let x = Expr::reg(0, bits);
-        let mut identities = vec![
-            raw_bin(BinOp::Xor, x.clone(), x.clone()),
-            raw_bin(BinOp::Sub, x.clone(), x.clone()),
-            raw_bin(
-                BinOp::And,
-                x.clone(),
-                raw_bin(BinOp::Xor, x.clone(), Expr::Const(u64::MAX)),
-            ),
-        ];
+        let mut identities = vec![raw_bin(
+            BinOp::And,
+            x.clone(),
+            raw_bin(BinOp::Xor, x.clone(), Expr::Const(u64::MAX)),
+        )];
         for op in [BinOp::Add, BinOp::Sub] {
             for offset in [1, 3, u64::MAX] {
                 let product = raw_bin(
@@ -31,11 +28,6 @@ fn identities_are_proved_at_every_integer_width() {
                 identities.push(raw_bin(BinOp::ModU, product, Expr::Const(2)));
             }
         }
-        identities.push(raw_bin(
-            BinOp::Or,
-            identities[0].clone(),
-            identities[2].clone(),
-        ));
         for op in [BinOp::Add, BinOp::Sub] {
             let odd = raw_bin(BinOp::Or, Expr::reg(1, 64), Expr::Const(1));
             let product = raw_bin(BinOp::Mul, x.clone(), raw_bin(op, x.clone(), odd));
@@ -49,7 +41,7 @@ fn identities_are_proved_at_every_integer_width() {
             }
         }
         for (index, value) in identities.iter().enumerate() {
-            assert!(known_zero(value), "{value:?}");
+            assert_eq!(algebraic(value.clone()), Expr::Const(0), "{value:?}");
             proofs.expression(
                 format!("constant-predicate/{bits}/{index}"),
                 value,
@@ -74,15 +66,16 @@ fn identities_are_proved_at_every_integer_width() {
 fn uncertain_or_faulting_expressions_remain() {
     let x = Expr::reg(0, 32);
     for offset in [0, 2, 4] {
-        assert!(!known_zero(&raw_bin(
+        let bit = raw_bin(
             BinOp::And,
             raw_bin(
                 BinOp::Mul,
                 x.clone(),
-                raw_bin(BinOp::Add, x.clone(), Expr::Const(offset))
+                raw_bin(BinOp::Add, x.clone(), Expr::Const(offset)),
             ),
-            Expr::Const(1)
-        )));
+            Expr::Const(1),
+        );
+        assert_ne!(algebraic(bit), Expr::Const(0));
     }
     for value in [
         Expr::Load {
@@ -93,19 +86,22 @@ fn uncertain_or_faulting_expressions_remain() {
         raw_bin(BinOp::DivU, x.clone(), Expr::Const(0)),
         raw_bin(BinOp::ModS, x, Expr::Const(0)),
     ] {
-        assert!(!known_zero(&raw_bin(BinOp::Xor, value.clone(), value)));
+        let complement = raw_bin(BinOp::Xor, value.clone(), Expr::Const(u64::MAX));
+        assert_ne!(
+            algebraic(raw_bin(BinOp::And, value, complement)),
+            Expr::Const(0)
+        );
     }
 }
 
 fn assign(value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef {
+    Stmt::assign(
+        RegRef {
             index: VARIABLE_BASE,
             width: 32,
         },
         value,
-        at: None,
-    }
+    )
 }
 
 fn dispatcher(value: Expr) -> FunctionIr {
@@ -117,47 +113,39 @@ fn dispatcher(value: Expr) -> FunctionIr {
         },
         Block {
             start: 10,
-            stmts: vec![Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(VARIABLE_BASE, 32),
-                rhs: Expr::Const(11),
-                target: 40,
+            stmts: vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(VARIABLE_BASE, 32),
+                    rhs: Expr::Const(11),
+                    target: 40,
+                },
             }],
         },
         Block {
             start: 20,
-            stmts: vec![Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(VARIABLE_BASE, 32),
-                rhs: Expr::Const(29),
-                target: 50,
+            stmts: vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(VARIABLE_BASE, 32),
+                    rhs: Expr::Const(29),
+                    target: 50,
+                },
             }],
         },
         Block {
             start: 30,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(0))],
         },
         Block {
             start: 40,
-            stmts: vec![
-                assign(value),
-                Stmt::Br {
-                    target: Some(10),
-                    at: None,
-                },
-            ],
+            stmts: vec![assign(value), Stmt::branch(10)],
         },
         Block {
             start: 50,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(7),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(7))],
         },
     ];
     ir
@@ -179,7 +167,7 @@ fn constant_transition_removes_dispatcher_tests() {
         !ir.blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Brif { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Brif { .. }))
     );
 }
 
@@ -198,14 +186,13 @@ fn truncated_state_and_changed_select_operands_are_handled_safely() {
     let mut ir = dispatcher(select);
     ir.blocks[4].stmts.insert(
         1,
-        Stmt::Assign {
-            dest: RegRef {
+        Stmt::assign(
+            RegRef {
                 index: VARIABLE_BASE + 1,
                 width: 32,
             },
-            value: Expr::Const(1),
-            at: None,
-        },
+            Expr::Const(1),
+        ),
     );
     let before = format!("{ir:?}");
     assert_eq!(dispatcher::remove(&mut ir), 0);
@@ -215,10 +202,7 @@ fn truncated_state_and_changed_select_operands_are_handled_safely() {
 #[test]
 fn unresolved_edges_and_exception_handlers_keep_the_dispatcher() {
     let mut ir = dispatcher(Expr::Const(29));
-    ir.blocks[4].stmts.push(Stmt::Br {
-        target: Some(999),
-        at: None,
-    });
+    ir.blocks[4].stmts.push(Stmt::branch(999));
     assert_eq!(dispatcher::remove(&mut ir), 0);
     let mut ir = dispatcher(Expr::Const(29));
     ir.landing_pads.push((40, vec![(0, 10)]));
@@ -246,11 +230,14 @@ fn switch_dispatchers_and_fallthrough_choices_are_recovered() {
         then: Box::new(Expr::Const(29)),
         els: Box::new(Expr::Const(37)),
     });
-    ir.blocks[1].stmts = vec![Stmt::Switch {
-        index: Expr::reg(VARIABLE_BASE, 32),
-        cases: vec![(11, 40), (29, 50)],
-        default: Some(30),
+    ir.blocks[1].stmts = vec![Stmt {
         at: None,
+        kind: StmtKind::Switch {
+            index: Expr::reg(VARIABLE_BASE, 32),
+            cases: vec![(11, 40), (29, 50)],
+            default: Some(30),
+            open: false,
+        },
     }];
     // Keep the case's conditional state assignment as a fallthrough edge.
     ir.blocks[4].stmts.pop();
@@ -258,10 +245,7 @@ fn switch_dispatchers_and_fallthrough_choices_are_recovered() {
         5,
         Block {
             start: 45,
-            stmts: vec![Stmt::Br {
-                target: Some(10),
-                at: None,
-            }],
+            stmts: vec![Stmt::branch(10)],
         },
     );
     assert_eq!(dispatcher::remove(&mut ir), 3);
@@ -269,6 +253,41 @@ fn switch_dispatchers_and_fallthrough_choices_are_recovered() {
         !ir.blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Switch { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Switch { .. }))
     );
+}
+
+#[test]
+fn constants_stay_known_where_no_branch_goes() {
+    // v = 5; if (x7 == 0) goto 20; 10: return v; 20: return x7;
+    let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+    let ret = |value| Stmt::ret(value);
+    ir.blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![
+                assign(Expr::Const(5)),
+                Stmt {
+                    at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(7, 64),
+                        rhs: Expr::Const(0),
+                        target: 20,
+                    },
+                },
+            ],
+        },
+        Block {
+            start: 10,
+            stmts: vec![ret(Expr::reg(VARIABLE_BASE, 32))],
+        },
+        Block {
+            start: 20,
+            stmts: vec![ret(Expr::reg(7, 64))],
+        },
+    ];
+    let (found, changed) = simplify(&mut ir);
+    assert!(changed && !found.simplified);
+    assert!(ir.render().contains("ret #0x5"), "{}", ir.render());
 }

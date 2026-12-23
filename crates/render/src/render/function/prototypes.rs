@@ -10,10 +10,10 @@ pub(super) struct Input<'a> {
     pub(super) symbols: &'a FunctionSymbols<'a>,
     /// The printed name of the function itself, which needs no declaration.
     pub(super) own: &'a str,
-    pub(super) body: &'a str,
     pub(super) mentions: &'a variables::Mentions<'a>,
     pub(super) code_names: &'a rustc_hash::FxHashSet<&'a str>,
     pub(super) taken: &'a BTreeSet<String>,
+    /// The functions called by name, and whether a call's value is read.
     pub(super) call_returns_used: &'a FxHashMap<String, bool>,
 }
 
@@ -21,7 +21,6 @@ pub(super) fn callees(input: &Input<'_>) -> String {
     let Input {
         ir,
         symbols,
-        body,
         mentions,
         code_names,
         taken,
@@ -70,8 +69,9 @@ pub(super) fn callees(input: &Input<'_>) -> String {
             if callee == input.own || !mentions.contains(&callee) {
                 return None;
             }
-            if let Some(header) =
-                super::super::support::declaration_header(&callee, symbols.target_format)
+            let format = symbols.target_format;
+            if let Some(header) = super::super::support::declaration_header(&callee, format)
+                && super::super::support::declared_alike(signature, format, &callee)
             {
                 return Some((callee, format!("#include <{header}>\n")));
             }
@@ -132,7 +132,7 @@ pub(super) fn callees(input: &Input<'_>) -> String {
             super::super::support::prototype(callee, prototype, symbols.target_format),
         );
     }
-    if !body.contains("main(")
+    if !call_returns_used.contains_key("main")
         && let Some(prototype) = declared_callees.get_mut("main")
     {
         *prototype = "int main(int, char **, char **);\n".to_owned();
@@ -145,7 +145,7 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                 && code_names.contains(taken.as_str())
         })
         .map(|taken| {
-            if taken == "main" && !body.contains("main(") {
+            if taken == "main" && !call_returns_used.contains_key("main") {
                 return "int main(int, char **, char **);\n".to_owned();
             }
             if let Some(types) = symbols
@@ -232,7 +232,7 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                 let params = unused_signature(&ordered, &mut rustc_hash::FxHashSet::<String>::default());
                 return format!("{};\n", declaration(ret, &format!("{taken}({params})")));
             }
-            if body.contains(&format!("{taken}("))
+            if call_returns_used.contains_key(taken)
                 || super::super::support::header_declares_import(taken, symbols)
             {
                 let ty = call_returns.get(taken).copied().unwrap_or(&CType::U64);

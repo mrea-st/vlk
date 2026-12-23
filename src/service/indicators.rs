@@ -38,15 +38,9 @@ impl Binary {
     /// Classifies indicators in static strings and text recovered by bounded emulation.
     pub fn iocs(&mut self, deadline: Option<Instant>) -> Result<Vec<Indicator>> {
         let mut indicators = Indicators::new();
-        if let Err(error) = self.static_string_indicators(&mut indicators, deadline) {
-            return Err(error);
-        }
-        if let Err(error) = self.decoded_string_indicators(&mut indicators, deadline) {
-            return Err(error);
-        }
-        if let Err(error) = self.crypto_constant_indicators(&mut indicators, deadline) {
-            return Err(error);
-        }
+        self.static_string_indicators(&mut indicators, deadline)?;
+        self.decoded_string_indicators(&mut indicators, deadline)?;
+        self.crypto_constant_indicators(&mut indicators, deadline)?;
         let mut result: Vec<_> = indicators.into_values().collect();
         for indicator in &mut result {
             indicator.sources.sort();
@@ -63,10 +57,7 @@ impl Binary {
         indicators: &mut Indicators,
         deadline: Option<Instant>,
     ) -> Result<()> {
-        let index = match self.navigation(deadline) {
-            Ok(index) => index,
-            Err(error) => return Err(error),
-        };
+        let index = self.navigation(deadline)?;
         for literal in index.strings() {
             for (kind, value) in crate::iocs::classify(&literal.text) {
                 let indicator = found(indicators, kind, value, "staticString");
@@ -88,14 +79,11 @@ impl Binary {
         indicators: &mut Indicators,
         deadline: Option<Instant>,
     ) -> Result<()> {
-        let decoded = match self.decoded_strings(deadline) {
-            Ok(decoded) => decoded,
-            Err(error) => return Err(error),
-        };
+        let decoded = self.decoded_strings(deadline)?;
         for string in decoded {
             let target_name = string
                 .target
-                .and_then(|target| self.program.image.imports.get(&target))
+                .and_then(|target| self.program.image().imports.get(&target))
                 .map(String::as_str);
             let mut classified = crate::iocs::classify(&string.text);
             if let Some(kind) = target_name.and_then(ioc_api_kind) {
@@ -118,10 +106,7 @@ impl Binary {
         indicators: &mut Indicators,
         deadline: Option<Instant>,
     ) -> Result<()> {
-        let detected = match crate::xrefs::tables::detect(self, deadline) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let detected = crate::xrefs::tables::detect(self, deadline)?;
         let Some(matches) = detected
             .get("matches")
             .and_then(serde_json::Value::as_array)

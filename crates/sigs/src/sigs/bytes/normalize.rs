@@ -6,7 +6,7 @@ use yaxpeax_arm::armv8::a64;
 use super::{Body, ConstantRead, DirectCall, MAX_BYTES, MIN_BYTES, MIN_NAMED_BYTES};
 use vlk_base::target::Isa;
 
-mod arm32;
+pub(super) mod arm32;
 
 pub(super) fn normalize(
     isa: Isa,
@@ -14,26 +14,15 @@ pub(super) fn normalize(
     addr: u64,
     relocated: &FxHashSet<usize>,
 ) -> Option<Body> {
-    normalize_checked(isa, bytes, addr, relocated).ok()
-}
-
-pub(super) fn normalize_checked(
-    isa: Isa,
-    bytes: &[u8],
-    addr: u64,
-    relocated: &FxHashSet<usize>,
-) -> Result<Body, &'static str> {
     if bytes.len() < MIN_BYTES || bytes.len() as u64 > MAX_BYTES {
-        return Err("function size outside limits");
+        return None;
     }
-    let Some(end) = addr.checked_add(bytes.len() as u64) else {
-        return Err("invalid instruction or boundary");
-    };
+    let end = addr.checked_add(bytes.len() as u64)?;
     if isa == Isa::I386 && end > u64::from(u32::MAX) {
-        return Err("invalid instruction or boundary");
+        return None;
     }
     if matches!(isa, Isa::AArch64 | Isa::Arm32) && !addr.is_multiple_of(4) {
-        return Err("invalid instruction or boundary");
+        return None;
     }
     let mut informative_bytes = 0usize;
     let mut body = Body {
@@ -44,28 +33,20 @@ pub(super) fn normalize_checked(
     };
     match isa {
         Isa::X86_64 | Isa::I386 => {
-            let outcome = x86(
+            x86(
                 isa,
                 bytes,
                 addr,
                 relocated,
                 &mut body,
                 &mut informative_bytes,
-            );
-            if let Err(reason) = outcome {
-                return Err(reason);
-            }
+            )?;
         }
         Isa::AArch64 => {
-            let outcome = aarch64(bytes, addr, relocated, &mut body, &mut informative_bytes);
-            if let Err(reason) = outcome {
-                return Err(reason);
-            }
+            aarch64(bytes, addr, relocated, &mut body, &mut informative_bytes)?;
         }
         Isa::Arm32 => {
-            if !arm32::normalize(&mut body, addr, end, relocated, &mut informative_bytes) {
-                return Err("unsupported ARM operand or boundary");
-            }
+            arm32::normalize(&mut body, addr, end, relocated, &mut informative_bytes)?;
         }
         Isa::RiscV32
         | Isa::RiscV64
@@ -75,19 +56,25 @@ pub(super) fn normalize_checked(
         | Isa::PowerPc64
         | Isa::Wasm32
         | Isa::Unsupported => {
-            return Err("unsupported architecture");
+            return None;
         }
     }
     if body.bytes.len() < MIN_BYTES {
-        return Err("function size outside limits");
+        return None;
     }
     let informative_bytes =
         informative_bytes.saturating_sub(body.calls.iter().map(|call| call.width).sum());
     if informative_bytes < MIN_BYTES {
-        return Err("insufficient non-address bytes");
+        return None;
     }
     body.name_eligible = body.bytes.len() >= MIN_NAMED_BYTES && informative_bytes >= 24;
-    Ok(body)
+    Some(body)
+}
+
+/// The bytes a branch goes whose signed distance in words is in the low `bits` of `field`.
+fn word_distance(field: u32, bits: u32) -> i64 {
+    let unused = 32 - bits;
+    i64::from((field << unused) as i32 >> unused) * 4
 }
 
 /// Cuts an x86 function's bytes at the end of its code and masks what
@@ -100,7 +87,7 @@ fn x86(
     relocated: &FxHashSet<usize>,
     body: &mut Body,
     informative_bytes: &mut usize,
-) -> Result<(), &'static str> {
+) -> Option<()> {
     let end = addr + bytes.len() as u64;
     let mut decoder = Decoder::with_ip(
         vlk_arch::arch::x86::bits(isa),
@@ -118,7 +105,7 @@ fn x86(
         starts.insert(addr + offset as u64);
         let instruction = decoder.decode();
         if instruction.is_invalid() {
-            return Err("invalid instruction or boundary");
+            return None;
         }
         if instruction.is_ip_rel_memory_operand() {
             let instruction_info = factory.info(&instruction);
@@ -126,22 +113,14 @@ fn x86(
             let size = instruction.memory_size().size();
             if reads.len() != 1 || reads[0].access() != OpAccess::Read || !(1..=32).contains(&size)
             {
-                return Err("unsupported PC-relative operand");
+                return None;
             }
             let constants = decoder.get_constant_offsets(&instruction);
-            let Some(start) = offset.checked_add(constants.displacement_offset()) else {
-                return Err("invalid instruction or boundary");
-            };
+            let start = offset.checked_add(constants.displacement_offset())?;
             if constants.displacement_size() != 4 {
-                return Err("invalid instruction or boundary");
+                return None;
             }
-            let Some(end) = start.checked_add(4) else {
-                return Err("invalid instruction or boundary");
-            };
-            let Some(displacement) = body.bytes.get_mut(start..end) else {
-                return Err("invalid instruction or boundary");
-            };
-            displacement.fill(0);
+            body.bytes.get_mut(start..start.checked_add(4)?)?.fill(0);
             body.references.push(ConstantRead {
                 offset: start,
                 next: decoder.position(),
@@ -170,24 +149,18 @@ fn x86(
         ) {
             let target = instruction.near_branch_target();
             let constants = decoder.get_constant_offsets(&instruction);
-            let Some(start) = offset.checked_add(constants.immediate_offset()) else {
-                return Err("invalid instruction or boundary");
-            };
+            let start = offset.checked_add(constants.immediate_offset())?;
             let width = constants.immediate_size();
             if flow == FlowControl::Call
                 || !(addr..end).contains(&target)
                 || relocated.contains(&start)
             {
                 if width == 0 {
-                    return Err("invalid instruction or boundary");
+                    return None;
                 }
-                let Some(end) = start.checked_add(width) else {
-                    return Err("invalid instruction or boundary");
-                };
-                let Some(destination) = body.bytes.get_mut(start..end) else {
-                    return Err("invalid instruction or boundary");
-                };
-                destination.fill(0);
+                body.bytes
+                    .get_mut(start..start.checked_add(width)?)?
+                    .fill(0);
                 body.calls.push(DirectCall {
                     offset: start,
                     width,
@@ -197,21 +170,19 @@ fn x86(
         }
     }
     if local_targets.iter().any(|target| !starts.contains(target)) {
-        return Err("invalid instruction or boundary");
+        return None;
     }
     if matches!(
         last_flow,
         FlowControl::Return | FlowControl::UnconditionalBranch
     ) {
-        let Some(code_end) = addr.checked_add(last_code_end as u64) else {
-            return Err("invalid instruction or boundary");
-        };
+        let code_end = addr.checked_add(last_code_end as u64)?;
         if local_targets.iter().any(|target| *target >= code_end) {
-            return Err("invalid instruction or boundary");
+            return None;
         }
         body.bytes.truncate(last_code_end);
     }
-    Ok(())
+    Some(())
 }
 
 fn aarch64(
@@ -220,11 +191,11 @@ fn aarch64(
     relocated: &FxHashSet<usize>,
     body: &mut Body,
     informative_bytes: &mut usize,
-) -> Result<(), &'static str> {
+) -> Option<()> {
     let end = addr + bytes.len() as u64;
     use yaxpeax_arch::{Decoder as _, ReaderBuilder};
     if !bytes.len().is_multiple_of(4) {
-        return Err("invalid instruction or boundary");
+        return None;
     }
     let mut reader = ReaderBuilder::<u64, u8>::read_at(bytes, 0);
     let decoder = a64::InstDecoder::default();
@@ -233,10 +204,9 @@ fn aarch64(
     let mut local_targets = Vec::new();
     let chunks = bytes.as_chunks::<4>().0;
     for (index, chunk) in chunks.iter().enumerate() {
-        let Ok(instruction) = decoder.decode(&mut reader) else {
-            return Err("invalid instruction or boundary");
-        };
+        let instruction = decoder.decode(&mut reader).ok()?;
         let offset = index * 4;
+        let pc = addr.checked_add(offset as u64)?;
         let word = u32::from_le_bytes(*chunk);
         if word != 0xd503_201f && word != 0 {
             *informative_bytes += 4;
@@ -248,22 +218,16 @@ fn aarch64(
                 );
         }
         if word & 0x1f00_0000 == 0x1000_0000 {
-            return Err("unsupported PC-relative operand");
+            return None;
         }
         if word & 0x3b00_0000 == 0x1800_0000 {
             let size = match (word >> 30, word & 0x0400_0000 != 0) {
                 (0, _) | (2, false) => 4,
                 (1, _) => 8,
                 (2, true) => 16,
-                _ => return Err("unsupported PC-relative operand"),
+                _ => return None,
             };
-            let delta = i64::from((((word >> 5) & 0x7ffff) << 13) as i32 >> 11);
-            let Some(target) = addr
-                .checked_add(offset as u64)
-                .and_then(|pc| pc.checked_add_signed(delta))
-            else {
-                return Err("invalid instruction or boundary");
-            };
+            let target = pc.checked_add_signed(word_distance(word >> 5, 19))?;
             body.bytes[offset..offset + 4].copy_from_slice(&(word & !0x00ff_ffe0).to_le_bytes());
             body.references.push(ConstantRead {
                 offset,
@@ -275,30 +239,15 @@ fn aarch64(
         let conditional = word & 0xff00_0010 == 0x5400_0000 || word & 0x7e00_0000 == 0x3400_0000;
         let test_bit = word & 0x7e00_0000 == 0x3600_0000;
         if conditional || test_bit {
-            let delta = if test_bit {
-                (((word >> 5) & 0x3fff) << 18) as i32 >> 16
-            } else {
-                (((word >> 5) & 0x7ffff) << 13) as i32 >> 11
-            };
-            let Some(target) = addr
-                .checked_add(offset as u64)
-                .and_then(|pc| pc.checked_add_signed(i64::from(delta)))
-            else {
-                return Err("invalid instruction or boundary");
-            };
+            let bits = if test_bit { 14 } else { 19 };
+            let target = pc.checked_add_signed(word_distance(word >> 5, bits))?;
             if !(addr..end).contains(&target) {
-                return Err("invalid instruction or boundary");
+                return None;
             }
             local_targets.push(target);
         }
         if word & 0x7c00_0000 == 0x1400_0000 {
-            let delta = ((word << 6) as i32 >> 4) as i64;
-            let Some(target) = addr
-                .checked_add(offset as u64)
-                .and_then(|pc| pc.checked_add_signed(delta))
-            else {
-                return Err("invalid instruction or boundary");
-            };
+            let target = pc.checked_add_signed(word_distance(word, 26))?;
             if (addr..end).contains(&target) {
                 local_targets.push(target);
             }
@@ -316,13 +265,11 @@ fn aarch64(
         }
     }
     if last_terminal {
-        let Some(code_end) = addr.checked_add(last_code_end as u64) else {
-            return Err("invalid instruction or boundary");
-        };
+        let code_end = addr.checked_add(last_code_end as u64)?;
         if local_targets.iter().any(|target| *target >= code_end) {
-            return Err("invalid instruction or boundary");
+            return None;
         }
         body.bytes.truncate(last_code_end);
     }
-    Ok(())
+    Some(())
 }

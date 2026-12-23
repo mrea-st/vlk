@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::{Block, Expr, Operation, Stmt};
+use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 
 #[cfg(test)]
 mod tests;
@@ -22,13 +22,9 @@ fn computes_with(expr: &Expr, held: &BTreeSet<u16>) -> bool {
 
 /// The blocks a statement may branch to.
 fn targets(stmt: &Stmt) -> Vec<u64> {
-    match stmt {
-        Stmt::Br {
-            target: Some(target),
-            ..
-        }
-        | Stmt::Brif { target, .. } => vec![*target],
-        Stmt::Switch { cases, default, .. } => cases
+    match &stmt.kind {
+        StmtKind::Br { target, .. } | StmtKind::Brif { target, .. } => vec![*target],
+        StmtKind::Switch { cases, default, .. } => cases
             .iter()
             .map(|(_, target)| *target)
             .chain(*default)
@@ -59,12 +55,12 @@ pub(super) fn unwinds(
 /// Whether control never goes on past the statement.
 fn ends(stmt: &Stmt) -> bool {
     matches!(
-        stmt,
-        Stmt::Br { .. }
-            | Stmt::Switch { .. }
-            | Stmt::Ret { .. }
-            | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. }
+        &stmt.kind,
+        StmtKind::Br { .. }
+            | StmtKind::Switch { .. }
+            | StmtKind::Ret { .. }
+            | StmtKind::Trap
+            | StmtKind::ExceptionReturn
     )
 }
 
@@ -115,12 +111,11 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
         let mut held = entries[&current].clone();
         let mut falls = true;
         for stmt in &blocks[current].stmts {
-            let escapes = match stmt {
-                Stmt::Unsupported { .. }
-                | Stmt::BrIndirect { .. }
-                | Stmt::BrifFlags { .. }
-                | Stmt::Br { target: None, .. } => true,
-                Stmt::Assign { dest, value, .. } => {
+            let escapes = match &stmt.kind {
+                StmtKind::Unsupported { .. }
+                | StmtKind::BrIndirect { .. }
+                | StmtKind::BrifFlags { .. } => true,
+                StmtKind::Assign { dest, value, .. } => {
                     if dest.index != sp {
                         let computed = computes_with(value, &held);
                         held.remove(&dest.index);
@@ -130,8 +125,10 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
                     }
                     false
                 }
-                Stmt::Store { value, .. } | Stmt::Ret { value, .. } => computes_with(value, &held),
-                Stmt::Call { .. } | Stmt::Machine { .. } => {
+                StmtKind::Store { value, .. } | StmtKind::Ret { value, .. } => {
+                    computes_with(value, &held)
+                }
+                StmtKind::Call(_) | StmtKind::Machine { .. } => {
                     let escapes = stmt
                         .operands()
                         .into_iter()
@@ -144,7 +141,11 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
                             held.remove(&register);
                         }
                     });
-                    if let Stmt::Call { at, .. } = stmt {
+                    if let Stmt {
+                        at,
+                        kind: StmtKind::Call(_),
+                    } = stmt
+                    {
                         let end = blocks.get(current + 1).map_or(u64::MAX, |next| next.start);
                         for pad in unwinds(landing_pads, (blocks[current].start, end), *at) {
                             let Some(&pad) = index.get(&pad) else {
@@ -155,11 +156,11 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
                     }
                     escapes
                 }
-                Stmt::Brif { .. }
-                | Stmt::Switch { .. }
-                | Stmt::Br { .. }
-                | Stmt::Trap { .. }
-                | Stmt::ExceptionReturn { .. } => false,
+                StmtKind::Brif { .. }
+                | StmtKind::Switch { .. }
+                | StmtKind::Br { .. }
+                | StmtKind::Trap
+                | StmtKind::ExceptionReturn => false,
             };
             if escapes {
                 return false;
@@ -192,6 +193,7 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::InterleaveLow(_)
                 | Operation::InterleaveHigh(_)
                 | Operation::Permute { .. }
+                | Operation::Lookup { .. }
                 | Operation::Pack { .. }
                 | Operation::Widen { .. }
                 | Operation::Narrow(_)
@@ -208,6 +210,7 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::FloatNegate(_)
                 | Operation::FloatAbs(_)
                 | Operation::FloatMulAdd(_)
+                | Operation::FloatExtreme { .. }
                 | Operation::FloatEqual(_)
                 | Operation::FloatLess(_)
                 | Operation::FloatLessEqual(_)
@@ -242,11 +245,10 @@ fn entered_from(blocks: &[Block]) -> Option<Vec<Vec<usize>>> {
         let mut falls = true;
         for stmt in &block.stmts {
             if matches!(
-                stmt,
-                Stmt::Unsupported { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::BrifFlags { .. }
-                    | Stmt::Br { target: None, .. }
+                &stmt.kind,
+                StmtKind::Unsupported { .. }
+                    | StmtKind::BrIndirect { .. }
+                    | StmtKind::BrifFlags { .. }
             ) {
                 return None;
             }
@@ -270,7 +272,7 @@ fn entered_from(blocks: &[Block]) -> Option<Vec<Vec<usize>>> {
 /// Whether `stmt` is a call that changes `register` without an output taking it, leaving a
 /// value no code may rely on.
 fn left_by_call(stmt: &Stmt, register: u16) -> bool {
-    matches!(stmt, Stmt::Call { .. })
+    matches!(&stmt.kind, StmtKind::Call(_))
         && stmt.call_clobbers().contains(&register)
         && !stmt
             .call_outputs()
@@ -298,7 +300,9 @@ fn reaching(
             .iter()
             .rposition(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
         {
-            Some(at) if matches!(stmts[at], Stmt::Assign { .. }) => found.push((current, at)),
+            Some(at) if matches!(&stmts[at].kind, StmtKind::Assign { .. }) => {
+                found.push((current, at))
+            }
             Some(at) if left_by_call(&stmts[at], register) => {}
             Some(_) => return None,
             None => {
@@ -338,11 +342,11 @@ fn split_address(addr: &Expr) -> (Option<&Expr>, i64) {
 /// next to the assignment that loads its other half from the adjacent eight bytes: the
 /// two move sixteen bytes of vector data, where a scalar float fills the low half alone.
 fn half_of_a_vector_load(stmts: &[Stmt], position: usize, isa: vlk_base::target::Isa) -> bool {
-    let Stmt::Assign {
+    let StmtKind::Assign {
         dest,
         value: Expr::Load { addr, width: 8, .. },
         ..
-    } = &stmts[position]
+    } = &stmts[position].kind
     else {
         return false;
     };
@@ -361,8 +365,8 @@ fn half_of_a_vector_load(stmts: &[Stmt], position: usize, isa: vlk_base::target:
         .filter_map(|at| stmts.get(at))
         .any(|stmt| {
             matches!(
-                stmt,
-                Stmt::Assign {
+                &stmt.kind,
+                StmtKind::Assign {
                     dest: next,
                     value: Expr::Load { addr: next_addr, width: 8, .. },
                     ..
@@ -397,11 +401,11 @@ pub fn scratch_reads(
     let pads: BTreeSet<u64> = landing_pads.iter().map(|(pad, _)| *pad).collect();
     for (index, block) in blocks.iter().enumerate() {
         for (position, stmt) in block.stmts.iter().enumerate() {
-            let Stmt::Call {
+            let StmtKind::Call(Call {
                 convention,
                 floats_named,
                 ..
-            } = stmt
+            }) = &stmt.kind
             else {
                 continue;
             };
@@ -421,17 +425,16 @@ pub fn scratch_reads(
                 else {
                     continue;
                 };
-                let vector = float
-                    && assigned.iter().all(|&(at_block, at)| {
-                        let stmts = &blocks[at_block].stmts;
-                        matches!(&stmts[at], Stmt::Assign { value, .. } if vector_data(value))
-                            || half_of_a_vector_load(stmts, at, isa)
-                    });
+                let vector = float && assigned.iter().all(|&(at_block, at)| {
+                    let stmts = &blocks[at_block].stmts;
+                    matches!(&stmts[at].kind, StmtKind::Assign { value, .. } if vector_data(value))
+                        || half_of_a_vector_load(stmts, at, isa)
+                });
                 let reading = |stmts: &[Stmt]| {
                     stmts.iter().any(|stmt| {
                         stmt.operands()
                             .into_iter()
-                            .any(|operand| reads(operand, register))
+                            .any(|operand| vlk_ir::ir::visit::reads_register(operand, register))
                     })
                 };
                 let computed_with = extra
@@ -454,11 +457,4 @@ pub fn scratch_reads(
         }
     }
     scratch
-}
-
-fn reads(expr: &Expr, register: u16) -> bool {
-    matches!(expr, Expr::Reg { index, .. } if *index == register)
-        || vlk_ir::ir::visit::children(expr)
-            .into_iter()
-            .any(|child| reads(child, register))
 }

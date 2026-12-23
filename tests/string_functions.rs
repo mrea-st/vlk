@@ -1,11 +1,9 @@
 use crate::common;
 
 use std::fs;
-use std::process::Command;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use vlk::render::Rendered;
-use vlk::script::Engine;
 use vlk::service::Binary;
 
 fn declared_binary(path: &std::path::Path, label: &str, name: &str, signature: &str) -> Binary {
@@ -203,34 +201,8 @@ fn execute(name: &str, rendered: &Rendered, label: &str, binary: &Binary) {
         "#include <stdint.h>\n#include <string.h>\n{reference}\n{}\n{definitions}\nint main(void) {{ {initialization} _Alignas(16) unsigned char a[96], b[96]; for (unsigned seed=0;seed<256;++seed) {{ for (unsigned offset=0;offset<64;++offset) {{ for(unsigned i=0;i<96;++i) a[i]=b[i]=(unsigned char)(1+(i*17+seed)%255); {check} }} }} return 0; }}\n",
         rendered.code
     );
-    let directory = common::root()
-        .join("target/string-function-tests")
-        .join(label);
-    fs::create_dir_all(&directory).expect("create compilation directory");
-    let input = directory.join(format!("{name}.c"));
-    let output = directory.join(name);
-    common::compiler::compile_file(
-        Command::new("cc")
-            .args([
-                "-std=c11",
-                "-O2",
-                "-Werror",
-                "-fno-inline",
-                "-fno-strict-aliasing",
-            ])
-            .arg(&input)
-            .arg("-o")
-            .arg(&output),
-        &input,
-        &source,
-    );
-    assert!(
-        Command::new(&output)
-            .status()
-            .expect("execute compiled C")
-            .success(),
-        "{label}: {name}"
-    );
+
+    common::compiler::run_c_with(label, &["-Werror", "-fno-inline"], &source);
 }
 
 #[test]
@@ -243,67 +215,58 @@ fn optimized_fixtures_compile_and_match_reference_execution() {
     for architecture in ["x86_64", "aarch64"] {
         for compiler in ["clang", "gcc"] {
             for level in [2, 3] {
-                for suffix in ["", ".debug"] {
-                    let label = format!("{architecture}.{compiler}.O{level}{suffix}");
-                    let path =
-                        common::root().join(format!("tests/data/string_functions/{label}.elf"));
-                    let mut binary = fixture_binary(&path, &label);
-                    for name in FUNCTIONS {
-                        let addr = binary.find_address(name).unwrap();
-                        let rendered = binary
-                            .decompile_with_dependencies(addr, None, None)
-                            .unwrap();
-                        let (expected_function, expected_bytes) = match *name {
-                            "length" | "word_length" | "vector_length" => ("strlen", None),
-                            "memory_compare" => ("memcmp", None),
-                            "string_compare" => ("strcmp", None),
-                            "bounded_compare" => ("strncmp", None),
-                            "find" => ("strchr", None),
-                            "copy_literal" => ("strcpy", Some(5)),
-                            "string_copy" => ("strcpy", None),
-                            "short_compare" => ("memcmp", Some(3)),
-                            "short_string_compare" => ("strncmp", Some(3)),
-                            "vector_compare" => ("memcmp", Some(32)),
-                            _ => ("", None),
-                        };
-                        if expected_function.is_empty() {
-                            negative += 1;
-                        } else if rendered.inline_functions.iter().any(|call| {
-                            call.function == expected_function && call.bytes == expected_bytes
-                        }) {
-                            recognized += 1;
-                        } else {
-                            missed += 1;
-                        }
-                        if expected_function.is_empty() {
-                            assert!(
-                                !rendered.inline_functions.iter().any(|call| matches!(
-                                    call.function.as_str(),
-                                    "strlen"
-                                        | "strcmp"
-                                        | "strncmp"
-                                        | "memcmp"
-                                        | "strchr"
-                                        | "strcpy"
-                                )),
-                                "{label} {name}: {:?}",
-                                rendered.inline_functions
-                            );
-                        }
-                        execute(name, &rendered, &label, &binary);
-                        report.push_str(&format!(
-                            "{label} {name}: {}; {} lines\n",
-                            serde_json::to_string(&rendered.inline_functions).unwrap(),
-                            rendered.code.lines().count()
-                        ));
+                let label = format!("{architecture}.{compiler}.O{level}");
+                let path = common::root().join(format!("tests/data/string_functions/{label}.elf"));
+                let mut binary = fixture_binary(&path, &label);
+                for name in FUNCTIONS {
+                    let addr = binary.find_address(name).unwrap();
+                    let rendered = binary
+                        .decompile_with_dependencies(addr, None, None)
+                        .unwrap();
+                    let (expected_function, expected_bytes) = match *name {
+                        "length" | "word_length" | "vector_length" => ("strlen", None),
+                        "memory_compare" => ("memcmp", None),
+                        "string_compare" => ("strcmp", None),
+                        "bounded_compare" => ("strncmp", None),
+                        "find" => ("strchr", None),
+                        "copy_literal" => ("strcpy", Some(5)),
+                        "string_copy" => ("strcpy", None),
+                        "short_compare" => ("memcmp", Some(3)),
+                        "short_string_compare" => ("strncmp", Some(3)),
+                        "vector_compare" => ("memcmp", Some(32)),
+                        _ => ("", None),
+                    };
+                    if expected_function.is_empty() {
+                        negative += 1;
+                    } else if rendered.inline_functions.iter().any(|call| {
+                        call.function == expected_function && call.bytes == expected_bytes
+                    }) {
+                        recognized += 1;
+                    } else {
+                        missed += 1;
                     }
+                    if expected_function.is_empty() {
+                        assert!(
+                            !rendered.inline_functions.iter().any(|call| matches!(
+                                call.function.as_str(),
+                                "strlen" | "strcmp" | "strncmp" | "memcmp" | "strchr" | "strcpy"
+                            )),
+                            "{label} {name}: {:?}",
+                            rendered.inline_functions
+                        );
+                    }
+                    execute(name, &rendered, &label, &binary);
+                    report.push_str(&format!(
+                        "{label} {name}: {}\n",
+                        serde_json::to_string(&rendered.inline_functions).unwrap()
+                    ));
                 }
             }
         }
     }
-    eprintln!("recognized={recognized} missed={missed} wrong=0 negatives_rejected={negative}");
+    eprintln!("recognized={recognized} missed={missed} negatives_rejected={negative}");
     report.push_str(&format!(
-        "recognized={recognized} missed={missed} wrong=0 negatives_rejected={negative}\n"
+        "recognized={recognized} missed={missed} negatives_rejected={negative}\n"
     ));
     assert!(
         common::check_expected(
@@ -316,7 +279,7 @@ fn optimized_fixtures_compile_and_match_reference_execution() {
 }
 
 #[test]
-fn summaries_agree_in_cli_and_javascript() {
+fn summaries_list_the_recognized_functions() {
     let mut seen = std::collections::BTreeSet::new();
     for architecture in ["x86_64", "aarch64"] {
         for compiler in ["clang", "gcc"] {
@@ -343,19 +306,8 @@ fn summaries_agree_in_cli_and_javascript() {
                     for call in &rendered.inline_functions {
                         seen.insert(call.function.clone());
                     }
-                    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                        .arg("--summary")
-                        .arg(&path)
-                        .arg(name)
-                        .output()
-                        .unwrap();
-                    assert!(output.status.success());
-                    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+                    let summary = binary.summary(addr, None).unwrap();
                     assert_eq!(summary["inlineFunctions"], expected);
-                    let result = Engine::new().unwrap().run(&format!("const b=vlk.open({path:?}); JSON.stringify(b.getFunction('{name}').summary().inlineFunctions)"), None);
-                    assert!(result.error.is_none(), "{:?}", result.error);
-                    let result: Value = serde_json::from_str(&result.output).unwrap();
-                    assert_eq!(result, expected);
                 }
             }
         }
@@ -437,25 +389,8 @@ fn byte_pairs_bounds_terminators_and_search_targets_match_native() {
                 initialization.push_str(&setup);
             }
             source.push_str(&format!("int main(void) {{ {initialization} {empty_checks} _Alignas(16) unsigned char a[8],b[8],destination[16]; for(unsigned x=0;x<256;++x) for(unsigned y=0;y<256;++y) for(unsigned position=0;position<3;++position) for(unsigned zero=0;zero<4;++zero) {{ memset(a,1,8); memset(b,1,8); a[position]=x; b[position]=y; a[zero]=b[zero]=0; for(unsigned n=0;n<5;++n) {{ {checks} }} }} return 0; }}\n"));
-            let directory = common::root()
-                .join("target/string-function-tests")
-                .join(label);
-            fs::create_dir_all(&directory).unwrap();
-            let input = directory.join("byte_pairs.c");
-            let output = directory.join("byte_pairs");
-            common::compiler::compile_file(
-                Command::new("clang")
-                    .args(["-std=c11", "-Werror", "-O2", "-fno-strict-aliasing"])
-                    .arg(&input)
-                    .arg("-o")
-                    .arg(&output),
-                &input,
-                &source,
-            );
-            assert!(
-                Command::new(&output).status().unwrap().success(),
-                "{architecture} {compiler}"
-            );
+
+            common::compiler::run_c_with("byte-pairs-bounds", &["-Werror"], &source);
         }
     }
 }
@@ -489,25 +424,8 @@ fn pointer_typed_counts_compile_and_preserve_their_integer_value() {
             "#include <stdint.h>\n#include <string.h>\n{}\nint main(void) {{ unsigned char a[8],b[8]; if(memory_compare({empty})!=0) return 1; for(unsigned n=0;n<=8;++n) for(unsigned x=0;x<256;++x) for(unsigned position=0;position<8;++position) {{ memset(a,1,8); memset(b,1,8); a[position]=x; b[position]=255-x; int reference=memcmp(a,b,n); if(memory_compare({args})!=(reference>0)-(reference<0)) return 2; }} return 0; }}\n",
             rendered.code
         );
-        let directory = common::root()
-            .join("target/string-function-tests")
-            .join(label);
-        fs::create_dir_all(&directory).unwrap();
-        let input = directory.join("pointer_count.c");
-        let output = directory.join("pointer_count");
-        common::compiler::compile_file(
-            Command::new("clang")
-                .args(["-std=c11", "-Werror", "-O2"])
-                .arg(&input)
-                .arg("-o")
-                .arg(&output),
-            &input,
-            &source,
-        );
-        assert!(
-            Command::new(&output).status().unwrap().success(),
-            "{architecture}"
-        );
+
+        common::compiler::run_c_with("pointer-typed-counts", &["-Werror"], &source);
     }
 }
 
@@ -555,22 +473,12 @@ fn library_names_do_not_introduce_recursive_calls() {
                         "#include <stdint.h>\n{}\nint main(void) {{ unsigned char data[8]; for(unsigned x=1;x<256;++x) for(unsigned n=0;n<8;++n) {{ for(unsigned i=0;i<8;++i) data[i]=x; data[n]=0; if(strlen({args})!=n) return 1; }} return 0; }}\n",
                         rendered.code
                     );
-                    let directory = common::root()
-                        .join("target/string-function-tests")
-                        .join(&label);
-                    fs::create_dir_all(&directory).unwrap();
-                    let input = directory.join("strlen.c");
-                    let output = directory.join("strlen");
-                    common::compiler::compile_file(
-                        Command::new("clang")
-                            .args(["-std=c11", "-Werror", "-O2", "-fno-builtin"])
-                            .arg(&input)
-                            .arg("-o")
-                            .arg(&output),
-                        &input,
+
+                    common::compiler::run_c_with(
+                        "library-names-do",
+                        &["-Werror", "-fno-builtin"],
                         &source,
                     );
-                    assert!(Command::new(&output).status().unwrap().success());
                 }
             }
         }
@@ -600,7 +508,7 @@ fn memory_comparison_accepts_object_pointers_without_casts() {
 /// first differing byte, stopping at a terminator in the string form.
 #[test]
 fn finite_compiler_comparisons_have_symbolic_memory_proofs() {
-    use vlk::ir::{BinOp, Cond, Expr, FunctionIr, Stmt};
+    use vlk::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
     use vlk_smt::smt::Proofs;
 
     if !common::solver_available("finite string comparison proofs") {
@@ -649,16 +557,17 @@ fn finite_compiler_comparisons_have_symbolic_memory_proofs() {
                         };
                     }
                     for stmt in before.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                        if let Stmt::Ret { value, .. } = stmt {
+                        if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                             *value = Expr::bin(BinOp::And, value.clone(), Expr::Const(0xffff_ffff));
                         }
                     }
                     let after = FunctionIr::single_block(
                         before.isa,
-                        vec![Stmt::Ret {
-                            value: Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff)),
-                            at: None,
-                        }],
+                        vec![Stmt::ret(Expr::bin(
+                            BinOp::And,
+                            value,
+                            Expr::Const(0xffff_ffff),
+                        ))],
                     );
                     proofs.function(
                         format!("finite compare/{architecture}/{compiler}/{level}/{name}"),

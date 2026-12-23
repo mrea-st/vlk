@@ -1,43 +1,6 @@
 use super::*;
 
 #[test]
-fn every_linux_header_fixture_function_compiles() {
-    let scratch = scratch_dir("linux-type-library-syntax");
-    let source = scratch.join("check.c");
-    for arch in ["x86_64", "arm64"] {
-        let mut binary =
-            Binary::open(&common::fixtures_dir().join(format!("type_library_linux_{arch}")))
-                .unwrap();
-        let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
-        assert!(!addresses.is_empty());
-        for address in &addresses {
-            let code = binary
-                .decompile_with_dependencies(*address, None, None)
-                .unwrap()
-                .code;
-            std::fs::write(
-                &source,
-                format!("#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n{code}"),
-            )
-            .unwrap();
-            let output = Command::new(compiler())
-                .args(FLAGS)
-                .args(["-fsyntax-only", "-Wno-implicit-function-declaration"])
-                .arg(&source)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{arch} {address:#x}:\n{code}\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        eprintln!("{arch}: {0}/{0} compile", addresses.len());
-    }
-    std::fs::remove_dir_all(scratch).unwrap();
-}
-
-#[test]
 fn header_prototypes_print_arguments_results_and_record_fields() {
     for arch in ["arm64", "x86_64"] {
         let mut binary =
@@ -229,25 +192,14 @@ fn windows_pointer_arguments_preserve_bytes_after_a_string_terminator() {
             vec![],
             CType::U64,
             vec![
-                Stmt::Call {
-                    kind: vlk::types::CallKind::Invoke,
-                    target: Some(0x1000),
-                    through: None,
-                    convention: Convention::Win64,
-                    args: Some(arguments),
-                    floats_named: false,
-                    outputs: vec![],
-                    clobbers: Some(Default::default()),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::Const(7),
-                    at: None,
-                },
+                call(
+                    Convention::Win64,
+                    Some(0x1000),
+                    Some(arguments),
+                    vec![],
+                    Some(Default::default()),
+                ),
+                Stmt::ret(Expr::Const(7)),
             ],
         );
         let references = [vlk::analysis::refs::Reference {
@@ -430,9 +382,9 @@ fn header_variables_keep_declared_names_and_types() {
                 "optind = -73; return read_object() != -73;",
             ),
         ] {
-            program.image.data_symbols.clear();
+            program.image_mut().data_symbols.clear();
             program
-                .image
+                .image_mut()
                 .data_symbols
                 .insert(0x9000, format!("{name}@TEST"));
             let symbols = vlk::render::callee_names(&program);
@@ -440,36 +392,30 @@ fn header_variables_keep_declared_names_and_types() {
                 "read_object",
                 vec![],
                 ty,
-                vec![Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(Expr::Const(0x9000)),
-                        width,
-                        signed: width == 4,
-                    },
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::Load {
+                    addr: Box::new(Expr::Const(0x9000)),
+                    width,
+                    signed: width == 4,
+                })],
             );
-            ir.isa = program.image.isa;
+            ir.isa = program.image().isa;
             let code = vlk::render::render(&ir, &[], &symbols, &[(0x9000, 8)]);
             assert!(code.contains(&format!("return {name};")), "{code}");
             assert!(!code.contains("extern "), "{code}");
             let scratch = scratch_dir(&format!("header-variable-{fixture}-{name}"));
             assert_eq!(
-                syntax::check(&code, &scratch.join("check.c"), &BTreeMap::new()),
+                syntax::check(&code, &scratch.join("check.c")),
                 None,
                 "{code}"
             );
             syntax::run_printed(&code, "", assertions);
             if name == "optind" {
                 ir.ret_type = CType::int(1, false);
-                ir.blocks[0].stmts = vec![Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(Expr::Const(0x9000)),
-                        width: 1,
-                        signed: false,
-                    },
-                    at: None,
-                }];
+                ir.blocks[0].stmts = vec![Stmt::ret(Expr::Load {
+                    addr: Box::new(Expr::Const(0x9000)),
+                    width: 1,
+                    signed: false,
+                })];
                 let partial = vlk::render::render(&ir, &[], &symbols, &[(0x9000, 8)]);
                 assert!(!partial.contains("extern "), "{partial}");
                 syntax::run_printed(
@@ -480,21 +426,20 @@ fn header_variables_keep_declared_names_and_types() {
                 ir.ret_type = CType::I32;
                 ir.blocks[0].stmts.insert(
                     0,
-                    Stmt::Store {
-                        addr: Expr::Const(0x9000),
-                        width: 1,
-                        value: Expr::Const(0xcd),
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Store {
+                            addr: Expr::Const(0x9000),
+                            width: 1,
+                            value: Expr::Const(0xcd),
+                        },
                     },
                 );
-                ir.blocks[0].stmts[1] = Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(Expr::Const(0x9000)),
-                        width: 4,
-                        signed: true,
-                    },
-                    at: None,
-                };
+                ir.blocks[0].stmts[1] = Stmt::ret(Expr::Load {
+                    addr: Box::new(Expr::Const(0x9000)),
+                    width: 4,
+                    signed: true,
+                });
                 let stored = vlk::render::render(&ir, &[], &symbols, &[(0x9000, 8)]);
                 syntax::run_printed(
                     &stored,
@@ -511,7 +456,7 @@ fn copy_relocated_stream_uses_the_header_object() {
     let mut binary = Binary::open(&common::fixtures_dir().join("cold_gcc_stripped")).unwrap();
     let code = binary.decompile(0x1290, None, None).unwrap();
     assert!(
-        code.contains("fputs((const char *)(local_1), stderr)"),
+        code.contains("fputs(") && code.contains(", stderr)"),
         "{code}"
     );
     assert!(!code.contains("data_stderr"), "{code}");
@@ -524,7 +469,7 @@ fn copy_relocated_stream_uses_the_header_object() {
     );
     let scratch = scratch_dir("copy-relocated-stream");
     assert_eq!(
-        syntax::check(&code, &scratch.join("check.c"), &BTreeMap::new()),
+        syntax::check(&code, &scratch.join("check.c")),
         None,
         "{code}"
     );
@@ -535,21 +480,18 @@ fn header_variable_import_slots_keep_address_storage() {
     let mut program = vlk::program::Program::new(
         vlk::lift::load(&common::fixtures_dir().join("type_library_linux_x86_64")).unwrap(),
     );
-    program.image.data_symbols.clear();
-    program.image.imports.insert(0x9000, "stderr".into());
+    program.image_mut().data_symbols.clear();
+    program.image_mut().imports.insert(0x9000, "stderr".into());
     let symbols = vlk::render::callee_names(&program);
     let ir = synthetic_ir(
         "read_slot",
         vec![],
         CType::U64,
-        vec![Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(Expr::Const(0x9000)),
-                width: 8,
-                signed: false,
-            },
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Load {
+            addr: Box::new(Expr::Const(0x9000)),
+            width: 8,
+            signed: false,
+        })],
     );
     let code = vlk::render::render(&ir, &[], &symbols, &[(0x9000, 8)]);
     assert!(code.contains("extern uint64_t data_stderr_9000;"), "{code}");

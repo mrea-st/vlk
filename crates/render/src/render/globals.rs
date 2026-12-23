@@ -360,8 +360,7 @@ impl<'shared> Globals<'shared> {
                 CType::Array(element) => element.as_ref(),
                 ty => ty,
             };
-            if matches!(element, CType::Named(name) if name.split_whitespace().any(|word| matches!(word, "bool" | "_Bool")))
-            {
+            if element.is_bool() {
                 continue;
             }
             let width = match element {
@@ -506,7 +505,9 @@ impl<'shared> Globals<'shared> {
             .collect()
     }
 
-    pub(super) fn finish(&self, body: &str, code: &mut String) -> String {
+    /// The declarations of the global data `body` names, and what each access is written
+    /// as under them.
+    pub(super) fn finish(&self, body: &str) -> (String, Accesses) {
         let used = self.used.borrow();
         // Views that overlap form one group, and so do the parts of a named
         // datum with its start: the group's base.
@@ -664,8 +665,15 @@ impl<'shared> Globals<'shared> {
                 ));
             }
         }
-        *code = replace_expressions(code, &replacements);
-        declarations
+        (declarations, Accesses(replacements))
+    }
+}
+
+pub(super) struct Accesses(FxHashMap<String, String>);
+
+impl Accesses {
+    pub(super) fn written(&self, code: &str) -> String {
+        replace_expressions(code, &self.0)
     }
 }
 
@@ -863,7 +871,8 @@ mod tests {
         assert_eq!(wide, globals.pointer(0x1000, View::Unsigned(8)));
         let body = format!("*{wide}; *{byte}; *{float}; *{adjacent};");
         let mut code = body.clone();
-        let declarations = globals.finish(&body, &mut code);
+        let (declarations, accesses) = globals.finish(&body);
+        code = accesses.written(&code);
         assert_eq!(declarations.matches("extern ").count(), 1);
         assert!(declarations.contains("extern uint64_t value; /* address: 0x1000 */"));
         assert!(code.contains("value;"), "{code}");
@@ -916,18 +925,8 @@ mod tests {
         assert_eq!(globals.pointer(0x40, View::Unsigned(4)), "(&data_return)");
         assert_eq!(globals.pointer(0x50, View::Unsigned(4)), "(&data_32bit)");
         assert_eq!(globals.pointer(0x60, View::Unsigned(4)), "(&data_uint32_t)");
-        assert!(
-            globals
-                .finish("value_10_u32_20", &mut String::new())
-                .is_empty()
-        );
-        assert_eq!(
-            globals
-                .finish(&view, &mut String::new())
-                .matches("extern ")
-                .count(),
-            1
-        );
+        assert!(globals.finish("value_10_u32_20").0.is_empty());
+        assert_eq!(globals.finish(&view).0.matches("extern ").count(), 1);
     }
 
     #[test]
@@ -941,7 +940,8 @@ mod tests {
         let wide = globals.pointer(0x1000, View::Unsigned(8));
         let body = format!("*{float}; *{wide}; puts(\"*{wide} λ\"); /* *{float} */");
         let mut code = body.clone();
-        let declarations = globals.finish(&body, &mut code);
+        let (declarations, accesses) = globals.finish(&body);
+        code = accesses.written(&code);
         assert!(
             declarations.contains("extern uint64_t value;"),
             "{declarations}"

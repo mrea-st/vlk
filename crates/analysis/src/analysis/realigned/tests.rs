@@ -18,20 +18,11 @@ fn at(base: u16, offset: i64) -> Expr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
-    Stmt::Store {
-        addr,
-        value,
-        width: 4,
-        at: None,
-    }
+    Stmt::store(addr, value, 4)
 }
 
 fn load(addr: Expr) -> Expr {
@@ -58,10 +49,7 @@ fn chosen(code: Vec<Stmt>) -> bool {
         assign(ESP, reg(EBP)),
         assign(EBP, load(reg(ESP))),
         assign(ESP, at(ESP, 4)),
-        Stmt::Ret {
-            value: reg(EAX),
-            at: None,
-        },
+        Stmt::ret(reg(EAX)),
     ]);
     let mut ir = FunctionIr::single_block(Isa::I386, stmts);
     choose_alignment(&mut ir);

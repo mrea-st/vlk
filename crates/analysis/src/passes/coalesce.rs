@@ -5,9 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{live_in_and_out, opaque};
 use vlk_ir::ir::visit::statement_registers;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt, VARIABLE_BASE};
-
-const MIN_RENDER_COPY_CANDIDATES: usize = 3;
+use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 
 mod pointers;
 pub(crate) use pointers::reuse_pointers;
@@ -50,9 +48,8 @@ fn has_compatible_copy_candidate(
     ir: &FunctionIr,
     types: &std::collections::BTreeMap<u16, vlk_types::types::CType>,
 ) -> bool {
-    let mut count = 0;
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt::Assign { dest, value, .. } = stmt else {
+        let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             continue;
         };
         if dest.index < VARIABLE_BASE {
@@ -82,10 +79,7 @@ fn has_compatible_copy_candidate(
         {
             continue;
         }
-        count += 1;
-        if count == MIN_RENDER_COPY_CANDIDATES {
-            return true;
-        }
+        return true;
     }
     false
 }
@@ -103,19 +97,17 @@ fn coalesce(
     // them all.
     let mut bits: FxHashMap<u16, u32> = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, value, .. } = stmt {
-            let hi = crate::ssa::ranges::of(value).hi;
-            let held = (64 - hi.leading_zeros()).min(u32::from(dest.width));
+        for dest in vlk_ir::ir::visit::statement_destinations(stmt) {
+            let mut held = u32::from(dest.width);
+            if let StmtKind::Assign { value, .. } = &stmt.kind {
+                held = held.min(64 - crate::ssa::ranges::of(value).hi.leading_zeros());
+            }
             let most = bits.entry(dest.index).or_default();
             *most = (*most).max(held);
         }
-        for output in stmt.call_outputs() {
-            let most = bits.entry(output.dest.index).or_default();
-            *most = (*most).max(u32::from(output.dest.width));
-        }
     }
     let same_value = |stmt: &Stmt| {
-        let Stmt::Assign { dest, value, .. } = stmt else {
+        let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             return None;
         };
         let (index, read) = match value {
@@ -164,7 +156,7 @@ fn coalesce(
     // in the machine code: a counter reused for a second loop.
     let mut addresses = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Store { addr, .. } = stmt {
+        if let StmtKind::Store { addr, .. } = &stmt.kind {
             vlk_ir::ir::visit::collect_reads(addr, &mut addresses);
         }
         for operand in stmt.operands() {
@@ -185,21 +177,29 @@ fn coalesce(
         let mut kinds: Vec<Vec<u16>> = kinds.into_values().collect();
         kinds.sort();
         for kind in kinds {
-            for (at, variable) in kind.iter().enumerate() {
-                for earlier in &kind[..at] {
-                    let addressed = |member: u16| {
-                        groups
-                            .group(member)
-                            .iter()
-                            .any(|other| addresses.contains(other))
-                    };
-                    if addressed(*earlier) || addressed(*variable) {
-                        continue;
-                    }
-                    if groups.join(*earlier, *variable, &interferes, &entry) {
+            let mut heads: Vec<u16> = Vec::new();
+            for variable in kind {
+                let addressed = |head: &u16| {
+                    groups
+                        .group(head)
+                        .iter()
+                        .any(|member| addresses.contains(member))
+                };
+                let head = groups.find(variable);
+                if addressed(&head) {
+                    continue;
+                }
+                heads.retain(|other| !addressed(other));
+                let earlier = heads
+                    .iter()
+                    .position(|other| groups.join(*other, head, &interferes, &entry));
+                match earlier {
+                    Some(at) => {
                         joined = true;
-                        break;
+                        heads[at] = groups.find(head);
                     }
+                    None if heads.contains(&head) => {}
+                    None => heads.push(head),
                 }
             }
         }
@@ -285,24 +285,21 @@ fn interference(
 
 #[derive(Default)]
 struct Groups {
+    /// What each variable that is not its group's first is renamed to.
     leader: FxHashMap<u16, u16>,
     members: FxHashMap<u16, Vec<u16>>,
 }
 
 impl Groups {
-    fn group(&self, variable: u16) -> Vec<u16> {
-        let leader = self.find(variable);
+    /// The variables of the group `leader` leads.
+    fn group<'a>(&'a self, leader: &'a u16) -> &'a [u16] {
         self.members
-            .get(&leader)
-            .cloned()
-            .unwrap_or_else(|| vec![leader])
+            .get(leader)
+            .map_or(std::slice::from_ref(leader), Vec::as_slice)
     }
 
-    fn find(&self, mut variable: u16) -> u16 {
-        while let Some(next) = self.leader.get(&variable) {
-            variable = *next;
-        }
-        variable
+    fn find(&self, variable: u16) -> u16 {
+        self.leader.get(&variable).copied().unwrap_or(variable)
     }
 
     /// Joins the groups of `a` and `b` unless a member of one interferes
@@ -318,7 +315,7 @@ impl Groups {
         if a == b {
             return false;
         }
-        let (first, second) = (self.group(a), self.group(b));
+        let (first, second) = (self.group(&a), self.group(&b));
         if first.iter().any(|x| entry.contains(x)) && second.iter().any(|x| entry.contains(x)) {
             return false;
         }
@@ -331,11 +328,13 @@ impl Groups {
             return false;
         }
         let (keep, drop) = if a < b { (a, b) } else { (b, a) };
-        self.leader.insert(drop, keep);
-        let mut all = first;
-        all.extend(second);
-        self.members.remove(&drop);
-        self.members.insert(keep, all);
+        let dropped = self.members.remove(&drop).unwrap_or_else(|| vec![drop]);
+        self.leader
+            .extend(dropped.iter().map(|member| (*member, keep)));
+        self.members
+            .entry(keep)
+            .or_insert_with(|| vec![keep])
+            .extend(dropped);
         true
     }
 }
@@ -366,24 +365,24 @@ fn sink_copied_definitions(
             copy += 1;
             continue;
         };
-        let Stmt::Assign { value, .. } = &stmts[definition] else {
+        let StmtKind::Assign { value, .. } = &stmts[definition].kind else {
             copy += 1;
             continue;
         };
         let mut reads = FxHashSet::default();
         vlk_ir::ir::visit::collect_reads(value, &mut reads);
-        let loads = !load_free(value);
+        let loads = vlk_ir::ir::visit::reads_memory(value);
         let movable = stmts[definition + 1..copy].iter().all(|stmt| {
             let (writes, read) = statement_registers(stmt);
             !read.contains(&source)
                 && writes.iter().all(|register| !reads.contains(register))
                 && !(loads
                     && matches!(
-                        stmt,
-                        Stmt::Store { .. }
-                            | Stmt::Call { .. }
-                            | Stmt::Machine { .. }
-                            | Stmt::Unsupported { .. }
+                        &stmt.kind,
+                        StmtKind::Store { .. }
+                            | StmtKind::Call(_)
+                            | StmtKind::Machine { .. }
+                            | StmtKind::Unsupported { .. }
                     ))
         });
         if movable && definition + 1 < copy {
@@ -403,10 +402,6 @@ pub fn rename(stmt: &mut Stmt, renamed: &FxHashMap<u16, u16>) {
     for expr in stmt.operands_mut() {
         vlk_ir::ir::visit::rename_registers(expr, renamed);
     }
-}
-
-fn load_free(expr: &Expr) -> bool {
-    !vlk_ir::ir::visit::reads_memory(expr)
 }
 
 #[cfg(test)]

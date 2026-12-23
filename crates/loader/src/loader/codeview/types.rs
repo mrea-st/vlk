@@ -1,7 +1,7 @@
 use super::records::{Reader, records};
 use std::collections::BTreeMap;
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
-use vlk_types::types::{AbiProfile, CType, Definition, Member, Precision};
+use vlk_types::types::{CType, Convention, Definition, Member, Precision};
 
 #[derive(Debug, Default)]
 pub struct Types(pub BTreeMap<u32, (u16, Vec<u8>)>);
@@ -460,7 +460,7 @@ impl Types {
                 contains,
                 size,
                 alignment: layout.alignment,
-                compatible_profiles: vec![AbiProfile::Win64],
+                compatible_with: vec![Convention::Win64],
             });
         }
         let mut members = Vec::new();

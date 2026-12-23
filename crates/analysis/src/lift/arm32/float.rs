@@ -13,7 +13,7 @@
 
 use std::fmt;
 
-use super::{FloatControl, FloatFlags, Lifter};
+use super::{FloatControl, Lifter};
 use vlk_arch::arch::arm32::{D0, FPSCR_FLAGS, QC};
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, Rounding, Stmt};
 use vlk_types::types::Precision;
@@ -98,11 +98,10 @@ impl Register {
         lifter
             .out
             .preserve(super::super::Write::Register(index, Some(&value)));
-        lifter.out.stmts.push(Stmt::Assign {
-            dest: RegRef { index, width: 64 },
-            value,
-            at: None,
-        });
+        lifter
+            .out
+            .stmts
+            .push(Stmt::assign(RegRef { index, width: 64 }, value));
     }
 }
 
@@ -512,22 +511,17 @@ fn negate(precision: Precision, value: Expr) -> Expr {
 
 /// The status register read into STATUS and its flags into their slots.
 fn read_status() -> [Stmt; 3] {
-    let flags = |index, value| Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    };
+    let flags = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
     let status = || Expr::reg(STATUS, 32);
     [
-        Stmt::Machine {
-            at: None,
-            instruction: MachineInstruction::ArmFloatStatus { write: false },
-            inputs: Vec::new(),
-            outputs: vec![RegRef {
+        Stmt::machine(
+            MachineInstruction::ArmFloatStatus { write: false },
+            Vec::new(),
+            vec![RegRef {
                 index: STATUS,
                 width: 64,
             }],
-        },
+        ),
         flags(
             FPSCR_FLAGS,
             Expr::bin(BinOp::And, status(), Expr::constant(0xf000_0000)),
@@ -554,7 +548,8 @@ pub(super) fn status_on_entry(blocks: &mut [vlk_ir::ir::Block]) {
             .iter()
             .any(|slot| reads.contains(slot) && !writes.contains(slot))
     });
-    let reentered = vlk_ir::ir::cfg::known_successors(blocks)
+    let reentered = vlk_ir::ir::cfg::Cfg::normal(blocks)
+        .successors
         .iter()
         .any(|next| next.contains(&0));
     if !observed || reentered {
@@ -569,23 +564,10 @@ fn set(lifter: &mut Lifter<'_>, index: u16, value: Expr) {
     lifter
         .out
         .preserve(super::super::Write::Register(index, Some(&value)));
-    lifter.out.stmts.push(Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    });
-}
-
-/// The constant the block last assigned to a general register, if that is
-/// what it holds.
-fn constant_in(lifter: &Lifter<'_>, core: u8) -> Option<u32> {
-    lifter.out.stmts.iter().rev().find_map(|stmt| match stmt {
-        Stmt::Assign { dest, value, .. } if dest.index == u16::from(core) => Some(match value {
-            Expr::Const(value) => Some(*value as u32),
-            _ => None,
-        }),
-        _ => None,
-    })?
+    lifter
+        .out
+        .stmts
+        .push(Stmt::assign(RegRef { index, width: 64 }, value));
 }
 
 impl Instruction {
@@ -832,7 +814,7 @@ impl Instruction {
                 d.write(lifter, value);
             }
             Self::Compare { d, m } => {
-                lifter.float_flags = FloatFlags::Compared;
+                lifter.float_compared = true;
                 let right = m.map_or(Expr::constant(0), Register::read);
                 for (index, value) in [(COMPARE_LEFT, d.read()), (COMPARE_RIGHT, right)] {
                     // Singles widen exactly, so every compare is of doubles.
@@ -849,11 +831,10 @@ impl Instruction {
                     lifter
                         .out
                         .preserve(super::super::Write::Register(index, Some(&value)));
-                    lifter.out.stmts.push(Stmt::Assign {
-                        dest: RegRef { index, width: 64 },
-                        value,
-                        at: None,
-                    });
+                    lifter
+                        .out
+                        .stmts
+                        .push(Stmt::assign(RegRef { index, width: 64 }, value));
                 }
                 // N, Z, C and V: 1000 for less, 0110 for equal, 0010 for
                 // greater and 0011 for unordered.
@@ -883,28 +864,21 @@ impl Instruction {
                 );
                 set(lifter, FPSCR_FLAGS, flags);
             }
-            Self::ReadFlags => match lifter.float_flags {
-                FloatFlags::Compared => lifter.set_flags(super::Flags::float_compare(
+            Self::ReadFlags if lifter.float_compared => {
+                lifter.set_flags(super::Flags::float_compare(
                     Expr::reg(COMPARE_LEFT, 64),
                     Expr::reg(COMPARE_RIGHT, 64),
                     Precision::Double,
-                )),
-                FloatFlags::Slot => {
-                    let flags = Expr::bin(
-                        BinOp::And,
-                        Expr::reg(FPSCR_FLAGS, 32),
-                        Expr::constant(0xf000_0000),
-                    );
-                    super::media::set_status_flags(lifter, &flags);
-                }
-                FloatFlags::Unknown => {
-                    lifter.out.stmts.push(Stmt::unsupported(
-                        "ARM VMRS of floating-point flags a call or unsupported instruction may have changed",
-                    ));
-                    lifter.out.flags.pending = None;
-                    lifter.out.flags.touched = true;
-                }
-            },
+                ));
+            }
+            Self::ReadFlags => {
+                let flags = Expr::bin(
+                    BinOp::And,
+                    Expr::reg(FPSCR_FLAGS, 32),
+                    Expr::constant(0xf000_0000),
+                );
+                super::media::set_status_flags(lifter, &flags);
+            }
             Self::Transfer {
                 register,
                 base,
@@ -921,12 +895,11 @@ impl Instruction {
                 load: false,
             } => {
                 lifter.out.preserve(super::super::Write::Memory);
-                lifter.out.stmts.push(Stmt::Store {
-                    addr: address(base, offset, pc, thumb),
-                    value: register.read(),
-                    width: register.bytes(),
-                    at: None,
-                });
+                lifter.out.stmts.push(Stmt::store(
+                    address(base, offset, pc, thumb),
+                    register.read(),
+                    register.bytes(),
+                ));
             }
             Self::Multiple {
                 first,
@@ -952,17 +925,16 @@ impl Instruction {
                 } else {
                     lifter.out.preserve(super::super::Write::Memory);
                     for index in 0..count {
-                        lifter.out.stmts.push(Stmt::Store {
-                            addr: address(
+                        lifter.out.stmts.push(Stmt::store(
+                            address(
                                 base,
                                 start + i64::from(index) * i64::from(first.bytes()),
                                 pc,
                                 thumb,
                             ),
-                            value: first.offset(index).read(),
-                            width: first.bytes(),
-                            at: None,
-                        });
+                            first.offset(index).read(),
+                            first.bytes(),
+                        ));
                     }
                 }
                 if writeback {
@@ -980,12 +952,11 @@ impl Instruction {
                 lifter
                     .out
                     .preserve(super::super::Write::Register(STATUS, None));
-                lifter.out.stmts.push(Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::ArmFloatStatus { write: false },
-                    inputs: Vec::new(),
-                    outputs: vec![output],
-                });
+                lifter.out.stmts.push(Stmt::machine(
+                    MachineInstruction::ArmFloatStatus { write: false },
+                    Vec::new(),
+                    vec![output],
+                ));
                 let masked =
                     |index, mask| Expr::bin(BinOp::And, Expr::reg(index, 32), Expr::constant(mask));
                 let value = Expr::bin(
@@ -1001,14 +972,14 @@ impl Instruction {
             }
             Self::WriteStatus { core } => {
                 let value = Expr::reg(u16::from(core), 32);
-                lifter.float_control =
-                    constant_in(lifter, core).map_or(FloatControl::Unknown, FloatControl::Written);
-                lifter.out.stmts.push(Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::ArmFloatStatus { write: true },
-                    inputs: vec![value.clone()],
-                    outputs: Vec::new(),
-                });
+                lifter.float_control = lifter
+                    .constant_in(core)
+                    .map_or(FloatControl::Unknown, FloatControl::Written);
+                lifter.out.stmts.push(Stmt::machine(
+                    MachineInstruction::ArmFloatStatus { write: true },
+                    vec![value.clone()],
+                    Vec::new(),
+                ));
                 set(
                     lifter,
                     FPSCR_FLAGS,
@@ -1023,7 +994,7 @@ impl Instruction {
                         Expr::constant(1),
                     ),
                 );
-                lifter.float_flags = FloatFlags::Slot;
+                lifter.float_compared = false;
             }
             Self::Half {
                 d,

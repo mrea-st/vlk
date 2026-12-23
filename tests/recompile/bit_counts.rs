@@ -21,13 +21,10 @@ fn printed_bit_counts_define_zero_and_truncate_the_input() {
                     ty: CType::U64,
                 }],
                 CType::U64,
-                vec![Stmt::Ret {
-                    value: Expr::Apply {
-                        op: operation,
-                        args: vec![Expr::reg(7, 64)],
-                    },
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::Apply {
+                    op: operation,
+                    args: vec![Expr::reg(7, 64)],
+                })],
             );
             let candidate = printed_candidate(ir, inputs.clone());
             assert!(

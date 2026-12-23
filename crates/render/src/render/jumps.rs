@@ -1,5 +1,5 @@
 use super::expr::{Ctx, bits_to_float, print_value_at};
-use super::int::{ALL, Int, Printed};
+use super::int::Printed;
 use vlk_ir::ir::Expr;
 
 pub(super) fn branch(target: u64, ctx: &Ctx<'_>) -> String {
@@ -18,7 +18,7 @@ pub(super) fn indirect(target: &Expr, ctx: &Ctx<'_>) -> String {
     if ctx.void_return {
         format!("{call}; return;")
     } else if let Some(precision) = ctx.float_return {
-        let value = bits_to_float(Printed::new(call, Int::U64, ALL, 13), precision);
+        let value = bits_to_float(Printed::word(call), precision).text;
         format!("return {value};")
     } else if ctx.results > 0 {
         format!(

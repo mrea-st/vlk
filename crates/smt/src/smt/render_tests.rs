@@ -16,7 +16,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         raw_bin(BinOp::Add, Expr::reg(7, 32), Expr::reg(6, 32)),
         Expr::Const(0xff),
     );
-    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::Ret { value, at: None }]);
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
     ir.name = Some("masked_sum".to_owned());
     ir.params = [7, 6]
         .into_iter()
@@ -36,14 +36,11 @@ fn wrapping_arithmetic_avoids_c_overflow() {
     );
     let mut indexed = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(address),
-                width: 8,
-                signed: false,
-            },
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Load {
+            addr: Box::new(address),
+            width: 8,
+            signed: false,
+        })],
     );
     indexed.name = Some("indexed_value".to_owned());
     indexed.params = vec![
@@ -62,10 +59,11 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         vlk_render::render::render(&indexed, &[], &vlk_render::render::Symbols::default(), &[]);
     let mut negated = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt::Ret {
-            value: raw_bin(BinOp::Sub, Expr::Const(0), Expr::reg(7, 64)),
-            at: None,
-        }],
+        vec![Stmt::ret(raw_bin(
+            BinOp::Sub,
+            Expr::Const(0),
+            Expr::reg(7, 64),
+        ))],
     );
     negated.name = Some("negated_value".to_owned());
     negated.params = vec![Param {
@@ -80,10 +78,11 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         for (name, op) in [("quotient", BinOp::DivS), ("remainder", BinOp::ModS)] {
             let mut divided = FunctionIr::single_block(
                 Isa::X86_64,
-                vec![Stmt::Ret {
-                    value: raw_bin(op, Expr::reg(7, bits), Expr::reg(6, bits)),
-                    at: None,
-                }],
+                vec![Stmt::ret(raw_bin(
+                    op,
+                    Expr::reg(7, bits),
+                    Expr::reg(6, bits),
+                ))],
             );
             divided.name = Some(format!("{name}_{bits}"));
             divided.params = [7, 6]
@@ -110,10 +109,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         ] {
             let mut counted = FunctionIr::single_block(
                 Isa::X86_64,
-                vec![Stmt::Ret {
-                    value: Expr::apply(op, vec![Expr::reg(7, 64)]),
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::apply(op, vec![Expr::reg(7, 64)]))],
             );
             counted.name = Some(format!("{name}_{bits}"));
             counted.params = vec![Param {
@@ -287,13 +283,8 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
                 }
                 for (index, value) in cases.into_iter().enumerate() {
                     let name = format!("smt_c_{bits}_{signedness_index}_{read}_{index}");
-                    let mut ir = FunctionIr::single_block(
-                        Isa::X86_64,
-                        vec![Stmt::Ret {
-                            value: value.clone(),
-                            at: None,
-                        }],
-                    );
+                    let mut ir =
+                        FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value.clone())]);
                     ir.name = Some(name.clone());
                     ir.params = [7, 6]
                         .into_iter()
@@ -435,46 +426,37 @@ fn compiled_assignments_and_return_conversions_are_equivalent() {
                     let name = format!("smt_assignment_{bits}_{signed}_{case}_{local}");
                     let statements = if local {
                         vec![
-                            Stmt::Assign {
-                                dest: vlk_ir::ir::RegRef {
+                            Stmt::assign(
+                                vlk_ir::ir::RegRef {
                                     index: 3,
                                     width: bits,
                                 },
-                                value: y.clone(),
-                                at: None,
-                            },
-                            Stmt::Assign {
-                                dest: vlk_ir::ir::RegRef {
+                                y.clone(),
+                            ),
+                            Stmt::assign(
+                                vlk_ir::ir::RegRef {
                                     index: 3,
                                     width: bits,
                                 },
-                                value: expression.clone(),
-                                at: None,
-                            },
-                            Stmt::Ret {
-                                value: raw_bin(
-                                    BinOp::Add,
-                                    Expr::reg(3, bits),
-                                    raw_bin(BinOp::Shr, Expr::reg(3, bits), Expr::Const(1)),
-                                ),
-                                at: None,
-                            },
+                                expression.clone(),
+                            ),
+                            Stmt::ret(raw_bin(
+                                BinOp::Add,
+                                Expr::reg(3, bits),
+                                raw_bin(BinOp::Shr, Expr::reg(3, bits), Expr::Const(1)),
+                            )),
                         ]
                     } else {
                         // Give the update-shaped expressions a reaching definition too.
                         vec![
-                            Stmt::Assign {
-                                dest: vlk_ir::ir::RegRef {
+                            Stmt::assign(
+                                vlk_ir::ir::RegRef {
                                     index: 3,
                                     width: bits,
                                 },
-                                value: y.clone(),
-                                at: None,
-                            },
-                            Stmt::Ret {
-                                value: expression.clone(),
-                                at: None,
-                            },
+                                y.clone(),
+                            ),
+                            Stmt::ret(expression.clone()),
                         ]
                     };
                     let mut expected = returned(&statements);
@@ -549,13 +531,8 @@ fn integer_addresses_read_memory_without_casts_to_their_sign() {
                         width,
                         signed: false,
                     };
-                    let mut ir = FunctionIr::single_block(
-                        Isa::X86_64,
-                        vec![Stmt::Ret {
-                            value: value.clone(),
-                            at: None,
-                        }],
-                    );
+                    let mut ir =
+                        FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value.clone())]);
                     ir.name = Some(name.clone());
                     ir.params = [7, 6]
                         .into_iter()

@@ -51,14 +51,11 @@ fn copies_combine_fields_and_preserve_mixed_signed_loads() {
     let copy = VARIABLE_BASE;
     let mut ir = pointer_function(vec![
         assign(copy, Expr::reg(7, 64)),
-        Stmt::Ret {
-            value: Expr::bin(
-                BinOp::Add,
-                load(at(7, 4), 1, true),
-                load(at(copy, 8), 2, false),
-            ),
-            at: None,
-        },
+        Stmt::ret(Expr::bin(
+            BinOp::Add,
+            load(at(7, 4), 1, true),
+            load(at(copy, 8), 2, false),
+        )),
     ]);
     ir.name = Some("copied_fields".into());
     ir.ret_type = CType::U64;
@@ -91,20 +88,16 @@ fn a_local_structure_array_uses_the_exact_stride() {
     let pointer = VARIABLE_BASE;
     let mut ir = pointer_function(vec![
         assign(pointer, load(Expr::reg(7, 64), 8, false)),
-        Stmt::Store {
-            addr: element(Expr::reg(pointer, 64), Expr::reg(6, 64), 16, 0),
-            value: Expr::Const(91),
-            width: 8,
-            at: None,
-        },
-        Stmt::Ret {
-            value: load(
-                element(Expr::reg(pointer, 64), Expr::reg(6, 64), 16, 8),
-                4,
-                true,
-            ),
-            at: None,
-        },
+        Stmt::store(
+            element(Expr::reg(pointer, 64), Expr::reg(6, 64), 16, 0),
+            Expr::Const(91),
+            8,
+        ),
+        Stmt::ret(load(
+            element(Expr::reg(pointer, 64), Expr::reg(6, 64), 16, 8),
+            4,
+            true,
+        )),
     ]);
     ir.params.push(Param {
         index: 6,
@@ -137,22 +130,18 @@ int main(void) {
 fn partial_or_conflicting_copies_do_not_combine_fields() {
     for width in [32, 64] {
         let copy = VARIABLE_BASE;
-        let mut stmts = vec![Stmt::Assign {
-            dest: RegRef { index: copy, width },
-            value: Expr::reg(7, width),
-            at: None,
-        }];
+        let mut stmts = vec![Stmt::assign(
+            RegRef { index: copy, width },
+            Expr::reg(7, width),
+        )];
         if width == 64 {
             stmts.push(assign(copy, Expr::Const(0)));
         }
-        stmts.push(Stmt::Ret {
-            value: Expr::bin(
-                BinOp::Add,
-                load(at(7, 0), 4, false),
-                load(at(copy, 0), 8, false),
-            ),
-            at: None,
-        });
+        stmts.push(Stmt::ret(Expr::bin(
+            BinOp::Add,
+            load(at(7, 0), 4, false),
+            load(at(copy, 0), 8, false),
+        )));
         let mut ir = pointer_function(stmts);
         recover(&mut ir);
         assert!(ir.structures.is_empty());
@@ -165,14 +154,11 @@ fn inconsistent_copy_accesses_and_unaligned_fields_keep_casts() {
         let copy = VARIABLE_BASE;
         let mut ir = pointer_function(vec![
             assign(copy, Expr::reg(7, 64)),
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    load(at(7, 0), 4, false),
-                    load(at(copy, offset), width, false),
-                ),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                load(at(7, 0), 4, false),
+                load(at(copy, offset), width, false),
+            )),
         ]);
         recover(&mut ir);
         assert!(ir.params[0].ty.pointee_struct().is_none());
@@ -189,36 +175,29 @@ fn call_result_and_copy_use_fixed_fields() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Call {
-                kind: CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::SysV,
-                args: Some(Vec::new()),
-                floats_named: true,
-                outputs: vec![CallOutput {
-                    register: 0,
-                    dest: RegRef {
-                        index: result,
-                        width: 64,
-                    },
-                }],
-                clobbers: Some([0].into_iter().collect()),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x1000),
+                    args: Some(Vec::new()),
+                    floats_named: true,
+                    outputs: vec![CallOutput {
+                        register: 0,
+                        dest: RegRef {
+                            index: result,
+                            width: 64,
+                        },
+                    }],
+                    clobbers: Some([0].into_iter().collect()),
+                    ..Call::new(CallKind::Invoke, Convention::SysV)
+                }),
             },
             assign(copy, Expr::reg(result, 64)),
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    load(at(copy, 4), 4, true),
-                    load(at(copy, 8), 8, false),
-                ),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                load(at(copy, 4), 4, true),
+                load(at(copy, 8), 8, false),
+            )),
         ],
     );
     ir.name = Some("returned_fields".into());
@@ -248,14 +227,11 @@ fn scalar_array_types_extend_through_whole_copies() {
     let mut ir = pointer_function(vec![
         assign(pointer, load(Expr::reg(7, 64), 8, false)),
         assign(copy, Expr::reg(pointer, 64)),
-        Stmt::Ret {
-            value: load(
-                element(Expr::reg(copy, 64), Expr::reg(6, 64), 8, 0),
-                8,
-                false,
-            ),
-            at: None,
-        },
+        Stmt::ret(load(
+            element(Expr::reg(copy, 64), Expr::reg(6, 64), 8, 0),
+            8,
+            false,
+        )),
     ]);
     ir.params.push(Param {
         index: 6,
@@ -294,14 +270,11 @@ fn a_pointer_followed_through_its_own_field_points_at_a_structure() {
         assign(pointer, load(Expr::reg(7, 64), 8, false)),
         assign(total, load(at(pointer, 8), 8, false)),
         assign(pointer, load(at(pointer, 0), 8, false)),
-        Stmt::Ret {
-            value: Expr::bin(
-                BinOp::Add,
-                Expr::reg(total, 64),
-                load(at(pointer, 8), 8, false),
-            ),
-            at: None,
-        },
+        Stmt::ret(Expr::bin(
+            BinOp::Add,
+            Expr::reg(total, 64),
+            load(at(pointer, 8), 8, false),
+        )),
     ]);
     ir.name = Some("list_walk".into());
     ir.ret_type = CType::U64;
@@ -345,16 +318,8 @@ fn a_local_array_indexed_through_a_scaled_register_uses_its_elements() {
             offset,
             Expr::bin(BinOp::Shl, Expr::reg(6, 64), Expr::Const(4)),
         ),
-        Stmt::Store {
-            addr: field(0),
-            value: Expr::Const(91),
-            width: 8,
-            at: None,
-        },
-        Stmt::Ret {
-            value: load(field(8), 4, true),
-            at: None,
-        },
+        Stmt::store(field(0), Expr::Const(91), 8),
+        Stmt::ret(load(field(8), 4, true)),
     ]);
     ir.params.push(Param {
         index: 6,
@@ -388,20 +353,12 @@ fn a_field_read_at_two_widths_is_a_union_member() {
     // a0->0 = 0x1234_5678_9abc_def0; return (int32_t)a0->4 + a0->8, with
     // the first eight bytes read at four bytes from their middle.
     let mut ir = pointer_function(vec![
-        Stmt::Store {
-            addr: at(7, 0),
-            value: Expr::Const(0x1234_5678_9abc_def0),
-            width: 8,
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::bin(
-                BinOp::Add,
-                load(at(7, 4), 4, true),
-                load(at(7, 8), 8, false),
-            ),
-            at: None,
-        },
+        Stmt::store(at(7, 0), Expr::Const(0x1234_5678_9abc_def0), 8),
+        Stmt::ret(Expr::bin(
+            BinOp::Add,
+            load(at(7, 4), 4, true),
+            load(at(7, 8), 8, false),
+        )),
     ]);
     ir.name = Some("cell_fields".into());
     ir.ret_type = CType::U64;
@@ -435,10 +392,7 @@ fn interior_loop_pointers_print_fields_and_preserve_signed_values() {
         assign(pointer, at(7, 8)),
         assign(count, Expr::Const(257)),
         assign(total, Expr::Const(0)),
-        Stmt::Br {
-            target: Some(1),
-            at: None,
-        },
+        Stmt::branch(1),
     ]);
     ir.name = Some("sum_fields".into());
     ir.ret_type = CType::U64;
@@ -472,21 +426,20 @@ fn interior_loop_pointers_print_fields_and_preserve_signed_values() {
                 count,
                 Expr::bin(BinOp::Sub, Expr::reg(count, 64), Expr::Const(1)),
             ),
-            Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Ne,
-                lhs: Expr::reg(count, 64),
-                rhs: Expr::Const(0),
-                target: 1,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Ne,
+                    lhs: Expr::reg(count, 64),
+                    rhs: Expr::Const(0),
+                    target: 1,
+                },
             },
         ],
     });
     ir.blocks.push(vlk_ir::ir::Block {
         start: 2,
-        stmts: vec![Stmt::Ret {
-            value: Expr::reg(total, 64),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::reg(total, 64))],
     });
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
@@ -530,23 +483,15 @@ fn indirect_accesses_do_not_conflict_with_the_outer_pointer_layout() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Store {
-                addr: address(16),
-                value: Expr::Const(1),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    load(address(16), 4),
-                    load(
-                        Expr::bin(BinOp::Add, load(address(0), 8), Expr::Const(8)),
-                        4,
-                    ),
+            Stmt::store(address(16), Expr::Const(1), 4),
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                load(address(16), 4),
+                load(
+                    Expr::bin(BinOp::Add, load(address(0), 8), Expr::Const(8)),
+                    4,
                 ),
-                at: None,
-            },
+            )),
         ],
     );
     ir.params.push(Param {
@@ -592,10 +537,11 @@ fn a_pointer_read_through_a_field_leaves_the_outer_layout_alone() {
     let mut ir = pointer_function(vec![
         assign(VARIABLE_BASE, load(at(7, 16), 8, false)),
         assign(VARIABLE_BASE + 1, load(at(7, 16), 4, false)),
-        Stmt::Ret {
-            value: load(Expr::bin(BinOp::Add, nested, Expr::Const(8)), 4, false),
-            at: None,
-        },
+        Stmt::ret(load(
+            Expr::bin(BinOp::Add, nested, Expr::Const(8)),
+            4,
+            false,
+        )),
     ]);
     recover(&mut ir);
     let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
@@ -612,18 +558,15 @@ fn adjusted_copies_use_the_original_structure_offsets() {
     let copy = VARIABLE_BASE;
     let mut ir = pointer_function(vec![
         assign(copy, at(7, 16)),
-        Stmt::Ret {
-            value: Expr::bin(
+        Stmt::ret(Expr::bin(
+            BinOp::Add,
+            Expr::bin(
                 BinOp::Add,
-                Expr::bin(
-                    BinOp::Add,
-                    load(at(7, 0), 8, false),
-                    load(at(copy, 4), 4, true),
-                ),
-                Expr::bin(BinOp::Sub, Expr::reg(copy, 64), Expr::reg(7, 64)),
+                load(at(7, 0), 8, false),
+                load(at(copy, 4), 4, true),
             ),
-            at: None,
-        },
+            Expr::bin(BinOp::Sub, Expr::reg(copy, 64), Expr::reg(7, 64)),
+        )),
     ]);
     ir.name = Some("adjusted_fields".into());
     ir.ret_type = CType::U64;
@@ -653,14 +596,11 @@ fn adjusted_copies_with_conflicting_widths_keep_casts() {
     let copy = VARIABLE_BASE;
     let mut ir = pointer_function(vec![
         assign(copy, at(7, 4)),
-        Stmt::Ret {
-            value: Expr::bin(
-                BinOp::Add,
-                load(at(7, 0), 8, false),
-                load(at(copy, 0), 4, false),
-            ),
-            at: None,
-        },
+        Stmt::ret(Expr::bin(
+            BinOp::Add,
+            load(at(7, 0), 8, false),
+            load(at(copy, 0), 4, false),
+        )),
     ]);
     let before = ir.blocks.clone();
     recover(&mut ir);
@@ -677,27 +617,14 @@ fn addresses_of_stack_objects_keep_their_fixed_fields() {
         let sp = vlk_arch::arch::stack_pointer(isa);
         let mut ir = pointer_function(vec![
             assign(pointer, at(sp, (-32i64) as u64)),
-            Stmt::Store {
-                addr: at(pointer, 0),
-                value: Expr::reg(7, 64),
-                width: 4,
-                at: None,
-            },
+            Stmt::store(at(pointer, 0), Expr::reg(7, 64), 4),
             assign(pointer + 1, at(pointer, 8)),
-            Stmt::Store {
-                addr: at(pointer + 1, 0),
-                value: Expr::Const(0x12345678),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    load(at(pointer, 0), 4, true),
-                    load(at(pointer, 8), 8, false),
-                ),
-                at: None,
-            },
+            Stmt::store(at(pointer + 1, 0), Expr::Const(0x12345678), 8),
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                load(at(pointer, 0), 4, true),
+                load(at(pointer, 8), 8, false),
+            )),
         ]);
         ir.isa = isa;
         ir.convention = if isa == Isa::AArch64 {
@@ -737,14 +664,11 @@ fn adjusted_loaded_pointers_and_negative_offsets_keep_their_fields() {
             copy,
             Expr::bin(BinOp::Sub, Expr::reg(base, 64), Expr::Const(16)),
         ),
-        Stmt::Ret {
-            value: Expr::bin(
-                BinOp::Add,
-                load(at(base, 0), 1, false),
-                load(at(copy, 20), 4, true),
-            ),
-            at: None,
-        },
+        Stmt::ret(Expr::bin(
+            BinOp::Add,
+            load(at(base, 0), 1, false),
+            load(at(copy, 20), 4, true),
+        )),
     ]);
     ir.name = Some("loaded_fields".into());
     ir.ret_type = CType::U64;
@@ -775,23 +699,24 @@ fn adjusted_pointers_with_other_machine_memory_accesses_keep_casts() {
     let copy = VARIABLE_BASE;
     let mut ir = pointer_function(vec![
         assign(copy, at(7, 16)),
-        Stmt::Machine {
-            at: None,
-            instruction: vlk_ir::ir::MachineInstruction::ArmLoadAcquire { width: 8 },
-            inputs: vec![at(copy, 4)],
-            outputs: vec![RegRef {
+        Stmt::machine(
+            vlk_ir::ir::MachineInstruction::ArmExclusive {
+                load: true,
+                width: 8,
+                pair: false,
+                ordered: true,
+            },
+            vec![at(copy, 4)],
+            vec![RegRef {
                 index: copy + 1,
                 width: 64,
             }],
-        },
-        Stmt::Ret {
-            value: Expr::bin(
-                BinOp::Add,
-                load(at(7, 0), 8, false),
-                load(at(copy, 4), 4, true),
-            ),
-            at: None,
-        },
+        ),
+        Stmt::ret(Expr::bin(
+            BinOp::Add,
+            load(at(7, 0), 8, false),
+            load(at(copy, 4), 4, true),
+        )),
     ]);
     ir.isa = Isa::AArch64;
     let before = ir.blocks.clone();
@@ -808,12 +733,7 @@ fn indexed(base: u16, index: u16, scale: u64, offset: u64) -> Expr {
 fn arrays_inside_a_structure_are_indexed_members() {
     // s->count += 1; s->tree[i].freq += 1; s->tree[i].len = 7; s->depth[i] = 3;
     // return s->depth[i + 1].
-    let field = |address: Expr, width: u8, value: Expr| Stmt::Store {
-        addr: address,
-        value,
-        width,
-        at: None,
-    };
+    let field = |address: Expr, width: u8, value: Expr| Stmt::store(address, value, width);
     let mut ir = pointer_function(vec![
         field(
             at(7, 0x10),
@@ -831,10 +751,7 @@ fn arrays_inside_a_structure_are_indexed_members() {
         ),
         field(indexed(7, 6, 4, 0x1a), 2, Expr::Const(7)),
         field(indexed(7, 6, 2, 0x98), 2, Expr::Const(3)),
-        Stmt::Ret {
-            value: load(indexed(7, 6, 2, 0x9a), 2, false),
-            at: None,
-        },
+        Stmt::ret(load(indexed(7, 6, 2, 0x9a), 2, false)),
     ]);
     ir.params.push(Param {
         index: 6,
@@ -880,43 +797,38 @@ fn a_field_read_through_is_a_pointer_and_one_read_signed_is_signed() {
     let (text, count) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let mut ir = pointer_function(vec![
         assign(text, load(at(7, 8), 8, false)),
-        Stmt::Assign {
-            dest: RegRef {
+        Stmt::assign(
+            RegRef {
                 index: count,
                 width: 32,
             },
-            value: load(at(7, 0x14), 4, false),
+            load(at(7, 0x14), 4, false),
+        ),
+        Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: vlk_ir::ir::Cond::Lt,
+                lhs: Expr::reg(count, 32),
+                rhs: Expr::Const(0),
+                target: 1,
+            },
         },
-        Stmt::Brif {
-            cond: vlk_ir::ir::Cond::Lt,
-            lhs: Expr::reg(count, 32),
-            rhs: Expr::Const(0),
-            target: 1,
-            at: None,
-        },
-        Stmt::Ret {
-            value: load(
-                Expr::bin(
-                    BinOp::Add,
-                    Expr::reg(text, 64),
-                    Expr::SignExtend {
-                        value: Box::new(Expr::reg(count, 32)),
-                        width: 4,
-                    },
-                ),
-                1,
-                false,
+        Stmt::ret(load(
+            Expr::bin(
+                BinOp::Add,
+                Expr::reg(text, 64),
+                Expr::SignExtend {
+                    value: Box::new(Expr::reg(count, 32)),
+                    width: 4,
+                },
             ),
-            at: None,
-        },
+            1,
+            false,
+        )),
     ]);
     ir.blocks.push(vlk_ir::ir::Block {
         start: 1,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::Const(0))],
     });
     ir.name = Some("read_through".into());
     ir.ret_type = CType::U64;

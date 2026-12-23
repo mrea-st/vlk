@@ -1,7 +1,7 @@
 use super::fold_exit_branches;
 use crate::render::structure::Node;
 use crate::render::structure::equivalence::assert_equivalent;
-use vlk_ir::ir::{Cond, Expr, Stmt};
+use vlk_ir::ir::{Call, Cond, Expr, Stmt, StmtKind};
 
 #[test]
 fn nested_forward_exits_preserve_return_values_and_memory() {
@@ -20,23 +20,15 @@ fn nested_forward_exits_preserve_return_values_and_memory() {
         width: 8,
         signed: false,
     };
-    let store = Node::Stmt(Stmt::Store {
-        addr: Expr::reg(4, 64),
-        value: Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
-        width: 8,
-        at: None,
-    });
+    let store = Node::Stmt(Stmt::store(
+        Expr::reg(4, 64),
+        Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
+        8,
+    ));
     for depth in 1..=3 {
         for in_else in [false, true] {
             let mut body = vec![
-                guard(
-                    0,
-                    vec![Node::Stmt(Stmt::Br {
-                        target: Some(10),
-                        at: None,
-                    })],
-                    Vec::new(),
-                ),
+                guard(0, vec![Node::Stmt(Stmt::branch(10))], Vec::new()),
                 store.clone(),
             ];
             for register in 1..=depth {
@@ -50,15 +42,11 @@ fn nested_forward_exits_preserve_return_values_and_memory() {
             before.extend([
                 Node::Label(10),
                 store.clone(),
-                Node::Stmt(Stmt::Ret {
-                    value: load.clone(),
-                    at: None,
-                }),
+                Node::Stmt(Stmt::ret(load.clone())),
             ]);
             let mut after = before.clone();
             super::fold_forward_exits(&mut after);
-            let mut targets = rustc_hash::FxHashSet::default();
-            super::collect_targets(&after, &mut targets);
+            let targets = crate::render::structure::node::jumps(&after);
             assert!(targets.is_empty(), "{after:?}");
             assert_equivalent(
                 &format!("nested forward exit depth {depth} else {in_else}"),
@@ -73,10 +61,7 @@ fn nested_forward_exits_preserve_return_values_and_memory() {
 #[test]
 fn forward_exit_moves_only_the_skipped_path() {
     for reverse in [false, true] {
-        let jump = vec![Node::Stmt(Stmt::Br {
-            target: Some(20),
-            at: None,
-        })];
+        let jump = vec![Node::Stmt(Stmt::branch(20))];
         let mut nodes = vec![
             Node::If {
                 cond: Cond::Eq,
@@ -111,10 +96,7 @@ fn forward_exit_preserves_another_entry() {
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
             rhs: Expr::Const(0),
-            then: vec![Node::Stmt(Stmt::Br {
-                target: Some(20),
-                at: None,
-            })],
+            then: vec![Node::Stmt(Stmt::branch(20))],
             els: Vec::new(),
             at: None,
         },
@@ -139,14 +121,8 @@ fn nested_terminal_exits_can_share_the_following_code() {
                 cond: Cond::Eq,
                 lhs: Expr::reg(1, 64),
                 rhs: Expr::Const(0),
-                then: vec![Node::Stmt(Stmt::Br {
-                    target: Some(20),
-                    at: None,
-                })],
-                els: vec![Node::Stmt(Stmt::Ret {
-                    value: Expr::Const(7),
-                    at: None,
-                })],
+                then: vec![Node::Stmt(Stmt::branch(20))],
+                els: vec![Node::Stmt(Stmt::ret(Expr::Const(7)))],
                 at: None,
             }],
             els: Vec::new(),
@@ -162,7 +138,7 @@ fn nested_terminal_exits_can_share_the_following_code() {
     };
     assert!(matches!(els.as_slice(), [Node::Continue { .. }]));
     assert!(matches!(then.as_slice(), [Node::If { then, els, .. }]
-        if then.is_empty() && matches!(els.as_slice(), [Node::Stmt(Stmt::Ret { .. })])));
+        if then.is_empty() && matches!(els.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Ret { .. }, .. })])));
 }
 
 #[test]
@@ -171,10 +147,7 @@ fn a_nested_exit_with_a_fallthrough_path_keeps_its_jump() {
         cond: Cond::Eq,
         lhs: Expr::reg(1, 64),
         rhs: Expr::Const(0),
-        then: vec![Node::Stmt(Stmt::Br {
-            target: Some(20),
-            at: None,
-        })],
+        then: vec![Node::Stmt(Stmt::branch(20))],
         els: Vec::new(),
         at: None,
     };
@@ -192,18 +165,19 @@ fn a_nested_exit_with_a_fallthrough_path_keeps_its_jump() {
     ];
     super::fold_forward_exits(&mut nodes);
     assert_eq!(nodes.len(), 3);
-    let mut targets = rustc_hash::FxHashSet::default();
-    super::collect_targets(&nodes, &mut targets);
-    assert_eq!(targets, [20].into_iter().collect());
+    let targets = crate::render::structure::node::jumps(&nodes);
+    assert_eq!(targets.into_keys().collect::<Vec<_>>(), [20]);
 }
 
 fn branch(target: u64) -> Node {
-    Node::Stmt(Stmt::Brif {
-        cond: Cond::Eq,
-        lhs: Expr::reg(0, 64),
-        rhs: Expr::constant(0),
-        target,
+    Node::Stmt(Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: Expr::reg(0, 64),
+            rhs: Expr::constant(0),
+            target,
+        },
     })
 }
 
@@ -228,10 +202,10 @@ fn an_exit_from_a_nested_loop_stays_a_branch() {
         matches!(&nodes[0], Node::If { then, .. } if matches!(then.as_slice(), [Node::Break { .. }]))
     );
     assert!(
-        matches!(&nodes[1], Node::Forever { body } if matches!(body.as_slice(), [Node::Stmt(Stmt::Brif { .. })]))
+        matches!(&nodes[1], Node::Forever { body } if matches!(body.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Brif { .. }, .. })]))
     );
     assert!(
-        matches!(&nodes[2], Node::Switch { arms, .. } if matches!(arms[0].1.as_slice(), [Node::Stmt(Stmt::Brif { .. })]))
+        matches!(&nodes[2], Node::Switch { arms, .. } if matches!(arms[0].1.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Brif { .. }, .. })]))
     );
 }
 
@@ -247,32 +221,25 @@ fn conditional_branch(then: Vec<Node>) -> Node {
 }
 
 fn call() -> Node {
-    Node::Stmt(Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: vlk_types::types::Convention::SysV,
-        args: None,
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            vlk_types::types::Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Node::Stmt(Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::SysV,
+            )
+        }),
     })
 }
 
 fn return_node() -> Node {
-    Node::Stmt(Stmt::Ret {
-        value: Expr::constant(0),
-        at: None,
-    })
+    Node::Stmt(Stmt::ret(Expr::constant(0)))
 }
 
 #[test]
@@ -286,8 +253,8 @@ fn a_loop_that_starts_with_its_only_way_on_is_a_while() {
     }];
     super::shape_forever_loops(&mut nodes);
     assert!(
-        matches!(nodes.as_slice(), [Node::While { body, .. }, Node::Stmt(Stmt::Ret { .. })]
-            if matches!(body.as_slice(), [Node::Stmt(Stmt::Call { .. })])),
+        matches!(nodes.as_slice(), [Node::While { body, .. }, Node::Stmt(Stmt { kind: StmtKind::Ret { .. }, .. })]
+            if matches!(body.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Call(_), .. })])),
         "{nodes:?}"
     );
 }
@@ -308,7 +275,10 @@ fn a_loop_that_continues_on_a_last_test_is_a_do_while() {
             nodes.as_slice(),
             [
                 Node::DoWhile { cond: Cond::Ne, .. },
-                Node::Stmt(Stmt::Ret { .. })
+                Node::Stmt(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
             ]
         ),
         "{nodes:?}"
@@ -341,7 +311,13 @@ fn a_loop_left_by_a_break_keeps_its_shape_and_what_follows() {
     super::prune_unreachable(&mut nodes);
     assert!(matches!(
         nodes.as_slice(),
-        [Node::Forever { .. }, Node::Stmt(Stmt::Ret { .. })]
+        [
+            Node::Forever { .. },
+            Node::Stmt(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        ]
     ));
     // Without a break, nothing after the loop runs; a break in a
     // switch only leaves the switch.
@@ -386,8 +362,8 @@ fn a_continue_at_the_end_of_a_body_becomes_the_inverse_test() {
         panic!("{nodes:?}");
     };
     assert!(
-        matches!(body.as_slice(), [Node::Stmt(Stmt::Call { .. }), Node::If { cond: Cond::Eq, then, .. }]
-            if matches!(then.as_slice(), [Node::Stmt(Stmt::Call { .. })])),
+        matches!(body.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Call(_), .. }), Node::If { cond: Cond::Eq, then, .. }]
+            if matches!(then.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Call(_), .. })])),
         "{body:?}"
     );
 }
@@ -411,14 +387,13 @@ fn a_bounds_check_around_a_full_switch_becomes_its_default() {
     ];
     let shape = |arms: Vec<(Vec<i64>, Vec<Node>)>| {
         vec![
-            Node::Stmt(Stmt::Assign {
-                dest: vlk_ir::ir::RegRef {
+            Node::Stmt(Stmt::assign(
+                vlk_ir::ir::RegRef {
                     index: variable,
                     width: 64,
                 },
-                value: Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 32), Expr::constant(10)),
-                at: None,
-            }),
+                Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 32), Expr::constant(10)),
+            )),
             Node::If {
                 cond: Cond::Hi,
                 lhs: Expr::reg(variable, 64),
@@ -433,7 +408,7 @@ fn a_bounds_check_around_a_full_switch_becomes_its_default() {
     super::absorb_switch_tests(&mut nodes);
     assert!(
         matches!(nodes.as_slice(), [Node::Switch { default: Some(body), .. }]
-            if matches!(body.as_slice(), [Node::Stmt(Stmt::Ret { .. })])),
+            if matches!(body.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Ret { .. }, .. })])),
         "{nodes:?}"
     );
     // Without a case for 11, that value leaves the switch with nothing
@@ -493,42 +468,37 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
     use vlk_types::types::Registers;
     let leaf = |value| {
         vec![
-            Stmt::Store {
-                addr: Expr::Const(0x1000),
-                value: Expr::Const(value),
-                width: 8,
+            Stmt::store(Expr::Const(0x1000), Expr::Const(value), 8),
+            Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x5000 + value),
+                    args: Some(vec![Expr::Const(value)]),
+                    outputs: vlk_ir::ir::fallback_call_outputs(
+                        vlk_types::types::Convention::Aapcs64,
+                        vlk_base::target::Isa::AArch64,
+                        Some(Registers::default()),
+                    ),
+                    clobbers: Some(Registers::default()),
+                    ..Call::new(
+                        vlk_types::types::CallKind::Invoke,
+                        vlk_types::types::Convention::Aapcs64,
+                    )
+                }),
             },
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x5000 + value),
-                through: None,
-                convention: vlk_types::types::Convention::Aapcs64,
-                args: Some(vec![Expr::Const(value)]),
-                floats_named: false,
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    vlk_types::types::Convention::Aapcs64,
-                    vlk_base::target::Isa::AArch64,
-                    Some(Registers::default()),
-                ),
-                clobbers: Some(Registers::default()),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Trap { at: None },
+            Stmt::trap(),
         ]
     };
     let test = |start, register, value, target| Block {
         start,
-        stmts: vec![Stmt::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(register, 64),
-            rhs: Expr::Const(value),
-            target,
+        stmts: vec![Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Eq,
+                lhs: Expr::reg(register, 64),
+                rhs: Expr::Const(value),
+                target,
+            },
         }],
     };
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
@@ -649,24 +619,15 @@ fn conditional_switch_breaks_keep_the_continuation_reachable() {
                         els: Vec::new(),
                         at: None,
                     },
-                    Node::Stmt(Stmt::Ret {
-                        value: Expr::Const(0),
-                        at: None,
-                    }),
+                    Node::Stmt(Stmt::ret(Expr::Const(0))),
                 ],
             )],
-            default: Some(vec![Node::Stmt(Stmt::Ret {
-                value: Expr::Const(20),
-                at: None,
-            })]),
+            default: Some(vec![Node::Stmt(Stmt::ret(Expr::Const(20)))]),
             at: None,
         },
-        Node::Stmt(Stmt::Ret {
-            value: Expr::Const(19),
-            at: None,
-        }),
+        Node::Stmt(Stmt::ret(Expr::Const(19))),
     ];
-    assert!(!super::ends(&nodes[..1], true));
+    assert!(!super::ends(&nodes[..1]));
     super::prune_unreachable(&mut nodes);
     assert_eq!(nodes.len(), 2);
 }
@@ -676,24 +637,22 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
     use vlk_base::target::Isa;
     use vlk_eval::eval;
     use vlk_ir::ir::FunctionIr;
-    let returning_call = Node::Stmt(Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x123),
-        through: None,
-        convention: vlk_types::types::Convention::Aapcs64,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            vlk_types::types::Convention::Aapcs64,
-            vlk_base::target::Isa::AArch64,
-            Some(vlk_types::types::Registers::default()),
-        ),
-        clobbers: Some(vlk_types::types::Registers::default()),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let returning_call = Node::Stmt(Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x123),
+            args: Some(Vec::new()),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                Some(vlk_types::types::Registers::default()),
+            ),
+            clobbers: Some(vlk_types::types::Registers::default()),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
     });
     let before = vec![
         Node::Switch {
@@ -704,23 +663,27 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
                     Node::Switch {
                         index: Expr::reg(1, 64),
                         arms: vec![(vec![1], vec![returning_call, Node::Break { at: None }])],
-                        default: Some(vec![Node::Stmt(Stmt::Trap { at: None })]),
+                        default: Some(vec![Node::Stmt(Stmt::trap())]),
                         at: None,
                     },
                     Node::Break { at: None },
                 ],
             )],
-            default: Some(vec![Node::Stmt(Stmt::Trap { at: None })]),
+            default: Some(vec![Node::Stmt(Stmt::trap())]),
             at: None,
         },
-        Node::Stmt(Stmt::Ret {
-            value: Expr::Const(42),
-            at: None,
-        }),
+        Node::Stmt(Stmt::ret(Expr::Const(42))),
     ];
     let mut after = before.clone();
     super::prune_unreachable(&mut after);
-    let [Node::Switch { arms, .. }, Node::Stmt(Stmt::Ret { .. })] = after.as_slice() else {
+    let [
+        Node::Switch { arms, .. },
+        Node::Stmt(Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
+        }),
+    ] = after.as_slice()
+    else {
         panic!("{after:?}")
     };
     assert!(matches!(
@@ -770,24 +733,22 @@ fn reachable_continues_and_label_entries_are_preserved() {
     use vlk_eval::eval;
     use vlk_ir::ir::{BinOp, FunctionIr, RegRef};
     let before = vec![
-        Node::Stmt(Stmt::Assign {
-            dest: RegRef {
+        Node::Stmt(Stmt::assign(
+            RegRef {
                 index: 2,
                 width: 64,
             },
-            value: Expr::Const(0),
-            at: None,
-        }),
+            Expr::Const(0),
+        )),
         Node::Forever {
             body: vec![
-                Node::Stmt(Stmt::Assign {
-                    dest: RegRef {
+                Node::Stmt(Stmt::assign(
+                    RegRef {
                         index: 2,
                         width: 64,
                     },
-                    value: Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::Const(1)),
-                    at: None,
-                }),
+                    Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::Const(1)),
+                )),
                 Node::If {
                     cond: Cond::Cc,
                     lhs: Expr::reg(2, 64),
@@ -798,10 +759,7 @@ fn reachable_continues_and_label_entries_are_preserved() {
                 },
             ],
         },
-        Node::Stmt(Stmt::Ret {
-            value: Expr::reg(2, 64),
-            at: None,
-        }),
+        Node::Stmt(Stmt::ret(Expr::reg(2, 64))),
     ];
     let mut after = before.clone();
     super::prune_unreachable(&mut after);
@@ -838,26 +796,15 @@ fn reachable_continues_and_label_entries_are_preserved() {
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
             rhs: Expr::Const(1),
-            then: vec![Node::Stmt(Stmt::Br {
-                target: Some(0x100),
-                at: None,
-            })],
-            els: vec![Node::Stmt(Stmt::Trap { at: None })],
+            then: vec![Node::Stmt(Stmt::branch(0x100))],
+            els: vec![Node::Stmt(Stmt::trap())],
             at: None,
         },
         Node::Break { at: None },
         Node::Continue { at: None },
         Node::Label(0x100),
-        Node::Stmt(Stmt::Store {
-            addr: Expr::Const(0x1000),
-            value: Expr::Const(99),
-            width: 8,
-            at: None,
-        }),
-        Node::Stmt(Stmt::Ret {
-            value: Expr::Const(99),
-            at: None,
-        }),
+        Node::Stmt(Stmt::store(Expr::Const(0x1000), Expr::Const(99), 8)),
+        Node::Stmt(Stmt::ret(Expr::Const(99))),
     ];
     let mut after = before.clone();
     super::prune_unreachable(&mut after);
@@ -866,8 +813,14 @@ fn reachable_continues_and_label_entries_are_preserved() {
         [
             Node::If { .. },
             Node::Label(0x100),
-            Node::Stmt(Stmt::Store { .. }),
-            Node::Stmt(Stmt::Ret { .. })
+            Node::Stmt(Stmt {
+                kind: StmtKind::Store { .. },
+                ..
+            }),
+            Node::Stmt(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
         ]
     ));
     for input in [0, 1] {
@@ -917,24 +870,18 @@ fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
         els: Vec::new(),
         at: None,
     };
-    let jump = || {
-        Node::Stmt(Stmt::Br {
-            target: Some(10),
-            at: None,
-        })
-    };
+    let jump = || Node::Stmt(Stmt::branch(10));
     let load = Expr::Load {
         addr: Box::new(Expr::reg(3, 64)),
         width: 8,
         signed: false,
     };
     let store = |offset| {
-        Node::Stmt(Stmt::Store {
-            addr: Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::Const(offset)),
-            value: Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
-            width: 8,
-            at: None,
-        })
+        Node::Stmt(Stmt::store(
+            Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::Const(offset)),
+            Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
+            8,
+        ))
     };
     // if (r0 == 0) { if (r1 == 0) goto L; s; if (r2 == 0) goto L; } skipped; L: s; return
     let shape = |skipped: usize| {
@@ -946,18 +893,14 @@ fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
         nodes.extend([
             Node::Label(10),
             store(0),
-            Node::Stmt(Stmt::Ret {
-                value: load.clone(),
-                at: None,
-            }),
+            Node::Stmt(Stmt::ret(load.clone())),
         ]);
         nodes
     };
     let before = shape(1);
     let mut after = before.clone();
     super::fold_forward_exits(&mut after);
-    let mut targets = rustc_hash::FxHashSet::default();
-    super::collect_targets(&after, &mut targets);
+    let targets = crate::render::structure::node::jumps(&after);
     assert!(targets.is_empty(), "{after:#?}");
     assert_equivalent(
         "exits folded after the skipped code moves",
@@ -968,9 +911,8 @@ fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
     // Skipped code too long to copy into each path stays, and so do the jumps past it.
     let mut long = shape(4);
     super::fold_forward_exits(&mut long);
-    let mut targets = rustc_hash::FxHashSet::default();
-    super::collect_targets(&long, &mut targets);
-    assert_eq!(targets, [10].into_iter().collect(), "{long:#?}");
+    let targets = crate::render::structure::node::jumps(&long);
+    assert_eq!(targets.into_keys().collect::<Vec<_>>(), [10], "{long:#?}");
 }
 
 fn shared_tail_cases() -> Vec<(&'static str, Vec<Node>)> {
@@ -985,21 +927,25 @@ fn shared_tail_cases() -> Vec<(&'static str, Vec<Node>)> {
         at: Some(0x10),
     };
     let store = |value, at| {
-        Node::Stmt(Stmt::Store {
-            addr: Expr::reg(3, 64),
-            value: Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(value)),
-            width: 8,
+        Node::Stmt(Stmt {
             at: Some(at),
+            kind: StmtKind::Store {
+                addr: Expr::reg(3, 64),
+                value: Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(value)),
+                width: 8,
+            },
         })
     };
     let ret = || {
-        Node::Stmt(Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(Expr::reg(3, 64)),
-                width: 8,
-                signed: false,
-            },
+        Node::Stmt(Stmt {
             at: Some(0x40),
+            kind: StmtKind::Ret {
+                value: Expr::Load {
+                    addr: Box::new(Expr::reg(3, 64)),
+                    width: 8,
+                    signed: false,
+                },
+            },
         })
     };
     vec![
@@ -1075,19 +1021,23 @@ fn shared_tails_keep_return_values_and_memory() {
 #[test]
 fn shared_tails_stay_apart_where_they_differ_or_hold_a_label() {
     let ret = |value, at| {
-        Node::Stmt(Stmt::Ret {
-            value: Expr::Const(value),
+        Node::Stmt(Stmt {
             at: Some(at),
+            kind: StmtKind::Ret {
+                value: Expr::Const(value),
+            },
         })
     };
     let assign = |value, at| {
-        Node::Stmt(Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: 1,
-                width: 64,
-            },
-            value: Expr::Const(value),
+        Node::Stmt(Stmt {
             at: Some(at),
+            kind: StmtKind::Assign {
+                dest: vlk_ir::ir::RegRef {
+                    index: 1,
+                    width: 64,
+                },
+                value: Expr::Const(value),
+            },
         })
     };
     let test = |then, els| Node::If {

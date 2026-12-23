@@ -3,7 +3,7 @@
 //! image's code, and the state Go code expects on entry.
 
 use super::{Convention, Setup, hash};
-use vlk_base::target::{Format, Isa};
+use vlk_base::target::Isa;
 use vlk_loader::loader::Image;
 use vlk_types::types::CType;
 
@@ -22,11 +22,10 @@ const BOUNDARY_VALUES: [u64; 10] = [
     0x7fff_ffff_ffff_ffff,
 ];
 
-/// Go keeps the current goroutine in r14, and every function first compares
+/// Go keeps the current goroutine in r14 on x86-64 and x28 on `AArch64`, and every function first compares
 /// the stack pointer with the goroutine's stack guard; a zero guard always passes.
 const GO_GOROUTINE_ADDRESS: u64 = 0x5000_0000;
 const GO_STACK_GUARD: u64 = 0x10;
-const R14: u16 = 14;
 
 pub fn initial_memory(image: &Image) -> Vec<(u64, u64)> {
     if image.go {
@@ -58,65 +57,10 @@ pub fn initial_memory(image: &Image) -> Vec<(u64, u64)> {
 }
 
 pub fn convention(image: &Image) -> Convention<'static> {
-    match image.isa {
-        Isa::Arm32 => Convention {
-            arguments: &[0, 1, 2, 3],
-            clobbered: &[0, 1, 2, 3, 12, 14],
-        },
-        Isa::AArch64 => Convention {
-            arguments: &[0, 1, 2, 3, 4, 5, 6, 7],
-            clobbered: &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
-            ],
-        },
-        // Go's internal ABI: everything but rsp, rbp, r14 (the goroutine) and r15.
-        Isa::X86_64 if image.go => Convention {
-            arguments: &[0, 3, 1, 7, 6, 8, 9, 10, 11],
-            clobbered: &[0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13],
-        },
-        Isa::X86_64 if matches!(image.format, Format::Pe | Format::Coff) => Convention {
-            arguments: &[1, 2, 8, 9],
-            clobbered: &[0, 1, 2, 8, 9, 10, 11],
-        },
-        Isa::X86_64 => Convention {
-            arguments: &[7, 6, 2, 1, 8, 9],
-            clobbered: &[0, 1, 2, 6, 7, 8, 9, 10, 11],
-        },
-        Isa::I386 => Convention {
-            arguments: &[],
-            clobbered: &[0, 1, 2],
-        },
-        Isa::RiscV32 | Isa::RiscV64 => Convention {
-            arguments: &[0, 1, 2, 3, 4, 5, 6, 7],
-            clobbered: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 27],
-        },
-        Isa::Mips32 => Convention {
-            arguments: &[2, 3, 4, 5],
-            clobbered: &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 24, 30, 31, 32,
-            ],
-        },
-        Isa::Mips64 => Convention {
-            arguments: &[2, 3, 4, 5, 6, 7, 8, 9],
-            clobbered: &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 24, 30, 31, 32,
-            ],
-        },
-        Isa::PowerPc | Isa::PowerPc64 => Convention {
-            arguments: &[0, 1, 2, 3, 4, 5, 6, 7],
-            clobbered: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 32, 33, 34],
-        },
-        Isa::Wasm32 => Convention {
-            arguments: &[0, 1, 2, 3, 4, 5, 6, 7],
-            clobbered: &[
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 31,
-            ],
-        },
-        Isa::Unsupported => Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
+    let convention = vlk_types::types::Convention::of(image.isa, image.format, image.go);
+    Convention {
+        arguments: convention.arguments(),
+        clobbered: convention.clobbered(),
     }
 }
 
@@ -161,10 +105,13 @@ pub fn registers(image: &Image, trial: u64) -> Vec<(u16, u64)> {
         .collect()
 }
 
-/// The registers Go code expects set on entry: r14 holds the goroutine,
+/// The registers Go code expects set on entry: r14 or x28 holds the goroutine,
 /// and on x86-64 xmm15 is zero.
 pub fn entry_state(image: &Image) -> Vec<(u16, u64)> {
-    let goroutine = image.go.then_some((R14, GO_GOROUTINE_ADDRESS));
+    let goroutine = image.go.then_some((
+        if image.isa == Isa::AArch64 { 28 } else { 14 },
+        GO_GOROUTINE_ADDRESS,
+    ));
     let zero = (image.go && image.isa == Isa::X86_64)
         .then_some([
             (vlk_arch::arch::x86::XMM0 + 30, 0),

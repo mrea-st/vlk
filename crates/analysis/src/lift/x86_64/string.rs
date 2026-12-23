@@ -1,6 +1,6 @@
 use super::{
     BinOp, Block, Cond, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, RAX, RegRef, Stmt,
-    Write, load_at,
+    StmtKind, Write, load_at,
 };
 
 use vlk_ir::ir::temporaries::{STRING_FLAGS, STRING_OVERFLOW, STRING_UNKNOWN};
@@ -55,22 +55,20 @@ fn save_flags(flags: Option<&Flags>, isa: vlk_base::target::Isa) -> Vec<Stmt> {
         })
         .unwrap_or_else(unknown);
     vec![
-        Stmt::Assign {
-            dest: RegRef {
+        Stmt::assign(
+            RegRef {
                 index: STRING_FLAGS,
                 width: 64,
             },
-            value: byte,
-            at: None,
-        },
-        Stmt::Assign {
-            dest: RegRef {
+            byte,
+        ),
+        Stmt::assign(
+            RegRef {
                 index: STRING_OVERFLOW,
                 width: 64,
             },
-            value: overflow,
-            at: None,
-        },
+            overflow,
+        ),
     ]
 }
 
@@ -128,29 +126,24 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
         then: Box::new(Expr::constant(u64::from(size))),
         els: Box::new(Expr::constant(0u64.wrapping_sub(u64::from(size)))),
     };
-    let advance = |index: u16| Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value: narrow(Expr::bin(BinOp::Add, read(index), increment.clone())),
-        at: None,
+    let advance = |index: u16| {
+        Stmt::assign(
+            RegRef { index, width: 64 },
+            narrow(Expr::bin(BinOp::Add, read(index), increment.clone())),
+        )
     };
     let mut step = Vec::new();
     match ins.mnemonic() {
         Movsb | Movsw | Movsd | Movsq => {
-            step.push(Stmt::Store {
-                addr: read(rdi),
-                value: load_at(source, size),
-                width: size,
-                at: None,
-            });
+            step.push(Stmt::store(read(rdi), load_at(source, size), size));
             step.extend([advance(rsi), advance(rdi)]);
         }
         Stosb | Stosw | Stosd | Stosq => {
-            step.push(Stmt::Store {
-                addr: read(rdi),
-                value: Lifter::read_reg(RAX, size * 8),
-                width: size,
-                at: None,
-            });
+            step.push(Stmt::store(
+                read(rdi),
+                Lifter::read_reg(RAX, size * 8),
+                size,
+            ));
             step.push(advance(rdi));
         }
         Lodsb | Lodsw | Lodsd | Lodsq => {
@@ -185,37 +178,37 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
         // sets them before any following instruction can read them.
         let initial = save_flags(lifter.out.flags.pending.as_ref(), lifter.image.isa);
         for stmt in initial {
-            if let Stmt::Assign { dest, value, .. } = stmt {
-                lifter.out.stmts.push(Stmt::Assign {
+            if let StmtKind::Assign { dest, value } = stmt.kind {
+                lifter.out.stmts.push(Stmt::assign(
                     dest,
-                    value: Expr::Select {
+                    Expr::Select {
                         cond: Cond::Eq,
                         lhs: Box::new(read(rcx)),
                         rhs: Box::new(Expr::constant(0)),
                         then: Box::new(value),
                         els: Box::new(Expr::constant(0)),
                     },
-                    at: None,
-                });
+                ));
             }
         }
         lifter.set_flags(stored_flags());
     }
-    lifter.out.stmts.push(Stmt::Brif {
-        cond: Cond::Eq,
-        lhs: read(rcx),
-        rhs: Expr::constant(0),
-        target: ins.next_ip(),
+    lifter.out.stmts.push(Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: read(rcx),
+            rhs: Expr::constant(0),
+            target: ins.next_ip(),
+        },
     });
-    step.push(Stmt::Assign {
-        dest: RegRef {
+    step.push(Stmt::assign(
+        RegRef {
             index: rcx,
             width: 64,
         },
-        value: narrow(Expr::bin(BinOp::Sub, read(rcx), Expr::constant(1))),
-        at: None,
-    });
+        narrow(Expr::bin(BinOp::Sub, read(rcx), Expr::constant(1))),
+    ));
     if comparing {
         let keep = Expr::Select {
             cond: if ins.has_repne_prefix() {
@@ -232,20 +225,24 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
             then: Box::new(read(rcx)),
             els: Box::new(Expr::constant(0)),
         };
-        step.push(Stmt::Brif {
-            cond: Cond::Ne,
-            lhs: keep,
-            rhs: Expr::constant(0),
-            target: ins.ip() + 1,
+        step.push(Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Ne,
+                lhs: keep,
+                rhs: Expr::constant(0),
+                target: ins.ip() + 1,
+            },
         });
     } else {
-        step.push(Stmt::Brif {
-            cond: Cond::Ne,
-            lhs: read(rcx),
-            rhs: Expr::constant(0),
-            target: ins.ip() + 1,
+        step.push(Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Ne,
+                lhs: read(rcx),
+                rhs: Expr::constant(0),
+                target: ins.ip() + 1,
+            },
         });
     }
     lifter.extra.push((
@@ -275,9 +272,16 @@ mod tests {
                 let flags = Flags::difference(Expr::reg(0, bits), Expr::reg(1, bits));
                 let assignments = save_flags(Some(&flags), isa);
                 let [
-                    Stmt::Assign { value: byte, .. },
-                    Stmt::Assign {
-                        value: overflow, ..
+                    Stmt {
+                        kind: StmtKind::Assign { value: byte, .. },
+                        ..
+                    },
+                    Stmt {
+                        kind:
+                            StmtKind::Assign {
+                                value: overflow, ..
+                            },
+                        ..
                     },
                 ] = assignments.as_slice()
                 else {

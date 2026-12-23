@@ -10,32 +10,32 @@ use serde_json::{Value, json};
 use crate::error::{Error, Result};
 use crate::script::{Engine, ScriptSession};
 
-pub fn serve() -> Result<()> {
-    let engine = match Engine::new() {
-        Ok(engine) => engine,
-        Err(error) => return Err(error),
-    };
-    let session = match engine.session() {
-        Ok(session) => session,
-        Err(error) => return Err(error),
-    };
+/// Answers each line of the standard input with a line on the standard output, or with
+/// nothing.
+pub(crate) fn answer_lines(mut answer: impl FnMut(&[u8]) -> Result<Option<String>>) -> Result<()> {
     let mut output = std::io::stdout().lock();
     let mut input = std::io::stdin().lock();
-    loop {
-        let mut line = Vec::new();
-        match input.read_until(b'\n', &mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(error) => return Err(Error::Stdio(error)),
+    let mut line = Vec::new();
+    while input.read_until(b'\n', &mut line).map_err(Error::Stdio)? != 0 {
+        if let Some(answer) = answer(&line)? {
+            writeln!(output, "{answer}").map_err(Error::Stdio)?;
+            output.flush().map_err(Error::Stdio)?;
         }
-        let request = serde_json::from_slice::<FxHashMap<String, Box<RawValue>>>(&line);
-        let (response, id) = match request {
+        line.clear();
+    }
+    Ok(())
+}
+
+pub fn serve() -> Result<()> {
+    let engine = Engine::new()?;
+    let session = engine.session()?;
+    answer_lines(|line| {
+        let request = serde_json::from_slice::<FxHashMap<String, Box<RawValue>>>(line);
+        let (mut response, id) = match request {
             Ok(mut request) => {
                 let id = request.remove("id");
-                let mut request = match serde_json::to_value(request) {
-                    Ok(request) => request,
-                    Err(error) => return Err(Error::Stdio(std::io::Error::other(error))),
-                };
+                let mut request = serde_json::to_value(request)
+                    .map_err(|error| Error::Stdio(std::io::Error::other(error)))?;
                 if id.is_some() {
                     request["id"] = json!(true);
                 }
@@ -52,19 +52,12 @@ pub fn serve() -> Result<()> {
                 "null".to_owned(),
             ),
         };
-        let mut fields = response;
-        if let Some(object) = fields.as_object_mut() {
+        if let Some(object) = response.as_object_mut() {
             object.remove("id");
         }
-        let fields = fields.to_string();
-        if let Err(error) = writeln!(output, "{{\"id\":{id},{}", &fields[1..]) {
-            return Err(Error::Stdio(error));
-        }
-        if let Err(error) = output.flush() {
-            return Err(Error::Stdio(error));
-        }
-    }
-    Ok(())
+        let fields = response.to_string();
+        Ok(Some(format!("{{\"id\":{id},{}", &fields[1..])))
+    })
 }
 
 fn handle(session: &ScriptSession<'_>, request: &Value) -> Value {

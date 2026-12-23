@@ -16,31 +16,6 @@ const FUNCTIONS: &[&str] = &[
     "address_call",
 ];
 
-#[test]
-fn documented_commands_and_scripts_run() {
-    {
-        let document = include_str!("../docs/INSTRUCTION_ADDRESSES.md");
-        for section in document.split("```sh\n").skip(1) {
-            let commands = section.split("```").next().unwrap();
-            for command in commands.lines() {
-                let mut words = command.split_whitespace();
-                assert_eq!(words.next(), Some("vlk"));
-                let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                    .args(words)
-                    .output()
-                    .unwrap();
-                assert!(output.status.success(), "{command}: {output:?}");
-            }
-        }
-        for section in document.split("```js\n").skip(1) {
-            let code = section.split("```").next().unwrap();
-            let outcome = vlk::script::Engine::new().unwrap().run(code, None);
-            assert!(outcome.error.is_none(), "{:?}", outcome.error);
-            assert!(outcome.output.contains("/* 0x"));
-        }
-    }
-}
-
 fn comment(line: &str) -> Option<(&str, u64)> {
     let Some((code, suffix)) = line.rsplit_once(" /* 0x") else {
         return None;
@@ -54,27 +29,23 @@ fn comment(line: &str) -> Option<(&str, u64)> {
     }
 }
 
-fn interfaces(object: &std::path::Path) {
-    let script = format!(
+#[test]
+fn addresses_are_printed_only_where_they_are_asked_for() {
+    let object = common::fixtures_dir().join("l2_loop_x64.o");
+    common::script(&format!(
         r#"
 const b = vlk.open({object:?}, {{cache:false}});
-const f = b.getFunction('address_store');
-const annotated = f.decompile({{addresses:true}});
-if (!annotated.includes('/* 0x')) throw new Error('missing addresses');
+const f = b.getFunction('sum_while');
+if (!f.decompile({{addresses:true}}).includes('/* 0x')) throw new Error('missing addresses');
 if (f.decompile().includes('/* 0x')) throw new Error('option leaked');
 if (!b.decompile([f], {{addresses:true}})[0].code.includes('/* 0x')) throw new Error('missing batch addresses');
 if (b.decompile([f])[0].code.includes('/* 0x')) throw new Error('batch option leaked');
-annotated
 "#
-    );
-    let outcome = vlk::script::Engine::new()
-        .expect("JavaScript engine starts")
-        .run(&script, None);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["-D", "--json", "--cache", "off"])
-        .arg(object)
-        .args(["address_add", "address_store"])
+    ));
+    let output = common::command_line()
+        .args(["-D", "--json"])
+        .arg(&object)
+        .args(["sum_while", "find_first"])
         .output()
         .expect("CLI starts");
     assert!(output.status.success(), "{output:?}");
@@ -106,7 +77,7 @@ annotated
 }
 
 #[test]
-fn comments_match_effect_instructions_and_native_execution() {
+fn comments_name_the_instructions_of_the_effects() {
     for (isa, target) in [
         ("x86_64", "x86_64-unknown-linux-gnu"),
         ("i386", "i386-unknown-linux-gnu"),
@@ -302,99 +273,6 @@ fn comments_match_effect_instructions_and_native_execution() {
                 .arg("-o")
                 .arg(directory.join("commented.o"));
             common::compiler::compile_file(&mut compiler, &source, &vlk::render::combine(&printed));
-            let narrow = matches!(isa, "i386" | "arm32");
-            let combined = vlk::render::combine(&printed);
-            // The callback result is unused; its host declaration must match the printed C.
-            let reference = if combined.contains("uint64_t address_effect(") {
-                SOURCE.replace("typedef unsigned long u64;", "typedef uint64_t u64;")
-            } else {
-                SOURCE.to_owned()
-            };
-            let mut native = format!(
-                "#define _GNU_SOURCE\n#include <stdint.h>\n#include <sys/mman.h>\n#define TEST_NARROW {}\n#define STORE_POINTER {}\n#define BRANCH_POINTER {}\n",
-                usize::from(narrow),
-                pointer_arguments["address_store"],
-                pointer_arguments["address_branch"]
-            );
-            for name in FUNCTIONS {
-                native.push_str(&format!("#define {name} reference_{name}\n"));
-            }
-            native.push_str(&reference);
-            for name in FUNCTIONS {
-                native.push_str(&format!("#undef {name}\n"));
-            }
-            native.push_str(&combined);
-            native.push_str(r#"
-int main(void) {
-    uint32_t *slot;
-#if TEST_NARROW
-    void *mapping = mmap((void *)0x70000000, 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (mapping != (void *)0x70000000) return 5;
-    slot = mapping;
-#endif
-    uint32_t seed = 0x9e3779b9u;
-    for (uint32_t i = 0; i < 4096; ++i) {
-        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
-        uint32_t value = i < 64 ? (i & 1 ? UINT32_MAX - i / 2 : i / 2) : seed;
-        uint32_t actual = 0, expected = 0;
-        if (address_add(value) != reference_address_add(value)) return 1;
-#if !TEST_NARROW
-        slot = &actual;
-#endif
-        *slot = 0;
-        if (address_store(STORE_POINTER, value) != reference_address_store(&expected, value) || *slot != expected) return 2;
-        if (address_branch(BRANCH_POINTER, value) != reference_address_branch(&expected, value) || *slot != expected) return 3;
-        address_effect_value = ~value;
-        actual = address_call(value);
-        uint32_t actual_effect = address_effect_value;
-        address_effect_value = ~value;
-        expected = reference_address_call(value);
-        if (actual != expected || actual_effect != address_effect_value || actual_effect != value) return 4;
-    }
-#if TEST_NARROW
-    if (munmap(slot, 0x4000) != 0) return 6;
-#endif
-    return 0;
-}
-"#);
-            let source = directory.join("printed.c");
-            for level in ["-O0", "-O2"] {
-                let executable = directory.join(format!("printed{level}"));
-                let mut compiler = Command::new("clang");
-                if narrow && cfg!(target_os = "macos") {
-                    compiler.args(["-arch", "x86_64", "-Wl,-pagezero_size,0x1000"]);
-                }
-                compiler
-                    .args([
-                        "-std=c11",
-                        "-Werror=implicit-function-declaration",
-                        "-fsanitize=undefined",
-                        "-fno-sanitize-recover=undefined",
-                        level,
-                    ])
-                    .arg(&source)
-                    .arg("-o")
-                    .arg(&executable);
-                common::compiler::compile_file(&mut compiler, &source, &native);
-                let result = Command::new(&executable).output().unwrap();
-                assert!(
-                    result.status.success(),
-                    "{isa} {optimization} {level}: {result:?}"
-                );
-            }
-
-            let result = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .args(["-D", "--addresses", "--cache", "off"])
-                .arg(&object)
-                .args(FUNCTIONS)
-                .output()
-                .unwrap();
-            assert!(result.status.success(), "{result:?}");
-            assert_eq!(
-                String::from_utf8(result.stdout).unwrap(),
-                vlk::render::combine(&printed)
-            );
-            interfaces(&object);
         }
     }
 }

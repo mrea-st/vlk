@@ -15,34 +15,39 @@ fn at(offset: i64) -> Expr {
 }
 
 fn store(offset: i64, value: Expr) -> Stmt {
-    Stmt::Store {
-        addr: at(offset),
-        value,
-        width: 4,
-        at: None,
-    }
+    Stmt::store(at(offset), value, 4)
 }
 
 fn set(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 /// The arguments the first call gets after `before`, with `after` past it.
 fn passed(before: Vec<Stmt>, after: Vec<Stmt>) -> Vec<Expr> {
-    let image = vlk_loader::loader::Image::from_code(ISA, 0, Vec::new());
+    decided(before, after).0
+}
+
+/// Those arguments, and whether the call passes no more or fewer.
+fn decided(before: Vec<Stmt>, after: Vec<Stmt>) -> (Vec<Expr>, bool) {
+    let program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
+        ISA,
+        0,
+        Vec::new(),
+    ));
     let mut call = crate::lift::call(
         CallKind::Invoke,
-        &image,
+        &program,
         &|_| Default::default(),
         Some(0x1000),
         0,
     );
-    if let Stmt::Call { args, .. } = &mut call {
+    if let Stmt {
+        at,
+        kind: StmtKind::Call(Call { args, .. }),
+    } = &mut call
+    {
         *args = None;
+        *at = Some(0x20);
     }
     let mut stmts = before;
     stmts.push(call);
@@ -51,14 +56,15 @@ fn passed(before: Vec<Stmt>, after: Vec<Stmt>) -> Vec<Expr> {
     ir.convention = Convention::Aapcs32;
     let lifted = super::super::consumed_writes(&mut ir, None);
     set_up_arguments(&mut ir, None, None, &lifted);
-    ir.blocks[0]
+    let args = ir.blocks[0]
         .stmts
         .iter()
-        .find_map(|stmt| match stmt {
-            Stmt::Call { args, .. } => Some(args.clone().unwrap_or_default()),
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call { args, .. }) => Some(args.clone().unwrap_or_default()),
             _ => None,
         })
-        .expect("a call")
+        .expect("a call");
+    (args, ir.undecided_calls.is_empty())
 }
 
 fn registers(count: usize) -> Vec<Stmt> {
@@ -92,6 +98,18 @@ fn stored_words_follow_the_registers() {
     for (what, before, after, expected) in [
         ("two words", with(registers(4), stores(&[0, 4])), vec![], 2),
         ("a gap", with(registers(4), stores(&[0, 8])), vec![], 1),
+        (
+            "a gap before an aligned value in two words",
+            with(registers(4), stores(&[0, 8, 12])),
+            vec![],
+            4,
+        ),
+        (
+            "a gap before two words that are not aligned",
+            with(registers(4), stores(&[0, 4, 12, 16])),
+            vec![],
+            2,
+        ),
         ("no first word", with(registers(4), stores(&[4])), vec![], 0),
         (
             "a register left",
@@ -141,14 +159,20 @@ fn a_variable_nothing_reads_leaves_the_count_open() {
     );
     let word = store(0, Expr::reg(5, 32));
     let before = |rest: Vec<Stmt>| with(vec![home.clone(), reload.clone()], rest);
-    // Stored before any argument register is set, it may be a variable.
+    // Stored before any argument register is set, it may be a variable: the
+    // call passes it and says so.
     let early = before(with(vec![word.clone()], registers(4)));
-    assert!(passed(early, vec![]).is_empty());
+    let (args, sure) = decided(early, vec![]);
+    assert_eq!((args.len(), sure), (5, false));
     let late = before(with(registers(4), vec![word.clone()]));
     assert_eq!(passed(late, vec![]).len(), 5); // So does one stored while a value of the call waits in a register.
     let among = |at_address: u64| {
         let mut word = word.clone();
-        if let Stmt::Store { at, .. } = &mut word {
+        if let Stmt {
+            at,
+            kind: StmtKind::Store { .. },
+        } = &mut word
+        {
             *at = Some(at_address);
         }
         let waiting = set(6, Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::Const(1)));
@@ -162,11 +186,12 @@ fn a_variable_nothing_reads_leaves_the_count_open() {
 
 #[test]
 fn a_word_stored_through_a_copy_of_the_stack_pointer_is_passed() {
-    let through = |offset: u64| Stmt::Store {
-        addr: Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::Const(offset)),
-        value: Expr::Const(7),
-        width: 4,
-        at: None,
+    let through = |offset: u64| {
+        Stmt::store(
+            Expr::bin(BinOp::Add, Expr::reg(5, 64), Expr::Const(offset)),
+            Expr::Const(7),
+            4,
+        )
     };
     let copied = vec![
         set(5, at(0)),
@@ -178,4 +203,50 @@ fn a_word_stored_through_a_copy_of_the_stack_pointer_is_passed() {
     // A callee may write through one that stays in a register.
     let kept = vec![set(5, at(0)), through(0)];
     assert_eq!(passed(with(registers(4), kept), vec![]).len(), 4);
+}
+
+#[test]
+fn doubles_past_the_registers_are_read_whole() {
+    let program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
+        Isa::PowerPc,
+        0,
+        Vec::new(),
+    ));
+    let call = crate::lift::call(
+        CallKind::Invoke,
+        &program,
+        &|_| Default::default(),
+        Some(0x1000),
+        0,
+    );
+    let first = Convention::PowerPc.stack_arguments().expect("a stack area");
+    let widths = |stored: &[(i64, u8)], doubles: bool| {
+        let stored: Stored = stored
+            .iter()
+            .map(|(at, width)| {
+                let value = Value {
+                    width: *width,
+                    certain: true,
+                };
+                (first + at, value)
+            })
+            .collect();
+        let shown = Shown {
+            floats_named: true,
+            registers: Vec::new(),
+            words: 0,
+            doubles_follow: doubles,
+        };
+        let (args, _) = arguments(Isa::PowerPc, true, &stored, &call, Some(&shown));
+        args.iter()
+            .map(|arg| match arg {
+                Expr::Load { width, .. } => *width,
+                _ => panic!("a word of the stack"),
+            })
+            .collect::<Vec<_>>()
+    };
+    // A constant in two words, then one from a register.
+    let stored = [(0, 4), (4, 4), (8, 8)];
+    assert_eq!(widths(&stored, true), [8, 8]);
+    assert_eq!(widths(&stored, false), [4, 4, 8]);
 }

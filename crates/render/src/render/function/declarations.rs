@@ -1,6 +1,6 @@
 use super::{
-    CType, Ctx, SegmentBase, abi, declaration, expr, indent, stack_bytes, type_of,
-    union_declaration, variables,
+    CType, Ctx, SegmentBase, abi, declaration, expr, stack_bytes, type_of, union_declaration,
+    variables,
 };
 
 #[derive(Clone, Copy)]
@@ -41,7 +41,7 @@ pub(super) fn emit(input: Input<'_>) -> Declarations {
     declare_machine_registers(input, &mut out);
     declare_call_values(input, &mut out);
     for group in go_groups {
-        indent(1, &mut out);
+        out.push_str("    ");
         if group.initial.is_empty() {
             out.push_str(&format!("{} {};\n", group.ty, group.name));
         } else {
@@ -56,7 +56,7 @@ pub(super) fn emit(input: Input<'_>) -> Declarations {
     declare_variables(input, &mut out);
     for group in vector_groups {
         if input.mentions.contains(&group.name) {
-            indent(1, &mut out);
+            out.push_str("    ");
             out.push_str(&format!("struct vlk_vector {};\n", group.name));
         }
     }
@@ -112,7 +112,7 @@ fn declare_entry_values(input: Input<'_>, out: &mut String) {
         ));
     }
     if let Some(provider) = stack_provider {
-        indent(1, out);
+        out.push_str("    ");
         out.push_str(&format!("uint64_t {stack_name} = {provider}();\n"));
     }
     if let Some(argument) = caller_argument
@@ -131,20 +131,20 @@ fn declare_entry_values(input: Input<'_>, out: &mut String) {
             }) {
                 continue;
             }
-            indent(1, out);
+            out.push_str("    ");
             out.push_str(&declaration);
             out.push('\n');
         }
     }
     if let Some(incoming) = incoming {
         for declaration in incoming.declarations(&ctx.interface.stack_params) {
-            indent(1, out);
+            out.push_str("    ");
             out.push_str(&declaration);
             out.push('\n');
         }
     }
     for (_, _, provider, snapshot) in segment_bases {
-        indent(1, out);
+        out.push_str("    ");
         out.push_str(&format!("uint64_t {snapshot} = {provider}();\n"));
     }
 }
@@ -162,7 +162,7 @@ fn declare_machine_registers(input: Input<'_>, out: &mut String) {
     // on entry until the body sets it.
     for (index, name) in machine {
         if mentions.contains(name) && !variable_types.contains_key(index) {
-            indent(1, out);
+            out.push_str("    ");
             if float_entries.contains(index) {
                 let param = ctx
                     .interface
@@ -191,18 +191,18 @@ fn declare_call_values(input: Input<'_>, out: &mut String) {
         ..
     } = input;
     if let Some(declaration) = shared_call_values {
-        indent(1, out);
+        out.push_str("    ");
         out.push_str(declaration);
     }
     for name in &ctx.call_outputs.declarations {
         if mentions.contains(name) {
-            indent(1, out);
+            out.push_str("    ");
             out.push_str(&format!("uint64_t {name};\n"));
         }
     }
     for (count, name) in &ctx.call_outputs.results {
         if mentions.contains(name) {
-            indent(1, out);
+            out.push_str("    ");
             out.push_str(&format!(
                 "{} {name};\n",
                 crate::render::results::type_name(*count)
@@ -250,7 +250,7 @@ fn declare_variables(input: Input<'_>, out: &mut String) {
         {
             continue;
         }
-        indent(1, out);
+        out.push_str("    ");
         let address_type = CType::Named("uintptr_t".to_owned());
         let ty = if ctx.address_locals.contains(index)
             && ty.integer().is_some_and(|(bits, _)| bits <= 32)
@@ -274,7 +274,7 @@ fn declare_locals(input: Input<'_>, out: &mut String) {
         if local.width == 0 || !mentions.contains(&local.name) {
             continue;
         }
-        indent(1, out);
+        out.push_str("    ");
         out.push_str(&format!(
             "{}; /* [sp{}{:x}] */\n",
             match &local.ty {

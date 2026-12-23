@@ -1,15 +1,13 @@
-use rustc_hash::FxHashSet;
-
-use vlk_ir::ir::{FunctionIr, Stmt};
-use vlk_program::program::Program;
+use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
+use vlk_program::program::{Program, Returned};
 use vlk_prototypes::prototypes;
 
-use super::analyze;
+use super::summary;
 
 /// A function that only returns what its callees return returns as wide a value as
 /// they do, or nothing.
 pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
-    let image = &program.image;
+    let image = program.image();
     use vlk_ir::ir::{BinOp, Expr};
     use vlk_types::types::CType;
     // Each return must give a call's result, as the loop checks.
@@ -18,7 +16,11 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
     }
     let mut width = None;
     for block in &ir.blocks {
-        let Some(Stmt::Ret { value, .. }) = block.stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) = block.stmts.last()
+        else {
             continue;
         };
         let (register, offset) = match value {
@@ -33,7 +35,13 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
             },
             _ => return,
         };
-        let Some(call @ Stmt::Call { target, .. }) = returning_call(ir, block, register) else {
+        let Some(
+            call @ Stmt {
+                kind: StmtKind::Call(Call { target, .. }),
+                ..
+            },
+        ) = returning_call(ir, block, register)
+        else {
             return;
         };
         let prototype = prototypes::called(image, call);
@@ -43,9 +51,12 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
         let returned = register;
         let returned_type = match (prototype, target) {
             (Some(prototype), _) => prototype.ret.clone(),
-            (None, Some(target)) => match returned_type(program, *target) {
-                Some(returned_type) => returned_type,
-                None => return,
+            // The structures a function names are its own.
+            (None, Some(target)) => match summary::summary(program, *target).returned {
+                Returned::Nothing => CType::Void,
+                Returned::Integer(bytes) => CType::int(bytes, false),
+                Returned::Pointer => CType::pointer_to(CType::Void),
+                Returned::Never | Returned::Unknown => return,
             },
             (None, None) => return,
         };
@@ -76,7 +87,11 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
         (Some(CType::Void), _) => {
             ir.ret_type = CType::Void;
             for block in &mut ir.blocks {
-                if let Some(Stmt::Ret { value, .. }) = block.stmts.last_mut() {
+                if let Some(Stmt {
+                    kind: StmtKind::Ret { value, .. },
+                    ..
+                }) = block.stmts.last_mut()
+                {
                     *value = Expr::constant(0);
                 }
             }
@@ -98,7 +113,18 @@ fn returning_call<'a>(
     block: &'a vlk_ir::ir::Block,
     register: u16,
 ) -> Option<&'a Stmt> {
-    if let [.., call @ Stmt::Call { .. }, Stmt::Ret { .. }] = block.stmts.as_slice() {
+    if let [
+        ..,
+        call @ Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        },
+        Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
+        },
+    ] = block.stmts.as_slice()
+    {
         return Some(call);
     }
     if register < vlk_ir::ir::VARIABLE_BASE {
@@ -109,57 +135,9 @@ fn returning_call<'a>(
         stmts().filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register));
     let only = definitions.next()?;
     let read_elsewhere = stmts().any(|stmt| {
-        !matches!(stmt, Stmt::Ret { .. })
+        !matches!(&stmt.kind, StmtKind::Ret { .. })
             && vlk_ir::ir::visit::statement_reads_register(stmt, register)
     });
-    (definitions.next().is_none() && !read_elsewhere && matches!(only, Stmt::Call { .. }))
+    (definitions.next().is_none() && !read_elsewhere && matches!(&only.kind, StmtKind::Call(_)))
         .then_some(only)
-}
-
-/// An integer, a pointer to nothing in particular, since the structures a
-/// function names are its own, or nothing; `None` for anything else, and for a function already being
-/// analysed further up, as mutual tail calls are.
-pub(super) fn returned_type(program: &Program, addr: u64) -> Option<vlk_types::types::CType> {
-    let image = &program.image;
-    thread_local! {
-        static UNDER_WAY: std::cell::RefCell<FxHashSet<u64>> = Default::default();
-        /// How many times a function already under way was asked for.
-        static CUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    }
-    let function = image.functions.get(&addr)?;
-    if let Some(known) = program
-        .returned_types
-        .lock()
-        .expect("returned types lock")
-        .get(&addr)
-    {
-        return known.clone();
-    }
-    if !UNDER_WAY.with(|under_way| under_way.borrow_mut().insert(addr)) {
-        CUT.set(CUT.get() + 1);
-        return None;
-    }
-    let cut = CUT.get();
-    let analysis = analyze(program, function, None);
-    UNDER_WAY.with(|under_way| under_way.borrow_mut().remove(&addr));
-    let returned = match analysis.map(|analysis| analysis.ir.ret_type) {
-        Ok(vlk_types::types::CType::Int { bytes, .. }) => {
-            Some(vlk_types::types::CType::int(bytes, false))
-        }
-        Ok(vlk_types::types::CType::Void) => Some(vlk_types::types::CType::Void),
-        Ok(ty) if ty.is_pointer() => Some(vlk_types::types::CType::pointer_to(
-            vlk_types::types::CType::Void,
-        )),
-        _ => None,
-    };
-    // An answer made while a function under way was left out holds only
-    // below that function, so it is not kept.
-    if CUT.get() == cut {
-        program
-            .returned_types
-            .lock()
-            .expect("returned types lock")
-            .insert(addr, returned.clone());
-    }
-    returned
 }

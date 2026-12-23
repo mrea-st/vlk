@@ -1,11 +1,11 @@
 use rustc_hash::FxHashMap;
 
-use crate::render::structure::Node;
 use crate::render::structure::cleanup::fold_exit_branches;
 use crate::render::structure::cleanup::fold_header;
 use crate::render::structure::cleanup::fold_label_branches;
 use crate::render::structure::cleanup::rewrite_loop_exits;
-use vlk_ir::ir::{Cond, Expr, Stmt};
+use crate::render::structure::{MAX_DEPTH, Node};
+use vlk_ir::ir::{Cond, Expr, Stmt, StmtKind};
 
 pub(crate) struct Structurer<'a> {
     pub(super) blocks: &'a [vlk_ir::ir::Block],
@@ -14,6 +14,7 @@ pub(crate) struct Structurer<'a> {
     /// Enables the shapes only the reordered layout produces, such as a
     /// latch that closes with an unconditional branch.
     pub(super) reordered: bool,
+    pub(super) depth: usize,
 }
 
 impl Structurer<'_> {
@@ -30,11 +31,15 @@ impl Structurer<'_> {
                 return None;
             };
             match block.stmts.last() {
-                Some(Stmt::Brif {
-                    cond,
-                    lhs,
-                    rhs,
-                    target,
+                Some(Stmt {
+                    kind:
+                        StmtKind::Brif {
+                            cond,
+                            lhs,
+                            rhs,
+                            target,
+                            ..
+                        },
                     ..
                 }) if self.block_index(*target) == Some(index) => {
                     latch = Some((position, *cond, lhs.clone(), rhs.clone()));
@@ -42,7 +47,13 @@ impl Structurer<'_> {
                 }
                 _ => {}
             }
-            if matches!(block.stmts.last(), Some(Stmt::Ret { .. })) {
+            if matches!(
+                block.stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
+            ) {
                 return None;
             }
         }
@@ -72,8 +83,8 @@ impl Structurer<'_> {
             let Some(block) = self.blocks.get(position) else {
                 return None;
             };
-            if let Some(Stmt::Br {
-                target: Some(target),
+            if let Some(Stmt {
+                kind: StmtKind::Br { target, .. },
                 ..
             }) = block.stmts.last()
                 && self.block_index(*target) == Some(index)
@@ -82,7 +93,18 @@ impl Structurer<'_> {
             }
             if matches!(
                 block.stmts.last(),
-                Some(Stmt::Ret { .. }) | Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. })
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }) | Some(
+                    Stmt {
+                        kind: StmtKind::Trap,
+                        ..
+                    } | Stmt {
+                        kind: StmtKind::ExceptionReturn,
+                        ..
+                    }
+                )
             ) {
                 return None;
             }
@@ -97,15 +119,16 @@ impl Structurer<'_> {
                 return None;
             };
             for stmt in &block.stmts {
-                if let Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. } = stmt
+                if let StmtKind::Brif { target, .. } | StmtKind::BrifFlags { target, .. } =
+                    &stmt.kind
                     && *target != header
                 {
                     return None;
                 }
             }
             match block.stmts.last() {
-                Some(Stmt::Br {
-                    target: Some(target),
+                Some(Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 }) if *target == header => {
                     if latch.is_some() {
@@ -113,8 +136,8 @@ impl Structurer<'_> {
                     }
                     latch = Some(position);
                 }
-                Some(Stmt::Br {
-                    target: Some(target),
+                Some(Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 }) => {
                     let Some(target) = self.block_index(*target) else {
@@ -124,7 +147,10 @@ impl Structurer<'_> {
                         return None;
                     }
                 }
-                Some(Stmt::Ret { .. }) => return None,
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }) => return None,
                 _ => {}
             }
         }
@@ -143,14 +169,14 @@ impl Structurer<'_> {
         }
         if block.stmts.iter().any(|stmt| {
             matches!(
-                stmt,
-                Stmt::Brif { .. } | Stmt::BrifFlags { .. } | Stmt::Br { .. }
+                &stmt.kind,
+                StmtKind::Brif { .. } | StmtKind::BrifFlags { .. } | StmtKind::Br { .. }
             )
         }) {
             // A single trailing branch may lead to the epilogue.
             let mut stmts: Vec<Stmt> = block.stmts.clone();
-            let Some(Stmt::Br {
-                target: Some(target),
+            let Some(Stmt {
+                kind: StmtKind::Br { target, .. },
                 ..
             }) = stmts.pop()
             else {
@@ -162,33 +188,51 @@ impl Structurer<'_> {
             let Some(rest) = self.blocks.get(target) else {
                 return None;
             };
-            if !matches!(rest.stmts.last(), Some(Stmt::Ret { .. })) {
+            if !matches!(
+                rest.stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
+            ) {
                 return None;
             }
             if rest
                 .stmts
                 .iter()
-                .any(|stmt| matches!(stmt, Stmt::Br { .. } | Stmt::Switch { .. }))
+                .any(|stmt| matches!(&stmt.kind, StmtKind::Br { .. } | StmtKind::Switch { .. }))
             {
                 return None;
             }
             stmts.extend(rest.stmts.clone());
             return Some(stmts);
         }
-        if matches!(block.stmts.last(), Some(Stmt::Ret { .. })) {
+        if matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        ) {
             return Some(block.stmts.clone());
         }
         // Falling through into the epilogue counts too.
         let Some(next) = self.blocks.get(index + 1) else {
             return None;
         };
-        if !matches!(next.stmts.last(), Some(Stmt::Ret { .. })) {
+        if !matches!(
+            next.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        ) {
             return None;
         }
         if next
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Br { .. } | Stmt::Switch { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Br { .. } | StmtKind::Switch { .. }))
         {
             return None;
         }
@@ -202,8 +246,8 @@ impl Structurer<'_> {
             return None;
         };
         match block.stmts.last() {
-            Some(Stmt::Br {
-                target: Some(target),
+            Some(Stmt {
+                kind: StmtKind::Br { target, .. },
                 ..
             }) => {
                 let Some(target) = self.block_index(*target) else {
@@ -222,8 +266,8 @@ impl Structurer<'_> {
         for index in from..to {
             let next = Some(self.blocks[index + 1].start);
             match self.blocks[index].stmts.last() {
-                Some(Stmt::Br {
-                    target: Some(target),
+                Some(Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 }) => {
                     if Some(*target) != next {
@@ -231,13 +275,34 @@ impl Structurer<'_> {
                     }
                 }
                 Some(
-                    Stmt::Brif { .. }
-                    | Stmt::BrifFlags { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::Switch { .. }
-                    | Stmt::Ret { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. },
+                    Stmt {
+                        kind: StmtKind::Brif { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::BrifFlags { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::BrIndirect { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Switch { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Ret { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Trap,
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::ExceptionReturn,
+                        ..
+                    },
                 ) => return false,
                 _ => {}
             }
@@ -246,6 +311,27 @@ impl Structurer<'_> {
     }
 
     pub(super) fn emit(&mut self, from: usize, to: usize) -> Vec<Node> {
+        if self.depth == MAX_DEPTH {
+            return self.unstructured(from, to);
+        }
+        self.depth += 1;
+        let out = self.structured(from, to);
+        self.depth -= 1;
+        out
+    }
+
+    fn unstructured(&self, from: usize, to: usize) -> Vec<Node> {
+        let mut out = Vec::new();
+        for block in &self.blocks[from..to] {
+            if self.targeted.contains(&block.start) {
+                out.push(Node::Label(block.start));
+            }
+            out.extend(self.statement_nodes(&block.stmts));
+        }
+        out
+    }
+
+    fn structured(&mut self, from: usize, to: usize) -> Vec<Node> {
         let mut out = Vec::new();
         let mut index = from;
 
@@ -309,14 +395,11 @@ impl Structurer<'_> {
                 out.push(Node::Label(block.start));
             }
 
-            match last {
-                Stmt::Brif { .. } => {
+            match &last.kind {
+                StmtKind::Brif { .. } => {
                     index = self.emit_branch(index, to, &mut out);
                 }
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                } => {
+                StmtKind::Br { target, .. } => {
                     let destination = self.block_index(*target);
                     // A branch straight back to this block never exits.
                     if destination == Some(index) {
@@ -338,7 +421,7 @@ impl Structurer<'_> {
                     }
                     index += 1;
                 }
-                Stmt::Switch {
+                StmtKind::Switch {
                     index: value,
                     cases,
                     default,
@@ -362,11 +445,15 @@ impl Structurer<'_> {
     fn emit_branch(&mut self, index: usize, to: usize, out: &mut Vec<Node>) -> usize {
         let block = &self.blocks[index];
         let Some(
-            last @ Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            last @ Stmt {
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        lhs,
+                        rhs,
+                        target,
+                        ..
+                    },
                 ..
             },
         ) = block.stmts.last()
@@ -571,10 +658,7 @@ impl Structurer<'_> {
                         .and_then(|at| self.return_block(at))
                     {
                         Some(stmts) => self.statement_nodes(&stmts),
-                        None => self.statement_nodes(&[Stmt::Br {
-                            target: Some(*address),
-                            at: None,
-                        }]),
+                        None => self.statement_nodes(&[Stmt::branch(*address)]),
                     };
                     jumps.push((*case_value, body));
                 }
@@ -617,10 +701,7 @@ impl Structurer<'_> {
             if let Some(next) = falls_into(start, structurer) {
                 match structurer.return_block(next) {
                     Some(stmts) => body.extend(structurer.statement_nodes(&stmts)),
-                    None => body.push(Node::Stmt(Stmt::Br {
-                        target: Some(structurer.blocks[next].start),
-                        at: None,
-                    })),
+                    None => body.push(Node::Stmt(Stmt::branch(structurer.blocks[next].start))),
                 }
             }
             body
@@ -641,10 +722,7 @@ impl Structurer<'_> {
                         .and_then(|at| self.return_block(at))
                     {
                         Some(stmts) => self.statement_nodes(&stmts),
-                        None => self.statement_nodes(&[Stmt::Br {
-                            target: Some(address),
-                            at: None,
-                        }]),
+                        None => self.statement_nodes(&[Stmt::branch(address)]),
                     },
                 ),
             },
@@ -664,12 +742,25 @@ impl Structurer<'_> {
         matches!(
             self.blocks[index].stmts.last(),
             Some(
-                Stmt::Ret { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. }
-                    | Stmt::Br { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::Switch { .. }
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Br { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Switch { .. },
+                    ..
+                }
             )
         )
     }
@@ -683,23 +774,29 @@ impl Structurer<'_> {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| match stmt {
-                Stmt::BrifFlags { target, .. } => *target == start,
-                Stmt::Switch { cases, default, .. } => {
+            .any(|stmt| match &stmt.kind {
+                StmtKind::BrifFlags { target, .. } => *target == start,
+                StmtKind::Switch { cases, default, .. } => {
                     cases.iter().any(|(_, target)| *target == start) || *default == Some(start)
                 }
                 _ => false,
             });
         let stmts = &self.blocks[index].stmts;
         !jumped_to
-            && matches!(stmts.last(), Some(Stmt::Ret { .. }))
+            && matches!(
+                stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
+            )
             && !stmts.iter().any(|stmt| {
                 matches!(
-                    stmt,
-                    Stmt::Br { .. }
-                        | Stmt::Brif { .. }
-                        | Stmt::BrifFlags { .. }
-                        | Stmt::Switch { .. }
+                    &stmt.kind,
+                    StmtKind::Br { .. }
+                        | StmtKind::Brif { .. }
+                        | StmtKind::BrifFlags { .. }
+                        | StmtKind::Switch { .. }
                 )
             })
     }
@@ -722,14 +819,11 @@ impl Structurer<'_> {
 }
 
 pub(super) fn branch_targets(block: &vlk_ir::ir::Block) -> impl Iterator<Item = u64> + '_ {
-    block.stmts.iter().flat_map(|stmt| match stmt {
-        Stmt::Br {
-            target: Some(target),
-            ..
-        }
-        | Stmt::Brif { target, .. }
-        | Stmt::BrifFlags { target, .. } => vec![*target],
-        Stmt::Switch { cases, default, .. } => cases
+    block.stmts.iter().flat_map(|stmt| match &stmt.kind {
+        StmtKind::Br { target, .. }
+        | StmtKind::Brif { target, .. }
+        | StmtKind::BrifFlags { target, .. } => vec![*target],
+        StmtKind::Switch { cases, default, .. } => cases
             .iter()
             .map(|(_, target)| *target)
             .chain(*default)

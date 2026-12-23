@@ -3,15 +3,15 @@
 use rustc_hash::FxHashSet;
 use vlk_ir::ir::MachineInstruction::{ArmFloatStatus, X87Word};
 use vlk_ir::ir::visit::{collect_statement_reads, for_each_write};
-use vlk_ir::ir::{Block, Stmt};
+use vlk_ir::ir::{Block, Stmt, StmtKind};
 
 use super::Application;
 
 /// Whether `stmt` only reads such a register, which changes nothing but its outputs.
 fn reads_state(stmt: &Stmt) -> bool {
     matches!(
-        stmt,
-        Stmt::Machine {
+        &stmt.kind,
+        StmtKind::Machine {
             instruction: ArmFloatStatus { write: false } | X87Word { .. },
             ..
         }
@@ -86,8 +86,8 @@ fn unread(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)]) -> Vec<Vec<
         .iter()
         .flat_map(|block| &block.stmts)
         .filter(|stmt| reads_state(stmt))
-        .flat_map(|stmt| match stmt {
-            Stmt::Machine { outputs, .. } => outputs.as_slice(),
+        .flat_map(|stmt| match &stmt.kind {
+            StmtKind::Machine { outputs, .. } => outputs.as_slice(),
             _ => &[],
         })
         .map(|output| output.index)
@@ -126,7 +126,7 @@ fn unread(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)]) -> Vec<Vec<
                     live.remove(&register);
                 });
                 collect_statement_reads(stmt, &mut live);
-                if matches!(stmt, Stmt::Call { .. }) {
+                if matches!(&stmt.kind, StmtKind::Call(_)) {
                     live.extend(&thrown);
                 }
                 if vlk_ir::ir::cfg::opaque(block) {

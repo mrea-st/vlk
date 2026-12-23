@@ -1,5 +1,5 @@
 use vlk_base::target::{FloatAbi, Isa};
-use vlk_ir::ir::{BinOp, Expr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Precision};
@@ -29,6 +29,15 @@ pub(crate) fn declared_float_abi(image: &Image, address: u64, variadic: bool) ->
     }
 }
 
+/// The float ABI of an import called through its slot.
+pub(crate) fn imported_float_abi(image: &Image, variadic: bool) -> FloatAbi {
+    if image.isa == Isa::Arm32 && variadic {
+        FloatAbi::Soft
+    } else {
+        image.float_abi
+    }
+}
+
 /// The precision of each float the function at `address` takes, and of
 /// the float it returns, where its declaration or its code types them and
 /// a call passes their bits: in integer registers, or for arguments in
@@ -38,8 +47,8 @@ pub(crate) fn bits(
     program: &Program,
     address: u64,
 ) -> Option<(Vec<Option<Precision>>, Option<Precision>)> {
-    let image = &program.image;
-    let (params, ret) = declared(image, address).or_else(|| {
+    let image = program.image();
+    let (params, ret) = super::pairs32::declared_scalars(image, address).or_else(|| {
         super::pairs32::inference::declaration(program, address, 2)
             .map(|declaration| (declaration.params, declaration.ret.unwrap_or(CType::Void)))
     })?;
@@ -54,33 +63,11 @@ pub(crate) fn bits(
     (ret.is_some() || params.iter().any(Option::is_some)).then_some((params, ret))
 }
 
-fn declared(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
-    if let Some(types) = vlk_loader::loader::dwarf::function_types(image, address) {
-        if types.variadic || crate::analysis::abi::has_aggregate(&types) {
-            return None;
-        }
-        let params = types
-            .params
-            .into_iter()
-            .map(|(_, ty)| ty)
-            .collect::<Option<_>>()?;
-        return Some((params, types.ret?));
-    }
-    let (name, outside) = super::pairs32::callee_name(image, address)?;
-    let prototype = if outside {
-        vlk_prototypes::prototypes::for_image(name, image)
-            .or_else(|| vlk_prototypes::prototypes::runtime(name))
-    } else {
-        vlk_prototypes::prototypes::runtime(name)
-    }?;
-    (!prototype.variadic).then(|| (prototype.params.clone(), prototype.ret.clone()))
-}
-
 /// Where a convention without register pairs passes floats as integer
 /// bits, a call of a helper doing float arithmetic is the operation: once
 /// the values propagated, a call through a table entry is known too.
 pub(crate) fn lower_calls(ir: &mut vlk_ir::ir::FunctionIr, program: &Program) {
-    let image = &program.image;
+    let image = program.image();
     if vlk_arch::arch::register_pairs(image.isa) || image.float_abi == FloatAbi::Double {
         return;
     }
@@ -95,11 +82,14 @@ pub(crate) fn lower_calls(ir: &mut vlk_ir::ir::FunctionIr, program: &Program) {
 /// Replaces a call to a soft-float helper whose result IEEE 754 fixes by the
 /// operation it performs.
 pub(crate) fn lower(image: &Image, target: Option<u64>, stmt: &mut Stmt) {
-    let Stmt::Call {
+    let Stmt {
         at,
-        args: Some(args),
-        outputs,
-        ..
+        kind:
+            StmtKind::Call(Call {
+                args: Some(args),
+                outputs,
+                ..
+            }),
     } = stmt
     else {
         return;
@@ -114,10 +104,12 @@ pub(crate) fn lower(image: &Image, target: Option<u64>, stmt: &mut Stmt) {
     let Some(output) = outputs.iter().find(|output| output.register == 0) else {
         return;
     };
-    *stmt = Stmt::Assign {
-        dest: output.dest,
-        value,
+    *stmt = Stmt {
         at: *at,
+        kind: StmtKind::Assign {
+            dest: output.dest,
+            value,
+        },
     };
 }
 

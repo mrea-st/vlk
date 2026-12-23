@@ -164,7 +164,9 @@ pub(super) fn stubs(file: &ObjFile) -> Vec<(u64, String)> {
         .find(|symbol| symbol.name() == Ok("_GLOBAL_OFFSET_TABLE_"))
         .map(|symbol| symbol.address())
         .or_else(|| {
+            // Without a section of its own the table for the stubs begins `.got`.
             file.section_by_name(".got.plt")
+                .or_else(|| file.section_by_name(".got"))
                 .map(|section| section.address())
         });
     let mut stubs = Vec::new();

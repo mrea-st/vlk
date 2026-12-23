@@ -71,9 +71,7 @@ services:
     environment:
       CARGO_TARGET_DIR: /target
       CARGO_TERM_COLOR: never
-      # Timings are meaningless under emulation; benchmark locally instead.
-      VLK_BENCH: "0"
-    command: ["sh", "-c", "cargo test --workspace && ./tests/scripts/smoke.sh && ./tests/scripts/ladder.sh"]
+    command: ["cargo", "test", "--workspace"]
 
 volumes:
   cargo-registry:

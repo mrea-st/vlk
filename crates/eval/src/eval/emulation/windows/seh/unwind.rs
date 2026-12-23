@@ -85,11 +85,11 @@ fn epilogue(image: &Image, frame: &Frame, frame_register: usize, mut pc: u64) ->
 
 impl Runner<'_> {
     fn exception_frame(&self, pc: u64) -> Result<Option<Frame>, Stop> {
-        if self.program.image.isa != vlk_base::target::Isa::X86_64 {
+        if self.program.image().isa != vlk_base::target::Isa::X86_64 {
             return Ok(None);
         }
         let Some((base, entries)) =
-            vlk_loader::loader::seh::exception_directory(&self.program.image)
+            vlk_loader::loader::seh::exception_directory(self.program.image())
         else {
             return Ok(None);
         };
@@ -112,7 +112,10 @@ impl Runner<'_> {
                     return Err(invalid("invalid PE exception entry", pc));
                 }
                 // The dispatcher receives the mapped RUNTIME_FUNCTION entry.
-                let Some(image_start) = self.program.image.read(self.program.image.slice_offset, 0)
+                let Some(image_start) = self
+                    .program
+                    .image()
+                    .read(self.program.image().slice_offset, 0)
                 else {
                     return Err(invalid("missing PE image", pc));
                 };
@@ -122,18 +125,18 @@ impl Runner<'_> {
                     return Err(invalid("unmapped PE exception entry", pc));
                 };
                 let mut entry = None;
-                for section in &self.program.image.sections {
+                for section in &self.program.image().sections {
                     let Some(start) = section.file_offset else {
                         continue;
                     };
                     let Some(displacement) = (offset as u64)
-                        .checked_add(self.program.image.slice_offset)
+                        .checked_add(self.program.image().slice_offset)
                         .and_then(|offset| offset.checked_sub(start))
                     else {
                         continue;
                     };
                     if section.loaded
-                        && displacement < self.program.image.section_file_size(section)
+                        && displacement < self.program.image().section_file_size(section)
                     {
                         entry = section.vaddr.checked_add(displacement);
                         break;
@@ -156,10 +159,8 @@ impl Runner<'_> {
 
     fn unwind_word(&self, address: u64, width: u8) -> Result<u64, Stop> {
         let value = self.machine.load(address, width);
-        match self.memory_error() {
-            Ok(()) => Ok(value),
-            Err(stop) => Err(stop),
-        }
+        self.memory_error()?;
+        Ok(value)
     }
 
     pub(super) fn windows_exception_table(
@@ -186,22 +187,16 @@ impl Runner<'_> {
             {
                 return Err(invalid("invalid SEH stack", registers[4]));
             }
-            let frame = match self.exception_frame(pc) {
-                Ok(frame) => frame,
-                Err(stop) => return Err(stop),
-            };
+            let frame = self.exception_frame(pc)?;
             let Some(frame) = frame else {
-                pc = match self.unwind_word(registers[4], 8) {
-                    Ok(value) => value,
-                    Err(stop) => return Err(stop),
-                };
+                pc = self.unwind_word(registers[4], 8)?;
                 let Some(stack) = registers[4].checked_add(8) else {
                     return Err(invalid("SEH stack overflows", registers[4]));
                 };
                 registers[4] = stack;
                 continue;
             };
-            let Some(header) = image_reads::bounded_bytes(&self.program.image, frame.unwind, 4)
+            let Some(header) = image_reads::bounded_bytes(self.program.image(), frame.unwind, 4)
             else {
                 return Err(invalid("missing UNWIND_INFO", frame.unwind));
             };
@@ -217,7 +212,7 @@ impl Runner<'_> {
                 return Err(invalid("unwind codes overflow", frame.unwind));
             };
             let Some(codes) =
-                image_reads::bounded_bytes(&self.program.image, codes_address, count as u64 * 2)
+                image_reads::bounded_bytes(self.program.image(), codes_address, count as u64 * 2)
             else {
                 return Err(invalid("truncated unwind codes", frame.unwind));
             };
@@ -228,7 +223,7 @@ impl Runner<'_> {
                 return Err(invalid("SEH in an x64 prologue is unsupported", pc));
             }
             let in_epilogue =
-                count != 0 && epilogue(&self.program.image, &frame, frame_register, pc);
+                count != 0 && epilogue(self.program.image(), &frame, frame_register, pc);
             if in_epilogue && pc == self.address {
                 return Err(invalid("SEH in an x64 epilogue is unsupported", pc));
             }
@@ -269,10 +264,7 @@ impl Runner<'_> {
                 }
                 match operation {
                     0 => {
-                        registers[usize::from(info)] = match self.unwind_word(registers[4], 8) {
-                            Ok(value) => value,
-                            Err(stop) => return Err(stop),
-                        };
+                        registers[usize::from(info)] = self.unwind_word(registers[4], 8)?;
                         let Some(stack) = registers[4].checked_add(8) else {
                             return Err(invalid("SEH stack overflows", pc));
                         };
@@ -295,10 +287,7 @@ impl Runner<'_> {
                         let Some(address) = establisher.checked_add(offset) else {
                             return Err(invalid("SEH saved register overflows", pc));
                         };
-                        registers[usize::from(info)] = match self.unwind_word(address, 8) {
-                            Ok(value) => value,
-                            Err(stop) => return Err(stop),
-                        };
+                        registers[usize::from(info)] = self.unwind_word(address, 8)?;
                     }
                     _ => unreachable!("unwind operation was validated"),
                 }
@@ -309,7 +298,7 @@ impl Runner<'_> {
                 else {
                     return Err(invalid("SEH handler field overflows", frame.unwind));
                 };
-                let Some(handler_rva) = image_reads::word(&self.program.image, handler_field, 4)
+                let Some(handler_rva) = image_reads::word(self.program.image(), handler_field, 4)
                 else {
                     return Err(invalid("missing unwind handler field", handler_field));
                 };
@@ -337,22 +326,17 @@ impl Runner<'_> {
                 {
                     self.machine.store(dispatcher + index as u64 * 8, value, 8);
                 }
-                if let Err(stop) = self.memory_error() {
-                    return Err(stop);
-                }
+                self.memory_error()?;
                 self.machine
                     .strict_memory
                     .as_mut()
                     .expect("strict memory")
                     .restrict_read(dispatcher + 40, 8);
-                let result = match self.windows_invoke(
+                let result = self.windows_invoke(
                     handler,
                     &[record, establisher, context, dispatcher],
                     Convention::Win64,
-                ) {
-                    Ok(result) => result,
-                    Err(stop) => return Err(stop),
-                };
+                )?;
                 match result as u32 {
                     0 => return Ok(true),
                     1 => {}
@@ -361,10 +345,7 @@ impl Runner<'_> {
                     }
                 }
             }
-            pc = match self.unwind_word(registers[4], 8) {
-                Ok(value) => value,
-                Err(stop) => return Err(stop),
-            };
+            pc = self.unwind_word(registers[4], 8)?;
             let Some(stack) = registers[4].checked_add(8) else {
                 return Err(invalid("SEH stack overflows", pc));
             };

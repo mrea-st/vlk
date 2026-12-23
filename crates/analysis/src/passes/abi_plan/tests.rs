@@ -1,6 +1,6 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Expr, Operation};
+use vlk_ir::ir::{Expr, Operation, Stmt};
 use vlk_types::types::{DeclaredSignature, Definition, SignatureAbi};
 
 fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
@@ -10,6 +10,8 @@ fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
         alignment: 1,
         defined_bits: vec![(0, size * 8)],
         passing: Passing::Direct(vec![AbiPiece {
+            low: 0,
+            copy: None,
             location: AbiLocation::Register(register),
             object_offset: 0,
             bytes: size,
@@ -19,13 +21,7 @@ fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
 }
 
 fn function(size: u64, returned: Expr) -> FunctionIr {
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt::Ret {
-            value: returned,
-            at: None,
-        }],
-    );
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(returned)]);
     ir.params = vec![Param {
         index: 7,
         name: "a0".to_owned(),
@@ -38,14 +34,14 @@ fn function(size: u64, returned: Expr) -> FunctionIr {
         contains: vec![],
         size,
         alignment: Some(1),
-        compatible_profiles: vec![AbiProfile::SysV],
+        compatible_with: vec![Convention::SysV],
     }];
     ir.declared_signature = Some(DeclaredSignature {
         params: vec![("object".to_owned(), CType::Named("struct bytes".to_owned()))],
         ret: CType::U64,
         variadic: false,
         abi: Ok(SignatureAbi {
-            profile: AbiProfile::SysV,
+            convention: Convention::SysV,
             arguments: vec![value(size, 7, true)],
             result: Some(value(8, 0, false)),
         }),
@@ -61,12 +57,16 @@ fn wide_result() -> ValueAbi {
         defined_bits: vec![(0, 128)],
         passing: Passing::Direct(vec![
             AbiPiece {
+                low: 0,
+                copy: None,
                 location: AbiLocation::Register(0),
                 object_offset: 0,
                 bytes: 8,
                 class: Some(RegisterClass::Integer),
             },
             AbiPiece {
+                low: 0,
+                copy: None,
                 location: AbiLocation::Register(2),
                 object_offset: 8,
                 bytes: 8,
@@ -125,6 +125,8 @@ fn wide_scalar_types_require_a_known_spelling_and_matching_layout() {
     assert!(logical_type(&ty, &malformed, true).is_none());
     let mut stack = value;
     stack.passing = Passing::Direct(vec![AbiPiece {
+        low: 0,
+        copy: None,
         location: AbiLocation::Stack(8),
         object_offset: 0,
         bytes: 16,

@@ -17,22 +17,17 @@ From the repository root:
 export UV_CACHE_DIR=target/uv-cache
 cargo build --release
 cargo test --workspace
-cargo fmt -- --check
+cargo fmt --all --check
 cargo clippy --workspace --all-targets --features validate -- -D warnings
-BIN=target/release/vlk bash tests/scripts/smoke.sh
-BIN=target/release/vlk bash tests/scripts/ladder.sh
 ```
 
 - `cargo test --workspace` tests the `vlk` package and every crate under `crates/`; without
   `--workspace`, only the `vlk` package is tested. The `test` profile checks integer overflow and
-  debug assertions that a release build leaves out. `cargo test --test suite mips32::` runs the
+  debug assertions that a release build leaves out. `cargo test --test suite raw_input::` runs the
   tests of one file, each a module of [suite.rs](../tests/suite.rs),
   and `cargo test -p vlk-analysis lift::mips32` the unit tests of one module.
-- [tests/scripts/smoke.sh](../tests/scripts/smoke.sh) runs the command line and the MCP server end to end.
-- [tests/scripts/ladder.sh](../tests/scripts/ladder.sh) checks expected results on functions of
-  increasing difficulty. Entries marked `known_*` are known gaps.
-- The tests and these scripts run with the analysis cache off (`VLK_CACHE=off`, set in
-  [.cargo/config.toml](../.cargo/config.toml) and the scripts), so no run reads a cache an earlier
+- The tests run with the analysis cache off (`VLK_CACHE=off`, set in
+  [.cargo/config.toml](../.cargo/config.toml)), so no run reads a cache an earlier
   one left beside a fixture.
 
 ## What the tests check
@@ -45,7 +40,8 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
   optimization, and the results must match. [tests/golden/semantics.txt](../tests/golden/semantics.txt)
   records how many runs were compared or left unfinished, and lists no mismatches.
 - **Recompilation.** The printed C of each test function is compiled and run, and its register
-  results and memory effects are compared with the IR interpreter. Every qualifying function must
+  results, memory effects and calls are compared with the IR interpreter; a stub stands for each
+  callee and returns what the interpreter gives that call. Every qualifying function must
   compile and behave as the IR does, and each comparison must run at least a set number of
   functions. How many qualified and ran, and why the others were left out, is written to
   `target/reports/recompile.txt` and `target/reports/recompile_memory.txt`.
@@ -55,8 +51,12 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
   side records it from the fault and returns the values the interpreter gives that call, so
   targets, arguments and string arguments are compared too, along with the result and the
   memory written. The loaded sections of the image are read on both sides, and a write to a
-  read-only one traps. Each function either agrees, disagrees, or is not comparable for one
-  stated reason; at least a set number must agree. The fixtures run in four parts, each a
+  read-only one traps. What a function and its callees take and return comes from their
+  declarations, in debug information, a library prototype or a mangled name, and otherwise from
+  what the machine code is seen to read and what callers are seen to use: printed code that
+  leaves out a parameter, an argument or a result disagrees. Each function either agrees, disagrees, or is not comparable for one
+  stated reason; at least a set number must agree. The functions known to disagree are listed
+  with their reasons, and a listed one that agrees fails the test until its line is removed. The fixtures run in four parts, each a
   test of its own; part N's report goes to `target/reports/execution_N.txt`, and
   `target/reports/correctness_N.tsv` gives one row per function beside the rewrite
   validation's verdicts when `target/validate-verdicts.tsv` exists. A run of the compiled C
@@ -79,6 +79,9 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
   i386, ARM, x86-64 and AArch64 at three levels, compiles the printed C for this host and compares
   the two on random values. A target without a compiler is skipped with a message. MIPS, PowerPC
   and RISC-V are checked with clang only.
+- **Divisions by constants.** [divisions.rs](../tests/divisions.rs) builds quotients and remainders
+  of 8 to 64 bits by some fifty constants with clang and GCC for every target, requires the printed
+  C to divide by the constant of the source, and compares the two on values around the multiples.
 - **Interfaces.** [interfaces.rs](../tests/interfaces.rs) runs a set of scripts through the
   script engine, the CLI's `--run`, the MCP server's `vlk_run_script` and `--serve`, and requires
   the same output and errors from each; it also requires each MCP analysis tool to return what
@@ -91,6 +94,8 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
 - **Compiling every function.** A check compiles the printed C of every function in every test
   binary together with the standard headers. It is split into four tests,
   `every_fixture_function_compiles_0` to `_3`, so that CI runs the parts on different jobs.
+  Another prints some binaries as one program each; the errors that keep one from compiling are
+  listed with their reasons, and any other, or a listed one that is gone, fails.
 - **One function at a time.** [single_request.rs](../tests/single_request.rs) decompiles each
   function of two C++ and a C test binary, and a sample of those of a Go and two Rust test
   binaries, from a binary opened only for it, and compares the C with that of the same function
@@ -100,9 +105,8 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
   gotos). Review every change to these files. Finer counts go to reports in `target/reports/`,
   which no test checks and CI shows in the job summary.
 
-`VLK_TEST_CC` chooses the compiler for the C checks (default `clang`). When a newer clang is
-installed, a subset of the checks also runs with it, because newer compilers reject some
-conversions older ones accept. Compilation results are cached in `target/recompile-cache/` and
+`VLK_TEST_CC` chooses the compiler for the C checks (default `clang`). Newer compilers reject
+some conversions older ones accept. Compilation results are cached in `target/recompile-cache/` and
 reused when their inputs are unchanged.
 
 Checks that need a tool that is not installed (an SMT solver, a cross compiler, Docker, Wine)
@@ -163,8 +167,9 @@ To run the test suite in the same pinned Linux environment, use `docker compose 
 
 This runs [make_fixtures.sh](../tests/scripts/make_fixtures.sh), which also calls the scripts for
 the other checked-in groups in [tests/scripts/](../tests/scripts/), each with the clang its
-fixtures were built with. Mach-O executables and libraries that link the macOS SDK's libraries
-cannot be built there and are kept as they are: the Objective-C, AArch64 Rust, Swift, Mach-O type
+fixtures were built with. It deletes nothing, so a fixture that is no longer built is removed by
+hand. Mach-O executables and libraries that link the macOS SDK's libraries
+cannot be built there and stay as they are: the Objective-C, AArch64 Rust, Swift, Mach-O type
 library and Mach-O C++ library fixtures, built on macOS by `make_objc_fixtures.sh`,
 `make_arm64_lang_fixtures.sh`, `make_swift_fixtures.sh`, `make_type_library_fixtures.sh` and
 `make_cpp_fixtures.sh`.
@@ -216,7 +221,14 @@ b.libraryType("struct IUnknownVtbl");
 
 ## Performance
 
-To compare whole-binary throughput:
+To compare builds on fixed requests, for one function, for whole binaries and with a cache:
+
+```bash
+uv run --no-project python tools/timing.py OLD/vlk target/release/vlk
+```
+
+It prints the median elapsed time, CPU time and peak memory, and fails when the builds print
+different text. For the throughput on another binary:
 
 ```bash
 uv run tests/scripts/throughput.py target/release/vlk tests/fixtures/go_probe

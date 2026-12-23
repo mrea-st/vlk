@@ -112,13 +112,7 @@ pub(super) fn loads(value: &Expr) -> Vec<(&Expr, Precision)> {
 }
 
 pub(super) fn float(precision: Precision) -> CType {
-    CType::Named(
-        match precision {
-            Precision::Single => "float",
-            Precision::Double => "double",
-        }
-        .to_owned(),
-    )
+    CType::Named(precision.name().to_owned())
 }
 
 /// The parameters that put the floats read in single registers `singles`

@@ -11,7 +11,9 @@ mod atomic_tests;
 mod build;
 mod calls;
 mod carry;
+mod composites;
 mod constants;
+mod exclusive_loops;
 pub mod execution;
 mod exits;
 mod flags;
@@ -32,15 +34,15 @@ mod stack_results;
 mod windows;
 mod x86_64;
 pub(crate) use x86_64::{
-    drop_unread as drop_unread_x87, float_result as x87_float_result,
-    long_double_result as x87_long_double_result, unknown_result as x87_unknown_result,
+    float_result as x87_float_result, long_double_result as x87_long_double_result,
+    unknown_result as x87_unknown_result,
 };
 
 use build::lift_continuing;
 use calls::tail_call;
 pub(crate) use calls::{
     arguments, call, call_through, call_through_as, count_further_arguments, format_call_arguments,
-    guess_stack_arguments, import_called, pointer_target, returned,
+    guess_stack_arguments, import_called, pointer_target, returned, variadic_arguments,
 };
 use carry::flag_predecessors;
 #[cfg(test)]
@@ -57,9 +59,9 @@ use std::sync::Arc;
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, RegRef, Stmt};
-use vlk_loader::loader::{Image, Summary};
-use vlk_program::program::Program;
+use vlk_ir::ir::{Block, Call, Expr, RegRef, Stmt, StmtKind};
+use vlk_loader::loader::Image;
+use vlk_program::program::{Program, Returned, Summary};
 
 pub use convention::callee_cleanup;
 pub use convention::{convention_of, language_convention};
@@ -137,8 +139,9 @@ pub(crate) fn lift_shared_with_targets(
     extra_targets: &FxHashSet<u64>,
     summaries: Summaries<'_>,
 ) -> Result<Arc<Vec<Block>>, LiftError> {
-    let isa = program.image.isa;
+    let isa = program.image().isa;
     if let Some(found) = program
+        .facts()
         .lifts
         .find(addr, size, extra_targets, |target, summary| {
             call_summary(isa, summaries(target)) == summary
@@ -166,7 +169,7 @@ pub(crate) fn lift_shared_with_targets(
     answers.dedup_by_key(|(target, _)| *target);
     let unknown = call_summary(isa, Summary::default());
     let without_summaries = answers.iter().all(|(_, answer)| *answer == unknown);
-    program.lifts.record(
+    program.facts().lifts.record(
         addr,
         size,
         extra_targets,
@@ -181,6 +184,8 @@ pub(crate) fn lift_shared_with_targets(
 pub(crate) fn call_summary(isa: Isa, summary: Summary) -> Summary {
     Summary {
         narrow_return: false,
+        returned: Returned::default(),
+        writes_only_frame: false,
         // On i386 a float comes back on the x87 stack, widened.
         float_return: if isa == Isa::I386 {
             summary.float_return
@@ -198,7 +203,7 @@ pub fn lift_with(
     extra_targets: &FxHashSet<u64>,
     summaries: Summaries<'_>,
 ) -> Result<Vec<Block>, LiftError> {
-    let image = &program.image;
+    let image = program.image();
     let lifted = lift_unpaired(program, addr, size, extra_targets, summaries);
     lifted.map(|mut blocks| {
         if vlk_arch::arch::register_pairs(image.isa) {
@@ -234,6 +239,10 @@ pub fn lift_with(
                 }
                 block.stmts = statements;
             }
+        } else {
+            for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                composites::call(program, stmt);
+            }
         }
         drop_stack_probes(&mut blocks, image);
         if image.isa == Isa::X86_64 {
@@ -246,16 +255,16 @@ pub fn lift_with(
 /// The function a call reaches: its target, or for a call through the
 /// entry of an import, the entry, which stands for what it names.
 pub(crate) fn called(image: &vlk_loader::loader::Image, stmt: &Stmt) -> Option<u64> {
-    match stmt {
-        Stmt::Call {
+    match &stmt.kind {
+        StmtKind::Call(Call {
             target: None,
             through: Some(Expr::Load { addr: slot, .. }),
             ..
-        } => match slot.as_ref() {
+        }) => match slot.as_ref() {
             Expr::Const(slot) if image.imports.contains_key(slot) => Some(*slot),
             _ => None,
         },
-        Stmt::Call { target, .. } => *target,
+        StmtKind::Call(Call { target, .. }) => *target,
         _ => None,
     }
 }
@@ -265,7 +274,7 @@ pub(crate) fn called(image: &vlk_loader::loader::Image, stmt: &Stmt) -> Option<u
 /// clearing alone, as each VEX write does, is dropped: no caller relies on it.
 fn clobber_wide_registers(blocks: &mut [Block]) {
     let wide = vlk_arch::arch::x86::ZMM_UPPER..vlk_arch::arch::x86::ST0;
-    let clears = |stmt: &Stmt| matches!(stmt, Stmt::Assign { dest, value: Expr::Const(0), .. } if wide.contains(&dest.index));
+    let clears = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(0), .. } if wide.contains(&dest.index));
     let named = vlk_ir::ir::visit::named_wide_x86_registers(
         blocks
             .iter()
@@ -281,16 +290,17 @@ fn clobber_wide_registers(blocks: &mut [Block]) {
     for block in blocks {
         let mut statements = Vec::with_capacity(block.stmts.len());
         for stmt in std::mem::take(&mut block.stmts) {
-            let call = matches!(stmt, Stmt::Call { .. });
+            let call = matches!(&stmt.kind, StmtKind::Call(_));
             statements.push(stmt);
             if call {
-                statements.extend(named.iter().map(|index| Stmt::Assign {
-                    dest: vlk_ir::ir::RegRef {
-                        index: *index,
-                        width: 64,
-                    },
-                    value: Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
-                    at: None,
+                statements.extend(named.iter().map(|index| {
+                    Stmt::assign(
+                        vlk_ir::ir::RegRef {
+                            index: *index,
+                            width: 64,
+                        },
+                        Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
+                    )
                 }));
             }
         }
@@ -339,7 +349,7 @@ fn lift_in_mode(
     summaries: Summaries<'_>,
     mode: execution::Mode,
 ) -> Result<Vec<Block>, LiftError> {
-    let image = &program.image;
+    let image = program.image();
     let addr = image.code_address(addr);
     let Some(bytes) = image.read_vaddr(addr, size) else {
         return Err(LiftError::Unreadable);
@@ -372,9 +382,9 @@ fn lift_bytes(
     summaries: Summaries<'_>,
     mode: execution::Mode,
 ) -> Result<Vec<Block>, LiftError> {
-    let image = &program.image;
+    let image = program.image();
     let summaries: Summaries<'_> = &|target| call_summary(image.isa, summaries(target));
-    match image.isa {
+    let lifted = match image.isa {
         Isa::Arm32 => match mode {
             execution::Mode::Analysis => {
                 arm32::lift(program, addr, bytes, extra_targets, summaries)
@@ -383,85 +393,32 @@ fn lift_bytes(
                 arm32::lift_in_mode(program, addr, bytes, extra_targets, summaries, mode)
             }
         },
-        Isa::AArch64 => {
-            let mut blocks = match lift_continuing(
-                program,
-                summaries,
-                || execution::Located::new(aarch64::Lifter::new(image, addr), mode),
-                addr,
-                bytes,
-                &aarch64::decode,
-                extra_targets,
-            ) {
-                Ok(blocks) => blocks,
-                Err(error) => return Err(error),
-            };
-            if mode == execution::Mode::Analysis {
-                aarch64::recover_atomic_loops(image, &mut blocks);
-                if image.go {
-                    take_stack_results(&mut blocks, image, summaries);
-                }
-            }
-            Ok(blocks)
-        }
-        Isa::I386 | Isa::X86_64 => {
-            let mut blocks = match lift_continuing(
-                program,
-                summaries,
-                || execution::Located::new(x86_64::Lifter::new(image, addr), mode),
-                addr,
-                bytes,
-                &if image.isa == Isa::I386 {
-                    x86_64::decode32
-                } else {
-                    x86_64::decode
-                },
-                extra_targets,
-            ) {
-                Ok(result) => result,
-                Err(error) => return Err(error),
-            };
-            if mode == execution::Mode::Execution {
-                return Ok(blocks);
-            }
-            let direction = blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-                matches!(stmt, Stmt::Assign { dest, value, .. } if dest.index == x86_64::DIRECTION && *value != Expr::constant(0))
-            });
-            if !direction {
-                for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                    vlk_ir::ir::visit::replace_reads(
-                        stmt,
-                        &[(x86_64::DIRECTION, Expr::constant(0))],
-                    );
-                }
-                for block in &mut blocks {
-                    block.stmts.retain(|stmt| {
-                        !matches!(stmt, Stmt::Assign { dest, .. } if dest.index == x86_64::DIRECTION)
-                    });
-                }
-            }
-            if direction && let Some(entry) = blocks.first_mut() {
-                entry.stmts.insert(
-                    0,
-                    Stmt::Assign {
-                        dest: RegRef {
-                            index: x86_64::DIRECTION,
-                            width: 64,
-                        },
-                        value: Expr::constant(0),
-                        at: None,
-                    },
-                );
-            }
-            if image.go {
-                take_stack_results(&mut blocks, image, summaries);
-            }
-            Ok(blocks)
-        }
+        Isa::AArch64 => lift_continuing(
+            program,
+            summaries,
+            || execution::Located::new(aarch64::Lifter::new(program, addr), mode),
+            addr,
+            bytes,
+            &aarch64::decode,
+            extra_targets,
+        ),
+        Isa::I386 | Isa::X86_64 => lift_continuing(
+            program,
+            summaries,
+            || execution::Located::new(x86_64::Lifter::new(program, addr), mode),
+            addr,
+            bytes,
+            if image.isa == Isa::I386 {
+                &x86_64::decode32
+            } else {
+                &x86_64::decode
+            },
+            extra_targets,
+        ),
         Isa::RiscV32 | Isa::RiscV64 => lift_continuing(
             program,
             summaries,
-            || execution::Located::new(riscv64::Lifter::new(image), mode),
+            || execution::Located::new(riscv64::Lifter::new(program), mode),
             addr,
             bytes,
             if image.isa == Isa::RiscV32 {
@@ -474,7 +431,7 @@ fn lift_bytes(
         Isa::Mips32 | Isa::Mips64 => lift_continuing(
             program,
             summaries,
-            || execution::Located::new(mips32::Lifter::new(image, addr), mode),
+            || execution::Located::new(mips32::Lifter::new(program, addr), mode),
             addr,
             bytes,
             &|bytes, at| mips32::decode_ordered(bytes, at, mips32::decode::Variant::of(image)),
@@ -483,7 +440,7 @@ fn lift_bytes(
         Isa::PowerPc | Isa::PowerPc64 => lift_continuing(
             program,
             summaries,
-            || execution::Located::new(powerpc::Lifter::new(image, addr), mode),
+            || execution::Located::new(powerpc::Lifter::new(program, addr), mode),
             addr,
             bytes,
             match (
@@ -511,7 +468,18 @@ fn lift_bytes(
             )
         }
         Isa::Unsupported => Err(LiftError::UnsupportedIsa),
+    };
+    let mut blocks = match lifted {
+        Ok(blocks) => blocks,
+        Err(error) => return Err(error),
+    };
+    if image.go
+        && mode == execution::Mode::Analysis
+        && matches!(image.isa, Isa::AArch64 | Isa::I386 | Isa::X86_64)
+    {
+        take_stack_results(&mut blocks, program, summaries);
     }
+    Ok(blocks)
 }
 
 /// The stack probe touches each page the frame will cover and keeps the registers around
@@ -529,11 +497,11 @@ fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
         let mut addresses: FxHashMap<u16, u64> = FxHashMap::default();
         let mut probes = Vec::new();
         for (position, stmt) in block.stmts.iter().enumerate() {
-            let name = match stmt {
-                Stmt::Call {
+            let name = match &stmt.kind {
+                StmtKind::Call(Call {
                     through: Some(Expr::Reg { index, width: 64 }),
                     ..
-                } => slots
+                }) => slots
                     .get(index)
                     .filter(|slot| {
                         image
@@ -543,22 +511,18 @@ fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
                     })
                     .and_then(|slot| image.imports.get(slot))
                     .map(String::as_str),
-                Stmt::Call {
+                StmtKind::Call(Call {
                     through: Some(through),
                     ..
-                } => vlk_prototypes::prototypes::import_name(image, through),
-                Stmt::Call {
+                }) => vlk_prototypes::prototypes::import_name(image, through),
+                StmtKind::Call(Call {
                     target: Some(target),
                     through: None,
                     ..
-                } => image
+                }) => image
                     .functions
                     .get(target)
-                    .filter(|function| {
-                        function
-                            .sources
-                            .contains(&vlk_loader::loader::NameSource::Plt)
-                    })
+                    .filter(|function| function.is_import_stub())
                     .and_then(|function| function.name.as_deref()),
                 _ => None,
             };
@@ -587,7 +551,7 @@ fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
             }
             let mut slot = None;
             let mut address = None;
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.width == 64
             {
                 match value {
@@ -632,10 +596,11 @@ fn drop_stack_probes(blocks: &mut [Block], image: &Image) {
                 // The Windows helper may clobber these scratch registers.
                 block.stmts.splice(
                     position..=position,
-                    [10, 11].map(|index| Stmt::Assign {
-                        dest: vlk_ir::ir::RegRef { index, width: 64 },
-                        value: Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
-                        at: None,
+                    [10, 11].map(|index| {
+                        Stmt::assign(
+                            vlk_ir::ir::RegRef { index, width: 64 },
+                            Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
+                        )
                     }),
                 );
             } else {
@@ -649,8 +614,8 @@ const LINK_REGISTER: u16 = 30;
 
 fn link_restore(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
     let position = call.checked_add(1)?;
-    match stmts.get(position)? {
-        Stmt::Assign {
+    match &stmts.get(position)?.kind {
+        StmtKind::Assign {
             dest,
             value: Expr::Load { addr, width: 8, .. },
             ..
@@ -665,10 +630,10 @@ fn link_restore(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
 
 fn link_save(stmts: &[Stmt], call: usize, sp: u16) -> Option<usize> {
     let position = stmts[..call].iter().rposition(|stmt| {
-        matches!(stmt, Stmt::Store { value: Expr::Reg { index, width: 64 }, width: 8, .. }
+        matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, width: 64 }, width: 8, .. }
             if *index == LINK_REGISTER)
     })?;
-    let Stmt::Store { addr, .. } = &stmts[position] else {
+    let StmtKind::Store { addr, .. } = &stmts[position].kind else {
         return None;
     };
     let from_sp = match addr {

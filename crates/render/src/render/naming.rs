@@ -1,7 +1,6 @@
 pub(super) mod roles;
 
 use crate::render::expr::Ctx;
-use crate::render::expr::render_expr;
 use crate::render::globals::View;
 use vlk_ir::ir::visit::sum_terms;
 use vlk_ir::ir::{BinOp, Expr};
@@ -286,14 +285,7 @@ pub(crate) struct Place {
 
 impl Place {
     pub(crate) fn integer(&self) -> Option<(u32, bool)> {
-        if let CType::Named(name) = &self.ty
-            && name
-                .split_whitespace()
-                .any(|word| matches!(word, "bool" | "_Bool"))
-        {
-            return None;
-        }
-        self.ty.integer()
+        self.ty.integer().filter(|_| !self.ty.is_bool())
     }
 
     pub(crate) fn precision(&self) -> Option<Precision> {
@@ -301,9 +293,7 @@ impl Place {
     }
 
     pub(crate) fn plain_char(&self) -> bool {
-        matches!(&self.ty, CType::Named(name) if name.split_whitespace()
-            .filter(|word| !matches!(*word, "const" | "volatile"))
-            .eq(["char"]))
+        self.ty.is_plain_char()
     }
 
     fn scalar(self, width: u64) -> Option<Self> {
@@ -380,8 +370,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     }
     if crate::render::locals::offset_local(addr, vlk_arch::arch::stack_pointer(ctx.isa)).is_some()
         && let Some(address) = ctx
-            .local_parts
-            .get(&render_expr(addr, ctx))
+            .address_in_object(addr)
             .cloned()
             .or_else(|| super::expr::local_offset_integer(addr, ctx))
     {
@@ -392,7 +381,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         });
     }
     if width == 1
-        && let Some(part) = ctx.local_parts.get(&render_expr(addr, ctx))
+        && let Some(part) = ctx.address_in_object(addr)
         && !part.contains('&')
     {
         return Some(Place {
@@ -445,7 +434,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     }
     if let Some((base, offset)) = held_member_address(addr)
         && let Expr::Load { addr: slot, .. } = base
-        && let Some(name) = ctx.slots.get(&render_expr(slot, ctx))
+        && let Some(name) = ctx.named_at(slot)
         && let Some(pointee) = pointee_of(base, ctx)
         && !ctx.arrays.contains_key(&pointee)
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
@@ -577,7 +566,7 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     };
     let pointer = match base {
         Expr::Reg { index, .. } => ctx.register(*index, 64),
-        Expr::Load { addr, .. } => match ctx.slots.get(&render_expr(addr, ctx)) {
+        Expr::Load { addr, .. } => match ctx.named_at(addr) {
             Some(name) => name.clone(),
             None => {
                 let text = member_access(addr, 8, ctx)?.text;
@@ -711,11 +700,7 @@ pub(crate) fn member_pointer(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)>
         let Expr::Load { addr: slot, .. } = base else {
             return None;
         };
-        (
-            ctx.slots.get(&render_expr(slot, ctx))?.clone(),
-            base.clone(),
-            offset,
-        )
+        (ctx.named_at(slot)?.clone(), base.clone(), offset)
     };
     if offset == 0 {
         return None;
@@ -812,8 +797,7 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
                 return Some(*target);
             }
             if let Some(ty) = ctx
-                .slots
-                .get(&render_expr(addr, ctx))
+                .named_at(addr)
                 .and_then(|name| ctx.local_element_types.get(name))
             {
                 return Some(ty.clone());
@@ -830,26 +814,18 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             op: BinOp::Add | BinOp::Sub,
             ..
         } => {
-            let key = render_expr(expr, ctx);
             if ctx
-                .local_parts
-                .get(&key)
+                .address_in_object(expr)
                 .is_some_and(|part| !part.contains('&') || part.starts_with("(uint8_t *)&"))
             {
                 return Some(CType::int(1, false));
             }
-            if let Some(name) = ctx.slots.get(&key) {
+            if let Some(name) = ctx.named_at(expr) {
                 if let Some(target) = ctx.local_element_types.get(name) {
                     return Some(CType::pointer_to(target.clone()));
                 }
                 if let Some(precision) = ctx.local_floats.get(name) {
-                    return Some(CType::Named(
-                        match precision {
-                            vlk_types::types::Precision::Single => "float",
-                            vlk_types::types::Precision::Double => "double",
-                        }
-                        .into(),
-                    ));
+                    return Some(CType::Named(precision.name().into()));
                 }
                 if let Some(width) = ctx.local_widths.get(name) {
                     return Some(CType::int(*width, ctx.signed_locals.contains(name)));
@@ -965,7 +941,7 @@ pub(crate) fn element_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<(String, u64
             let Some(size) = size_of(&target, ctx) else {
                 return None;
             };
-            if let Some(name) = ctx.slots.get(&render_expr(addr, ctx)) {
+            if let Some(name) = ctx.named_at(addr) {
                 return Some((name.clone(), size));
             }
             let Some(place) = member_access(addr, 8, ctx) else {

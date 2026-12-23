@@ -2,7 +2,7 @@ use super::*;
 use crate::smt::raw_bin;
 use crate::smt::validate::Replies as _;
 use vlk_ir::ir::memory::stack_offsets;
-use vlk_ir::ir::{BinOp, Cond, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Call, Cond, RegRef, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 /// The candidates a check starts with.
@@ -11,11 +11,7 @@ fn candidates(application: &Application) -> Vec<Candidate> {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        at: None,
-        dest: RegRef { index, width: 64 },
-        value,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn r(index: u16) -> Expr {
@@ -31,23 +27,15 @@ fn block(start: u64, stmts: Vec<Stmt>) -> Block {
 }
 
 fn br(target: u64) -> Stmt {
-    Stmt::Br {
-        at: None,
-        target: Some(target),
-    }
+    Stmt::branch(target)
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { at: None, value }
+    Stmt::ret(value)
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width: 8,
-    }
+    Stmt::store(addr, value, 8)
 }
 
 fn call() -> Stmt {
@@ -55,20 +43,13 @@ fn call() -> Stmt {
 }
 
 fn call_of(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x2000),
-        through: None,
-        convention,
-        args,
-        floats_named: false,
-        outputs: Vec::new(),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            args,
+            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+        }),
     }
 }
 
@@ -80,7 +61,10 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         before,
         after,
         unmodeled: None,
-        result_narrowed: false,
+        narrowed: None,
+        compared: BTreeMap::new(),
+        faulting_division: false,
+        addressed_saves: false,
         frame_disputed: false,
         landing_pads: Vec::new(),
         separated: None,
@@ -132,7 +116,10 @@ fn assuming(
             before,
             after,
             unmodeled: None,
-            result_narrowed: false,
+            narrowed: None,
+            compared: BTreeMap::new(),
+            faulting_division: false,
+            addressed_saves: false,
             frame_disputed: false,
             landing_pads: Vec::new(),
             separated: None,
@@ -178,7 +165,10 @@ fn aligned(
             before,
             after,
             unmodeled: None,
-            result_narrowed: false,
+            narrowed: None,
+            compared: BTreeMap::new(),
+            faulting_division: false,
+            addressed_saves: false,
             frame_disputed: false,
             landing_pads: Vec::new(),
             separated: None,
@@ -209,6 +199,11 @@ fn aligned(
         50_000_000,
         1_000_000_000,
     )
+}
+
+/// What the check of `application` takes on trust.
+fn assumed(application: &Application) -> BTreeSet<Assumption> {
+    check_measured(application, 50_000_000, 1_000_000_000, None, None).assumed
 }
 
 fn not_proved(verdict: &Verdict) -> bool {
@@ -244,12 +239,14 @@ fn functions_are_compared_across_blocks_and_loops() {
                 vec![
                     store(addr, r(0)),
                     assign(5, step.clone()),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(1),
-                        rhs: Expr::Const(0),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(1),
+                            rhs: Expr::Const(0),
+                            target: 1,
+                        },
                     },
                 ],
             )
@@ -305,11 +302,11 @@ fn functions_are_compared_across_blocks_and_loops() {
     // the change, and does not when none does.
     let routed = |outputs: Vec<vlk_ir::ir::CallOutput>| {
         let mut changing = call();
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             outputs: taken,
             clobbers,
             ..
-        } = &mut changing
+        }) = &mut changing.kind
         {
             *taken = outputs;
             let mut changed = vlk_types::types::Registers::default();
@@ -375,13 +372,15 @@ fn functions_are_compared_across_blocks_and_loops() {
     // one value on both sides, also when assigned twice or elsewhere on the rewritten
     // side; not when the original assigns a value there.
     let alike = |times: usize, place: u64| {
-        let unknown = |at: u64| Stmt::Assign {
+        let unknown = |at: u64| Stmt {
             at: Some(at),
-            dest: RegRef {
-                index: 3,
-                width: 64,
+            kind: StmtKind::Assign {
+                dest: RegRef {
+                    index: 3,
+                    width: 64,
+                },
+                value: Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
             },
-            value: Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
         };
         let tail = block(
             1,
@@ -405,13 +404,15 @@ fn functions_are_compared_across_blocks_and_loops() {
             block(
                 0,
                 vec![
-                    Stmt::Assign {
+                    Stmt {
                         at: Some(0x10),
-                        dest: RegRef {
-                            index: 3,
-                            width: 64,
+                        kind: StmtKind::Assign {
+                            dest: RegRef {
+                                index: 3,
+                                width: 64,
+                            },
+                            value: r(9),
                         },
-                        value: r(9),
                     },
                     br(1),
                 ],
@@ -425,13 +426,15 @@ fn functions_are_compared_across_blocks_and_loops() {
             block(
                 0,
                 vec![
-                    Stmt::Assign {
+                    Stmt {
                         at: Some(0x14),
-                        dest: RegRef {
-                            index: 3,
-                            width: 64,
+                        kind: StmtKind::Assign {
+                            dest: RegRef {
+                                index: 3,
+                                width: 64,
+                            },
+                            value: Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
                         },
-                        value: Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
                     },
                     br(1),
                 ],
@@ -456,12 +459,7 @@ fn functions_are_compared_across_blocks_and_loops() {
         let tail = block(
             1,
             vec![
-                Stmt::Store {
-                    at: None,
-                    addr: Expr::Const(0x1000),
-                    value: r(10),
-                    width,
-                },
+                Stmt::store(Expr::Const(0x1000), r(10), width),
                 ret(Expr::Const(0)),
             ],
         );
@@ -503,15 +501,10 @@ fn functions_are_compared_across_blocks_and_loops() {
     let kept = |private: bool, offset: u64, args: usize| {
         let slot = raw_bin(BinOp::Add, r(4), Expr::Const(offset));
         let mut calling = call();
-        if let Stmt::Call { args: taken, .. } = &mut calling {
+        if let StmtKind::Call(Call { args: taken, .. }) = &mut calling.kind {
             *taken = Some(vec![Expr::Const(0); args]);
         }
-        let store = Stmt::Store {
-            at: None,
-            addr: slot.clone(),
-            value: Expr::Const(7),
-            width: 8,
-        };
+        let store = Stmt::store(slot.clone(), Expr::Const(7), 8);
         let mut application = application(
             vec![block(
                 0,
@@ -554,14 +547,9 @@ fn functions_are_compared_across_blocks_and_loops() {
             width: 8,
             signed: false,
         };
-        let store = |offset| Stmt::Store {
-            at: None,
-            addr: slot(offset),
-            value: Expr::Const(7),
-            width: 8,
-        };
+        let store = |offset| Stmt::store(slot(offset), Expr::Const(7), 8);
         let mut calling = call();
-        if let Stmt::Call { args, .. } = &mut calling {
+        if let StmtKind::Call(Call { args, .. }) = &mut calling.kind {
             *args = Some(vec![Expr::Const(0); 3]);
         }
         let mut application = application(
@@ -597,14 +585,9 @@ fn functions_are_compared_across_blocks_and_loops() {
             width: 8,
             signed: false,
         };
-        let store = |offset| Stmt::Store {
-            at: None,
-            addr: slot(offset),
-            value: Expr::Const(7),
-            width: 8,
-        };
+        let store = |offset| Stmt::store(slot(offset), Expr::Const(7), 8);
         let mut settled = call();
-        if let Stmt::Call { stack_depth, .. } = &mut settled {
+        if let StmtKind::Call(Call { stack_depth, .. }) = &mut settled.kind {
             *stack_depth = depth;
         }
         let reloaded = vec![block(
@@ -669,19 +652,14 @@ fn functions_are_compared_across_blocks_and_loops() {
         let slot = raw_bin(BinOp::Add, r(sp), Expr::Const(16));
         let address = if through { r(5) } else { slot.clone() };
         let mut calling = call();
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             args, convention, ..
-        } = &mut calling
+        }) = &mut calling.kind
         {
             *args = Some(vec![Expr::Const(0); count]);
             *convention = callee;
         }
-        let store = Stmt::Store {
-            at: None,
-            addr: address.clone(),
-            value: Expr::Const(7),
-            width: 8,
-        };
+        let store = Stmt::store(address.clone(), Expr::Const(7), 8);
         let load = Expr::Load {
             addr: Box::new(address),
             width: 8,
@@ -728,25 +706,19 @@ fn functions_are_compared_across_blocks_and_loops() {
     // moves it only by constants: whether it moves it first, and the slot.
     let atomic = |moved: Option<Expr>, slot: i64, frames: bool| {
         let slot = plus(4, slot);
-        let store = Stmt::Store {
-            at: None,
-            addr: slot.clone(),
-            value: Expr::Const(7),
-            width: 8,
-        };
-        let exchange = Stmt::Machine {
-            at: None,
-            instruction: vlk_ir::ir::MachineInstruction::Atomic {
+        let store = Stmt::store(slot.clone(), Expr::Const(7), 8);
+        let exchange = Stmt::machine(
+            vlk_ir::ir::MachineInstruction::Atomic {
                 op: vlk_ir::ir::AtomicOp::Exchange,
                 width: 8,
                 ordering: vlk_ir::ir::Ordering::SeqCst,
             },
-            inputs: vec![r(1), r(3)],
-            outputs: vec![RegRef {
+            vec![r(1), r(3)],
+            vec![RegRef {
                 index: 6,
                 width: 64,
             }],
-        };
+        );
         let first: Vec<Stmt> = moved
             .into_iter()
             .map(|value| assign(4, value))
@@ -782,29 +754,32 @@ fn functions_are_compared_across_blocks_and_loops() {
     // A call of unknown arguments between two `AArch64` standard functions, after the
     // stack pointer moved down by 48: whether a slot at or past the entry stack pointer
     // survives the call.
-    let unknown = |slot: u64, caller: Convention, frames: bool| {
+    let unknown_after = |undefined: usize, slot: u64, caller: Convention, frames: bool| {
         let sp = 31;
         let address = raw_bin(BinOp::Add, r(sp), Expr::Const(slot));
         let mut calling = call();
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             args, convention, ..
-        } = &mut calling
+        }) = &mut calling.kind
         {
             *args = None;
             *convention = Convention::Aapcs64;
         }
         let body = |returned: Expr| {
-            vec![block(
-                0,
-                vec![
-                    assign(sp, plus(sp, -48)),
-                    store(address.clone(), r(19)),
-                    calling.clone(),
-                    assign(19, returned),
-                    assign(sp, plus(sp, 48)),
-                    ret(r(19)),
-                ],
-            )]
+            let mut stmts = vec![
+                assign(sp, plus(sp, -48)),
+                store(address.clone(), r(19)),
+                calling.clone(),
+                assign(19, returned),
+                assign(sp, plus(sp, 48)),
+                ret(r(19)),
+            ];
+            let given = store(
+                Expr::Const(0x4000),
+                Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
+            );
+            stmts.splice(2..2, std::iter::repeat_n(given, undefined));
+            vec![block(0, stmts)]
         };
         let load = Expr::Load {
             addr: Box::new(address.clone()),
@@ -820,11 +795,16 @@ fn functions_are_compared_across_blocks_and_loops() {
         });
         check(&application, 50_000_000, 1_000_000_000)
     };
+    let unknown = |slot, caller, frames| unknown_after(0, slot, caller, frames);
     assert_eq!(unknown(56, Convention::Aapcs64, true), Verdict::Proved);
     assert_eq!(unknown(48, Convention::Aapcs64, true), Verdict::Proved);
     assert!(not_proved(&unknown(40, Convention::Aapcs64, true)));
     assert!(not_proved(&unknown(56, Convention::Aapcs64, false)));
     assert!(not_proved(&unknown(56, Convention::SysV, true)));
+    // The assignments an undefined operand is taken out into move the call along.
+    let after_undefined = |slot| unknown_after(3, slot, Convention::Aapcs64, true);
+    assert_eq!(after_undefined(56), Verdict::Proved);
+    assert!(matches!(after_undefined(40), Verdict::Unsure { .. }));
     let at = |blocks: &[Block]| stack_offsets(blocks, 4, &[]);
     assert_eq!(
         at(&[
@@ -863,12 +843,14 @@ fn functions_are_compared_across_blocks_and_loops() {
             block(
                 0,
                 vec![
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Eq,
-                        lhs: r(0),
-                        rhs: Expr::Const(0),
-                        target: 2,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: r(0),
+                            rhs: Expr::Const(0),
+                            target: 2,
+                        }
                     },
                     assign(4, plus(4, -8)),
                 ],
@@ -886,12 +868,14 @@ fn functions_are_compared_across_blocks_and_loops() {
         let quarter = raw_bin(BinOp::Shr, low.clone(), Expr::Const(2));
         let entry = block(
             0,
-            vec![Stmt::Brif {
+            vec![Stmt {
                 at: None,
-                cond,
-                lhs: low,
-                rhs: Expr::Const(0),
-                target: 2,
+                kind: StmtKind::Brif {
+                    cond,
+                    lhs: low,
+                    rhs: Expr::Const(0),
+                    target: 2,
+                },
             }],
         );
         verdict(
@@ -964,12 +948,14 @@ fn functions_are_compared_across_blocks_and_loops() {
                 vec![
                     store(plus(index, 0), r(7)),
                     assign(index, plus(index, 1)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(count),
-                        rhs: r(if missed { 2 } else { index }),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(count),
+                            rhs: r(if missed { 2 } else { index }),
+                            target: 1,
+                        },
                     },
                 ],
             ),
@@ -1001,7 +987,7 @@ fn functions_are_compared_across_blocks_and_loops() {
 
     let result = |narrow: BTreeSet<u64>| {
         let mut calling = call();
-        if let Stmt::Call { outputs, .. } = &mut calling {
+        if let StmtKind::Call(Call { outputs, .. }) = &mut calling.kind {
             *outputs = vec![vlk_ir::ir::CallOutput {
                 register: 0,
                 dest: RegRef {
@@ -1045,7 +1031,10 @@ fn functions_are_compared_across_blocks_and_loops() {
                     ],
                 )],
                 unmodeled: None,
-                result_narrowed: false,
+                narrowed: None,
+                compared: BTreeMap::new(),
+                faulting_division: false,
+                addressed_saves: false,
                 frame_disputed: false,
                 landing_pads: Vec::new(),
                 separated: None,
@@ -1101,7 +1090,10 @@ fn functions_are_compared_across_blocks_and_loops() {
                     vec![store(plus(13, 16), r(1)), ret(Expr::Const(0))],
                 )],
                 unmodeled: None,
-                result_narrowed: false,
+                narrowed: None,
+                compared: BTreeMap::new(),
+                faulting_division: false,
+                addressed_saves: false,
                 frame_disputed: false,
                 landing_pads: Vec::new(),
                 separated: None,
@@ -1231,7 +1223,7 @@ fn functions_are_compared_across_blocks_and_loops() {
     let passed_by = |scratch: BTreeMap<(u64, usize), BTreeSet<u16>>| {
         let lanes = || assign(18, raw_bin(BinOp::Add, r(7), Expr::Const(1)));
         let mut moved = lanes();
-        if let Stmt::Assign { dest, .. } = &mut moved {
+        if let StmtKind::Assign { dest, .. } = &mut moved.kind {
             dest.index = vlk_ir::ir::VARIABLE_BASE;
         }
         let mut application = application(
@@ -1418,9 +1410,9 @@ fn functions_are_compared_across_blocks_and_loops() {
     assert!(not_proved(&folded(1)));
     assert!(not_proved(&folded(2)));
 
-    // An undefined value in place of an expression that reads one: the
-    // rewritten value may be any of the original's, so may be the same.
-    // The reverse, a value for the undefined one, is no choice.
+    // An undefined value in place of an expression that reads one: it may be any
+    // value, where the expression keeps to some of them. The reverse, a value for the
+    // undefined one, is no choice either.
     let masked = |old: Expr, new: Expr| {
         let stored = |value: Expr| {
             vec![
@@ -1432,13 +1424,11 @@ fn functions_are_compared_across_blocks_and_loops() {
         verdict(vec![block(0, stored(old))], vec![block(0, stored(new))])
     };
     let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
-    assert_eq!(
-        masked(
-            raw_bin(BinOp::And, undefined(), Expr::Const(1)),
-            undefined()
-        ),
-        Verdict::Proved
-    );
+    assert_eq!(masked(undefined(), undefined()), Verdict::Proved);
+    assert!(not_proved(&masked(
+        raw_bin(BinOp::And, undefined(), Expr::Const(1)),
+        undefined()
+    )));
     assert!(not_proved(&masked(undefined(), Expr::Const(0))));
 
     let later = |set: bool| {
@@ -1459,12 +1449,14 @@ fn functions_are_compared_across_blocks_and_loops() {
         let first = |set: bool| {
             let mut stmts = vec![call()];
             if set {
-                stmts.push(Stmt::Brif {
+                stmts.push(Stmt {
                     at: None,
-                    cond: Cond::Eq,
-                    lhs: r(2),
-                    rhs: Expr::Const(0),
-                    target: 2,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: r(2),
+                        rhs: Expr::Const(0),
+                        target: 2,
+                    },
                 });
             }
             stmts.push(br(1));
@@ -1492,12 +1484,14 @@ fn functions_are_compared_across_blocks_and_loops() {
                 block(0, vec![assign(1, Expr::Const(0)), br(10)]),
                 block(
                     10,
-                    vec![Stmt::Brif {
+                    vec![Stmt {
                         at: None,
-                        cond: Cond::Cc,
-                        lhs: r(1),
-                        rhs: Expr::Const(16),
-                        target: 20,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Cc,
+                            lhs: r(1),
+                            rhs: Expr::Const(16),
+                            target: 20,
+                        },
                     }],
                 ),
                 block(30, vec![ret(last)]),
@@ -1529,12 +1523,14 @@ fn functions_are_compared_across_blocks_and_loops() {
                 block(0, vec![assign(1, Expr::Const(0)), br(10)]),
                 block(
                     10,
-                    vec![Stmt::Brif {
+                    vec![Stmt {
                         at: None,
-                        cond: Cond::Cc,
-                        lhs: r(1),
-                        rhs: Expr::Const(16),
-                        target: 20,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Cc,
+                            lhs: r(1),
+                            rhs: Expr::Const(16),
+                            target: 20,
+                        },
                     }],
                 ),
                 block(
@@ -1620,24 +1616,21 @@ fn functions_are_compared_across_blocks_and_loops() {
             vec![
                 block(
                     0,
-                    vec![Stmt::Brif {
+                    vec![Stmt {
                         at: None,
-                        cond: Cond::Eq,
-                        lhs: raw_bin(BinOp::And, r(0), Expr::Const(0xff)),
-                        rhs: Expr::Const(0),
-                        target: 20,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: raw_bin(BinOp::And, r(0), Expr::Const(0xff)),
+                            rhs: Expr::Const(0),
+                            target: 20,
+                        },
                     }],
                 ),
                 block(10, vec![assign(0, Expr::Const(0)), br(20)]),
                 block(
                     20,
                     vec![
-                        Stmt::Store {
-                            at: None,
-                            addr: Expr::Const(0x4000),
-                            value,
-                            width: 1,
-                        },
+                        Stmt::store(Expr::Const(0x4000), value, 1),
                         ret(Expr::Const(0)),
                     ],
                 ),
@@ -1663,12 +1656,14 @@ fn functions_are_compared_across_blocks_and_loops() {
     // unsigned: the last block agrees alone that it is 4 only knowing the
     // signed bound the first branch leaves.
     let pinned = |returned: u64| {
-        let branch = |cond, target| Stmt::Brif {
+        let branch = |cond, target| Stmt {
             at: None,
-            cond,
-            lhs: r(1),
-            rhs: Expr::Const(4),
-            target,
+            kind: StmtKind::Brif {
+                cond,
+                lhs: r(1),
+                rhs: Expr::Const(4),
+                target,
+            },
         };
         let blocks = |last: Expr| {
             vec![
@@ -1712,12 +1707,14 @@ fn functions_are_compared_across_blocks_and_loops() {
                                 signed: false,
                             },
                         ),
-                        Stmt::Brif {
+                        Stmt {
                             at: None,
-                            cond: Cond::Lt,
-                            lhs: raw_bin(BinOp::And, r(1), Expr::Const(0xffff_ffff)),
-                            rhs: Expr::Const(0),
-                            target: 40,
+                            kind: StmtKind::Brif {
+                                cond: Cond::Lt,
+                                lhs: raw_bin(BinOp::And, r(1), Expr::Const(0xffff_ffff)),
+                                rhs: Expr::Const(0),
+                                target: 40,
+                            },
                         },
                     ],
                 ),
@@ -1771,12 +1768,14 @@ fn functions_are_compared_across_blocks_and_loops() {
                                 signed: false,
                             },
                         ),
-                        Stmt::Brif {
+                        Stmt {
                             at: None,
-                            cond: Cond::Lt,
-                            lhs: raw_bin(BinOp::And, r(1), Expr::Const(0xffff_ffff)),
-                            rhs: Expr::Const(0),
-                            target: 40,
+                            kind: StmtKind::Brif {
+                                cond: Cond::Lt,
+                                lhs: raw_bin(BinOp::And, r(1), Expr::Const(0xffff_ffff)),
+                                rhs: Expr::Const(0),
+                                target: 40,
+                            },
                         },
                     ],
                 ),
@@ -1817,7 +1816,7 @@ fn functions_are_compared_across_blocks_and_loops() {
     // unless the callee's summary says it takes none.
     let scratch = |without: BTreeSet<u64>| {
         let mut calling = call();
-        if let Stmt::Call { convention, .. } = &mut calling {
+        if let StmtKind::Call(Call { convention, .. }) = &mut calling.kind {
             *convention = Convention::Aapcs64;
         }
         let mut application = Application {
@@ -1830,7 +1829,10 @@ fn functions_are_compared_across_blocks_and_loops() {
             ],
             after: vec![block(0, vec![calling]), block(1, vec![ret(Expr::Const(0))])],
             unmodeled: None,
-            result_narrowed: false,
+            narrowed: None,
+            compared: BTreeMap::new(),
+            faulting_division: false,
+            addressed_saves: false,
             frame_disputed: false,
             landing_pads: Vec::new(),
             separated: None,
@@ -1878,12 +1880,7 @@ fn functions_are_compared_across_blocks_and_loops() {
 
 #[test]
 fn narrow_stores_and_masks_suggest_equations_of_their_bits() {
-    let stored = Stmt::Store {
-        at: None,
-        addr: Expr::Const(0x1000),
-        value: r(10),
-        width: 1,
-    };
+    let stored = Stmt::store(Expr::Const(0x1000), r(10), 1);
     let masked = ret(raw_bin(BinOp::And, r(1), Expr::Const(0xffff)));
     let blocks = vec![block(0, vec![stored, masked])];
     let found = candidates(&application(blocks.clone(), blocks));
@@ -1902,12 +1899,11 @@ fn narrow_stores_and_masks_suggest_equations_of_their_bits() {
         vec![
             assign(2, raw_bin(BinOp::And, r(0), Expr::Const(0xffff_ffff))),
             assign(5, raw_bin(BinOp::Shr, r(6), Expr::Const(8))),
-            Stmt::Store {
-                at: None,
-                addr: Expr::Const(0x1000),
-                value: raw_bin(BinOp::Add, r(2), raw_bin(BinOp::Xor, r(3), r(5))),
-                width: 1,
-            },
+            Stmt::store(
+                Expr::Const(0x1000),
+                raw_bin(BinOp::Add, r(2), raw_bin(BinOp::Xor, r(3), r(5))),
+                1,
+            ),
             ret(Expr::Const(0)),
         ],
     )];
@@ -1962,12 +1958,14 @@ fn a_difference_after_an_assignment_suggests_an_equation_over_the_entry_values()
         vec![
             block(
                 0,
-                vec![Stmt::Brif {
+                vec![Stmt {
                     at: None,
-                    cond: Cond::Cs,
-                    lhs: raw_bin(BinOp::Sub, r(1), Expr::Const(1023)),
-                    rhs: Expr::Const(bound),
-                    target: 2,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Cs,
+                        lhs: raw_bin(BinOp::Sub, r(1), Expr::Const(1023)),
+                        rhs: Expr::Const(bound),
+                        target: 2,
+                    },
                 }],
             ),
             block(1, vec![assign(1, count.clone()), assign(0, value)]),
@@ -2055,12 +2053,14 @@ fn a_candidate_a_guessed_model_dropped_is_kept_when_checked_again() {
                             Expr::Const(0x3c6e_f35f),
                         ),
                     ),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(0),
-                        rhs: Expr::Const(0),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(0),
+                            rhs: Expr::Const(0),
+                            target: 1,
+                        },
                     },
                 ],
             ),
@@ -2092,12 +2092,14 @@ fn a_register_replaced_by_a_constant_suggests_that_it_holds_the_constant() {
                 1,
                 vec![
                     assign(2, raw_bin(BinOp::Shr, product, Expr::Const(17))),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(2),
-                        rhs: Expr::Const(0),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(2),
+                            rhs: Expr::Const(0),
+                            target: 1,
+                        },
                     },
                 ],
             ),
@@ -2139,23 +2141,24 @@ fn a_register_one_side_lacks_is_put_over_the_entry_values() {
     };
     let scaled = |index: u16| raw_bin(BinOp::Shl, r(index), Expr::Const(4));
     let blocks = |next: Expr, copied: bool| {
-        let mut body = vec![Stmt::Store {
-            at: None,
-            addr: plus(4, 0x17),
-            value: raw_bin(BinOp::Add, r(10), Expr::Const(1)),
-            width: 1,
-        }];
+        let mut body = vec![Stmt::store(
+            plus(4, 0x17),
+            raw_bin(BinOp::Add, r(10), Expr::Const(1)),
+            1,
+        )];
         if copied {
             body.push(assign(11, byte(r(10))));
         }
         body.push(store(plus(4, 0x20), scaled(if copied { 11 } else { 10 })));
         body.push(assign(10, next));
-        body.push(Stmt::Brif {
+        body.push(Stmt {
             at: None,
-            cond: Cond::Ne,
-            lhs: byte(r(10)),
-            rhs: Expr::Const(4),
-            target: 1,
+            kind: StmtKind::Brif {
+                cond: Cond::Ne,
+                lhs: byte(r(10)),
+                rhs: Expr::Const(4),
+                target: 1,
+            },
         });
         vec![
             block(0, vec![assign(10, Expr::Const(0))]),
@@ -2224,7 +2227,7 @@ fn a_time_limit_leaves_what_it_cuts_short_undecided_and_never_refuted() {
         )
     };
     let limited = |application: &Application, seconds| {
-        check_measured(application, 50_000_000, 1_000_000_000, seconds, None).0
+        check_measured(application, 50_000_000, 1_000_000_000, seconds, None).verdict
     };
     for seconds in [None, Some(600)] {
         assert_eq!(limited(&renamed(1), seconds), Verdict::Proved);
@@ -2247,12 +2250,14 @@ fn a_time_limit_leaves_what_it_cuts_short_undecided_and_never_refuted() {
                 vec![
                     store(Expr::Const(0x1000), stored),
                     assign(1, plus(1, 1)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(1),
-                        rhs: Expr::Const(0x10_0000),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(1),
+                            rhs: Expr::Const(0x10_0000),
+                            target: 1,
+                        },
                     },
                 ],
             ),
@@ -2272,7 +2277,7 @@ fn a_time_limit_leaves_what_it_cuts_short_undecided_and_never_refuted() {
     // The Horn clauses get a bound on their work far below what they need, which no
     // load of the machine changes.
     assert!(not_proved(
-        &check_measured(&refuted, 50_000_000, 1_000_000, None, None).0
+        &check_measured(&refuted, 50_000_000, 1_000_000, None, None).verdict
     ));
     let mut unmodeled = renamed(1);
     unmodeled.unmodeled = Some("the pass changed where exceptions unwind to");
@@ -2299,7 +2304,7 @@ fn the_work_counted_for_a_check_is_the_same_each_time() {
     );
     let counted = || {
         check_measured(&changed, 50_000_000, 1_000_000_000, None, None)
-            .1
+            .stats
             .units
     };
     let first = counted();
@@ -2330,19 +2335,21 @@ fn a_group_of_invariant_candidates_left_undecided_is_split_rather_than_bounded()
                 1,
                 vec![
                     assign(1, plus(1, -1)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(1),
-                        rhs: Expr::Const(0),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(1),
+                            rhs: Expr::Const(0),
+                            target: 1,
+                        },
                     },
                 ],
             ),
             block(2, vec![ret(r(0))]),
         ]
     };
-    let (verdict, stats) = check_measured(
+    let Check { verdict, stats, .. } = check_measured(
         &application(function(false), function(true)),
         10,
         1_000_000_000,
@@ -2556,12 +2563,7 @@ fn a_frame_store_something_may_read_stays_unproved() {
         ),
         "a removed store is read"
     );
-    let half = Stmt::Store {
-        at: None,
-        addr: plus(4, 8),
-        value: r(2),
-        width: 4,
-    };
+    let half = Stmt::store(plus(4, 8), r(2), 4);
     assert_eq!(
         unchecked(
             vec![
@@ -2619,7 +2621,7 @@ fn a_frame_store_something_may_read_stays_unproved() {
         "a removed store is read"
     );
     let mut unknown = call();
-    if let Stmt::Call { args, .. } = &mut unknown {
+    if let StmtKind::Call(Call { args, .. }) = &mut unknown.kind {
         *args = None;
     }
     assert_eq!(
@@ -2635,12 +2637,14 @@ fn a_frame_store_something_may_read_stays_unproved() {
 fn a_removed_store_is_followed_along_every_branch() {
     let open = assign(4, raw_bin(BinOp::Sub, r(4), Expr::Const(32)));
     let close = || vec![assign(4, plus(4, 32)), ret(r(0))];
-    let test = Stmt::Brif {
+    let test = Stmt {
         at: None,
-        cond: Cond::Eq,
-        lhs: r(1),
-        rhs: Expr::Const(0),
-        target: 0x1020,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: r(1),
+            rhs: Expr::Const(0),
+            target: 0x1020,
+        },
     };
     let blocks = |stored: bool, read: bool| {
         let mut first = vec![open.clone()];
@@ -2731,12 +2735,14 @@ fn a_register_holding_a_frame_address_on_one_way_into_a_loop_is_followed() {
         if read {
             stmts.push(assign(0, r(9)));
         }
-        stmts.push(Stmt::Brif {
+        stmts.push(Stmt {
             at: None,
-            cond: Cond::Eq,
-            lhs: r(1),
-            rhs: Expr::Const(0),
-            target: 0x1030,
+            kind: StmtKind::Brif {
+                cond: Cond::Eq,
+                lhs: r(1),
+                rhs: Expr::Const(0),
+                target: 0x1030,
+            },
         });
         stmts
     };
@@ -2753,10 +2759,7 @@ fn a_register_holding_a_frame_address_on_one_way_into_a_loop_is_followed() {
                 vec![
                     assign(9, plus(4, 16)),
                     store(r(9), r(3)),
-                    Stmt::Br {
-                        at: None,
-                        target: Some(0x1010),
-                    },
+                    Stmt::branch(0x1010),
                 ],
             ),
             block(0x1030, vec![assign(4, plus(4, 32)), ret(r(0))]),
@@ -2987,12 +2990,14 @@ fn registers_each_side_holds_as_one_frame_address_are_one_symbol() {
                 vec![
                     store(r(register), r(1)),
                     assign(1, plus(1, -1)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(1),
-                        rhs: Expr::Const(0),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(1),
+                            rhs: Expr::Const(0),
+                            target: 1,
+                        },
                     },
                 ],
             ),
@@ -3130,12 +3135,7 @@ fn a_frame_address_computed_in_32_bits_is_a_frame_base_with_32_bit_addresses() {
             vec![
                 assign(4, plus(4, -32)),
                 assign(0, word(r(4))),
-                Stmt::Store {
-                    at: None,
-                    addr: Expr::reg(0, 32),
-                    value: Expr::reg(3, 32),
-                    width: 4,
-                },
+                Stmt::store(Expr::reg(0, 32), Expr::reg(3, 32), 4),
                 assign(1, mask(raw_bin(BinOp::Add, mask(r(4)), Expr::Const(16)))),
                 assign(2, word(read)),
                 assign(4, plus(4, 32)),
@@ -3374,7 +3374,7 @@ fn the_moves_of_the_stack_pointer_may_go_with_the_saves_they_made_room_for() {
         )
     );
     let mut unknown = call();
-    if let Stmt::Call { args, .. } = &mut unknown {
+    if let StmtKind::Call(Call { args, .. }) = &mut unknown.kind {
         *args = None;
     }
     assert!(matches!(checked(vec![unknown]), Verdict::Unchecked(_)));
@@ -3404,7 +3404,7 @@ fn the_moves_of_the_stack_pointer_may_go_with_the_saves_they_made_room_for() {
 /// register: the tests' stack pointer is x4 here.
 fn aapcs_call() -> Stmt {
     let mut call = call_of(Convention::Aapcs64, Some(Vec::new()));
-    if let Stmt::Call { clobbers, .. } = &mut call {
+    if let StmtKind::Call(Call { clobbers, .. }) = &mut call.kind {
         *clobbers = Some(Default::default());
     }
     call
@@ -3433,12 +3433,7 @@ fn an_ilp32_callee_writes_only_the_stack_arguments_in_a_32_bit_frame() {
     let sp = vlk_arch::arch::riscv64::SP;
     let kept = |convention: Convention, count: usize, slot: i64, width: u8, narrow: bool| {
         let address = raw_bin(BinOp::Add, Expr::reg(sp, width), Expr::Const(slot as u64));
-        let store = Stmt::Store {
-            at: None,
-            addr: address.clone(),
-            value: Expr::Const(7),
-            width: 4,
-        };
+        let store = Stmt::store(address.clone(), Expr::Const(7), 4);
         let load = Expr::Load {
             addr: Box::new(address),
             width: 4,
@@ -3504,12 +3499,14 @@ fn concrete_runs_break_only_equations_some_state_breaks() {
             1,
             vec![
                 assign(1, plus(1, 1)),
-                Stmt::Brif {
+                Stmt {
                     at: None,
-                    cond: Cond::Eq,
-                    lhs: r(1),
-                    rhs: Expr::Const(6),
-                    target: 1,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: r(1),
+                        rhs: Expr::Const(6),
+                        target: 1,
+                    },
                 },
                 ret(r(1)),
             ],
@@ -3553,12 +3550,14 @@ fn a_run_judges_again_what_changed_since_it_last_entered_a_block() {
                     store(r(2), Expr::Const(stored)),
                     assign(3, Expr::Const(high + 5)),
                     assign(1, plus(1, 1)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Eq,
-                        lhs: r(1),
-                        rhs: Expr::Const(1),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: r(1),
+                            rhs: Expr::Const(1),
+                            target: 1,
+                        },
                     },
                     ret(r(1)),
                 ],
@@ -3695,12 +3694,14 @@ fn undefined_bits_handed_on_may_be_anything() {
                 block(
                     0,
                     vec![
-                        Stmt::Brif {
+                        Stmt {
                             at: None,
-                            cond: Cond::Eq,
-                            lhs: r(2),
-                            rhs: Expr::Const(0),
-                            target: 2,
+                            kind: StmtKind::Brif {
+                                cond: Cond::Eq,
+                                lhs: r(2),
+                                rhs: Expr::Const(0),
+                                target: 2,
+                            },
                         },
                         br(1),
                     ],
@@ -3725,12 +3726,14 @@ fn undefined_bits_handed_on_may_be_anything() {
     let called = |value: Expr| call_of(Convention::SysV, Some(vec![value]));
     assert_eq!(returned(Expr::Const(1), called), Verdict::Proved);
     assert!(not_proved(&returned(Expr::Const(7), called)));
-    let branched = |value: Expr| Stmt::Brif {
+    let branched = |value: Expr| Stmt {
         at: None,
-        cond: Cond::Eq,
-        lhs: value,
-        rhs: Expr::Const(1),
-        target: 0,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: value,
+            rhs: Expr::Const(1),
+            target: 0,
+        },
     };
     assert!(matches!(
         returned(Expr::Const(1), branched),
@@ -4004,12 +4007,14 @@ fn concrete_runs_read_the_constant_data_the_solver_assumes() {
                 vec![
                     assign(1, first),
                     store(Expr::Const(0x1020), r(4)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Eq,
-                        lhs: r(2),
-                        rhs: Expr::Const(0),
-                        target: 0x20,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: r(2),
+                            rhs: Expr::Const(0),
+                            target: 0x20,
+                        },
                     },
                 ],
             ),
@@ -4018,12 +4023,14 @@ fn concrete_runs_read_the_constant_data_the_solver_assumes() {
                 vec![
                     assign(1, raw_bin(BinOp::Add, r(1), r(3))),
                     assign(2, raw_bin(BinOp::Sub, r(2), Expr::Const(1))),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(2),
-                        rhs: Expr::Const(0),
-                        target: 0x10,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(2),
+                            rhs: Expr::Const(0),
+                            target: 0x10,
+                        },
                     },
                 ],
             ),
@@ -4157,12 +4164,14 @@ fn statements_of_one_instruction_pair_up_when_a_dropped_copy_shifts_the_rest() {
             0x18,
         ));
         split.push(at(
-            Stmt::Brif {
+            Stmt {
                 at: None,
-                cond: Cond::Cc,
-                lhs: r(53),
-                rhs: r(56),
-                target: 9,
+                kind: StmtKind::Brif {
+                    cond: Cond::Cc,
+                    lhs: r(53),
+                    rhs: r(56),
+                    target: 9,
+                },
             },
             0x1c,
         ));
@@ -4194,12 +4203,14 @@ fn statements_of_one_instruction_pair_up_when_a_dropped_copy_shifts_the_rest() {
             choose.push(at(assign(59, r(56)), 0x2e));
         }
         choose.extend([at(
-            Stmt::Brif {
+            Stmt {
                 at: None,
-                cond: Cond::Eq,
-                lhs: r(52),
-                rhs: r(address),
-                target: 4,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: r(52),
+                    rhs: r(address),
+                    target: 4,
+                },
             },
             0x30,
         )]);
@@ -4221,12 +4232,14 @@ fn statements_of_one_instruction_pair_up_when_a_dropped_copy_shifts_the_rest() {
                 1,
                 vec![
                     assign(65, total.clone()),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Hi,
-                        lhs: r(65),
-                        rhs: Expr::Const(0x200),
-                        target: 9,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Hi,
+                            lhs: r(65),
+                            rhs: Expr::Const(0x200),
+                            target: 9,
+                        },
                     },
                 ],
             ),
@@ -4326,12 +4339,14 @@ fn equations_of_registers_read_later_are_inferred_and_others_are_not_needed() {
             ),
             block(
                 1,
-                vec![Stmt::Brif {
+                vec![Stmt {
                     at: None,
-                    cond: Cond::Eq,
-                    lhs: r(2),
-                    rhs: Expr::Const(0),
-                    target: 2,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: r(2),
+                        rhs: Expr::Const(0),
+                        target: 2,
+                    },
                 }],
             ),
             block(
@@ -4485,12 +4500,7 @@ fn load_of(addr: Expr, width: u8) -> Expr {
 }
 
 fn store_of(addr: Expr, value: Expr, width: u8) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width,
-    }
+    Stmt::store(addr, value, width)
 }
 
 fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
@@ -5105,12 +5115,14 @@ fn registers_equal_across_the_sides_read_as_one_symbol() {
                     assign(3, load(raw_bin(BinOp::Add, r(pointer), r(index)))),
                     store(plus(6, 8), r(3)),
                     assign(index, plus(index, 1)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(index),
-                        rhs: Expr::Const(16),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(index),
+                            rhs: Expr::Const(16),
+                            target: 1,
+                        },
                     },
                 ],
             ),
@@ -5169,12 +5181,14 @@ fn a_load_both_sides_split_differently_compares_its_address_alike() {
                     assign(3, load(at)),
                     store(plus(6, 8), r(3)),
                     assign(6, plus(6, 16)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(3),
-                        rhs: Expr::Const(0),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(3),
+                            rhs: Expr::Const(0),
+                            target: 1,
+                        },
                     },
                 ],
             ),
@@ -5269,18 +5283,15 @@ fn a_partial_write_suggests_an_equation_of_the_bits_it_keeps() {
                 0,
                 vec![
                     partial(r(1)),
-                    Stmt::Store {
+                    Stmt::store(Expr::Const(0x1000), r(14), 4),
+                    Stmt {
                         at: None,
-                        addr: Expr::Const(0x1000),
-                        value: r(14),
-                        width: 4,
-                    },
-                    Stmt::Brif {
-                        at: None,
-                        cond: Cond::Eq,
-                        lhs: r(2),
-                        rhs: Expr::Const(0),
-                        target: 2,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: r(2),
+                            rhs: Expr::Const(0),
+                            target: 2,
+                        },
                     },
                 ],
             ),
@@ -5399,12 +5410,14 @@ fn a_dropped_32_bit_copy_of_a_value_that_fits_keeps_the_loop_equal() {
             tail.push(assign(12, masked(10)));
             tail.push(assign(13, masked(11)));
         }
-        tail.push(Stmt::Brif {
+        tail.push(Stmt {
             at: None,
-            cond: Cond::Ne,
-            lhs: masked(u),
-            rhs: r(9),
-            target: 1,
+            kind: StmtKind::Brif {
+                cond: Cond::Ne,
+                lhs: masked(u),
+                rhs: r(9),
+                target: 1,
+            },
         });
         vec![
             block(
@@ -5444,12 +5457,14 @@ fn a_dropped_32_bit_copy_of_a_value_that_fits_keeps_the_loop_equal() {
                             signed: false,
                         },
                     ),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: raw_bin(BinOp::And, r(11), Expr::Const(1)),
-                        rhs: Expr::Const(0),
-                        target: 5,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: raw_bin(BinOp::And, r(11), Expr::Const(1)),
+                            rhs: Expr::Const(0),
+                            target: 5,
+                        },
                     },
                 ],
             ),
@@ -5468,11 +5483,7 @@ fn a_split_parameter_stored_and_read_back_keeps_the_equations_of_its_halves() {
     // the variable, which the original never reads. The loops' equations of the
     // halves hold on entry only through those relating each half to it.
     let w = |index| Expr::reg(index, 32);
-    let set = |index, width, value| Stmt::Assign {
-        at: None,
-        dest: RegRef { index, width },
-        value,
-    };
+    let set = |index, width, value| Stmt::assign(RegRef { index, width }, value);
     let and = |value| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
     let add = |lhs, rhs| raw_bin(BinOp::Add, lhs, rhs);
     let word = |addr| Expr::Load {
@@ -5480,18 +5491,15 @@ fn a_split_parameter_stored_and_read_back_keeps_the_equations_of_its_halves() {
         width: 4,
         signed: false,
     };
-    let put = |addr, value| Stmt::Store {
+    let put = |addr, value| Stmt::store(addr, value, 4);
+    let until = |lhs, rhs, target| Stmt {
         at: None,
-        addr,
-        value,
-        width: 4,
-    };
-    let until = |lhs, rhs, target| Stmt::Brif {
-        at: None,
-        cond: Cond::Ne,
-        lhs,
-        rhs,
-        target,
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            lhs,
+            rhs,
+            target,
+        },
     };
     let step = raw_bin(BinOp::Mul, w(0), Expr::Const(1_664_525));
     let body = |entry: Vec<Stmt>| {
@@ -5622,12 +5630,14 @@ fn a_pointer_walk_rewritten_to_a_count_is_proved_through_its_step_relation() {
         width: 8,
         signed: false,
     };
-    let exit = |lhs: Expr, rhs: Expr| Stmt::Brif {
+    let exit = |lhs: Expr, rhs: Expr| Stmt {
         at: None,
-        cond: Cond::Ne,
-        lhs,
-        rhs,
-        target: 1,
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            lhs,
+            rhs,
+            target: 1,
+        },
     };
     let start = vec![
         assign(12, Expr::Const(0)),
@@ -5809,26 +5819,20 @@ fn a_result_the_abi_extends_leaves_the_call_extended() {
     if !crate::smt::z3_available("product validation") {
         return;
     }
-    let call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x2000),
-        through: None,
-        convention: Convention::Lp64,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: vec![vlk_ir::ir::CallOutput {
-            register: 0,
-            dest: RegRef {
-                index: 0,
-                width: 64,
-            },
-        }],
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            args: Some(Vec::new()),
+            outputs: vec![vlk_ir::ir::CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: 0,
+                    width: 64,
+                },
+            }],
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Lp64)
+        }),
     };
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];
     let after = vec![block(0, vec![call, ret(sign_extended_word(0))])];
@@ -5858,26 +5862,20 @@ fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
     if !crate::smt::z3_available("product validation") {
         return;
     }
-    let call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: None,
-        through: Some(r(5)),
-        convention: Convention::Lp64,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: vec![vlk_ir::ir::CallOutput {
-            register: 0,
-            dest: RegRef {
-                index: 0,
-                width: 64,
-            },
-        }],
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: Some(0x40),
+        kind: StmtKind::Call(Call {
+            through: Some(r(5)),
+            args: Some(Vec::new()),
+            outputs: vec![vlk_ir::ir::CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: 0,
+                    width: 64,
+                },
+            }],
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Lp64)
+        }),
     };
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];
     let after = vec![block(0, vec![call, ret(sign_extended_word(0))])];
@@ -5909,12 +5907,14 @@ fn a_count_from_an_extended_argument_bounds_the_loop_without_a_mask() {
     if !crate::smt::z3_available("product validation") {
         return;
     }
-    let guard = Stmt::Brif {
+    let guard = Stmt {
         at: None,
-        cond: Cond::Ge,
-        lhs: Expr::Const(0),
-        rhs: r(1),
-        target: 2,
+        kind: StmtKind::Brif {
+            cond: Cond::Ge,
+            lhs: Expr::Const(0),
+            rhs: r(1),
+            target: 2,
+        },
     };
     let fitting = raw_bin(
         BinOp::Add,
@@ -5960,19 +5960,23 @@ fn a_loop_counted_to_an_extended_argument_walks_as_its_pointer_does() {
         width: 8,
         signed: false,
     };
-    let exit = |lhs: Expr, rhs: Expr| Stmt::Brif {
+    let exit = |lhs: Expr, rhs: Expr| Stmt {
         at: None,
-        cond: Cond::Ne,
-        lhs,
-        rhs,
-        target: 2,
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            lhs,
+            rhs,
+            target: 2,
+        },
     };
-    let guard = Stmt::Brif {
+    let guard = Stmt {
         at: None,
-        cond: Cond::Ge,
-        lhs: Expr::Const(0),
-        rhs: r(1),
-        target: 3,
+        kind: StmtKind::Brif {
+            cond: Cond::Ge,
+            lhs: Expr::Const(0),
+            rhs: r(1),
+            target: 3,
+        },
     };
     let start = vec![
         assign(12, Expr::Const(0)),
@@ -6025,7 +6029,7 @@ fn a_loop_counted_to_an_extended_argument_walks_as_its_pointer_does() {
 /// A call of the `SysV` convention leaving its result, in rax, in `dest`.
 fn call_into(dest: u16, args: Option<Vec<Expr>>) -> Stmt {
     let mut call = call_of(Convention::SysV, args);
-    if let Stmt::Call { outputs, .. } = &mut call {
+    if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,
             dest: RegRef {
@@ -6109,12 +6113,14 @@ fn a_register_masked_wider_than_what_it_holds_keeps_within_what_it_holds() {
                 block(0, vec![assign(1, word(load(0x4000, loaded)))]),
                 block(
                     5,
-                    vec![Stmt::Brif {
+                    vec![Stmt {
                         at: None,
-                        cond: Cond::Eq,
-                        lhs: load(0x5000, 8),
-                        rhs: Expr::Const(0),
-                        target: 20,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: load(0x5000, 8),
+                            rhs: Expr::Const(0),
+                            target: 20,
+                        },
                     }],
                 ),
                 block(10, vec![assign(2, word(r(1))), br(30)]),
@@ -6122,12 +6128,14 @@ fn a_register_masked_wider_than_what_it_holds_keeps_within_what_it_holds() {
                 block(
                     30,
                     vec![
-                        Stmt::Brif {
+                        Stmt {
                             at: None,
-                            cond: Cond::Ls,
-                            lhs: r(5),
-                            rhs: raw_bin(BinOp::Add, operand, r(6)),
-                            target: 5,
+                            kind: StmtKind::Brif {
+                                cond: Cond::Ls,
+                                lhs: r(5),
+                                rhs: raw_bin(BinOp::Add, operand, r(6)),
+                                target: 5,
+                            },
                         },
                         ret(Expr::Const(0)),
                     ],
@@ -6200,12 +6208,14 @@ fn masked_loop(entry: Vec<Stmt>, body: Vec<Stmt>, exit: Vec<Stmt>) -> Vec<Block>
         block(0, [entry, vec![br(1)]].concat()),
         block(
             1,
-            vec![Stmt::Brif {
+            vec![Stmt {
                 at: None,
-                cond: Cond::Eq,
-                lhs: load_of(Expr::Const(0x4000), 8),
-                rhs: Expr::Const(0),
-                target: 3,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: load_of(Expr::Const(0x4000), 8),
+                    rhs: Expr::Const(0),
+                    target: 3,
+                },
             }],
         ),
         block(2, [body, vec![br(1)]].concat()),
@@ -6238,12 +6248,14 @@ fn a_counter_a_dropped_mask_read_keeps_within_the_bits_its_writes_set() {
     // another path, is compared after a join; the rewrite drops the copy, as the
     // counter already fits, and keeps the counter in the copy's place.
     let low = |value: Expr| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
-    let until = |address: u64, target: u64| Stmt::Brif {
+    let until = |address: u64, target: u64| Stmt {
         at: None,
-        cond: Cond::Eq,
-        lhs: load_of(Expr::Const(address), 8),
-        rhs: Expr::Const(0),
-        target,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: load_of(Expr::Const(address), 8),
+            rhs: Expr::Const(0),
+            target,
+        },
     };
     let function = |copy: u16, ending: Vec<Stmt>| {
         vec![
@@ -6261,12 +6273,14 @@ fn a_counter_a_dropped_mask_read_keeps_within_the_bits_its_writes_set() {
             block(
                 5,
                 vec![
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Cc,
-                        lhs: r(2),
-                        rhs: r(copy),
-                        target: 6,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Cc,
+                            lhs: r(2),
+                            rhs: r(copy),
+                            target: 6,
+                        },
                     },
                     ret(Expr::Const(0)),
                 ],
@@ -6354,12 +6368,14 @@ fn a_pointer_loop_counted_by_its_trip_count_leaves_where_it_did() {
                 vec![
                     assign(base, load_of(plus(1, 8), 8)),
                     assign(n, load_of(plus(1, 16), 8)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Eq,
-                        lhs: r(n),
-                        rhs: Expr::Const(0),
-                        target: 3,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: r(n),
+                            rhs: Expr::Const(0),
+                            target: 3,
+                        },
                     },
                 ],
             ),
@@ -6369,12 +6385,14 @@ fn a_pointer_loop_counted_by_its_trip_count_leaves_where_it_did() {
                 3,
                 vec![
                     assign(1, load_of(r(1), 8)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(1),
-                        rhs: Expr::Const(0),
-                        target: 0,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(1),
+                            rhs: Expr::Const(0),
+                            target: 0,
+                        },
                     },
                 ],
             ),
@@ -6397,12 +6415,14 @@ fn a_pointer_loop_counted_by_its_trip_count_leaves_where_it_did() {
         vec![
             element(r(p)),
             assign(p, plus(p, 16)),
-            Stmt::Brif {
+            Stmt {
                 at: None,
-                cond: Cond::Ne,
-                lhs: r(p),
-                rhs: r(end),
-                target: 2,
+                kind: StmtKind::Brif {
+                    cond: Cond::Ne,
+                    lhs: r(p),
+                    rhs: r(end),
+                    target: 2,
+                },
             },
         ],
     );
@@ -6424,12 +6444,14 @@ fn a_pointer_loop_counted_by_its_trip_count_leaves_where_it_did() {
                 raw_bin(BinOp::Shl, r(i), Expr::Const(4)),
             )),
             assign(i, plus(i, 1)),
-            Stmt::Brif {
+            Stmt {
                 at: None,
-                cond: Cond::Ne,
-                lhs: r(i),
-                rhs: count,
-                target: 2,
+                kind: StmtKind::Brif {
+                    cond: Cond::Ne,
+                    lhs: r(i),
+                    rhs: count,
+                    target: 2,
+                },
             },
         ],
     );
@@ -6455,12 +6477,14 @@ fn an_unmodeled_operation_in_a_store_or_branch_is_one_function_on_both_sides() {
             vec![r(1), value],
         )
     };
-    let branch = |value: Expr| Stmt::Brif {
+    let branch = |value: Expr| Stmt {
         at: None,
-        cond: Cond::Eq,
-        lhs: crc(value),
-        rhs: Expr::Const(0),
-        target: 2,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: crc(value),
+            rhs: Expr::Const(0),
+            target: 2,
+        },
     };
     let function = |copy: Expr, value: Expr| {
         vec![
@@ -6491,7 +6515,11 @@ fn a_call_that_throws_goes_on_in_its_landing_pad() {
     }
     let throwing = |saved: u16, value: u64, pad: Expr| {
         let mut call = call();
-        if let Stmt::Call { at, .. } = &mut call {
+        if let Stmt {
+            at,
+            kind: StmtKind::Call(_),
+        } = &mut call
+        {
             *at = Some(0x10);
         }
         vec![
@@ -6520,6 +6548,31 @@ fn a_call_that_throws_goes_on_in_its_landing_pad() {
         unwinding(throwing(3, 5, exception.clone()), throwing(3, 5, exception)),
         Verdict::Proved
     );
+    // A register the call changes holds nothing to rely on in the pad, unless the
+    // pad sets it before it goes on where the call does.
+    let joining = |set: bool, read: Expr| {
+        let mut call = call();
+        if let Stmt {
+            at,
+            kind: StmtKind::Call(_),
+        } = &mut call
+        {
+            *at = Some(0x10);
+        }
+        let setting = set.then(|| assign(2, Expr::Const(7)));
+        vec![
+            block(0, vec![call, br(0x60)]),
+            block(0x40, setting.into_iter().chain([br(0x60)]).collect()),
+            block(
+                0x60,
+                vec![assign(1, read), store(Expr::Const(0x4000), r(1)), ret(r(1))],
+            ),
+        ]
+    };
+    let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    let joined = |set| unwinding(joining(set, r(2)), joining(set, undefined()));
+    assert_eq!(joined(false), Verdict::Proved);
+    assert!(not_proved(&joined(true)));
     // A pad outside the blocks leaves the application unchecked.
     let mut outside = application(throwing(3, 5, r(3)), throwing(3, 5, r(3)));
     outside.landing_pads = vec![(0x80, vec![(0, 0x20)])];
@@ -6541,8 +6594,9 @@ fn a_landing_pad_starts_with_the_arguments_pushed_for_the_call_taken_off() {
     let moves = |by: i64| assign(4, raw_bin(BinOp::Add, r(4), Expr::Const(by as u64)));
     let invoke = |pushed: u64| {
         let mut call = call();
-        if let Stmt::Call {
-            at, pushed_args, ..
+        if let Stmt {
+            at,
+            kind: StmtKind::Call(Call { pushed_args, .. }),
         } = &mut call
         {
             *at = Some(0x10);
@@ -6579,7 +6633,7 @@ fn a_landing_pad_starts_with_the_arguments_pushed_for_the_call_taken_off() {
                 store(plus(4, -0x30), r(3)),
                 {
                     let mut settled = invoke(0);
-                    if let Stmt::Call { stack_depth, .. } = &mut settled {
+                    if let StmtKind::Call(Call { stack_depth, .. }) = &mut settled.kind {
                         *stack_depth = 0x30;
                     }
                     settled
@@ -6694,12 +6748,14 @@ fn vector_data_loaded_before_a_branch_is_no_float_argument_of_a_call_past_it() {
                         assign(high_half, load_of(plus(5, high), 8)),
                         store(Expr::Const(0x9000), r(low_register)),
                         store(Expr::Const(0x9008), r(high_half)),
-                        Stmt::Brif {
+                        Stmt {
                             at: None,
-                            cond: Cond::Eq,
-                            lhs: r(1),
-                            rhs: Expr::Const(0),
-                            target: 0x20,
+                            kind: StmtKind::Brif {
+                                cond: Cond::Eq,
+                                lhs: r(1),
+                                rhs: Expr::Const(0),
+                                target: 0x20,
+                            },
                         },
                     ],
                 ),
@@ -6742,11 +6798,11 @@ fn a_result_address_register_the_call_names_or_goes_through_is_no_unnamed_read()
                 vec![r(0), r(register)]
             }),
         );
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             through: by,
             target,
             ..
-        } = &mut call
+        }) = &mut call.kind
             && through
         {
             *by = Some(r(register));
@@ -6817,7 +6873,7 @@ fn a_slot_a_callee_of_unknown_arguments_may_read_leaves_the_application_unchecke
     };
     let unknown = || {
         let mut call = aapcs_call();
-        if let Stmt::Call { args, .. } = &mut call {
+        if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
             *args = None;
         }
         call
@@ -6899,7 +6955,7 @@ fn a_callee_writes_the_slots_the_original_has_below_its_stack_pointer() {
     };
     let settled = |stored: i64| {
         let mut call = call();
-        if let Stmt::Call { stack_depth, .. } = &mut call {
+        if let StmtKind::Call(Call { stack_depth, .. }) = &mut call.kind {
             *stack_depth = 32;
         }
         vec![block(
@@ -6915,7 +6971,7 @@ fn a_callee_writes_the_slots_the_original_has_below_its_stack_pointer() {
     // The frame bases place the stack pointer at the call where the stack offsets the
     // memory both sides share takes are not followed, as with exclusive accesses.
     let mut deep = call();
-    if let Stmt::Call { stack_depth, .. } = &mut deep {
+    if let StmtKind::Call(Call { stack_depth, .. }) = &mut deep.kind {
         *stack_depth = 32;
     }
     let promoted = vec![block(0, vec![deep, ret(r(3))])];
@@ -6959,12 +7015,7 @@ fn the_private_frame_is_slots_where_every_access_is_one_whole() {
         width: 4,
         signed: true,
     };
-    let narrow = Stmt::Store {
-        at: None,
-        addr: plus(4, 8),
-        value: r(3),
-        width: 4,
-    };
+    let narrow = Stmt::store(plus(4, 8), r(3), 4);
     let function = vec![entered(), narrow.clone(), ret(signed)];
     let apart = separated(function.clone(), function).expect("slots");
     let register = apart.separated.as_ref().expect("slots").slots[0].register;
@@ -6979,14 +7030,13 @@ fn the_private_frame_is_slots_where_every_access_is_one_whole() {
     assert_eq!(
         apart.before[0].stmts[1..],
         [
-            Stmt::Assign {
-                at: None,
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: register,
                     width: 32
                 },
-                value: r(3)
-            },
+                r(3)
+            ),
             ret(Expr::SignExtend {
                 value: Box::new(Expr::reg(register, 32)),
                 width: 4
@@ -7083,12 +7133,14 @@ fn checked_with_paired_blocks(before: &[Block], after: &[Block]) -> Option<Verdi
 }
 
 fn when(cond: Cond, lhs: Expr, rhs: u64, target: u64) -> Stmt {
-    Stmt::Brif {
+    Stmt {
         at: None,
-        cond,
-        lhs,
-        rhs: Expr::Const(rhs),
-        target,
+        kind: StmtKind::Brif {
+            cond,
+            lhs,
+            rhs: Expr::Const(rhs),
+            target,
+        },
     }
 }
 
@@ -7160,12 +7212,14 @@ fn a_branch_is_left_out_by_what_another_register_was_set_to_before_a_loop() {
             block(0, vec![assign(5, plus(2, apart)), br(0x10)]),
             block(
                 0x10,
-                vec![Stmt::Brif {
+                vec![Stmt {
                     at: None,
-                    cond: limit,
-                    lhs: r(5),
-                    rhs: r(6),
-                    target: 0x50,
+                    kind: StmtKind::Brif {
+                        cond: limit,
+                        lhs: r(5),
+                        rhs: r(6),
+                        target: 0x50,
+                    },
                 }],
             ),
             block(0x20, vec![branch]),
@@ -7376,11 +7430,14 @@ fn a_branch_left_out_goes_the_way_the_rewritten_side_does() {
         vec![
             block(
                 0,
-                vec![Stmt::Switch {
+                vec![Stmt {
                     at: None,
-                    index,
-                    cases: vec![(1, 0x10), (3, 0x20)],
-                    default: Some(0x30),
+                    kind: StmtKind::Switch {
+                        index,
+                        cases: vec![(1, 0x10), (3, 0x20)],
+                        default: Some(0x30),
+                        open: false,
+                    },
                 }],
             ),
             never[1].clone(),
@@ -7408,11 +7465,14 @@ fn a_switch_loses_only_a_default_no_index_takes() {
         vec![
             block(
                 0,
-                vec![Stmt::Switch {
+                vec![Stmt {
                     at: None,
-                    index,
-                    cases: vec![(0, 0x10), (1, 0x20)],
-                    default,
+                    kind: StmtKind::Switch {
+                        index,
+                        cases: vec![(0, 0x10), (1, 0x20)],
+                        default,
+                        open: false,
+                    },
                 }],
             ),
             block(0x10, vec![ret(r(3))]),
@@ -7632,15 +7692,10 @@ fn a_go_callee_leaves_what_its_abi_keeps_of_the_caller_stack() {
         };
         let slot = raw_bin(BinOp::Add, r(sp), Expr::Const(offset as u64));
         let mut calling = call_of(callee, Some(Vec::new()));
-        if let Stmt::Call { argument_bytes, .. } = &mut calling {
+        if let StmtKind::Call(Call { argument_bytes, .. }) = &mut calling.kind {
             *argument_bytes = bytes;
         }
-        let store = Stmt::Store {
-            at: None,
-            addr: slot.clone(),
-            value: Expr::Const(7),
-            width: 8,
-        };
+        let store = Stmt::store(slot.clone(), Expr::Const(7), 8);
         let load = Expr::Load {
             addr: Box::new(slot),
             width: 8,
@@ -7682,18 +7737,20 @@ fn a_frame_pointer_kept_across_a_loop_reads_as_the_settled_stack_pointer() {
     // through it; settled, the call takes it from the stack pointer.
     let looped = |argument: Expr, depth: u64| {
         let mut call = call_of(Convention::SysV, Some(vec![argument]));
-        if let Stmt::Call { stack_depth, .. } = &mut call {
+        if let StmtKind::Call(Call { stack_depth, .. }) = &mut call.kind {
             *stack_depth = depth;
         }
         vec![
             call,
             assign(1, plus(1, 1)),
-            Stmt::Brif {
+            Stmt {
                 at: None,
-                cond: Cond::Ne,
-                lhs: r(1),
-                rhs: Expr::Const(10),
-                target: 0x1010,
+                kind: StmtKind::Brif {
+                    cond: Cond::Ne,
+                    lhs: r(1),
+                    rhs: Expr::Const(10),
+                    target: 0x1010,
+                },
             },
         ]
     };
@@ -7846,12 +7903,14 @@ fn a_model_run_on_from_its_edge_drops_what_the_queries_would_and_asks_fewer() {
         vec![
             block(
                 0,
-                vec![Stmt::Brif {
+                vec![Stmt {
                     at: None,
-                    cond: Cond::Ne,
-                    lhs: r(5),
-                    rhs: Expr::Const(0x1234_5678_9abc),
-                    target: 0x40,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Ne,
+                        lhs: r(5),
+                        rhs: Expr::Const(0x1234_5678_9abc),
+                        target: 0x40,
+                    },
                 }],
             ),
             block(0x10, vec![assign(1, step), br(0x20)]),
@@ -7867,12 +7926,14 @@ fn a_model_run_on_from_its_edge_drops_what_the_queries_would_and_asks_fewer() {
                 0x30,
                 vec![
                     assign(4, raw_bin(BinOp::Sub, r(4), Expr::Const(1))),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(4),
-                        rhs: Expr::Const(0),
-                        target: 0x10,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(4),
+                            rhs: Expr::Const(0),
+                            target: 0x10,
+                        },
                     },
                 ],
             ),
@@ -7939,12 +8000,14 @@ fn the_stack_pointer_keeps_its_entry_alignment_in_every_block() {
                 vec![
                     assign(1, address),
                     assign(2, plus(2, -1)),
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Ne,
-                        lhs: r(2),
-                        rhs: Expr::Const(0),
-                        target: 0x10,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: r(2),
+                            rhs: Expr::Const(0),
+                            target: 0x10,
+                        },
                     },
                 ],
             ),
@@ -8006,7 +8069,7 @@ fn a_run_with_overlapping_pointers_breaks_what_holds_only_while_they_are_apart()
 fn a_run_follows_a_call_whose_result_the_rewrite_takes_into_another_register() {
     let calling = |dest: u16| {
         let mut calling = call();
-        if let Stmt::Call { outputs, .. } = &mut calling {
+        if let StmtKind::Call(Call { outputs, .. }) = &mut calling.kind {
             *outputs = vec![vlk_ir::ir::CallOutput {
                 register: 0,
                 dest: RegRef {
@@ -8029,7 +8092,7 @@ fn a_run_follows_a_call_whose_result_the_rewrite_takes_into_another_register() {
     let broken = samples::broken(&application, &[(r(10), r(11)), (r(10), Expr::Const(5))]);
     assert_eq!(broken[1], BTreeSet::from([1]));
     let mut moved = blocks(10);
-    if let Stmt::Call { outputs, .. } = &mut moved[0].stmts[0] {
+    if let StmtKind::Call(Call { outputs, .. }) = &mut moved[0].stmts[0].kind {
         outputs[0].register = 1;
     }
     assert!(!samples::runnable(&super::Application {
@@ -8047,12 +8110,14 @@ fn a_model_breaking_an_invariant_of_its_source_is_run_no_farther() {
             block(
                 1,
                 vec![
-                    Stmt::Brif {
+                    Stmt {
                         at: None,
-                        cond: Cond::Eq,
-                        lhs: r(x),
-                        rhs: Expr::Const(0),
-                        target: 1,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: r(x),
+                            rhs: Expr::Const(0),
+                            target: 1,
+                        },
                     },
                     ret(r(x)),
                 ],
@@ -8097,12 +8162,14 @@ fn the_pointers_of_overlapping_starts_are_those_any_block_reads_memory_through()
             0,
             vec![
                 assign(5, r(1)),
-                Stmt::Brif {
+                Stmt {
                     at: None,
-                    cond: Cond::Eq,
-                    lhs: r(3),
-                    rhs: Expr::Const(0),
-                    target: 2,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: r(3),
+                        rhs: Expr::Const(0),
+                        target: 2,
+                    },
                 },
             ],
         ),
@@ -8172,8 +8239,6 @@ fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assump
         }
     };
     let checked = |application: &Application| check(application, 50_000_000, 1_000_000_000);
-    let assumption = "callee-save slots are not addressable: no address the function \
-                      computes from its frame or hands out reaches them";
     let through = Expr::Load {
         addr: Box::new(r(10)),
         width: 8,
@@ -8190,7 +8255,7 @@ fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assump
         vec![escape(), body(), assign(0, through)],
     );
     assert_eq!(checked(&removed), Verdict::Proved);
-    assert!(removed.assumptions().contains(&assumption));
+    assert!(assumed(&removed).contains(&Assumption::UnaddressedSaves));
     // A read of the slot through a frame base is still found.
     assert_eq!(
         checked(&application(
@@ -8317,8 +8382,6 @@ fn an_undefined_value_a_statement_hands_on_is_compared_as_an_assigned_one() {
             Expr::Const(1),
         )
     };
-    let unchecked =
-        Verdict::Unchecked("a statement other than an assignment hands on an undefined value");
     let checked = |before: Vec<Stmt>, after: Vec<Stmt>| {
         check(
             &application(vec![block(0, before)], vec![block(0, after)]),
@@ -8342,18 +8405,16 @@ fn an_undefined_value_a_statement_hands_on_is_compared_as_an_assigned_one() {
         ),
         Verdict::Proved
     );
-    assert_eq!(
-        checked(
-            copied(low(undefined())),
-            stored(plus(1, 16), low(undefined()))
-        ),
-        unchecked
+    let elsewhere = checked(
+        copied(low(undefined())),
+        stored(plus(1, 16), low(undefined())),
     );
+    assert!(matches!(elsewhere, Verdict::Unsure { .. }), "{elsewhere:?}");
     // A value the function computes is no undefined one.
-    assert_eq!(
-        checked(stored(at(), low(r(2))), stored(at(), low(undefined()))),
-        unchecked
-    );
+    assert!(not_proved(&checked(
+        stored(at(), low(r(2))),
+        stored(at(), low(undefined()))
+    )));
     // What a call leaves in a register it changes is.
     let call = || call_of(Convention::SysV, Some(Vec::new()));
     let after_call = |value: Expr| [vec![call()], stored(at(), value)].concat();
@@ -8361,26 +8422,27 @@ fn an_undefined_value_a_statement_hands_on_is_compared_as_an_assigned_one() {
         checked(after_call(low(r(1))), after_call(low(undefined()))),
         Verdict::Proved
     );
-    assert_eq!(
-        checked(after_call(low(r(3))), after_call(low(undefined()))),
-        unchecked
-    );
+    assert!(not_proved(&checked(
+        after_call(low(r(3))),
+        after_call(low(undefined()))
+    )));
 }
 
 #[test]
 fn a_removed_store_is_followed_past_atomic_accesses_elsewhere() {
-    let atomic = |addr: Expr, output: u16| Stmt::Machine {
-        at: None,
-        instruction: vlk_ir::ir::MachineInstruction::Atomic {
-            op: vlk_ir::ir::AtomicOp::Add,
-            width: 4,
-            ordering: vlk_ir::ir::Ordering::SeqCst,
-        },
-        inputs: vec![addr, Expr::Const(1)],
-        outputs: vec![vlk_ir::ir::RegRef {
-            index: output,
-            width: 32,
-        }],
+    let atomic = |addr: Expr, output: u16| {
+        Stmt::machine(
+            vlk_ir::ir::MachineInstruction::Atomic {
+                op: vlk_ir::ir::AtomicOp::Add,
+                width: 4,
+                ordering: vlk_ir::ir::Ordering::SeqCst,
+            },
+            vec![addr, Expr::Const(1)],
+            vec![vlk_ir::ir::RegRef {
+                index: output,
+                width: 32,
+            }],
+        )
     };
     let checked = |between: Stmt| {
         let kept = vec![assign(3, plus(1, 1)), between];
@@ -8397,9 +8459,10 @@ fn a_removed_store_is_followed_past_atomic_accesses_elsewhere() {
         };
         super::dead_stores::check(&application)
     };
-    assert_eq!(checked(atomic(r(1), 0)), Some(Ok(())));
-    assert_eq!(checked(atomic(Expr::Const(0x5000), 0)), Some(Ok(())));
-    assert_eq!(checked(atomic(plus(4, 16), 0)), Some(Ok(())));
+    let dropped = || Some(Ok(BTreeSet::from([Assumption::UnaddressedSaves])));
+    assert_eq!(checked(atomic(r(1), 0)), dropped());
+    assert_eq!(checked(atomic(Expr::Const(0x5000), 0)), dropped());
+    assert_eq!(checked(atomic(plus(4, 16), 0)), dropped());
     for past in [8, 12, 4, 1] {
         assert_eq!(
             checked(atomic(plus(4, past), 0)),
@@ -8407,12 +8470,11 @@ fn a_removed_store_is_followed_past_atomic_accesses_elsewhere() {
             "at {past}"
         );
     }
-    let cleared = Stmt::Machine {
-        at: None,
-        instruction: vlk_ir::ir::MachineInstruction::ArmCacheZero,
-        inputs: vec![r(1)],
-        outputs: Vec::new(),
-    };
+    let cleared = Stmt::machine(
+        vlk_ir::ir::MachineInstruction::ArmCacheZero,
+        vec![r(1)],
+        Vec::new(),
+    );
     assert_eq!(
         checked(cleared),
         Some(Err(
@@ -8425,28 +8487,32 @@ fn a_removed_store_is_followed_past_atomic_accesses_elsewhere() {
 fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
     let unknown = |pushed: u64, bytes: Option<u32>| {
         let mut call = call_of(Convention::SysV, None);
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             pushed_args,
             argument_bytes,
             ..
-        } = &mut call
+        }) = &mut call.kind
         {
             (*pushed_args, *argument_bytes) = (pushed, bytes);
         }
         call
     };
     let slot = || plus(4, 8);
-    let named = std::cell::RefCell::new(Vec::new());
+    let named = std::cell::RefCell::new(BTreeSet::new());
     let checked = |convention, before: Vec<Block>, after: Vec<Block>| {
         let application = Application {
             convention,
             ..framed(before, after)
         };
-        let assumed: Vec<&str> = application
-            .assumptions()
-            .into_iter()
-            .filter(|assumption| assumption.starts_with("a callee of unknown arguments takes no"))
-            .collect();
+        let mut assumed = assumed(&application);
+        assumed.retain(|assumption| {
+            matches!(
+                assumption,
+                Assumption::UnpassedSaves
+                    | Assumption::UnpassedFramePointer
+                    | Assumption::UnpassedReturnAddress
+            )
+        });
         let verdict = check(&application, 50_000_000, 1_000_000_000);
         named.replace(assumed.clone());
         (verdict == Verdict::Proved, !assumed.is_empty())
@@ -8462,33 +8528,28 @@ fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
     };
     let plain = || vec![unknown(0, None)];
     assert_eq!(saving(Convention::SysV, 3, plain()), (true, true));
-    assert_eq!(
-        named.take(),
-        ["a callee of unknown arguments takes no saved register as a stack argument"]
-    );
+    assert_eq!(named.take(), BTreeSet::from([Assumption::UnpassedSaves]));
     assert_eq!(saving(Convention::SysV, 3, vec![call()]), (true, false));
 
     // Neither the return address nor Go's frame pointer carries an argument.
     for (convention, register, what) in [
-        (Convention::Aapcs64, 30, "return address"),
-        (Convention::GoArm64, 30, "return address"),
+        (Convention::Aapcs64, 30, Assumption::UnpassedReturnAddress),
+        (Convention::GoArm64, 30, Assumption::UnpassedReturnAddress),
         (
             Convention::Lp64,
             vlk_arch::arch::riscv64::RA,
-            "return address",
+            Assumption::UnpassedReturnAddress,
         ),
-        (Convention::GoAmd64, 5, "Go frame pointer"),
-        (Convention::GoAbi0, 5, "Go frame pointer"),
-        (Convention::GoArm64, 29, "Go frame pointer"),
+        (Convention::GoAmd64, 5, Assumption::UnpassedFramePointer),
+        (Convention::GoAbi0, 5, Assumption::UnpassedFramePointer),
+        (Convention::GoArm64, 29, Assumption::UnpassedFramePointer),
     ] {
         assert_eq!(
             saving(convention, register, plain()),
             (true, true),
             "{convention:?} r{register}"
         );
-        let text =
-            format!("a callee of unknown arguments takes no saved {what} as a stack argument");
-        assert_eq!(named.take(), [text]);
+        assert_eq!(named.take(), BTreeSet::from([what]));
         let read = [vec![assign(1, frame_load(8))], plain()].concat();
         assert!(!saving(convention, register, read).0);
         let changed = [vec![store(slot(), r(1))], plain()].concat();
@@ -8652,11 +8713,10 @@ fn a_push_of_a_register_entering_with_nothing_may_go_whatever_reads_its_slot() {
     };
     let cleared = vec![assign(0, Expr::Const(0)), unknown()];
     assert_eq!(checked(cleared.clone()), Verdict::Proved);
-    let assumption = "a scratch register that carries no argument has no meaningful value on entry";
     let pushed = framed_unfollowed(function(true, cleared.clone()), function(false, cleared));
-    assert!(pushed.assumptions().contains(&assumption));
+    assert!(assumed(&pushed).contains(&Assumption::MeaninglessScratch));
     let kept = framed_unfollowed(function(true, vec![]), function(true, vec![]));
-    assert!(!kept.assumptions().contains(&assumption));
+    assert!(!assumed(&kept).contains(&Assumption::MeaninglessScratch));
     // rax read again, here by the call, holds what the slot held.
     assert_eq!(
         checked(vec![unknown()]),
@@ -8758,7 +8818,11 @@ fn a_long_function_with_a_split_variable_is_checked_block_by_block() {
 #[test]
 fn a_removed_store_is_followed_into_the_landing_pads_its_calls_unwind_into() {
     let mut call = call_of(Convention::SysV, Some(Vec::new()));
-    if let Stmt::Call { at, .. } = &mut call {
+    if let Stmt {
+        at,
+        kind: StmtKind::Call(_),
+    } = &mut call
+    {
         *at = Some(0x10);
     }
     let function = |stored: bool, before_call: Vec<Stmt>, pad: Vec<Stmt>| {
@@ -8801,7 +8865,11 @@ fn a_removed_store_is_followed_into_the_landing_pads_its_calls_unwind_into() {
 #[test]
 fn a_save_may_go_from_a_frame_that_escapes_where_the_landing_pads_leave_its_slot() {
     let mut call = call_of(Convention::SysV, Some(vec![plus(4, 16)]));
-    if let Stmt::Call { at, .. } = &mut call {
+    if let Stmt {
+        at,
+        kind: StmtKind::Call(_),
+    } = &mut call
+    {
         *at = Some(0x10);
     }
     let (saved, reload) = (store(plus(4, 8), r(3)), assign(3, frame_load(8)));
@@ -8815,7 +8883,10 @@ fn a_save_may_go_from_a_frame_that_escapes_where_the_landing_pads_leave_its_slot
         let mut application = framed_unfollowed(before, after);
         application.landing_pads = vec![(0x40, vec![(0, 0x20)])];
         let verdict = check(&application, 50_000_000, 1_000_000_000);
-        (verdict, application.assumptions().len())
+        (
+            verdict,
+            assumed(&application).contains(&Assumption::UnaddressedSaves),
+        )
     };
     let entered = |stmts: Vec<Stmt>| [vec![assign(4, plus(4, -32))], stmts].concat();
     let unwinding = |pad: Vec<Stmt>| {
@@ -8827,7 +8898,7 @@ fn a_save_may_go_from_a_frame_that_escapes_where_the_landing_pads_leave_its_slot
     };
     assert_eq!(
         checked(unwinding(vec![assign(0, Expr::Const(0))])),
-        (Verdict::Proved, 1)
+        (Verdict::Proved, true)
     );
     assert_eq!(
         checked(unwinding(vec![assign(0, frame_load(8))])).0,
@@ -8840,16 +8911,7 @@ fn a_save_may_go_from_a_frame_that_escapes_where_the_landing_pads_leave_its_slot
             0x20,
             [vec![saved.clone(), reload.clone()], leave()].concat(),
         ),
-        block(
-            0x40,
-            vec![
-                body.clone(),
-                Stmt::Br {
-                    at: None,
-                    target: Some(0x20),
-                },
-            ],
-        ),
+        block(0x40, vec![body.clone(), Stmt::branch(0x20)]),
     ];
     assert_eq!(
         checked(store_after_pad).0,
@@ -8863,8 +8925,9 @@ fn a_landing_pad_finds_the_removed_store_past_the_arguments_pushed_for_the_call(
     // without: its stack pointer is 8 above the one at the call, so its slot 0
     // is the call's slot 8.
     let mut call = call_of(Convention::SysV, Some(Vec::new()));
-    if let Stmt::Call {
-        at, pushed_args, ..
+    if let Stmt {
+        at,
+        kind: StmtKind::Call(Call { pushed_args, .. }),
     } = &mut call
     {
         *at = Some(0x10);
@@ -8904,7 +8967,11 @@ fn a_scratch_register_holding_a_frame_address_is_not_read_in_a_landing_pad() {
     // normal return; unwinding gives no such promise for a register the caller does
     // not keep.
     let mut call = call_of(Convention::SysV, Some(Vec::new()));
-    if let Stmt::Call { at, clobbers, .. } = &mut call {
+    if let Stmt {
+        at,
+        kind: StmtKind::Call(Call { clobbers, .. }),
+    } = &mut call
+    {
         *at = Some(0x10);
         *clobbers = Some(vlk_types::types::Registers::default());
     }
@@ -8952,12 +9019,14 @@ fn entered_for_one_value(value: u64, step: Expr, result: Expr) -> Vec<Block> {
             0,
             vec![
                 assign(6, r(1)),
-                Stmt::Brif {
+                Stmt {
                     at: None,
-                    cond: Cond::Ne,
-                    lhs: r(1),
-                    rhs: Expr::Const(value),
-                    target: 0x30,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Ne,
+                        lhs: r(1),
+                        rhs: Expr::Const(value),
+                        target: 0x30,
+                    },
                 },
             ],
         ),
@@ -8966,12 +9035,14 @@ fn entered_for_one_value(value: u64, step: Expr, result: Expr) -> Vec<Block> {
             vec![
                 assign(2, step),
                 assign(4, plus(4, -1)),
-                Stmt::Brif {
+                Stmt {
                     at: None,
-                    cond: Cond::Ne,
-                    lhs: r(4),
-                    rhs: Expr::Const(0),
-                    target: 0x10,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Ne,
+                        lhs: r(4),
+                        rhs: Expr::Const(0),
+                        target: 0x10,
+                    },
                 },
             ],
         ),
@@ -9063,12 +9134,14 @@ fn a_register_dead_past_its_copy_still_relates_what_it_set() {
     // The end of a pointer walk is computed from r10, a 32-bit copy of r3, and the
     // rewritten loop counts to a bound computed from r3: no block enters with r10 to be
     // read, yet the two bounds agree only as r10 holds the low half of r3.
-    let exit = |lhs: Expr, rhs: Expr| Stmt::Brif {
+    let exit = |lhs: Expr, rhs: Expr| Stmt {
         at: None,
-        cond: Cond::Ne,
-        lhs,
-        rhs,
-        target: 2,
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            lhs,
+            rhs,
+            target: 2,
+        },
     };
     let low = |value: Expr| Expr::SignExtend {
         value: Box::new(value),
@@ -9076,14 +9149,13 @@ fn a_register_dead_past_its_copy_still_relates_what_it_set() {
     };
     let shifted = |by: u64| raw_bin(BinOp::Shl, low(Expr::reg(10, 32)), Expr::Const(by));
     let entry = vec![
-        Stmt::Assign {
-            at: None,
-            dest: RegRef {
+        Stmt::assign(
+            RegRef {
                 index: 10,
                 width: 32,
             },
-            value: r(3),
-        },
+            r(3),
+        ),
         assign(11, plus(2, 16)),
         assign(
             12,
@@ -9099,12 +9171,14 @@ fn a_register_dead_past_its_copy_still_relates_what_it_set() {
         vec![
             block(
                 0,
-                vec![Stmt::Brif {
+                vec![Stmt {
                     at: None,
-                    cond: Cond::Le,
-                    lhs: r(3),
-                    rhs: Expr::Const(0),
-                    target: 4,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Le,
+                        lhs: r(3),
+                        rhs: Expr::Const(0),
+                        target: 4,
+                    },
                 }],
             ),
             block(1, entry),
@@ -9361,7 +9435,13 @@ fn a_store_that_joins_narrower_ones_is_checked_as_those() {
     }
     let checked = |old: Vec<Stmt>, new: Vec<Stmt>, big_endian: bool| {
         let side = |mut stmts: Vec<Stmt>| {
-            if !matches!(stmts.last(), Some(Stmt::Ret { .. })) {
+            if !matches!(
+                stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
+            ) {
                 stmts.push(ret(Expr::Const(0)));
             }
             vec![block(0, stmts)]
@@ -9512,7 +9592,7 @@ fn an_output_a_call_loses_is_read_by_nothing_after_it() {
     }
     let called = |registers: &[u16]| {
         let mut call = call();
-        if let Stmt::Call { outputs, .. } = &mut call {
+        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
             *outputs = registers
                 .iter()
                 .map(|&register| vlk_ir::ir::CallOutput {
@@ -9603,11 +9683,11 @@ fn a_lost_output_the_callee_preserves_is_what_its_register_held() {
     let checked = |clobbers: &[u16], returned: Expr| {
         let side = |registers: &[(u16, u16)], value: Expr| {
             let mut stmt = call();
-            if let Stmt::Call {
+            if let StmtKind::Call(Call {
                 outputs,
                 clobbers: changed,
                 ..
-            } = &mut stmt
+            }) = &mut stmt.kind
             {
                 *changed = Some(clobbers.iter().copied().collect());
                 *outputs = registers
@@ -9645,7 +9725,8 @@ fn a_lost_output_the_callee_preserves_is_what_its_register_held() {
 fn checked_keeping(application: &Application, kept: &std::sync::Arc<Kept>) -> (Verdict, usize) {
     let replies: std::sync::Arc<dyn super::super::Replies> = kept.clone();
     let limits = (50_000_000, 1_000_000_000);
-    let (verdict, stats) = check_measured(application, limits.0, limits.1, None, Some(&replies));
+    let Check { verdict, stats, .. } =
+        check_measured(application, limits.0, limits.1, None, Some(&replies));
     (verdict, stats.queries.iter().sum())
 }
 
@@ -9807,12 +9888,14 @@ fn an_application_proved_in_a_later_model_is_tried_in_it_first() {
     // between them a loop that no sample enters, so that its equations take rounds to find.
     const VALUE: u64 = 0x1234_5678_9abc;
     let looped = |saved: Vec<Stmt>, [step, known, result]: [Expr; 3]| {
-        let past = |target, lhs, value| Stmt::Brif {
+        let past = |target, lhs, value| Stmt {
             at: None,
-            cond: Cond::Ne,
-            lhs,
-            rhs: Expr::Const(value),
-            target,
+            kind: StmtKind::Brif {
+                cond: Cond::Ne,
+                lhs,
+                rhs: Expr::Const(value),
+                target,
+            },
         };
         let mut first = vec![assign(4, plus(4, -32))];
         first.extend(saved);
@@ -9889,13 +9972,102 @@ fn an_entry_alignment_the_convention_does_not_promise_is_counted() {
                 .map(|(residue, modulus)| (4, EntryAlignment { residue, modulus })),
             ..application(blocks.clone(), blocks)
         };
-        application.assumptions().iter().any(|assumption| {
-            assumption.starts_with("a function that rounds its stack pointer works the same")
-        })
+        assumed(&application).contains(&Assumption::AnyAlignment)
     };
     assert!(counted(Convention::Cdecl, Some((12, 16))));
     assert!(!counted(Convention::Cdecl, Some((0, 4))));
     assert!(!counted(Convention::Cdecl, None));
     assert!(!counted(Convention::SysV, Some((8, 16))));
     assert!(!counted(Convention::SysV, Some((0, 16))));
+}
+
+#[test]
+fn a_register_that_does_not_come_back_is_compared_at_the_return() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let function =
+        |register: u16, value: Expr| vec![block(0, vec![assign(register, value), ret(r(0))])];
+    let checked = |register: u16, compared, after: Vec<Block>| {
+        let application = Application {
+            compared: BTreeMap::from([(register, (64, compared))]),
+            ..application(function(register, plus(1, 8)), after)
+        };
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    for register in [3, 4] {
+        let kept = checked(register, Compared::Changed, function(register, plus(1, 8)));
+        assert_eq!(kept, Verdict::Proved);
+        let dropped = checked(register, Compared::Changed, vec![block(0, vec![ret(r(0))])]);
+        assert!(not_proved(&dropped), "{dropped:?}");
+        let unfollowed = checked(
+            register,
+            Compared::Unfollowed,
+            vec![block(0, vec![ret(r(0))])],
+        );
+        assert!(
+            matches!(unfollowed, Verdict::Unsure { .. }),
+            "{unfollowed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_narrower_result_is_right_where_it_extends_to_the_whole_or_no_caller_reads_more() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let low = |value: Expr| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let checked = |value: Expr, signed: bool, declared: bool, read: Option<u32>| {
+        let blocks = vec![block(0, vec![ret(value)])];
+        let application = Application {
+            returned: Some(32),
+            narrowed: Some(Narrowed {
+                bits: 64,
+                signed,
+                declared,
+                read,
+            }),
+            ..application(blocks.clone(), blocks)
+        };
+        let check = check_measured(&application, 50_000_000, 1_000_000_000, None, None);
+        (check.verdict, check.assumed.into_iter().collect::<Vec<_>>())
+    };
+    let proved = |assumed: &[Assumption]| (Verdict::Proved, assumed.to_vec());
+    assert_eq!(checked(low(r(1)), false, false, Some(64)), proved(&[]));
+    let extended = Expr::SignExtend {
+        value: Box::new(r(1)),
+        width: 32,
+    };
+    assert_eq!(checked(extended, true, false, Some(64)), proved(&[]));
+    assert!(not_proved(&checked(r(1), false, false, Some(64)).0));
+    assert!(not_proved(&checked(low(r(1)), true, false, Some(33)).0));
+    assert_eq!(
+        checked(r(1), false, false, Some(32)),
+        proved(&[Assumption::UnreadResult])
+    );
+    assert_eq!(
+        checked(r(1), false, false, None),
+        proved(&[Assumption::UnseenCallers])
+    );
+    assert_eq!(checked(r(1), false, true, Some(64)), proved(&[]));
+
+    let void = |value: Expr, read: Option<u32>| {
+        let blocks = vec![block(0, vec![ret(value)])];
+        let application = Application {
+            returned: None,
+            narrowed: Some(Narrowed {
+                bits: 64,
+                signed: false,
+                declared: false,
+                read,
+            }),
+            ..application(blocks.clone(), blocks)
+        };
+        let check = check_measured(&application, 50_000_000, 1_000_000_000, None, None);
+        (check.verdict, check.assumed.into_iter().collect::<Vec<_>>())
+    };
+    assert!(not_proved(&void(r(0), Some(1)).0));
+    assert_eq!(void(r(0), None), proved(&[Assumption::MeaninglessScratch]));
+    assert_eq!(void(r(7), None), proved(&[Assumption::UnseenCallers]));
 }

@@ -27,47 +27,30 @@ impl Binary {
         signatures: Option<&Database>,
         deadline: Option<Instant>,
     ) -> Result<render::Rendered> {
-        if let Err(error) = self.refresh_project() {
-            return Err(error);
-        }
-        let addr = self.program.image.code_address(addr);
-        if !self.program.image.functions.contains_key(&addr) {
+        self.refresh_project()?;
+        let addr = self.program.image().code_address(addr);
+        if !self.program.image().functions.contains_key(&addr) {
             return Err(Error::NoFunctionAt(addr));
         }
         // Names the signatures give change what the rest is inferred from, so
         // they come first and a repeated request renders the same.
-        let identified = match self.identify_selected(addr, signatures, deadline) {
-            Ok(identified) => identified,
-            Err(error) => return Err(error),
-        };
+        let identified = self.identify_selected(addr, signatures, deadline)?;
         let decoded_strings = if self.string_decoding {
-            match self.decoded_strings_at(addr, deadline) {
-                Ok(strings) => strings.to_vec(),
-                Err(error) => return Err(error),
-            }
+            self.decoded_strings_at(addr, deadline)?.to_vec()
         } else {
             Vec::new()
         };
-        let overrides = match self.project_signatures(deadline) {
-            Ok(overrides) => overrides,
-            Err(error) => return Err(error),
-        };
-        if let Err(error) = self.prepare_structures(addr, deadline) {
-            return Err(error);
-        }
-        let Some(function) = self.program.image.functions.get(&addr) else {
+        let overrides = self.project_signatures(deadline)?;
+        self.prepare_structures(addr, deadline)?;
+        let Some(function) = self.program.image().functions.get(&addr) else {
             return Err(Error::NoFunctionAt(addr));
         };
-        match cached(&mut self.shared_analyses, &self.program, function, deadline) {
-            Ok(Ok(_)) => {}
-            Ok(Err(source)) => {
-                return Err(Error::Lift {
-                    addr,
-                    source: source.clone(),
-                });
-            }
-            Err(error) => return Err(error),
-        };
+        if let Err(source) = cached(&mut self.shared_analyses, &self.program, function, deadline)? {
+            return Err(Error::Lift {
+                addr,
+                source: source.clone(),
+            });
+        }
         let Some(Ok(analysis)) = self.shared_analyses.get(&addr) else {
             unreachable!("successful analysis is cached");
         };
@@ -88,43 +71,40 @@ impl Binary {
         decoded_strings: &[crate::eval::emulation::DecodedString],
         deadline: Option<Instant>,
     ) -> Result<render::Rendered> {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         let mut ir = std::borrow::Cow::Borrowed(&analysis.ir);
         let mut symbols = std::borrow::Cow::Borrowed(&self.symbols);
         let callee_results = crate::analysis::results::callee_results(&self.program, &ir);
         if !callee_results.is_empty() {
             ir.to_mut().callee_results = callee_results;
         }
-        if let Err(error) = self.apply_project(&mut ir, &mut symbols, overrides) {
-            return Err(error);
-        }
-        let api_hashes = match crate::api_hashes::recover(&self.program, &ir, deadline) {
-            Ok(hashes) => hashes,
-            Err(error) => return Err(error),
-        };
-        if api_hashes.iter().any(|hash| !hash.candidates.is_empty()) {
-            crate::api_hashes::add_comments(&api_hashes, &ir, symbols.to_mut());
-        }
+        self.apply_project(&mut ir, &mut symbols, overrides)?;
+        let api_hashes = crate::api_hashes::recover(&self.program, &ir, deadline)?;
         let mut function_symbols = render::FunctionSymbols::new_with_analysis(&symbols, analysis);
         function_symbols.addresses = self.instruction_addresses;
+        let decoded = decoded_strings
+            .iter()
+            .map(|string| (string.site, crate::string_decoding::comment(string)));
+        let resolved = api_hashes
+            .iter()
+            .filter_map(|hash| crate::api_hashes::comment(hash, &ir));
+        for (at, text) in decoded.chain(resolved) {
+            function_symbols
+                .call_comments
+                .entry(at)
+                .or_default()
+                .push(text);
+        }
         let mut rendered = render::render_with_symbols(
             &ir,
             &analysis.references,
             &function_symbols,
             &self.data_ranges,
         );
-        crate::string_decoding::annotate(&mut rendered.code, decoded_strings, &ir, &symbols);
-        crate::api_hashes::annotate(&mut rendered.code, &api_hashes);
-        if let Some(project) = &self.project
-            && let Err(error) = project.validate_rendered_names(&rendered.code)
-        {
-            return Err(error);
+        if let Some(project) = &self.project {
+            project.validate_rendered_names(&rendered.code)?;
         }
-        if let Err(error) = self.add_heading(&mut rendered.code, &ir, identified) {
-            return Err(error);
-        }
+        self.add_heading(&mut rendered.code, &ir, identified)?;
         Ok(rendered)
     }
 
@@ -140,18 +120,16 @@ impl Binary {
         let Some(project) = &self.project else {
             return Ok(());
         };
-        if let Err(error) = project.apply(ir.to_mut(), symbols.to_mut()) {
-            return Err(error);
-        }
+        project.apply(ir.to_mut(), symbols.to_mut())?;
         for (&target, signature) in overrides {
             let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
             for stmt in statements {
-                if let crate::ir::Stmt::Call {
+                if let crate::ir::StmtKind::Call(crate::ir::Call {
                     target: Some(callee),
                     through: None,
                     args,
                     ..
-                } = stmt
+                }) = &stmt.kind
                     && *callee == target
                     && args
                         .as_ref()
@@ -179,21 +157,18 @@ impl Binary {
         let addr = ir.addr;
         code.insert_str(
             0,
-            &render::seh::comments(&self.program.image.exception_handlers, addr),
+            &render::seh::comments(&self.program.image().exception_handlers, addr),
         );
         code.insert_str(
             0,
-            &render::seh::cpp_comments(&self.program.image.exception_regions, addr),
+            &render::seh::cpp_comments(&self.program.image().exception_regions, addr),
         );
-        code.insert_str(0, &render::classes::comments(ir, &self.program.image));
+        code.insert_str(0, &render::classes::comments(ir, self.program.image()));
         if let Some(name) = identified {
             code.insert_str(0, &self.identified_comment(addr, name));
         }
         if let Some(project) = &self.project {
-            let declarations = match project.declarations() {
-                Ok(text) => text,
-                Err(error) => return Err(error),
-            };
+            let declarations = project.declarations()?;
             code.insert_str(0, &project.comments(ir));
             code.insert_str(0, &declarations);
         }
@@ -205,7 +180,7 @@ impl Binary {
             "/* identified: {}{} */\n",
             name.replace("*/", "* /"),
             self.program
-                .image
+                .image()
                 .functions
                 .get(&addr)
                 .and_then(|function| function.library.as_ref())
@@ -244,17 +219,9 @@ impl Binary {
             .collect();
         let mut signatures = std::collections::BTreeMap::new();
         for target in targets {
-            let mut ir = match self.analysis(target, deadline) {
-                Ok(analysis) => analysis.ir.clone(),
-                Err(error) => return Err(error),
-            };
-            if let Err(error) = project.apply(&mut ir, &mut self.symbols.clone()) {
-                return Err(error);
-            }
-            let parameters = match crate::project::scalar_parameters(&ir) {
-                Ok(parameters) => parameters,
-                Err(error) => return Err(error),
-            };
+            let mut ir = self.analysis(target, deadline)?.ir.clone();
+            project.apply(&mut ir, &mut self.symbols.clone())?;
+            let parameters = crate::project::scalar_parameters(&ir)?;
             signatures.insert(
                 target,
                 crate::types::DeclaredSignature {

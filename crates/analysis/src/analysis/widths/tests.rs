@@ -1,5 +1,5 @@
 use super::*;
-use vlk_ir::ir::{RegRef, VARIABLE_BASE};
+use vlk_ir::ir::{RegRef, Stmt, VARIABLE_BASE};
 use vlk_types::types::CType;
 
 const V1: u16 = VARIABLE_BASE + 1;
@@ -12,11 +12,7 @@ fn function(stmts: Vec<Stmt>) -> FunctionIr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn narrow(ir: &FunctionIr) -> FxHashMap<u16, Narrow> {
@@ -32,18 +28,15 @@ fn variables_take_the_bits_their_readers_need() {
         width: 4,
         signed: false,
     };
-    let store = |value, width| Stmt::Store {
-        addr: Expr::reg(7, 64),
-        value,
-        width,
+    let store = |value, width| Stmt::store(Expr::reg(7, 64), value, width);
+    let compared = |value| Stmt {
         at: None,
-    };
-    let compared = |value| Stmt::Brif {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: value,
-        rhs: Expr::reg(6, 64),
-        target: 0x1000,
-        at: None,
+        kind: StmtKind::Brif {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: value,
+            rhs: Expr::reg(6, 64),
+            target: 0x1000,
+        },
     };
     let read = |bits, extended| Some(Narrow::Read { bits, extended });
     let zero_extended = |mask| {
@@ -74,10 +67,7 @@ fn variables_take_the_bits_their_readers_need() {
                     ),
                 ),
                 store(Expr::reg(V1, 64), 4),
-                Stmt::Ret {
-                    value: Expr::reg(V1, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(V1, 64)),
             ],
             vec![(V1, read(32, false))],
         ),
@@ -147,14 +137,11 @@ fn variables_take_the_bits_their_readers_need() {
 #[test]
 fn an_index_added_to_a_pointer_is_read_whole() {
     // (a0 + v1) & 0xffffffff: the sum is an address, so v1 is read whole.
-    let ir = function(vec![Stmt::Ret {
-        value: Expr::bin(
-            BinOp::And,
-            Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(V1, 64)),
-            Expr::Const(0xffff_ffff),
-        ),
-        at: None,
-    }]);
+    let ir = function(vec![Stmt::ret(Expr::bin(
+        BinOp::And,
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(V1, 64)),
+        Expr::Const(0xffff_ffff),
+    ))]);
     let ints = [V1].into_iter().collect();
     let pointers = [7].into_iter().collect();
     for (pointers, expected) in [
@@ -189,18 +176,8 @@ fn an_address_takes_a_whole_pointer_however_small() {
                     els: Box::new(Expr::Const(0x8764)),
                 },
             ),
-            Stmt::Store {
-                addr: Expr::reg(0, 64),
-                value: Expr::reg(V1, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::reg(1, 64),
-                value: Expr::reg(V2, 64),
-                width: 8,
-                at: None,
-            },
+            Stmt::store(Expr::reg(0, 64), Expr::reg(V1, 64), 8),
+            Stmt::store(Expr::reg(1, 64), Expr::reg(V2, 64), 8),
         ]);
         ir.addresses = addresses.iter().copied().collect();
         ir

@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
-use super::{BUFFER_REACH, indexed};
+use super::indexed;
 use crate::passes::frame_slots::{Stack, Step, frame_slot};
 
 fn stack_offset(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
@@ -23,7 +23,7 @@ pub fn frame_operands(stmt: &Stmt) -> Vec<&Expr> {
 }
 
 pub fn frame_after(stmt: &Stmt, frame: Option<i64>, sp: u16) -> Option<i64> {
-    if let Stmt::Assign { dest, value, .. } = stmt
+    if let StmtKind::Assign { dest, value, .. } = &stmt.kind
         && dest.index == sp
     {
         frame
@@ -52,18 +52,9 @@ pub fn stack_arguments(
                 0,
             ));
         }
-        if let Some((Expr::Bin { lhs, rhs, .. }, _)) = offset_local(expr, sp)
-            && let Expr::Const(offset) = rhs.as_ref()
-        {
-            for below in 0..BUFFER_REACH as u64 {
-                let base = Expr::bin(
-                    BinOp::Add,
-                    lhs.as_ref().clone(),
-                    Expr::Const(offset.wrapping_sub(below)),
-                );
-                let slot = frame.and_then(|frame| stack_offset(&base, frame, sp));
-                out.push((base, slot, 0));
-            }
+        if let Some((base, _)) = offset_local(expr, sp) {
+            let slot = frame.and_then(|frame| stack_offset(&base, frame, sp));
+            out.push((base, slot, 0));
         }
         if let Expr::Load { addr, width, .. } = expr {
             out.push((
@@ -85,7 +76,7 @@ pub fn stack_arguments(
             let mut frame = Some(0);
             block.stmts.iter().all(|stmt| {
                 frame = frame_after(stmt, frame, sp);
-                !matches!(stmt, Stmt::Unsupported { .. }) && frame == Some(0)
+                !matches!(&stmt.kind, StmtKind::Unsupported { .. }) && frame == Some(0)
             })
         });
     let frame_at = |index: usize| {
@@ -102,7 +93,7 @@ pub fn stack_arguments(
         let mut frame = frame_at(position);
         consistent &= invariant || (!edges.unknown_normal && !edges.unknown_exceptional);
         for stmt in &block.stmts {
-            if let Stmt::Store { addr, width, .. } = stmt {
+            if let StmtKind::Store { addr, width, .. } = &stmt.kind {
                 out.push((
                     addr.clone(),
                     frame.and_then(|frame| stack_offset(addr, frame, sp)),
@@ -113,12 +104,14 @@ pub fn stack_arguments(
                 visit(value, frame, sp, &mut out);
             }
             frame = frame_after(stmt, frame, sp);
-            if matches!(stmt, Stmt::Call { .. }) {
+            if matches!(&stmt.kind, StmtKind::Call(_)) {
                 consistent &= edges
                     .exceptional
                     .iter()
                     .all(|next| frame_at(*next) == frame);
-            } else if matches!(stmt, Stmt::Unsupported { .. }) && !edges.exceptional.is_empty() {
+            } else if matches!(&stmt.kind, StmtKind::Unsupported { .. })
+                && !edges.exceptional.is_empty()
+            {
                 consistent = false;
             }
         }
@@ -197,7 +190,7 @@ pub fn frame_accesses(
         };
         let mut frame = frame;
         for stmt in &block.stmts {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.index == sp
             {
                 match Stack::at(ir, sp).step(frame, value) {
@@ -207,10 +200,10 @@ pub fn frame_accesses(
                 }
                 continue;
             }
-            if let Stmt::Store { addr, width, .. } = stmt {
+            if let StmtKind::Store { addr, width, .. } = &stmt.kind {
                 accesses.push((frame_slot(addr, frame, sp), addr.clone(), *width, None));
             }
-            if let Stmt::Assign {
+            if let StmtKind::Assign {
                 value:
                     Expr::Load {
                         addr,
@@ -218,7 +211,7 @@ pub fn frame_accesses(
                         signed,
                     },
                 ..
-            } = stmt
+            } = &stmt.kind
                 && frame_slot(addr, frame, sp).is_some_and(|slot| slot >= 0)
             {
                 accesses.push((
@@ -231,8 +224,8 @@ pub fn frame_accesses(
             let mut found = Vec::new();
             let mut taken = Vec::new();
             for value in frame_operands(stmt) {
-                let (value, access) = match stmt {
-                    Stmt::Store { addr, width, .. } if std::ptr::eq(value, addr) => {
+                let (value, access) = match &stmt.kind {
+                    StmtKind::Store { addr, width, .. } if std::ptr::eq(value, addr) => {
                         // The address a store writes is its access already;
                         // only what it is computed from counts here.
                         if frame_slot(addr, frame, sp).is_some() {
@@ -243,7 +236,7 @@ pub fn frame_accesses(
                     _ => (value, None),
                 };
                 frame_loads(value, frame, sp, &mut found);
-                if matches!(stmt, Stmt::Brif { .. }) {
+                if matches!(&stmt.kind, StmtKind::Brif { .. }) {
                     comparison_addresses(value, frame, sp, home, &mut taken);
                 } else {
                     frame_addresses(value, frame, sp, access, home, &mut taken);

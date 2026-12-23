@@ -4,12 +4,9 @@
 //! structure types, language groups) go to reports in target/reports, which nothing checks.
 
 use crate::common;
-#[path = "golden/goto_causes.rs"]
-mod goto_causes;
 #[path = "corpus/invariants.rs"]
 mod invariants;
 use crate::support::readability;
-#[path = "golden/variable_webs.rs"]
 mod variable_webs;
 
 use std::collections::BTreeMap;
@@ -19,7 +16,7 @@ use std::path::Path;
 use vlk::loader::Function;
 use vlk::service::Binary;
 
-use readability::{Readability, cast_classes, cost, is_declaration, register_words};
+use readability::{Readability, cast_classes, is_declaration, register_words};
 
 #[test]
 fn analysis_output_matches_golden_files() {
@@ -482,43 +479,31 @@ fn declarations_include_named_global_views() {
 }
 
 #[test]
-fn cast_classes_partition_casts() {
-    let code = "*(uint32_t *)((uint8_t *)p + (uintptr_t)q) + (int8_t)x + (struct item *)r";
-    let classes = cast_classes(code);
-    assert_eq!(classes, [1, 1, 1, 1, 1]);
-    assert_eq!(classes.iter().sum::<usize>(), cost::casts(code));
-    assert_eq!(cost::casts("result(struct item *value, int32_t count)"), 0);
-    assert_eq!(cost::casts("(const void *)p + (const char *)q + (int)r"), 3);
-    assert_eq!(cost::casts("(volatile const uint32_t *)p"), 1);
-    assert_eq!(cost::casts("result(void)"), 0);
-}
-
-#[test]
-fn cast_scorers_preserve_distinct_recognition() {
-    let cases = [
-        ("(uint32_t *)p", 1, 1),
-        ("(struct item *)p", 1, 1),
-        ("(float)x + (double)y + (bool)z + (char)w", 4, 4),
-        ("(const uint32_t *)p", 1, 0),
-        ("(volatile const uint32_t *)p", 1, 0),
-        ("( uint32_t *)p", 1, 0),
-        ("(\tuint32_t *)p", 1, 0),
-        ("(uint32_t\t)p", 1, 0),
-        ("(uint32_t **  )p", 1, 1),
-        ("(int)x + (unsigned long)y + (FILE *)p", 3, 0),
-        ("(void *)p + (const void *)q", 2, 0),
-        ("(void)x + (struct )p + (uint32_t value)x", 0, 0),
-        ("((uint32_t *)p)", 1, 1),
-        ("(uint32_t", 0, 0),
-        ("result(struct item *value, int32_t count)", 0, 0),
-    ];
-    for (code, general, transfer) in cases {
-        assert_eq!(cost::casts(code), general, "general scorer: {code}");
-        assert_eq!(
-            cost::transfer_casts(code),
-            transfer,
-            "transfer scorer: {code}"
-        );
+fn casts_are_counted_by_class() {
+    for (code, classes) in [
+        (
+            "*(uint32_t *)((uint8_t *)p + (uintptr_t)q) + (int8_t)x + (struct item *)r",
+            [1, 1, 1, 1, 1],
+        ),
+        (
+            "(const void *)p + (const char *)q + (int)r",
+            [0, 0, 2, 0, 1],
+        ),
+        ("*(volatile const uint32_t *)p", [1, 0, 0, 0, 0]),
+        ("return (FILE *)p;", [0, 0, 1, 0, 0]),
+        ("(uint32_t)(int16_t)x + (unsigned long)(y)", [0, 0, 0, 0, 3]),
+        ("(HANDLE)x", [0, 0, 0, 0, 1]),
+        ("((uint64_t (*)())f)(x)", [0, 0, 1, 0, 0]),
+        ("(int (**)(int, char *))p", [0, 0, 1, 0, 0]),
+        ("result(struct item *value, int32_t count)", [0; 5]),
+        ("int result(void)", [0; 5]),
+        ("int (*f)(int)", [0; 5]),
+        ("(*p)(int)", [0; 5]),
+        ("(struct item){ 1 }", [0; 5]),
+        ("(x) - 1 + (y)(z) + (a * b) + (*c)", [0; 5]),
+        ("if (x) y = 1;", [0; 5]),
+    ] {
+        assert_eq!(cast_classes(code), classes, "{code}");
     }
 }
 

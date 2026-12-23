@@ -61,10 +61,7 @@ fn macho_names_strip_one_prefix_only_when_safe() {
         assert_eq!(symbols.functions[&address], expected);
         let mut ir = vlk_ir::ir::FunctionIr::single_block(
             vlk_base::target::Isa::AArch64,
-            vec![vlk_ir::ir::Stmt::Ret {
-                value: vlk_ir::ir::Expr::Const(1),
-                at: None,
-            }],
+            vec![vlk_ir::ir::Stmt::ret(vlk_ir::ir::Expr::Const(1))],
         );
         ir.addr = address;
         ir.ret_type = vlk_types::types::CType::I32;
@@ -80,14 +77,11 @@ fn macho_names_strip_one_prefix_only_when_safe() {
     assert_eq!(symbols.data[&8], "object");
     let mut ir = vlk_ir::ir::FunctionIr::single_block(
         vlk_base::target::Isa::AArch64,
-        vec![vlk_ir::ir::Stmt::Ret {
-            value: vlk_ir::ir::Expr::Load {
-                addr: Box::new(vlk_ir::ir::Expr::Const(8)),
-                width: 32,
-                signed: true,
-            },
-            at: None,
-        }],
+        vec![vlk_ir::ir::Stmt::ret(vlk_ir::ir::Expr::Load {
+            addr: Box::new(vlk_ir::ir::Expr::Const(8)),
+            width: 32,
+            signed: true,
+        })],
     );
     ir.ret_type = vlk_types::types::CType::I32;
     let code = super::super::render(&ir, &[], &symbols, &[(8, 4)]);

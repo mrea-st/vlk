@@ -595,14 +595,13 @@ fn parallel_lanes(arithmetic: Arithmetic, signed: bool, step: Step) -> Op {
 fn set_ge(lifter: &mut Lifter<'_>, mask: Expr) {
     let value = Expr::bin(BinOp::And, mask, Expr::constant(0xffff_ffff));
     lifter.out.preserve(Write::Register(GE, Some(&value)));
-    lifter.out.stmts.push(Stmt::Assign {
-        dest: RegRef {
+    lifter.out.stmts.push(Stmt::assign(
+        RegRef {
             index: GE,
             width: 64,
         },
         value,
-        at: None,
-    });
+    ));
 }
 
 fn q() -> Expr {
@@ -621,14 +620,13 @@ fn overflowed(sum: Expr) -> Expr {
 
 fn set_q(lifter: &mut Lifter<'_>, value: Expr) {
     lifter.out.preserve(Write::Register(Q, Some(&value)));
-    lifter.out.stmts.push(Stmt::Assign {
-        dest: RegRef {
+    lifter.out.stmts.push(Stmt::assign(
+        RegRef {
             index: Q,
             width: 64,
         },
         value,
-        at: None,
-    });
+    ));
 }
 
 /// The products of the low halfwords and of the high ones, `m`'s halfwords

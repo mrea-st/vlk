@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Cond, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_program::program::pairs32::Declaration;
@@ -19,7 +19,7 @@ pub(crate) fn parameters(program: &Program, address: u64) -> Option<Vec<CType>> 
 }
 
 pub(crate) fn declaration(program: &Program, address: u64, depth: u8) -> Option<Declaration> {
-    let image = &program.image;
+    let image = program.image();
     if !vlk_arch::arch::register_pairs(image.isa) || image.go_code(address) {
         return None;
     }
@@ -44,27 +44,16 @@ pub(crate) fn declaration(program: &Program, address: u64, depth: u8) -> Option<
     if vlk_loader::loader::dwarf::function_types(image, address).is_some() {
         return None;
     }
-    if size > 0x20000 || !crate::lift::convention_of(image, address).splits_wide_arguments() {
+    if size > 0x20000 || !crate::lift::convention_of(program, address).splits_wide_arguments() {
         return None;
     }
-    let key = (address, size, depth);
-    if let Some(types) = program
-        .word_pairs
-        .types
-        .lock()
-        .expect("word-pair cache lock")
-        .get(&key)
-    {
-        return types.clone();
-    }
-    let inferred = infer(program, address, size, depth);
     program
+        .facts()
         .word_pairs
         .types
-        .lock()
-        .expect("word-pair cache lock")
-        .insert(key, inferred.clone());
-    inferred
+        .get_or((address, size, depth), || {
+            infer(program, address, size, depth)
+        })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -382,7 +371,7 @@ impl State {
     ) {
         use vlk_ir::ir::visit::{statement_reads_register, statement_writes_register};
         let stmt = &block.stmts[position];
-        if matches!(stmt, Stmt::Call { .. }) {
+        if matches!(&stmt.kind, StmtKind::Call(_)) {
             self.first_result = true;
             read.extend(self.second_result.take());
             return;
@@ -391,10 +380,9 @@ impl State {
         if statement_reads_register(stmt, second) {
             read.extend(self.second_result);
         }
-        if let Stmt::Assign {
-            dest,
-            value,
+        if let Stmt {
             at: Some(at),
+            kind: StmtKind::Assign { dest, value },
         } = stmt
             && dest.index == second
         {
@@ -412,7 +400,7 @@ impl State {
             let result = !elsewhere
                 && !block.stmts.iter().any(|other| {
                     other.origin() == Some(*at)
-                        && matches!(other, Stmt::Assign { dest, .. }
+                        && matches!(&other.kind, StmtKind::Assign { dest, .. }
                             if dest.index < 32 && dest.index != second)
                 });
             self.second_result = result.then_some((index, position));
@@ -836,13 +824,13 @@ impl Evidence {
         state: &mut State,
         depth: u8,
     ) -> Option<CallEffects> {
-        let image = &program.image;
-        let Stmt::Call {
+        let image = program.image();
+        let StmtKind::Call(Call {
             target,
             kind,
             convention,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             return None;
         };
@@ -885,7 +873,7 @@ impl Evidence {
         let abi = target.map_or(image.float_abi, |target| {
             crate::lift::soft_float::float_abi_at(image, target)
         });
-        let Some(locations) = super::call_locations(image, *target, *convention, abi, &params)
+        let Some(locations) = super::call_locations(program, *target, *convention, abi, &params)
         else {
             return None;
         };
@@ -911,7 +899,7 @@ impl Evidence {
                     }
                     continue;
                 }
-                super::Location::Leading(_) => continue,
+                super::Location::Whole(_) => continue,
                 super::Location::Split(register, offset) => {
                     let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
                         return None;
@@ -1037,8 +1025,8 @@ impl Evidence {
         let Some(floats) = &mut self.floats else {
             return;
         };
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 let (written, read) = super::vfp::written(dest.index, value);
                 let reads = super::vfp::reads(read);
                 floats.read(reads, state);
@@ -1065,21 +1053,21 @@ impl Evidence {
                     state.results.core = true;
                 }
             }
-            Stmt::Store { addr, value, .. } => {
+            StmtKind::Store { addr, value, .. } => {
                 for operand in [addr, value] {
                     let reads = super::vfp::reads(operand);
                     floats.read(reads, state);
                     state.results.read(reads);
                 }
             }
-            Stmt::Brif { lhs, rhs, .. } => {
+            StmtKind::Brif { lhs, rhs, .. } => {
                 for operand in [lhs, rhs] {
                     let reads = super::vfp::reads(operand);
                     floats.read(reads, state);
                     state.results.read(reads);
                 }
             }
-            Stmt::Ret { .. } => floats.returns.push(state.results),
+            StmtKind::Ret { .. } => floats.returns.push(state.results),
             _ => {}
         }
     }
@@ -1339,10 +1327,10 @@ impl Evidence {
 }
 
 fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declaration> {
-    let image = &program.image;
+    let image = program.image();
     let Ok(blocks) =
         crate::lift::lift_unpaired(program, address, size, &FxHashSet::default(), &|_| {
-            vlk_loader::loader::Summary::default()
+            vlk_program::program::Summary::default()
         })
     else {
         return None;
@@ -1351,18 +1339,17 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         || blocks.len() > 2048
         || blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             matches!(
-                stmt,
-                Stmt::Unsupported { .. }
-                    | Stmt::Machine { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::Br { target: None, .. }
-                    | Stmt::BrifFlags { .. }
+                &stmt.kind,
+                StmtKind::Unsupported { .. }
+                    | StmtKind::Machine { .. }
+                    | StmtKind::BrIndirect { .. }
+                    | StmtKind::BrifFlags { .. }
             )
         })
     {
         return None;
     }
-    let convention = crate::lift::convention_of(image, address);
+    let convention = crate::lift::convention_of(program, address);
     let mut evidence = Evidence {
         isa: image.isa,
         convention,
@@ -1399,7 +1386,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             Value::input(u32::from(index)),
         );
     }
-    let successors = vlk_ir::ir::cfg::block_successors(&blocks);
+    let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
     let mut pending = vec![(0, entry, FxHashSet::default(), Vec::<Condition>::new())];
     let mut returns = Vec::new();
     // Whether each return leaves in the result registers the two words of
@@ -1447,8 +1434,8 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             if evidence.floats.is_some() {
                 evidence.float_statement(stmt, &mut state);
             }
-            match stmt {
-                Stmt::Assign { dest, value, .. } => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } => {
                     let expression =
                         vlk_ir::ir::visit::substitute_values(value.clone(), &state.expressions);
                     state.expressions.retain(|(register, expression)| {
@@ -1475,7 +1462,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                     });
                     evidence.assigned(dest.index, value, &mut state);
                 }
-                Stmt::Store {
+                StmtKind::Store {
                     addr,
                     value,
                     width: 8,
@@ -1500,7 +1487,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                         evidence.used |= address.inputs | value.inputs;
                     }
                 }
-                Stmt::Store {
+                StmtKind::Store {
                     addr,
                     value,
                     width: 4,
@@ -1516,7 +1503,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                         evidence.used |= address.inputs | value.inputs;
                     }
                 }
-                Stmt::Store {
+                StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     if !matches!(width, 1 | 2) {
@@ -1556,7 +1543,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                         );
                     }
                 }
-                Stmt::Call { .. } => {
+                StmtKind::Call(_) => {
                     conditions.clear();
                     state.expressions.clear();
                     state.sums.clear();
@@ -1566,7 +1553,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                     partial |= effects.partial;
                     narrow_call |= effects.narrow;
                 }
-                Stmt::Ret { .. } => {
+                StmtKind::Ret { .. } => {
                     // r0 is no result where a float is.
                     if state.results.written & 1 == 0 || state.results.core {
                         evidence.used |=
@@ -1615,7 +1602,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                     second_results.push(state.second_result.filter(|_| state.first_result));
                     returns.push((low_value, high_value));
                 }
-                Stmt::Brif { lhs, rhs, .. } => {
+                StmtKind::Brif { lhs, rhs, .. } => {
                     let a = evidence.eval(lhs, &state);
                     let b = evidence.eval(rhs, &state);
                     evidence.used |= a.inputs | b.inputs;
@@ -1625,11 +1612,15 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         }
         for &next in &successors[index] {
             let mut next_conditions = conditions.clone();
-            if let Some(Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            if let Some(Stmt {
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        lhs,
+                        rhs,
+                        target,
+                        ..
+                    },
                 ..
             }) = block.stmts.last()
                 && blocks
@@ -1754,7 +1745,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     // many words they take, whether it reads them or not.
     if image.isa == Isa::I386
         && let Some(removed) =
-            crate::lift::callee_cleanup(image, address).filter(|bytes| *bytes > 0)
+            crate::lift::callee_cleanup(program, address).filter(|bytes| *bytes > 0)
     {
         let taken = u32::from(super::register_words(convention)) + u32::from(removed).div_ceil(4);
         if words > taken || taken > 16 {
@@ -1888,7 +1879,7 @@ fn float_declaration(
     callers: super::callers::Evidence,
     ret: Option<CType>,
 ) -> Option<Declaration> {
-    let image = &program.image;
+    let image = program.image();
     let result = float_result(
         &floats.returns,
         (callers.float_singles, callers.float_doubles),
@@ -1901,7 +1892,7 @@ fn float_declaration(
     if result.is_some() {
         returning = blocks.to_vec();
         for stmt in returning.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt::Ret { value, .. } = stmt {
+            if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 *value = Expr::reg(vlk_arch::arch::arm32::D0, 64);
             }
         }

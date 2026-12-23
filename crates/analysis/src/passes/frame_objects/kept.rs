@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
 use crate::passes::stack_origins::{Origins, origin, transfer};
 
@@ -33,6 +33,8 @@ fn merge(into: &mut Held, from: &Held) -> bool {
 
 struct Kept<'a> {
     ir: &'a FunctionIr,
+    /// The bytes of an address.
+    pointer: u8,
     entries: &'a [Option<Origins>],
     /// What each slot may hold, wherever in the function it is read.
     slots: BTreeMap<i64, Held>,
@@ -52,8 +54,10 @@ impl Kept<'_> {
                 .collect()
         };
         match value {
-            Expr::Reg { index, width: 64 } => registers.get(index).cloned().unwrap_or_default(),
-            Expr::Load { addr, width: 8, .. } => origin(addr, state)
+            Expr::Reg { index, width } if *width >= self.pointer * 8 => {
+                registers.get(index).cloned().unwrap_or_default()
+            }
+            Expr::Load { addr, width, .. } if *width == self.pointer => origin(addr, state)
                 .flatten()
                 .and_then(|slot| self.slots.get(&slot).cloned())
                 .unwrap_or_default(),
@@ -79,6 +83,14 @@ impl Kept<'_> {
                 Expr::Const(delta) => past(lhs, (*delta as i64).checked_neg()),
                 _ => past(lhs, None),
             },
+            // A 32-bit address keeps its value under a mask of its bits.
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } if self.pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => {
+                self.held(lhs, state, registers)
+            }
             Expr::Select { then, els, .. } => {
                 let mut held = self.held(then, state, registers);
                 merge(&mut held, &self.held(els, state, registers));
@@ -102,8 +114,8 @@ impl Kept<'_> {
             let mut registers = registers[position].clone();
             for stmt in &block.stmts {
                 visit(stmt, &state, &registers);
-                let assigned = match stmt {
-                    Stmt::Assign { dest, value, .. } if dest.width == 64 => {
+                let assigned = match &stmt.kind {
+                    StmtKind::Assign { dest, value, .. } if dest.width >= self.pointer * 8 => {
                         Some((dest.index, self.held(value, &state, &registers)))
                     }
                     _ => None,
@@ -123,7 +135,7 @@ impl Kept<'_> {
     /// What the registers may hold on entry to each block, `slots` growing by what
     /// is stored back.
     fn solve(&mut self) -> Vec<BTreeMap<u16, Held>> {
-        let successors = vlk_ir::ir::cfg::all_successors(self.ir);
+        let successors = vlk_ir::ir::cfg::Cfg::of(self.ir).successors;
         let mut entries = vec![BTreeMap::new(); self.ir.blocks.len()];
         loop {
             let mut stored: Vec<(i64, Held)> = Vec::new();
@@ -131,12 +143,10 @@ impl Kept<'_> {
             self.walk(
                 &entries,
                 |stmt, state, registers| {
-                    if let Stmt::Store {
-                        addr,
-                        value,
-                        width: 8,
-                        ..
-                    } = stmt
+                    if let StmtKind::Store {
+                        addr, value, width, ..
+                    } = &stmt.kind
+                        && *width == self.pointer
                         && let Some(Some(slot)) = origin(addr, state)
                     {
                         stored.push((slot, self.held(value, state, registers)));
@@ -174,6 +184,7 @@ pub(super) fn ranges(
 ) -> Vec<(i64, i64)> {
     let mut kept = Kept {
         ir,
+        pointer: vlk_arch::arch::pointer_bytes(ir.isa),
         entries,
         slots: BTreeMap::new(),
     };
@@ -182,12 +193,10 @@ pub(super) fn ranges(
             continue;
         };
         for stmt in &block.stmts {
-            if let Stmt::Store {
-                addr,
-                value,
-                width: 8,
-                ..
-            } = stmt
+            if let StmtKind::Store {
+                addr, value, width, ..
+            } = &stmt.kind
+                && *width == kept.pointer
                 && let Some(Some(slot)) = origin(addr, &state)
                 && let Some(Some(address)) = origin(value, &state)
                 && address < 0
@@ -222,12 +231,12 @@ pub(super) fn ranges(
     kept.walk(
         &registers,
         |stmt, state, registers| {
-            if let Stmt::Store { addr, width, .. } = stmt {
+            if let StmtKind::Store { addr, width, .. } = &stmt.kind {
                 reach(kept.held(addr, state, registers), Some(*width));
             }
-            if let Stmt::Call {
+            if let StmtKind::Call(Call {
                 args: Some(args), ..
-            } = stmt
+            }) = &stmt.kind
             {
                 for arg in args {
                     reach(kept.held(arg, state, registers), None);

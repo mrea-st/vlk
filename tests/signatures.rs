@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::common;
 use vlk::service::Binary;
 use vlk::sigs::{self, Database};
 
@@ -137,28 +138,12 @@ fn renamed_function_prints_c_that_runs() {
     let code = binary.decompile(0, Some(&db), None).unwrap();
     assert!(code.contains("count_bits("), "{code}");
     assert_eq!(binary.summary(0, None).unwrap()["name"], "count_bits");
-    let dir = Path::new("target/signature-c-test");
-    std::fs::create_dir_all(dir).unwrap();
-    let source = dir.join("count_bits.c");
-    let executable = dir.join("count_bits");
-    std::fs::write(&source, format!("#include <stdint.h>\n{code}\nint main(void) {{ for (uint32_t x=0; x<10000; ++x) {{ if (count_bits(x) != __builtin_popcount(x)) return 1; }} return count_bits(-1) != 32; }}\n")).unwrap();
-    let output = std::process::Command::new("clang")
-        .args(["-std=c11", "-Werror", "-O2"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        std::process::Command::new(&executable)
-            .status()
-            .unwrap()
-            .success()
+    common::compiler::run_c_with(
+        "renamed-function-prints",
+        &["-Werror"],
+        &format!(
+            "#include <stdint.h>\n{code}\nint main(void) {{ for (uint32_t x=0; x<10000; ++x) {{ if (count_bits(x) != __builtin_popcount(x)) return 1; }} return count_bits(-1) != 32; }}\n"
+        ),
     );
 }
 

@@ -1,8 +1,8 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Expr, Operation};
+use vlk_ir::ir::{Expr, Operation, Stmt};
 use vlk_types::types::{
-    AbiLocation, AbiProfile, DeclaredSignature, Definition, Passing, RegisterClass, SignatureAbi,
+    AbiLocation, Convention, DeclaredSignature, Definition, Passing, RegisterClass, SignatureAbi,
     ValueAbi,
 };
 
@@ -18,6 +18,8 @@ fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
         alignment: 1,
         defined_bits: vec![(0, size * 8)],
         passing: Passing::Direct(vec![AbiPiece {
+            low: 0,
+            copy: None,
             location: AbiLocation::Register(register),
             object_offset: 0,
             bytes: size,
@@ -27,13 +29,7 @@ fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
 }
 
 fn function(size: u64, returned: Expr) -> FunctionIr {
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt::Ret {
-            value: returned,
-            at: None,
-        }],
-    );
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(returned)]);
     ir.params = vec![Param {
         index: 7,
         name: "a0".to_owned(),
@@ -46,14 +42,14 @@ fn function(size: u64, returned: Expr) -> FunctionIr {
         contains: vec![],
         size,
         alignment: Some(1),
-        compatible_profiles: vec![AbiProfile::SysV],
+        compatible_with: vec![Convention::SysV],
     }];
     ir.declared_signature = Some(DeclaredSignature {
         params: vec![("object".to_owned(), CType::Named("struct bytes".to_owned()))],
         ret: CType::U64,
         variadic: false,
         abi: Ok(SignatureAbi {
-            profile: AbiProfile::SysV,
+            convention: Convention::SysV,
             arguments: vec![value(size, 7, true)],
             result: Some(value(8, 0, false)),
         }),
@@ -62,7 +58,7 @@ fn function(size: u64, returned: Expr) -> FunctionIr {
 }
 
 #[test]
-fn partial_entry_capture_requires_only_defined_bits() {
+fn an_entry_capture_copies_only_the_bytes_of_its_object() {
     let mut ir = function(
         1,
         Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(7, 64), Expr::Const(0xff)),
@@ -75,13 +71,14 @@ fn partial_entry_capture_requires_only_defined_bits() {
         plan.declarations()[1].matches("__builtin_memcpy").count(),
         1
     );
+    // The bits above the object are undefined, so a body may read them.
     let mut ir = function(1, Expr::reg(7, 64));
-    assert!(prepare(&mut ir, &Symbols::default()).is_none());
-    assert_eq!(ir.params[0].name, "a0");
+    let read = prepare(&mut ir, &Symbols::default()).unwrap();
+    assert_eq!(read.declarations(), plan.declarations());
 }
 
 #[test]
-fn partial_object_padding_is_not_a_register_guarantee() {
+fn a_word_read_with_the_padding_of_its_object_is_copied_whole() {
     let mut ir = function(8, Expr::reg(7, 64));
     ir.declared_signature
         .as_mut()
@@ -91,13 +88,14 @@ fn partial_object_padding_is_not_a_register_guarantee() {
         .unwrap()
         .arguments[0]
         .defined_bits = vec![(0, 8), (32, 32)];
-    assert!(prepare(&mut ir, &Symbols::default()).is_none());
+    let plan = prepare(&mut ir, &Symbols::default()).unwrap();
+    assert!(plan.declarations()[1].contains("__builtin_memcpy(&object_bits, &object, 8)"));
 }
 
 #[test]
 fn incompatible_definition_keeps_the_physical_signature() {
     let mut ir = function(8, Expr::reg(7, 64));
-    ir.definitions[0].compatible_profiles.clear();
+    ir.definitions[0].compatible_with.clear();
     assert!(prepare(&mut ir, &Symbols::default()).is_none());
     assert_eq!(ir.params[0].ty, CType::U64);
 }
@@ -122,37 +120,32 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
         let mut ir = function(8, read.clone());
         ir.blocks[0].stmts.insert(
             0,
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: first,
                     width: 64,
                 },
-                value: Expr::Apply {
+                Expr::Apply {
                     op: Operation::FloatAdd(Precision::Double),
                     args: vec![Expr::Const(pattern), Expr::Const(0)],
                 },
-                at: None,
-            },
+            ),
         );
         if floating_consumer {
             ir.blocks[0].stmts.insert(
                 1,
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: second,
                         width: 64,
                     },
-                    value: Expr::Apply {
+                    Expr::Apply {
                         op: Operation::FloatAdd(Precision::Double),
                         args: vec![read, Expr::Const(0)],
                     },
-                    at: None,
-                },
+                ),
             );
-            *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::Ret {
-                value: Expr::reg(second, 64),
-                at: None,
-            };
+            *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(Expr::reg(second, 64));
         }
         let output = super::super::render(&ir, &[], &Symbols::default(), &[]);
         assert!(output.contains("double v1 ="), "{output}");
@@ -205,10 +198,11 @@ fn logical_parameter_names_avoid_keywords_locals_and_each_other() {
                 name: "a1".to_owned(),
                 ty: CType::U64,
             });
-            ir.blocks[0].stmts[0] = Stmt::Ret {
-                value: Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(7, 64), Expr::reg(6, 64)),
-                at: None,
-            };
+            ir.blocks[0].stmts[0] = Stmt::ret(Expr::bin(
+                vlk_ir::ir::BinOp::Add,
+                Expr::reg(7, 64),
+                Expr::reg(6, 64),
+            ));
         }
         let signature = ir.declared_signature.as_mut().unwrap();
         let abi = signature.abi.as_mut().unwrap();
@@ -247,12 +241,16 @@ fn wide_result() -> ValueAbi {
         defined_bits: vec![(0, 128)],
         passing: Passing::Direct(vec![
             AbiPiece {
+                low: 0,
+                copy: None,
                 location: AbiLocation::Register(0),
                 object_offset: 0,
                 bytes: 8,
                 class: Some(RegisterClass::Integer),
             },
             AbiPiece {
+                low: 0,
+                copy: None,
                 location: AbiLocation::Register(2),
                 object_offset: 8,
                 bytes: 8,
@@ -330,10 +328,11 @@ fn two_word_results_keep_both_words_in_a_valid_c_type() {
 fn halves(big_endian: bool) -> FunctionIr {
     let mut ir = FunctionIr::single_block(
         Isa::Arm32,
-        vec![Stmt::Ret {
-            value: Expr::bin(vlk_ir::ir::BinOp::Shr, Expr::reg(0, 32), Expr::Const(16)),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::bin(
+            vlk_ir::ir::BinOp::Shr,
+            Expr::reg(0, 32),
+            Expr::Const(16),
+        ))],
     );
     ir.big_endian = big_endian;
     ir.params = vec![Param {
@@ -348,7 +347,7 @@ fn halves(big_endian: bool) -> FunctionIr {
         contains: vec![],
         size: 4,
         alignment: Some(2),
-        compatible_profiles: vec![AbiProfile::Aapcs32],
+        compatible_with: vec![Convention::Aapcs32],
     }];
     ir.members = ["lo", "hi"]
         .into_iter()
@@ -370,7 +369,7 @@ fn halves(big_endian: bool) -> FunctionIr {
         ret: CType::int(4, true),
         variadic: false,
         abi: Ok(SignatureAbi {
-            profile: AbiProfile::Aapcs32,
+            convention: Convention::Aapcs32,
             arguments: vec![argument],
             result: Some(result),
         }),

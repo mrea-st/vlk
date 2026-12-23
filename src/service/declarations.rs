@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
 use crate::analysis::Analysis;
-use crate::ir::{Expr, Stmt};
+use crate::ir::{Call, Expr, Stmt, StmtKind};
 use crate::program::Program;
 
 pub(crate) fn dependencies(program: &Program, root: &Analysis) -> BTreeSet<u64> {
-    let image = &program.image;
+    let image = program.image();
     if image.go_code(root.ir.addr) {
         return BTreeSet::new();
     }
@@ -27,11 +27,11 @@ pub(crate) fn dependencies(program: &Program, root: &Analysis) -> BTreeSet<u64> 
     }
     let mut callees = BTreeSet::new();
     for stmt in root.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             target: Some(target),
             through: None,
             ..
-        } = stmt
+        }) = &stmt.kind
         {
             targets.insert(*target);
             callees.insert(*target);

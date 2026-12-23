@@ -4,7 +4,7 @@
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{mask, operand_width};
-use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
 use vlk_types::types::Precision;
 
 #[cfg(test)]
@@ -865,23 +865,18 @@ impl Test {
     /// here do not decide it.
     pub fn branch(self, cond: Cond, target: u64) -> Option<Stmt> {
         match self {
-            Test::Always => Some(Stmt::Br {
-                target: Some(target),
-                at: None,
-            }),
+            Test::Always => Some(Stmt::branch(target)),
             Test::Never => None,
-            Test::Compare(cond, lhs, rhs) => Some(Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            Test::Compare(cond, lhs, rhs) => Some(Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond,
+                    lhs,
+                    rhs,
+                    target,
+                },
             }),
-            Test::Unknown => Some(Stmt::BrifFlags {
-                cond,
-                target,
-                at: None,
-            }),
+            Test::Unknown => Some(Stmt::branch_on_flags(cond, target)),
         }
     }
 }

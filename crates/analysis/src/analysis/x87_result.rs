@@ -4,7 +4,7 @@
 
 use vlk_arch::arch::x86::{X87_RESULT, st};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, Operation, Stmt};
+use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_program::program::Program;
 use vlk_types::types::{CallKind, Precision};
 
@@ -42,7 +42,7 @@ pub(super) fn returns_extended(value: &Expr) -> bool {
 }
 
 pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Option<X87Result> {
-    let isa = program.image.isa;
+    let isa = program.image().isa;
     if !matches!(isa, Isa::I386 | Isa::X86_64) {
         return None;
     }
@@ -50,7 +50,14 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
     let mut held = None;
     let mut left = None;
     for (index, block) in blocks.iter().enumerate() {
-        let [before @ .., Stmt::Ret { value, .. }] = block.stmts.as_slice() else {
+        let [
+            before @ ..,
+            Stmt {
+                kind: StmtKind::Ret { value, .. },
+                ..
+            },
+        ] = block.stmts.as_slice()
+        else {
             continue;
         };
         let precisions = if returns_extended(value)
@@ -61,11 +68,11 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
             // The callee's result is the function's own.
             let call = before.iter().rev().find(|stmt| {
                 matches!(
-                    stmt,
-                    Stmt::Call {
+                    &stmt.kind,
+                    StmtKind::Call(Call {
                         kind: CallKind::Tail,
                         ..
-                    }
+                    })
                 )
             })?;
             let output = call
@@ -94,59 +101,44 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
 /// For each block, whether its end finds on the stack the float a call left there,
 /// which nothing took: a function returns with the stack empty but for its result.
 fn left_by_calls(blocks: &[Block]) -> Vec<bool> {
-    let left_after = |mut left: bool, block: &Block| {
-        let mut stmts = block.stmts.iter();
-        while let Some(stmt) = stmts.next() {
+    use vlk_ir::ir::cfg;
+    // Whether the float is there, and how many statements still put it there.
+    let mut analysis = cfg::analysis(
+        |(left, putting): &mut (bool, usize), _, stmt| {
             if !matches!(
-                stmt,
-                Stmt::Call {
+                &stmt.kind,
+                StmtKind::Call(Call {
                     kind: CallKind::Tail,
                     ..
-                }
+                })
             ) && stmt
                 .call_outputs()
                 .iter()
                 .any(|output| output.register == X87_RESULT)
             {
-                // The two statements that put it there.
-                stmts.nth(1);
-                left = true;
-                continue;
+                (*left, *putting) = (true, 2);
+            } else if *putting > 0 {
+                *putting -= 1;
+            } else {
+                vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                    *left &= !(st(0, false)..X87_RESULT).contains(&register);
+                });
             }
-            vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                left &= !(st(0, false)..X87_RESULT).contains(&register);
-            });
-        }
-        left
-    };
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
-    let mut entries: Vec<Option<bool>> = vec![None; blocks.len()];
-    let mut work = Vec::new();
-    if !blocks.is_empty() {
-        entries[0] = Some(false);
-        work.push(0);
-    }
-    while let Some(index) = work.pop() {
-        let left = left_after(entries[index] == Some(true), &blocks[index]);
-        for &next in &successors[index] {
-            let joined = entries[next].unwrap_or(true) && left;
-            if entries[next] != Some(joined) {
-                entries[next] = Some(joined);
-                work.push(next);
-            }
-        }
-    }
-    blocks
-        .iter()
-        .zip(entries)
-        .map(|(block, entry)| entry.is_some_and(|left| left_after(left, block)))
+        },
+        |known, other| cfg::replace(known, (known.0 && other.0, known.1.min(other.1))),
+    );
+    let start = (!blocks.is_empty()).then_some((0, (false, 0)));
+    let entries = cfg::forward(&mut analysis, blocks, &cfg::Cfg::normal(blocks), start);
+    cfg::leaving(&mut analysis, blocks, entries)
+        .into_iter()
+        .map(|state| state.is_some_and(|(left, _)| left))
         .collect()
 }
 
 /// The precision every caller that takes the result of `addr` off the x87 stack
 /// rounds it to at once. The parts of the value past it are then no one's.
 pub(super) fn taken_by_callers(program: &Program, addr: u64) -> Option<Precision> {
-    if program.image.isa != Isa::I386 {
+    if program.image().isa != Isa::I386 {
         return None;
     }
     let mut found = None;
@@ -154,7 +146,8 @@ pub(super) fn taken_by_callers(program: &Program, addr: u64) -> Option<Precision
         let blocks = super::results::body(program, caller)?;
         for block in blocks.iter() {
             for (position, stmt) in block.stmts.iter().enumerate() {
-                if !matches!(stmt, Stmt::Call { target: Some(target), .. } if *target == addr) {
+                if !matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == addr)
+                {
                     continue;
                 }
                 match taken(&block.stmts[position + 1..]) {
@@ -189,14 +182,14 @@ fn taken(after: &[Stmt]) -> Taken {
         let mut reads = rustc_hash::FxHashSet::default();
         vlk_ir::ir::visit::collect_statement_reads(stmt, &mut reads);
         if top.iter().any(|register| reads.contains(register)) {
-            let Stmt::Store {
+            let StmtKind::Store {
                 value:
                     Expr::Apply {
                         op: Operation::RoundExtended(precision),
                         args,
                     },
                 ..
-            } = stmt
+            } = &stmt.kind
             else {
                 return Taken::Otherwise;
             };
@@ -209,7 +202,9 @@ fn taken(after: &[Stmt]) -> Taken {
         }
         if vlk_ir::ir::visit::statement_writes_register(stmt, top[0]) {
             return match rounded {
-                _ if !left || matches!(stmt, Stmt::Unsupported { .. }) => Taken::Otherwise,
+                _ if !left || matches!(&stmt.kind, StmtKind::Unsupported { .. }) => {
+                    Taken::Otherwise
+                }
                 Some(precision) => Taken::Rounded(precision),
                 None => Taken::Dropped,
             };

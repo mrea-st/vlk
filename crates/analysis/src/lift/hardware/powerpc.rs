@@ -418,12 +418,12 @@ fn instructions_match_powerpc_linux() {
     for (index, code) in cases.iter().enumerate() {
         let name = format!("case_{index}");
         let function = program
-            .image
+            .image()
             .functions
             .values()
             .find(|function| function.name.as_deref() == Some(&name))
             .unwrap();
-        let mut ir = FunctionIr::single_block(program.image.isa, Vec::new());
+        let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
         ir.big_endian = true;
         ir.blocks = match super::lift(
             &program,

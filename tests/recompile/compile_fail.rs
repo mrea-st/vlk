@@ -78,16 +78,13 @@ fn printed_vector_operations_define_their_helpers() {
                 &format!("vector_{bits}_{i}"),
                 params,
                 CType::U64,
-                vec![Stmt::Ret {
-                    value: Expr::Apply {
-                        op,
-                        args: [7, 6][..op.arity()]
-                            .iter()
-                            .map(|index| Expr::reg(*index, 64))
-                            .collect(),
-                    },
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::Apply {
+                    op,
+                    args: [7, 6][..op.arity()]
+                        .iter()
+                        .map(|index| Expr::reg(*index, 64))
+                        .collect(),
+                })],
             );
             let inputs = [
                 0,
@@ -130,20 +127,12 @@ fn printed_stack_address_with_low_bits_set_reaches_the_local() {
         }],
         CType::U64,
         vec![
-            Stmt::Store {
-                addr: address(-24),
-                value: Expr::reg(0, 64),
+            Stmt::store(address(-24), Expr::reg(0, 64), 8),
+            Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::bin(BinOp::Or, address(-32), Expr::Const(8))),
                 width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::bin(BinOp::Or, address(-32), Expr::Const(8))),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            },
+                signed: false,
+            }),
         ],
     );
     ir.isa = Isa::AArch64;

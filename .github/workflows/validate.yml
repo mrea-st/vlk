@@ -181,6 +181,12 @@ jobs:
           name: validate-kept-${{ matrix.shard }}
           path: target/validate-kept
           retention-days: 1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validate-open-${{ matrix.shard }}
+          path: target/validate-open.tsv
+          retention-days: 7
       # Where the time of each whole check went, for finding what makes a run slow,
       # and the full report of each application not proved, to study without a rerun.
       - if: always()
@@ -198,6 +204,7 @@ jobs:
           {
             echo '```'
             sed -n '/^validation over/,$p' validate.log | grep -v '^test \|^$' | head -n 200
+            grep '^UNSURE' validate.log | head -n 50
             grep '^UNDECIDED' validate.log | head -n 50
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -208,6 +215,28 @@ jobs:
           path: |
             validate.log
             target/validate
+
+  # The applications neither proved nor refuted, summed over the shards, against the
+  # most that tests/validate_limits.tsv records for each pass.
+  limits:
+    if: ${{ !cancelled() && needs.shard.result != 'skipped' }}
+    needs: shard
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: validate-runner
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: validate-open-*
+          path: open
+      - run: |
+          sudo ln -s "$PWD" /work
+          chmod +x validate-runner
+          ./validate-runner --exact the_open_applications_of_all_shards_are_within_their_limits
+        env:
+          VLK_VALIDATE_OPEN: open
 
   # One store of the answers of all the shards, for the next run. With no shard
   # run there is nothing to add, and merging nothing would empty the store.

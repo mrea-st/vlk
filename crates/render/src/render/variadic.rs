@@ -4,9 +4,10 @@
 use rustc_hash::FxHashSet;
 
 use vlk_ir::ir::va_list::Arg;
-use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, RegRef, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 
 use super::expr::Ctx;
+use super::lines::Body;
 use super::{Node, Symbols};
 
 pub(super) struct Plan {
@@ -63,9 +64,9 @@ pub(super) fn facts<'a>(
 /// The position of the `va_list` that the library function a call reaches
 /// takes.
 pub(super) fn takes_list(call: &Stmt, symbols: &super::FunctionSymbols<'_>) -> Option<usize> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target, through, ..
-    } = call
+    }) = &call.kind
     else {
         return None;
     };
@@ -92,13 +93,9 @@ pub(super) fn takes_list(call: &Stmt, symbols: &super::FunctionSymbols<'_>) -> O
 
 /// Whether the ABI of `ir` makes `va_list` a structure rather than an array
 /// or a pointer.
-pub(super) fn is_structure(ir: &FunctionIr, symbols: &Symbols) -> bool {
+pub(super) fn is_structure(ir: &FunctionIr) -> bool {
     use vlk_types::types::Convention;
-    match ir.convention {
-        Convention::Aapcs32 => true,
-        Convention::Aapcs64 => symbols.target_format != Some(vlk_base::target::Format::MachO),
-        _ => false,
-    }
+    matches!(ir.convention, Convention::Aapcs32 | Convention::Aapcs64)
 }
 
 pub(super) fn list_name(ctx: &Ctx<'_>) -> String {
@@ -111,7 +108,7 @@ pub(super) fn list_name(ctx: &Ctx<'_>) -> String {
 pub(super) fn address(ctx: &Ctx<'_>) -> String {
     let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
     let name = list_name(ctx);
-    if is_structure(ctx.ir, ctx.symbols) {
+    if is_structure(ctx.ir) {
         format!("*(uint{bits}_t *)&{name}")
     } else {
         format!("(uint{bits}_t){name}")
@@ -123,8 +120,8 @@ pub(super) fn plan(ir: &FunctionIr, symbols: &Symbols) -> Option<Plan> {
     let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
     if !stmts().any(|stmt| {
         matches!(
-            stmt,
-            Stmt::Machine {
+            &stmt.kind,
+            StmtKind::Machine {
                 instruction: MachineInstruction::VaStart(_),
                 ..
             }
@@ -206,12 +203,12 @@ pub(super) fn unchanged_by_end(value: &Expr, ctx: &Ctx<'_>) -> bool {
 }
 
 /// `va_arg` printed where the statement after it, its one reader, reads it.
-pub(super) fn in_reader(stmt: &Stmt, next: &Node, depth: usize, ctx: &Ctx<'_>) -> Option<String> {
-    let Stmt::Machine {
+pub(super) fn in_reader(stmt: &Stmt, next: &Node, depth: usize, ctx: &Ctx<'_>) -> Option<Body> {
+    let StmtKind::Machine {
         instruction: MachineInstruction::VaArg(arg),
         outputs,
         ..
-    } = stmt
+    } = &stmt.kind
     else {
         return None;
     };
@@ -228,10 +225,13 @@ pub(super) fn in_reader(stmt: &Stmt, next: &Node, depth: usize, ctx: &Ctx<'_>) -
     {
         return None;
     }
-    let captured = super::calls::Captured::new(value(*arg, ctx));
-    super::calls::read_in(captured, dest.index, ctx, || {
-        let mut rendered = String::new();
+    let value = value(*arg, ctx);
+    let captured = super::int::Printed::word(value.clone());
+    let rendered = super::calls::read_in(captured, dest.index, ctx, || {
+        let mut rendered = Body::default();
         super::render_node(next, depth, &mut rendered, ctx);
         rendered
-    })
+    });
+    let lines = rendered.lines.iter().map(|line| line.text.as_str());
+    super::calls::reads_once(lines, &value, &ctx.register(dest.index, 64)).then_some(rendered)
 }

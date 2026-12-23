@@ -17,21 +17,23 @@ fn scaled_stack_values_do_not_leave_unused_frame_stores() {
 
 #[test]
 fn scaled_quotients_still_render_as_remainders() {
-    for (fixture, function) in [
-        ("arm64_div.o", "lmod3"),
-        ("x64_div.o", "smod3x"),
-        ("x64_div.o", "umod3x"),
+    for (fixture, function, divisor) in [
+        ("arm64_div.o", "lmod3", 3),
+        ("x64_div.o", "smod3x", 3),
+        ("x64_div.o", "umod3x", 3),
+        ("x64_div.o", "umod10x", 10),
     ] {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
         let address = binary.find(function).unwrap().addr;
         let code = binary.decompile(address, None, None).unwrap();
-        assert!(code.contains("return a0 % 3;"), "{code}");
+        assert!(code.contains(&format!("return a0 % {divisor};")), "{code}");
         let assertions = [i64::MIN, -100, -3, -1, 0, 1, 3, 100, i64::MAX]
             .into_iter()
             .map(|x| {
                 let expected = match function {
                     "lmod3" => x % 3,
                     "smod3x" => i64::from((x as i32) % 3),
+                    "umod10x" => (x as u64 % 10) as i64,
                     _ => i64::from((x as u32) % 3),
                 };
                 format!(
@@ -105,10 +107,7 @@ fn scaled_register_sums_preserve_wrapping_and_comparison_widths() {
                         ty: CType::U64,
                     }],
                     CType::U64,
-                    vec![Stmt::Ret {
-                        value: result,
-                        at: None,
-                    }],
+                    vec![Stmt::ret(result)],
                 );
                 let mut optimized = original.clone();
                 vlk::passes::simplify::simplify(&mut optimized);
@@ -154,13 +153,16 @@ fn scaled_register_sums_keep_distinct_values_and_memory_reads() {
             "distinct_scales",
             vec![],
             CType::U64,
-            vec![Stmt::Ret {
-                value: original.clone(),
-                at: None,
-            }],
+            vec![Stmt::ret(original.clone())],
         );
         vlk::passes::simplify::simplify(&mut ir);
-        let [Stmt::Ret { value, .. }] = ir.blocks[0].stmts.as_slice() else {
+        let [
+            Stmt {
+                kind: StmtKind::Ret { value, .. },
+                ..
+            },
+        ] = ir.blocks[0].stmts.as_slice()
+        else {
             panic!("expected the return");
         };
         assert_eq!(*value, original);
@@ -183,58 +185,46 @@ fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
         } else {
             load.clone()
         };
-        let mut body = vec![Stmt::Store {
-            addr: Expr::bin(BinOp::Add, Expr::Const(REGION), offset.clone()),
-            value: Expr::Const(19),
-            width: 1,
-            at: None,
-        }];
+        let mut body = vec![Stmt::store(
+            Expr::bin(BinOp::Add, Expr::Const(REGION), offset.clone()),
+            Expr::Const(19),
+            1,
+        )];
         if spilled_register {
-            body.push(Stmt::Store {
-                addr: slot.clone(),
-                value: offset.clone(),
-                width: 8,
-                at: None,
-            });
-            body.push(Stmt::Assign {
-                dest: RegRef {
+            body.push(Stmt::store(slot.clone(), offset.clone(), 8));
+            body.push(Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                value: Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
-                at: None,
-            });
+                Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
+            ));
         } else {
-            body.push(Stmt::Store {
-                addr: slot.clone(),
-                value: Expr::bin(BinOp::Sub, load.clone(), Expr::Const(1)),
-                width: 8,
-                at: None,
-            });
+            body.push(Stmt::store(
+                slot.clone(),
+                Expr::bin(BinOp::Sub, load.clone(), Expr::Const(1)),
+                8,
+            ));
         }
-        body.push(Stmt::Brif {
-            cond: if spilled_register { Cond::Cc } else { Cond::Hi },
-            lhs: offset,
-            rhs: Expr::Const(if spilled_register { 4 } else { 0 }),
-            target: 0x10,
+        body.push(Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: if spilled_register { Cond::Cc } else { Cond::Hi },
+                lhs: offset,
+                rhs: Expr::Const(if spilled_register { 4 } else { 0 }),
+                target: 0x10,
+            },
         });
         let initial = if spilled_register {
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                value: Expr::Const(0),
-                at: None,
-            }
+                Expr::Const(0),
+            )
         } else {
-            Stmt::Store {
-                addr: slot.clone(),
-                value: Expr::Const(7),
-                width: 8,
-                at: None,
-            }
+            Stmt::store(slot.clone(), Expr::Const(7), 8)
         };
         let mut ir = synthetic_ir(
             &format!("spilled_absolute_offset_{spilled_register}"),
@@ -248,10 +238,7 @@ fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
         });
         ir.blocks.push(Block {
             start: 0x20,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(7),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(7))],
         });
         candidates.push(printed_candidate(ir, vec![vec![]]));
     }
@@ -273,70 +260,57 @@ fn nonzero_offsets_stay_integer_through_distinct_spill_registers() {
         vec![],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                value: Expr::Const(3),
-                at: None,
-            },
-            Stmt::Br {
-                target: Some(16),
-                at: None,
-            },
+                Expr::Const(3),
+            ),
+            Stmt::branch(16),
         ],
     );
     ir.blocks.push(Block {
         start: 16,
         stmts: vec![
-            Stmt::Store {
-                addr: slot.clone(),
-                value: Expr::reg(VARIABLE_BASE, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::store(slot.clone(), Expr::reg(VARIABLE_BASE, 64), 8),
+            Stmt::assign(
+                RegRef {
                     index: loaded,
                     width: 64,
                 },
-                value: Expr::Load {
+                Expr::Load {
                     addr: Box::new(slot),
                     width: 8,
                     signed: false,
                 },
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::bin(BinOp::Add, Expr::Const(REGION), Expr::reg(loaded, 64)),
-                value: Expr::Const(19),
-                width: 1,
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+            ),
+            Stmt::store(
+                Expr::bin(BinOp::Add, Expr::Const(REGION), Expr::reg(loaded, 64)),
+                Expr::Const(19),
+                1,
+            ),
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                value: Expr::bin(BinOp::Sub, Expr::reg(loaded, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Sub, Expr::reg(loaded, 64), Expr::Const(1)),
+            ),
+            Stmt {
                 at: None,
-            },
-            Stmt::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(loaded, 64),
-                rhs: Expr::Const(0),
-                target: 16,
-                at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Ne,
+                    lhs: Expr::reg(loaded, 64),
+                    rhs: Expr::Const(0),
+                    target: 16,
+                },
             },
         ],
     });
     ir.blocks.push(Block {
         start: 32,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Const(7),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::Const(7))],
     });
     check_candidates(
         "nonzero-spill-offsets",

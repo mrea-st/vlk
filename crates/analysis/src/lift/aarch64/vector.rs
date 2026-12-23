@@ -1,10 +1,84 @@
 use super::{
-    BinOp, Expr, Instruction, LaneOp, LaneParity, Lifter, Operand, Operation, VectorHalf, a64,
-    absolute_difference, by_halves, complement, doubling_mul_high, halves, immediate,
-    immediate_lane, lane, lane_shift, lane_value, lanewise, mask_bits, narrowed, replicate,
-    replicated, reverse_lanes, rounding_shift, shift_count, simd, source_halves, unzip, vector,
-    widened, window, write_narrow,
+    BinOp, Expr, Instruction, LaneOp, LaneParity, Lifter, Operand, Operation, Vector, VectorHalf,
+    a64, absolute_difference, by_halves, complement, doubling_mul_high, immediate, immediate_lane,
+    lane_shift, lanewise, looked_up, narrowed, replicated, reverse_lanes, rounding_shift, simd,
+    source_halves, unzip, vector, widened, window, write_narrow,
 };
+use vlk_ir::ir::AesRound;
+use vlk_ir::ir::semantics::mask;
+
+type Halves = (Expr, Expr);
+
+/// The operation on each pair of lanes of the two sources. The encodings of 64-bit
+/// lanes that the architecture reserves have none.
+fn lane_operation(opcode: a64::Opcode, bits: u8) -> Option<LaneOp> {
+    use a64::Opcode as O;
+    let below_64 = |op| (bits < 64).then_some(op);
+    match opcode {
+        O::ADD => Some(LaneOp::Add),
+        O::SUB => Some(LaneOp::Sub),
+        O::MUL => below_64(LaneOp::Mul),
+        O::CMEQ => Some(LaneOp::Equal),
+        O::CMGT => Some(LaneOp::GreaterSigned),
+        O::CMHI => Some(LaneOp::GreaterUnsigned),
+        O::CMGE => Some(LaneOp::GreaterEqualSigned),
+        O::CMHS => Some(LaneOp::GreaterEqualUnsigned),
+        O::SMIN => below_64(LaneOp::MinSigned),
+        O::SMAX => below_64(LaneOp::MaxSigned),
+        O::UMIN => below_64(LaneOp::MinUnsigned),
+        O::UMAX => below_64(LaneOp::MaxUnsigned),
+        O::SQADD => Some(LaneOp::AddSaturatingSigned),
+        O::UQADD => Some(LaneOp::AddSaturatingUnsigned),
+        O::SQSUB => Some(LaneOp::SubSaturatingSigned),
+        O::UQSUB => Some(LaneOp::SubSaturatingUnsigned),
+        O::URHADD => below_64(LaneOp::Average),
+        O::USHL => Some(LaneOp::ShiftVariableUnsigned),
+        O::SSHL => Some(LaneOp::ShiftVariableSigned),
+        _ => None,
+    }
+}
+
+/// The operation on neighbouring lanes, or on the lanes of one vector for the forms
+/// across all of them.
+fn pair_operation(opcode: a64::Opcode) -> Option<LaneOp> {
+    use a64::Opcode as O;
+    Some(match opcode {
+        O::ADDP => LaneOp::Add,
+        O::SMAXP | O::SMAXV => LaneOp::MaxSigned,
+        O::UMAXP | O::UMAXV => LaneOp::MaxUnsigned,
+        O::SMINP | O::SMINV => LaneOp::MinSigned,
+        O::UMINP | O::UMINV => LaneOp::MinUnsigned,
+        _ => return None,
+    })
+}
+
+struct Shift {
+    signed: bool,
+    rounded: bool,
+    /// Whether the shifted lanes are added to the destination's.
+    accumulated: bool,
+}
+
+/// The shifts right by a constant.
+fn shift_right(opcode: a64::Opcode) -> Option<Shift> {
+    use a64::Opcode as O;
+    let (signed, rounded, accumulated) = match opcode {
+        O::USHR => (false, false, false),
+        O::SSHR => (true, false, false),
+        O::USRA => (false, false, true),
+        O::SSRA => (true, false, true),
+        O::URSHR => (false, true, false),
+        O::SRSHR => (true, true, false),
+        O::URSRA => (false, true, true),
+        O::SRSRA => (true, true, true),
+        _ => return None,
+    };
+    Some(Shift {
+        signed,
+        rounded,
+        accumulated,
+    })
+}
 
 #[derive(Clone, Copy)]
 enum Widening {
@@ -65,645 +139,200 @@ fn widening(opcode: a64::Opcode) -> Option<(Widening, bool, bool)> {
     })
 }
 
+/// What a narrowed lane keeps of the wide one.
 #[derive(Clone, Copy)]
 enum Narrowing {
-    /// As they are.
+    /// Its low half.
     Truncate,
-    /// Signed lanes held at the narrow lane's limits, signed or unsigned.
+    /// A signed value held at the narrow lane's limits, signed or unsigned.
     SaturateSigned { unsigned: bool },
-    /// Unsigned lanes held at the narrow lane's limit.
+    /// An unsigned value held at the narrow lane's limit.
     SaturateUnsigned,
-    /// Shifted right first, rounding to nearest when `rounded` is set.
-    Shift { rounded: bool },
-    /// The high half of a sum or difference.
-    High { op: LaneOp, rounded: bool },
 }
 
-fn narrowing(opcode: a64::Opcode) -> Option<(Narrowing, bool)> {
+/// What a narrowing instruction does before it narrows.
+#[derive(Clone, Copy)]
+enum Before {
+    Nothing,
+    /// A shift right by a constant.
+    Shift {
+        signed: bool,
+        rounded: bool,
+    },
+    /// A sum or difference with a second source, whose high half is kept.
+    High {
+        op: LaneOp,
+        rounded: bool,
+    },
+}
+
+/// The narrowing form, and whether it writes the upper half of the destination.
+fn narrowing(opcode: a64::Opcode) -> Option<(Before, Narrowing, bool)> {
+    use Before as B;
     use Narrowing as N;
     use a64::Opcode as O;
-    let high = |op, rounded| N::High { op, rounded };
+    let high = |op, rounded| B::High { op, rounded };
+    let shift = |signed, rounded| B::Shift { signed, rounded };
+    let (signed, unsigned) = (
+        N::SaturateSigned { unsigned: false },
+        N::SaturateSigned { unsigned: true },
+    );
     Some(match opcode {
-        O::XTN => (N::Truncate, false),
-        O::XTN2 => (N::Truncate, true),
-        O::SQXTN => (N::SaturateSigned { unsigned: false }, false),
-        O::SQXTN2 => (N::SaturateSigned { unsigned: false }, true),
-        O::SQXTUN => (N::SaturateSigned { unsigned: true }, false),
-        O::SQXTUN2 => (N::SaturateSigned { unsigned: true }, true),
-        O::UQXTN => (N::SaturateUnsigned, false),
-        O::UQXTN2 => (N::SaturateUnsigned, true),
-        O::SHRN => (N::Shift { rounded: false }, false),
-        O::SHRN2 => (N::Shift { rounded: false }, true),
-        O::RSHRN => (N::Shift { rounded: true }, false),
-        O::RSHRN2 => (N::Shift { rounded: true }, true),
-        O::ADDHN => (high(LaneOp::Add, false), false),
-        O::ADDHN2 => (high(LaneOp::Add, false), true),
-        O::RADDHN => (high(LaneOp::Add, true), false),
-        O::RADDHN2 => (high(LaneOp::Add, true), true),
-        O::SUBHN => (high(LaneOp::Sub, false), false),
-        O::SUBHN2 => (high(LaneOp::Sub, false), true),
-        O::RSUBHN => (high(LaneOp::Sub, true), false),
-        O::RSUBHN2 => (high(LaneOp::Sub, true), true),
+        O::XTN => (B::Nothing, N::Truncate, false),
+        O::XTN2 => (B::Nothing, N::Truncate, true),
+        O::SQXTN => (B::Nothing, signed, false),
+        O::SQXTN2 => (B::Nothing, signed, true),
+        O::SQXTUN => (B::Nothing, unsigned, false),
+        O::SQXTUN2 => (B::Nothing, unsigned, true),
+        O::UQXTN => (B::Nothing, N::SaturateUnsigned, false),
+        O::UQXTN2 => (B::Nothing, N::SaturateUnsigned, true),
+        O::SHRN => (shift(false, false), N::Truncate, false),
+        O::SHRN2 => (shift(false, false), N::Truncate, true),
+        O::RSHRN => (shift(false, true), N::Truncate, false),
+        O::RSHRN2 => (shift(false, true), N::Truncate, true),
+        O::SQSHRN => (shift(true, false), signed, false),
+        O::SQSHRN2 => (shift(true, false), signed, true),
+        O::SQRSHRN => (shift(true, true), signed, false),
+        O::SQRSHRN2 => (shift(true, true), signed, true),
+        O::SQSHRUN => (shift(true, false), unsigned, false),
+        O::SQSHRUN2 => (shift(true, false), unsigned, true),
+        O::SQRSHRUN => (shift(true, true), unsigned, false),
+        O::SQRSHRUN2 => (shift(true, true), unsigned, true),
+        O::UQSHRN => (shift(false, false), N::SaturateUnsigned, false),
+        O::UQSHRN2 => (shift(false, false), N::SaturateUnsigned, true),
+        O::UQRSHRN => (shift(false, true), N::SaturateUnsigned, false),
+        O::UQRSHRN2 => (shift(false, true), N::SaturateUnsigned, true),
+        O::ADDHN => (high(LaneOp::Add, false), N::Truncate, false),
+        O::ADDHN2 => (high(LaneOp::Add, false), N::Truncate, true),
+        O::RADDHN => (high(LaneOp::Add, true), N::Truncate, false),
+        O::RADDHN2 => (high(LaneOp::Add, true), N::Truncate, true),
+        O::SUBHN => (high(LaneOp::Sub, false), N::Truncate, false),
+        O::SUBHN2 => (high(LaneOp::Sub, false), N::Truncate, true),
+        O::RSUBHN => (high(LaneOp::Sub, true), N::Truncate, false),
+        O::RSUBHN2 => (high(LaneOp::Sub, true), N::Truncate, true),
         _ => return None,
     })
 }
 
-pub(super) fn lift_vector(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
+pub(super) fn lift_vector(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
+    let ops = ins.operands;
+    if let Some((slot, bits, value)) = across(ins) {
+        lifter.write_simd(slot, bits, (value, Expr::constant(0)));
+        return Some(());
+    }
+    let dest = vector(ops[0])?;
+    if let Some((before, form, upper)) = narrowing(ins.opcode) {
+        let value = narrow(ins, before, form)?;
+        write_narrow(lifter, dest, upper, value);
+        return Some(());
+    }
+    let (low, high) = lane_by_lane(ins, dest)
+        .or_else(|| bitwise(ins, dest))
+        .or_else(|| wide(ins, dest))
+        .or_else(|| permuted(ins, dest))
+        .or_else(|| cipher(ins, dest))?;
+    lifter.write_vector(dest, low, high);
+    Some(())
+}
+
+fn both(low_high: Halves, f: impl Fn(Expr) -> Expr) -> Halves {
+    (f(low_high.0), f(low_high.1))
+}
+
+/// Each lane of the destination from the lanes at its place in the sources.
+fn lane_by_lane(ins: &Instruction, dest: Vector) -> Option<Halves> {
     use a64::Opcode as O;
-    let operands = instruction.operands;
-    let lanes = |op, bits, a: Expr, b: Expr| Expr::apply(Operation::Lanes(op, bits), vec![a, b]);
-    match instruction.opcode {
-        O::SQDMULH => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let Some(a) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(b) = vector(operands[2]) else {
-                return None;
-            };
-            if !matches!(dest.2, 16 | 32)
-                || (a.1, a.2) != (dest.1, dest.2)
-                || (b.1, b.2) != (dest.1, dest.2)
-            {
-                return None;
-            }
-            let (low, high) =
-                by_halves(halves(a), halves(b), |a, b| doubling_mul_high(a, b, dest.2));
-            lifter.write_vector(dest, low, high);
+    let ops = ins.operands;
+    let bits = dest.bits;
+    let first = || Some(vector(ops[1])?.halves());
+    let accumulate = |op, value| {
+        by_halves(dest.halves(), value, |all, lane| {
+            lanewise(op, bits, all, lane)
+        })
+    };
+    if let Some(op) = lane_operation(ins.opcode, bits) {
+        return Some(by_halves(first()?, source_halves(ops[2])?, |x, y| {
+            lanewise(op, bits, x, y)
+        }));
+    }
+    if let Some(form) = shift_right(ins.opcode) {
+        let count = immediate(ops[2])?;
+        let shifted = both(first()?, |x| {
+            shifted_right(bits, x, count, (form.signed, form.rounded))
+        });
+        return Some(if form.accumulated {
+            accumulate(LaneOp::Add, shifted)
+        } else {
+            shifted
+        });
+    }
+    Some(match ins.opcode {
+        O::SQDMULH | O::SQRDMULH if matches!(bits, 16 | 32) => {
+            let rounded = ins.opcode == O::SQRDMULH;
+            by_halves(first()?, source_halves(ops[2])?, |x, y| {
+                doubling_mul_high(x, y, bits, rounded)
+            })
         }
-        O::ADD
-        | O::SUB
-        | O::MUL
-        | O::CMEQ
-        | O::CMGT
-        | O::CMHI
-        | O::CMGE
-        | O::CMHS
-        | O::SMIN
-        | O::SMAX
-        | O::UMIN
-        | O::UMAX
-        | O::SQADD
-        | O::UQADD
-        | O::SQSUB
-        | O::UQSUB
-        | O::URHADD
-            if vector(operands[0]).is_some() =>
-        {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2;
-            // These have no 64-bit element size; the encoding is reserved.
-            if bits == 64
-                && matches!(
-                    instruction.opcode,
-                    O::MUL | O::SMIN | O::SMAX | O::UMIN | O::UMAX | O::URHADD
-                )
-            {
-                return None;
-            }
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_halves) = source_halves(operands[2]) else {
-                return None;
-            };
-            let (a, b) = (halves(first_source), second_halves);
-            let op = match instruction.opcode {
-                O::ADD => LaneOp::Add,
-                O::SUB => LaneOp::Sub,
-                O::MUL => LaneOp::Mul,
-                O::CMEQ => LaneOp::Equal,
-                O::CMGT => LaneOp::GreaterSigned,
-                O::CMHI => LaneOp::GreaterUnsigned,
-                O::CMGE => LaneOp::GreaterEqualSigned,
-                O::CMHS => LaneOp::GreaterEqualUnsigned,
-                O::SMIN => LaneOp::MinSigned,
-                O::SMAX => LaneOp::MaxSigned,
-                O::UMIN => LaneOp::MinUnsigned,
-                O::SQADD => LaneOp::AddSaturatingSigned,
-                O::UQADD => LaneOp::AddSaturatingUnsigned,
-                O::SQSUB => LaneOp::SubSaturatingSigned,
-                O::UQSUB => LaneOp::SubSaturatingUnsigned,
-                O::URHADD => LaneOp::Average,
-                _ => LaneOp::MaxUnsigned,
-            };
-            let low = lanes(op, bits, a.0, b.0);
-            let high = lanes(op, bits, a.1, b.1);
-            lifter.write_vector(dest, low, high);
-        }
-        // A shifted immediate set (orr) or cleared (bic) in every lane.
-        O::ORR | O::BIC
-            if vector(operands[0]).is_some()
-                && matches!(
-                    operands[1],
-                    Operand::ImmShift(..) | Operand::ImmShiftMSL(..)
-                ) =>
-        {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let Some(lane) = immediate_lane(operands[1], false, dest.2) else {
-                return None;
-            };
-            let bits = Expr::constant(replicated(lane, dest.2));
-            let (low, high) = halves(dest);
-            let combine = |half: Expr| match instruction.opcode {
-                O::ORR => Expr::bin(BinOp::Or, half, bits.clone()),
-                _ => Expr::bin(
-                    BinOp::And,
-                    half,
-                    Expr::bin(BinOp::Xor, bits.clone(), Expr::constant(u64::MAX)),
-                ),
-            };
-            lifter.write_vector(dest, combine(low), combine(high));
-        }
-        O::CNT => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let (low, high) = halves(first_source);
-            lifter.write_vector(
-                dest,
-                lanes(LaneOp::PopCount, 8, low, Expr::constant(0)),
-                lanes(LaneOp::PopCount, 8, high, Expr::constant(0)),
-            );
-        }
-        // The sum of every lane, each extended, into a scalar twice as wide.
-        O::UADDLV | O::SADDLV => {
-            let Some((slot, bits)) = simd(operands[0]) else {
-                return None;
-            };
-            let Some(source) = vector(operands[1]) else {
-                return None;
-            };
-            let (low, high) = halves(source);
-            let sum = Expr::apply(
-                Operation::SumLanesLong {
-                    bits: source.2,
-                    signed: instruction.opcode == O::SADDLV,
-                },
-                vec![low, high],
-            );
-            lifter.write_simd(slot, bits, (sum, Expr::constant(0)));
-        }
-        O::AND | O::ORR | O::EOR | O::BIC | O::ORN if vector(operands[0]).is_some() => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_source) = vector(operands[2]) else {
-                return None;
-            };
-            let (a, b) = (halves(first_source), halves(second_source));
-            let combine = |x: Expr, y: Expr| match instruction.opcode {
-                O::AND => Expr::bin(BinOp::And, x, y),
-                O::ORR => Expr::bin(BinOp::Or, x, y),
-                O::EOR => Expr::bin(BinOp::Xor, x, y),
-                O::BIC => Expr::bin(
-                    BinOp::And,
-                    x,
-                    Expr::bin(BinOp::Xor, y, Expr::constant(u64::MAX)),
-                ),
-                _ => Expr::bin(
-                    BinOp::Or,
-                    x,
-                    Expr::bin(BinOp::Xor, y, Expr::constant(u64::MAX)),
-                ),
-            };
-            let (low, high) = (combine(a.0, b.0), combine(a.1, b.1));
-            lifter.write_vector(dest, low, high);
-        }
-        O::ADDV => {
-            let Some((slot, bits)) = simd(operands[0]) else {
-                return None;
-            };
-            let Some(source) = vector(operands[1]) else {
-                return None;
-            };
-            let (low, high) = halves(source);
-            let sum = Expr::apply(Operation::SumLanes(source.2), vec![low, high]);
-            lifter.write_simd(slot, bits, (sum, Expr::constant(0)));
-        }
-        // The lanes are halved onto each other until the lowest holds the
-        // maximum or minimum of all.
-        O::UMAXV | O::SMAXV | O::UMINV | O::SMINV => {
-            let Some((slot, bits)) = simd(operands[0]) else {
-                return None;
-            };
-            let Some(source) = vector(operands[1]) else {
-                return None;
-            };
-            let op = match instruction.opcode {
-                O::UMAXV => LaneOp::MaxUnsigned,
-                O::SMAXV => LaneOp::MaxSigned,
-                O::UMINV => LaneOp::MinUnsigned,
-                _ => LaneOp::MinSigned,
-            };
-            let (low, high) = halves(source);
-            let mut extreme = if source.1 {
-                lanes(op, source.2, low, high)
-            } else {
-                low
-            };
-            let mut shift = 32;
-            while shift >= source.2 {
-                let upper = Expr::bin(BinOp::Shr, extreme.clone(), Expr::constant(shift.into()));
-                extreme = lanes(op, source.2, extreme, upper);
-                shift /= 2;
-            }
-            lifter.write_simd(slot, bits, (extreme, Expr::constant(0)));
-        }
-        // The two 64-bit lanes added, into a scalar.
-        O::ADDP if simd(operands[0]).is_some() => {
-            let Some((slot, bits)) = simd(operands[0]) else {
-                return None;
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let (low, high) = halves(first_source);
-            lifter.write_simd(
-                slot,
-                bits,
-                (Expr::bin(BinOp::Add, low, high), Expr::constant(0)),
-            );
-        }
-        O::DUP if vector(operands[0]).is_some() => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let value = match lane(operands[1]) {
-                Some(source) => lane_value(source),
-                None => match lifter.operand(operands[1], dest.2.max(32)) {
-                    Some(value) => value,
-                    None => return None,
-                },
-            };
-            let half = replicate(value, dest.2);
-            lifter.write_vector(dest, half.clone(), half);
-        }
-        O::SHL | O::USHR | O::SSHR if vector(operands[0]).is_some() => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let source = halves(first_source);
-            let Some(count) = shift_count(operands[2]) else {
-                return None;
-            };
-            let op = match instruction.opcode {
-                O::SHL => LaneOp::ShiftLeft,
-                O::USHR => LaneOp::ShiftRight,
-                _ => LaneOp::ShiftRightSigned,
-            };
-            let count = Expr::constant(count);
-            let (low, high) = (
-                lanes(op, dest.2, source.0, count.clone()),
-                lanes(op, dest.2, source.1, count),
-            );
-            lifter.write_vector(dest, low, high);
-        }
-        // Bytes from the pair of sources taken as one, the first lowest.
-        O::EXT => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_source) = vector(operands[2]) else {
-                return None;
-            };
-            let (n, m) = (halves(first_source), halves(second_source));
-            let start = match operands[3] {
-                Operand::Imm64(value) => value,
-                other => match immediate(other) {
-                    Some(value) => value,
-                    None => return None,
-                },
-            };
-            let parts = if dest.1 {
-                vec![n.0, n.1, m.0, m.1]
-            } else {
-                vec![n.0, m.0]
-            };
-            let start = 8 * start;
-            let low = window(&parts, start);
-            let high = if dest.1 {
-                window(&parts, start + 64)
-            } else {
-                Expr::constant(0)
-            };
-            lifter.write_vector(dest, low, high);
-        }
-        O::CMLT | O::CMLE if vector(operands[0]).is_some() => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let op = if instruction.opcode == O::CMLT {
+        O::CMLT | O::CMLE => {
+            let op = if ins.opcode == O::CMLT {
                 LaneOp::GreaterSigned
             } else {
                 LaneOp::GreaterEqualSigned
             };
-            let Some(source) = vector(operands[1]) else {
-                return None;
-            };
-            let (low, high) = by_halves(
-                (Expr::constant(0), Expr::constant(0)),
-                halves(source),
-                |zero, x| lanewise(op, dest.2, zero, x),
-            );
-            lifter.write_vector(dest, low, high);
+            both(first()?, |x| lanewise(op, bits, Expr::constant(0), x))
         }
         // All ones where the lanes share a set bit.
-        O::CMTST => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_source) = vector(operands[2]) else {
-                return None;
-            };
-            let (low, high) = by_halves(halves(first_source), halves(second_source), |x, y| {
-                complement(lanewise(
-                    LaneOp::Equal,
-                    dest.2,
-                    Expr::bin(BinOp::And, x, y),
-                    Expr::constant(0),
-                ))
-            });
-            lifter.write_vector(dest, low, high);
-        }
+        O::CMTST => by_halves(first()?, vector(ops[2])?.halves(), |x, y| {
+            let shared = Expr::bin(BinOp::And, x, y);
+            complement(lanewise(LaneOp::Equal, bits, shared, Expr::constant(0)))
+        }),
         O::MLA | O::MLS => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2;
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_halves) = source_halves(operands[2]) else {
-                return None;
-            };
-            let product = by_halves(halves(first_source), second_halves, |x, y| {
+            let product = by_halves(first()?, source_halves(ops[2])?, |x, y| {
                 lanewise(LaneOp::Mul, bits, x, y)
             });
-            let op = if instruction.opcode == O::MLA {
+            let op = if ins.opcode == O::MLA {
                 LaneOp::Add
             } else {
                 LaneOp::Sub
             };
-            let (low, high) = by_halves(halves(dest), product, |acc, p| lanewise(op, bits, acc, p));
-            lifter.write_vector(dest, low, high);
+            accumulate(op, product)
         }
         O::SABD | O::UABD | O::SABA | O::UABA => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2;
-            let signed = matches!(instruction.opcode, O::SABD | O::SABA);
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_source) = vector(operands[2]) else {
-                return None;
-            };
-            let difference = by_halves(halves(first_source), halves(second_source), |x, y| {
+            let signed = matches!(ins.opcode, O::SABD | O::SABA);
+            let difference = by_halves(first()?, vector(ops[2])?.halves(), |x, y| {
                 absolute_difference(bits, signed, x, y)
             });
-            let (low, high) = if matches!(instruction.opcode, O::SABA | O::UABA) {
-                by_halves(halves(dest), difference, |acc, d| {
-                    lanewise(LaneOp::Add, bits, acc, d)
-                })
+            if matches!(ins.opcode, O::SABA | O::UABA) {
+                accumulate(LaneOp::Add, difference)
             } else {
                 difference
-            };
-            lifter.write_vector(dest, low, high);
-        }
-        // Halving forms never overflow the lane: a sum is the common bits plus half the
-        // differing ones, a rounded one either's bits less half the differing ones, and a
-        // difference the halves' difference less a borrow from the low bits.
-        O::SHADD | O::UHADD | O::SRHADD | O::SHSUB | O::UHSUB => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2;
-            if bits == 64 {
-                return None;
             }
-            let signed = matches!(instruction.opcode, O::SHADD | O::SRHADD | O::SHSUB);
-            let half = |value: Expr| {
-                let op = if signed {
-                    LaneOp::ShiftRightSigned
-                } else {
-                    LaneOp::ShiftRight
-                };
-                lane_shift(op, bits, value, 1)
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_source) = vector(operands[2]) else {
-                return None;
-            };
-            let (low, high) =
-                by_halves(
-                    halves(first_source),
-                    halves(second_source),
-                    |x, y| match instruction.opcode {
-                        O::SHADD | O::UHADD => lanewise(
-                            LaneOp::Add,
-                            bits,
-                            Expr::bin(BinOp::And, x.clone(), y.clone()),
-                            half(Expr::bin(BinOp::Xor, x, y)),
-                        ),
-                        O::SRHADD => lanewise(
-                            LaneOp::Sub,
-                            bits,
-                            Expr::bin(BinOp::Or, x.clone(), y.clone()),
-                            half(Expr::bin(BinOp::Xor, x, y)),
-                        ),
-                        _ => lanewise(
-                            LaneOp::Sub,
-                            bits,
-                            lanewise(LaneOp::Sub, bits, half(x.clone()), half(y.clone())),
-                            Expr::bin(
-                                BinOp::And,
-                                Expr::bin(BinOp::And, complement(x), y),
-                                Expr::constant(replicated(1, bits)),
-                            ),
-                        ),
-                    },
-                );
-            lifter.write_vector(dest, low, high);
         }
-        O::ADDP | O::SMAXP | O::UMAXP | O::SMINP | O::UMINP if vector(operands[0]).is_some() => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2;
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_source) = vector(operands[2]) else {
-                return None;
-            };
-            let (a, b) = (halves(first_source), halves(second_source));
-            let even = unzip(a.clone(), b.clone(), bits, dest.1, LaneParity::Even);
-            let odd = unzip(a, b, bits, dest.1, LaneParity::Odd);
-            let op = match instruction.opcode {
-                O::ADDP => LaneOp::Add,
-                O::SMAXP => LaneOp::MaxSigned,
-                O::UMAXP => LaneOp::MaxUnsigned,
-                O::SMINP => LaneOp::MinSigned,
-                _ => LaneOp::MinUnsigned,
-            };
-            let (low, high) = if bits == 64 {
-                by_halves(even, odd, |x, y| Expr::bin(BinOp::Add, x, y))
-            } else {
-                by_halves(even, odd, |x, y| lanewise(op, bits, x, y))
-            };
-            lifter.write_vector(dest, low, high);
+        O::SHADD | O::UHADD | O::SRHADD | O::SHSUB | O::UHSUB if bits < 64 => {
+            by_halves(first()?, vector(ops[2])?.halves(), |x, y| {
+                halving(ins.opcode, bits, x, y)
+            })
         }
-        O::NOT | O::NEG | O::ABS | O::SQNEG | O::SQABS | O::CLZ | O::CLS
-            if vector(operands[0]).is_some() =>
-        {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2;
-            let negate = |x: Expr| lanewise(LaneOp::Sub, bits, Expr::constant(0), x);
-            let saturating_negate =
-                |x: Expr| lanewise(LaneOp::SubSaturatingSigned, bits, Expr::constant(0), x);
-            let unary_operation = |x: Expr| match instruction.opcode {
-                O::NOT => complement(x),
-                O::NEG => negate(x),
-                O::ABS => lanewise(LaneOp::MaxSigned, bits, x.clone(), negate(x)),
-                O::SQNEG => saturating_negate(x),
-                O::SQABS => lanewise(LaneOp::MaxSigned, bits, x.clone(), saturating_negate(x)),
-                O::CLZ => lanewise(LaneOp::CountLeadingZeros, bits, x, Expr::constant(0)),
-                // The bits below the top one that match it are the leading
-                // zeros, less one, of the lane with each bit compared to
-                // the one above it.
-                _ => {
-                    let neighbours = Expr::bin(
-                        BinOp::Xor,
-                        x.clone(),
-                        lane_shift(LaneOp::ShiftRightSigned, bits, x, 1),
-                    );
-                    lanewise(
-                        LaneOp::Sub,
-                        bits,
-                        lanewise(
-                            LaneOp::CountLeadingZeros,
-                            bits,
-                            neighbours,
-                            Expr::constant(0),
-                        ),
-                        Expr::constant(replicated(1, bits)),
-                    )
-                }
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let (low, high) = halves(first_source);
-            lifter.write_vector(dest, unary_operation(low), unary_operation(high));
+        O::SDOT | O::UDOT if bits == 32 => {
+            let signed = ins.opcode == O::SDOT;
+            let sums = by_halves(first()?, dot_source(ops[2])?, |x, y| {
+                products_of_four(signed, x, y)
+            });
+            accumulate(LaneOp::Add, sums)
         }
-        // Bitwise selects: bsl picks from the first source where the
-        // destination is set, bit inserts the first source where the second
-        // is set, and bif where it is clear.
-        O::BSL | O::BIT | O::BIF => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let select = |mask: Expr, set: Expr, clear: Expr| {
-                Expr::bin(
-                    BinOp::Or,
-                    Expr::bin(BinOp::And, set, mask.clone()),
-                    Expr::bin(BinOp::And, clear, complement(mask)),
-                )
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_source) = vector(operands[2]) else {
-                return None;
-            };
-            let (d, n, m) = (halves(dest), halves(first_source), halves(second_source));
-            let select_bits = |d: Expr, n: Expr, m: Expr| match instruction.opcode {
-                O::BSL => select(d, n, m),
-                O::BIT => select(m, n, d),
-                _ => select(m, d, n),
-            };
-            let (low, high) = (select_bits(d.0, n.0, m.0), select_bits(d.1, n.1, m.1));
-            lifter.write_vector(dest, low, high);
+        O::NEG | O::ABS | O::SQNEG | O::SQABS | O::CLZ | O::CLS | O::CNT => {
+            both(first()?, |x| of_one_lane(ins.opcode, bits, x))
         }
-        // Shifts right whose result is added to the destination, rounded,
-        // or both.
-        O::USRA | O::SSRA | O::URSHR | O::SRSHR | O::URSRA | O::SRSRA
-            if vector(operands[0]).is_some() =>
-        {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2;
-            let Some(count) = shift_count(operands[2]) else {
-                return None;
-            };
-            let signed = matches!(instruction.opcode, O::SSRA | O::SRSHR | O::SRSRA);
-            let rounded = matches!(
-                instruction.opcode,
-                O::URSHR | O::SRSHR | O::URSRA | O::SRSRA
-            );
-            let shift = |x: Expr| {
-                if rounded {
-                    rounding_shift(bits, x, count, signed)
-                } else if signed {
-                    lane_shift(LaneOp::ShiftRightSigned, bits, x, count)
-                } else {
-                    lane_shift(LaneOp::ShiftRight, bits, x, count)
-                }
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let (x, y) = halves(first_source);
-            let shifted = (shift(x), shift(y));
-            let (low, high) = if matches!(instruction.opcode, O::URSHR | O::SRSHR) {
-                shifted
-            } else {
-                by_halves(halves(dest), shifted, |acc, s| {
-                    lanewise(LaneOp::Add, bits, acc, s)
-                })
-            };
-            lifter.write_vector(dest, low, high);
+        O::SHL => {
+            let count = immediate(ops[2])?;
+            both(first()?, |x| lane_shift(LaneOp::ShiftLeft, bits, x, count))
         }
         // Shifts that insert the source's bits and keep the destination's
         // the shift leaves empty.
-        O::SLI | O::SRI if vector(operands[0]).is_some() => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2;
-            let Some(count) = shift_count(operands[2]) else {
-                return None;
-            };
-            let lane = mask_bits(u64::from(bits));
-            let (op, inserted) = if instruction.opcode == O::SLI {
+        O::SLI | O::SRI => {
+            let count = immediate(ops[2])?;
+            let lane = mask(bits.into());
+            let (op, inserted) = if ins.opcode == O::SLI {
                 (LaneOp::ShiftLeft, (lane << count) & lane)
             } else {
                 (
@@ -712,345 +341,489 @@ pub(super) fn lift_vector(lifter: &mut Lifter, instruction: &Instruction) -> Opt
                 )
             };
             let kept = Expr::constant(!replicated(inserted, bits));
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let (low, high) = by_halves(halves(dest), halves(first_source), |d, x| {
+            by_halves(dest.halves(), first()?, |old, x| {
                 Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, d, kept.clone()),
+                    Expr::bin(BinOp::And, old, kept.clone()),
                     lane_shift(op, bits, x, count),
                 )
-            });
-            lifter.write_vector(dest, low, high);
-        }
-        O::ZIP1 | O::ZIP2 => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2;
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_source) = vector(operands[2]) else {
-                return None;
-            };
-            let (a, b) = (halves(first_source), halves(second_source));
-            let second = instruction.opcode == O::ZIP2;
-            let interleave = |op: fn(u8) -> Operation, x: &Expr, y: &Expr| {
-                Expr::apply(op(bits), vec![x.clone(), y.clone()])
-            };
-            let (low, high) = if bits == 64 {
-                if second { (a.1, b.1) } else { (a.0, b.0) }
-            } else if dest.1 {
-                let (x, y) = if second { (a.1, b.1) } else { (a.0, b.0) };
-                (
-                    interleave(Operation::InterleaveLow, &x, &y),
-                    interleave(Operation::InterleaveHigh, &x, &y),
-                )
-            } else if second {
-                (
-                    interleave(Operation::InterleaveHigh, &a.0, &b.0),
-                    Expr::constant(0),
-                )
-            } else {
-                (
-                    interleave(Operation::InterleaveLow, &a.0, &b.0),
-                    Expr::constant(0),
-                )
-            };
-            lifter.write_vector(dest, low, high);
-        }
-        O::UZP1 | O::UZP2 => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_source) = vector(operands[2]) else {
-                return None;
-            };
-            let (a, b) = (halves(first_source), halves(second_source));
-            let (low, high) = unzip(
-                a,
-                b,
-                dest.2,
-                dest.1,
-                if instruction.opcode == O::UZP2 {
-                    LaneParity::Odd
-                } else {
-                    LaneParity::Even
-                },
-            );
-            lifter.write_vector(dest, low, high);
-        }
-        // The even (or odd) lanes of each pair, the first source's in the
-        // even lanes and the second's in the odd ones.
-        O::TRN1 | O::TRN2 => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2;
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let Some(second_source) = vector(operands[2]) else {
-                return None;
-            };
-            let (a, b) = (halves(first_source), halves(second_source));
-            let (low, high) = if bits == 64 {
-                if instruction.opcode == O::TRN1 {
-                    (a.0, b.0)
-                } else {
-                    (a.1, b.1)
-                }
-            } else {
-                let even = replicated(mask_bits(u64::from(bits)), 2 * bits);
-                let count = Expr::constant(u64::from(bits));
-                by_halves(a, b, |x, y| {
-                    if instruction.opcode == O::TRN1 {
-                        Expr::bin(
-                            BinOp::Or,
-                            Expr::bin(BinOp::And, x, Expr::constant(even)),
-                            Expr::bin(
-                                BinOp::Shl,
-                                Expr::bin(BinOp::And, y, Expr::constant(even)),
-                                count.clone(),
-                            ),
-                        )
-                    } else {
-                        Expr::bin(
-                            BinOp::Or,
-                            Expr::bin(
-                                BinOp::And,
-                                Expr::bin(BinOp::Shr, x, count.clone()),
-                                Expr::constant(even),
-                            ),
-                            Expr::bin(BinOp::And, y, Expr::constant(!even)),
-                        )
-                    }
-                })
-            };
-            lifter.write_vector(dest, low, high);
-        }
-        O::SSHLL | O::SSHLL2 | O::USHLL | O::USHLL2 | O::SHLL | O::SHLL2 => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let bits = dest.2 / 2;
-            let count = shift_count(operands[2]).unwrap_or(u64::from(bits));
-            let upper = matches!(instruction.opcode, O::SSHLL2 | O::USHLL2 | O::SHLL2);
-            let signed = matches!(instruction.opcode, O::SSHLL | O::SSHLL2);
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let (low, high) = widened(
-                halves(first_source),
-                if upper {
-                    VectorHalf::Upper
-                } else {
-                    VectorHalf::Lower
-                },
-                bits,
-                signed,
-            );
-            let shift = |x: Expr| {
-                if count == 0 {
-                    x
-                } else {
-                    lane_shift(LaneOp::ShiftLeft, dest.2, x, count)
-                }
-            };
-            lifter.write_vector(dest, shift(low), shift(high));
-        }
-        // Lanes of twice the width from lanes of the sources, each extended:
-        // both sources, or for the wide forms only the second.
-        _ if let Some((form, signed, upper)) = widening(instruction.opcode)
-            && vector(operands[0]).is_some() =>
-        {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let wide = dest.2;
-            let extend = |operand: (Expr, Expr)| {
-                widened(
-                    operand,
-                    if upper {
-                        VectorHalf::Upper
-                    } else {
-                        VectorHalf::Lower
-                    },
-                    wide / 2,
-                    signed,
-                )
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let first = halves(first_source);
-            let first = if matches!(form, Widening::AddWide | Widening::SubWide) {
-                first
-            } else {
-                extend(first)
-            };
-            let Some(second_halves) = source_halves(operands[2]) else {
-                return None;
-            };
-            let second = extend(second_halves);
-            let (low, high) = by_halves(first, second, |x, y| match form {
-                Widening::Add | Widening::AddWide => lanewise(LaneOp::Add, wide, x, y),
-                Widening::Sub | Widening::SubWide => lanewise(LaneOp::Sub, wide, x, y),
-                Widening::AbsoluteDifference | Widening::AbsoluteDifferenceAdd => {
-                    absolute_difference(wide, signed, x, y)
-                }
-                Widening::Mul | Widening::MulAdd | Widening::MulSub => {
-                    lanewise(LaneOp::Mul, wide, x, y)
-                }
-            });
-            let accumulate = match form {
-                Widening::MulAdd | Widening::AbsoluteDifferenceAdd => Some(LaneOp::Add),
-                Widening::MulSub => Some(LaneOp::Sub),
-                _ => None,
-            };
-            let (low, high) = match accumulate {
-                Some(op) => by_halves(halves(dest), (low, high), |acc, x| {
-                    lanewise(op, wide, acc, x)
-                }),
-                None => (low, high),
-            };
-            lifter.write_vector(dest, low, high);
-        }
-        _ if let Some((form, upper)) = narrowing(instruction.opcode)
-            && vector(operands[0]).is_some() =>
-        {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let wide = first_source.2;
-            let narrow = u64::from(wide / 2);
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let source = halves(first_source);
-            let value = match form {
-                Narrowing::Truncate => narrowed(source, wide),
-                Narrowing::SaturateSigned { unsigned } => Expr::apply(
-                    Operation::Pack {
-                        from: wide,
-                        unsigned,
-                    },
-                    vec![source.0, source.1],
-                ),
-                Narrowing::SaturateUnsigned => {
-                    let limit = Expr::constant(replicated(mask_bits(narrow), wide));
-                    narrowed(
-                        by_halves(source, (limit.clone(), limit), |x, l| {
-                            lanewise(LaneOp::MinUnsigned, wide, x, l)
-                        }),
-                        wide,
-                    )
-                }
-                Narrowing::Shift { rounded } => {
-                    let Some(count) = shift_count(operands[2]) else {
-                        return None;
-                    };
-                    let shift = |x: Expr| {
-                        let x = if rounded {
-                            let round = Expr::constant(replicated(1 << (count - 1), wide));
-                            lanewise(LaneOp::Add, wide, x, round)
-                        } else {
-                            x
-                        };
-                        lane_shift(LaneOp::ShiftRight, wide, x, count)
-                    };
-                    narrowed((shift(source.0), shift(source.1)), wide)
-                }
-                Narrowing::High { op, rounded } => {
-                    let round = Expr::constant(replicated(1 << (narrow - 1), wide));
-                    let Some(second_source) = vector(operands[2]) else {
-                        return None;
-                    };
-                    let each = by_halves(source, halves(second_source), |x, y| {
-                        let value = lanewise(op, wide, x, y);
-                        let value = if rounded {
-                            lanewise(LaneOp::Add, wide, value, round.clone())
-                        } else {
-                            value
-                        };
-                        lane_shift(LaneOp::ShiftRight, wide, value, narrow)
-                    });
-                    narrowed(each, wide)
-                }
-            };
-            write_narrow(lifter, dest, upper, value);
-        }
-        // The sums of neighbouring lanes, each extended, in lanes of twice
-        // the width, added to the destination for the accumulating forms.
-        O::SADDLP | O::UADDLP | O::SADALP | O::UADALP => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let wide = dest.2;
-            let bits = u64::from(wide / 2);
-            let signed = matches!(instruction.opcode, O::SADDLP | O::SADALP);
-            let pairs = |x: Expr| {
-                let (even, odd) = if signed {
-                    (
-                        lane_shift(
-                            LaneOp::ShiftRightSigned,
-                            wide,
-                            lane_shift(LaneOp::ShiftLeft, wide, x.clone(), bits),
-                            bits,
-                        ),
-                        lane_shift(LaneOp::ShiftRightSigned, wide, x, bits),
-                    )
-                } else {
-                    (
-                        Expr::bin(
-                            BinOp::And,
-                            x.clone(),
-                            Expr::constant(replicated(mask_bits(bits), wide)),
-                        ),
-                        lane_shift(LaneOp::ShiftRight, wide, x, bits),
-                    )
-                };
-                lanewise(LaneOp::Add, wide, even, odd)
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let (x, y) = halves(first_source);
-            let sums = (pairs(x), pairs(y));
-            let (low, high) = if matches!(instruction.opcode, O::SADALP | O::UADALP) {
-                by_halves(halves(dest), sums, |acc, s| {
-                    lanewise(LaneOp::Add, wide, acc, s)
-                })
-            } else {
-                sums
-            };
-            lifter.write_vector(dest, low, high);
-        }
-        O::REV16 | O::REV32 | O::REV64 | O::RBIT if vector(operands[0]).is_some() => {
-            let Some(dest) = vector(operands[0]) else {
-                return None;
-            };
-            let each = |half: Expr| match instruction.opcode {
-                O::REV16 => reverse_lanes(half, dest.2, 16),
-                O::REV32 => reverse_lanes(half, dest.2, 32),
-                O::REV64 => reverse_lanes(half, dest.2, 64),
-                _ => Expr::apply(Operation::ReverseBits(64), vec![reverse_lanes(half, 8, 64)]),
-            };
-            let Some(first_source) = vector(operands[1]) else {
-                return None;
-            };
-            let (low, high) = halves(first_source);
-            lifter.write_vector(dest, each(low), each(high));
+            })
         }
         _ => return None,
+    })
+}
+
+fn shifted_right(bits: u8, value: Expr, count: u64, (signed, rounded): (bool, bool)) -> Expr {
+    match (signed, rounded) {
+        (_, true) => rounding_shift(bits, value, count, signed),
+        (true, false) => lane_shift(LaneOp::ShiftRightSigned, bits, value, count),
+        (false, false) => lane_shift(LaneOp::ShiftRight, bits, value, count),
     }
-    Some(())
+}
+
+/// Halving forms never overflow the lane: a sum is the common bits plus half the
+/// differing ones, a rounded one either's bits less half the differing ones, and a
+/// difference the halves' difference less a borrow from the low bits.
+fn halving(opcode: a64::Opcode, bits: u8, x: Expr, y: Expr) -> Expr {
+    use a64::Opcode as O;
+    let op = if matches!(opcode, O::SHADD | O::SRHADD | O::SHSUB) {
+        LaneOp::ShiftRightSigned
+    } else {
+        LaneOp::ShiftRight
+    };
+    let half = |value: Expr| lane_shift(op, bits, value, 1);
+    match opcode {
+        O::SHADD | O::UHADD => lanewise(
+            LaneOp::Add,
+            bits,
+            Expr::bin(BinOp::And, x.clone(), y.clone()),
+            half(Expr::bin(BinOp::Xor, x, y)),
+        ),
+        O::SRHADD => lanewise(
+            LaneOp::Sub,
+            bits,
+            Expr::bin(BinOp::Or, x.clone(), y.clone()),
+            half(Expr::bin(BinOp::Xor, x, y)),
+        ),
+        _ => lanewise(
+            LaneOp::Sub,
+            bits,
+            lanewise(LaneOp::Sub, bits, half(x.clone()), half(y.clone())),
+            Expr::bin(
+                BinOp::And,
+                Expr::bin(BinOp::And, complement(x), y),
+                Expr::constant(replicated(1, bits)),
+            ),
+        ),
+    }
+}
+
+fn of_one_lane(opcode: a64::Opcode, bits: u8, x: Expr) -> Expr {
+    use a64::Opcode as O;
+    let zero = || Expr::constant(0);
+    let negated = |op, x| lanewise(op, bits, zero(), x);
+    let larger = |x, y| lanewise(LaneOp::MaxSigned, bits, x, y);
+    match opcode {
+        O::NEG => negated(LaneOp::Sub, x),
+        O::ABS => larger(x.clone(), negated(LaneOp::Sub, x)),
+        O::SQNEG => negated(LaneOp::SubSaturatingSigned, x),
+        O::SQABS => larger(x.clone(), negated(LaneOp::SubSaturatingSigned, x)),
+        O::CNT => lanewise(LaneOp::PopCount, bits, x, zero()),
+        O::CLZ => lanewise(LaneOp::CountLeadingZeros, bits, x, zero()),
+        // The bits below the top one that match it are the leading zeros, less
+        // one, of the lane with each bit compared to the one above it.
+        _ => {
+            let above = lane_shift(LaneOp::ShiftRightSigned, bits, x.clone(), 1);
+            let neighbours = Expr::bin(BinOp::Xor, x, above);
+            lanewise(
+                LaneOp::Sub,
+                bits,
+                lanewise(LaneOp::CountLeadingZeros, bits, neighbours, zero()),
+                Expr::constant(replicated(1, bits)),
+            )
+        }
+    }
+}
+
+/// The second source of a dot product: a vector, or four bytes of one for every lane.
+fn dot_source(operand: Operand) -> Option<Halves> {
+    match operand {
+        Operand::SIMDRegisterElementsMultipleLane(_, number, a64::SIMDSizeCode::B, index, 4) => {
+            source_halves(Operand::SIMDRegisterElementsLane(
+                a64::SIMDSizeCode::Q,
+                number,
+                a64::SIMDSizeCode::S,
+                index,
+            ))
+        }
+        operand => Some(vector(operand)?.halves()),
+    }
+}
+
+/// The sum of the products of the four bytes of each 32-bit lane.
+fn products_of_four(signed: bool, x: Expr, y: Expr) -> Expr {
+    let sum = |high| {
+        let wide = |x: &Expr| {
+            let op = Operation::Widen {
+                bits: 8,
+                signed,
+                high,
+            };
+            Expr::apply(op, vec![x.clone()])
+        };
+        let products = lanewise(LaneOp::Mul, 16, wide(&x), wide(&y));
+        let op = Operation::SumLanesLong { bits: 16, signed };
+        Expr::apply(op, vec![products, Expr::constant(0)])
+    };
+    Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::And, sum(false), Expr::constant(mask(32))),
+        Expr::bin(BinOp::Shl, sum(true), Expr::constant(32)),
+    )
+}
+
+/// Operations on whole halves, whatever the lanes.
+fn bitwise(ins: &Instruction, dest: Vector) -> Option<Halves> {
+    use a64::Opcode as O;
+    let ops = ins.operands;
+    let immediate = match ops[1] {
+        Operand::ImmShift(..) | Operand::ImmShiftMSL(..) => {
+            let lane = immediate_lane(ops[1], false, dest.bits)?;
+            Some(Expr::constant(replicated(lane, dest.bits)))
+        }
+        _ => None,
+    };
+    // A shifted immediate is set or cleared in the destination.
+    let (a, b) = match immediate {
+        Some(bits) => (dest.halves(), (bits.clone(), bits)),
+        None if ins.opcode == O::NOT => {
+            return Some(both(vector(ops[1])?.halves(), complement));
+        }
+        None => (vector(ops[1])?.halves(), vector(ops[2])?.halves()),
+    };
+    let select = |mask: Expr, set: Expr, clear: Expr| {
+        Expr::bin(
+            BinOp::Or,
+            Expr::bin(BinOp::And, set, mask.clone()),
+            Expr::bin(BinOp::And, clear, complement(mask)),
+        )
+    };
+    let old = dest.halves();
+    Some(match ins.opcode {
+        O::AND => by_halves(a, b, |x, y| Expr::bin(BinOp::And, x, y)),
+        O::ORR => by_halves(a, b, |x, y| Expr::bin(BinOp::Or, x, y)),
+        O::EOR => by_halves(a, b, |x, y| Expr::bin(BinOp::Xor, x, y)),
+        O::BIC => by_halves(a, b, |x, y| Expr::bin(BinOp::And, x, complement(y))),
+        O::ORN => by_halves(a, b, |x, y| Expr::bin(BinOp::Or, x, complement(y))),
+        // bsl picks from the first source where the destination is set, bit
+        // inserts the first source where the second is set, and bif where it
+        // is clear.
+        O::BSL => (select(old.0, a.0, b.0), select(old.1, a.1, b.1)),
+        O::BIT => (select(b.0, a.0, old.0), select(b.1, a.1, old.1)),
+        O::BIF => (select(b.0, old.0, a.0), select(b.1, old.1, a.1)),
+        _ => return None,
+    })
+}
+
+/// A scalar from all lanes of a vector: its slot, its width and its value.
+fn across(ins: &Instruction) -> Option<(u16, u16, Expr)> {
+    use a64::Opcode as O;
+    let ops = ins.operands;
+    let (slot, bits) = simd(ops[0])?;
+    if !matches!(
+        ins.opcode,
+        O::UADDLV | O::SADDLV | O::ADDV | O::ADDP | O::UMAXV | O::SMAXV | O::UMINV | O::SMINV
+    ) {
+        return None;
+    }
+    let source = vector(ops[1])?;
+    let (low, high) = source.halves();
+    let value = match ins.opcode {
+        // The sum of every lane, each extended, twice as wide.
+        O::UADDLV | O::SADDLV => {
+            let op = Operation::SumLanesLong {
+                bits: source.bits,
+                signed: ins.opcode == O::SADDLV,
+            };
+            Expr::apply(op, vec![low, high])
+        }
+        O::ADDV => Expr::apply(Operation::SumLanes(source.bits), vec![low, high]),
+        // The two 64-bit lanes of its only source.
+        O::ADDP => {
+            if ops[2] != Operand::Nothing {
+                return None;
+            }
+            Expr::bin(BinOp::Add, low, high)
+        }
+        // The lanes are halved onto each other until the lowest holds the
+        // maximum or minimum of all.
+        _ => {
+            let op = pair_operation(ins.opcode)?;
+            let mut extreme = if source.full {
+                lanewise(op, source.bits, low, high)
+            } else {
+                low
+            };
+            let mut shift = 32;
+            while shift >= source.bits {
+                let upper = Expr::bin(BinOp::Shr, extreme.clone(), Expr::constant(shift.into()));
+                extreme = lanewise(op, source.bits, extreme, upper);
+                shift /= 2;
+            }
+            extreme
+        }
+    };
+    Some((slot, bits, value))
+}
+
+/// Lanes of twice the width of the sources'.
+fn wide(ins: &Instruction, dest: Vector) -> Option<Halves> {
+    use a64::Opcode as O;
+    let ops = ins.operands;
+    let wide = dest.bits;
+    let half = |upper| {
+        if upper {
+            VectorHalf::Upper
+        } else {
+            VectorHalf::Lower
+        }
+    };
+    let accumulate = |op, value| {
+        by_halves(dest.halves(), value, |all, lane| {
+            lanewise(op, wide, all, lane)
+        })
+    };
+    // Both sources extended, or for the wide forms only the second.
+    if let Some((form, signed, upper)) = widening(ins.opcode) {
+        use Widening as W;
+        let extend = |source| widened(source, half(upper), wide / 2, signed);
+        let first = vector(ops[1])?.halves();
+        let first = match form {
+            W::AddWide | W::SubWide => first,
+            _ => extend(first),
+        };
+        let value = by_halves(first, extend(source_halves(ops[2])?), |x, y| match form {
+            W::Add | W::AddWide => lanewise(LaneOp::Add, wide, x, y),
+            W::Sub | W::SubWide => lanewise(LaneOp::Sub, wide, x, y),
+            W::AbsoluteDifference | W::AbsoluteDifferenceAdd => {
+                absolute_difference(wide, signed, x, y)
+            }
+            W::Mul | W::MulAdd | W::MulSub => lanewise(LaneOp::Mul, wide, x, y),
+        });
+        return Some(match form {
+            W::MulAdd | W::AbsoluteDifferenceAdd => accumulate(LaneOp::Add, value),
+            W::MulSub => accumulate(LaneOp::Sub, value),
+            _ => value,
+        });
+    }
+    Some(match ins.opcode {
+        O::SSHLL | O::SSHLL2 | O::USHLL | O::USHLL2 | O::SHLL | O::SHLL2 => {
+            let count = immediate(ops[2])?;
+            let upper = matches!(ins.opcode, O::SSHLL2 | O::USHLL2 | O::SHLL2);
+            let signed = matches!(ins.opcode, O::SSHLL | O::SSHLL2);
+            let extended = widened(vector(ops[1])?.halves(), half(upper), wide / 2, signed);
+            if count == 0 {
+                extended
+            } else {
+                both(extended, |x| lane_shift(LaneOp::ShiftLeft, wide, x, count))
+            }
+        }
+        // The sums of neighbouring lanes, each extended.
+        O::SADDLP | O::UADDLP | O::SADALP | O::UADALP => {
+            let signed = matches!(ins.opcode, O::SADDLP | O::SADALP);
+            let sums = both(vector(ops[1])?.halves(), |x| {
+                neighbours_added(x, wide, signed)
+            });
+            if matches!(ins.opcode, O::SADALP | O::UADALP) {
+                accumulate(LaneOp::Add, sums)
+            } else {
+                sums
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn neighbours_added(x: Expr, wide: u8, signed: bool) -> Expr {
+    let bits = u64::from(wide / 2);
+    let (even, odd) = if signed {
+        let up = lane_shift(LaneOp::ShiftLeft, wide, x.clone(), bits);
+        (
+            lane_shift(LaneOp::ShiftRightSigned, wide, up, bits),
+            lane_shift(LaneOp::ShiftRightSigned, wide, x, bits),
+        )
+    } else {
+        let low = Expr::constant(replicated(mask(bits as u32), wide));
+        (
+            Expr::bin(BinOp::And, x.clone(), low),
+            lane_shift(LaneOp::ShiftRight, wide, x, bits),
+        )
+    };
+    lanewise(LaneOp::Add, wide, even, odd)
+}
+
+/// The lanes of the source, or of what is done with it first, at half their width.
+fn narrow(ins: &Instruction, before: Before, form: Narrowing) -> Option<Expr> {
+    let ops = ins.operands;
+    let source = vector(ops[1])?;
+    let wide = source.bits;
+    let bits = wide / 2;
+    let value = match before {
+        Before::Nothing => source.halves(),
+        Before::Shift { signed, rounded } => {
+            let count = immediate(ops[2])?;
+            both(source.halves(), |x| {
+                shifted_right(wide, x, count, (signed, rounded))
+            })
+        }
+        Before::High { op, rounded } => {
+            let round = Expr::constant(replicated(1 << (bits - 1), wide));
+            by_halves(source.halves(), vector(ops[2])?.halves(), |x, y| {
+                let mut value = lanewise(op, wide, x, y);
+                if rounded {
+                    value = lanewise(LaneOp::Add, wide, value, round.clone());
+                }
+                lane_shift(LaneOp::ShiftRight, wide, value, bits.into())
+            })
+        }
+    };
+    Some(match form {
+        Narrowing::Truncate => narrowed(value, wide),
+        Narrowing::SaturateSigned { unsigned } => {
+            let op = Operation::Pack {
+                from: wide,
+                unsigned,
+            };
+            Expr::apply(op, vec![value.0, value.1])
+        }
+        Narrowing::SaturateUnsigned => {
+            let limit = Expr::constant(replicated(mask(bits.into()), wide));
+            let held = both(value, |x| {
+                lanewise(LaneOp::MinUnsigned, wide, x, limit.clone())
+            });
+            narrowed(held, wide)
+        }
+    })
+}
+
+/// Lanes of the sources moved to other places, or combined with those they meet there.
+fn permuted(ins: &Instruction, dest: Vector) -> Option<Halves> {
+    use a64::Opcode as O;
+    let ops = ins.operands;
+    let Vector { full, bits, .. } = dest;
+    let zero = || Expr::constant(0);
+    match ins.opcode {
+        O::REV16 | O::REV32 | O::REV64 | O::RBIT => {
+            return Some(both(vector(ops[1])?.halves(), |half| match ins.opcode {
+                O::REV16 => reverse_lanes(half, bits, 16),
+                O::REV32 => reverse_lanes(half, bits, 32),
+                O::REV64 => reverse_lanes(half, bits, 64),
+                _ => Expr::apply(Operation::ReverseBits(64), vec![reverse_lanes(half, 8, 64)]),
+            }));
+        }
+        O::TBL | O::TBX => {
+            let Operand::SIMDRegisterGroup(_, first, _, count @ 1..=4) = ops[1] else {
+                return None;
+            };
+            let table = (0..2 * u16::from(count))
+                .map(|part| {
+                    let number = (first + part / 2) % 32;
+                    Expr::reg(vlk_arch::arch::aarch64::V0 + 2 * number + part % 2, 64)
+                })
+                .collect::<Vec<_>>();
+            let indices = vector(ops[2])?;
+            let lookup = |half| {
+                let outside = match ins.opcode {
+                    O::TBX => Expr::reg(dest.slot + half, 64),
+                    _ => zero(),
+                };
+                looked_up(
+                    Expr::reg(indices.slot + half, 64),
+                    outside,
+                    table.iter().cloned(),
+                )
+            };
+            return Some((lookup(0), if full { lookup(1) } else { zero() }));
+        }
+        _ => {}
+    }
+    let (a, b) = (vector(ops[1])?.halves(), vector(ops[2])?.halves());
+    Some(match ins.opcode {
+        // Bytes from the pair of sources taken as one, the first lowest.
+        O::EXT => {
+            let parts = if full {
+                vec![a.0, a.1, b.0, b.1]
+            } else {
+                vec![a.0, b.0]
+            };
+            let start = 8 * immediate(ops[3])?;
+            let high = if full {
+                window(&parts, start + 64)
+            } else {
+                zero()
+            };
+            (window(&parts, start), high)
+        }
+        O::ZIP1 | O::ZIP2 => {
+            let second = ins.opcode == O::ZIP2;
+            let (x, y) = if second && full {
+                (a.1, b.1)
+            } else {
+                (a.0, b.0)
+            };
+            if bits == 64 {
+                return Some((x, y));
+            }
+            let low = Expr::apply(Operation::InterleaveLow(bits), vec![x.clone(), y.clone()]);
+            let high = Expr::apply(Operation::InterleaveHigh(bits), vec![x, y]);
+            match (full, second) {
+                (true, _) => (low, high),
+                (false, false) => (low, zero()),
+                (false, true) => (high, zero()),
+            }
+        }
+        O::UZP1 => unzip(a, b, bits, full, LaneParity::Even),
+        O::UZP2 => unzip(a, b, bits, full, LaneParity::Odd),
+        // The even (or odd) lanes of each pair, the first source's in the
+        // even lanes and the second's in the odd ones.
+        O::TRN1 | O::TRN2 if bits == 64 => {
+            if ins.opcode == O::TRN1 {
+                (a.0, b.0)
+            } else {
+                (a.1, b.1)
+            }
+        }
+        O::TRN1 | O::TRN2 => {
+            let even = replicated(mask(bits.into()), 2 * bits);
+            let count = Expr::constant(bits.into());
+            by_halves(a, b, |x, y| {
+                let kept = |value, lanes| Expr::bin(BinOp::And, value, Expr::constant(lanes));
+                if ins.opcode == O::TRN1 {
+                    let up = Expr::bin(BinOp::Shl, kept(y, even), count.clone());
+                    Expr::bin(BinOp::Or, kept(x, even), up)
+                } else {
+                    let down = Expr::bin(BinOp::Shr, x, count.clone());
+                    Expr::bin(BinOp::Or, kept(down, even), kept(y, !even))
+                }
+            })
+        }
+        _ => {
+            let op = pair_operation(ins.opcode)?;
+            let even = unzip(a.clone(), b.clone(), bits, full, LaneParity::Even);
+            let odd = unzip(a, b, bits, full, LaneParity::Odd);
+            if bits < 64 {
+                by_halves(even, odd, |x, y| lanewise(op, bits, x, y))
+            } else if op == LaneOp::Add {
+                by_halves(even, odd, |x, y| Expr::bin(BinOp::Add, x, y))
+            } else {
+                return None;
+            }
+        }
+    })
+}
+
+fn cipher(ins: &Instruction, dest: Vector) -> Option<Halves> {
+    use a64::Opcode as O;
+    let source = vector(ins.operands[1])?.halves();
+    // The key is added before the round, where other processors add it after.
+    let keyed = |source| by_halves(dest.halves(), source, |a, b| Expr::bin(BinOp::Xor, a, b));
+    let (round, state) = match ins.opcode {
+        O::AESE => (AesRound::EncryptLast, keyed(source)),
+        O::AESD => (AesRound::DecryptLast, keyed(source)),
+        O::AESMC => (AesRound::MixColumns, source),
+        O::AESIMC => (AesRound::InverseMixColumns, source),
+        _ => return None,
+    };
+    let half = |high| {
+        Expr::apply(
+            Operation::Aes { round, high },
+            vec![
+                state.0.clone(),
+                state.1.clone(),
+                Expr::constant(0),
+                Expr::constant(0),
+            ],
+        )
+    };
+    Some((half(false), half(true)))
 }

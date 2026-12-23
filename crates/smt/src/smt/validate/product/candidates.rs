@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::run::observable;
 use super::{Application, Candidate};
-use crate::smt::validate::{expressions, registers_read, shape, unmodeled};
-use vlk_ir::ir::{Block, Expr, Stmt};
+use crate::smt::validate::{registers_read, shape, unmodeled};
+use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 
 /// The statements of the two sides that come from the same instruction, in
 /// order, when the statements of an instruction both sides keep are as many
@@ -40,8 +40,8 @@ fn by_instruction<'a>(old: &'a [Stmt], new: &'a [Stmt]) -> Option<Vec<(&'a Stmt,
                 .copied()
                 .filter(|stmt| {
                     !matches!(
-                        stmt,
-                        Stmt::Assign {
+                        &stmt.kind,
+                        StmtKind::Assign {
                             value: Expr::Reg { .. },
                             ..
                         }
@@ -63,27 +63,27 @@ fn by_instruction<'a>(old: &'a [Stmt], new: &'a [Stmt]) -> Option<Vec<(&'a Stmt,
 /// Registers renamed to one another are related where a block enters with both to be read,
 /// or `every` pair of them unless those are too many; and whether these are all.
 pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candidate>, bool) {
-    let mut registers = BTreeSet::new();
+    let mut registers: BTreeSet<u16> = application.compared.keys().copied().collect();
     // The widths each register is read, written, stored or masked at: a
     // register whose low bits alone agree on the two sides is equal at those
     // widths only.
     let mut widths: BTreeMap<u16, BTreeSet<u8>> = BTreeMap::new();
     for block in application.before.iter().chain(&application.after) {
         for stmt in &block.stmts {
-            for expr in expressions(stmt) {
+            for expr in stmt.operands() {
                 registers_read(expr, &mut registers);
                 register_widths(expr, &mut widths);
             }
-            match stmt {
-                Stmt::Assign { dest, .. } => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, .. } => {
                     registers.insert(dest.index);
                     widths.entry(dest.index).or_default().insert(dest.width);
                 }
                 // A narrow store keeps the low bits of what it stores.
-                Stmt::Store { value, width, .. } if *width < 8 => {
+                StmtKind::Store { value, width, .. } if *width < 8 => {
                     demand(value, width * 8, &mut widths);
                 }
-                Stmt::Call { .. } => {
+                StmtKind::Call(_) => {
                     registers.extend(stmt.unnamed_call_reads());
                 }
                 _ => {}
@@ -96,7 +96,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         let before = widths.clone();
         for block in application.before.iter().chain(&application.after) {
             for stmt in &block.stmts {
-                if let Stmt::Assign { dest, value, .. } = stmt {
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                     for &bits in before.get(&dest.index).into_iter().flatten() {
                         demand(value, bits, &mut widths);
                     }
@@ -164,7 +164,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         .chain(&application.after)
         .flat_map(|block| &block.stmts)
     {
-        if let Stmt::Assign { dest, value, .. } = stmt {
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             for mask in kept_masks(value, dest.index) {
                 let kept = Expr::Bin {
                     op: vlk_ir::ir::BinOp::And,
@@ -187,7 +187,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         .chain(&application.after)
         .flat_map(|block| &block.stmts)
     {
-        for expr in expressions(stmt) {
+        for expr in stmt.operands() {
             low_masks(expr, &mut ranges);
         }
     }
@@ -241,7 +241,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             if old_stmt != new_stmt {
                 let read = |stmt: &Stmt| {
                     let mut read = BTreeSet::new();
-                    for expr in expressions(stmt) {
+                    for expr in stmt.operands() {
                         registers_read(expr, &mut read);
                     }
                     read
@@ -251,7 +251,16 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             // Two assignments at one place may assign different registers,
             // as a renaming does: the registers may then correspond too.
             let assignments = match (old_stmt, new_stmt) {
-                (Stmt::Assign { dest: a, .. }, Stmt::Assign { dest: b, .. }) => {
+                (
+                    Stmt {
+                        kind: StmtKind::Assign { dest: a, .. },
+                        ..
+                    },
+                    Stmt {
+                        kind: StmtKind::Assign { dest: b, .. },
+                        ..
+                    },
+                ) => {
                     if a.index != b.index {
                         let pair = (Expr::reg(a.index, 64), Expr::reg(b.index, 64));
                         if seen.insert(format!("{pair:?}")) {
@@ -261,7 +270,16 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                     true
                 }
                 // A call may leave an output in another register on each side.
-                (Stmt::Call { .. }, Stmt::Call { .. }) => {
+                (
+                    Stmt {
+                        kind: StmtKind::Call(_),
+                        ..
+                    },
+                    Stmt {
+                        kind: StmtKind::Call(_),
+                        ..
+                    },
+                ) => {
                     for a in old_stmt.call_outputs() {
                         let same = new_stmt
                             .call_outputs()
@@ -281,7 +299,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 _ => false,
             };
             if assignments || shape(old_stmt) == shape(new_stmt) {
-                for (a, b) in expressions(old_stmt).into_iter().zip(expressions(new_stmt)) {
+                for (a, b) in old_stmt.operands().into_iter().zip(new_stmt.operands()) {
                     differences(a, b, &written, &mut |pair| {
                         if seen.insert(format!("{pair:?}")) {
                             found.push(pair);
@@ -299,10 +317,17 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             // A narrow store keeps the low bits of what it stores, which
             // may agree where the whole values do not.
             if let (
-                Stmt::Store {
-                    value: a, width, ..
+                Stmt {
+                    kind:
+                        StmtKind::Store {
+                            value: a, width, ..
+                        },
+                    ..
                 },
-                Stmt::Store { value: b, .. },
+                Stmt {
+                    kind: StmtKind::Store { value: b, .. },
+                    ..
+                },
             ) = (old_stmt, new_stmt)
                 && *width < 8
                 && a != b
@@ -344,7 +369,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     // when a constant takes its place: each constant it is assigned.
     for block in &application.before {
         for stmt in &block.stmts {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.width == 64
                 && matches!(value, Expr::Const(_))
                 && replaced.contains(&dest.index)
@@ -364,7 +389,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         let (old_texts, new_texts) = (texts(old), texts(new));
         for (block, others, original) in [(old, &new_texts, true), (new, &old_texts, false)] {
             for stmt in &block.stmts {
-                let Stmt::Assign { dest, value, .. } = stmt else {
+                let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                     continue;
                 };
                 match value {
@@ -491,7 +516,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     let mut sources: BTreeSet<(u16, u64)> = BTreeSet::new();
     for (blocks, others) in &sides {
         for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Assign {
+            if let StmtKind::Assign {
                 value:
                     Expr::Bin {
                         op: vlk_ir::ir::BinOp::And,
@@ -499,7 +524,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                         rhs,
                     },
                 ..
-            } = stmt
+            } = &stmt.kind
                 && let (Expr::Reg { index, .. }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
                 && !others.contains(&format!("{stmt:?}"))
             {
@@ -527,7 +552,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 }
             }
             for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-                let Stmt::Assign { dest, value, .. } = stmt else {
+                let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                     continue;
                 };
                 let only_here = !others.contains(&format!("{stmt:?}"));
@@ -616,7 +641,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         .chain(&application.after)
         .flat_map(|block| &block.stmts)
     {
-        if let Stmt::Brif { cond, lhs, rhs, .. } = stmt
+        if let StmtKind::Brif { cond, lhs, rhs, .. } = &stmt.kind
             && let Expr::Const(limit) = rhs
             && let Some((index, low)) = match lhs {
                 Expr::Reg { index, width: 64 } => Some((index, false)),
@@ -678,7 +703,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             .chain(&application.after)
             .flat_map(|block| &block.stmts)
         {
-            let Stmt::Assign { dest, value, .. } = stmt else {
+            let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                 continue;
             };
             let sources: Vec<u16> = match value {
@@ -783,8 +808,8 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
 fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate)) {
     let constant = |stmt: &&Stmt| {
         matches!(
-            stmt,
-            Stmt::Brif {
+            &stmt.kind,
+            StmtKind::Brif {
                 lhs: Expr::Const(_),
                 rhs: Expr::Const(_),
                 ..
@@ -793,11 +818,16 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
     };
     let mut compared = BTreeSet::new();
     for (old, new) in application.before.iter().zip(&application.after) {
-        if let Some(old @ Stmt::Brif { .. }) = old.stmts.last()
+        if let Some(
+            old @ Stmt {
+                kind: StmtKind::Brif { .. },
+                ..
+            },
+        ) = old.stmts.last()
             && !constant(&old)
             && new.stmts.last().filter(constant).is_some()
         {
-            for expr in expressions(old) {
+            for expr in old.operands() {
                 registers_read(expr, &mut compared);
             }
         }
@@ -809,7 +839,7 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
     let stmts = || application.before.iter().flat_map(|block| &block.stmts);
     let mut related = compared.clone();
     for stmt in stmts() {
-        if let Stmt::Assign { dest, value, .. } = stmt
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && dest.width == 64
             && let Expr::Bin {
                 op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
@@ -826,13 +856,16 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
         }
     }
     for stmt in stmts() {
-        let Stmt::Brif { cond, lhs, rhs, .. } = stmt else {
+        let StmtKind::Brif { cond, lhs, rhs, .. } = &stmt.kind else {
             continue;
         };
         let mut read = BTreeSet::new();
         registers_read(lhs, &mut read);
         registers_read(rhs, &mut read);
-        if loads(lhs) || loads(rhs) || read.is_disjoint(&related) {
+        if vlk_ir::ir::visit::reads_memory(lhs)
+            || vlk_ir::ir::visit::reads_memory(rhs)
+            || read.is_disjoint(&related)
+        {
             continue;
         }
         for cond in [*cond, cond.invert()] {
@@ -901,17 +934,17 @@ fn settable(expr: &Expr, bounds: &BTreeMap<u16, u64>) -> u64 {
 pub(super) fn bounds(blocks: &[Block]) -> BTreeMap<u16, u64> {
     let mut writes: Vec<(u16, Option<&Expr>)> = Vec::new();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 writes.push((dest.index, (dest.width == 64).then_some(value)));
             }
-            Stmt::Call { .. } => writes.extend(
+            StmtKind::Call(_) => writes.extend(
                 stmt.call_clobbers()
                     .into_iter()
                     .chain(stmt.call_outputs().iter().map(|output| output.dest.index))
                     .map(|register| (register, None)),
             ),
-            Stmt::Machine { outputs, .. } => {
+            StmtKind::Machine { outputs, .. } => {
                 writes.extend(outputs.iter().map(|output| (output.index, None)));
             }
             _ => {}
@@ -1045,8 +1078,8 @@ fn reads_part(expr: &Expr, registers: &BTreeSet<u16>) -> bool {
 
 impl Written {
     fn record(&mut self, stmt: &Stmt) {
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 // An equation states only what the solver has a meaning for.
                 let held = if dest.width == 64 && unmodeled(value).is_none() {
                     self.at_entry(value)
@@ -1059,15 +1092,15 @@ impl Written {
                 }
                 self.registers.insert(dest.index);
             }
-            Stmt::Store { addr, width, .. } => self.stores.push((addr.clone(), *width)),
-            Stmt::Call { .. } => {
+            StmtKind::Store { addr, width, .. } => self.stores.push((addr.clone(), *width)),
+            StmtKind::Call(_) => {
                 self.registers.extend(stmt.call_clobbers());
                 self.registers
                     .extend(stmt.call_outputs().iter().map(|output| output.dest.index));
                 self.memory = true;
                 self.values.clear();
             }
-            Stmt::Machine { outputs, .. } => {
+            StmtKind::Machine { outputs, .. } => {
                 self.registers
                     .extend(outputs.iter().map(|output| output.index));
                 self.memory = true;
@@ -1104,7 +1137,7 @@ impl Written {
     /// Whether each load of `expr`, whose registers are unwritten, reads
     /// bytes no store since the block's entry wrote.
     fn loads_kept(&self, expr: &Expr) -> bool {
-        !loads(expr)
+        !vlk_ir::ir::visit::reads_memory(expr)
             || (!self.memory
                 && self
                     .stores
@@ -1149,17 +1182,15 @@ pub(super) fn differences(
     }
 }
 
-pub(super) fn loads(expr: &Expr) -> bool {
-    matches!(expr, Expr::Load { .. }) || vlk_ir::ir::visit::children(expr).into_iter().any(loads)
-}
-
 /// Registers every block's facts and comparisons may read: the stack pointer, the
-/// private frame's and the narrow stack's registers, and the undefined-bit masks.
+/// private frame's and the narrow stack's registers, those compared at a return, and the
+/// undefined-bit masks.
 fn read_anywhere(application: &Application, register: u16) -> bool {
     super::poison::is(register)
         || register == application.stack_entries.0
         || application.private_frame == Some(register)
         || application.narrow_stack == Some(register)
+        || application.compared.contains_key(&register)
 }
 
 /// The registers each block's side reads from its entry on before assigning them.
@@ -1169,14 +1200,14 @@ fn live(blocks: &[Block], successors: &[Vec<usize>]) -> Vec<BTreeSet<u16>> {
         .map(|block| {
             let (mut reads, mut writes) = (BTreeSet::new(), BTreeSet::new());
             for stmt in block.stmts.iter().rev() {
-                if let Stmt::Assign { dest, .. } = stmt {
+                if let StmtKind::Assign { dest, .. } = &stmt.kind {
                     reads.remove(&dest.index);
                     writes.insert(dest.index);
                 }
-                for expr in expressions(stmt) {
+                for expr in stmt.operands() {
                     registers_read(expr, &mut reads);
                 }
-                if matches!(stmt, Stmt::Call { .. }) {
+                if matches!(&stmt.kind, StmtKind::Call(_)) {
                     reads.extend(stmt.unnamed_call_reads());
                 }
             }
@@ -1227,14 +1258,14 @@ pub(super) fn read(
     let reads = |expr: &Expr, live: &BTreeSet<u16>| {
         let mut read = BTreeSet::new();
         registers_read(expr, &mut read);
-        loads(expr)
+        vlk_ir::ir::visit::reads_memory(expr)
             || read
                 .into_iter()
                 .any(|register| read_anywhere(register) || live.contains(&register))
     };
     let mut addressing = BTreeSet::new();
     for (a, b) in candidates {
-        if loads(a) || loads(b) {
+        if vlk_ir::ir::visit::reads_memory(a) || vlk_ir::ir::visit::reads_memory(b) {
             registers_read(a, &mut addressing);
             registers_read(b, &mut addressing);
         }

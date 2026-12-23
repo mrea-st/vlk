@@ -20,60 +20,39 @@ fn printed_vector_members_preserve_order_and_partial_writes() {
         }],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: low,
                     width: 64,
                 },
-                value: load(0),
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+                load(0),
+            ),
+            Stmt::assign(
+                RegRef {
                     index: high,
                     width: 64,
                 },
-                value: load(8),
-                at: None,
-            },
-            Stmt::Store {
-                addr: address(8),
-                value: Expr::reg(low, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+                load(8),
+            ),
+            Stmt::store(address(8), Expr::reg(low, 64), 8),
+            Stmt::assign(
+                RegRef {
                     index: low,
                     width: 64,
                 },
-                value: Expr::bin(
+                Expr::bin(
                     BinOp::Or,
                     Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::Const(!0xff)),
                     Expr::Const(0x5a),
                 ),
-                at: None,
-            },
-            Stmt::Store {
-                addr: address(0),
-                value: Expr::reg(high, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: address(16),
-                value: Expr::reg(low, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::Const(0xffff)),
-                    Expr::bin(BinOp::And, Expr::reg(high, 64), Expr::Const(0xffff)),
-                ),
-                at: None,
-            },
+            ),
+            Stmt::store(address(0), Expr::reg(high, 64), 8),
+            Stmt::store(address(16), Expr::reg(low, 64), 8),
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::Const(0xffff)),
+                Expr::bin(BinOp::And, Expr::reg(high, 64), Expr::Const(0xffff)),
+            )),
         ],
     );
     ir.variable_registers = [(low, 18), (high, 19)].into();
@@ -91,22 +70,5 @@ fn printed_vector_members_preserve_order_and_partial_writes() {
     let source = format!(
         "#include <stdint.h>\n{code}\nint main(void) {{\nuint64_t p[3] = {{UINT64_C(0x123456789abcdef0), UINT64_C(0xfedcba9876543210), 0}};\nuint64_t result = vector_copy(p);\nreturn p[0] != UINT64_C(0xfedcba9876543210) || p[1] != UINT64_C(0x123456789abcdef0) || p[2] != UINT64_C(0x123456789abcde5a) || result != (UINT64_C(0xde5a) + UINT64_C(0x3210));\n}}\n"
     );
-    let scratch = scratch_dir("vector-values");
-    let path = scratch.join("check.c");
-    std::fs::write(&path, source).unwrap();
-    for level in ["-O0", "-O2"] {
-        let executable = scratch.join("check");
-        let compiled = Command::new(compiler())
-            .args(["-std=c11", "-Werror", level])
-            .arg(&path)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap();
-        assert!(compiled.status.success(), "{compiled:?}\n{code}");
-        assert!(
-            Command::new(&executable).status().unwrap().success(),
-            "{code}"
-        );
-    }
+    common::compiler::run_c_with("vector-values", &["-Werror"], &source);
 }

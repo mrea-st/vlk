@@ -49,46 +49,48 @@ pub fn identify(
         return Ok(Vec::new());
     }
     let index = EntryIndex::new(database, image.isa);
-    let functions: Vec<_> = image.functions.values().collect();
+    let inside_named = super::calls_inside_named_functions(image);
+    let functions: Vec<_> = image
+        .functions
+        .values()
+        .filter(|function| {
+            !(matches!(scope, MatchScope::Unnamed) && function.name.is_some()
+                || inside_named.contains(&function.addr))
+        })
+        .collect();
     let found = vlk_base::parallel::map(&functions, |function| {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
-        Ok(body_match(image, database, &index, &scope, function))
+        passed(deadline)?;
+        Ok(body_match(image, &index, function))
     });
     let mut possible = BTreeMap::new();
     let mut evidence = BTreeMap::new();
     for result in found {
         match result {
-            Ok(Some((addr, body, description))) => {
-                possible.insert(addr, body);
-                if let Some(description) = description {
-                    evidence.insert(addr, description);
+            Ok(Some((addr, body))) => {
+                if body.name_eligible {
+                    evidence.insert(addr, (body.entries.clone(), Certainty::Unconfirmed));
                 }
+                possible.insert(addr, body);
             }
             Ok(None) => {}
             Err(error) => return Err(error),
         }
     }
-    if let Err(error) = reject_unmatched_calls(image, &mut possible, deadline) {
-        return Err(error);
-    }
+    reject_unmatched_calls(image, &mut possible, deadline)?;
     let addresses = addresses_by_name(image, &possible);
     let mut confirmed = FxHashSet::default();
     for (addr, body) in &possible {
         if unique_name(&body.entries) && addresses[body.entries[0].name.as_str()].len() == 1 {
             confirmed.insert(*addr);
         }
-        if let Some(result) = evidence.get_mut(addr) {
-            result.candidates = descriptions(&body.entries, database);
-            if !unique_name(&body.entries) {
-                result.certainty = Certainty::Ambiguous;
+        if let Some((entries, certainty)) = evidence.get_mut(addr) {
+            entries.clone_from(&body.entries);
+            if !unique_name(entries) {
+                *certainty = Certainty::Ambiguous;
             }
         }
     }
-    if let Err(error) = unconfirm_callers(image, &possible, &mut confirmed, deadline) {
-        return Err(error);
-    }
+    unconfirm_callers(image, &possible, &mut confirmed, deadline)?;
     for addr in &confirmed {
         let body = &possible[addr];
         if !body.name_eligible {
@@ -100,34 +102,31 @@ pub fn identify(
             .copied()
             .filter(|entry| destinations_confirmed(image, body, entry, &confirmed, &possible))
             .collect();
-        let result = evidence
-            .get_mut(addr)
-            .expect("confirmed candidates have evidence");
-        result.candidates = descriptions(&entries, database);
-        result.certainty = Certainty::Exact;
+        evidence.insert(*addr, (entries, Certainty::Exact));
     }
-    Ok(evidence.into_iter().collect())
+    Ok(evidence
+        .into_iter()
+        .map(|(addr, (entries, certainty))| {
+            let candidates = descriptions(&entries, database);
+            (
+                addr,
+                Evidence {
+                    candidates,
+                    certainty,
+                },
+            )
+        })
+        .collect())
 }
 
 /// The entries whose bytes and constants equal those of `function`, with
-/// its direct calls, and the evidence to report when its body may name it.
-/// `None` when the scope leaves the function out or no entry matches.
+/// its direct calls. `None` when no entry matches.
 fn body_match<'database>(
     image: &Image,
-    database: &'database Database,
     index: &EntryIndex<'database>,
-    scope: &MatchScope,
     function: &Function,
-) -> Option<(u64, PossibleMatch<'database>, Option<Evidence>)> {
-    if matches!(scope, MatchScope::Unnamed) && function.name.is_some() {
-        return None;
-    }
-    if super::call_inside_named_function(image, function) {
-        return None;
-    }
-    let Some(size) = function.size.filter(|size| *size <= MAX_BYTES) else {
-        return None;
-    };
+) -> Option<(u64, PossibleMatch<'database>)> {
+    let size = function.size.filter(|size| *size <= MAX_BYTES)?;
     if !(0..=64).any(|padding| {
         size.checked_sub(padding)
             .is_some_and(|n| index.sizes.contains(&n))
@@ -135,13 +134,8 @@ fn body_match<'database>(
     {
         return None;
     }
-    let Some(bytes) = image.read_vaddr(function.addr, size) else {
-        return None;
-    };
-    let Some(body) = normalize::normalize(image.isa, bytes, function.addr, &FxHashSet::default())
-    else {
-        return None;
-    };
+    let bytes = image.read_vaddr(function.addr, size)?;
+    let body = normalize::normalize(image.isa, bytes, function.addr, &FxHashSet::default())?;
     let mut entries = index
         .by_bytes
         .get(body.bytes.as_slice())
@@ -155,9 +149,7 @@ fn body_match<'database>(
     if entries.is_empty() {
         return None;
     }
-    let Some(constants) = constants::image_constants(image, &body) else {
-        return None;
-    };
+    let constants = constants::image_constants(image, &body)?;
     let entries: Vec<_> = entries
         .into_iter()
         .filter(|entry| entry.constants == constants)
@@ -165,10 +157,6 @@ fn body_match<'database>(
     if entries.is_empty() {
         return None;
     }
-    let evidence = body.name_eligible.then(|| Evidence {
-        candidates: descriptions(&entries, database),
-        certainty: Certainty::Unconfirmed,
-    });
     Some((
         function.addr,
         PossibleMatch {
@@ -176,7 +164,6 @@ fn body_match<'database>(
             calls: body.calls,
             name_eligible: body.name_eligible,
         },
-        evidence,
     ))
 }
 
@@ -189,9 +176,7 @@ fn reject_unmatched_calls(
 ) -> Result<()> {
     // Keep alternatives until the graph can distinguish their destinations.
     loop {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         let mut rejected = Vec::new();
         for (addr, body) in possible.iter() {
             for (index, entry) in body.entries.iter().enumerate() {
@@ -263,9 +248,7 @@ fn unconfirm_callers(
 ) -> Result<()> {
     // Ambiguous destinations cannot confirm a caller, even in a cycle.
     loop {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         let mut rejected = Vec::new();
         for addr in confirmed.iter() {
             let body = &possible[addr];

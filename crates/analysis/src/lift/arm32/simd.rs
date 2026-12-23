@@ -479,26 +479,24 @@ fn write(lifter: &mut Lifter<'_>, writes: Vec<(u8, Expr)>) {
         let temporary = HELD + held;
         held += 1;
         lifter.out.preserve(Write::Register(temporary, None));
-        lifter.out.stmts.push(Stmt::Assign {
-            dest: RegRef {
+        lifter.out.stmts.push(Stmt::assign(
+            RegRef {
                 index: temporary,
                 width: 64,
             },
             value,
-            at: None,
-        });
+        ));
         values.push(Expr::reg(temporary, 64));
     }
     for (slot, value) in slots.into_iter().zip(values) {
         lifter.out.preserve(Write::Register(slot, Some(&value)));
-        lifter.out.stmts.push(Stmt::Assign {
-            dest: RegRef {
+        lifter.out.stmts.push(Stmt::assign(
+            RegRef {
                 index: slot,
                 width: 64,
             },
             value,
-            at: None,
-        });
+        ));
     }
 }
 
@@ -1743,12 +1741,7 @@ impl Structures {
         }
         write(lifter, writes);
         for (offset, value, width) in stores {
-            lifter.out.stmts.push(Stmt::Store {
-                addr: at(offset),
-                value,
-                width,
-                at: None,
-            });
+            lifter.out.stmts.push(Stmt::store(at(offset), value, width));
         }
         let advance = match self.writeback {
             Writeback::None => return,
@@ -1857,14 +1850,13 @@ impl Instruction {
                 ),
             );
             lifter.out.preserve(Write::Register(QC, Some(&value)));
-            lifter.out.stmts.push(Stmt::Assign {
-                dest: RegRef {
+            lifter.out.stmts.push(Stmt::assign(
+                RegRef {
                     index: QC,
                     width: 64,
                 },
                 value,
-                at: None,
-            });
+            ));
         }
         let writes = match self {
             Self::Lanes {

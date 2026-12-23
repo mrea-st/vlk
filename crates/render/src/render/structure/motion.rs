@@ -1,14 +1,20 @@
 use vlk_ir::ir::visit::statement_registers;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
 fn same_assignment(left: &Stmt, right: &Stmt) -> bool {
     match (left, right) {
         (
-            Stmt::Assign {
-                dest: a, value: x, ..
+            Stmt {
+                kind: StmtKind::Assign {
+                    dest: a, value: x, ..
+                },
+                ..
             },
-            Stmt::Assign {
-                dest: b, value: y, ..
+            Stmt {
+                kind: StmtKind::Assign {
+                    dest: b, value: y, ..
+                },
+                ..
             },
         ) => a == b && x == y,
         _ => false,
@@ -35,14 +41,14 @@ fn safe_to_move_expression(expr: &Expr) -> bool {
 }
 
 fn movable(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Assign { value, .. } => safe_to_move_expression(value),
+    match &stmt.kind {
+        StmtKind::Assign { value, .. } => safe_to_move_expression(value),
         _ => false,
     }
 }
 
 fn independent(left: &Stmt, right: &Stmt) -> bool {
-    if !matches!(right, Stmt::Assign { value, .. } if safe_to_move_expression(value)) {
+    if !matches!(&right.kind, StmtKind::Assign { value, .. } if safe_to_move_expression(value)) {
         return false;
     }
     let (left_writes, left_reads) = statement_registers(left);
@@ -58,8 +64,8 @@ fn independent(left: &Stmt, right: &Stmt) -> bool {
 fn body_end(stmts: &[Stmt]) -> usize {
     if matches!(
         stmts.last(),
-        Some(Stmt::Br {
-            target: Some(_),
+        Some(Stmt {
+            kind: StmtKind::Br { .. },
             ..
         })
     ) {
@@ -73,18 +79,17 @@ fn body_end(stmts: &[Stmt]) -> usize {
 /// Only independent register assignments may be crossed; memory order is unchanged.
 pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
     if !ir.landing_pads.is_empty()
-        || ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            matches!(
-                stmt,
-                Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
-            )
-        })
+        || ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
     {
         return None;
     }
     let mut out = ir.clone();
     let mut changed = false;
-    let mut edges = vlk_ir::ir::cfg::all_successors(ir);
+    let mut edges = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     for next in &mut edges {
         next.sort_unstable();
         next.dedup();
@@ -166,8 +171,8 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
                 break;
             };
             let resolved = |target: &u64| ir.blocks.iter().any(|block| block.start == *target);
-            let complete = match test {
-                Stmt::Brif {
+            let complete = match &test.kind {
+                StmtKind::Brif {
                     target, lhs, rhs, ..
                 } => {
                     resolved(target)
@@ -175,7 +180,7 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
                         && safe_to_move_expression(lhs)
                         && safe_to_move_expression(rhs)
                 }
-                Stmt::Switch {
+                StmtKind::Switch {
                     index,
                     cases,
                     default: Some(default),

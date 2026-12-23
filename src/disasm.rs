@@ -36,10 +36,7 @@ pub fn listing(
     let Some(bytes) = image.read_vaddr(addr, len) else {
         return Err(LiftError::Unreadable);
     };
-    let decoded = match decode(image, bytes, addr, max_lines, Extent::Whole) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let decoded = decode(image, bytes, addr, max_lines, Extent::Whole)?;
     let literals = literal_strings(image, &decoded);
     Ok(decoded
         .into_iter()
@@ -691,16 +688,13 @@ fn aarch64_reference(
     );
     if branch {
         page_register.take();
-        let Some(target) = instruction
+        let target = instruction
             .operands
             .iter()
             .find_map(|operand| match operand {
                 Operand::PCOffset(offset) => pc.checked_add_signed(*offset),
                 _ => None,
-            })
-        else {
-            return None;
-        };
+            })?;
         return Some(Reference {
             address: target,
             kind: ReferenceKind::Branch,
@@ -879,21 +873,13 @@ fn comment(
 
 fn function_name(image: &Image, address: u64) -> Option<String> {
     let address = image.code_address(address);
-    let Some((start, function)) = image.functions.range(..=address).next_back() else {
-        return None;
-    };
-    let Some(name) = function.name.as_deref() else {
-        return None;
-    };
+    let (start, function) = image.functions.range(..=address).next_back()?;
+    let name = function.name.as_deref()?;
     if *start == address {
         return Some(name.to_owned());
     }
-    let Some(size) = function.size else {
-        return None;
-    };
-    let Some(end) = start.checked_add(size) else {
-        return None;
-    };
+    let size = function.size?;
+    let end = start.checked_add(size)?;
     (address < end).then(|| format!("{name}+0x{:x}", address - start))
 }
 

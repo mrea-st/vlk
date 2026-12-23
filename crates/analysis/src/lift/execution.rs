@@ -27,14 +27,13 @@ impl<M: Machine> Located<M> {
 }
 
 fn marker(address: u64) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef {
+    Stmt::assign(
+        RegRef {
             index: ADDRESS,
             width: 64,
         },
-        value: Expr::Const(address),
-        at: None,
-    }
+        Expr::Const(address),
+    )
 }
 
 impl<M: Machine> Machine for Located<M> {
@@ -50,10 +49,6 @@ impl<M: Machine> Machine for Located<M> {
 
     fn origin(&self, instruction: &Self::Instruction, pc: u64) -> u64 {
         self.inner.origin(instruction, pc)
-    }
-
-    fn name(&self, instruction: &Self::Instruction) -> String {
-        self.inner.name(instruction)
     }
 
     fn written(&mut self, instruction: &Self::Instruction) -> Option<Vec<u16>> {
@@ -87,6 +82,12 @@ impl<M: Machine> Machine for Located<M> {
         returns: &dyn Fn(u64) -> bool,
     ) {
         self.inner.prepare(decoded, extra_targets, returns);
+    }
+
+    fn finish(&self, blocks: &mut Vec<Block>) {
+        if self.mode == Mode::Analysis {
+            self.inner.finish(blocks);
+        }
     }
 
     fn rules(&self) -> super::constants::Rules {

@@ -2,9 +2,6 @@ use super::*;
 
 #[test]
 fn printed_half_vector_moves_preserve_the_other_half_and_store_eight_bytes() {
-    let scratch = scratch_dir("x64-half-moves");
-    let assembly = scratch.join("moves.s");
-    let object = scratch.join("moves.o");
     let mut source = String::from(".text\n");
     for instruction in ["movlps", "movlpd", "movhps", "movhpd"] {
         for load in [false, true] {
@@ -17,16 +14,8 @@ fn printed_half_vector_moves_preserve_the_other_half_and_store_eight_bytes() {
             writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\nmovdqu (%rdi), %xmm0\n{body}\nmovl $7, %eax\nret\n.size {name}, .-{name}").unwrap();
         }
     }
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=x86_64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
-        &source,
-    );
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary =
+        common::compiler::assembled("x64-half-moves", "x86_64-unknown-linux-gnu", &source);
     for instruction in ["movlps", "movlpd", "movhps", "movhpd"] {
         for load in [false, true] {
             let name = format!("half_{instruction}_{load}");
@@ -54,14 +43,10 @@ fn printed_half_vector_moves_preserve_the_other_half_and_store_eight_bytes() {
             );
         }
     }
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
 fn printed_vector_extractions_select_lanes_and_zero_extend_registers() {
-    let scratch = scratch_dir("x64-extractions");
-    let assembly = scratch.join("extract.s");
-    let object = scratch.join("extract.o");
     let mut source = String::from(".text\n");
     for (instruction, bytes) in [("pextrb", 1), ("pextrw", 2), ("pextrd", 4), ("pextrq", 8)] {
         for lane in 0..16 / bytes {
@@ -73,16 +58,8 @@ fn printed_vector_extractions_select_lanes_and_zero_extend_registers() {
             }
         }
     }
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=x86_64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
-        &source,
-    );
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary =
+        common::compiler::assembled("x64-extractions", "x86_64-unknown-linux-gnu", &source);
     for (instruction, bytes) in [("pextrb", 1), ("pextrw", 2), ("pextrd", 4), ("pextrq", 8)] {
         for lane in 0..16 / bytes {
             for memory in [false, true] {
@@ -117,24 +94,15 @@ fn printed_vector_extractions_select_lanes_and_zero_extend_registers() {
             }
         }
     }
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
 fn printed_partial_writes_keep_address_derived_upper_bits_as_numbers() {
-    let scratch = scratch_dir("x64-partial-address");
-    let assembly = scratch.join("partial.s");
-    let object = scratch.join("partial.o");
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=x86_64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
+    let mut binary = common::compiler::assembled(
+        "x64-partial-address",
+        "x86_64-unknown-linux-gnu",
         ".text\n.globl partial_address\n.type partial_address,@function\npartial_address:\nmovabsq $0x100019118, %rax\nmovw (%rdi), %ax\nmovq %rax, (%rsi)\nxorl %eax, %eax\nret\n.size partial_address, .-partial_address\n",
     );
-    let mut binary = Binary::open(&object).unwrap();
     let address = binary.find("partial_address").unwrap().addr;
     let code = binary.decompile(address, None, None).unwrap();
     assert!(code.contains("0x100010000"), "{code}");
@@ -143,5 +111,4 @@ fn printed_partial_writes_keep_address_derived_upper_bits_as_numbers() {
         "",
         "uint16_t input = 0xface; uint64_t output = 0; partial_address(&input, &output); if (output != UINT64_C(0x10001face)) return 1;",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }

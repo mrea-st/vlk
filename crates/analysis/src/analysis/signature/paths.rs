@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_types::types::Registers;
 
-use vlk_ir::ir::{Block, Expr, Stmt};
+use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 
 type Writes = Vec<Vec<Option<Registers>>>;
 type Entries = BTreeMap<Vec<(u16, u64)>, Registers>;
@@ -14,11 +14,11 @@ type Entries = BTreeMap<Vec<(u16, u64)>, Registers>;
 pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Option<Writes> {
     let mut guards = FxHashSet::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign {
+        if let StmtKind::Assign {
             dest,
             value: Expr::Const(0 | 1),
             ..
-        } = stmt
+        } = &stmt.kind
         {
             guards.insert(dest.index);
         }
@@ -26,7 +26,7 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
     if guards.is_empty() || guards.len() > 6 || blocks.is_empty() {
         return None;
     }
-    let normal = vlk_ir::ir::cfg::block_successors(blocks);
+    let normal = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
     let starts = vlk_ir::ir::cfg::index(blocks);
     let mut entering: Vec<Entries> = vec![BTreeMap::new(); blocks.len()];
     entering[0].insert(Vec::new(), Registers::default());
@@ -49,8 +49,8 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
                 Some(before) => *before = before.intersection(written),
                 before @ None => *before = Some(written),
             }
-            let assigned = match stmt {
-                Stmt::Assign { dest, value, .. } => {
+            let assigned = match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } => {
                     vlk_ir::ir::semantics::evaluate(value, &|register| {
                         constants.get(&register).copied()
                     })
@@ -70,7 +70,7 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
             if let Some((register, value)) = assigned {
                 constants.insert(register, value);
             }
-            if let Stmt::Brif { cond, lhs, rhs, .. } = stmt {
+            if let StmtKind::Brif { cond, lhs, rhs, .. } = &stmt.kind {
                 let value = |expr| {
                     vlk_ir::ir::semantics::evaluate(expr, &|register| {
                         constants.get(&register).copied()
@@ -92,7 +92,10 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
             .collect();
         key.sort_unstable();
         let mut successors = normal[index].clone();
-        if let Some(Stmt::Brif { target, .. }) = blocks[index].stmts.last()
+        if let Some(Stmt {
+            kind: StmtKind::Brif { target, .. },
+            ..
+        }) = blocks[index].stmts.last()
             && let Some(taken) = branch
         {
             let target = starts.get(target).copied();

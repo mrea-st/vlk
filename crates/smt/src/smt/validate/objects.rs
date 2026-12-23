@@ -9,9 +9,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_ir::ir::memory::{FrameAddresses, unwound_frame_addresses};
-use vlk_ir::ir::{BinOp, Block, Expr, FrameObjects, FunctionIr, RegRef, Stmt};
-
-use super::expressions;
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FrameObjects, FunctionIr, RegRef, Stmt, StmtKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -63,7 +61,11 @@ pub fn check(ir: &FunctionIr) -> Outcome {
                     reads_unfollowed(&state, &kept, stmt)
                         .then_some("a frame address kept in the frame is not followed")
                 })
-                .or_else(|| unplaced(objects, &state, stmt));
+                .or_else(|| unplaced(objects, &state, stmt))
+                .or_else(|| {
+                    hands_on_kept(objects, &state, &kept, stmt)
+                        .then_some("a callee is given an object that holds a frame address")
+                });
             if state.step(stmt, sp).is_none() {
                 return Outcome::Unchecked("the frame addresses are not followed");
             }
@@ -86,9 +88,9 @@ fn kept_addresses(
     for (block, state) in ir.blocks.iter().zip(entries) {
         let mut state = state.clone();
         for stmt in &block.stmts {
-            if let Stmt::Store {
+            if let StmtKind::Store {
                 addr, value, width, ..
-            } = stmt
+            } = &stmt.kind
                 && let Some(slot) = state.offset(addr)
             {
                 let (widest, values) = stored.entry(slot).or_default();
@@ -141,8 +143,8 @@ fn with_kept_named(
     let mut used: BTreeSet<u16> = BTreeSet::from([sp]);
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         used.extend(vlk_ir::ir::visit::statement_writes(stmt));
-        for expr in expressions(stmt) {
-            registers(expr, &mut used);
+        for expr in stmt.operands() {
+            super::registers_read(expr, &mut used);
         }
     }
     let named: BTreeMap<i64, (u16, i64)> = known
@@ -159,20 +161,21 @@ fn with_kept_named(
             // Every statement was followed when `kept` was found.
             let _ = state.step(stmt, sp);
             if !vlk_ir::ir::visit::statement_writes_register(stmt, sp) {
-                for expr in super::expressions_mut(stmt) {
+                for expr in stmt.operands_mut() {
                     name_loads(expr, &before, &named);
                 }
             }
         }
     }
     if let Some(entry) = blocks.first_mut() {
-        let assigned = named.values().map(|(register, address)| Stmt::Assign {
-            dest: RegRef {
-                index: *register,
-                width: 64,
-            },
-            value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(*address as u64)),
-            at: None,
+        let assigned = named.values().map(|(register, address)| {
+            Stmt::assign(
+                RegRef {
+                    index: *register,
+                    width: 64,
+                },
+                Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(*address as u64)),
+            )
         });
         entry.stmts.splice(0..0, assigned);
     }
@@ -191,24 +194,42 @@ fn name_loads(expr: &mut Expr, state: &FrameAddresses, named: &BTreeMap<i64, (u1
     }
 }
 
-fn registers(expr: &Expr, found: &mut BTreeSet<u16>) {
-    if let Expr::Reg { index, .. } = expr {
-        found.insert(*index);
-    }
-    for child in vlk_ir::ir::visit::children(expr) {
-        registers(child, found);
-    }
+/// Whether `stmt` gives a callee bytes of the frame that a slot of `kept` is in, or in an
+/// object with one: the callee may reach what the address there points to.
+fn hands_on_kept(
+    objects: &FrameObjects,
+    state: &FrameAddresses,
+    kept: &BTreeMap<i64, Option<i64>>,
+    stmt: &Stmt,
+) -> bool {
+    given(objects, stmt).into_iter().any(|(addr, bytes)| {
+        let Some(offset) = state.offset(addr) else {
+            return false;
+        };
+        let offset = offset - from_place(offset) * APART;
+        let object = objects
+            .objects
+            .iter()
+            .find(|object| touches(object, offset, bytes));
+        kept.keys().any(|&slot| {
+            touches(&(offset, bytes), slot, 8)
+                || object.is_some_and(|object| touches(object, slot, 8))
+        })
+    })
 }
 
 /// Why what `stmt` reaches of the frame is not known, when it is not.
 fn unplaced(objects: &FrameObjects, state: &FrameAddresses, stmt: &Stmt) -> Option<&'static str> {
     let mut reached = Vec::new();
-    if let Stmt::Store { addr, width, .. } = stmt {
+    if let StmtKind::Store { addr, width, .. } = &stmt.kind {
         reached.push((addr, u64::from(*width)));
     }
-    for expr in expressions(stmt) {
-        loads(expr, &mut reached);
-    }
+    reached.extend(
+        vlk_ir::ir::visit::statement_loads(stmt)
+            .into_iter()
+            .map(|(addr, width)| (addr, u64::from(width))),
+    );
+    reached.extend(given(objects, stmt));
     for (addr, bytes) in reached {
         if let Some(offset) = state.offset(addr) {
             let offset = offset - from_place(offset) * APART;
@@ -230,12 +251,26 @@ fn unplaced(objects: &FrameObjects, state: &FrameAddresses, stmt: &Stmt) -> Opti
         }
     }
     match stmt {
-        Stmt::Store { addr, value, .. }
-            if !state.outside(value) && state.offset(addr).is_none() =>
-        {
+        Stmt {
+            kind: StmtKind::Store { addr, value, .. },
+            ..
+        } if !state.outside(value) && state.offset(addr).is_none() => {
             Some("a frame address is stored outside the frame")
         }
-        Stmt::Call { args, at, .. } => args
+        Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        } if stmt
+            .unnamed_call_reads()
+            .into_iter()
+            .any(|register| !state.outside(&Expr::reg(register, 64))) =>
+        {
+            Some("a callee may take a frame address in a register the call does not name")
+        }
+        Stmt {
+            at,
+            kind: StmtKind::Call(Call { args, .. }),
+        } => args
             .iter()
             .flatten()
             .enumerate()
@@ -248,7 +283,10 @@ fn unplaced(objects: &FrameObjects, state: &FrameAddresses, stmt: &Stmt) -> Opti
                             .any(|reach| Some(reach.at) == *at && reach.argument == argument))
             })
             .then_some("a callee is given a frame address with no known reach"),
-        Stmt::Machine { inputs, .. } => inputs
+        Stmt {
+            kind: StmtKind::Machine { inputs, .. },
+            ..
+        } => inputs
             .iter()
             .any(|input| !state.outside(input))
             .then_some("a machine instruction is given a frame address"),
@@ -267,20 +305,20 @@ fn from_a_base(state: &FrameAddresses, addr: &Expr) -> bool {
     }
 }
 
-/// Whether `stmt` loads a slot of `kept` whose address is not known.
+/// Whether `stmt` loads a slot of `kept` whose address is not known, or a part of a slot.
 fn reads_unfollowed(
     state: &FrameAddresses,
     kept: &BTreeMap<i64, Option<i64>>,
     stmt: &Stmt,
 ) -> bool {
-    let mut read = Vec::new();
-    for expr in expressions(stmt) {
-        loads(expr, &mut read);
-    }
-    read.into_iter().any(|(addr, _)| {
-        state
-            .offset(addr)
-            .is_some_and(|slot| kept.get(&slot) == Some(&None))
+    let read = vlk_ir::ir::visit::statement_loads(stmt);
+    read.into_iter().any(|(addr, width)| {
+        let bytes = u64::from(width);
+        state.offset(addr).is_some_and(|at| {
+            kept.iter().any(|(&slot, address)| {
+                touches(&(at, bytes), slot, 8) && (address.is_none() || (at, bytes) != (slot, 8))
+            })
+        })
     })
 }
 
@@ -293,12 +331,14 @@ fn outside(
     stmt: &Stmt,
 ) -> Option<String> {
     let mut reached: Vec<(&Expr, u64)> = Vec::new();
-    if let Stmt::Store { addr, width, .. } = stmt {
+    if let StmtKind::Store { addr, width, .. } = &stmt.kind {
         reached.push((addr, u64::from(*width)));
     }
-    for expr in expressions(stmt) {
-        loads(expr, &mut reached);
-    }
+    reached.extend(
+        vlk_ir::ir::visit::statement_loads(stmt)
+            .into_iter()
+            .map(|(addr, width)| (addr, u64::from(width))),
+    );
     reached.extend(given(objects, stmt));
     reached.into_iter().find_map(|(addr, bytes)| {
         let offset = state.offset(addr)?;
@@ -323,10 +363,11 @@ fn outside(
 
 /// The arguments a call reaches memory through, each with the bytes it reaches.
 fn given<'s>(objects: &FrameObjects, stmt: &'s Stmt) -> Vec<(&'s Expr, u64)> {
-    let Stmt::Call {
+    let Stmt {
         at: Some(at),
-        args: Some(args),
-        ..
+        kind: StmtKind::Call(Call {
+            args: Some(args), ..
+        }),
     } = stmt
     else {
         return Vec::new();
@@ -335,15 +376,6 @@ fn given<'s>(objects: &FrameObjects, stmt: &'s Stmt) -> Vec<(&'s Expr, u64)> {
     reaches
         .filter_map(|reach| Some((args.get(reach.argument)?, reach.bytes)))
         .collect()
-}
-
-fn loads<'e>(expr: &'e Expr, found: &mut Vec<(&'e Expr, u64)>) {
-    if let Expr::Load { addr, width, .. } = expr {
-        found.push((addr, u64::from(*width)));
-    }
-    for child in vlk_ir::ir::visit::children(expr) {
-        loads(child, found);
-    }
 }
 
 fn touches((start, size): &(i64, u64), offset: i64, bytes: u64) -> bool {

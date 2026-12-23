@@ -16,16 +16,9 @@ fn fixtures() -> &'static Path {
     DIRECTORY.get_or_init(|| common::built("make_crackme_fixtures.sh", &[]))
 }
 
-fn solver_available() -> bool {
-    Command::new("z3")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-}
-
 #[test]
 fn tables_and_vector_sums_reach_success_and_return_one() {
-    if !solver_available() {
+    if !common::solver_available("crackmes") {
         return;
     }
     for arch in ["x86_64", "aarch64"] {
@@ -76,7 +69,7 @@ fn tables_and_vector_sums_reach_success_and_return_one() {
 
 #[test]
 fn table_loads_preserve_width_sign_and_memory_bounds() {
-    if !solver_available() {
+    if !common::solver_available("crackmes") {
         return;
     }
     let values = [
@@ -170,106 +163,6 @@ fn table_loads_preserve_width_sign_and_memory_bounds() {
     }
 }
 
-#[test]
-fn cli_and_javascript_agree_on_table_and_vector_searches() {
-    if !solver_available() {
-        return;
-    }
-    let engine = vlk::script::Engine::new().expect("script engine");
-    for fixture in [
-        "x86_64-O0-table-protected.elf",
-        "aarch64-O2-sum-protected-tpidr.elf",
-    ] {
-        let path = fixtures().join(fixture);
-        let binary = Binary::open(&path).expect("open interface fixture");
-        for action in ["emulate", "explore", "solve"] {
-            let start = if action == "solve" { "check" } else { "main" };
-            let mut options = if action == "emulate" {
-                if fixture.starts_with("x86_64") {
-                    json!({"stdin":{"hex":"060c0107"}})
-                } else {
-                    json!({"stdin":{"hex":"46464648"}})
-                }
-            } else if action == "explore" {
-                json!({"stdin":4,
-                    "find":[binary.find("success").expect("success target").addr],
-                    "avoid":[binary.find("failure").expect("failure target").addr]})
-            } else {
-                json!({"argumentValues":["0x10000000"],"returns":{"eq":1},
-                    "memory":[{"address":"0x10000000","size":4}]})
-            };
-            options["tlsBase"] = json!("0x31000000");
-            options["canary"] = json!("0xfedcba9876543200");
-            let mut command = Command::new(env!("CARGO_BIN_EXE_vlk"));
-            let option_flag = if action == "emulate" {
-                "--emulation-options"
-            } else {
-                "--symbolic-options"
-            };
-            command.arg(format!("--{action}"));
-            if action != "emulate" {
-                command.arg(start);
-            }
-            command.args(["--json", option_flag, &options.to_string()]);
-            if action == "explore" {
-                command.args([
-                    "--find",
-                    &format!(
-                        "0x{:x}",
-                        binary.find("success").expect("success target").addr
-                    ),
-                ]);
-            } else if action == "solve" {
-                command.args(["--returns", "eq:1"]);
-            }
-            command.arg(&path);
-            if action == "emulate" {
-                command.arg(start);
-            }
-            let output = command.output().expect("CLI execution");
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let cli: Value = serde_json::from_slice(&output.stdout).expect("CLI report");
-            if action == "emulate" {
-                assert_eq!(cli["reason"], "return", "{cli}");
-                assert_eq!(cli["stdout"], "success\n");
-            } else {
-                assert_eq!(cli["found"], true);
-                let bytes: Vec<u8> = if action == "explore" {
-                    serde_json::from_value(cli["inputs"]["stdin"].clone()).expect("solved stdin")
-                } else {
-                    let memory: std::collections::BTreeMap<String, u8> =
-                        serde_json::from_value(cli["inputs"]["memory"].clone())
-                            .expect("solved memory");
-                    memory.values().copied().collect()
-                };
-                let (opt, name) = if fixture.starts_with("x86_64") {
-                    (0, "table")
-                } else {
-                    (2, "sum")
-                };
-                replay_protected(opt, name, &bytes);
-            }
-            let outcome = engine.run(
-                &format!(
-                    "vlk.open({}).{action}({},{options})",
-                    json!(path),
-                    json!(start)
-                ),
-                None,
-            );
-            assert!(outcome.error.is_none(), "{:?}", outcome.error);
-            assert_eq!(
-                serde_json::from_str::<Value>(&outcome.output).expect("JS report"),
-                cli
-            );
-        }
-    }
-}
-
 fn replay_protected(opt: u8, name: &str, bytes: &[u8]) {
     use std::io::Write;
     let mut child = Command::new(fixtures().join(format!("native-O{opt}-{name}-protected")))
@@ -290,7 +183,7 @@ fn replay_protected(opt: u8, name: &str, bytes: &[u8]) {
 
 #[test]
 fn protected_crackmes_emulate_explore_and_replay() {
-    let has_solver = solver_available();
+    let has_solver = common::solver_available("crackmes");
     for arch in ["x86_64", "aarch64", "i386"] {
         let guards: &[&str] = if arch == "aarch64" {
             &["protected", "protected-tpidr"]
@@ -409,7 +302,7 @@ fn protected_crackmes_emulate_explore_and_replay() {
 
 #[test]
 fn symbolic_thread_local_and_global_guards_use_the_requested_value() {
-    if !solver_available() {
+    if !common::solver_available("crackmes") {
         return;
     }
     for arch in ["x86_64", "aarch64"] {

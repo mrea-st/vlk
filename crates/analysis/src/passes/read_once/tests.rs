@@ -1,18 +1,16 @@
 use super::fold_values_read_once;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{
+    BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
+};
 use vlk_types::types::{CType, Convention, Param};
 
 const V1: u16 = VARIABLE_BASE;
 const V2: u16 = VARIABLE_BASE + 1;
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn load(addr: Expr) -> Expr {
@@ -24,24 +22,18 @@ fn load(addr: Expr) -> Expr {
 }
 
 fn call(args: Vec<Expr>) -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(args),
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(args),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     }
 }
 
@@ -66,16 +58,8 @@ fn allocated_frame_loads_cross_only_nonoverlapping_stores() {
             Isa::X86_64,
             vec![
                 assign(V1, load(slot(-32))),
-                Stmt::Store {
-                    addr: slot(offset),
-                    value: Expr::Const(7),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::reg(V1, 64),
-                    at: None,
-                },
+                Stmt::store(slot(offset), Expr::Const(7), 8),
+                Stmt::ret(Expr::reg(V1, 64)),
             ],
         );
         ir.frame_bottom = bottom;
@@ -98,22 +82,18 @@ fn allocated_frame_loads_stay_before_calls_and_atomics() {
     let address = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-32i64) as u64));
     for barrier in [
         call(Vec::new()),
-        Stmt::Machine {
-            at: None,
-            instruction: vlk_ir::ir::MachineInstruction::ArmBarrier { kind: 0, option: 0 },
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-        },
+        Stmt::machine(
+            vlk_ir::ir::MachineInstruction::ArmBarrier { kind: 0, option: 0 },
+            Vec::new(),
+            Vec::new(),
+        ),
     ] {
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
                 assign(V1, load(address.clone())),
                 barrier,
-                Stmt::Ret {
-                    value: Expr::reg(V1, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(V1, 64)),
             ],
         );
         ir.frame_bottom = -64;
@@ -140,7 +120,7 @@ fn run(ir: &FunctionIr, registers: &[(u16, u64)], memory: &[(u64, u64)]) -> Outc
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { value, at: None }
+    Stmt::ret(value)
 }
 
 /// Inputs that point rdi and rsi at two words of memory.
@@ -166,12 +146,7 @@ fn a_value_read_once_moves_only_past_what_cannot_change_it() {
             "a load past a store",
             vec![
                 assign(V1, field(7, 8)),
-                Stmt::Store {
-                    addr: Expr::reg(6, 64),
-                    value: Expr::Const(0),
-                    width: 8,
-                    at: None,
-                },
+                Stmt::store(Expr::reg(6, 64), Expr::Const(0), 8),
                 ret(Expr::reg(V1, 64)),
             ],
             false,
@@ -220,7 +195,7 @@ fn a_value_read_once_moves_only_past_what_cannot_change_it() {
         let still = after.blocks[0]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == V1));
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == V1));
         assert_eq!(!still, moved, "{name}: {}", after.render());
         let memory = [(0x3000_0000_2008, 0x1234), (0x3000_0000_3000, 5)];
         assert_eq!(
@@ -237,12 +212,14 @@ fn branching(first: Stmt, cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
         Isa::X86_64,
         vec![
             first,
-            Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target: 0x20,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond,
+                    lhs,
+                    rhs,
+                    target: 0x20,
+                },
             },
         ],
     );
@@ -265,13 +242,14 @@ fn branching(first: Stmt, cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
 #[test]
 fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
     let address = 0x3000_0000_2000;
-    let narrow = |value: Expr| Stmt::Assign {
-        dest: RegRef {
-            index: V1,
-            width: 32,
-        },
-        value,
-        at: None,
+    let narrow = |value: Expr| {
+        Stmt::assign(
+            RegRef {
+                index: V1,
+                width: 32,
+            },
+            value,
+        )
     };
     let load = |width: u8, signed: bool| Expr::Load {
         addr: Box::new(Expr::reg(7, 64)),
@@ -395,7 +373,7 @@ fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
                 !after.blocks[0]
                     .stmts
                     .iter()
-                    .any(|stmt| matches!(stmt, Stmt::Assign { .. })),
+                    .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { .. })),
                 "{name}: {}",
                 after.render()
             );
@@ -429,21 +407,20 @@ fn a_tested_byte_moves_into_its_branch_in_the_block_after() {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![assign(V1, byte.clone())]);
     ir.blocks.push(Block {
         start: 0x10,
-        stmts: vec![Stmt::Brif {
-            cond: Cond::Ne,
-            lhs: Expr::bin(BinOp::And, Expr::reg(V1, 64), Expr::Const(4)),
-            rhs: Expr::Const(0),
-            target: 0x20,
+        stmts: vec![Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Ne,
+                lhs: Expr::bin(BinOp::And, Expr::reg(V1, 64), Expr::Const(4)),
+                rhs: Expr::Const(0),
+                target: 0x20,
+            },
         }],
     });
     for start in [0x18, 0x20] {
         ir.blocks.push(Block {
             start,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(start),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(start))],
         });
     }
 
@@ -451,7 +428,7 @@ fn a_tested_byte_moves_into_its_branch_in_the_block_after() {
 
     assert!(ir.blocks[0].stmts.is_empty(), "{}", ir.render());
     assert!(
-        matches!(&ir.blocks[1].stmts[0], Stmt::Brif { lhs, .. }
+        matches!(&ir.blocks[1].stmts[0].kind, StmtKind::Brif { lhs, .. }
             if *lhs == Expr::bin(BinOp::And, byte, Expr::Const(4))),
         "{}",
         ir.render()
@@ -465,13 +442,15 @@ fn a_load_moves_into_call_arguments_but_not_into_the_call_address() {
     };
     let mut unattached = call(vec![Expr::reg(7, 64)]);
     assert_eq!(super::count_operands(&unattached, 7), 1);
-    if let Stmt::Call { through, .. } = &mut unattached {
+    if let StmtKind::Call(Call { through, .. }) = &mut unattached.kind {
         *through = Some(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(7, 64)));
     }
     assert_eq!(super::count_operands(&unattached, 7), 0);
-    if let Stmt::Call { through, .. } = &mut unattached {
+    if let StmtKind::Call(Call { through, .. }) = &mut unattached.kind {
         *through = None;
     }
     assert!(super::substitute(&mut unattached, register, &field(6, 8)));
-    assert!(matches!(unattached, Stmt::Call { args: Some(args), .. } if args == [field(6, 8)]));
+    assert!(
+        matches!(&unattached.kind, StmtKind::Call(Call { args: Some(args), .. }) if *args == [field(6, 8)])
+    );
 }

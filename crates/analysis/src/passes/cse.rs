@@ -1,8 +1,7 @@
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::visit::children;
-use vlk_ir::ir::visit::unused_temporaries;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::visit::{children, children_mut, unused_temporaries};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 #[cfg(test)]
 mod tests;
@@ -14,166 +13,138 @@ pub fn cse(ir: &mut FunctionIr) {
 }
 
 fn cse_unchecked(ir: &mut FunctionIr) {
+    let repeating: Vec<(usize, usize)> = (0..ir.blocks.len())
+        .flat_map(|block| (0..ir.blocks[block].stmts.len()).map(move |at| (block, at)))
+        .filter(|(block, at)| {
+            counts(&ir.blocks[*block].stmts[*at])
+                .values()
+                .any(|count| *count > 1)
+        })
+        .collect();
+    if repeating.is_empty() {
+        return;
+    }
     // Indices no statement or annotation names, so a binding never takes
     // a temporary that is live elsewhere or has a fixed role.
     let temporaries = unused_temporaries(ir);
-    for block in &mut ir.blocks {
-        for mut stmt in std::mem::take(&mut block.stmts) {
-            let mut counts: FxHashMap<Expr, usize> = FxHashMap::default();
-            count_stmt(&stmt, &mut counts);
-            if counts.values().all(|count| *count <= 1) {
-                block.stmts.push(stmt);
-                continue;
-            }
+    for (block, at) in repeating.into_iter().rev() {
+        let stmts = &mut ir.blocks[block].stmts;
+        let original = &stmts[at];
+        let mut stmt = original.clone();
+        let mut sharing = Sharing {
+            counts: counts(original),
+            bound: FxHashMap::default(),
+            pending: Vec::new(),
+            available: temporaries.iter().copied(),
+        };
+        for (operand, original) in stmt.operands_mut().into_iter().zip(original.operands()) {
+            sharing.bind(operand, original, false, 0);
+        }
+        let pending = sharing.pending;
+        stmts.splice(at..=at, pending.into_iter().chain([stmt]));
+    }
+}
 
-            let mut bound: FxHashMap<Expr, u16> = FxHashMap::default();
-            let mut available = temporaries.iter().copied();
-            let mut pending: Vec<Stmt> = Vec::new();
-            let mut share = |value: &mut Expr| {
-                let expr = std::mem::replace(value, Expr::Const(0));
-                *value = bind(
-                    expr,
-                    &counts,
-                    &mut bound,
-                    &mut pending,
-                    &mut available,
-                    false,
-                    0,
-                );
-            };
-            match &mut stmt {
-                Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => share(value),
-                Stmt::Store { addr, value, .. } => {
-                    share(addr);
-                    share(value);
-                }
-                Stmt::Brif { lhs, rhs, .. } => {
-                    share(lhs);
-                    share(rhs);
-                }
-                Stmt::BrIndirect { target, .. } | Stmt::Switch { index: target, .. } => {
-                    share(target);
-                }
-                _ => {}
-            }
-            block.stmts.extend(pending);
-            block.stmts.push(stmt);
+/// How often each subtree worth a temporary occurs in `stmt`. What a call or a machine
+/// instruction is given stays in its place.
+fn counts(stmt: &Stmt) -> FxHashMap<&Expr, usize> {
+    let mut counts = FxHashMap::default();
+    if !matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Machine { .. }) {
+        for operand in stmt.operands() {
+            count_nodes(operand, &mut counts);
         }
     }
+    counts
 }
 
-/// `conditional` holds inside an arm of a select, which runs only when chosen; `outer`
-/// is how often the subtree being bound around `expr` occurs.
-fn bind(
-    expr: Expr,
-    counts: &FxHashMap<Expr, usize>,
-    bound: &mut FxHashMap<Expr, u16>,
-    pending: &mut Vec<Stmt>,
-    available: &mut impl Iterator<Item = u16>,
-    conditional: bool,
-    outer: usize,
-) -> Expr {
-    let count = counts.get(&expr).copied().unwrap_or(0);
-    // A part repeated only as often as the subtree around it is shared
-    // through that subtree's temporary.
-    let width = if count > 1 && count > outer {
-        binding_width(&expr)
-    } else {
-        None
-    };
-    // A binding runs before the statement, whichever arm a select chooses.
-    let binds = width.is_some() && (!conditional || safe_to_speculate(&expr));
-    let enclosing = if binds { count } else { outer };
-    let mut inner = |expr: Box<Expr>, conditional| {
-        Box::new(bind(
-            *expr,
-            counts,
-            bound,
-            pending,
-            available,
-            conditional,
-            enclosing,
-        ))
-    };
-    let rewritten = match expr {
-        Expr::Bin { op, lhs, rhs } => Expr::Bin {
-            op,
-            lhs: inner(lhs, conditional),
-            rhs: inner(rhs, conditional),
-        },
-        Expr::Load {
-            addr,
-            width,
-            signed,
-        } => Expr::Load {
-            addr: inner(addr, conditional),
-            width,
-            signed,
-        },
-        Expr::SignExtend { value, width } => Expr::SignExtend {
-            value: inner(value, conditional),
-            width,
-        },
-        Expr::Select {
-            cond,
-            lhs,
-            rhs,
-            then,
-            els,
-        } => Expr::Select {
-            cond,
-            lhs: inner(lhs, conditional),
-            rhs: inner(rhs, conditional),
-            then: inner(then, true),
-            els: inner(els, true),
-        },
-        Expr::Apply { op, args } => Expr::Apply {
-            op,
-            args: args
-                .into_iter()
-                .map(|arg| *inner(Box::new(arg), conditional))
-                .collect(),
-        },
-        other => other,
-    };
-    let Some(width) = width else {
-        return rewritten;
-    };
-    if let Some(index) = bound.get(&rewritten).copied() {
-        return Expr::Reg { index, width };
+/// Counts the subtrees of `expr`, and gives whether it reads no memory: a load may be
+/// volatile, so a subtree that contains one is never shared.
+fn count_nodes<'a>(expr: &'a Expr, counts: &mut FxHashMap<&'a Expr, usize>) -> bool {
+    let mut load_free = !matches!(expr, Expr::Load { .. });
+    for child in children(expr) {
+        load_free &= count_nodes(child, counts);
     }
-    if !binds {
-        return rewritten;
+    if load_free && has_operator(expr) {
+        *counts.entry(expr).or_default() += 1;
     }
-    let Some(index) = available.next() else {
-        return rewritten;
-    };
-    bound.insert(rewritten.clone(), index);
-    pending.push(Stmt::Assign {
-        dest: vlk_ir::ir::RegRef { index, width },
-        value: rewritten,
-        at: None,
-    });
-    Expr::Reg { index, width }
+    load_free
 }
 
-/// The width of a temporary for `expr`, when one is worth having: `expr`
-/// has an operator, is not a read of a register's low part, which is as
-/// cheap as the register, and its value fits the width it is meaningful at.
-fn binding_width(expr: &Expr) -> Option<u8> {
+struct Sharing<'a, I> {
+    counts: FxHashMap<&'a Expr, usize>,
+    bound: FxHashMap<Expr, u16>,
+    pending: Vec<Stmt>,
+    available: I,
+}
+
+impl<I: Iterator<Item = u16>> Sharing<'_, I> {
+    /// Binds the repeated subtrees of `expr`, which is still `original`. `conditional`
+    /// holds inside an arm of a select, which runs only when chosen; `outer` is how
+    /// often the subtree being bound around `expr` occurs.
+    fn bind(&mut self, expr: &mut Expr, original: &Expr, conditional: bool, outer: usize) {
+        let count = self.counts.get(original).copied().unwrap_or(0);
+        // A part repeated only as often as the subtree around it is shared
+        // through that subtree's temporary.
+        let width = if count > 1 && count > outer {
+            binding_width(original)
+        } else {
+            None
+        };
+        // A binding runs before the statement, whichever arm a select chooses.
+        let binds = width.is_some() && (!conditional || safe_to_speculate(original));
+        let enclosing = if binds { count } else { outer };
+        let select = matches!(original, Expr::Select { .. });
+        let pairs = children_mut(expr).into_iter().zip(children(original));
+        for (at, (child, original)) in pairs.enumerate() {
+            // The two compared values come before the arms.
+            self.bind(
+                child,
+                original,
+                conditional || (select && at >= 2),
+                enclosing,
+            );
+        }
+        let Some(width) = width else {
+            return;
+        };
+        let index = match self.bound.get(expr) {
+            Some(index) => *index,
+            None if !binds => return,
+            None => {
+                let Some(index) = self.available.next() else {
+                    return;
+                };
+                self.bound.insert(expr.clone(), index);
+                self.pending
+                    .push(Stmt::assign(RegRef { index, width }, expr.clone()));
+                index
+            }
+        };
+        *expr = Expr::Reg { index, width };
+    }
+}
+
+/// Whether `expr` computes something. A read of a register's low part is as cheap as
+/// the register.
+fn has_operator(expr: &Expr) -> bool {
     match expr {
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(lhs.as_ref(), Expr::Reg { .. })
-            && matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff)) =>
-        {
-            return None;
+        } => {
+            !matches!(lhs.as_ref(), Expr::Reg { .. })
+                || !matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff))
         }
-        Expr::Bin { .. } | Expr::Select { .. } | Expr::SignExtend { .. } | Expr::Apply { .. } => {}
-        _ => return None,
+        Expr::Bin { .. } | Expr::Select { .. } | Expr::SignExtend { .. } | Expr::Apply { .. } => {
+            true
+        }
+        Expr::Reg { .. } | Expr::Const(_) | Expr::Load { .. } => false,
     }
+}
+
+/// The width of a temporary for `expr`, when its value fits the width it is meaningful at.
+fn binding_width(expr: &Expr) -> Option<u8> {
     // A constant expression has no width of its own.
     let bits = vlk_ir::ir::semantics::width(expr);
     if !(1..=64).contains(&bits) {
@@ -222,36 +193,4 @@ fn safe_to_speculate(expr: &Expr) -> bool {
             .all(|value| safe_to_speculate(value)),
         _ => false,
     }
-}
-
-fn count_stmt(stmt: &Stmt, counts: &mut rustc_hash::FxHashMap<Expr, usize>) {
-    match stmt {
-        Stmt::Assign { value, .. } => count_nodes(value, counts),
-        Stmt::Store { addr, value, .. } => {
-            count_nodes(addr, counts);
-            count_nodes(value, counts);
-        }
-        Stmt::Brif { lhs, rhs, .. } => {
-            count_nodes(lhs, counts);
-            count_nodes(rhs, counts);
-        }
-        Stmt::Ret { value, .. } => count_nodes(value, counts),
-        Stmt::BrIndirect { target, .. } => count_nodes(target, counts),
-        Stmt::Switch { index, .. } => count_nodes(index, counts),
-        _ => {}
-    }
-}
-
-fn count_nodes(expr: &Expr, counts: &mut rustc_hash::FxHashMap<Expr, usize>) {
-    if load_free(expr) {
-        *counts.entry(expr.clone()).or_insert(0) += 1;
-    }
-    for child in children(expr) {
-        count_nodes(child, counts);
-    }
-}
-
-/// Loads may be volatile, so a subtree that contains one is never shared.
-fn load_free(expr: &Expr) -> bool {
-    !vlk_ir::ir::visit::reads_memory(expr)
 }

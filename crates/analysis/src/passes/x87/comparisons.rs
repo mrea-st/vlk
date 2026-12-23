@@ -5,7 +5,7 @@
 use super::definitions::{Definitions, Place};
 use vlk_ir::ir::semantics::evaluate;
 use vlk_ir::ir::visit::children_mut;
-use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, RELATIONS, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, RELATIONS, StmtKind};
 
 /// How far a tested value is followed through the variables it was computed in.
 const DEPTH: usize = 6;
@@ -48,7 +48,7 @@ fn settle(ir: &mut FunctionIr) {
                     (*cond, *lhs, *rhs) = condition(truths, &args);
                 }
             };
-            if let Stmt::Brif { cond, lhs, rhs, .. } = &mut stmt {
+            if let StmtKind::Brif { cond, lhs, rhs, .. } = &mut stmt.kind {
                 test(cond, lhs, rhs);
             }
             for operand in stmt.operands_mut() {

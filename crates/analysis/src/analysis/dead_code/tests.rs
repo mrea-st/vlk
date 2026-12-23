@@ -1,21 +1,17 @@
 use super::drop_unreached;
-use vlk_ir::ir::{Block, Expr, Stmt};
+use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 
 fn call() -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: vlk_types::types::Convention::SysV,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: Vec::new(),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: Some(0x4),
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::SysV,
+            )
+        }),
     }
 }
 
@@ -24,24 +20,15 @@ fn block(start: u64, stmts: Vec<Stmt>) -> Block {
 }
 
 fn ret() -> Stmt {
-    Stmt::Ret {
-        value: Expr::Const(0),
-        at: None,
-    }
+    Stmt::ret(Expr::Const(0))
 }
 
 #[test]
 fn code_after_a_trap_goes_while_a_landing_pad_a_call_unwinds_to_stays() {
     // f() unwinding to 0x30; trap; 0x20 follows the trap and no edge reaches it.
     let mut blocks = vec![
-        block(0, vec![call(), Stmt::Trap { at: None }]),
-        block(
-            0x20,
-            vec![Stmt::Br {
-                target: Some(0x40),
-                at: None,
-            }],
-        ),
+        block(0, vec![call(), Stmt::trap()]),
+        block(0x20, vec![Stmt::branch(0x40)]),
         block(0x30, vec![ret()]),
         block(0x40, vec![ret()]),
     ];
@@ -73,12 +60,12 @@ fn an_unused_read_of_a_constant_table_goes_through_a_32_bit_address_too() {
     image.sections.push(section(".data", 0x3000, false));
     let read = |base: Expr| {
         let index = Expr::bin(BinOp::Shl, Expr::reg(4, 64), Expr::Const(2));
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: VARIABLE_BASE,
                 width: 64,
             },
-            value: Expr::Load {
+            Expr::Load {
                 addr: Box::new(Expr::Bin {
                     op: BinOp::And,
                     lhs: Box::new(Expr::bin(BinOp::Add, base, index)),
@@ -87,13 +74,9 @@ fn an_unused_read_of_a_constant_table_goes_through_a_32_bit_address_too() {
                 width: 4,
                 signed: false,
             },
-            at: None,
-        }
+        )
     };
-    let used = Stmt::Ret {
-        value: Expr::reg(VARIABLE_BASE, 64),
-        at: None,
-    };
+    let used = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
     for (name, base, last, kept) in [
         ("an unused table entry", Expr::Const(0x2000), ret(), 1),
         ("a used table entry", Expr::Const(0x2000), used, 2),

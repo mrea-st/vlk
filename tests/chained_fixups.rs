@@ -3,7 +3,6 @@
 use crate::common;
 
 use std::collections::BTreeMap;
-use std::process::Command;
 
 use vlk::loader::Pointer;
 use vlk::service::Binary;
@@ -146,22 +145,7 @@ fn chained_calls_and_names_print_as_compilable_c() {
             ] {
                 let address = binary.find(name).unwrap().addr;
                 let code = binary.decompile(address, None, None).unwrap();
-                let output = common::compiler::run(
-                    Command::new("clang").args([
-                        "-x",
-                        "c",
-                        "-std=c11",
-                        "-fsyntax-only",
-                        "-Werror=implicit-function-declaration",
-                        "-",
-                    ]),
-                    Some(&code),
-                );
-                assert!(
-                    output.status.success(),
-                    "{arch} {mode} {name}: {}\n{code}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
+                common::compiler::compiles("chained-calls-names", &code);
                 if name == "single" {
                     assert!(code.contains("Single__Single"), "{code}");
                 }
@@ -204,30 +188,7 @@ fn imported_data_slots_preserve_addends_and_runtime_writes_in_printed_c() {
             let source = format!(
                 "{code}\nuint64_t data_pointer;\nint main(void) {{ int32_t imported_data[8] = {{1,2,3,17,29,6,7,8}}; data_pointer = (uintptr_t)(imported_data + 3); if (data_read() != 17) return 1; data_pointer = (uintptr_t)(imported_data + 4); return data_read() != 29; }}\n"
             );
-            for opt in ["-O0", "-O2"] {
-                let path =
-                    common::root().join(format!("target/chained-data-{arch}-{mode}-{}", &opt[1..]));
-                let output = common::compiler::run(
-                    Command::new("clang")
-                        .args([
-                            "-x",
-                            "c",
-                            "-std=c11",
-                            opt,
-                            "-Werror=implicit-function-declaration",
-                            "-o",
-                        ])
-                        .arg(&path)
-                        .arg("-"),
-                    Some(&source),
-                );
-                assert!(
-                    output.status.success(),
-                    "{}\n{source}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                assert!(Command::new(path).status().unwrap().success());
-            }
+            common::compiler::run_c("imported-data-slots", &source);
         }
     }
 }

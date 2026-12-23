@@ -10,7 +10,7 @@ use vlk_program::program::Program;
 use vlk_types::types::calls::{
     CallDeclaration, CallMember, CallSource, FunctionSource, TypeSource,
 };
-use vlk_types::types::{AbiIssue, AbiProfile, CType, DeclaredSignature, Definition};
+use vlk_types::types::{AbiIssue, CType, Convention, DeclaredSignature, Definition};
 
 pub fn declaration(image: &Image, address: u64) -> Answer {
     let cell = {
@@ -31,17 +31,17 @@ pub(crate) fn printable_signatures(
     program: &Program,
     ir: &vlk_ir::ir::FunctionIr,
 ) -> std::collections::BTreeMap<u64, DeclaredSignature> {
-    let image = &program.image;
+    let image = program.image();
     let mut found = std::collections::BTreeMap::new();
     let mut refused = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let vlk_ir::ir::Stmt::Call {
+        let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
             target: Some(target),
             through: None,
             convention,
             args,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             continue;
         };
@@ -104,7 +104,7 @@ pub(crate) fn printable_signatures(
         };
         if printable(
             &declaration.signature,
-            crate::lift::convention_of(image, *target),
+            crate::lift::convention_of(program, *target),
         ) {
             found.insert(*target, declaration.signature.clone());
         }
@@ -120,11 +120,11 @@ pub(crate) fn untyped_parameters(
     let mut found = std::collections::BTreeSet::new();
     let mut seen = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let vlk_ir::ir::Stmt::Call {
+        if let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
             target: Some(target),
             through: None,
             ..
-        } = stmt
+        }) = &stmt.kind
             && seen.insert(*target)
             && let Some(types) = vlk_loader::loader::dwarf::function_types(image, *target)
             && !super::abi::has_aggregate(&types)
@@ -151,12 +151,12 @@ pub(crate) fn wide_parameters(
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            vlk_ir::ir::Stmt::Call {
+        .filter_map(|stmt| match &stmt.kind {
+            vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
                 target: Some(target),
                 through: None,
                 ..
-            } => Some(*target),
+            }) => Some(*target),
             _ => None,
         })
         .collect();
@@ -178,7 +178,7 @@ pub(crate) fn wide_parameters(
 }
 
 pub fn virtual_signature(program: &Program, address: u64) -> Option<DeclaredSignature> {
-    let image = &program.image;
+    let image = program.image();
     let Some(types) = vlk_loader::loader::dwarf::virtual_calls::function_types(image, address)
     else {
         return None;
@@ -189,13 +189,21 @@ pub fn virtual_signature(program: &Program, address: u64) -> Option<DeclaredSign
             *ty = CType::Pointer(Box::new(CType::Void));
         }
     }
-    if !printable(&signature, crate::lift::convention_of(image, address))
+    if !printable(&signature, crate::lift::convention_of(program, address))
         || (signature.ret.integer().is_some_and(|(bits, _)| bits == 32)
             && !super::summary::summary(program, address).narrow_return)
     {
         return None;
     }
     Some(signature)
+}
+
+fn scalars_as_declared(convention: vlk_types::types::Convention) -> bool {
+    use vlk_types::types::Convention;
+    !matches!(
+        convention,
+        Convention::Lp64 | Convention::Elfv2 | Convention::N64
+    )
 }
 
 fn printable(signature: &DeclaredSignature, convention: vlk_types::types::Convention) -> bool {
@@ -207,7 +215,7 @@ fn printable(signature: &DeclaredSignature, convention: vlk_types::types::Conven
     if signature.ret == CType::Void {
         return false;
     }
-    if signature.variadic || super::abi::convention(abi.profile) != convention {
+    if signature.variadic || abi.convention != convention || !scalars_as_declared(abi.convention) {
         return false;
     }
     let scalar = |ty: &CType| {
@@ -226,8 +234,7 @@ fn printable(signature: &DeclaredSignature, convention: vlk_types::types::Conven
         } else {
             ty.integer().map(|(bits, _)| u64::from(bits / 8))
         };
-        bytes == Some(value.size)
-            && !matches!(ty, CType::Named(name) if name.split_whitespace().any(|word| matches!(word, "bool" | "_Bool")))
+        bytes == Some(value.size) && !ty.is_bool()
     };
     let location = |value: &vlk_types::types::ValueAbi| match &value.passing {
         Passing::Direct(pieces) if !value.aggregate => match pieces.as_slice() {
@@ -303,7 +310,11 @@ fn resolve(image: &Image, address: u64) -> Answer {
     if image.go_code(address) {
         return Err(AbiIssue::UnsupportedProfile);
     }
-    vlk_types::types::abi::profile(image.isa, image.format)?;
+    // The results of the other ABIs' calls are read as their registers hold
+    // them, extended by their types' signs, and not as declared.
+    if !scalars_as_declared(image.platform_abi()?.convention) {
+        return Err(AbiIssue::UnsupportedProfile);
+    }
     let index = image
         .call_declarations
         .index
@@ -331,14 +342,14 @@ fn resolve(image: &Image, address: u64) -> Answer {
             .as_ref()
             .map_err(|issue| *issue)?;
         let signature = super::abi::callee_declaration(types);
-        let profile = signature.abi.as_ref().map_err(|issue| *issue)?.profile;
+        let convention = signature.abi.as_ref().map_err(|issue| *issue)?.convention;
         if types.source.parameters.len() != signature.params.len()
             || types.source.parameters.iter().any(Option::is_none)
             || (signature.ret != CType::Void && types.source.result.is_none())
         {
             return Err(AbiIssue::UnknownLayout);
         }
-        let (required_types, required_definitions) = required(&unit, &types.source, profile)?;
+        let (required_types, required_definitions) = required(&unit, &types.source, convention)?;
         let source = CallSource {
             source: types.source.clone(),
             graph: unit.graph.clone(),
@@ -368,7 +379,7 @@ fn resolve(image: &Image, address: u64) -> Answer {
 fn required(
     unit: &CallUnit,
     source: &FunctionSource,
-    profile: AbiProfile,
+    convention: Convention,
 ) -> Result<(Vec<TypeSource>, Vec<TypeSource>), AbiIssue> {
     let mut pending: Vec<_> = source
         .parameters
@@ -414,7 +425,7 @@ fn required(
                 .definitions
                 .get(&id)
                 .ok_or(AbiIssue::IncompatibleDefinition)?;
-            if !definition.compatible_profiles.contains(&profile) {
+            if !definition.compatible_with.contains(&convention) {
                 return Err(AbiIssue::IncompatibleDefinition);
             }
             definitions.insert(id);
@@ -453,7 +464,7 @@ fn same_definition(left: Option<&Definition>, right: Option<&Definition>) -> boo
                 && left.contains == right.contains
                 && left.size == right.size
                 && left.alignment == right.alignment
-                && left.compatible_profiles == right.compatible_profiles
+                && left.compatible_with == right.compatible_with
         }
         _ => false,
     }

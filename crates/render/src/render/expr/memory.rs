@@ -1,5 +1,5 @@
 use super::{ConstantUse, Ctx, print, print_in, render_expr, type_of};
-use crate::render::int::{ALL, Int, Printed, Range};
+use crate::render::int::{ALL, Form, Int, Printed, Range};
 use crate::render::naming::{array_access, global_access, member_access};
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_types::types::CType;
@@ -17,7 +17,7 @@ pub(in crate::render) fn byte_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<Stri
             Some(format!("(uint8_t *){name}"))
         }
         Expr::Load { addr, width: 8, .. }
-            if let Some(name) = ctx.slots.get(&render_expr(addr, ctx))
+            if let Some(name) = ctx.named_at(addr)
                 && ctx.local_scaled.contains(name) =>
         {
             Some(format!("(uint8_t *){name}"))
@@ -166,11 +166,9 @@ pub(in crate::render) fn unmasked_object_address<'a>(
 }
 
 pub(in crate::render) fn copy_address(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
-    let address = render_expr(addr, ctx);
-    ctx.parameter_addresses
-        .get(&(address.clone(), width))
-        .cloned()
-        .or_else(|| object_address(addr, ctx).then_some(address))
+    ctx.parameter_part(addr, width)
+        .map(|part| part.address.clone())
+        .or_else(|| object_address(addr, ctx).then(|| render_expr(addr, ctx)))
 }
 
 pub(super) fn copied_load(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
@@ -186,8 +184,9 @@ pub(super) fn copied_load(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Strin
 pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Printed {
     let unmasked = unmasked_object_address(addr, ctx);
     let addr = unmasked.as_ref();
-    if !ctx.parameter_reads.is_empty()
-        && let Some(read) = ctx.parameter_reads.get(&(render_expr(addr, ctx), width))
+    if let Some(read) = ctx
+        .parameter_part(addr, width)
+        .and_then(|part| part.read.as_ref())
     {
         let bits = u32::from(width) * 8;
         let mut value = Printed::new(
@@ -228,10 +227,11 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
         return global_load(text, width, signed, 12);
     }
     let mut plain_char = false;
+    let mut memory = None;
     let (text, declared_signed) = if let Some(member) = member {
         let strength = if member.text.starts_with('*') { 12 } else { 13 };
-        if member.ty.is_pointer() {
-            return Printed::pointer(member.text, strength);
+        if let CType::Pointer(target) = member.ty {
+            return Printed::pointer(member.text, strength, Some(*target));
         }
         plain_char = member.plain_char();
         let (_, declared_signed) = member.integer().expect("an integer member");
@@ -241,8 +241,7 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
     {
         return global_load(indexed, width, signed, 13);
     } else {
-        let address = render_expr(addr, ctx);
-        match ctx.slots.get(&address) {
+        match ctx.named_at(addr) {
             Some(name) => {
                 let mut text = slot_access(name, width, signed, ctx);
                 if &text == name && ctx.local_floats.contains_key(name) {
@@ -250,9 +249,9 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
                 }
                 if width == vlk_arch::arch::pointer_bytes(ctx.isa)
                     && &text == name
-                    && ctx.local_pointer_types.contains_key(name)
+                    && let Some(CType::Pointer(target)) = ctx.local_pointer_types.get(name)
                 {
-                    return Printed::pointer(text, 13);
+                    return Printed::pointer(text, 13, Some(target.as_ref().clone()));
                 }
                 let viewed = ctx
                     .local_views
@@ -269,16 +268,23 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
                 Some(name) => return global_load(name, width, signed, 12),
                 None => {
                     let ty = type_of(width, signed);
-                    let text = match local_offset_integer(addr, ctx) {
-                        Some(integer) => format!("*({ty} *)({integer})"),
-                        None => match local_plus_offset(addr, ctx) {
-                            // Already a byte pointer.
-                            Some(bytes) if ty == "uint8_t" => format!("*({bytes})"),
-                            Some(bytes) => format!("*({ty} *)({bytes})"),
-                            None => super::dereferenced(ty, addr, ctx),
-                        },
-                    };
-                    (text, signed)
+                    // Already a byte pointer.
+                    if ty == "uint8_t"
+                        && local_offset_integer(addr, ctx).is_none()
+                        && let Some(bytes) = local_plus_offset(addr, ctx)
+                    {
+                        (format!("*({bytes})"), signed)
+                    } else {
+                        let operand = match local_offset_integer(addr, ctx)
+                            .or_else(|| local_plus_offset(addr, ctx))
+                        {
+                            Some(address) => format!("({address})"),
+                            None => super::cast_operand(addr, ctx),
+                        };
+                        let text = format!("*({ty} *){operand}");
+                        memory = Some(operand);
+                        (text, signed)
+                    }
                 }
             },
         }
@@ -294,13 +300,15 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
         (false, false) => ALL,
         _ => bits,
     };
-    Printed::new(text, Int::promoted(bits, declared_signed), exact, 13).ranging(
-        if declared_signed {
-            Range::Signed(bits)
-        } else {
-            Range::Unsigned(bits)
-        },
-    )
+    Printed {
+        form: memory.map_or(Form::Plain, Form::Memory),
+        ..Printed::new(text, Int::promoted(bits, declared_signed), exact, 13)
+    }
+    .ranging(if declared_signed {
+        Range::Signed(bits)
+    } else {
+        Range::Unsigned(bits)
+    })
 }
 
 fn global_load(text: String, width: u8, signed: bool, strength: u8) -> Printed {
@@ -317,7 +325,7 @@ fn global_load(text: String, width: u8, signed: bool, strength: u8) -> Printed {
 /// `(uint8_t *)&local + offset` for a sum of the stack pointer, constants
 /// and other terms whose stack part addresses a local.
 pub(crate) fn local_plus_offset(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
-    if let Some(part) = ctx.local_parts.get(&render_expr(value, ctx)) {
+    if let Some(part) = ctx.address_in_object(value) {
         return Some(part.clone());
     }
     local_offset_integer(value, ctx).map(|address| format!("(uint8_t *)({address})"))
@@ -329,43 +337,16 @@ pub(in crate::render) fn local_offset_integer(value: &Expr, ctx: &Ctx<'_>) -> Op
     else {
         return None;
     };
-    let Expr::Bin { lhs: base, rhs, .. } = &slot else {
-        return None;
-    };
-    let Expr::Const(offset) = rhs.as_ref() else {
-        return None;
-    };
-    // The buffer starts at the slot or a little below it.
-    let Some((address, below)) =
-        (0..crate::render::locals::BUFFER_REACH as u64).find_map(|below| {
-            let start = Expr::bin(
-                BinOp::Add,
-                base.as_ref().clone(),
-                Expr::Const(offset.wrapping_sub(below)),
-            );
-            let key = render_expr(&start, ctx);
-            ctx.local_parts
-                .get(&key)
-                .cloned()
-                .or_else(|| {
-                    ctx.slots
-                        .get(&key)
-                        .map(|name| format!("(uint8_t *)&{name}"))
-                })
-                .map(|address| (address, below))
-        })
-    else {
-        return None;
-    };
-    let Some(mut rest) = rest
+    let place = ctx.place(&slot)?;
+    let address = place.address.clone().or_else(|| {
+        place
+            .name
+            .as_ref()
+            .map(|name| format!("(uint8_t *)&{name}"))
+    })?;
+    let rest = rest
         .into_iter()
-        .reduce(|sum, term| Expr::bin(BinOp::Add, sum, term))
-    else {
-        return None;
-    };
-    if below != 0 {
-        rest = Expr::bin(BinOp::Add, rest, Expr::Const(below));
-    }
+        .reduce(|sum, term| Expr::bin(BinOp::Add, sum, term))?;
     Some(format!(
         "(uintptr_t)({address}) + {}",
         print_in(&rest, ctx, 64, ConstantUse::Hex)

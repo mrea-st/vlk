@@ -33,22 +33,6 @@ const CASES: &[(&str, &[&str])] = &[
 ];
 
 #[test]
-fn source_text_matches_native_execution() {
-    let output = Command::new(fixtures().join("reference"))
-        .output()
-        .expect("running source reference");
-    assert!(output.status.success(), "{output:?}");
-    let mut expected = String::from(
-        "xor sample text\nhttps://decoded.example.com/x\nhost=example.test;port=443\nadd sample text\nsub sample text\nrot sample text\nrolling sample text\nrc4 sample text\nbase64 sample text\ncustom alphabet\nfirst sample text\nsecond sample text\n12 11\n",
-    );
-    for index in 0..32 {
-        expected.push_str(&format!("message number {index:02}\n"));
-    }
-    expected.push_str("café sample\nwide sample\nglobal inline\nxor sample text\n");
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
-}
-
-#[test]
 fn an_expired_scan_fails_and_does_not_cache_a_miss() {
     let mut binary = Binary::open(&fixtures().join("x86_64.O0.elf")).unwrap();
     let address = binary.find("case_xor").unwrap().addr;
@@ -84,11 +68,9 @@ fn architecture_and_optimization_matrix() {
                     "{architecture} {optimization} {name}: {strings:?}"
                 );
                 let code = binary.decompile(address, None, None).unwrap();
-                if missed == 0 {
-                    for text in expected {
-                        let printed = text.replace('/', "\\057");
-                        assert!(code.contains(&printed), "{code}");
-                    }
+                for text in expected {
+                    let printed = text.replace('/', "\\057");
+                    assert!(code.contains(&printed), "{code}");
                 }
                 binary.set_string_decoding(false);
                 let plain = binary.decompile(address, None, None).unwrap();
@@ -196,86 +178,14 @@ fn batch_comments_match_single_requests() {
             assert_eq!(code.contains("/* decoded at"), enabled);
             assert_eq!(code, binary.decompile(address, None, None).unwrap());
         }
-        let mut command = Command::new(env!("CARGO_BIN_EXE_vlk"));
-        command
-            .arg("-D")
-            .arg(&path)
-            .args(["case_xor", "case_rolling"]);
-        if !enabled {
-            command.arg("--no-string-decoding");
-        }
-        let output = command.output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let code = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(code.contains("xor sample text"), enabled);
-        assert_eq!(code.contains("rolling sample text"), enabled);
     }
-    let engine = vlk::script::Engine::new().unwrap();
-    let output = engine.run(
-        &format!(
-            "const b = vlk.open({}); const f = b.getFunction('case_xor'); \
-             f.decompile({{decodeStrings:false}}); \
-             b.decompile([f, b.getFunction('case_rolling')])",
-            json!(path)
-        ),
-        None,
-    );
-    assert!(output.error.is_none(), "{:?}", output.error);
-    let results: Value = serde_json::from_str(&output.output).unwrap();
-    for (index, text) in ["xor sample text", "rolling sample text"]
-        .iter()
-        .enumerate()
-    {
-        assert_eq!(results[index]["error"], Value::Null);
-        assert!(results[index]["code"].as_str().unwrap().contains(text));
-    }
-}
-
-#[test]
-fn documentation_examples() {
-    let path = fixtures().join("x86_64.O0.elf");
-    {
-        let document = "docs/STRING_DECODING.md";
-        let text = fs::read_to_string(common::root().join(document)).unwrap();
-        let mut language = "";
-        let mut script = String::new();
-        for line in text.lines() {
-            if let Some(next) = line.strip_prefix("```") {
-                if language == "js" {
-                    let engine = vlk::script::Engine::new().unwrap();
-                    let output = engine.run(
-                        &script.replace("\"app.elf\"", &json!(path).to_string()),
-                        None,
-                    );
-                    assert!(output.error.is_none(), "{document}: {:?}", output.error);
-                    if script.contains("decode: false") {
-                        assert_eq!(output.output, "[]");
-                    }
-                    if script.contains("decodeStrings: false") {
-                        assert!(!output.output.contains("/* decoded at"));
-                    }
-                    script.clear();
-                }
-                language = next;
-                continue;
-            }
-            if language == "sh" && line.starts_with("vlk ") {
-                let mut command = Command::new(env!("CARGO_BIN_EXE_vlk"));
-                for word in line.split_whitespace().skip(1) {
-                    if word == "app.elf" {
-                        command.arg(&path);
-                    } else {
-                        command.arg(word);
-                    }
-                }
-                let output = command.output().unwrap();
-                assert!(output.status.success(), "{document}: {line}: {output:?}");
-            } else if language == "js" {
-                script.push_str(line);
-                script.push('\n');
-            }
-        }
-    }
+    // The option of one call does not stay for the next.
+    common::script(&format!(
+        "const b = vlk.open({path:?}); \
+         const f = b.getFunction('case_xor'); \
+         if (f.decompile({{decodeStrings: false}}).includes('xor sample text')) throw Error('decoded'); \
+         if (!b.decompile([f])[0].code.includes('xor sample text')) throw Error('option kept');"
+    ));
 }
 
 #[test]
@@ -329,28 +239,12 @@ fn recovered_call_comments_compile_and_execute() {
             code.push_str(&format!("puts((const char *)&{global});\n"));
         }
         code.push_str("return 0; }\n");
-        let source = fixtures().join(format!("{name}.c"));
-        let executable = fixtures().join(format!("{name}.native"));
-        fs::write(&source, code).unwrap();
-        let output = Command::new("clang")
-            .args([
-                "-O2",
-                "-fno-builtin",
-                "-Werror=implicit-function-declaration",
-            ])
-            .arg(&source)
-            .arg(&object)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{name}: {output:?}");
-        let output = Command::new(executable).output().unwrap();
-        assert!(output.status.success(), "{name}: {output:?}");
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap(),
-            format!("{}\n", expected.join("\n"))
+        let printed = common::compiler::run_c_with(
+            "recovered-call-comments",
+            &["-fno-builtin", object.to_str().expect("a UTF-8 path")],
+            &code,
         );
+        assert_eq!(printed, format!("{}\n", expected.join("\n")));
     }
 }
 

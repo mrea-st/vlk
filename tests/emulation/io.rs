@@ -3,26 +3,20 @@ use std::process::Command;
 use serde_json::{Value, json};
 use vlk::service::Binary;
 
-use super::matrix::{self, Interfaces};
+use super::matrix;
 
 fn read(symbol: &str) -> Value {
     json!({"symbol":symbol})
 }
 
 #[test]
-fn program_io_interfaces() {
-    let mut interfaces = Interfaces::new();
+fn program_io() {
     for architecture in matrix::ARCHITECTURES {
         for optimization in ["O0", "O2"] {
             let path = matrix::fixtures().join(format!("{architecture}.{optimization}.io.elf"));
             let binary = Binary::open(&path).expect("I/O fixture");
             for input in ["flag{input}\n", "wrong\n", ""] {
-                let report = interfaces.check(
-                    &path,
-                    &binary,
-                    "check_flag",
-                    json!({"stdin":{"text":input}}),
-                );
+                let report = matrix::run(&binary, "check_flag", json!({"stdin":{"text":input}}));
                 assert_eq!(report["reason"], "return", "{architecture} {report}");
                 assert_eq!(
                     report["stdout"],
@@ -35,15 +29,17 @@ fn program_io_interfaces() {
                     }
                 );
             }
-            let report =
-                interfaces.check(&path, &binary, "main", json!({"argv":["app", "candidate"]}));
+            let report = matrix::run(&binary, "main", json!({"argv":["app", "candidate"]}));
             assert_eq!(report["reason"], "return", "{architecture} {report}");
             assert_eq!(report["stdout"], "argc=2 argv0=app argv1=candidate\n");
-            let report = interfaces.check(&path, &binary, "decode_buffer", json!({"reads":[read("decoded"), {"register":if architecture == "x86_64" {"rax"} else if architecture == "i386" {"eax"} else if architecture == "aarch64" {"x0"} else {"r0"},"format":"hex"}]}));
+            let report = matrix::run(
+                &binary,
+                "decode_buffer",
+                json!({"reads":[read("decoded"), {"register":if architecture == "x86_64" {"rax"} else if architecture == "i386" {"eax"} else if architecture == "aarch64" {"x0"} else {"r0"},"format":"hex"}]}),
+            );
             assert_eq!(report["reads"][0]["value"], "hello", "{report}");
             assert_eq!(report["reads"][1]["value"], "68 65 6c 6c 6f");
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "output_calls",
                 json!({"reads":[{"symbol":"decoded","length":24,"format":"bytes"}]}),
@@ -58,8 +54,7 @@ fn program_io_interfaces() {
                     .as_array()
                     .expect("expected")[..]
             );
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "input_calls",
                 json!({"stdin":{"hex":"41 42 43 44 45 46 47 0a"},"reads":[read("decoded")]}),
@@ -69,8 +64,7 @@ fn program_io_interfaces() {
                 "{architecture} {report}"
             );
             assert_eq!(matrix::value(&report), 21);
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "scan_calls",
                 json!({"stdin":{"text":"-27 sample ! 0x123"},"reads":[read("decoded")]}),
@@ -86,7 +80,6 @@ fn program_io_interfaces() {
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore = "the emulated libc follows glibc")]
 fn printf_matches_native_libc() {
-    let mut interfaces = Interfaces::new();
     for architecture in matrix::ARCHITECTURES {
         let path = matrix::fixtures().join(format!("{architecture}.O2.io.elf"));
         let binary = Binary::open(&path).expect("format fixture");
@@ -108,8 +101,7 @@ fn printf_matches_native_libc() {
                 .output()
                 .expect("libc reference");
             assert!(native.status.success());
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "format_value",
                 json!({"arguments":[(value as u32).to_string()]}),
@@ -138,8 +130,7 @@ fn printf_matches_native_libc() {
                 .output()
                 .expect("libc reference");
             assert!(native.status.success());
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "format_corner",
                 json!({"arguments":[(value as u32).to_string()]}),
@@ -162,12 +153,7 @@ fn printf_matches_native_libc() {
             } else {
                 json!([(value as u64).to_string()])
             };
-            let report = interfaces.check(
-                &path,
-                &binary,
-                "format_wide",
-                json!({"arguments":arguments}),
-            );
+            let report = matrix::run(&binary, "format_wide", json!({"arguments":arguments}));
             assert_eq!(report["reason"], "return", "{architecture} {report}");
             assert_eq!(
                 report["stdout"],
@@ -180,7 +166,6 @@ fn printf_matches_native_libc() {
 
 #[test]
 fn io_errors_and_reads() {
-    let mut interfaces = Interfaces::new();
     let path = matrix::fixtures().join("x86_64.O0.io.elf");
     let binary = Binary::open(&path).expect("I/O fixture");
     for (function, options, message) in [
@@ -199,19 +184,18 @@ fn io_errors_and_reads() {
             "unknown data symbol",
         ),
     ] {
-        let report = interfaces.check(&path, &binary, function, options);
+        let report = matrix::run(&binary, function, options);
         assert_eq!(report["reason"], "error", "{report}");
         assert!(
             report["error"].as_str().expect("error").contains(message),
             "{report}"
         );
     }
-    let report = interfaces.check(&path, &binary, "empty_input", json!({}));
+    let report = matrix::run(&binary, "empty_input", json!({}));
     assert_eq!(matrix::value(&report), u32::MAX);
-    let report = interfaces.check(&path, &binary, "truncated_string", json!({}));
+    let report = matrix::run(&binary, "truncated_string", json!({}));
     assert_eq!(matrix::value(&report), 3);
-    let report = interfaces.check(
-        &path,
+    let report = matrix::run(
         &binary,
         "decode_buffer",
         json!({"reads":[{"address":"0x10000000","length":8,"format":"integers","width":4}]}),
@@ -219,9 +203,9 @@ fn io_errors_and_reads() {
     assert_eq!(report["reads"][0]["value"], json!(["0", "0"]));
     let file = matrix::fixtures().join("input.txt");
     std::fs::write(&file, "flag{input}\n").expect("stdin file");
-    let report = interfaces.check(&path, &binary, "check_flag", json!({"stdin":{"file":file}}));
+    let report = matrix::run(&binary, "check_flag", json!({"stdin":{"file":file}}));
     assert_eq!(report["stdout"], "Correct\n");
-    let cli = Command::new(env!("CARGO_BIN_EXE_vlk"))
+    let cli = crate::common::command_line()
         .arg("--emulate")
         .arg(&path)
         .arg("check_flag")
@@ -259,7 +243,6 @@ fn native_input(mode: &str, input: &str) -> std::process::Output {
 
 #[test]
 fn input_matches_native_libc() {
-    let mut interfaces = Interfaces::new();
     for architecture in matrix::ARCHITECTURES {
         let path = matrix::fixtures().join(format!("{architecture}.O0.io.elf"));
         let binary = Binary::open(&path).expect("input fixture");
@@ -273,12 +256,7 @@ fn input_matches_native_libc() {
             "flag{input}\0\n",
         ] {
             let native = native_input("check", input);
-            let report = interfaces.check(
-                &path,
-                &binary,
-                "check_flag",
-                json!({"stdin":{"text":input}}),
-            );
+            let report = matrix::run(&binary, "check_flag", json!({"stdin":{"text":input}}));
             assert_eq!(
                 report["stdout"],
                 String::from_utf8(native.stdout).expect("reference text")
@@ -301,8 +279,7 @@ fn input_matches_native_libc() {
         ] {
             let native = native_input("scan", input);
             assert!(native.status.success());
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "scan_value",
                 json!({"stdin":{"text":input},"reads":[read("decoded")]}),
@@ -322,8 +299,7 @@ fn input_matches_native_libc() {
         }
         for input in ["ABCDEFG\n", "ABCDE\n", "ABCDE", "ABCD", "A", ""] {
             let native = native_input("input", input);
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "input_calls",
                 json!({"stdin":{"text":input},"reads":[read("decoded")]}),
@@ -349,14 +325,12 @@ fn input_matches_native_libc() {
 
 #[test]
 fn output_buffers_match_native_libc() {
-    let mut interfaces = Interfaces::new();
     let native = native_input("output", "");
     assert!(native.status.success());
     for architecture in matrix::ARCHITECTURES {
         let path = matrix::fixtures().join(format!("{architecture}.O2.io.elf"));
         let binary = Binary::open(&path).expect("output fixture");
-        let report = interfaces.check(
-            &path,
+        let report = matrix::run(
             &binary,
             "output_calls",
             json!({"reads":[{"symbol":"decoded","length":32,"format":"bytes"}]}),
@@ -387,7 +361,6 @@ fn output_buffers_match_native_libc() {
 fn input_and_read_bounds() {
     let path = matrix::fixtures().join("x86_64.O0.io.elf");
     let binary = Binary::open(&path).expect("bounds fixture");
-    let mut interfaces = Interfaces::new();
     for options in [
         json!({"reads":[{"address":"0x10000000","length":16777217}]}),
         json!({"reads":[{"address":"0x10000000","length":3,"format":"integers","width":2}]}),
@@ -396,19 +369,17 @@ fn input_and_read_bounds() {
         json!({"reads":[{"register":"al"}]}),
         json!({"memory":[{"address":"0x7fffff000ffe","bytes":[1,2]}],"reads":[{"address":"0x7fffff000ffe"}]}),
     ] {
-        let report = interfaces.check(&path, &binary, "decode_buffer", options);
+        let report = matrix::run(&binary, "decode_buffer", options);
         assert_eq!(report["reason"], "error", "{report}");
     }
-    let report = interfaces.check(
-        &path,
+    let report = matrix::run(
         &binary,
         "decode_buffer",
         json!({"stepLimit":0,"reads":[{"symbol":"decoded","length":1,"format":"bytes"}]}),
     );
     assert_eq!(report["reason"], "step limit");
     assert_eq!(report["reads"][0]["value"], json!([0]));
-    let report = interfaces.check(
-        &path,
+    let report = matrix::run(
         &binary,
         "output_calls",
         json!({"reads":[{"register":"rdi","length":1}]}),
@@ -420,8 +391,7 @@ fn input_and_read_bounds() {
             .expect("read error")
             .contains("undefined register")
     );
-    let report = interfaces.check(
-        &path,
+    let report = matrix::run(
         &binary,
         "check_flag",
         json!({"callReturns":{"fgets":0},"stdin":{"text":"flag{input}\n"}}),
@@ -442,7 +412,6 @@ fn input_and_read_bounds() {
 
 #[test]
 fn variadic_io_matches_native_libc() {
-    let mut interfaces = Interfaces::new();
     let native = native_input("voutput", "");
     assert!(native.status.success());
     for architecture in matrix::ARCHITECTURES {
@@ -458,8 +427,7 @@ fn variadic_io_matches_native_libc() {
                 "variadic_string",
                 "variadic_bounded",
             ] {
-                let report =
-                    interfaces.check(&path, &binary, function, json!({"reads":[read("decoded")]}));
+                let report = matrix::run(&binary, function, json!({"reads":[read("decoded")]}));
                 assert_eq!(
                     report["reason"], "return",
                     "{architecture} {optimization} {report}"
@@ -482,8 +450,7 @@ fn variadic_io_matches_native_libc() {
                 ("variadic_scan_file", 34),
                 ("variadic_scan_string", 27),
             ] {
-                let report = interfaces.check(
-                    &path,
+                let report = matrix::run(
                     &binary,
                     function,
                     json!({"stdin":{"text":value.to_string()},"reads":[read("decoded")]}),
@@ -530,7 +497,6 @@ fn automatic_string_recovery_does_not_assume_stdin_is_empty() {
 fn windows_arm64_long_uses_four_bytes() {
     let path = matrix::fixtures().join("arm64.dll");
     let binary = Binary::open(&path).expect("Windows ARM64 format fixture");
-    let mut interfaces = Interfaces::new();
     for (function, imported) in [("print_long", "printf"), ("scan_long", "sscanf")] {
         let options = vlk::emulation::Options::default();
         let report = vlk::emulation::run(&binary, function, &options, None).expect("PE execution");
@@ -562,7 +528,7 @@ fn windows_arm64_long_uses_four_bytes() {
         if function == "scan_long" {
             options["reads"] = json!([{"address":registers["x2"],"length":8,"format":"hex"}]);
         }
-        let result = interfaces.check(&path, &binary, "invoke_import", options);
+        let result = matrix::run(&binary, "invoke_import", options);
         assert_eq!(result["reason"], "return", "{result}");
         if function == "print_long" {
             assert_eq!(result["stdout"], "-1|18446744073709551615");
@@ -574,12 +540,10 @@ fn windows_arm64_long_uses_four_bytes() {
 
 #[test]
 fn descriptor_arguments_ignore_bits_above_the_c_int_width() {
-    let mut interfaces = Interfaces::new();
     for architecture in matrix::ARCHITECTURES {
         let path = matrix::fixtures().join(format!("{architecture}.O2.io.elf"));
         let binary = Binary::open(&path).expect("descriptor fixture");
-        let report = interfaces.check(
-            &path,
+        let report = matrix::run(
             &binary,
             "write_descriptor",
             json!({"arguments":["0xffffffff00000001"]}),
@@ -587,7 +551,11 @@ fn descriptor_arguments_ignore_bits_above_the_c_int_width() {
         assert_eq!(report["reason"], "return", "{architecture} {report}");
         assert_eq!(report["stdout"], "fd");
         assert_eq!(matrix::value(&report), 2);
-        let report = interfaces.check(&path, &binary, "read_descriptor", json!({"arguments":["0xffffffff00000000"],"stdin":{"text":"ok"},"reads":[read("decoded")]}));
+        let report = matrix::run(
+            &binary,
+            "read_descriptor",
+            json!({"arguments":["0xffffffff00000000"],"stdin":{"text":"ok"},"reads":[read("decoded")]}),
+        );
         assert_eq!(report["reason"], "return", "{architecture} {report}");
         assert_eq!(report["reads"][0]["value"], "ok");
         assert_eq!(matrix::value(&report), 2);
@@ -609,28 +577,25 @@ fn integer_flags_widths_and_precisions_match_native_libc() {
         for flag in flags {
             for width in ["", "1", "8", "20"] {
                 for precision in ["", ".0", ".1", ".8"] {
-                    for value in [0, 1, 8, 255, i32::MAX as u32, 0x80000000, u32::MAX] {
-                        let format = format!("%{flag}{width}{precision}{conversion}");
-                        let argument = if signed {
-                            (value as i32).to_string()
-                        } else {
-                            value.to_string()
-                        };
-                        let native = Command::new(matrix::fixtures().join("host.io.native"))
-                            .args([
-                                if signed { "signed" } else { "unsigned" },
-                                &format,
-                                &argument,
-                            ])
-                            .output()
-                            .expect("libc format reference");
-                        assert!(native.status.success());
-                        cases.push((
-                            format,
-                            value,
-                            signed,
-                            String::from_utf8(native.stdout).expect("formatted ASCII"),
-                        ));
+                    let format = format!("%{flag}{width}{precision}{conversion}");
+                    let values = [0, 1, 8, 255, i32::MAX as u32, 0x80000000, u32::MAX];
+                    let native = Command::new(matrix::fixtures().join("host.io.native"))
+                        .args([if signed { "signed" } else { "unsigned" }, &format])
+                        .args(values.map(|value| {
+                            if signed {
+                                (value as i32).to_string()
+                            } else {
+                                value.to_string()
+                            }
+                        }))
+                        .output()
+                        .expect("libc format reference");
+                    assert!(native.status.success());
+                    let text = String::from_utf8(native.stdout).expect("formatted ASCII");
+                    let lines: Vec<_> = text.lines().map(str::to_owned).collect();
+                    assert_eq!(lines.len(), values.len());
+                    for (value, expected) in values.into_iter().zip(lines) {
+                        cases.push((format.clone(), value, signed, expected));
                     }
                 }
             }
@@ -674,17 +639,19 @@ fn scanf_integer_widths_and_prefixes_match_native_libc() {
         };
         for width in ["", "1", "2", "4"] {
             let format = format!("%{width}{conversion}%c");
-            for input in [
+            let inputs = [
                 "", " ", "+", "-", "0", "0x", "0xg", "-0x", "00", "08", "12z", " -27z", "0xff!",
                 "word", " + z", "00017",
-            ] {
-                let native = Command::new(matrix::fixtures().join("host.io.native"))
-                    .args([function, &format, input])
-                    .output()
-                    .expect("libc scanf reference");
-                assert!(native.status.success());
-                let text = String::from_utf8(native.stdout).expect("scanf reference text");
-                let mut lines = text.lines();
+            ];
+            let native = Command::new(matrix::fixtures().join("host.io.native"))
+                .args([function, &format])
+                .args(inputs)
+                .output()
+                .expect("libc scanf reference");
+            assert!(native.status.success());
+            let text = String::from_utf8(native.stdout).expect("scanf reference text");
+            let mut lines = text.lines();
+            for input in inputs {
                 let expected = lines.next().expect("reference values").to_owned();
                 let count = lines
                     .next()

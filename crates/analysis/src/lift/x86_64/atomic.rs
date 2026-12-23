@@ -6,25 +6,19 @@ use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
 
 const OUTPUT: u16 = vlk_ir::ir::temporaries::X86_ATOMIC;
 
-pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
-    if !instruction.has_lock_prefix()
-        && !(instruction.mnemonic() == Mnemonic::Xchg
+pub(super) fn is_atomic(instruction: &Instruction) -> bool {
+    instruction.has_lock_prefix()
+        || instruction.mnemonic() == Mnemonic::Xchg
             && (instruction.op0_kind() == OpKind::Memory
-                || instruction.op1_kind() == OpKind::Memory))
-    {
-        return false;
-    }
+                || instruction.op1_kind() == OpKind::Memory)
+}
+
+pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
+    let mut addr = memory_address(instruction)?;
     let width = if instruction.mnemonic() == Mnemonic::Cmpxchg16b {
-        Some(16)
+        16
     } else {
-        memory_width(instruction)
-    };
-    let (Some(mut addr), Some(width)) = (memory_address(instruction), width) else {
-        lifter.out.stmts.push(Stmt::unsupported(format!(
-            "atomic operand at 0x{:x}",
-            instruction.ip()
-        )));
-        return true;
+        memory_width(instruction)?
     };
     let op = match instruction.mnemonic() {
         Mnemonic::Add | Mnemonic::Inc | Mnemonic::Xadd => AtomicOp::Add,
@@ -34,14 +28,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
         Mnemonic::Xor | Mnemonic::Btc => AtomicOp::Xor,
         Mnemonic::Xchg => AtomicOp::Exchange,
         Mnemonic::Cmpxchg | Mnemonic::Cmpxchg8b | Mnemonic::Cmpxchg16b => AtomicOp::CompareExchange,
-        _ => {
-            lifter.out.stmts.push(Stmt::unsupported(format!(
-                "atomic {:?} at 0x{:x}",
-                instruction.mnemonic(),
-                instruction.ip()
-            )));
-            return true;
-        }
+        _ => return None,
     };
     let bits = width * 8;
     if matches!(
@@ -49,7 +36,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
         Mnemonic::Cmpxchg8b | Mnemonic::Cmpxchg16b
     ) {
         wide_compare_exchange(lifter, addr, width);
-        return true;
+        return Some(());
     }
     let source_index = if instruction.op0_kind() == OpKind::Memory {
         1
@@ -58,13 +45,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
     };
     let source = match instruction.mnemonic() {
         Mnemonic::Inc | Mnemonic::Dec => Expr::constant(1),
-        _ => match operand(lifter, instruction, source_index) {
-            Some(source) => source,
-            None => {
-                lifter.out.stmts.push(Stmt::unsupported("atomic source"));
-                return true;
-            }
-        },
+        _ => operand(instruction, source_index)?,
     };
     let bit_op = matches!(
         instruction.mnemonic(),
@@ -76,20 +57,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
         Expr::constant(u64::from(bits - 1)),
     );
     if bit_op && instruction.op1_kind() == OpKind::Register {
-        let signed = Expr::SignExtend {
-            value: Box::new(source.clone()),
-            width,
-        };
-        let offset = Expr::bin(
-            BinOp::Mul,
-            Expr::bin(
-                BinOp::Sar,
-                signed,
-                Expr::constant(u64::from(bits.trailing_zeros())),
-            ),
-            Expr::constant(u64::from(width)),
-        );
-        addr = Expr::bin(BinOp::Add, addr, offset);
+        addr = super::integer::bit_string_word(addr, source.clone(), width);
     }
     let argument = if bit_op {
         let mask = Expr::bin(BinOp::Shl, Expr::constant(1), bit.clone());
@@ -108,19 +76,18 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
     if op == AtomicOp::CompareExchange {
         inputs.push(expected.clone());
     }
-    lifter.out.stmts.push(Stmt::Machine {
-        at: None,
-        instruction: MachineInstruction::Atomic {
+    lifter.out.stmts.push(Stmt::machine(
+        MachineInstruction::Atomic {
             op,
             width,
             ordering: Ordering::SeqCst,
         },
         inputs,
-        outputs: vec![RegRef {
+        vec![RegRef {
             index: OUTPUT,
             width: bits,
         }],
-    });
+    ));
     let old = Expr::reg(OUTPUT, bits);
     if bit_op {
         lifter.set_flags(Flags::carry(Expr::bin(
@@ -132,7 +99,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
         lifter.set_flags(Flags::difference(expected.clone(), old.clone()));
         super::integer::write_accumulator(lifter, old, expected, bits);
     } else if op == AtomicOp::Exchange {
-        write_operand(lifter, instruction, source_index, old);
+        write_operand(lifter, instruction, source_index, old)?;
     } else {
         let binary = match op {
             AtomicOp::Add => BinOp::Add,
@@ -154,10 +121,10 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
             },
         );
         if instruction.mnemonic() == Mnemonic::Xadd {
-            write_operand(lifter, instruction, 1, old);
+            write_operand(lifter, instruction, 1, old)?;
         }
     }
-    true
+    Some(())
 }
 
 fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
@@ -168,21 +135,20 @@ fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
     }
     let low_expected = Lifter::read_reg(RAX, half);
     let high_expected = Lifter::read_reg(RDX, half);
-    lifter.out.stmts.push(Stmt::Machine {
-        at: None,
-        instruction: MachineInstruction::Atomic {
+    lifter.out.stmts.push(Stmt::machine(
+        MachineInstruction::Atomic {
             op: AtomicOp::CompareExchange,
             width,
             ordering: Ordering::SeqCst,
         },
-        inputs: vec![
+        vec![
             addr,
             Lifter::read_reg(3, half),
             low_expected.clone(),
             Lifter::read_reg(1, half),
             high_expected.clone(),
         ],
-        outputs: vec![
+        vec![
             RegRef {
                 index: OUTPUT,
                 width: half,
@@ -192,7 +158,7 @@ fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
                 width: half,
             },
         ],
-    });
+    ));
     let low = Expr::reg(OUTPUT, half);
     let high = Expr::reg(OUTPUT + 1, half);
     let difference = Expr::bin(
@@ -202,24 +168,15 @@ fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
     );
     // Only ZF is defined; preserve the full registers on a successful comparison.
     lifter.set_flags(Flags::difference(difference.clone(), Expr::constant(0)));
-    for (register, value) in [(RAX, low), (RDX, high)] {
-        let value = Expr::Select {
-            cond: Cond::Eq,
-            lhs: Box::new(difference.clone()),
-            rhs: Box::new(Expr::constant(0)),
-            then: Box::new(Expr::reg(register, 64)),
-            els: Box::new(value),
-        };
-        // Save both decisions before modifying either expected register.
-        lifter.out.stmts.push(Stmt::Assign {
-            dest: RegRef {
-                index: OUTPUT + 2 + register,
-                width: 64,
-            },
-            value,
-            at: None,
-        });
-    }
-    lifter.assign(RAX, 64, Expr::reg(OUTPUT + 2 + RAX, 64));
-    lifter.assign(RDX, 64, Expr::reg(OUTPUT + 2 + RDX, 64));
+    // Both decisions are made before either expected register changes.
+    let kept = |register: u16, found: Expr| Expr::Select {
+        cond: Cond::Eq,
+        lhs: Box::new(difference.clone()),
+        rhs: Box::new(Expr::constant(0)),
+        then: Box::new(Expr::reg(register, 64)),
+        els: Box::new(found),
+    };
+    let accumulator = lifter.out.hold(kept(RAX, low));
+    lifter.assign(RDX, 64, kept(RDX, high));
+    lifter.assign(RAX, 64, accumulator);
 }

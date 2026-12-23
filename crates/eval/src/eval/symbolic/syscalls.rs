@@ -1,5 +1,7 @@
-use super::{Evaluation, State, Term};
-use crate::eval::emulation::io::Operation;
+use super::{Evaluation, State};
+use crate::eval::library::Hook;
+use crate::eval::library::streams::Operation;
+use crate::eval::syscalls::{self, Operation as SystemCall};
 use crate::symbolic::invalid;
 use vlk_types::types::Convention;
 
@@ -13,56 +15,19 @@ impl State {
         if binary.image().format != vlk_base::target::Format::Elf {
             return Err(invalid("Linux syscalls require ELF").into());
         }
-        let term = match self.read_register(convention.arguments()[0]) {
-            Ok(term) => term,
-            Err(error) => return Err(error.into()),
-        };
-        let number = match self.resolve(term) {
-            Ok(number) => number,
-            Err(error) => return Err(error),
-        };
-        let result = match super::super::syscalls::operation(convention, number) {
-            Some(super::super::syscalls::Operation::Exit) => return Ok(true),
-            Some(super::super::syscalls::Operation::Read) => {
-                match self.input_output(binary, convention, Operation::Read) {
-                    Ok(result) => result,
-                    Err(error) => return Err(error),
-                }
-            }
-            Some(super::super::syscalls::Operation::Write) => {
-                let descriptor = match self.number(binary, convention, 0) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let descriptor = descriptor as u32;
-                if !Self::output_descriptor(descriptor) {
-                    return Err(invalid("unsupported write descriptor").into());
-                }
-                let address = match self.number(binary, convention, 1) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let count = match self.number(binary, convention, 2) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                if count > self.model_bound() as u64 {
-                    return Err(invalid("syscall write exceeds model limit").into());
-                }
-                let mut bytes = Vec::new();
-                for offset in 0..count as usize {
-                    match self.byte(binary, address, offset) {
-                        Ok(byte) => bytes.push(byte),
-                        Err(error) => return Err(error),
-                    }
-                }
-                self.write_output(descriptor, bytes);
-                Term::constant(count)
-            }
-            Some(super::super::syscalls::Operation::Protect) => {
+        let term = self.read_register(convention.arguments()[0])?;
+        let number = self.resolve(term)?;
+        let hook = match syscalls::operation(convention, number) {
+            Some(SystemCall::Exit) => return Ok(true),
+            Some(SystemCall::Read) => Hook::Io(Operation::Read),
+            Some(SystemCall::Write) => Hook::Io(Operation::Write),
+            Some(SystemCall::Protect) => {
                 return Err(invalid("mprotect is not modeled for symbolic execution").into());
             }
             None => return Err(invalid(format!("unsupported Linux syscall {number}")).into()),
+        };
+        let Some(result) = self.library(binary, hook, convention)? else {
+            return Err(invalid(format!("unsupported Linux syscall {number}")).into());
         };
         for &register in convention.clobbered() {
             self.registers.remove(&register);
@@ -70,10 +35,7 @@ impl State {
         self.registers.insert(0, result.clone());
         for output in outputs {
             if output.register == 0 {
-                let value = match self.low(&result, u32::from(output.dest.width)) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
+                let value = self.low(&result, u32::from(output.dest.width))?;
                 self.registers.insert(output.dest.index, value);
             }
         }

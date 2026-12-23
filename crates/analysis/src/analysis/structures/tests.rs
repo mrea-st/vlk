@@ -3,16 +3,15 @@ mod typed;
 
 use super::recover;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Param};
 
 fn store(offset: u64, width: u8) -> Stmt {
-    Stmt::Store {
-        addr: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset)),
-        value: Expr::Const(0),
+    Stmt::store(
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset)),
+        Expr::Const(0),
         width,
-        at: None,
-    }
+    )
 }
 
 fn load(addr: Expr, width: u8, signed: bool) -> Expr {
@@ -24,11 +23,7 @@ fn load(addr: Expr, width: u8, signed: bool) -> Expr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn element(base: Expr, index: Expr, scale: u64, offset: u64) -> Expr {
@@ -57,11 +52,12 @@ fn pointer_function(stmts: Vec<Stmt>) -> FunctionIr {
 fn a_pointer_variable_accessed_at_fixed_offsets_points_at_a_structure() {
     // v1 = *a0; v2 = *(a0 + 8); v1->0 = 0; v1->8 = 0; v2->0 = 0; v2->8 = 0.
     let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);
-    let put = |base: u16, offset: u64| Stmt::Store {
-        addr: Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset)),
-        value: Expr::Const(0),
-        width: 8,
-        at: None,
+    let put = |base: u16, offset: u64| {
+        Stmt::store(
+            Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset)),
+            Expr::Const(0),
+            8,
+        )
     };
     let mut ir = pointer_function(vec![
         assign(v1, load(Expr::reg(7, 64), 8, false)),
@@ -106,23 +102,19 @@ fn atomic_fields_contribute_to_layout_without_moving_loads() {
                 false,
             ),
         ));
-        stmts.push(Stmt::Machine {
-            at: None,
-            instruction: MachineInstruction::Atomic {
+        stmts.push(Stmt::machine(
+            MachineInstruction::Atomic {
                 op: AtomicOp::Add,
                 width: 8,
                 ordering: Ordering::SeqCst,
             },
-            inputs: vec![Expr::reg(base, 64), Expr::Const(1)],
-            outputs: vec![RegRef {
+            vec![Expr::reg(base, 64), Expr::Const(1)],
+            vec![RegRef {
                 index: VARIABLE_BASE + 1,
                 width: 64,
             }],
-        });
-        stmts.push(Stmt::Ret {
-            value: Expr::reg(VARIABLE_BASE + 2, 64),
-            at: None,
-        });
+        ));
+        stmts.push(Stmt::ret(Expr::reg(VARIABLE_BASE + 2, 64)));
         let mut ir = pointer_function(stmts);
         let original = ir.blocks.clone();
         recover(&mut ir);
@@ -145,16 +137,15 @@ fn overlapping_atomic_fields_refuse_structure_layout() {
 
     let mut ir = pointer_function(vec![
         store(4, 8),
-        Stmt::Machine {
-            at: None,
-            instruction: MachineInstruction::Atomic {
+        Stmt::machine(
+            MachineInstruction::Atomic {
                 op: AtomicOp::Add,
                 width: 8,
                 ordering: Ordering::Relaxed,
             },
-            inputs: vec![Expr::reg(7, 64), Expr::Const(1)],
-            outputs: Vec::new(),
-        },
+            vec![Expr::reg(7, 64), Expr::Const(1)],
+            Vec::new(),
+        ),
     ]);
     recover(&mut ir);
     assert!(ir.structures.is_empty());
@@ -183,20 +174,16 @@ fn overlapping_fields_make_no_structure() {
 #[test]
 fn fields_at_a_scaled_index_make_an_array_of_structures() {
     let mut ir = pointer_function(vec![
-        Stmt::Store {
-            addr: element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0),
-            value: Expr::Const(0),
-            width: 8,
-            at: None,
-        },
-        Stmt::Ret {
-            value: load(
-                element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0xc),
-                2,
-                true,
-            ),
-            at: None,
-        },
+        Stmt::store(
+            element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0),
+            Expr::Const(0),
+            8,
+        ),
+        Stmt::ret(load(
+            element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0xc),
+            2,
+            true,
+        )),
     ]);
     recover(&mut ir);
     assert_eq!(ir.params[0].ty.to_string(), "struct sub_0_a0 *");
@@ -244,16 +231,12 @@ fn pointers_stepping_through_the_array_place_their_fields() {
             v1,
             Expr::bin(BinOp::Add, Expr::reg(v1, 64), Expr::Const(0x18)),
         ),
-        Stmt::Store {
-            addr: Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::Const(8)),
-            value: Expr::Const(0),
-            width: 8,
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        },
+        Stmt::store(
+            Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::Const(8)),
+            Expr::Const(0),
+            8,
+        ),
+        Stmt::ret(Expr::reg(0, 64)),
     ]);
     recover(&mut ir);
     let structure = &ir.structures[0];
@@ -283,24 +266,9 @@ fn a_parameter_kept_on_the_stack_is_indexed_through_its_slot() {
     );
     let kept = || load(slot.clone(), 8, false);
     let mut ir = pointer_function(vec![
-        Stmt::Store {
-            addr: slot.clone(),
-            value: Expr::reg(7, 64),
-            width: 8,
-            at: None,
-        },
-        Stmt::Store {
-            addr: element(kept(), Expr::reg(6, 64), 0xc, 0),
-            value: Expr::Const(0),
-            width: 4,
-            at: None,
-        },
-        Stmt::Store {
-            addr: element(kept(), Expr::reg(6, 64), 0xc, 8),
-            value: Expr::Const(0),
-            width: 4,
-            at: None,
-        },
+        Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
+        Stmt::store(element(kept(), Expr::reg(6, 64), 0xc, 0), Expr::Const(0), 4),
+        Stmt::store(element(kept(), Expr::reg(6, 64), 0xc, 8), Expr::Const(0), 4),
     ]);
     recover(&mut ir);
     assert_eq!(ir.structures[0].size, Some(0xc));
@@ -365,24 +333,16 @@ fn an_index_scaled_in_a_register_of_its_own_is_put_back() {
             scaled,
             Expr::bin(BinOp::Shl, Expr::reg(6, 64), Expr::Const(4)),
         ),
-        Stmt::Store {
-            addr: at(0),
-            value: Expr::Const(0),
-            width: 8,
-            at: None,
-        },
-        Stmt::Ret {
-            value: load(at(8), 4, false),
-            at: None,
-        },
+        Stmt::store(at(0), Expr::Const(0), 8),
+        Stmt::ret(load(at(8), 4, false)),
     ]);
     recover(&mut ir);
     assert_eq!(ir.structures[0].size, Some(0x10));
     let stmts = &ir.blocks[0].stmts;
     assert_eq!(stmts.len(), 2, "{stmts:?}");
     assert!(matches!(
-        &stmts[0],
-        Stmt::Store { addr, .. }
+        &stmts[0].kind,
+        StmtKind::Store { addr, .. }
             if *addr == element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0)
     ));
 }
@@ -399,22 +359,13 @@ fn an_integer_only_offset_points_into_an_array() {
                 Expr::reg(7, 64),
             ),
         ),
-        Stmt::Store {
-            addr: Expr::reg(element, 64),
-            value: Expr::Const(0),
-            width: 4,
-            at: None,
-        },
-        Stmt::Store {
-            addr: Expr::bin(BinOp::Add, Expr::reg(element, 64), Expr::Const(8)),
-            value: Expr::Const(0),
-            width: 4,
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::reg(7, 64),
-            at: None,
-        },
+        Stmt::store(Expr::reg(element, 64), Expr::Const(0), 4),
+        Stmt::store(
+            Expr::bin(BinOp::Add, Expr::reg(element, 64), Expr::Const(8)),
+            Expr::Const(0),
+            4,
+        ),
+        Stmt::ret(Expr::reg(7, 64)),
     ]);
     ir.params[0].ty = CType::I64;
     recover(&mut ir);
@@ -426,22 +377,17 @@ fn an_integer_only_offset_points_into_an_array() {
 #[test]
 fn an_integer_computed_with_is_no_pointer() {
     let mut ir = pointer_function(vec![
-        Stmt::Store {
-            addr: element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0),
-            value: Expr::Const(0),
-            width: 8,
-            at: None,
-        },
-        Stmt::Store {
-            addr: element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 8),
-            value: Expr::Const(0),
-            width: 8,
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(3)),
-            at: None,
-        },
+        Stmt::store(
+            element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0),
+            Expr::Const(0),
+            8,
+        ),
+        Stmt::store(
+            element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 8),
+            Expr::Const(0),
+            8,
+        ),
+        Stmt::ret(Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(3))),
     ]);
     ir.params[0].ty = CType::I64;
     recover(&mut ir);
@@ -453,18 +399,16 @@ fn an_integer_computed_with_is_no_pointer() {
 fn fields_c_would_place_elsewhere_make_no_array() {
     // A 4-byte field at offset 2 would be padded to offset 4 in C.
     let mut ir = pointer_function(vec![
-        Stmt::Store {
-            addr: element(Expr::reg(7, 64), Expr::reg(6, 64), 8, 0),
-            value: Expr::Const(0),
-            width: 2,
-            at: None,
-        },
-        Stmt::Store {
-            addr: element(Expr::reg(7, 64), Expr::reg(6, 64), 8, 2),
-            value: Expr::Const(0),
-            width: 4,
-            at: None,
-        },
+        Stmt::store(
+            element(Expr::reg(7, 64), Expr::reg(6, 64), 8, 0),
+            Expr::Const(0),
+            2,
+        ),
+        Stmt::store(
+            element(Expr::reg(7, 64), Expr::reg(6, 64), 8, 2),
+            Expr::Const(0),
+            4,
+        ),
     ]);
     recover(&mut ir);
     assert!(ir.structures.is_empty());
@@ -474,18 +418,16 @@ fn fields_c_would_place_elsewhere_make_no_array() {
 fn a_scalar_array_stays_one() {
     // a0[i] and a0[i + 1] are the same field of a 4-byte element.
     let mut ir = pointer_function(vec![
-        Stmt::Store {
-            addr: element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0),
-            value: Expr::Const(0),
-            width: 4,
-            at: None,
-        },
-        Stmt::Store {
-            addr: element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 4),
-            value: Expr::Const(0),
-            width: 4,
-            at: None,
-        },
+        Stmt::store(
+            element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0),
+            Expr::Const(0),
+            4,
+        ),
+        Stmt::store(
+            element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 4),
+            Expr::Const(0),
+            4,
+        ),
     ]);
     recover(&mut ir);
     assert!(ir.structures.is_empty());
@@ -501,21 +443,11 @@ fn frame_slot(offset: u64) -> Expr {
 }
 
 fn put(addr: Expr, width: u8) -> Stmt {
-    Stmt::Store {
-        addr,
-        value: Expr::Const(0),
-        width,
-        at: None,
-    }
+    Stmt::store(addr, Expr::Const(0), width)
 }
 
 fn spill(slot: u64, value: Expr) -> Stmt {
-    Stmt::Store {
-        addr: frame_slot(slot),
-        value,
-        width: 8,
-        at: None,
-    }
+    Stmt::store(frame_slot(slot), value, 8)
 }
 
 fn at(base: Expr, offset: u64) -> Expr {
@@ -575,12 +507,7 @@ fn a_slot_another_value_reaches_holds_no_parameter() {
 
 #[test]
 fn a_slot_a_narrower_store_reaches_holds_no_pointer() {
-    let other = Stmt::Store {
-        addr: frame_slot(4),
-        value: Expr::Const(0),
-        width: 4,
-        at: None,
-    };
+    let other = Stmt::store(frame_slot(4), Expr::Const(0), 4);
     let kept = || load(frame_slot(8), 8, false);
     let mut ir = pointer_function(vec![
         spill(8, Expr::reg(7, 64)),
@@ -597,20 +524,17 @@ fn a_slot_whose_address_escapes_holds_no_parameter() {
     let kept = || load(frame_slot(8), 8, false);
     let mut ir = pointer_function(vec![
         spill(8, Expr::reg(7, 64)),
-        Stmt::Call {
-            kind: vlk_types::types::CallKind::Invoke,
-            target: Some(0x1000),
-            through: None,
-            convention: vlk_types::types::Convention::SysV,
-            args: Some(vec![frame_slot(8)]),
-            floats_named: true,
-            outputs: Vec::new(),
-            clobbers: None,
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
+        Stmt {
             at: None,
+            kind: StmtKind::Call(Call {
+                target: Some(0x1000),
+                args: Some(vec![frame_slot(8)]),
+                floats_named: true,
+                ..Call::new(
+                    vlk_types::types::CallKind::Invoke,
+                    vlk_types::types::Convention::SysV,
+                )
+            }),
         },
         put(at(kept(), 0), 4),
         put(at(kept(), 8), 8),
@@ -747,10 +671,7 @@ fn a_fixed_access_past_the_first_element_is_a_member_of_its_own() {
         assign(VARIABLE_BASE, load(at(Expr::reg(7, 64), 0x1a), 2, false)),
         put(at(Expr::reg(7, 64), 0x18 + 12), 2),
         put(at(Expr::reg(7, 64), 0x40), 4),
-        Stmt::Ret {
-            value: Expr::reg(VARIABLE_BASE, 64),
-            at: None,
-        },
+        Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
     ]);
     ir.ret_type = CType::U64;
     recover(&mut ir);
@@ -825,12 +746,14 @@ fn a_constant_an_index_register_adds_moves_the_array() {
 #[test]
 fn a_field_compared_as_a_signed_number_is_signed() {
     // if (s->balance < 0) ...; s->count, compared unsigned.
-    let compare = |cond, offset| Stmt::Brif {
-        cond,
-        lhs: load(at(Expr::reg(7, 64), offset), 4, false),
-        rhs: Expr::Const(0),
-        target: 1,
+    let compare = |cond, offset| Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond,
+            lhs: load(at(Expr::reg(7, 64), offset), 4, false),
+            rhs: Expr::Const(0),
+            target: 1,
+        },
     };
     let mut ir = pointer_function(vec![
         compare(vlk_ir::ir::Cond::Lt, 0x8),
@@ -881,12 +804,7 @@ fn a_32_bit_integer_read_at_fixed_offsets_wrapped_to_32_bits_points_at_a_structu
             Expr::Const(0xffff_ffff),
         )
     };
-    let put = |addr: Expr| Stmt::Store {
-        addr,
-        value: Expr::Const(0),
-        width: 4,
-        at: None,
-    };
+    let put = |addr: Expr| Stmt::store(addr, Expr::Const(0), 4);
     let mut ir = FunctionIr::single_block(
         Isa::Mips32,
         vec![put(Expr::reg(7, 32)), put(wrapped(4)), put(wrapped(16))],
@@ -913,7 +831,7 @@ fn a_32_bit_integer_read_at_fixed_offsets_wrapped_to_32_bits_points_at_a_structu
         CType::pointer_to(CType::Named(format!("struct {}", structure.name)))
     );
     // The code keeps the wrap, which the target computes.
-    let Stmt::Store { addr, .. } = &ir.blocks[0].stmts[2] else {
+    let StmtKind::Store { addr, .. } = &ir.blocks[0].stmts[2].kind else {
         unreachable!();
     };
     assert_eq!(*addr, wrapped(16));
@@ -936,19 +854,11 @@ fn a_pointer_kept_in_a_declared_slot_takes_the_declared_type() {
     };
     let mut ir = pointer_function(vec![
         assign(v1, load(Expr::reg(7, 64), 8, false)),
-        Stmt::Store {
-            addr: slot(-16),
-            value: Expr::reg(v1, 64),
-            width: 8,
-            at: None,
-        },
+        Stmt::store(slot(-16), Expr::reg(v1, 64), 8),
         assign(v2, load(slot(-16), 8, false)),
         assign(v3, field(v2, 0)),
         assign(v3, field(v2, 4)),
-        Stmt::Ret {
-            value: Expr::reg(v3, 64),
-            at: None,
-        },
+        Stmt::ret(Expr::reg(v3, 64)),
     ]);
     let declared = CType::pointer_to(CType::Named("struct state".into()));
     ir.debug_locals = vec![vlk_types::types::DebugLocal {
@@ -964,7 +874,7 @@ fn a_pointer_kept_in_a_declared_slot_takes_the_declared_type() {
         contains: Vec::new(),
         size: 8,
         alignment: None,
-        compatible_profiles: Vec::new(),
+        compatible_with: Vec::new(),
     }];
     recover(&mut ir);
     assert_eq!(ir.value_types.get(&v1), Some(&declared));

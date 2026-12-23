@@ -1,6 +1,6 @@
 use super::{
-    AesRound, BinOp, CallOutput, Expr, ExtendedArithmetic, ExtendedOp, FunctionIr, LaneOp, Limit,
-    Operation, Rounding, Stmt, Unrepresentable, reg_name,
+    AesRound, BinOp, Call, CallOutput, Expr, ExtendedArithmetic, ExtendedOp, FunctionIr, LaneOp,
+    Limit, Operation, Rounding, Stmt, StmtKind, Unrepresentable, reg_name,
 };
 use vlk_base::target::Isa;
 use vlk_types::types::{Param, Precision};
@@ -23,6 +23,7 @@ pub(crate) fn lane_op_name(op: LaneOp) -> &'static str {
         LaneOp::ShiftRight => "shift_right_lanes",
         LaneOp::ShiftRightSigned => "shift_right_lanes_s",
         LaneOp::ShiftVariableUnsigned => "shift_variable_lanes_u",
+        LaneOp::ShiftVariableSigned => "shift_variable_lanes_s",
         LaneOp::AddSaturatingSigned => "add_saturating_lanes",
         LaneOp::AddSaturatingUnsigned => "add_saturating_lanes_u",
         LaneOp::SubSaturatingSigned => "sub_saturating_lanes",
@@ -135,6 +136,16 @@ pub fn operation_name(op: Operation) -> String {
         Operation::FloatConvert { from, to } => {
             format!("f.{}tof.{}", precision_suffix(from), precision_suffix(to))
         }
+        Operation::FloatExtreme {
+            precision,
+            larger,
+            numbers,
+        } => format!(
+            "{}_{}{}",
+            precision_name(precision),
+            if larger { "maximum" } else { "minimum" },
+            if numbers { "_number" } else { "" }
+        ),
         Operation::HalfToFloat(to) => format!("half_to_{}", precision_name(to)),
         Operation::FloatToHalf(from) => format!("{}_to_half", precision_name(from)),
         Operation::ExtendSignificand(from) => {
@@ -185,8 +196,11 @@ pub fn operation_name(op: Operation) -> String {
         Operation::Crc32 { castagnoli, bits } => {
             format!("crc32{}_{bits}", if castagnoli { "c" } else { "" })
         }
+        Operation::GatherBits => "gather_bits".to_owned(),
+        Operation::ScatterBits => "scatter_bits".to_owned(),
         Operation::SumAbsoluteDifferences => "sum_absolute_differences8".to_owned(),
         Operation::Permute { bits, tables } => format!("permute{bits}_from{tables}"),
+        Operation::Lookup { tables } => format!("lookup8_from{tables}"),
         Operation::Gf2Affine(constant) => format!("gf2_affine_{constant:02x}"),
         Operation::Compress {
             bits,
@@ -223,6 +237,7 @@ pub fn operation_name(op: Operation) -> String {
                 AesRound::Decrypt => "aesdec",
                 AesRound::DecryptLast => "aesdeclast",
                 AesRound::MixColumns => "aesmc",
+                AesRound::InverseMixColumns => "aesimc",
             },
             if high { "high" } else { "low" }
         ),
@@ -250,15 +265,15 @@ fn operator(op: BinOp) -> &'static str {
 }
 
 fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
-    match stmt {
-        Stmt::Assign { dest, value, .. } => {
+    match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } => {
             format!(
                 "{} = {}",
                 reg_name(isa, dest.index, dest.width),
                 value.render(isa)
             )
         }
-        Stmt::Store {
+        StmtKind::Store {
             addr, value, width, ..
         } => format!(
             "store{}({}, {})",
@@ -266,7 +281,7 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
             value.render(isa),
             addr.render(isa)
         ),
-        Stmt::Brif {
+        StmtKind::Brif {
             cond,
             lhs,
             rhs,
@@ -278,15 +293,12 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
             lhs.render(isa),
             rhs.render(isa)
         ),
-        Stmt::BrifFlags { cond, target, .. } => {
+        StmtKind::BrifFlags { cond, target, .. } => {
             format!("brif {} -> 0x{target:x}", cond.text())
         }
-        Stmt::Br { target, .. } => match target {
-            Some(target) => format!("br 0x{target:x}"),
-            None => "br <dynamic>".to_owned(),
-        },
-        Stmt::BrIndirect { target, .. } => format!("br {}", target.render(isa)),
-        Stmt::Switch {
+        StmtKind::Br { target, .. } => format!("br 0x{target:x}"),
+        StmtKind::BrIndirect { target, .. } => format!("br {}", target.render(isa)),
+        StmtKind::Switch {
             index,
             cases,
             default,
@@ -305,13 +317,13 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
                     .unwrap_or_else(|| "<none>".to_owned())
             )
         }
-        Stmt::Call {
+        StmtKind::Call(Call {
             target,
             through,
             args,
             outputs,
             ..
-        } => {
+        }) => {
             let assigned = render_call_outputs(isa, outputs);
             let call = match (target, through) {
                 (Some(target), _) => format!("call 0x{target:x}"),
@@ -327,8 +339,8 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
             };
             format!("{assigned}{call}{suffix}")
         }
-        Stmt::Ret { value, .. } => format!("ret {}", value.render(isa)),
-        Stmt::Machine {
+        StmtKind::Ret { value, .. } => format!("ret {}", value.render(isa)),
+        StmtKind::Machine {
             instruction,
             inputs,
             outputs,
@@ -343,9 +355,9 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        Stmt::Unsupported { text, .. } => format!("unsupported: {text}"),
-        Stmt::Trap { .. } => "trap".to_owned(),
-        Stmt::ExceptionReturn { .. } => "exception return".to_owned(),
+        StmtKind::Unsupported { text, .. } => format!("unsupported: {text}"),
+        StmtKind::Trap => "trap".to_owned(),
+        StmtKind::ExceptionReturn => "exception return".to_owned(),
     }
 }
 

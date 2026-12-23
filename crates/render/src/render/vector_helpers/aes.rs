@@ -3,8 +3,11 @@ use vlk_ir::ir::{AesRound, Operation};
 pub(super) fn definition(round: AesRound, high: bool) -> String {
     let name = super::name(Operation::Aes { round, high });
     let guard = name.to_uppercase();
-    let decrypt = matches!(round, AesRound::Decrypt | AesRound::DecryptLast);
-    let substitute = round != AesRound::MixColumns;
+    let decrypt = matches!(
+        round,
+        AesRound::Decrypt | AesRound::DecryptLast | AesRound::InverseMixColumns
+    );
+    let substitute = !matches!(round, AesRound::MixColumns | AesRound::InverseMixColumns);
     let mix = !matches!(round, AesRound::EncryptLast | AesRound::DecryptLast);
     let matrix = if decrypt {
         "{14,11,13,9},{9,14,11,13},{13,9,14,11},{11,13,9,14}"

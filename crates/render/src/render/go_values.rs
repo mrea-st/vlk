@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use super::Symbols;
 use super::names::vacant_name;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
 use vlk_types::types::{CType, Convention};
 
 pub(super) struct Group {
@@ -123,11 +123,11 @@ pub(super) fn groups(
         ));
     }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             target: Some(target),
             args: Some(args),
             ..
-        } = stmt
+        }) = &stmt.kind
             && let Some(ty) = symbols.go_value_shapes.get(target)
             && let Some(ty) = shape(ty)
         {
@@ -246,16 +246,20 @@ pub(super) fn bind_stack(groups: &[Group], ctx: &mut super::Ctx<'_>) {
     for group in groups {
         for (source, name, ty) in &group.stack_fields {
             ctx.local_widths.insert(name.clone(), 8);
-            for slot in ctx.slots.values_mut() {
-                if slot == source {
-                    *slot = name.clone();
+            for held in ctx
+                .places
+                .values_mut()
+                .filter_map(|place| place.name.as_mut())
+            {
+                if held == source {
+                    held.clone_from(name);
                 }
             }
-            for part in ctx
-                .local_parts
-                .values_mut()
-                .chain(ctx.parameter_addresses.values_mut())
-            {
+            let addresses = ctx.places.values_mut().flat_map(|place| {
+                let parts = place.parts.iter_mut().map(|part| &mut part.address);
+                place.address.iter_mut().chain(parts)
+            });
+            for part in addresses {
                 let pattern = format!("&{source}");
                 let mut replaced = String::new();
                 let mut rest = part.as_str();
@@ -272,7 +276,12 @@ pub(super) fn bind_stack(groups: &[Group], ctx: &mut super::Ctx<'_>) {
                 replaced.push_str(rest);
                 *part = replaced;
             }
-            for read in ctx.parameter_reads.values_mut() {
+            for read in ctx
+                .places
+                .values_mut()
+                .flat_map(|place| &mut place.parts)
+                .filter_map(|part| part.read.as_mut())
+            {
                 if read.name == *source {
                     read.name = if ty.is_pointer() {
                         format!("(uint64_t)(uintptr_t){name}")
@@ -283,7 +292,7 @@ pub(super) fn bind_stack(groups: &[Group], ctx: &mut super::Ctx<'_>) {
                 }
             }
             if ty.is_pointer() {
-                ctx.local_pointer_types.insert(name.clone(), ty.to_string());
+                ctx.local_pointer_types.insert(name.clone(), ty.clone());
             } else {
                 ctx.signed_locals.insert(name.clone());
             }
@@ -312,6 +321,7 @@ fn initializer(field: &str, ty: &CType, source: &str, source_ty: &CType) -> Stri
 mod tests {
     use super::*;
     use vlk_base::target::Isa;
+    use vlk_ir::ir::Stmt;
     use vlk_types::types::{CallKind, Param};
 
     #[test]
@@ -354,25 +364,17 @@ mod tests {
             let mut ir = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    Stmt::Call {
-                        kind: CallKind::Invoke,
-                        target: Some(10),
-                        through: None,
-                        convention: Convention::GoAmd64,
-                        args: Some(args),
-                        floats_named: true,
-                        outputs: Vec::new(),
-                        clobbers: Some(Default::default()),
-                        via: None,
-                        pushed_args: 0,
-                        stack_depth: 0,
-                        argument_bytes: None,
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Call(Call {
+                            target: Some(10),
+                            args: Some(args),
+                            floats_named: true,
+                            clobbers: Some(Default::default()),
+                            ..Call::new(CallKind::Invoke, Convention::GoAmd64)
+                        }),
                     },
-                    Stmt::Ret {
-                        value: Expr::Const(0),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::Const(0)),
                 ],
             );
             ir.convention = Convention::GoAmd64;

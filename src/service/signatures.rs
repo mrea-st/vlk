@@ -18,23 +18,19 @@ impl Binary {
         deadline: Option<Instant>,
     ) -> Result<Option<String>> {
         match signatures {
-            Some(database) => match self.identify(database, deadline) {
-                Ok(result) => Ok(result
-                    .matches
-                    .into_iter()
-                    .find(|matched| matched.addr == addr)
-                    .map(|matched| matched.matched)),
-                Err(error) => Err(error),
-            },
+            Some(database) => Ok(self
+                .identify(database, deadline)?
+                .matches
+                .into_iter()
+                .find(|matched| matched.addr == addr)
+                .map(|matched| matched.matched)),
             None => Ok(self
                 .program
-                .image
+                .image()
                 .functions
                 .get(&addr)
                 .and_then(|function| {
-                    let Some(evidence) = function.library.as_ref() else {
-                        return None;
-                    };
+                    let evidence = function.library.as_ref()?;
                     (evidence.certainty == Certainty::Exact)
                         .then(|| evidence.candidates[0].name.clone())
                 })),
@@ -43,14 +39,9 @@ impl Binary {
 
     /// Signatures of the named functions; Err once `deadline` passes.
     pub fn build_signatures(&mut self, deadline: Option<Instant>) -> Result<SignatureBuild> {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         let database = if self.options.arch.is_some() || self.options.raw.is_some() {
-            let entries = match sigs::image_entries(&self.program.image, deadline) {
-                Ok(entries) => entries,
-                Err(error) => return Err(error),
-            };
+            let entries = sigs::image_entries(self.program.image(), deadline)?;
             let mut database = Database::new(entries);
             database.sources.push(
                 self.path
@@ -61,10 +52,7 @@ impl Binary {
             );
             database
         } else {
-            match sigs::build(&self.path, deadline) {
-                Ok(database) => database,
-                Err(error) => return Err(error),
-            }
+            sigs::build(&self.path, deadline)?
         };
         Ok(SignatureBuild {
             database,
@@ -80,15 +68,14 @@ impl Binary {
         }
         let database =
             if self.signature_options.defaults && self.signature_database.entries.is_empty() {
-                sigs::bundled_for_isa(self.program.image.isa)
+                sigs::bundled(self.program.image().isa)
             } else {
                 self.signature_database.as_ref()
             };
         let matches: BTreeMap<u64, crate::loader::library::Evidence> =
-            match sigs::identify(&self.program.image, database, None, MatchScope::All) {
-                Ok(matches) => matches.into_iter().collect(),
-                Err(error) => return Err(error),
-            };
+            sigs::identify(self.program.image(), database, None, MatchScope::All)?
+                .into_iter()
+                .collect();
         let _ = self.symbolic_identifications.set(matches);
         Ok(self
             .symbolic_identifications
@@ -106,7 +93,7 @@ impl Binary {
         self.similarity = None;
         let mut combined =
             if self.signature_options.defaults && self.signature_database.entries.is_empty() {
-                sigs::bundled_for_isa(self.program.image.isa).clone()
+                sigs::bundled(self.program.image().isa).clone()
             } else {
                 self.signature_database.as_ref().clone()
             };
@@ -135,10 +122,7 @@ impl Binary {
                 combined.sources.push(name.clone());
             }
         }
-        let result = match self.apply_signatures(&combined, deadline, MatchScope::All) {
-            Ok(result) => result,
-            Err(error) => return Err(error),
-        };
+        let result = self.apply_signatures(&combined, deadline, MatchScope::All)?;
         self.signature_database = Cow::Owned(combined);
         Ok(result)
     }
@@ -149,86 +133,88 @@ impl Binary {
         deadline: Option<Instant>,
         scope: MatchScope,
     ) -> Result<Identification> {
-        let _ = self.symbolic_identifications.take();
         crate::timing::scope!("service::apply_signatures");
-        let arm_modes = self.program.image.arm_modes.clone();
-        let discovered = match sigs::discover_arm32(&mut self.program.image, database, deadline) {
-            Ok(discovered) => discovered,
-            Err(error) => return Err(error),
-        };
-        let identified = match sigs::identify(&self.program.image, database, deadline, scope) {
-            Ok(identified) => identified,
-            Err(error) => {
-                for address in discovered {
-                    self.program.image.functions.remove(&address);
-                }
-                self.program.image.arm_modes = arm_modes;
-                return Err(error);
-            }
-        };
-        let mut matches = Vec::new();
-        let mut changed = !discovered.is_empty();
-        let mut candidates = Vec::new();
-        for function in self.program.image.functions.values_mut() {
-            if function.sources.contains(&loader::NameSource::Signature)
-                && function
-                    .library
-                    .as_ref()
-                    .is_some_and(|evidence| evidence.certainty == Certainty::Exact)
-            {
-                function.name = None;
-                changed = true;
-            }
-            function.library = None;
-        }
-        for (addr, evidence) in identified {
-            let Some(function) = self.program.image.functions.get_mut(&addr) else {
-                continue;
-            };
-            function.library = Some(Box::new(evidence.clone()));
-            if evidence.certainty != Certainty::Exact {
-                candidates.push((addr, evidence));
-                continue;
-            }
-            let matched = evidence.candidates[0].name.clone();
-            let current = function.name.clone();
-            matches.push(Match {
-                addr,
-                size: function.size,
-                current: current.clone(),
-                matched: matched.clone(),
-                evidence,
-            });
-            if current.is_none() {
-                function.name = Some(matched);
-                if !function.sources.contains(&loader::NameSource::Signature) {
-                    function.sources.push(loader::NameSource::Signature);
-                }
-                changed = true;
-            }
-        }
-        if changed {
-            self.program.image.function_types = Default::default();
-            self.program.summaries = Default::default();
-            self.program.callers = Default::default();
-            self.program.parameter_kinds = Default::default();
-            self.program.unkinded = Default::default();
-            self.program.returned_types = Default::default();
-            self.program.further_results = Default::default();
-            self.program.import_arguments = Default::default();
-            self.program.word_pairs = Default::default();
+        let _ = self.symbolic_identifications.take();
+        let (result, renamed) = self
+            .program
+            .rename(|image| name_functions(image, database, deadline, scope));
+        if renamed {
             self.navigation = None;
             self.similarity = None;
             self.symbols = render::callee_names(&self.program);
             self.analyses.clear();
             self.shared_analyses.clear();
             self.sharing = None;
+            self.summaries = Default::default();
+            self.decoded_strings.clear();
+            self.data_ranges = render::data_ranges(self.program.image());
             self.analysis_key = None;
         }
-        Ok(Identification {
-            matches,
-            candidates,
-            failures: Vec::new(),
-        })
+        result
     }
+}
+
+/// Finds the functions `database` describes, and names those without a name. An error
+/// leaves the image as it was.
+fn name_functions(
+    image: &mut loader::Image,
+    database: &Database,
+    deadline: Option<Instant>,
+    scope: MatchScope,
+) -> Result<Identification> {
+    let arm_modes = image.arm_modes.clone();
+    let discovered = sigs::discover_arm32(image, database, deadline)?;
+    let identified = match sigs::identify(image, database, deadline, scope) {
+        Ok(identified) => identified,
+        Err(error) => {
+            for address in discovered {
+                image.functions.remove(&address);
+            }
+            image.arm_modes = arm_modes;
+            return Err(error);
+        }
+    };
+    let mut matches = Vec::new();
+    let mut candidates = Vec::new();
+    for function in image.functions.values_mut() {
+        if function.sources.contains(&loader::NameSource::Signature)
+            && function
+                .library
+                .as_ref()
+                .is_some_and(|evidence| evidence.certainty == Certainty::Exact)
+        {
+            function.name = None;
+        }
+        function.library = None;
+    }
+    for (addr, evidence) in identified {
+        let Some(function) = image.functions.get_mut(&addr) else {
+            continue;
+        };
+        function.library = Some(Box::new(evidence.clone()));
+        if evidence.certainty != Certainty::Exact {
+            candidates.push((addr, evidence));
+            continue;
+        }
+        let matched = evidence.candidates[0].name.clone();
+        let current = function.name.clone();
+        if current.is_none() {
+            function.name = Some(matched.clone());
+            if !function.sources.contains(&loader::NameSource::Signature) {
+                function.sources.push(loader::NameSource::Signature);
+            }
+        }
+        matches.push(Match {
+            addr,
+            size: function.size,
+            current,
+            matched,
+            evidence,
+        });
+    }
+    Ok(Identification {
+        matches,
+        candidates,
+        failures: Vec::new(),
+    })
 }

@@ -14,23 +14,32 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{Dominators, all_successors, live_in, opaque};
 use vlk_ir::ir::def_use::{Definitions, Reads};
 use vlk_ir::ir::semantics::{self, mask, operand_width};
-use vlk_ir::ir::visit::{children_mut, reads_memory};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, VALUE_BASE, VARIABLE_BASE};
+use vlk_ir::ir::visit::{children_mut, reads_memory, statement_reads_register};
+use vlk_ir::ir::{
+    BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE,
+};
 
 pub fn count_stepped_loops(ir: &mut FunctionIr) {
     crate::passes::checked("passes::induction::count_stepped_loops", ir, |ir| {
-        // The tests whose rewrite failed, by their place and stepped value.
-        let mut failed = FxHashSet::default();
-        for _ in 0..ir.blocks.len() {
-            let Some(rewrite) = find(ir, &failed) else {
-                break;
-            };
-            let key = (rewrite.exit, rewrite.stepped);
-            if !rewrite.apply(ir) {
-                failed.insert(key);
-            }
-        }
+        // Rewriting one loop leaves what is known of the blocks of another
+        // true; loops that share a block wait for the next round.
+        while rewrite_apart(ir) {}
     });
+}
+
+/// Rewrites loops that have no block in common, and says whether any was.
+fn rewrite_apart(ir: &mut FunctionIr) -> bool {
+    let mut touched: FxHashSet<usize> = FxHashSet::default();
+    let mut changed = false;
+    for rewrite in candidates(ir) {
+        let mut blocks = rewrite.body.iter().chain(&rewrite.entries);
+        if blocks.any(|block| touched.contains(block)) || !rewrite.apply(ir) {
+            continue;
+        }
+        touched.extend(rewrite.body.iter().chain(&rewrite.entries));
+        changed = true;
+    }
+    changed
 }
 
 /// `Σ coefficient · atom + constant`, modulo the width it was taken at.
@@ -127,10 +136,9 @@ pub fn affine(expr: &Expr, bits: u32) -> Affine {
                     rhs: up,
                 },
                 Expr::Const(down),
-            ) if matches!(up.as_ref(), Expr::Const(up) if *up < 64 && up >= down) => {
-                let Expr::Const(up) = up.as_ref() else {
-                    unreachable!()
-                };
+            ) if let Expr::Const(up @ ..64) = up.as_ref()
+                && up >= down =>
+            {
                 let low = Expr::bin(
                     BinOp::And,
                     *value.clone(),
@@ -276,7 +284,7 @@ type Point = (usize, usize);
 
 struct Rewrite {
     stepped: u16,
-    counter: RegRef,
+    counter_width: u8,
     step: i128,
     /// The bits the stepped value's recurrence holds in.
     modulus: u32,
@@ -292,26 +300,41 @@ struct Rewrite {
     entries: Vec<usize>,
 }
 
-fn find(ir: &FunctionIr, failed: &FxHashSet<(Point, u16)>) -> Option<Rewrite> {
+/// The rewrites of the innermost loops, those of one loop in turn.
+fn candidates(ir: &FunctionIr) -> Vec<Rewrite> {
     let graph = Graph::new(ir);
-    let definitions = Definitions::new(&ir.blocks);
-    let mut live = None;
-    for found in graph.innermost_loops() {
-        if found.body.iter().any(|block| {
+    let mut loops = graph.innermost_loops();
+    loops.retain(|found| {
+        !found.body.iter().any(|block| {
             opaque(&ir.blocks[*block])
                 || ir.blocks[*block]
                     .stmts
                     .iter()
-                    .any(|stmt| matches!(stmt, Stmt::Machine { .. }))
-        }) {
-            continue;
-        }
+                    .any(|stmt| matches!(&stmt.kind, StmtKind::Machine { .. }))
+        })
+    });
+    if loops.is_empty() {
+        return Vec::new();
+    }
+    let facts = Facts {
+        ir,
+        graph,
+        definitions: Definitions::new(&ir.blocks),
+        reads: Reads::new(&ir.blocks),
+        live: live_in(ir),
+    };
+    let mut rewrites = Vec::new();
+    for found in &loops {
         for &block in &found.body {
-            let Some(Stmt::Brif {
-                cond: cond @ (Cond::Eq | Cond::Ne),
-                lhs,
-                rhs,
-                target,
+            let Some(Stmt {
+                kind:
+                    StmtKind::Brif {
+                        cond: cond @ (Cond::Eq | Cond::Ne),
+                        lhs,
+                        rhs,
+                        target,
+                        ..
+                    },
                 ..
             }) = ir.blocks[block].stmts.last()
             else {
@@ -324,255 +347,256 @@ fn find(ir: &FunctionIr, failed: &FxHashSet<(Point, u16)>) -> Option<Rewrite> {
                 Cond::Eq => taken,
                 _ => Some(block + 1),
             };
-            if graph.successors[block].len() != 2
+            if facts.graph.successors[block].len() != 2
                 || equal.is_none_or(|equal| found.body.contains(&equal))
             {
                 continue;
             }
             let exit = (block, ir.blocks[block].stmts.len() - 1);
-            for (stepped, end) in [(lhs, rhs), (rhs, lhs)] {
-                let live = live.get_or_insert_with(|| live_in(ir));
-                if let Some(rewrite) =
-                    candidate(ir, &graph, &found, &definitions, live, exit, stepped, end)
-                    && !failed.contains(&(rewrite.exit, rewrite.stepped))
-                {
-                    return Some(rewrite);
+            rewrites.extend(facts.candidate(found, exit, lhs, rhs));
+            rewrites.extend(facts.candidate(found, exit, rhs, lhs));
+        }
+    }
+    rewrites
+}
+
+/// What the search for rewrites knows of the function.
+struct Facts<'a> {
+    ir: &'a FunctionIr,
+    graph: Graph,
+    definitions: Definitions,
+    reads: Reads,
+    live: Vec<FxHashSet<u16>>,
+}
+
+impl Facts<'_> {
+    /// The rewrite of the loop `found` that leaves by the test `exit`, of
+    /// `compared` with `end`.
+    fn candidate(&self, found: &Loop, exit: Point, compared: &Expr, end: &Expr) -> Option<Rewrite> {
+        let Self {
+            ir,
+            graph,
+            definitions,
+            reads,
+            live,
+        } = self;
+        let bits = operand_width(compared, end);
+        let form = affine(compared, bits);
+        let [(Expr::Reg { index: stepped, .. }, 1)] = form.terms.as_slice() else {
+            return None;
+        };
+        let stepped = *stepped;
+        if !(VARIABLE_BASE..VALUE_BASE).contains(&stepped) {
+            return None;
+        }
+        let offset = form.constant;
+        // Written once in the loop, by a constant step, and once before it.
+        let defined = definitions.of(stepped);
+        let inside: Vec<Point> = defined
+            .iter()
+            .copied()
+            .filter(|(block, _)| found.body.contains(block))
+            .collect();
+        let [increment] = inside.as_slice() else {
+            return None;
+        };
+        let StmtKind::Assign {
+            dest,
+            value: advanced,
+            ..
+        } = &ir.blocks[increment.0].stmts[increment.1].kind
+        else {
+            return None;
+        };
+        let modulus = [64, 32]
+            .into_iter()
+            .filter(|modulus| *modulus <= u32::from(dest.width))
+            .find(|modulus| {
+                let form = affine(advanced, *modulus);
+                matches!(form.terms.as_slice(), [(Expr::Reg { index, .. }, 1)] if *index == stepped)
+                    && form.constant != 0
+            })?;
+        if bits > modulus {
+            return None;
+        }
+        let step = affine(advanced, modulus).constant;
+        // Each pass runs the step and the exit test once.
+        if !graph.dominates(increment.0, *latch(graph, found)?)
+            || !graph.dominates(exit.0, *latch(graph, found)?)
+        {
+            return None;
+        }
+        let first = if graph.dominates(increment.0, exit.0) {
+            1
+        } else if graph.dominates(exit.0, increment.0) {
+            0
+        } else {
+            return None;
+        };
+        // Nothing after the loop reads the stepped value.
+        for &block in &found.body {
+            for next in &graph.successors[block] {
+                if !found.body.contains(next) && live[*next].contains(&stepped) {
+                    return None;
                 }
             }
         }
-    }
-    None
-}
-
-#[expect(clippy::too_many_arguments, reason = "the parts of one loop")]
-fn candidate(
-    ir: &FunctionIr,
-    graph: &Graph,
-    found: &Loop,
-    definitions: &Definitions,
-    live: &[FxHashSet<u16>],
-    exit: Point,
-    compared: &Expr,
-    end: &Expr,
-) -> Option<Rewrite> {
-    let bits = operand_width(compared, end);
-    let form = affine(compared, bits);
-    let [(Expr::Reg { index: stepped, .. }, 1)] = form.terms.as_slice() else {
-        return None;
-    };
-    let stepped = *stepped;
-    if !(VARIABLE_BASE..VALUE_BASE).contains(&stepped) {
-        return None;
-    }
-    let offset = form.constant;
-    // Written once in the loop, by a constant step, and once before it.
-    let defined = definitions.of(stepped);
-    let inside: Vec<Point> = defined
-        .iter()
-        .copied()
-        .filter(|(block, _)| found.body.contains(block))
-        .collect();
-    let [increment] = inside.as_slice() else {
-        return None;
-    };
-    let Stmt::Assign {
-        dest,
-        value: advanced,
-        ..
-    } = &ir.blocks[increment.0].stmts[increment.1]
-    else {
-        return None;
-    };
-    let modulus = [64, 32]
-        .into_iter()
-        .filter(|modulus| *modulus <= u32::from(dest.width))
-        .find(|modulus| {
-            let form = affine(advanced, *modulus);
-            matches!(form.terms.as_slice(), [(Expr::Reg { index, .. }, 1)] if *index == stepped)
-                && form.constant != 0
-        })?;
-    if bits > modulus {
-        return None;
-    }
-    let step = affine(advanced, modulus).constant;
-    // Each pass runs the step and the exit test once.
-    if !graph.dominates(increment.0, *latch(graph, found)?)
-        || !graph.dominates(exit.0, *latch(graph, found)?)
-    {
-        return None;
-    }
-    let first = if graph.dominates(increment.0, exit.0) {
-        1
-    } else if graph.dominates(exit.0, increment.0) {
-        0
-    } else {
-        return None;
-    };
-    // Nothing after the loop reads the stepped value.
-    for &block in &found.body {
-        for next in &graph.successors[block] {
-            if !found.body.contains(next) && live[*next].contains(&stepped) {
-                return None;
-            }
+        let outside: Vec<Point> = defined
+            .iter()
+            .copied()
+            .filter(|(block, _)| !found.body.contains(block))
+            .collect();
+        let [start] = outside.as_slice() else {
+            return None;
+        };
+        let entries: Vec<usize> = graph.predecessors[found.header]
+            .iter()
+            .copied()
+            .filter(|block| !found.body.contains(block))
+            .collect();
+        if entries.is_empty() || !graph.dominates(start.0, found.header) {
+            return None;
         }
-    }
-    let outside: Vec<Point> = defined
-        .iter()
-        .copied()
-        .filter(|(block, _)| !found.body.contains(block))
-        .collect();
-    let [start] = outside.as_slice() else {
-        return None;
-    };
-    let entries: Vec<usize> = graph.predecessors[found.header]
-        .iter()
-        .copied()
-        .filter(|block| !found.body.contains(block))
-        .collect();
-    if entries.is_empty() || !graph.dominates(start.0, found.header) {
-        return None;
-    }
-    let Stmt::Assign {
-        dest: start_dest,
-        value: start_value,
-        ..
-    } = &ir.blocks[start.0].stmts[start.1]
-    else {
-        return None;
-    };
-    if u32::from(start_dest.width) < bits {
-        return None;
-    }
-    // The end is read only here, and is the start plus a multiple of the
-    // step: both resolved through definitions before the loop that the
-    // loop entry still sees.
-    let context = Context {
-        ir,
-        graph,
-        found,
-        definitions,
-        stepped,
-        start: *start,
-    };
-    if let Expr::Reg { index, .. } = end
-        && Reads::new(&ir.blocks).count(*index) != 1
-    {
-        return None;
-    }
-    let end_form = context.resolve(end, exit, bits)?;
-    let origin = match affine(start_value, 64).terms.as_slice() {
-        [(Expr::Reg { index, .. }, 1)]
-            if *index != stepped
-                && !reads_memory(start_value)
-                && context.unchanged(*start, *index) =>
+        let StmtKind::Assign {
+            dest: start_dest,
+            value: start_value,
+            ..
+        } = &ir.blocks[start.0].stmts[start.1].kind
+        else {
+            return None;
+        };
+        if u32::from(start_dest.width) < bits {
+            return None;
+        }
+        // The end is read only here, and is the start plus a multiple of the
+        // step: both resolved through definitions before the loop that the
+        // loop entry still sees.
+        let context = Context {
+            ir,
+            graph,
+            found,
+            definitions,
+            stepped,
+            start: *start,
+        };
+        if let Expr::Reg { index, .. } = end
+            && reads.count(*index) != 1
         {
-            Some((start_value.clone(), u32::from(start_dest.width)))
+            return None;
         }
-        _ => None,
-    };
-    let start_form = context.resolve(&Expr::reg(stepped, 64), (start.0, start.1 + 1), bits)?;
-    if start_form.terms.is_empty()
-        || !start_form
-            .terms
-            .iter()
-            .all(|term| end_form.terms.contains(term))
-    {
-        return None;
-    }
-    let distance = end_form
-        .minus(start_form, bits)
-        .minus(Affine::constant(offset), bits);
-    let step_bits = step & mask(bits);
-    if step_bits == 0 {
-        return None;
-    }
-    let shift = step_bits.trailing_zeros();
-    let odd = step_bits >> shift;
-    let low = mask(shift);
-    if distance.constant & low != 0 || distance.terms.iter().any(|(_, c)| c & low != 0) {
-        return None;
-    }
-    let count_bits = bits - shift;
-    let factor = inverse(odd);
-    let count = Affine {
-        terms: distance
-            .terms
-            .iter()
-            .map(|(atom, coefficient)| (atom.clone(), (coefficient >> shift).wrapping_mul(factor)))
-            .collect(),
-        constant: (distance.constant >> shift).wrapping_mul(factor),
-    }
-    .reduced(count_bits);
-    if count.terms.is_empty() {
-        return None;
-    }
-    // The first count the test sees is `first`; the test holds first at the
-    // count of steps to the end, taken in [first, first + 2^count_bits).
-    let less_first = count.minus(Affine::constant(first), count_bits);
-    let exact = expression(&less_first, count_bits);
-    let guards = context.guards();
-    let fact = crate::ssa::ranges::expression(&narrowed(&exact), &|index, bits| {
-        Some(match guards.get(&index) {
-            Some((guarded, fact)) if bits <= *guarded => fact.truncate(bits),
-            _ => crate::ssa::ranges::Fact::width(bits),
+        let end_form = context.resolve(end, exit, bits)?;
+        let origin = match affine(start_value, 64).terms.as_slice() {
+            [(Expr::Reg { index, .. }, 1)]
+                if *index != stepped
+                    && !reads_memory(start_value)
+                    && context.unchanged(*start, *index) =>
+            {
+                Some((start_value.clone(), u32::from(start_dest.width)))
+            }
+            _ => None,
+        };
+        let start_form = context.resolve(&Expr::reg(stepped, 64), (start.0, start.1 + 1), bits)?;
+        if start_form.terms.is_empty()
+            || !start_form
+                .terms
+                .iter()
+                .all(|term| end_form.terms.contains(term))
+        {
+            return None;
+        }
+        let distance = end_form
+            .minus(start_form, bits)
+            .minus(Affine::constant(offset), bits);
+        let step_bits = step & mask(bits);
+        if step_bits == 0 {
+            return None;
+        }
+        let shift = step_bits.trailing_zeros();
+        let odd = step_bits >> shift;
+        let low = mask(shift);
+        if distance.constant & low != 0 || distance.terms.iter().any(|(_, c)| c & low != 0) {
+            return None;
+        }
+        let count_bits = bits - shift;
+        let factor = inverse(odd);
+        let count = Affine {
+            terms: distance
+                .terms
+                .iter()
+                .map(|(atom, coefficient)| {
+                    (atom.clone(), (coefficient >> shift).wrapping_mul(factor))
+                })
+                .collect(),
+            constant: (distance.constant >> shift).wrapping_mul(factor),
+        }
+        .reduced(count_bits);
+        if count.terms.is_empty() {
+            return None;
+        }
+        // The first count the test sees is `first`; the test holds first at the
+        // count of steps to the end, taken in [first, first + 2^count_bits).
+        let less_first = count.minus(Affine::constant(first), count_bits);
+        let exact = expression(&less_first, count_bits);
+        let guards = context.guards();
+        let fact = crate::ssa::ranges::expression(&narrowed(&exact), &|index, bits| {
+            Some(match guards.get(&index) {
+                Some((guarded, fact)) if bits <= *guarded => fact.truncate(bits),
+                _ => crate::ssa::ranges::Fact::width(bits),
+            })
         })
-    })
-    .unwrap_or(crate::ssa::ranges::Fact::width(64));
-    let bounded = count_bits == 64 || fact.hi < 1u64 << count_bits;
-    let largest = if bounded {
-        u128::from(fact.hi)
-    } else {
-        u128::from(mask(count_bits))
-    } + u128::from(first)
-        + 1;
-    let reads_narrow = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .filter(|(block, _)| found.body.contains(block))
-        .flat_map(|(_, block)| &block.stmts)
-        .any(|stmt| {
-            stmt.operands()
-                .into_iter()
-                .any(|expr| narrow_read(expr, stepped))
-        });
-    let counter_width = if largest <= u128::from(u32::MAX) && (bits <= 32 || reads_narrow) {
-        32
-    } else {
-        64
-    };
-    let bound = if bounded {
-        Expr::bin(BinOp::Add, exact, Expr::Const(first))
-    } else {
-        Expr::bin(
-            BinOp::Add,
-            Expr::bin(BinOp::And, exact, Expr::Const(mask(count_bits))),
-            Expr::Const(first),
-        )
-    };
-    let bound = simplified(bound);
-    let counter = RegRef {
-        index: fresh_register(ir)?,
-        width: counter_width,
-    };
-    let signed_step = if step & mask(modulus) > mask(modulus) >> 1 {
-        -i128::from((step.wrapping_neg()) & mask(modulus))
-    } else {
-        i128::from(step & mask(modulus))
-    };
-    Some(Rewrite {
-        stepped,
-        counter,
-        step: signed_step,
-        modulus,
-        bounded: u32::from(dest.width) == modulus && u32::from(start_dest.width) <= modulus,
-        origin,
-        increment: *increment,
-        exit,
-        bound,
-        body: found.body.clone(),
-        entries,
-    })
+        .unwrap_or(crate::ssa::ranges::Fact::width(64));
+        let bounded = count_bits == 64 || fact.hi < 1u64 << count_bits;
+        let largest = if bounded {
+            u128::from(fact.hi)
+        } else {
+            u128::from(mask(count_bits))
+        } + u128::from(first)
+            + 1;
+        let reads_narrow = ir
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(block, _)| found.body.contains(block))
+            .flat_map(|(_, block)| &block.stmts)
+            .any(|stmt| {
+                stmt.operands()
+                    .into_iter()
+                    .any(|expr| narrow_read(expr, stepped))
+            });
+        let counter_width = if largest <= u128::from(u32::MAX) && (bits <= 32 || reads_narrow) {
+            32
+        } else {
+            64
+        };
+        let bound = if bounded {
+            Expr::bin(BinOp::Add, exact, Expr::Const(first))
+        } else {
+            Expr::bin(
+                BinOp::Add,
+                Expr::bin(BinOp::And, exact, Expr::Const(mask(count_bits))),
+                Expr::Const(first),
+            )
+        };
+        let bound = simplified(bound);
+        let signed_step = if step & mask(modulus) > mask(modulus) >> 1 {
+            -i128::from((step.wrapping_neg()) & mask(modulus))
+        } else {
+            i128::from(step & mask(modulus))
+        };
+        Some(Rewrite {
+            stepped,
+            counter_width,
+            step: signed_step,
+            modulus,
+            bounded: u32::from(dest.width) == modulus && u32::from(start_dest.width) <= modulus,
+            origin,
+            increment: *increment,
+            exit,
+            bound,
+            body: found.body.clone(),
+            entries,
+        })
+    }
 }
 
 /// `expr` with each sign extension of a wider register read as the read
@@ -653,23 +677,6 @@ fn simplified(expr: Expr) -> Expr {
     }
 }
 
-fn fresh_register(ir: &FunctionIr) -> Option<u16> {
-    let next = ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .flat_map(|stmt| {
-            let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-            writes.into_iter().chain(reads)
-        })
-        .chain(ir.variable_registers.keys().copied())
-        .chain(ir.params.iter().map(|param| param.index))
-        .filter(|index| (VARIABLE_BASE..VALUE_BASE).contains(index))
-        .max()
-        .map_or(Some(VARIABLE_BASE), |index| index.checked_add(1))?;
-    (next < VALUE_BASE).then_some(next)
-}
-
 struct Context<'a> {
     ir: &'a FunctionIr,
     graph: &'a Graph,
@@ -692,11 +699,15 @@ impl Context<'_> {
             }
             let entered = child;
             child = block;
-            let Some(Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            let Some(Stmt {
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        lhs,
+                        rhs,
+                        target,
+                        ..
+                    },
                 ..
             }) = self.ir.blocks[block].stmts.last()
             else {
@@ -741,9 +752,7 @@ impl Context<'_> {
             let (register, holds, limit, bits) = match (compared(lhs), lhs, rhs) {
                 (Some((index, read)), _, Expr::Const(limit)) => (index, holds, *limit, read),
                 (None, Expr::Const(limit), _) => {
-                    let (Some((index, read)), Some(holds)) =
-                        (compared(rhs), crate::ssa::ranges::swapped(holds))
-                    else {
+                    let (Some((index, read)), Some(holds)) = (compared(rhs), holds.swap()) else {
                         continue;
                     };
                     (index, holds, *limit, read)
@@ -821,8 +830,8 @@ impl Context<'_> {
                     }
                 };
                 if let Some(point) = definition
-                    && let Stmt::Assign { dest, value, .. } =
-                        &self.ir.blocks[point.0].stmts[point.1]
+                    && let StmtKind::Assign { dest, value, .. } =
+                        &self.ir.blocks[point.0].stmts[point.1].kind
                     && !reads_memory(value)
                 {
                     let inner = self.expand(value, point, depth + 1)?;
@@ -894,58 +903,80 @@ impl Context<'_> {
 
 impl Rewrite {
     /// Whether every read of the stepped value could be rewritten; else `ir` stays.
-    fn apply(self, ir: &mut FunctionIr) -> bool {
-        let counted = Expr::reg(self.counter.index, self.counter.width);
-        let mut candidate = ir.clone();
-        for (block, contents) in candidate.blocks.iter_mut().enumerate() {
-            if !self.body.contains(&block) {
-                continue;
-            }
-            for (position, stmt) in contents.stmts.iter_mut().enumerate() {
-                if (block, position) == self.increment {
-                    *stmt = Stmt::Assign {
-                        dest: self.counter,
-                        value: Expr::bin(BinOp::Add, counted.clone(), Expr::Const(1)),
+    fn apply(&self, ir: &mut FunctionIr) -> bool {
+        let Some(index) = ir.unused_variable() else {
+            return false;
+        };
+        let counter = RegRef {
+            index,
+            width: self.counter_width,
+        };
+        let counted = Expr::reg(index, self.counter_width);
+        let mut rewritten = Vec::new();
+        for &block in &self.body {
+            for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+                let at = (block, position);
+                let stmt = if at == self.increment {
+                    Stmt {
                         at: stmt.origin(),
-                    };
-                } else if (block, position) == self.exit {
-                    if let Stmt::Brif { lhs, rhs, .. } = stmt {
+                        kind: StmtKind::Assign {
+                            dest: counter,
+                            value: Expr::bin(BinOp::Add, counted.clone(), Expr::Const(1)),
+                        },
+                    }
+                } else if at == self.exit {
+                    let mut test = stmt.clone();
+                    if let StmtKind::Brif { lhs, rhs, .. } = &mut test.kind {
                         *lhs = counted.clone();
                         *rhs = self.bound.clone();
                     }
-                } else if !self.replace_statement(stmt) {
-                    return false;
-                }
+                    test
+                } else if statement_reads_register(stmt, self.stepped) {
+                    let mut stmt = stmt.clone();
+                    if !self.replace_statement(&mut stmt, &counted) {
+                        return false;
+                    }
+                    stmt
+                } else {
+                    continue;
+                };
+                rewritten.push((at, stmt));
             }
         }
+        for ((block, position), stmt) in rewritten {
+            ir.blocks[block].stmts[position] = stmt;
+        }
         for &entry in &self.entries {
-            let stmts = &mut candidate.blocks[entry].stmts;
+            let stmts = &mut ir.blocks[entry].stmts;
             let at = match stmts.last() {
                 Some(
-                    Stmt::Br { .. }
-                    | Stmt::Brif { .. }
-                    | Stmt::Switch { .. }
-                    | Stmt::BrIndirect { .. },
+                    Stmt {
+                        kind: StmtKind::Br { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Brif { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Switch { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::BrIndirect { .. },
+                        ..
+                    },
                 ) => stmts.len() - 1,
                 _ => stmts.len(),
             };
-            stmts.insert(
-                at,
-                Stmt::Assign {
-                    dest: self.counter,
-                    value: Expr::Const(0),
-                    at: None,
-                },
-            );
+            stmts.insert(at, Stmt::assign(counter, Expr::Const(0)));
         }
-        *ir = candidate;
         true
     }
 
-    /// The stepped value after `counter` steps, read `width` bits wide:
+    /// The stepped value after `counted` steps, read `width` bits wide:
     /// exact in its low `modulus` bits, and as wide as the read.
-    fn stepped_value(&self, width: u8) -> Expr {
-        let counted = Expr::reg(self.counter.index, self.counter.width);
+    fn stepped_value(&self, width: u8, counted: Expr) -> Expr {
         let magnitude = self.step.unsigned_abs() as u64;
         let distance = if magnitude.is_power_of_two() {
             match magnitude.trailing_zeros() {
@@ -981,24 +1012,33 @@ impl Rewrite {
     /// Rewrites each read of the stepped value in `stmt`, exact in the bits
     /// its use needs; false when one needs bits the recurrence does not
     /// keep.
-    fn replace_statement(&self, stmt: &mut Stmt) -> bool {
+    fn replace_statement(&self, stmt: &mut Stmt, counted: &Expr) -> bool {
         match stmt {
-            Stmt::Assign { dest, value, .. } => self.replace(value, mask(u32::from(dest.width))),
-            Stmt::Store {
-                addr, value, width, ..
-            } => self.replace(addr, u64::MAX) && self.replace(value, mask(u32::from(*width) * 8)),
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            } => self.replace(value, mask(u32::from(dest.width)), counted),
+            Stmt {
+                kind: StmtKind::Store {
+                    addr, value, width, ..
+                },
+                ..
+            } => {
+                self.replace(addr, u64::MAX, counted)
+                    && self.replace(value, mask(u32::from(*width) * 8), counted)
+            }
             other => other
                 .operands_mut()
                 .into_iter()
-                .all(|operand| self.replace(operand, u64::MAX)),
+                .all(|operand| self.replace(operand, u64::MAX, counted)),
         }
     }
 
-    fn replace(&self, expr: &mut Expr, demanded: u64) -> bool {
+    fn replace(&self, expr: &mut Expr, demanded: u64, counted: &Expr) -> bool {
         match expr {
             Expr::Reg { index, width } if *index == self.stepped => {
                 let read = u32::from(*width);
-                let value = self.stepped_value(*width);
+                let value = self.stepped_value(*width, counted.clone());
                 // The start, when read from its origin, holds only the bits
                 // it was assigned.
                 let start = self.origin.as_ref().map_or(64, |(_, width)| *width);
@@ -1022,24 +1062,26 @@ impl Rewrite {
                 match (op, rhs.as_ref()) {
                     (BinOp::And, Expr::Const(kept)) => {
                         let kept = *kept;
-                        self.replace(lhs, demanded & kept)
+                        self.replace(lhs, demanded & kept, counted)
                     }
                     (BinOp::Shl, Expr::Const(count)) if *count < 64 => {
                         let count = *count;
-                        self.replace(lhs, up_to_highest(demanded >> count))
+                        self.replace(lhs, up_to_highest(demanded >> count), counted)
                     }
                     (BinOp::Add | BinOp::Sub | BinOp::Mul, _) => {
-                        self.replace(lhs, low) && self.replace(rhs, low)
+                        self.replace(lhs, low, counted) && self.replace(rhs, low, counted)
                     }
                     (BinOp::Or | BinOp::Xor | BinOp::And, _) => {
-                        self.replace(lhs, demanded) && self.replace(rhs, demanded)
+                        self.replace(lhs, demanded, counted) && self.replace(rhs, demanded, counted)
                     }
-                    _ => self.replace(lhs, u64::MAX) && self.replace(rhs, u64::MAX),
+                    _ => {
+                        self.replace(lhs, u64::MAX, counted) && self.replace(rhs, u64::MAX, counted)
+                    }
                 }
             }
             _ => children_mut(expr)
                 .into_iter()
-                .all(|child| self.replace(child, u64::MAX)),
+                .all(|child| self.replace(child, u64::MAX, counted)),
         }
     }
 }

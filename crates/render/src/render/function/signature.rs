@@ -84,25 +84,10 @@ pub(crate) fn declaration(ty: &CType, name: &str) -> String {
 }
 
 pub(super) fn signature(ir: &FunctionIr, interface: &Interface) -> String {
-    let declare = declaration;
-    // Parameters in the caller's frame take their declared places among the
-    // register ones.
-    let mut registers = interface.params.iter();
-    let mut parts = Vec::new();
-    for position in 0..interface.params.len() + interface.stack_params.len() {
-        match interface
-            .stack_params
-            .iter()
-            .find(|param| param.position == position)
-        {
-            Some(param) => parts.push(declare(&param.ty, &param.name)),
-            None => {
-                if let Some(param) = registers.next() {
-                    parts.push(declare(&param.ty, &param.name));
-                }
-            }
-        }
-    }
+    let mut parts: Vec<_> = interface
+        .parameters()
+        .map(|(name, ty)| declaration(ty, name))
+        .collect();
     if ir.variadic {
         parts.push("...".to_owned());
     }

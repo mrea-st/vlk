@@ -1,5 +1,7 @@
 use super::expr::{Ctx, render_expr, render_word};
+use super::lines::Body;
 use vlk_ir::ir::{Expr, MachineInstruction, RegRef};
+use vlk_types::types::Precision;
 
 /// A generic authentication code, made with a key only the machine the
 /// code runs on holds: the instruction on `AArch64`, and elsewhere a
@@ -121,7 +123,7 @@ fn render_inner(
                 )
             }
         }
-        MachineInstruction::RiscvRounded { mnemonic, mode } => {
+        MachineInstruction::RiscvRounded { operation, mode } => {
             let mode = match mode {
                 0 => "rne",
                 1 => "rtz",
@@ -129,34 +131,30 @@ fn render_inner(
                 3 => "rup",
                 _ => "rmm",
             };
-            // The operands pass through integer registers as their bits.
-            let single = |name: &str| name.ends_with(".s");
-            let from_integer = ["w", "wu", "l", "lu"]
-                .iter()
-                .any(|suffix| mnemonic.ends_with(&format!(".{suffix}")));
-            let source_single = match mnemonic {
-                "fcvt.s.d" => false,
-                other => single(other),
+            let letter = |precision| match precision {
+                Precision::Single => "w",
+                Precision::Double => "d",
             };
-            let result_single = mnemonic.starts_with("fcvt.s.") || single(mnemonic);
             let mut template = String::new();
             let mut operands = Vec::new();
             for index in 0..inputs.len() {
-                if from_integer {
-                    operands.push(format!("%{}", index + 1));
-                } else {
+                // A float passes through an integer register as its bits.
+                if let Some(precision) = operation.operands() {
                     template.push_str(&format!(
                         "fmv.{}.x ft{index}, %{}; ",
-                        if source_single { "w" } else { "d" },
+                        letter(precision),
                         index + 1
                     ));
                     operands.push(format!("ft{index}"));
+                } else {
+                    operands.push(format!("%{}", index + 1));
                 }
             }
             template.push_str(&format!(
-                "{mnemonic} ft0, {}, {mode}; fmv.x.{} %0, ft0",
+                "{} ft0, {}, {mode}; fmv.x.{} %0, ft0",
+                operation.mnemonic(),
                 operands.join(", "),
-                if result_single { "w" } else { "d" }
+                letter(operation.result())
             ));
             let bound: Vec<String> = (0..inputs.len())
                 .map(|index| format!("\"r\"({})", word(index)))
@@ -242,25 +240,17 @@ fn render_inner(
             };
             format!("__asm__ volatile (\"{name} #{option}\" : : : \"memory\");")
         }
+        MachineInstruction::Fence(ordering) => {
+            format!("__atomic_thread_fence({});", ordering.builtin())
+        }
+        MachineInstruction::X86Fence { stores: true } => "__builtin_ia32_sfence();".to_owned(),
+        MachineInstruction::X86Fence { stores: false } => "__builtin_ia32_lfence();".to_owned(),
         MachineInstruction::ArmCacheZero => format!(
             "__asm__ volatile (\"dc zva, %0\" : : \"r\"((uint64_t)({})) : \"memory\");",
             address()
         ),
         MachineInstruction::ArmPacGeneric => {
             format!("{} = vlk_pacga({}, {});", output(0), word(0), word(1))
-        }
-        MachineInstruction::ArmLoadAcquire { width } => {
-            let suffix = match width {
-                1 => "b",
-                2 => "h",
-                _ => "",
-            };
-            let register = if width == 8 { "%x0" } else { "%w0" };
-            format!(
-                "__asm__ volatile (\"ldapr{suffix} {register}, [%1]\" : \"=r\"({}) : \"r\"((uint64_t)({})) : \"memory\");",
-                output(0),
-                address()
-            )
         }
         MachineInstruction::Atomic { .. } => {
             render_atomic(instruction, inputs, outputs, ctx, tested, &mut reserved)
@@ -317,14 +307,14 @@ pub(super) fn in_condition(
     next: &super::Node,
     depth: usize,
     ctx: &Ctx<'_>,
-) -> Option<String> {
-    use vlk_ir::ir::{AtomicOp, Cond, MachineInstruction, Stmt};
-    let Stmt::Machine {
+) -> Option<Body> {
+    use vlk_ir::ir::{AtomicOp, Cond, MachineInstruction, StmtKind};
+    let StmtKind::Machine {
         instruction: instruction @ MachineInstruction::Atomic { op, width, .. },
         inputs,
         outputs,
         ..
-    } = stmt
+    } = &stmt.kind
     else {
         return None;
     };
@@ -377,15 +367,10 @@ pub(super) fn in_condition(
         }
         let expression = render_inner(*instruction, inputs, outputs, ctx, true);
         let negate = if *cond == Cond::Ne { "!" } else { "" };
-        let mut rendered = String::new();
+        let mut rendered = Body::default();
         super::render_node(next, depth, &mut rendered, ctx);
-        let Some((_, rest)) = rendered.split_once('\n') else {
-            return None;
-        };
-        let mut output = format!("{}if ({negate}{expression}) {{\n", "    ".repeat(depth));
-        super::addresses::append(&mut output, next.origin(), ctx.symbols.addresses);
-        output.push_str(rest);
-        return Some(output);
+        rendered.lines.first_mut()?.text = format!("if ({negate}{expression}) {{");
+        return Some(rendered);
     }
     if *op == AtomicOp::Store || result.width != width.saturating_mul(8) {
         return None;
@@ -399,11 +384,7 @@ pub(super) fn in_condition(
     else {
         return None;
     };
-    let first = format!(
-        "{}if ({}) {{",
-        "    ".repeat(depth),
-        super::condition(*cond, lhs, rhs, ctx)
-    );
+    let first = format!("if ({}) {{", super::condition(*cond, lhs, rhs, ctx));
     let Some(at) = super::calls::only_word(&first, &name) else {
         return None;
     };
@@ -412,19 +393,11 @@ pub(super) fn in_condition(
     } else {
         format!("({name} = {expression})")
     };
-    let mut rendered = String::new();
+    let mut rendered = Body::default();
     super::render_node(next, depth, &mut rendered, ctx);
-    let Some((_, rest)) = rendered.split_once('\n') else {
-        return None;
-    };
-    let mut output = format!(
-        "{}{expression}{}\n",
-        &first[..at],
-        &first[at + name.len()..]
-    );
-    super::addresses::append(&mut output, next.origin(), ctx.symbols.addresses);
-    output.push_str(rest);
-    Some(output)
+    rendered.lines.first_mut()?.text =
+        format!("{}{expression}{}", &first[..at], &first[at + name.len()..]);
+    Some(rendered)
 }
 
 fn render_atomic(
@@ -483,12 +456,18 @@ fn render_atomic(
         }
     };
     let order = ordering.builtin();
+    let failure = match ordering {
+        Ordering::Release => Ordering::Relaxed,
+        Ordering::AcqRel => Ordering::Acquire,
+        other => other,
+    }
+    .builtin();
     if op == AtomicOp::CompareExchange && outputs.len() == 2 {
         let expected = super::vacant_name("expected", reserved);
         let half = u32::from(width) * 4;
         let lo_ty = if width == 16 { "uint64_t" } else { "uint32_t" };
         return format!(
-            "{{ {ty} {expected} = ({ty})({lo_ty})({}) | (({ty})({lo_ty})({}) << {half}); __atomic_compare_exchange_n({ptr}, &{expected}, ({ty})({lo_ty})({}) | (({ty})({lo_ty})({}) << {half}), 0, {order}, {order}); {} = ({lo_ty}){expected}; {} = ({lo_ty})({expected} >> {half}); }}",
+            "{{ {ty} {expected} = ({ty})({lo_ty})({}) | (({ty})({lo_ty})({}) << {half}); __atomic_compare_exchange_n({ptr}, &{expected}, ({ty})({lo_ty})({}) | (({ty})({lo_ty})({}) << {half}), 0, {order}, {failure}); {} = ({lo_ty}){expected}; {} = ({lo_ty})({expected} >> {half}); }}",
             input(2),
             input(4),
             input(1),
@@ -504,12 +483,6 @@ fn render_atomic(
         }
         AtomicOp::CompareExchange => {
             let expected = super::vacant_name("expected", reserved);
-            let failure = match ordering {
-                Ordering::Release => Ordering::Relaxed,
-                Ordering::AcqRel => Ordering::Acquire,
-                other => other,
-            }
-            .builtin();
             if tested {
                 if ctx.read_once.contains(&outputs[0].index) {
                     return format!(

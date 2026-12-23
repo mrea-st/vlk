@@ -16,9 +16,12 @@ use vlk_ir::ir::{Expr, RegRef};
 use vlk_types::types::{CallKind, Convention};
 
 use super::{Runner, Stop};
+use crate::eval::library::Hook;
 
 pub(super) struct Process {
     modules: Vec<Module>,
+    /// The protection the program gave to pages of its sections and the heap.
+    protections: BTreeMap<u64, u32>,
     exports: BTreeMap<u64, Export>,
     callbacks: Vec<u64>,
     detaching: bool,
@@ -26,7 +29,8 @@ pub(super) struct Process {
     crt_exiting: bool,
     exit_handlers: Vec<u64>,
     exception_active: bool,
-    instruction_state: Option<seh::State>,
+    /// What the registers held that the current instruction assigned.
+    pub(super) overwritten: Vec<(u16, Option<u64>, Option<Fact>)>,
     tls_directory: (u64, u64),
     threads: BTreeMap<u64, threads::Thread>,
     active_thread: Option<u64>,
@@ -35,7 +39,6 @@ pub(super) struct Process {
     command_line: [u64; 2],
     environment_bytes: Vec<u8>,
     environment_blocks: BTreeSet<u64>,
-    elapsed: u64,
     tls_used: [bool; 64],
     heap: u64,
     heap_blocks: BTreeMap<u64, memory::HeapBlock>,
@@ -299,7 +302,7 @@ impl Runner<'_> {
 
     fn last_error_address(&self) -> u64 {
         self.windows_teb()
-            + if self.program.image.isa == Isa::X86_64 {
+            + if self.program.image().isa == Isa::X86_64 {
                 0x68
             } else {
                 0x34
@@ -317,10 +320,7 @@ impl Runner<'_> {
     }
 
     fn wide_string(&mut self, address: u64) -> Result<String, Stop> {
-        let units = match self.wide_units(address, -1) {
-            Ok(units) => units,
-            Err(stop) => return Err(stop),
-        };
+        let units = self.wide_units(address, -1)?;
         match String::from_utf16(&units[..units.len() - 1]) {
             Ok(text) => Ok(text),
             Err(_) => Err(Stop::Error("invalid UTF-16 string".to_owned())),
@@ -331,20 +331,11 @@ impl Runner<'_> {
         if wide {
             return self.wide_string(pointer);
         }
-        let bytes = match self.bytes_at(pointer, None) {
-            Ok(bytes) => bytes,
-            Err(stop) => return Err(stop),
-        };
+        let bytes = self.bytes_at(pointer, None)?;
         if !bytes.is_ascii() {
             return Err(Stop::Error("Windows ANSI names require ASCII".to_owned()));
         }
         Ok(String::from_utf8(bytes).expect("ASCII is UTF-8"))
-    }
-
-    fn windows_clock(&self) -> u64 {
-        self.instructions
-            .saturating_mul(self.options.anti_analysis.clock_ticks_per_instruction)
-            .saturating_add(self.windows_state().elapsed)
     }
 
     pub(super) fn windows_call(
@@ -355,16 +346,13 @@ impl Runner<'_> {
         kind: CallKind,
         depth: usize,
     ) -> Option<Result<(), Stop>> {
-        let Some(export) = self
+        let export = self
             .windows
             .as_ref()
             .and_then(|state| state.exports.get(&target))
-            .cloned()
-        else {
-            return None;
-        };
+            .cloned()?;
         self.return_cleanup = 0;
-        let convention = if self.program.image.isa == Isa::X86_64 {
+        let convention = if self.program.image().isa == Isa::X86_64 {
             Convention::Win64
         } else if crt(&export.dll) {
             Convention::Cdecl
@@ -374,7 +362,7 @@ impl Runner<'_> {
         let mut arguments = Vec::new();
         if let Some(count) = signature(&export) {
             let wide_options =
-                self.program.image.isa == Isa::I386 && export.name.starts_with("__stdio_common_");
+                self.program.image().isa == Isa::I386 && export.name.starts_with("__stdio_common_");
             let count = count + usize::from(wide_options);
             for index in 0..count {
                 match self.argument(index, convention, kind) {
@@ -472,14 +460,14 @@ impl Runner<'_> {
                     ))
                 } else {
                     self.hook(
-                        super::hooks::Hook::Io(super::io::Operation::Fopen),
+                        Hook::Io(crate::eval::library::streams::Operation::Fopen),
                         convention,
                         kind,
                         depth,
                     )
                 }
             } else {
-                match super::hooks::find(&export.name) {
+                match crate::eval::library::find(&export.name) {
                     Some(hook) => self.hook(hook, convention, kind, depth),
                     None if self.options.skip_calls => Ok(0),
                     None => Err(Stop::Error(format!("unhandled Windows API {qualified}"))),
@@ -512,14 +500,14 @@ impl Runner<'_> {
             {
                 None
             } else {
-                Some(if self.program.image.isa == Isa::I386 {
+                Some(if self.program.image().isa == Isa::I386 {
                     u64::from(value as u32)
                 } else {
                     value
                 })
             },
         );
-        if self.program.image.isa == Isa::I386 {
+        if self.program.image().isa == Isa::I386 {
             if export.name == "GetTickCount64" && kernel(&export.dll) {
                 self.assign_fact(
                     RegRef {
@@ -555,22 +543,22 @@ impl Runner<'_> {
         let cleanup = if signature(export).is_some() {
             argument_count as u64 * 4
         } else {
-            vlk_prototypes::prototypes::i386_import(&self.program.image, &qualified)
+            vlk_prototypes::prototypes::i386_import(self.program.image(), &qualified)
                 .map_or(0, |(_, bytes)| u64::from(bytes))
         };
         self.return_cleanup = cleanup;
         // Known imported calls already have a stack adjustment in their lifted IR.
         let lifted_cleanup = original
-            .and_then(|address| vlk_analysis::lift::callee_cleanup(&self.program.image, address))
+            .and_then(|address| vlk_analysis::lift::callee_cleanup(&self.program, address))
             .or_else(|| match through {
                 Some(Expr::Load { addr, .. }) => match addr.as_ref() {
                     Expr::Const(slot) => self
                         .program
-                        .image
+                        .image()
                         .imports
                         .get(slot)
                         .and_then(|name| {
-                            vlk_prototypes::prototypes::i386_import(&self.program.image, name)
+                            vlk_prototypes::prototypes::i386_import(self.program.image(), name)
                         })
                         .map(|(_, bytes)| bytes),
                     _ => None,
@@ -579,7 +567,7 @@ impl Runner<'_> {
             })
             .unwrap_or(0);
         if kind == CallKind::Invoke && lifted_cleanup == 0 && cleanup != 0 {
-            let sp = vlk_arch::arch::stack_pointer(self.program.image.isa);
+            let sp = vlk_arch::arch::stack_pointer(self.program.image().isa);
             let stack = self.machine.register(sp);
             let Some(stack) = stack
                 .checked_add(cleanup)
@@ -587,7 +575,7 @@ impl Runner<'_> {
             else {
                 return Err(Stop::Error("Windows call stack overflows".to_owned()));
             };
-            self.machine.assign(
+            self.assign_register(
                 RegRef {
                     index: sp,
                     width: 32,
@@ -599,7 +587,7 @@ impl Runner<'_> {
     }
 
     fn windows_api(&mut self, name: &str, args: &[u64]) -> Result<u64, Stop> {
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         let mask = vlk_ir::ir::semantics::mask(u32::from(width) * 8);
         match name {
             "GetStdHandle" | "WriteFile" | "ReadFile" | "WriteConsoleA" | "WriteConsoleW"
@@ -620,10 +608,7 @@ impl Runner<'_> {
                         self.windows_failure(87)
                     };
                 }
-                let text = match self.windows_string(args[0], name.ends_with('W')) {
-                    Ok(text) => text,
-                    Err(stop) => return Err(stop),
-                };
+                let text = self.windows_string(args[0], name.ends_with('W'))?;
                 let name_of_module = module_name(&text);
                 let path = text.replace('/', "\\");
                 match self.windows_state().modules.iter().find(|module| {
@@ -658,10 +643,7 @@ impl Runner<'_> {
                         .find(|(_, ordinal)| u64::from(*ordinal) == args[1])
                         .map(|(address, _)| *address)
                 } else {
-                    let text = match self.windows_string(args[1], false) {
-                        Ok(text) => text,
-                        Err(stop) => return Err(stop),
-                    };
+                    let text = self.windows_string(args[1], false)?;
                     let known = self.windows_state().modules[index]
                         .exports
                         .get(&text)
@@ -688,10 +670,8 @@ impl Runner<'_> {
             }
             "GetLastError" => {
                 let value = self.machine.load(self.last_error_address(), 4);
-                match self.memory_error() {
-                    Ok(()) => Ok(value),
-                    Err(stop) => Err(stop),
-                }
+                self.memory_error()?;
+                Ok(value)
             }
             "SetLastError" => {
                 self.set_last_error(args[0] as u32);
@@ -702,16 +682,14 @@ impl Runner<'_> {
                 if millis == u32::MAX {
                     return Err(Stop::Error("Sleep(INFINITE) does not return".to_owned()));
                 }
-                let elapsed = self
-                    .windows_state()
-                    .elapsed
+                self.clock_offset = self
+                    .clock_offset
                     .saturating_add(u64::from(millis) * 1_000_000);
-                self.windows_state_mut().elapsed = elapsed;
                 Ok(0)
             }
             "GetTickCount" | "GetTickCount64" => {
                 self.anti_analysis.push(name.to_owned());
-                let ticks = self.windows_clock() / 1_000_000;
+                let ticks = self.clock_ticks() / 1_000_000;
                 Ok(if name == "GetTickCount" {
                     u64::from(ticks as u32)
                 } else {
@@ -721,7 +699,7 @@ impl Runner<'_> {
             "QueryPerformanceCounter" | "QueryPerformanceFrequency" | "GetSystemTimeAsFileTime" => {
                 let value = match name {
                     "QueryPerformanceFrequency" => 1_000_000_000,
-                    "QueryPerformanceCounter" => self.windows_clock(),
+                    "QueryPerformanceCounter" => self.clock_ticks(),
                     _ => {
                         let seconds = match &self.options.time {
                             Some(word) => match word.value() {
@@ -733,39 +711,33 @@ impl Runner<'_> {
                         let value = seconds
                             .checked_add(11_644_473_600)
                             .and_then(|seconds| seconds.checked_mul(10_000_000))
-                            .and_then(|ticks| ticks.checked_add(self.windows_clock() / 100));
+                            .and_then(|ticks| ticks.checked_add(self.clock_ticks() / 100));
                         let Some(value) = value else {
                             return Err(Stop::Error("Windows FILETIME overflows".to_owned()));
                         };
                         value
                     }
                 };
-                if let Err(stop) = self.store_bytes(args[0], &value.to_le_bytes()) {
-                    return Err(stop);
-                }
+                self.store_bytes(args[0], &value.to_le_bytes())?;
                 self.anti_analysis.push(name.to_owned());
                 Ok(1)
             }
             "IsDebuggerPresent" => {
                 self.anti_analysis.push(name.to_owned());
-                let register = crate::emulation::tls::register(&self.program.image)
+                let register = crate::emulation::tls::register(self.program.image())
                     .expect("Windows x86 thread register");
                 let teb = self.machine.register(register);
                 let Some(address) = teb.checked_add(u64::from(width) * 12) else {
                     return Err(Stop::Error("TEB address overflows".to_owned()));
                 };
                 let peb = self.machine.load(address, width);
-                if let Err(stop) = self.memory_error() {
-                    return Err(stop);
-                }
+                self.memory_error()?;
                 let Some(address) = peb.checked_add(2) else {
                     return Err(Stop::Error("PEB address overflows".to_owned()));
                 };
                 let value = self.machine.load(address, 1);
-                match self.memory_error() {
-                    Ok(()) => Ok(value),
-                    Err(stop) => Err(stop),
-                }
+                self.memory_error()?;
+                Ok(value)
             }
             "CheckRemoteDebuggerPresent" => {
                 if args[0] != mask {
@@ -775,9 +747,7 @@ impl Runner<'_> {
                     return self.windows_failure(87);
                 }
                 let value = u32::from(self.options.anti_analysis.debugger_present);
-                if let Err(stop) = self.store_bytes(args[1], &value.to_le_bytes()) {
-                    return Err(stop);
-                }
+                self.store_bytes(args[1], &value.to_le_bytes())?;
                 self.anti_analysis.push(name.to_owned());
                 Ok(1)
             }
@@ -797,9 +767,7 @@ impl Runner<'_> {
                 if pointer == 0 {
                     return self.windows_failure(8);
                 }
-                if let Err(stop) = self.store_bytes(pointer, &bytes) {
-                    return Err(stop);
-                }
+                self.store_bytes(pointer, &bytes)?;
                 self.windows_state_mut().environment_blocks.insert(pointer);
                 Ok(pointer)
             }
@@ -861,17 +829,17 @@ impl Runner<'_> {
 
     fn tls_slot(&self, index: usize) -> u64 {
         self.windows_teb()
-            + if self.program.image.isa == Isa::X86_64 {
+            + if self.program.image().isa == Isa::X86_64 {
                 0x1480
             } else {
                 0xe10
             }
-            + index as u64 * u64::from(vlk_arch::arch::pointer_bytes(self.program.image.isa))
+            + index as u64 * u64::from(vlk_arch::arch::pointer_bytes(self.program.image().isa))
     }
 
     fn windows_teb(&self) -> u64 {
         self.machine
-            .register(if self.program.image.isa == Isa::X86_64 {
+            .register(if self.program.image().isa == Isa::X86_64 {
                 vlk_arch::arch::x86::GS_BASE
             } else {
                 vlk_arch::arch::x86::FS_BASE
@@ -897,7 +865,7 @@ impl Runner<'_> {
         arguments: &[u64],
         convention: Convention,
     ) -> Result<u64, Stop> {
-        let convention = if self.program.image.isa == Isa::X86_64 {
+        let convention = if self.program.image().isa == Isa::X86_64 {
             Convention::Win64
         } else {
             convention
@@ -906,8 +874,8 @@ impl Runner<'_> {
         let facts = self.facts.clone();
         let address = self.address;
         let cleanup = self.return_cleanup;
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
-        let sp = vlk_arch::arch::stack_pointer(self.program.image.isa);
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
+        let sp = vlk_arch::arch::stack_pointer(self.program.image().isa);
         let Some(stack) = self.machine.register(sp).checked_sub(0x100) else {
             return Err(Stop::Error("Windows callback stack underflows".to_owned()));
         };
@@ -937,12 +905,11 @@ impl Runner<'_> {
                 self.machine.store(stack + offset as u64, value, width);
             }
         }
-        if let Err(stop) = self.call(callback, convention, CallKind::Invoke, 0) {
-            return Err(stop);
-        }
+        self.call(callback, convention, CallKind::Invoke, 0)?;
         let value = self.machine.register(vlk_arch::arch::RETURN);
         self.machine.registers = registers;
         self.facts = facts;
+        self.windows_state_mut().overwritten.clear();
         self.address = address;
         self.return_cleanup = cleanup;
         Ok(value)
@@ -961,11 +928,7 @@ impl Runner<'_> {
             TlsReason::ThreadDetach => (3, 0),
         };
         for callback in callbacks {
-            if let Err(stop) =
-                self.windows_invoke(callback, &[base, reason, reserved], Convention::Stdcall)
-            {
-                return Err(stop);
-            }
+            self.windows_invoke(callback, &[base, reason, reserved], Convention::Stdcall)?;
         }
         Ok(())
     }

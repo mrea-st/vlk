@@ -11,11 +11,7 @@ const LOW: u16 = VARIABLE_BASE + 1;
 const HIGH: u16 = VARIABLE_BASE + 2;
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 /// Twice the double in `X`, as its two halves.
@@ -36,7 +32,7 @@ fn rounded(low: Expr, high: Expr) -> Expr {
 }
 
 fn returned(value: Expr) -> Stmt {
-    Stmt::Ret { value, at: None }
+    Stmt::ret(value)
 }
 
 fn after(stmts: Vec<Stmt>) -> Stmt {
@@ -89,12 +85,7 @@ fn a_variable_beside_the_other_half_is_its_value() {
 #[test]
 fn an_operand_a_loop_writes_again_is_not_the_one_read() {
     let [low, high] = doubled();
-    let store = Stmt::Store {
-        addr: Expr::constant(0x2000),
-        value: rounded(low, Expr::reg(HIGH, 64)),
-        width: 8,
-        at: None,
-    };
+    let store = Stmt::store(Expr::constant(0x2000), rounded(low, Expr::reg(HIGH, 64)), 8);
     let load = Expr::Load {
         addr: Box::new(Expr::constant(0x3000)),
         width: 8,
@@ -108,13 +99,7 @@ fn an_operand_a_loop_writes_again_is_not_the_one_read() {
     });
     ir.blocks.push(Block {
         start: 0x20,
-        stmts: vec![
-            assign(HIGH, high),
-            Stmt::Br {
-                target: Some(0x10),
-                at: None,
-            },
-        ],
+        stmts: vec![assign(HIGH, high), Stmt::branch(0x10)],
     });
     join_halves(&mut ir);
     assert_eq!(ir.blocks[1].stmts[1], store);

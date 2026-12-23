@@ -7,9 +7,9 @@ pub(crate) use switch::fold_switch_exits;
 pub(crate) use switch::order_switch_cases;
 pub(crate) use switch::share_switch_tails;
 
-use super::breaks_out;
+use super::node::{breaks_out, continues_out, ends, has_label, leaves, writes};
 use crate::render::structure::Node;
-use vlk_ir::ir::{Expr, Stmt};
+use vlk_ir::ir::{Expr, Stmt, StmtKind};
 
 /// A conditional branch to the block right after the loop reads as `break`.
 /// Inside a nested loop or a switch a `break` would leave that instead, so
@@ -20,12 +20,15 @@ pub(crate) fn fold_exit_branches(nodes: &mut [Node], exit: Option<u64>) {
     };
     for node in nodes.iter_mut() {
         match node {
-            Node::Stmt(Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            Node::Stmt(Stmt {
                 at,
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        lhs,
+                        rhs,
+                        target,
+                    },
             }) if *target == exit => {
                 *node = Node::If {
                     cond: *cond,
@@ -57,12 +60,13 @@ pub(crate) fn fold_label_branches(nodes: &mut Vec<Node>) {
         let branch_at = (0..label_at).rev().find(|position| {
             matches!(
                 &nodes[*position],
-                Node::Stmt(Stmt::Brif { target: inner, .. }) if *inner == target
+                Node::Stmt(Stmt { kind: StmtKind::Brif { target: inner, .. }, .. }) if *inner == target
             )
         });
         if let Some(branch_at) = branch_at
-            && let Node::Stmt(Stmt::Brif {
-                cond, lhs, rhs, at, ..
+            && let Node::Stmt(Stmt {
+                at,
+                kind: StmtKind::Brif { cond, lhs, rhs, .. },
             }) = nodes[branch_at].clone()
         {
             let body: Vec<Node> = nodes
@@ -86,7 +90,19 @@ fn terminates(nodes: &[Node]) -> bool {
     matches!(
         nodes.last(),
         Some(Node::Stmt(
-            Stmt::Ret { .. } | Stmt::Br { .. } | Stmt::BrIndirect { .. } | Stmt::Switch { .. }
+            Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            } | Stmt {
+                kind: StmtKind::Br { .. },
+                ..
+            } | Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            } | Stmt {
+                kind: StmtKind::Switch { .. },
+                ..
+            }
         ))
     )
 }
@@ -103,7 +119,7 @@ fn fold_forward_exits_to(nodes: &mut Vec<Node>, follow: Option<u64>) {
             Some(Node::If { then, els, .. }) => {
                 fallthroughs(then).saturating_add(fallthroughs(els))
             }
-            _ => usize::from(!ends(nodes, /* break_leaves */ true)),
+            _ => usize::from(!ends(nodes)),
         }
     }
     fn can_distribute(then: &[Node], els: &[Node], skipped: &[Node]) -> bool {
@@ -112,16 +128,28 @@ fn fold_forward_exits_to(nodes: &mut Vec<Node>, follow: Option<u64>) {
             && skipped.iter().all(|node| {
                 matches!(
                     node,
-                    Node::Stmt(Stmt::Assign { .. } | Stmt::Store { .. } | Stmt::Call { .. })
+                    Node::Stmt(
+                        Stmt {
+                            kind: StmtKind::Assign { .. },
+                            ..
+                        } | Stmt {
+                            kind: StmtKind::Store { .. },
+                            ..
+                        } | Stmt {
+                            kind: StmtKind::Call(_),
+                            ..
+                        }
+                    )
                 )
             })
             && copies.saturating_sub(1).saturating_mul(skipped.len()) <= returns::TAIL_LINES
     }
     fn distribute(nodes: &mut Vec<Node>, target: u64, skipped: &[Node]) {
-        let falls = !ends(nodes, /* break_leaves */ true);
+        let falls = !ends(nodes);
         match nodes.last_mut() {
-            Some(Node::Stmt(Stmt::Br {
-                target: Some(jump), ..
+            Some(Node::Stmt(Stmt {
+                kind: StmtKind::Br { target: jump, .. },
+                ..
             })) if *jump == target => {
                 nodes.pop();
             }
@@ -135,8 +163,8 @@ fn fold_forward_exits_to(nodes: &mut Vec<Node>, follow: Option<u64>) {
     }
     fn tail_targets(nodes: &[Node], targets: &mut Vec<u64>) {
         match nodes.last() {
-            Some(Node::Stmt(Stmt::Br {
-                target: Some(target),
+            Some(Node::Stmt(Stmt {
+                kind: StmtKind::Br { target, .. },
                 ..
             })) => targets.push(*target),
             Some(Node::If { then, els, .. }) => {
@@ -156,7 +184,7 @@ fn fold_forward_exits_to(nodes: &mut Vec<Node>, follow: Option<u64>) {
             fold_forward_exits_to(then, next);
             fold_forward_exits_to(els, next);
         } else {
-            for child in children_mut(&mut nodes[position]) {
+            for child in nodes[position].bodies_mut() {
                 fold_forward_exits_to(child, None);
             }
         }
@@ -168,7 +196,7 @@ fn fold_forward_exits_to(nodes: &mut Vec<Node>, follow: Option<u64>) {
             continue;
         };
         let destination = [then, els].into_iter().enumerate().find_map(|(arm, body)| {
-            let closed = ends(body, /* break_leaves */ true);
+            let closed = ends(body);
             let mut targets = Vec::new();
             tail_targets(body, &mut targets);
             for (offset, node) in nodes[position + 1..].iter().enumerate() {
@@ -235,7 +263,11 @@ pub(crate) fn fold_header(
     }
     let mut values: Vec<(u16, Expr)> = Vec::new();
     for node in &prefix {
-        let Node::Stmt(Stmt::Assign { dest, value, .. }) = node else {
+        let Node::Stmt(Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        }) = node
+        else {
             return (prefix, lhs.clone(), rhs.clone());
         };
         if !moves_value(value) {
@@ -254,7 +286,10 @@ pub(crate) fn fold_header(
     let mut reads = rustc_hash::FxHashSet::default();
     collect_node_reads(body, &mut reads);
     let killed: Option<u16> = body.first().and_then(|node| match node {
-        Node::Stmt(Stmt::Assign { dest, value, .. }) => {
+        Node::Stmt(Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        }) => {
             let mut own = rustc_hash::FxHashSet::default();
             vlk_ir::ir::visit::collect_reads(value, &mut own);
             (!own.contains(&dest.index)).then_some(dest.index)
@@ -337,9 +372,9 @@ fn collect_node_reads(nodes: &[Node], reads: &mut rustc_hash::FxHashSet<u16>) {
 pub(crate) fn rewrite_loop_exits(nodes: &mut [Node], exit: Option<u64>, header: Option<u64>) {
     for node in nodes.iter_mut() {
         match node {
-            Node::Stmt(Stmt::Br {
-                target: Some(target),
+            Node::Stmt(Stmt {
                 at,
+                kind: StmtKind::Br { target },
             }) => {
                 if Some(*target) == exit {
                     *node = Node::Break { at: *at };
@@ -347,12 +382,15 @@ pub(crate) fn rewrite_loop_exits(nodes: &mut [Node], exit: Option<u64>, header: 
                     *node = Node::Continue { at: *at };
                 }
             }
-            Node::Stmt(Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            Node::Stmt(Stmt {
                 at,
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        lhs,
+                        rhs,
+                        target,
+                    },
             }) => {
                 if Some(*target) == exit {
                     *node = Node::If {
@@ -399,13 +437,13 @@ pub(crate) fn prune_unreachable(nodes: &mut Vec<Node>) {
                 return false;
             }
             if matches!(
-                stmt,
-                Stmt::Br { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::Switch { .. }
-                    | Stmt::Ret { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. }
+                &stmt.kind,
+                StmtKind::Br { .. }
+                    | StmtKind::BrIndirect { .. }
+                    | StmtKind::Switch { .. }
+                    | StmtKind::Ret { .. }
+                    | StmtKind::Trap
+                    | StmtKind::ExceptionReturn
             ) {
                 reachable = false;
             }
@@ -428,7 +466,7 @@ pub(crate) fn prune_unreachable(nodes: &mut Vec<Node>) {
             if !reachable {
                 return false;
             }
-            reachable = !ends(std::slice::from_ref(node), true);
+            reachable = !ends(std::slice::from_ref(node));
             true
         }
         // Only a `break` leaves a `for (;;)`; a label after it is reached
@@ -442,40 +480,9 @@ pub(crate) fn prune_unreachable(nodes: &mut Vec<Node>) {
             true
         }
     });
-    for node in nodes.iter_mut() {
-        match node {
-            Node::If { then, els, .. } => {
-                prune_unreachable(then);
-                prune_unreachable(els);
-            }
-            Node::DoWhile { body, .. } | Node::Forever { body } => prune_unreachable(body),
-            Node::Switch { arms, default, .. } => {
-                for (_, body) in arms {
-                    prune_unreachable(body);
-                }
-                if let Some(body) = default {
-                    prune_unreachable(body);
-                }
-            }
-            Node::While { prefix, body, .. } => {
-                prune_unreachable(prefix);
-                prune_unreachable(body);
-            }
-            _ => {}
-        }
+    for body in nodes.iter_mut().flat_map(Node::bodies_mut) {
+        prune_unreachable(body);
     }
-}
-
-fn continues_out(nodes: &[Node]) -> bool {
-    nodes.iter().any(|node| match node {
-        Node::Continue { .. } => true,
-        Node::If { then, els, .. } => continues_out(then) || continues_out(els),
-        Node::Switch { arms, default, .. } => {
-            arms.iter().any(|(_, body)| continues_out(body))
-                || default.as_deref().is_some_and(continues_out)
-        }
-        _ => false,
-    })
 }
 
 /// `for (;;) { if (c) { s } r }` with `s` never running into `r` and `r` leaving is
@@ -483,7 +490,7 @@ fn continues_out(nodes: &[Node]) -> bool {
 /// `do { ... } while (c); t` when nothing before it continues.
 pub(crate) fn shape_forever_loops(nodes: &mut Vec<Node>) {
     for node in nodes.iter_mut() {
-        for body in children_mut(node) {
+        for body in node.bodies_mut() {
             shape_forever_loops(body);
         }
     }
@@ -503,11 +510,11 @@ pub(crate) fn shape_forever_loops(nodes: &mut Vec<Node>) {
             shaped.push(Node::Forever { body });
             continue;
         }
-        let leaves = |tail: &[Node]| !tail.is_empty() && ends(tail, false) && !continues_out(tail);
+        let done = |tail: &[Node]| leaves(tail) && !continues_out(tail);
         if let [Node::If { then, els, .. }, rest @ ..] = body.as_slice()
             && els.is_empty()
-            && ends(then, false)
-            && leaves(rest)
+            && leaves(then)
+            && done(rest)
         {
             let mut body = body;
             let rest = body.split_off(1);
@@ -541,7 +548,7 @@ pub(crate) fn shape_forever_loops(nodes: &mut Vec<Node>) {
                 if els.is_empty() && matches!(then.as_slice(), [Node::Continue { .. }]))
         });
         if let Some(test) = test
-            && leaves(&body[test + 1..])
+            && done(&body[test + 1..])
             && !continues_out(&body[..test])
         {
             let mut body = body;
@@ -576,7 +583,7 @@ pub(crate) fn fold_trailing_continues(nodes: &mut [Node]) {
         {
             fold_tail(body);
         }
-        for body in children_mut(node) {
+        for body in node.bodies_mut() {
             fold_trailing_continues(body);
         }
     }
@@ -613,123 +620,16 @@ pub(crate) fn fold_trailing_continues(nodes: &mut [Node]) {
     }
 }
 
-/// Whether control never runs off the end of `nodes`. A `break` leaves where
-/// `break_leaves` says, as out of a loop, but not out of a `switch`.
-pub(super) fn ends(nodes: &[Node], break_leaves: bool) -> bool {
-    if !break_leaves && breaks_out(nodes) {
-        return false;
-    }
-    match nodes.last() {
-        Some(Node::Stmt(stmt)) => matches!(
-            stmt,
-            Stmt::Ret { .. }
-                | Stmt::Br { .. }
-                | Stmt::BrIndirect { .. }
-                | Stmt::Switch { .. }
-                | Stmt::Trap { .. }
-                | Stmt::ExceptionReturn { .. }
-        ),
-        Some(Node::Continue { .. }) => true,
-        Some(Node::Break { .. }) => break_leaves,
-        Some(Node::Forever { body }) => !breaks_out(body),
-        Some(Node::If { then, els, .. }) => ends(then, break_leaves) && ends(els, break_leaves),
-        Some(Node::Switch {
-            arms,
-            default: Some(default),
-            ..
-        }) => arms.iter().all(|(_, body)| ends(body, false)) && ends(default, false),
-        _ => false,
-    }
-}
-
-pub(crate) fn collect_targets(nodes: &[Node], used: &mut rustc_hash::FxHashSet<u64>) {
-    for node in nodes {
-        match node {
-            Node::Stmt(Stmt::Brif { target, .. }) | Node::Stmt(Stmt::BrifFlags { target, .. }) => {
-                used.insert(*target);
-            }
-            Node::Stmt(Stmt::Br {
-                target: Some(target),
-                ..
-            }) => {
-                used.insert(*target);
-            }
-            Node::Stmt(Stmt::Switch { cases, default, .. }) => {
-                for (_, target) in cases {
-                    used.insert(*target);
-                }
-                if let Some(target) = default {
-                    used.insert(*target);
-                }
-            }
-            Node::If { then, els, .. } => {
-                collect_targets(then, used);
-                collect_targets(els, used);
-            }
-            Node::DoWhile { body, .. } | Node::Forever { body } => collect_targets(body, used),
-            Node::Switch { arms, default, .. } => {
-                for (_, body) in arms {
-                    collect_targets(body, used);
-                }
-                if let Some(body) = default {
-                    collect_targets(body, used);
-                }
-            }
-            Node::While { prefix, body, .. } => {
-                collect_targets(prefix, used);
-                collect_targets(body, used);
-            }
-            _ => {}
-        }
-    }
-}
-
 pub(crate) fn prune_labels(nodes: &mut Vec<Node>, used: &rustc_hash::FxHashSet<u64>) {
     nodes.retain(|node| match node {
         Node::Label(address) => used.contains(address),
         _ => true,
     });
     for node in nodes.iter_mut() {
-        for child in children_mut(node) {
+        for child in node.bodies_mut() {
             prune_labels(child, used);
         }
     }
-}
-
-pub(super) fn children(node: &Node) -> impl IntoIterator<Item = &Vec<Node>> {
-    type Arms = [(Vec<i64>, Vec<Node>)];
-    let (bodies, arms, default): (_, &Arms, _) = match node {
-        Node::If { then, els, .. } => ([Some(then), Some(els)], &[], None),
-        Node::DoWhile { body, .. } | Node::Forever { body } => ([Some(body), None], &[], None),
-        Node::While { prefix, body, .. } => ([Some(prefix), Some(body)], &[], None),
-        Node::Switch { arms, default, .. } => ([None, None], arms, default.as_ref()),
-        Node::Stmt(_) | Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => {
-            ([None, None], &[], None)
-        }
-    };
-    bodies
-        .into_iter()
-        .flatten()
-        .chain(arms.iter().map(|(_, body)| body))
-        .chain(default)
-}
-
-pub(in crate::render) fn children_mut(node: &mut Node) -> impl IntoIterator<Item = &mut Vec<Node>> {
-    type Arms = [(Vec<i64>, Vec<Node>)];
-    let (bodies, arms, default): (_, &mut Arms, _) = match node {
-        Node::If { then, els, .. } => ([Some(then), Some(els)], &mut [], None),
-        Node::DoWhile { body, .. } | Node::Forever { body } => ([Some(body), None], &mut [], None),
-        Node::While { prefix, body, .. } => ([Some(prefix), Some(body)], &mut [], None),
-        Node::Switch { arms, default, .. } => ([None, None], arms, default.as_mut()),
-        Node::Stmt(_) | Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => {
-            ([None, None], &mut [], None)
-        }
-    };
-    bodies
-        .into_iter()
-        .flatten()
-        .chain(arms.iter_mut().map(|(_, body)| body))
-        .chain(default)
 }
 
 /// After a test that leaves unless `n >= 1`, `i = 0; do { ...; i += 1; } while (i != n);`
@@ -771,16 +671,15 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
             ..
         } = &nodes[index]
             && els.is_empty()
-            && ends(then, false)
+            && leaves(then)
             && let Some(limit) = below_one(cond, lhs, rhs)
         {
             known.insert(limit);
         }
-        for child in children_mut(&mut nodes[index]) {
+        for child in nodes[index].bodies_mut() {
             let mut inner = rustc_hash::FxHashSet::default();
             if !known.is_empty() {
-                let mut written = rustc_hash::FxHashSet::default();
-                writes_in(child, &mut written);
+                let written = writes(child);
                 inner.extend(known.iter().filter(|register| !written.contains(register)));
             }
             invert_loops(child, &inner);
@@ -801,7 +700,14 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
             index += 1;
             continue;
         };
-        let Some((Node::Stmt(Stmt::Assign { dest, value, .. }), rest)) = body.split_last() else {
+        let Some((
+            Node::Stmt(Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            }),
+            rest,
+        )) = body.split_last()
+        else {
             index += 1;
             continue;
         };
@@ -821,8 +727,7 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
             index += 1;
             continue;
         }
-        let mut written = rustc_hash::FxHashSet::default();
-        writes_in(rest, &mut written);
+        let written = writes(rest);
         if written.contains(&counter) || written.contains(&limit) {
             index += 1;
             continue;
@@ -831,13 +736,25 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
         let reversed_nodes = nodes[..index].iter().enumerate().rev();
         for (at, before) in reversed_nodes {
             match before {
-                Node::Stmt(Stmt::Assign { dest, value, .. }) if dest.index == counter => {
+                Node::Stmt(Stmt {
+                    kind: StmtKind::Assign { dest, value, .. },
+                    ..
+                }) if dest.index == counter => {
                     if matches!(value, Expr::Const(0)) {
                         start = Some(at);
                     }
                     break;
                 }
-                Node::Stmt(stmt @ (Stmt::Assign { .. } | Stmt::Store { .. })) => {
+                Node::Stmt(
+                    stmt @ (Stmt {
+                        kind: StmtKind::Assign { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Store { .. },
+                        ..
+                    }),
+                ) => {
                     let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
                     if writes.contains(&counter) || reads.contains(&counter) {
                         break;
@@ -877,19 +794,6 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<u16>) {
     }
 }
 
-fn writes_in(nodes: &[Node], out: &mut rustc_hash::FxHashSet<u16>) {
-    for node in nodes {
-        if let Node::Stmt(stmt) = node {
-            vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                out.insert(register);
-            });
-        }
-        for child in children(node) {
-            writes_in(child, out);
-        }
-    }
-}
-
 /// Drops a jump to the label that comes next anyway: at the end of a
 /// sequence, or of an `if` branch, that the label follows.
 pub(crate) fn drop_jumps_to_next(nodes: &mut Vec<Node>, follow: Option<u64>) {
@@ -901,9 +805,9 @@ pub(crate) fn drop_jumps_to_next(nodes: &mut Vec<Node>, follow: Option<u64>) {
             None => follow,
         };
         match &mut nodes[index] {
-            Node::Stmt(Stmt::Br {
-                target: Some(target),
+            Node::Stmt(Stmt {
                 at,
+                kind: StmtKind::Br { target },
             }) if Some(*target) == next => {
                 nodes.remove(index);
                 continue;
@@ -912,20 +816,11 @@ pub(crate) fn drop_jumps_to_next(nodes: &mut Vec<Node>, follow: Option<u64>) {
                 drop_jumps_to_next(then, next);
                 drop_jumps_to_next(els, next);
             }
-            Node::DoWhile { body, .. } | Node::Forever { body } => drop_jumps_to_next(body, None),
-            Node::While { prefix, body, .. } => {
-                drop_jumps_to_next(prefix, None);
-                drop_jumps_to_next(body, None);
-            }
-            Node::Switch { arms, default, .. } => {
-                for (_, body) in arms {
-                    drop_jumps_to_next(body, None);
-                }
-                if let Some(body) = default {
+            node => {
+                for body in node.bodies_mut() {
                     drop_jumps_to_next(body, None);
                 }
             }
-            _ => {}
         }
         index += 1;
     }
@@ -937,7 +832,7 @@ pub(crate) fn drop_jumps_to_next(nodes: &mut Vec<Node>, follow: Option<u64>) {
 /// through, reads `if (!c) { b; } x;`. Code with a label stays where gotos reach it.
 pub(super) fn hoist_shared_tails(nodes: &mut Vec<Node>) {
     for node in nodes.iter_mut() {
-        for child in children_mut(node) {
+        for child in node.bodies_mut() {
             hoist_shared_tails(child);
         }
     }
@@ -951,15 +846,15 @@ pub(super) fn hoist_shared_tails(nodes: &mut Vec<Node>) {
             .iter()
             .rev()
             .zip(els.iter().rev())
-            .take_while(|(one, other)| one == other && !has_label(one))
+            .take_while(|(one, other)| one == other && !has_label(std::slice::from_ref(one)))
             .count();
         let after = nodes.len().saturating_sub(then.len());
         let repeated = els.is_empty()
             && !then.is_empty()
             && after > at + 1
-            && ends(then, true)
+            && ends(then)
             && nodes[after..] == then[..]
-            && !nodes[at + 1..].iter().any(has_label);
+            && !has_label(&nodes[at + 1..]);
         let Node::If {
             cond, then, els, ..
         } = &mut nodes[at]
@@ -985,10 +880,6 @@ pub(super) fn hoist_shared_tails(nodes: &mut Vec<Node>) {
             at += 1;
         }
     }
-}
-
-fn has_label(node: &Node) -> bool {
-    matches!(node, Node::Label(_)) || children(node).into_iter().flatten().any(has_label)
 }
 
 #[cfg(test)]

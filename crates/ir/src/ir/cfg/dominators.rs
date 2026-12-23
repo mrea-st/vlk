@@ -101,19 +101,17 @@ impl Dominators {
     }
 }
 
-fn immediate_dominators(
-    successors: &[Vec<usize>],
-    predecessors: &[Vec<usize>],
-) -> Vec<Option<usize>> {
-    let count = successors.len();
-    let mut order = Vec::with_capacity(count);
-    if count == 0 {
-        return Vec::new();
+/// The blocks the entry reaches, each before those it leads to but where the
+/// edge closes a loop.
+pub(super) fn reverse_postorder(successors: &[Vec<usize>]) -> Vec<usize> {
+    let mut order = Vec::with_capacity(successors.len());
+    let mut visited = vec![false; successors.len()];
+    // An explicit stack, so deep graphs do not overflow.
+    let mut stack = Vec::new();
+    if let Some(entry) = visited.first_mut() {
+        *entry = true;
+        stack.push((0usize, 0usize));
     }
-    // Postorder by an explicit stack, so deep graphs do not overflow.
-    let mut visited = vec![false; count];
-    let mut stack = vec![(0usize, 0usize)];
-    visited[0] = true;
     while let Some((block, next)) = stack.last_mut() {
         if let Some(successor) = successors[*block].get(*next).copied() {
             *next += 1;
@@ -127,6 +125,18 @@ fn immediate_dominators(
         }
     }
     order.reverse();
+    order
+}
+
+fn immediate_dominators(
+    successors: &[Vec<usize>],
+    predecessors: &[Vec<usize>],
+) -> Vec<Option<usize>> {
+    let count = successors.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let order = reverse_postorder(successors);
     let mut position = vec![usize::MAX; count];
     for (index, block) in order.iter().enumerate() {
         position[*block] = index;

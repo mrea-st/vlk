@@ -5,7 +5,7 @@
 use super::decode::{Compare, Extreme, FloatChoice, Instruction, Op};
 use super::steps::written_float;
 use super::{HELD, Lifter, SWAPPED, Step, WORD, apply, low, precision, sign_extend, text};
-use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt, StmtKind};
 use vlk_types::types::Precision;
 
 fn choose(test: Expr, then: Expr, els: Expr) -> Expr {
@@ -466,12 +466,14 @@ impl Lifter<'_> {
         if link {
             self.write(31, Expr::constant(next));
         }
-        self.out.stmts.push(Stmt::Brif {
-            cond: if link { cond.invert() } else { cond },
-            lhs,
-            rhs,
-            target: if link { next } else { target },
+        self.out.stmts.push(Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: if link { cond.invert() } else { cond },
+                lhs,
+                rhs,
+                target: if link { next } else { target },
+            },
         });
         true
     }
@@ -497,7 +499,10 @@ impl Lifter<'_> {
                 true
             }
             (false, None) => {
-                self.out.stmts.push(Stmt::Br { target, at: None });
+                match target {
+                    Some(target) => self.out.stmts.push(Stmt::branch(target)),
+                    None => self.unsupported(instruction, pc, None),
+                }
                 true
             }
         }
@@ -528,17 +533,11 @@ impl Lifter<'_> {
             return false;
         }
         if imm == 0 && rt == 31 {
-            self.out.stmts.push(Stmt::Ret {
-                value: self.returned(),
-                at: None,
-            });
+            self.out.stmts.push(Stmt::ret(self.returned()));
         } else if imm == 0 && rt == 25 {
             self.tail_call(through);
         } else {
-            self.out.stmts.push(Stmt::BrIndirect {
-                target: through,
-                at: None,
-            });
+            self.out.stmts.push(Stmt::jump(through));
         }
         true
     }
@@ -562,12 +561,14 @@ impl Lifter<'_> {
             tested
         };
         self.delay_slot(step, pc);
-        self.out.stmts.push(Stmt::Brif {
-            cond: if set { Cond::Ne } else { Cond::Eq },
-            lhs,
-            rhs: Expr::constant(0),
-            target,
+        self.out.stmts.push(Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: if set { Cond::Ne } else { Cond::Eq },
+                lhs,
+                rhs: Expr::constant(0),
+                target,
+            },
         });
     }
 }

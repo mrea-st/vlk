@@ -24,10 +24,8 @@ impl State {
         if !section.read_only {
             return Ok(None);
         }
-        let maximum = match self.extreme(address, &self.constraints, /* maximum */ true) {
-            Ok(Some(maximum)) => maximum,
-            Ok(None) => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(maximum) = self.extreme(address, &self.constraints, /* maximum */ true)? else {
+            return Ok(None);
         };
         let Some(span) = maximum.checked_sub(minimum).filter(|span| *span < 256) else {
             return Ok(None);
@@ -46,10 +44,7 @@ impl State {
         let mut entries = Vec::new();
         for offset in 0..=span {
             let at = minimum + offset;
-            let bytes = match self.read_memory(binary, at, usize::from(width)) {
-                Ok(bytes) => bytes,
-                Err(error) => return Err(error),
-            };
+            let bytes = self.read_memory(binary, at, usize::from(width))?;
             let mut value = 0u64;
             for (index, byte) in bytes.iter().enumerate() {
                 let Some(byte) = byte.concrete else {

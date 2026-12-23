@@ -1,3 +1,5 @@
+use crate::render::int::Printed;
+
 use super::{CType, Expr, FxHashMap, Isa, Member, Memo, Precision, reg_name};
 
 #[derive(Clone, Copy, Debug)]
@@ -12,14 +14,6 @@ pub(crate) struct Declared {
     pub(crate) truth: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::render) struct ParameterRead {
-    pub(in crate::render) name: String,
-    pub(in crate::render) size: u8,
-    pub(in crate::render) shift: u32,
-    pub(in crate::render) signed: bool,
-}
-
 pub(crate) struct Ctx<'a> {
     pub(in crate::render) inline_functions: std::cell::RefCell<Vec<super::super::InlineFunction>>,
     pub(in crate::render) ir: &'a vlk_ir::ir::FunctionIr,
@@ -30,6 +24,8 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) virtual_tables: super::super::virtual_calls::Tables,
     pub(in crate::render) block_addresses: rustc_hash::FxHashSet<u64>,
     pub(in crate::render) jump_provider: String,
+    /// Tells whether a condition holds whose flags no instruction read here sets.
+    pub(in crate::render) condition_provider: String,
     pub(in crate::render) isa: Isa,
     /// How many values the function returns in one structure, when more
     /// than one.
@@ -43,19 +39,8 @@ pub(crate) struct Ctx<'a> {
         std::collections::BTreeMap<u64, vlk_types::types::DeclaredSignature>,
     pub(in crate::render) landing_pads: FxHashMap<u64, Vec<(u64, u64)>>,
     pub(in crate::render) strings: FxHashMap<u64, String>,
-    /// Rendered stack address to local name, computed once per function so a
-    /// load and its store share a name even after the stack pointer moves.
-    pub(in crate::render) slots: FxHashMap<String, String>,
-    /// Byte addresses proven to fit a scalar stack parameter at this access width.
-    pub(in crate::render) parameter_addresses: FxHashMap<(String, u8), String>,
-    pub(in crate::render) parameter_reads: FxHashMap<(String, u8), ParameterRead>,
-    /// Rendered stack address within a wider local to that address as bytes
-    /// into the local.
-    pub(in crate::render) local_parts: FxHashMap<String, String>,
-    pub(in crate::render) frame_bounds: FxHashMap<String, String>,
+    pub(in crate::render) places: super::super::places::Places,
     pub(in crate::render) call_returns_used: std::cell::RefCell<FxHashMap<String, bool>>,
-    /// Frame addresses within one declared object, with their remaining byte extent.
-    pub(in crate::render) transfer_addresses: FxHashMap<String, (String, u64)>,
     pub(in crate::render) frame_origins: FxHashMap<u16, i64>,
     /// Variables declared `uintptr_t` though they hold 32-bit addresses.
     pub(in crate::render) address_locals: rustc_hash::FxHashSet<u16>,
@@ -113,9 +98,9 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) returned: Option<Declared>,
     /// The pointer type each named register is declared with, as a cast
     /// names it, and the function's return type when it is a pointer.
-    pub(in crate::render) pointer_types: FxHashMap<u16, String>,
-    pub(in crate::render) local_pointer_types: FxHashMap<String, String>,
-    pub(in crate::render) return_pointer_type: Option<String>,
+    pub(in crate::render) pointer_types: FxHashMap<u16, CType>,
+    pub(in crate::render) local_pointer_types: FxHashMap<String, CType>,
+    pub(in crate::render) return_pointer_type: Option<CType>,
     /// The function's return type as C writes it.
     pub(in crate::render) return_type: String,
     pub(in crate::render) declared: FxHashMap<u16, Declared>,
@@ -132,7 +117,7 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) taken: std::cell::RefCell<std::collections::BTreeSet<String>>,
     pub(in crate::render) memo: Memo,
     /// A call printed where the variable it is assigned to is read.
-    pub(in crate::render) fused: std::cell::RefCell<Option<(u16, super::super::calls::Captured)>>,
+    pub(in crate::render) fused: std::cell::RefCell<Option<(u16, Printed)>>,
 }
 
 impl Ctx<'_> {

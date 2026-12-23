@@ -307,7 +307,7 @@ fn swapped_and_inverted_comparisons_agree() {
     let cond: Cond = kani::any();
     let (x, y): (u64, u64) = kani::any();
     let bits = any_bits();
-    if let Some(other) = swapped(cond) {
+    if let Some(other) = cond.swap() {
         assert_eq!(holds(other, y, x, bits), holds(cond, x, y, bits));
     }
     assert_eq!(holds(cond.invert(), x, y, bits), !holds(cond, x, y, bits));

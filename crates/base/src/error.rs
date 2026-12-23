@@ -12,6 +12,8 @@ pub enum Error {
     #[error("memory query: {0}")]
     Memory(String),
 
+    #[error("{0}")]
+    Number(String),
     #[error("emulation: {0}")]
     Emulation(String),
     #[error("{0}")]

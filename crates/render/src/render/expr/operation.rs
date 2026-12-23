@@ -1,12 +1,11 @@
 use super::memory::copied_load;
-use super::{
-    Ctx, binary, integral, operand, precedence, print, render_expr, signed_constant, type_of,
-};
+use super::{Ctx, binary, integral, print, signed_constant, type_of};
+use crate::render::float_conversions::rounding_function;
 use crate::render::globals::View;
 use crate::render::int::{ALL, Int, Printed, Range};
 use crate::render::locals::part_of;
 use crate::render::naming::{global_pointer, member_access};
-use vlk_ir::ir::{BinOp, Expr, Operation, Rounding};
+use vlk_ir::ir::{BinOp, Expr, Operation};
 use vlk_types::types::Precision;
 
 pub(super) fn unmasked_float(expr: &Expr, precision: Precision) -> Option<&Expr> {
@@ -27,8 +26,7 @@ pub(super) fn unmasked_float(expr: &Expr, precision: Precision) -> Option<&Expr>
     .then_some(lhs.as_ref())
 }
 
-/// An argument of a floating-point operation: a constant reads as the
-/// number its bits hold.
+/// The text of [`float`] as an operand of an operator with binding strength `parent`.
 pub(crate) fn float_operand(
     expr: &Expr,
     precision: Precision,
@@ -36,72 +34,60 @@ pub(crate) fn float_operand(
     parent: u8,
     right: bool,
 ) -> String {
-    if let Some(value) = unmasked_float(expr, precision) {
-        return float_operand(value, precision, ctx, parent, right);
-    }
+    float(expr, precision, ctx).within(parent, right).text
+}
+
+/// `expr` as a float of `precision`: a constant reads as the number its bits hold.
+fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed {
+    let value = |text, precedence| Printed::float(text, precision, precedence);
+    let expr = unmasked_float(expr, precision).unwrap_or(expr);
     match expr {
         Expr::Const(bits) => {
-            let value = match precision {
+            let number = match precision {
                 Precision::Double => f64::from_bits(*bits),
                 Precision::Single => f64::from(f32::from_bits(*bits as u32)),
             };
-            if !value.is_finite() {
+            if !number.is_finite() {
                 return bits_to_float(print(expr, ctx, 64), precision);
             }
-            let text = if value == value.trunc() && value.abs() < 1e15 {
-                format!("{value:.1}")
+            let text = if number == number.trunc() && number.abs() < 1e15 {
+                format!("{number:.1}{}", precision.suffix())
             } else {
-                format!("{value:e}")
+                format!("{number:e}{}", precision.suffix())
             };
-            if precision == Precision::Single {
-                format!("{text}f")
-            } else {
-                text
-            }
+            value(text, 13)
         }
         Expr::Reg { index, width }
-            if ctx
-                .readonly_floats
-                .get(index)
-                .is_some_and(|(_, known)| *known == precision)
-                && *width >= precision.bits() =>
+            if *width >= precision.bits()
+                && let Some((text, known)) = ctx.readonly_floats.get(index)
+                && *known == precision =>
         {
-            ctx.readonly_floats[index].0.clone()
+            value(text.clone(), 13)
         }
-        // A register, or its low half, holds the float itself; so does a
-        // variable of an integer type, which C would otherwise convert.
         Expr::Reg { index, width }
-            if (ctx.bit_values()
-                || ctx
-                    .declared
-                    .get(index)
-                    .is_some_and(|declared| declared.integer))
-                && (ctx.floats.get(index) != Some(&precision)
-                    || u32::from(*width) < u32::from(precision.bits())) =>
+            if *width >= precision.bits() && ctx.floats.get(index) == Some(&precision) =>
         {
-            let bits = print(&Expr::reg(*index, *width), ctx, 64);
-            bits_to_float(bits, precision)
+            value(ctx.register(*index, 64), 13)
         }
-        Expr::Reg { index, .. } => ctx.register(*index, 64),
-        Expr::Apply { op, args }
-            if ctx.bit_values() && op.result_precision() == Some(precision) =>
-        {
-            Printed::opaque(render_operation(*op, args, ctx), precedence(expr))
-                .within(parent, right)
-                .text
+        Expr::Apply { op, args } if op.result_precision() == Some(precision) => {
+            operation(*op, args, ctx)
         }
+        Expr::Apply {
+            op: Operation::Undefined,
+            args,
+        } => operation(Operation::Undefined, args, ctx),
+        // A single in a wider register: the bits above it are no part of it.
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(lhs.as_ref(), Expr::Reg { .. })
-            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
-            && (precision == Precision::Single || !ctx.bit_values()) =>
+        } if precision == Precision::Single
+            && matches!(lhs.as_ref(), Expr::Reg { .. })
+            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) =>
         {
-            float_operand(lhs, precision, ctx, parent, right)
+            float(lhs, precision, ctx)
         }
-        // A single in a wider register with the bits above it set, as
-        // RISC-V keeps one: those bits are no part of the single.
+        // RISC-V sets them.
         Expr::Bin {
             op: BinOp::Or,
             lhs,
@@ -109,86 +95,94 @@ pub(crate) fn float_operand(
         } if precision == Precision::Single
             && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff_0000_0000)) =>
         {
-            float_operand(lhs, precision, ctx, parent, right)
+            float(lhs, precision, ctx)
         }
         // Memory read as a float names the float type.
         Expr::Load { addr, width, .. } if u32::from(*width) * 8 == u32::from(precision.bits()) => {
-            let float_type = match precision {
-                Precision::Single => "float",
-                Precision::Double => "double",
-            };
-            let unmasked = super::memory::unmasked_object_address(addr, ctx);
-            let addr = unmasked.as_ref();
-            if let Some(member) = member_access(addr, *width, ctx)
-                && member.precision() == Some(precision)
-            {
-                return member.text;
-            }
-            if let Some(bits) = copied_load(addr, *width, ctx) {
-                return bits_to_float(Printed::opaque(bits, 12), precision);
-            }
-            let view = View::Float(precision);
-            if let Some(indexed) = crate::render::naming::array_access_as(addr, *width, view, ctx)
-                .or_else(|| crate::render::naming::flat_array_access_as(addr, *width, view, ctx))
-            {
-                return indexed;
-            }
-            let address = render_expr(addr, ctx);
-            match ctx.slots.get(&address) {
-                Some(name) if ctx.local_floats.get(name) == Some(&precision) => name.clone(),
-                Some(name) => format!("*({float_type} *)&({name})"),
-                None => match global_pointer(addr, view, ctx) {
-                    Some(name) => format!("*{name}"),
-                    None => super::dereferenced(float_type, addr, ctx),
-                },
-            }
+            loaded(addr, *width, precision, ctx)
         }
-        _ if ctx.bit_values() => bits_to_float(print(expr, ctx, 64), precision),
         Expr::Select {
             cond,
             lhs,
             rhs,
             then,
             els,
-        } => format!(
-            "({} ? {} : {})",
-            super::condition(*cond, lhs, rhs, ctx),
-            float_operand(then, precision, ctx, 1, false),
-            float_operand(els, precision, ctx, 1, true)
-        ),
-        // Only a floating-point operation gives C a float; the bits of any
-        // other value, as of a vector operation, are read as one.
-        Expr::Apply { op, .. }
-            if op.result_precision().is_some() || *op == Operation::Undefined =>
+        } if [then, els]
+            .into_iter()
+            .any(|arm| is_float(arm, precision, ctx)) =>
         {
-            operand(expr, ctx, parent, right)
+            value(
+                format!(
+                    "({} ? {} : {})",
+                    super::condition(*cond, lhs, rhs, ctx),
+                    float_operand(then, precision, ctx, 1, false),
+                    float_operand(els, precision, ctx, 1, true)
+                ),
+                13,
+            )
         }
+        // Of any other value, as of an integer variable, C would convert the number.
         _ => bits_to_float(print(expr, ctx, 64), precision),
     }
 }
 
-pub(in crate::render) fn bits_to_float(bits: Printed, precision: Precision) -> String {
-    let (float, integer) = match precision {
-        Precision::Single => ("float", "uint32_t"),
-        Precision::Double => ("double", "uint64_t"),
-    };
-    let bits = bits.address_integer().text;
-    format!("((union {{ {integer} bits; {float} value; }}){{ .bits = {bits} }}).value")
+/// Whether C has a float of `precision` for `expr`, not its bits.
+fn is_float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> bool {
+    match unmasked_float(expr, precision).unwrap_or(expr) {
+        Expr::Reg { index, width } => {
+            *width >= precision.bits() && ctx.floats.get(index) == Some(&precision)
+        }
+        Expr::Load { width, .. } => u32::from(*width) * 8 == u32::from(precision.bits()),
+        Expr::Apply { op, .. } => op.result_precision() == Some(precision),
+        Expr::Select { then, els, .. } => {
+            is_float(then, precision, ctx) || is_float(els, precision, ctx)
+        }
+        _ => false,
+    }
 }
 
-fn rounding_function(rounding: Rounding) -> &'static str {
-    match rounding {
-        Rounding::TowardZero => "trunc",
-        Rounding::NearestEven => "rint",
-        Rounding::NearestAway => "round",
-        Rounding::Down => "floor",
-        Rounding::Up => "ceil",
+fn loaded(addr: &Expr, width: u8, precision: Precision, ctx: &Ctx<'_>) -> Printed {
+    let value = |text, precedence| Printed::float(text, precision, precedence);
+    let unmasked = super::memory::unmasked_object_address(addr, ctx);
+    let addr = unmasked.as_ref();
+    if let Some(member) = member_access(addr, width, ctx)
+        && member.precision() == Some(precision)
+    {
+        return value(member.text, 13);
     }
+    if let Some(bits) = copied_load(addr, width, ctx) {
+        return bits_to_float(Printed::opaque(bits, 12), precision);
+    }
+    let view = View::Float(precision);
+    if let Some(indexed) = crate::render::naming::array_access_as(addr, width, view, ctx)
+        .or_else(|| crate::render::naming::flat_array_access_as(addr, width, view, ctx))
+    {
+        return value(indexed, 13);
+    }
+    let ty = precision.name();
+    match ctx.named_at(addr) {
+        Some(name) if ctx.local_floats.get(name) == Some(&precision) => value(name.clone(), 13),
+        Some(name) => value(format!("*({ty} *)&{name}"), 12),
+        None => match global_pointer(addr, view, ctx) {
+            Some(name) => value(format!("*{name}"), 12),
+            None => value(super::dereferenced(ty, addr, ctx), 12),
+        },
+    }
+}
+
+pub(in crate::render) fn bits_to_float(bits: Printed, precision: Precision) -> Printed {
+    let (float, integer) = (precision.name(), type_of(precision.bits() / 8, false));
+    let bits = bits.address_integer().text;
+    Printed::float(
+        format!("((union {{ {integer} bits; {float} value; }}){{ .bits = {bits} }}).value"),
+        precision,
+        13,
+    )
 }
 
 /// A cast where the input is known to round into the integer type, and
 /// otherwise a call of the helper defining every other input's result.
-fn float_to_int(op: Operation, value: &Expr, ctx: &Ctx<'_>) -> (String, u8) {
+fn float_to_int(op: Operation, value: &Expr, ctx: &Ctx<'_>) -> Printed {
     let Operation::FloatToInt {
         signed,
         bits,
@@ -199,28 +193,29 @@ fn float_to_int(op: Operation, value: &Expr, ctx: &Ctx<'_>) -> (String, u8) {
     else {
         unreachable!("a float-to-integer conversion");
     };
-    if !super::conversion::representable(value, op, ctx) {
+    let (text, precedence) = if !super::conversion::representable(value, op, ctx) {
         let name = crate::render::float_conversions::name(op).expect("a conversion helper");
-        return (
-            format!("{name}({})", float_operand(value, from, ctx, 1, false)),
-            13,
-        );
-    }
-    let ty = type_of(bits / 8, signed);
-    let text = if rounding == Rounding::TowardZero {
-        format!("({ty}){}", float_operand(value, from, ctx, 12, false))
+        (format!("{name}({})", float(value, from, ctx).text), 13)
     } else {
-        format!(
-            "({ty}){}{}({})",
-            rounding_function(rounding),
-            if from == Precision::Single { "f" } else { "" },
-            float_operand(value, from, ctx, 1, false)
-        )
+        let ty = type_of(bits / 8, signed);
+        let operand = match rounding_function(rounding) {
+            None => float_operand(value, from, ctx, 12, false),
+            Some(function) => format!(
+                "{function}{}({})",
+                from.suffix(),
+                float(value, from, ctx).text
+            ),
+        };
+        (format!("({ty}){operand}"), 12)
     };
-    (text, 12)
+    let bits = u32::from(bits);
+    // The IR holds a narrower result with zeros above it, where C extends a
+    // signed one with its sign.
+    let exact = if signed && bits < 64 { bits } else { ALL };
+    Printed::new(text, Int::promoted(bits, signed), exact, precedence)
 }
 
-fn zero_count(name: &str, bits: u8, value: &Expr, ctx: &Ctx<'_>) -> String {
+fn zero_count(name: &str, bits: u8, value: &Expr, ctx: &Ctx<'_>) -> Printed {
     let width = u32::from(bits);
     let value = integral(value, ctx, width);
     let value = if bits < 32 {
@@ -228,10 +223,15 @@ fn zero_count(name: &str, bits: u8, value: &Expr, ctx: &Ctx<'_>) -> String {
     } else {
         value.cast(width, /* signed */ false, width).text
     };
-    format!("__builtin_{name}g({value}, {bits})")
+    bit_count(format!("__builtin_{name}g({value}, {bits})"))
 }
 
-pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> String {
+fn bit_count(text: String) -> Printed {
+    Printed::new(text, Int::INT, ALL, 13).ranging(Range::Unsigned(7))
+}
+
+/// `op` applied to `args`.
+pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
     let infix = |precision, symbol: &str, strength| {
         let mut operands = [
             float_operand(&args[0], precision, ctx, strength, false),
@@ -240,102 +240,95 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
         if precision == Precision::Double {
             // Keep one double operand so C performs the operation in double.
             for index in 0..2 {
-                if double_operand(&args[1 - index], ctx)
-                    && let Some(value) = implicit_double(&args[index], ctx, strength, index == 1)
+                let other = &args[1 - index];
+                if (matches!(other, Expr::Const(_)) || is_float(other, precision, ctx))
+                    && let Some(value) = implicit_conversion(&args[index], precision, ctx)
                 {
-                    operands[index] = value;
+                    operands[index] = value.within(strength, index == 1).text;
                     break;
                 }
             }
         }
         format!("{} {symbol} {}", operands[0], operands[1])
     };
+    let float_infix = |p, symbol, strength| Printed::float(infix(p, symbol, strength), p, strength);
+    let comparison = |text, strength| Printed::new(text, Int::INT, ALL, strength);
     let call = |name: &str, precision: Option<Precision>| {
         let parts: Vec<String> = args
             .iter()
             .map(|arg| match precision {
-                Some(precision) => float_operand(arg, precision, ctx, 1, false),
+                Some(precision) => float(arg, precision, ctx).text,
                 None => integral(arg, ctx, 64).text,
             })
             .collect();
         format!("{name}({})", parts.join(", "))
     };
-    let suffix = |precision| {
-        if precision == Precision::Single {
-            "f"
-        } else {
-            ""
-        }
+    let function = |name: &str, p: Precision| {
+        Printed::float(call(&format!("{name}{}", p.suffix()), Some(p)), p, 13)
     };
-    let float_type = |precision| match precision {
-        Precision::Single => "float",
-        Precision::Double => "double",
+    let cast = |to: Precision, operand: String| {
+        Printed::float(format!("({}){operand}", to.name()), to, 12)
     };
-    let builtin = |name: &str, bits: u8| {
-        let width = if bits == 64 { "ll" } else { "" };
-        format!(
-            "__builtin_{name}{width}({})",
-            integral(&args[0], ctx, u32::from(bits)).text
-        )
-    };
+    let helper =
+        |precision| Printed::opaque(call(&super::super::vector_helpers::name(op), precision), 13);
     match op {
-        Operation::FloatAdd(p) => infix(p, "+", 10),
-        Operation::FloatSub(p) => infix(p, "-", 10),
-        Operation::FloatMul(p) => infix(p, "*", 11),
-        Operation::FloatDiv(p) => infix(p, "/", 11),
-        Operation::FloatEqual(p) => infix(p, "==", 7),
-        Operation::FloatLess(p) => infix(p, "<", 8),
-        Operation::FloatLessEqual(p) => infix(p, "<=", 8),
-        Operation::FloatUnordered(p) => call("isunordered", Some(p)),
-        Operation::FloatSqrt(p) => call(&format!("sqrt{}", suffix(p)), Some(p)),
-        Operation::FloatAbs(p) => call(&format!("fabs{}", suffix(p)), Some(p)),
-        Operation::FloatNegate(p) => format!("-({})", float_operand(&args[0], p, ctx, 12, false)),
-        Operation::FloatMulAdd(p) => call(&format!("fma{}", suffix(p)), Some(p)),
-        Operation::IntToFloat { signed, bits, to } => {
-            let operand = integral(&args[0], ctx, u32::from(bits));
-            // An operand already of the integer type converts as it is.
-            let typed = matches_integer_type(&operand, bits, signed);
-            if typed {
-                format!("({}){}", float_type(to), operand.within(12, false).text)
-            } else {
-                format!(
-                    "({})({}){}",
-                    float_type(to),
-                    type_of(bits / 8, signed),
-                    operand.within(12, false).text
-                )
-            }
+        Operation::FloatAdd(p) => float_infix(p, "+", 10),
+        Operation::FloatSub(p) => float_infix(p, "-", 10),
+        Operation::FloatMul(p) => float_infix(p, "*", 11),
+        Operation::FloatDiv(p) => float_infix(p, "/", 11),
+        Operation::FloatEqual(p) => comparison(infix(p, "==", 7), 7),
+        Operation::FloatLess(p) => comparison(infix(p, "<", 8), 8),
+        Operation::FloatLessEqual(p) => comparison(infix(p, "<=", 8), 8),
+        Operation::FloatUnordered(p) => comparison(call("isunordered", Some(p)), 13),
+        Operation::FloatSqrt(p) => function("sqrt", p),
+        Operation::FloatAbs(p) => function("fabs", p),
+        Operation::FloatNegate(p) => {
+            let operand = float_operand(&args[0], p, ctx, 12, false);
+            // Two signs in a row would be a decrement.
+            let text = match unmasked_float(&args[0], p).unwrap_or(&args[0]) {
+                Expr::Const(_)
+                | Expr::Apply {
+                    op: Operation::FloatNegate(_),
+                    ..
+                } => format!("-({operand})"),
+                _ => format!("-{operand}"),
+            };
+            Printed::float(text, p, 12)
         }
-        Operation::FloatToInt { .. } => float_to_int(op, &args[0], ctx).0,
-        Operation::FloatRound(p, rounding) => call(
-            &format!("{}{}", rounding_function(rounding), suffix(p)),
-            Some(p),
+        Operation::FloatMulAdd(p) => function("fma", p),
+        Operation::FloatExtreme { precision, .. } => Printed::float(
+            call(&super::super::vector_helpers::name(op), Some(precision)),
+            precision,
+            13,
         ),
-        Operation::FloatConvert { from, to } => format!(
-            "({}){}",
-            float_type(to),
-            float_operand(&args[0], from, ctx, 12, false)
-        ),
-        // A float widened to the x87 format and rounded to another precision.
-        Operation::RoundExtended(to) if let Some((from, value)) = widened(args) => format!(
-            "({}){}",
-            float_type(to),
-            float_operand(value, from, ctx, 12, false)
-        ),
-        Operation::RoundExtended(to) if let Some(name) = extended_parameter(args, ctx) => {
-            format!("({}){name}", float_type(to))
+        Operation::FloatRound(p, rounding) => {
+            function(rounding_function(rounding).unwrap_or("trunc"), p)
         }
-        Operation::RoundExtended(to)
-            if let Some(text) = super::extended::rounded(to, args, ctx) =>
-        {
-            text
-        }
-        Operation::Extended(op) => super::extended::operation(op, args, ctx),
         // C does not say whether a copy of a signalling NaN is quiet.
-        Operation::FloatQuiet(p) => float_operand(&args[0], p, ctx, 0, false),
-        Operation::ExtendSignificand(p) | Operation::ExtendTop(p) => {
-            call(&super::super::vector_helpers::name(op), Some(p))
+        Operation::FloatQuiet(p) => float(&args[0], p, ctx),
+        Operation::IntToFloat { signed, bits, to } => cast(
+            to,
+            converted_integer(&args[0], bits, signed, ctx)
+                .within(12, false)
+                .text,
+        ),
+        Operation::FloatToInt { .. } => float_to_int(op, &args[0], ctx),
+        Operation::FloatConvert { from, to } => {
+            cast(to, float_operand(&args[0], from, ctx, 12, false))
         }
+        Operation::RoundExtended(to) => match super::extended::rounded(to, args, ctx) {
+            Some(value) => value,
+            None => Printed::float(call(&super::super::vector_helpers::name(op), None), to, 13),
+        },
+        Operation::Extended(op) => super::extended::operation(op, args, ctx),
+        Operation::ExtendSignificand(p) | Operation::ExtendTop(p) => helper(Some(p)),
+        Operation::Lanes(vlk_ir::ir::LaneOp::Add, 64) if let [lhs, rhs] = args => binary(
+            BinOp::Add,
+            (integral(lhs, ctx, 64), lhs),
+            (integral(rhs, ctx, 64), rhs),
+            64,
+            ctx,
+        ),
         Operation::Lanes(..)
         | Operation::InterleaveLow(_)
         | Operation::InterleaveHigh(_)
@@ -349,63 +342,64 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
         | Operation::SumAbsoluteDifferences
         | Operation::SumLanesLong { .. }
         | Operation::Crc32 { .. }
+        | Operation::GatherBits
+        | Operation::ScatterBits
         | Operation::Permute { .. }
+        | Operation::Lookup { .. }
         | Operation::Gf2Affine(_)
         | Operation::Compress { .. }
         | Operation::LaneMask(_)
         | Operation::HalfToFloat(_)
         | Operation::FloatToHalf(_)
-        | Operation::RoundExtended(_)
-        | Operation::ReciprocalEstimate { .. } => {
-            call(&super::super::vector_helpers::name(op), None)
-        }
-        Operation::Results => call(&vlk_ir::ir::operation_name(op), None),
-        Operation::LongDouble(_)
-            if let Some((from, value)) = extended_words(args).as_ref().and_then(|x| widened(x)) =>
-        {
-            format!(
-                "(long double){}",
-                float_operand(value, from, ctx, 12, false)
-            )
-        }
-        Operation::LongDouble(_)
-            if let Some(name) = extended_parameter(args, ctx).or_else(|| {
-                extended_words(args).and_then(|words| extended_parameter(&words, ctx))
-            }) =>
-        {
-            name
-        }
-        Operation::LongDouble(_)
-            if !vlk_arch::arch::x87_registers(ctx.isa).is_empty()
-                && let Some(text) = extended_words(args)
-                    .and_then(|words| super::extended::long_double(&words, ctx)) =>
-        {
-            text
-        }
+        | Operation::ReciprocalEstimate { .. } => helper(None),
+        Operation::Results => Printed::opaque(call(&vlk_ir::ir::operation_name(op), None), 13),
         Operation::LongDouble(words) => {
+            let pair = extended_words(args);
+            if let Some(value) = pair
+                .as_ref()
+                .filter(|_| !vlk_arch::arch::x87_registers(ctx.isa).is_empty())
+                .and_then(|[significand, top]| super::extended::known(significand, top, ctx))
+            {
+                return value;
+            }
+            if let Some(name) = extended_parameter(args, ctx) {
+                return Printed::opaque(name, 13);
+            }
             let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
             let parts: Vec<String> = args
                 .iter()
                 .map(|arg| integral(arg, ctx, bits).text)
                 .collect();
-            format!(
-                "(union {{ uint{bits}_t words[{words}]; long double value; }}){{ {{ {} }} }}.value",
-                parts.join(", ")
+            Printed::opaque(
+                format!(
+                    "(union {{ uint{bits}_t words[{words}]; long double value; }}){{ {{ {} }} }}.value",
+                    parts.join(", ")
+                ),
+                13,
             )
         }
-        Operation::VaList => super::super::variadic::address(ctx),
+        Operation::VaList => Printed::opaque(super::super::variadic::address(ctx), 13),
         // Any value would do; the comment says none was meant.
-        Operation::Undefined => "0 /* undefined */".to_owned(),
+        Operation::Undefined => Printed::opaque("0 /* undefined */".to_owned(), 13),
         Operation::CountLeadingZeros(bits) => zero_count("clz", bits, &args[0], ctx),
         Operation::CountTrailingZeros(bits) => zero_count("ctz", bits, &args[0], ctx),
-        Operation::PopCount(bits) => builtin("popcount", bits),
-        Operation::ReverseBits(bits) => {
+        Operation::PopCount(bits) => {
+            let (suffix, width) = if bits == 64 { ("ll", 64) } else { ("", 32) };
+            bit_count(format!(
+                "__builtin_popcount{suffix}({})",
+                integral(&args[0], ctx, width).text
+            ))
+        }
+        Operation::ReverseBits(bits) => Printed::new(
             format!(
                 "__builtin_bitreverse{bits}({})",
                 integral(&args[0], ctx, u32::from(bits)).text
-            )
-        }
-        Operation::WideDivide { .. } => wide_division(op, args, ctx).text,
+            ),
+            Int::promoted(u32::from(bits), false),
+            ALL,
+            13,
+        ),
+        Operation::WideDivide { .. } => wide_division(op, args, ctx),
     }
 }
 
@@ -534,7 +528,7 @@ pub(super) fn extended_parameter(args: &[Expr], ctx: &Ctx<'_>) -> Option<String>
         loaded += i64::from(width);
     }
     let (addr, _, _, width) = start.filter(|_| loaded == 10)?;
-    let read = ctx.slots.get(&render_expr(addr, ctx))?;
+    let read = ctx.named_at(addr)?;
     ctx.ir
         .stack_params
         .iter()
@@ -564,149 +558,52 @@ pub(super) fn whole_load(expr: &Expr) -> Option<(&Expr, u8)> {
     }
 }
 
-fn double_operand(expr: &Expr, ctx: &Ctx<'_>) -> bool {
-    match expr {
-        Expr::Const(_) => true,
-        Expr::Reg { index, .. } => ctx.floats.get(index) == Some(&Precision::Double),
-        Expr::Load { width: 8, .. } => true,
-        Expr::Apply { op, .. } => op.result_precision() == Some(Precision::Double),
-        _ => false,
-    }
-}
-
+/// `expr` where C converts it to a float of `precision`, as an assignment does: a
+/// conversion of its own is left out.
 pub(in crate::render) fn float_assignment(
     expr: &Expr,
     precision: Precision,
     ctx: &Ctx<'_>,
-) -> String {
-    implicit_conversion(expr, precision, ctx, 0, false)
-        .unwrap_or_else(|| float_operand(expr, precision, ctx, 0, false))
+) -> Printed {
+    implicit_conversion(expr, precision, ctx).unwrap_or_else(|| float(expr, precision, ctx))
 }
 
-fn implicit_double(expr: &Expr, ctx: &Ctx<'_>, parent: u8, right: bool) -> Option<String> {
-    implicit_conversion(expr, Precision::Double, ctx, parent, right)
+/// `value` as the integer of `bits` bits a conversion to a float reads.
+fn converted_integer(value: &Expr, bits: u8, signed: bool, ctx: &Ctx<'_>) -> Printed {
+    let bits = u32::from(bits);
+    let operand = integral(value, ctx, bits);
+    if operand.ty == (Int { bits, signed }) && operand.exact >= bits {
+        operand
+    } else {
+        operand.cast(bits, signed, bits)
+    }
 }
 
-fn matches_integer_type(operand: &Printed, bits: u8, signed: bool) -> bool {
-    operand.ty
-        == Int {
-            bits: u32::from(bits),
-            signed,
-        }
-        && operand.exact >= u32::from(bits)
-}
-
-fn implicit_conversion(
-    expr: &Expr,
-    precision: Precision,
-    ctx: &Ctx<'_>,
-    parent: u8,
-    right: bool,
-) -> Option<String> {
+/// What the conversion `expr` makes to a float of `precision` converts.
+fn implicit_conversion(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Option<Printed> {
     let Expr::Apply { op, args } = expr else {
         return None;
     };
     match op {
         Operation::FloatConvert { from, to } if *to == precision => {
-            Some(float_operand(&args[0], *from, ctx, parent, right))
+            Some(float(&args[0], *from, ctx))
         }
         Operation::RoundExtended(to) if *to == precision => match widened(args) {
-            Some((from, value)) => Some(float_operand(value, from, ctx, parent, right)),
-            None => extended_parameter(args, ctx),
+            Some((from, value)) => Some(float(value, from, ctx)),
+            None => extended_parameter(args, ctx).map(|name| Printed::opaque(name, 13)),
         },
         Operation::FloatQuiet(of) if *of == precision => {
-            implicit_conversion(&args[0], precision, ctx, parent, right)
+            implicit_conversion(&args[0], precision, ctx)
         }
         Operation::IntToFloat { signed, bits, to } if *to == precision => {
-            let operand = integral(&args[0], ctx, u32::from(*bits));
-            let typed = matches_integer_type(&operand, *bits, *signed);
-            let operand = if typed {
-                operand
-            } else {
-                operand.cast(u32::from(*bits), *signed, u32::from(*bits))
-            };
-            Some(operand.within(parent, right).text)
+            Some(converted_integer(&args[0], *bits, *signed, ctx))
         }
         _ => None,
     }
 }
 
-/// `op` applied to `args`: the bit counts C has builtins for take their
-/// argument at the builtin's width.
-pub(super) fn operation(op: Operation, args: &[Expr], expr: &Expr, ctx: &Ctx<'_>) -> Printed {
-    if op == Operation::Lanes(vlk_ir::ir::LaneOp::Add, 64) && args.len() == 2 {
-        return binary(
-            BinOp::Add,
-            (integral(&args[0], ctx, 64), &args[0]),
-            (integral(&args[1], ctx, 64), &args[1]),
-            64,
-            ctx,
-        );
-    }
-    if ctx.bit_values()
-        && let Some(precision) = op.result_precision()
-    {
-        return float_bits(render_operation(op, args, ctx), precision);
-    }
-    let builtin = |name: &str, bits: u8| {
-        let (suffix, width) = if bits == 64 { ("ll", 64) } else { ("", 32) };
-        Printed::new(
-            format!(
-                "__builtin_{name}{suffix}({})",
-                integral(&args[0], ctx, width).text
-            ),
-            Int::INT,
-            ALL,
-            13,
-        )
-        .ranging(Range::Unsigned(7))
-    };
-    match op {
-        Operation::CountLeadingZeros(_) | Operation::CountTrailingZeros(_) => {
-            Printed::new(render_operation(op, args, ctx), Int::INT, ALL, 13)
-                .ranging(Range::Unsigned(7))
-        }
-        Operation::PopCount(bits) => builtin("popcount", bits),
-        Operation::ReverseBits(bits) => Printed::new(
-            format!(
-                "__builtin_bitreverse{bits}({})",
-                integral(&args[0], ctx, u32::from(bits)).text
-            ),
-            Int::promoted(u32::from(bits), false),
-            ALL,
-            13,
-        ),
-        // The IR holds a narrower result with zeros above it, where C
-        // extends a signed one with its sign.
-        Operation::FloatToInt { signed, bits, .. } => {
-            let (text, precedence) = float_to_int(op, &args[0], ctx);
-            Printed::new(
-                text,
-                Int::promoted(u32::from(bits), signed),
-                if signed && bits < 64 {
-                    u32::from(bits)
-                } else {
-                    ALL
-                },
-                precedence,
-            )
-        }
-        Operation::WideDivide { .. } => wide_division(op, args, ctx),
-        _ if is_comparison(op) => Printed::new(
-            render_operation(op, args, ctx),
-            Int::INT,
-            ALL,
-            precedence(expr),
-        ),
-        _ => Printed::opaque(render_operation(op, args, ctx), precedence(expr)),
-    }
-}
-
 pub(in crate::render) fn float_bits(value: String, precision: Precision) -> Printed {
-    let (float, integer) = match precision {
-        Precision::Single => ("float", "uint32_t"),
-        Precision::Double => ("double", "uint64_t"),
-    };
+    let (float, integer) = (precision.name(), type_of(precision.bits() / 8, false));
     Printed::new(
         format!("((union {{ {float} value; {integer} bits; }}){{ .value = {value} }}).bits"),
         Int::promoted(u32::from(precision.bits()), false),

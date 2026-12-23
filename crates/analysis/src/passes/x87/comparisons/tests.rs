@@ -4,7 +4,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::evaluate;
 use vlk_ir::ir::{
     BinOp, Cond, Expr, ExtendedOp, FunctionIr, MachineInstruction, Operation, RELATIONS, RegRef,
-    Stmt,
+    Stmt, StmtKind,
 };
 
 const ONE: [u64; 2] = [1 << 63, 0x3fff];
@@ -18,11 +18,7 @@ const WORD: u16 = 7;
 const EARLIER: u16 = 8;
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn bits(op: BinOp, value: Expr, with: u64) -> Expr {
@@ -42,22 +38,23 @@ fn tested(cond: Cond, test: Expr, against: u64) -> FunctionIr {
         Isa::I386,
         vec![
             assign(X87_STATUS, relation),
-            Stmt::Machine {
-                at: None,
-                instruction: MachineInstruction::X87Word { status: true },
-                inputs: Vec::new(),
-                outputs: vec![RegRef {
+            Stmt::machine(
+                MachineInstruction::X87Word { status: true },
+                Vec::new(),
+                vec![RegRef {
                     index: WORD,
                     width: 64,
                 }],
-            },
+            ),
             assign(STORED, word),
-            Stmt::Brif {
-                cond,
-                lhs: test,
-                rhs: Expr::constant(against),
-                target: 0,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond,
+                    lhs: test,
+                    rhs: Expr::constant(against),
+                    target: 0,
+                },
             },
         ],
     )
@@ -69,7 +66,11 @@ fn high(mask: u64) -> Expr {
 }
 
 fn branch(ir: &FunctionIr) -> (Cond, Expr, Expr) {
-    let Some(Stmt::Brif { cond, lhs, rhs, .. }) = ir.blocks[0].stmts.last() else {
+    let Some(Stmt {
+        kind: StmtKind::Brif { cond, lhs, rhs, .. },
+        ..
+    }) = ir.blocks[0].stmts.last()
+    else {
         panic!("the branch stays");
     };
     (*cond, lhs.clone(), rhs.clone())
@@ -140,7 +141,7 @@ fn the_bits_a_test_masks_away_do_not_matter() {
     let kept = bits(BinOp::And, Expr::reg(EARLIER, 64), !0xffff);
     let beside = |mask| {
         let mut ir = tested(Cond::Ne, high(mask), 0);
-        let Stmt::Assign { value, .. } = &mut ir.blocks[0].stmts[2] else {
+        let StmtKind::Assign { value, .. } = &mut ir.blocks[0].stmts[2].kind else {
             panic!("the word");
         };
         *value = Expr::bin(

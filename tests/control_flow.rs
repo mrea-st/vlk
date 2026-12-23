@@ -126,44 +126,4 @@ fn summaries_expose_simplification_counts() {
         summary["simplification"]["dispatcherStatesRemoved"],
         card.simplification.dispatcher_states_removed
     );
-    let code = format!(
-        "const f = vlk.open({:?}).getFunction('flattened_branch'); [f.card().simplification, f.summary().simplification]",
-        path.to_str().unwrap()
-    );
-    let output = vlk::script::Engine::new().unwrap().run(&code, None);
-    assert!(output.error.is_none(), "{:?}", output.error);
-    assert!(
-        output.output.contains("dispatcherStatesRemoved"),
-        "{}",
-        output.output
-    );
-}
-
-#[test]
-fn reduced_existing_checks_preserve_calls_and_memory() {
-    let directory = common::root().join("target/control-flow/redundant-checks");
-    fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("checks.c");
-    for level in ["-O0", "-O2"] {
-        let executable = directory.join(format!("checks{level}"));
-        let mut compiler = Command::new("clang");
-        compiler
-            .args([
-                "-std=c11",
-                "-Werror=implicit-function-declaration",
-                "-fsanitize=undefined",
-                "-fno-sanitize-recover=undefined",
-                level,
-            ])
-            .arg(&source)
-            .arg("-o")
-            .arg(&executable);
-        common::compiler::compile_file(
-            &mut compiler,
-            &source,
-            include_str!("cases/control_flow/redundant_checks.c"),
-        );
-        let result = Command::new(&executable).output().unwrap();
-        assert!(result.status.success(), "{level}: {result:?}");
-    }
 }

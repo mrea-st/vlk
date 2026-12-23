@@ -1,13 +1,13 @@
 use super::usable;
 use vlk_base::target::Isa;
 use vlk_ir::ir::FunctionIr;
-use vlk_types::types::{AbiProfile, CType, Definition, Member};
+use vlk_types::types::{CType, Convention, Definition, Member};
 
 #[test]
 fn a_pointer_member_takes_the_target_s_pointer_size() {
     for (isa, bytes, profile) in [
-        (Isa::Arm32, 4, AbiProfile::Aapcs32),
-        (Isa::AArch64, 8, AbiProfile::Aapcs64),
+        (Isa::Arm32, 4, Convention::Aapcs32),
+        (Isa::AArch64, 8, Convention::Aapcs64),
     ] {
         let mut ir = FunctionIr::single_block(isa, Vec::new());
         let ty = CType::Pointer(Box::new(CType::Named("char".into())));
@@ -29,7 +29,7 @@ fn a_pointer_member_takes_the_target_s_pointer_size() {
             contains: Vec::new(),
             size: 2 * bytes as u64,
             alignment: Some(bytes as u64),
-            compatible_profiles: vec![profile],
+            compatible_with: vec![profile],
         };
         assert!(usable(&ir, &definition, "pair"), "{isa:?}");
     }

@@ -39,59 +39,20 @@ fn stripped_main_is_found_in_the_cli_and_scripts() {
             .unwrap()
             .success()
     );
-    let binary = Binary::open(&executable).unwrap();
+    let mut binary = Binary::open(&executable).unwrap();
     assert!(binary.image().stripped);
     let address = binary.find("main").unwrap().addr;
-    let address = format!("0x{address:x}");
-
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("-D")
-        .arg(&executable)
-        .arg("main")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let code = String::from_utf8(output.stdout).unwrap();
+    let code = binary.decompile(address, None, None).unwrap();
     assert!(code.contains("int main(void)"), "{code}");
-    let decompiled_source = directory.join("decompiled.c");
-    fs::write(&decompiled_source, code).unwrap();
-    let decompiled_executable = directory.join("decompiled");
-    let output = Command::new("clang")
-        .arg(&decompiled_source)
-        .arg("-o")
-        .arg(&decompiled_executable)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let original_status = Command::new(&executable).status().unwrap();
-    let decompiled_status = Command::new(&decompiled_executable).status().unwrap();
-    assert_eq!(decompiled_status.code(), original_status.code());
-
-    let script = format!(
-        "vlk.open({path:?}).getFunction('main').addr",
-        path = executable.display().to_string()
-    );
-    let outcome = vlk::script::Engine::new().unwrap().run(&script, None);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    assert_eq!(outcome.output.trim(), address);
+    common::compiler::run_c("stripped-main", &code);
 }
 
 #[cfg(target_os = "macos")]
 #[test]
 fn string_arguments_recompile_with_apple_stack_varargs() {
-    let directory = common::root().join("target/output-polish");
-    fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("input.c");
-    fs::write(
-        &source,
+    let Some(mut binary) = common::compiler::object(
+        "apple-string-arguments",
+        &["--target=arm64-apple-macos11", "-O1", "-g", "-fno-builtin"],
         r#"
 extern int snprintf(char *, unsigned long, const char *, ...);
 extern char *strcpy(char *, const char *);
@@ -101,28 +62,9 @@ int format(char *dst, const char *text) {
 char *copy(char *dst) { return strcpy(dst, "copied"); }
 int main(void) { return 0; }
 "#,
-    )
-    .unwrap();
-    let object = directory.join("input.o");
-    let output = Command::new("clang")
-        .args([
-            "-target",
-            "arm64-apple-macos11",
-            "-O1",
-            "-g",
-            "-fno-builtin",
-        ])
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let mut binary = Binary::open(&object).unwrap();
+    ) else {
+        return;
+    };
     let mut functions = String::new();
     for name in ["format", "copy"] {
         let address = binary.find(name).unwrap().addr;
@@ -153,32 +95,7 @@ int main(void) {{
 }}
 "#
     );
-    fs::write(directory.join("printed.c"), &driver).unwrap();
-    for optimization in ["-O0", "-O2"] {
-        let executable = directory.join(format!("run{optimization}"));
-        let output = common::compiler::run(
-            Command::new("clang")
-                .args([
-                    optimization,
-                    "-Werror=implicit-function-declaration",
-                    "-x",
-                    "c",
-                    "-",
-                ])
-                .arg("-o")
-                .arg(&executable),
-            Some(&driver),
-        );
-        assert!(
-            output.status.success(),
-            "{}\n{driver}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            Command::new(&executable).status().unwrap().success(),
-            "{driver}"
-        );
-    }
+    common::compiler::run_c("string-arguments-recompile", &driver);
 }
 
 fn named_function(fixture: &str, name: &str) -> String {
@@ -313,27 +230,15 @@ fn a_value_returned_in_two_registers_is_a_structure_of_both() {
 /// reads and writes as its element or member.
 #[test]
 fn global_elements_and_members_are_named() {
-    let directory = common::root().join("target/global-elements");
-    fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("globals.c");
-    let object = directory.join("globals.o");
-    fs::write(
-        &source,
-        "int table[4];\nstruct pair { int a, b; } pr;\n\
-         int get(void) { return table[1] + pr.b; }\nvoid put(int v) { table[3] = v; pr.b = v; }\n",
-    )
-    .unwrap();
-    let compiled = Command::new("clang")
-        .args(["--target=x86_64-linux-gnu", "-O2", "-g", "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .output();
-    if !compiled.is_ok_and(|output| output.status.success()) {
-        vlk_base::skip_test("no compiler for x86-64 Linux on PATH");
+    let text = "int table[4];\nstruct pair { int a, b; } pr;\n\
+         int get(void) { return table[1] + pr.b; }\nvoid put(int v) { table[3] = v; pr.b = v; }\n";
+    let Some(mut binary) = common::compiler::object(
+        "global-elements-members",
+        &["--target=x86_64-linux-gnu", "-O2", "-g"],
+        text,
+    ) else {
         return;
-    }
-    let mut binary = Binary::open(&object).unwrap();
+    };
     for (function, expected) in [
         ("get", &["table[1]", "pr.b"][..]),
         ("put", &["table[3] = v;", "pr.b = v;"]),
@@ -351,28 +256,16 @@ fn global_elements_and_members_are_named() {
 /// object defines it or another module does.
 #[test]
 fn places_inside_a_sized_symbol_are_its_elements() {
-    let directory = common::root().join("target/symbol-elements");
-    fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("symbols.c");
-    let object = directory.join("symbols.o");
-    fs::write(
-        &source,
-        "int table[4];\nextern int outside[4];\n\
+    let text = "int table[4];\nextern int outside[4];\n\
          int get(void) { return table[0] + table[1] + outside[2]; }\n\
-         void put(int v) { table[3] = v; }\n",
-    )
-    .unwrap();
-    let compiled = Command::new("clang")
-        .args(["--target=x86_64-linux-gnu", "-O2", "-fno-pic", "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .output();
-    if !compiled.is_ok_and(|output| output.status.success()) {
-        vlk_base::skip_test("no compiler for x86-64 Linux on PATH");
+         void put(int v) { table[3] = v; }\n";
+    let Some(mut binary) = common::compiler::object(
+        "places-inside-sized",
+        &["--target=x86_64-linux-gnu", "-O2", "-fno-pic"],
+        text,
+    ) else {
         return;
-    }
-    let mut binary = Binary::open(&object).unwrap();
+    };
     for (function, expected) in [
         ("get", &["table[0]", "table[1]", "outside[2]"][..]),
         ("put", &["table[3] = a0;"]),

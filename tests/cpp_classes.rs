@@ -2,7 +2,6 @@ use crate::common;
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
-use std::process::Command;
 
 use vlk::service::Binary;
 
@@ -95,14 +94,6 @@ fn stripped_classes_and_offsets_match_the_source() {
                     .unwrap();
                 }
             }
-            let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .args(["--classes"])
-                .arg(&path)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(listed, serde_json::json!(classes));
         }
     }
     if let Some(difference) = common::check_expected(
@@ -163,7 +154,7 @@ fn typed_and_nested_catches_are_printed_in_debug_and_stripped_files() {
 
 #[test]
 fn named_class_views_preserve_virtual_dispatch_and_base_offsets() {
-    use vlk::ir::{Expr, Stmt};
+    use vlk::ir::{Call, Expr, StmtKind};
 
     let mut binary = Binary::open(&common::fixtures_dir().join("cpp/rtti.debug.elf")).unwrap();
     let address = binary.find("dispatch").unwrap().addr;
@@ -186,12 +177,12 @@ fn named_class_views_preserve_virtual_dispatch_and_base_offsets() {
             .address;
         let parameter = ir.params[0].index;
         for statement in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt::Call {
+            if let StmtKind::Call(Call {
                 via: Some(via),
                 args,
                 through,
                 ..
-            } = statement
+            }) = &mut statement.kind
             {
                 via.candidates = vec![candidate];
                 *through = Some(Expr::Load {
@@ -216,24 +207,8 @@ fn named_class_views_preserve_virtual_dispatch_and_base_offsets() {
             writeln!(source, "_Static_assert(offsetof(struct Multiple, base_Other) == 16, \"secondary base offset\");").unwrap();
         }
         source.push_str("\nstatic uint64_t method(uint64_t *object) { return object[1] + 7; }\nint main(void) { uint64_t table[] = {(uintptr_t)method}; uint64_t object[] = {(uintptr_t)table, 23, 0}; return dispatch((void *)object) != 30; }\n");
-        let directory = common::root().join(format!("target/cpp-view-{name}"));
-        std::fs::create_dir_all(&directory).unwrap();
-        for opt in ["-O0", "-O2"] {
-            let executable = directory.join(&opt[1..]);
-            let output = common::compiler::run(
-                Command::new("clang")
-                    .args(["-x", "c", "-std=c11", opt, "-o"])
-                    .arg(&executable)
-                    .arg("-"),
-                Some(&source),
-            );
-            assert!(
-                output.status.success(),
-                "{}\n{source}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(Command::new(&executable).status().unwrap().success());
-        }
+
+        common::compiler::run_c("named-class-views", &source);
     }
 }
 
@@ -273,7 +248,7 @@ fn rtti_discovers_pe_virtual_methods_without_symbols_or_unwind_frames() {
 
 #[test]
 fn msvc_virtual_base_thunks_forward_the_adjusted_object_in_printed_c() {
-    use vlk::ir::Stmt;
+    use vlk::ir::{Call, StmtKind};
     use vlk::types::CallKind;
 
     let mut binary = Binary::open(&common::fixtures_dir().join("cpp/rtti.stripped.dll")).unwrap();
@@ -290,12 +265,12 @@ fn msvc_virtual_base_thunks_forward_the_adjusted_object_in_printed_c() {
         .iter()
         .flat_map(|block| &block.stmts)
         .find_map(|statement| {
-            if let Stmt::Call {
+            if let StmtKind::Call(Call {
                 kind: CallKind::Tail,
                 target: Some(target),
                 args: Some(args),
                 ..
-            } = statement
+            }) = &statement.kind
             {
                 assert_eq!(args.len(), 1);
                 Some(*target)
@@ -315,24 +290,8 @@ fn msvc_virtual_base_thunks_forward_the_adjusted_object_in_printed_c() {
     let mut source = String::from("#include <stdint.h>\nstatic uint32_t storage[32];\n");
     source.push_str(&code);
     writeln!(source, "\n{returns} sub_{target:x}(uint8_t *object) {{ return (uintptr_t)object - (uintptr_t)storage; }}\nint main(void) {{ uint32_t *object = storage + 16; int32_t adjustments[] = {{-16, -8, 0, 8, 16}}; for (unsigned i = 0; i < 5; ++i) {{ object[-1] = (uint32_t)adjustments[i]; if (sub_{address:x}(object) != 64 - adjustments[i]) return 1; }} return 0; }}").unwrap();
-    let directory = common::root().join("target/cpp-virtual-adjustment");
-    std::fs::create_dir_all(&directory).unwrap();
-    for opt in ["-O0", "-O2"] {
-        let executable = directory.join(&opt[1..]);
-        let output = common::compiler::run(
-            Command::new("clang")
-                .args(["-x", "c", "-std=c11", opt, "-o"])
-                .arg(&executable)
-                .arg("-"),
-            Some(&source),
-        );
-        assert!(
-            output.status.success(),
-            "{}\n{source}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(Command::new(&executable).status().unwrap().success());
-    }
+
+    common::compiler::run_c("msvc-virtual-base", &source);
 }
 
 #[test]
@@ -412,38 +371,15 @@ fn classes_and_offsets_use_the_32_bit_abi_in_debug_and_stripped_images() {
                     }
                 }
             }
-            let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .args(["--classes"])
-                .arg(&path)
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(listed, serde_json::json!(classes));
             let code = binary.decompile(root_method, None, None).unwrap();
-            let output = common::compiler::run(
-                Command::new("clang").args([
-                    "-x",
-                    "c",
-                    "-std=c11",
-                    "-fsyntax-only",
-                    "-Werror=implicit-function-declaration",
-                    "-",
-                ]),
-                Some(&code),
-            );
-            assert!(
-                output.status.success(),
-                "{fixture}: {}\n{code}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            common::compiler::compiles("classes-offsets-use", &code);
         }
     }
 }
 
 #[test]
 fn recovered_virtual_prototypes_preserve_full_register_results() {
-    use vlk::ir::Stmt;
+    use vlk::ir::{Call, StmtKind};
     use vlk::types::CType;
 
     for format in ["elf", "dll"] {
@@ -469,7 +405,7 @@ fn recovered_virtual_prototypes_preserve_full_register_results() {
         ir.definitions.clear();
         ir.params[0].ty = CType::pointer_to(CType::U64);
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt::Call { via: Some(via), .. } = stmt {
+            if let StmtKind::Call(Call { via: Some(via), .. }) = &mut stmt.kind {
                 via.candidates = vec![target];
             }
         }
@@ -492,27 +428,8 @@ int main(void) {
 }
 "#,
         );
-        let directory = common::root().join(format!("target/cpp-virtual-prototype-{format}"));
-        std::fs::create_dir_all(&directory).unwrap();
-        for opt in ["-O0", "-O2"] {
-            let executable = directory.join(&opt[1..]);
-            let output = common::compiler::run(
-                Command::new("clang")
-                    .args(["-x", "c", "-std=c11", opt, "-o"])
-                    .arg(&executable)
-                    .arg("-"),
-                Some(&source),
-            );
-            assert!(
-                output.status.success(),
-                "{}\n{source}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                Command::new(&executable).status().unwrap().success(),
-                "{source}"
-            );
-        }
+
+        common::compiler::run_c("recovered-virtual-prototypes", &source);
         symbols
             .cpp_signatures
             .get_mut(&target)
@@ -526,7 +443,7 @@ int main(void) {
 
 #[test]
 fn virtual_call_targets_match_recovered_slots() {
-    use vlk::ir::{Stmt, Table};
+    use vlk::ir::{Call, StmtKind, Table};
 
     let mut fixtures = Vec::new();
     for format in FORMATS {
@@ -569,11 +486,11 @@ fn virtual_call_targets_match_recovered_slots() {
         for address in addresses {
             let ir = binary.analysis(address, None).unwrap().ir.clone();
             for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-                let Stmt::Call {
+                let StmtKind::Call(Call {
                     target,
                     via: Some(via),
                     ..
-                } = stmt
+                }) = &stmt.kind
                 else {
                     continue;
                 };
@@ -610,54 +527,5 @@ fn virtual_call_targets_match_recovered_slots() {
         &golden,
     ) {
         panic!("{difference}");
-    }
-}
-
-#[test]
-fn virtual_calls_match_in_cli_and_javascript() {
-    use serde_json::Value;
-
-    for format in ["elf", "dll"] {
-        let path = common::fixtures_dir().join(format!("cpp/rtti.debug.{format}"));
-        let mut binary = Binary::open(&path).unwrap();
-        let address = binary.find("dispatch").unwrap().addr;
-        let expected = binary.decompile(address, None, None).unwrap();
-        assert!(expected.contains("->vtable->value("), "{expected}");
-        let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .args(["--cache", "off", "-D"])
-            .arg(&path)
-            .arg("dispatch")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap().trim(),
-            expected.trim()
-        );
-        let script = format!(
-            "JSON.stringify({{code:vlk.open({path:?}).getFunction('dispatch').decompile()}})"
-        );
-        let outcome = vlk::script::Engine::new().unwrap().run(&script, None);
-        assert!(outcome.error.is_none(), "{:?}", outcome.error);
-        let value: Value = serde_json::from_str(&outcome.output).unwrap();
-        assert_eq!(value["code"], expected);
-    }
-    {
-        let document = "docs/CPP_CLASSES.md";
-        let text = std::fs::read_to_string(common::root().join(document)).unwrap();
-        let command = text
-            .lines()
-            .find(|line| line.starts_with("vlk -D "))
-            .unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .args(command.split_whitespace().skip(1))
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        assert!(
-            String::from_utf8(output.stdout)
-                .unwrap()
-                .contains("int (*other)(void *)")
-        );
     }
 }

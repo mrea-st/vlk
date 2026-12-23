@@ -27,14 +27,10 @@ impl Registry {
             return Err(invalid("symbolic state limit reached"));
         }
         let index = self.next;
-        self.next = match self
+        self.next = self
             .next
             .checked_add(1)
-            .ok_or_else(|| invalid("state handle overflow"))
-        {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+            .ok_or_else(|| invalid("state handle overflow"))?;
         self.states.insert(index, state);
         Ok(index)
     }
@@ -49,10 +45,7 @@ impl Registry {
     }
 
     fn lookup(&self, value: &Value) -> Result<Term> {
-        let id: usize = match field(value, "id") {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let id: usize = field(value, "id")?;
         self.terms
             .get(id)
             .cloned()
@@ -72,37 +65,16 @@ pub(super) fn handle(
     registry: &mut Registry,
     request: Value,
 ) -> Result<Value> {
-    let bin: BinaryRef = match field(&request, "bin") {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let action: String = match field(&request, "action") {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let binary = match bin.open(session) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let bin: BinaryRef = field(&request, "bin")?;
+    let action: String = field(&request, "action")?;
+    let binary = bin.open(session)?;
     if action == "create" {
-        let start: String = match field(&request, "start") {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let options = match field(&request, "options") {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let start_state = match State::new(binary, &start, &options) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let start: String = field(&request, "start")?;
+        let options = field(&request, "options")?;
+        let start_state = State::new(binary, &start, &options)?;
         return registry.insert(start_state, 0).map(|id| json!(id));
     }
-    let id: usize = match field(&request, "state") {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let id: usize = field(&request, "state")?;
     let Some(mut state) = registry.states.remove(&id) else {
         return Err(invalid("unknown symbolic state handle"));
     };
@@ -111,124 +83,58 @@ pub(super) fn handle(
     }
     let result = (|| match action.as_str() {
         "fork" => {
-            let id = match registry.insert(state.clone(), 1) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let id = registry.insert(state.clone(), 1)?;
             Ok(json!(id))
         }
         "term" => {
-            let term = match state.symbolic() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let term = state.symbolic()?;
             registry.term(term)
         }
         "constant" => {
-            let value: crate::addr::Word = match field(&request, "value") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let constant = match value.value() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let value: crate::addr::Word = field(&request, "value")?;
+            let constant = value.value()?;
             registry.term(Term::constant(constant))
         }
         "readRegister" => {
-            let register_index = match field(&request, "index") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let register = match state.read_register(register_index) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let register_index = field(&request, "index")?;
+            let register = state.read_register(register_index)?;
             registry.term(register)
         }
         "writeRegister" => {
-            let term = match registry.lookup(&request["term"]) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let register_index = match field(&request, "index") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if let Err(error) = state.write_register(register_index, term) {
-                return Err(error);
-            }
+            let term = registry.lookup(&request["term"])?;
+            let register_index = field(&request, "index")?;
+            state.write_register(register_index, term)?;
             Ok(Value::Null)
         }
         "readMemory" => {
-            let at: crate::addr::Word = match field(&request, "at") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let memory_address = match at.value() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let read_size = match field(&request, "size") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let terms = match state.read_memory(binary, memory_address, read_size) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let at: crate::addr::Word = field(&request, "at")?;
+            let memory_address = at.value()?;
+            let read_size = field(&request, "size")?;
+            let terms = state.read_memory(binary, memory_address, read_size)?;
             if terms.len() > TERM_LIMIT.saturating_sub(registry.terms.len()) {
                 return Err(invalid("symbolic term limit reached"));
             }
-            let handles: Vec<Value> = match terms
+            let handles: Vec<Value> = terms
                 .into_iter()
                 .map(|term| registry.term(term))
-                .collect::<Result<_>>()
-            {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+                .collect::<Result<_>>()?;
             Ok(json!(handles))
         }
         "writeMemory" => {
-            let at: crate::addr::Word = match field(&request, "at") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let values: Vec<Value> = match field(&request, "terms") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let terms: Vec<Term> = match values
+            let at: crate::addr::Word = field(&request, "at")?;
+            let values: Vec<Value> = field(&request, "terms")?;
+            let terms: Vec<Term> = values
                 .iter()
                 .map(|value| registry.lookup(value))
-                .collect::<Result<_>>()
-            {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let write_address = match at.value() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if let Err(error) = state.write_memory(binary, write_address, &terms) {
-                return Err(error);
-            }
+                .collect::<Result<_>>()?;
+            let write_address = at.value()?;
+            state.write_memory(binary, write_address, &terms)?;
             Ok(Value::Null)
         }
         "constrain" => {
-            let lhs = match registry.lookup(&request["lhs"]) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let rhs = match registry.lookup(&request["rhs"]) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let condition: String = match field(&request, "condition") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let lhs = registry.lookup(&request["lhs"])?;
+            let rhs = registry.lookup(&request["rhs"])?;
+            let condition: String = field(&request, "condition")?;
             let cond = match condition.as_str() {
                 "eq" => Cond::Eq,
                 "ne" => Cond::Ne,
@@ -242,35 +148,18 @@ pub(super) fn handle(
                 "sge" => Cond::Ge,
                 _ => return Err(invalid("unknown symbolic condition")),
             };
-            let bit_count = match field(&request, "bits") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if let Err(error) = state.constrain(cond, &lhs, &rhs, bit_count) {
-                return Err(error);
-            }
+            let bit_count = field(&request, "bits")?;
+            state.constrain(cond, &lhs, &rhs, bit_count)?;
             Ok(Value::Null)
         }
         "satisfiable" => {
-            let satisfiable = match state.satisfiable() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let satisfiable = state.satisfiable()?;
             Ok(json!(satisfiable))
         }
         "evaluate" => {
-            let term = match registry.lookup(&request["term"]) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let solution_count = match field(&request, "count") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let values = match state.evaluate(&term, solution_count) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let term = registry.lookup(&request["term"])?;
+            let solution_count = field(&request, "count")?;
+            let values = state.evaluate(&term, solution_count)?;
             Ok(json!(
                 values
                     .into_iter()
@@ -279,15 +168,9 @@ pub(super) fn handle(
             ))
         }
         "bounds" => {
-            let term = match registry.lookup(&request["term"]) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let term = registry.lookup(&request["term"])?;
 
-            let bounds = match state.bounds(&term) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let bounds = state.bounds(&term)?;
             Ok(json!(bounds.map(|(min, max)| [
                 crate::addr::format(min),
                 crate::addr::format(max)
@@ -295,22 +178,12 @@ pub(super) fn handle(
         }
         "address" => Ok(json!(crate::addr::format(state.address()))),
         "step" => {
-            let words: Vec<crate::addr::Word> = match field(&request, "until") {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let until = match words
+            let words: Vec<crate::addr::Word> = field(&request, "until")?;
+            let until = words
                 .iter()
                 .map(crate::addr::Word::value)
-                .collect::<Result<Vec<_>>>()
-            {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let step = match state.step(binary, &until) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+                .collect::<Result<Vec<_>>>()?;
+            let step = state.step(binary, &until)?;
             match step {
                 Step::Reached => Ok(
                     json!({"reason": "address", "address": crate::addr::format(state.address())}),
@@ -322,10 +195,7 @@ pub(super) fn handle(
                     }
                     let mut ids = Vec::new();
                     for state in states {
-                        let id = match registry.insert(state, 1) {
-                            Ok(value) => value,
-                            Err(error) => return Err(error),
-                        };
+                        let id = registry.insert(state, 1)?;
                         ids.push(id);
                     }
                     Ok(json!({"reason": "branch", "states": ids}))

@@ -1,274 +1,138 @@
 # Recognition requires one call covering the complete source operation.
-x86_64.clang.O2 length: [{"function":"strlen","bytes":null}]; 7 lines
-x86_64.clang.O2 compare: []; 22 lines
-x86_64.clang.O2 memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-x86_64.clang.O2 string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-x86_64.clang.O2 bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-x86_64.clang.O2 find: [{"function":"strchr","bytes":null}]; 7 lines
-x86_64.clang.O2 copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-x86_64.clang.O2 string_copy: []; 15 lines
-x86_64.clang.O2 short_compare: []; 28 lines
-x86_64.clang.O2 short_string_compare: []; 34 lines
-x86_64.clang.O2 word_length: []; 21 lines
-x86_64.clang.O2 vector_compare: []; 248 lines
-x86_64.clang.O2 vector_length: []; 100 lines
-x86_64.clang.O2 length_plus_one: []; 14 lines
-x86_64.clang.O2 bounded_off_by_one: []; 21 lines
-x86_64.clang.O2 signed_compare: []; 23 lines
-x86_64.clang.O2 copy_without_zero: []; 16 lines
-x86_64.clang.O2.debug length: [{"function":"strlen","bytes":null}]; 7 lines
-x86_64.clang.O2.debug compare: []; 22 lines
-x86_64.clang.O2.debug memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-x86_64.clang.O2.debug string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-x86_64.clang.O2.debug bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-x86_64.clang.O2.debug find: [{"function":"strchr","bytes":null}]; 7 lines
-x86_64.clang.O2.debug copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-x86_64.clang.O2.debug string_copy: []; 15 lines
-x86_64.clang.O2.debug short_compare: []; 26 lines
-x86_64.clang.O2.debug short_string_compare: []; 32 lines
-x86_64.clang.O2.debug word_length: []; 21 lines
-x86_64.clang.O2.debug vector_compare: []; 247 lines
-x86_64.clang.O2.debug vector_length: []; 100 lines
-x86_64.clang.O2.debug length_plus_one: []; 14 lines
-x86_64.clang.O2.debug bounded_off_by_one: []; 21 lines
-x86_64.clang.O2.debug signed_compare: []; 23 lines
-x86_64.clang.O2.debug copy_without_zero: []; 15 lines
-x86_64.clang.O3 length: [{"function":"strlen","bytes":null}]; 7 lines
-x86_64.clang.O3 compare: []; 24 lines
-x86_64.clang.O3 memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-x86_64.clang.O3 string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-x86_64.clang.O3 bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-x86_64.clang.O3 find: [{"function":"strchr","bytes":null}]; 7 lines
-x86_64.clang.O3 copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-x86_64.clang.O3 string_copy: []; 15 lines
-x86_64.clang.O3 short_compare: []; 28 lines
-x86_64.clang.O3 short_string_compare: []; 34 lines
-x86_64.clang.O3 word_length: []; 21 lines
-x86_64.clang.O3 vector_compare: []; 248 lines
-x86_64.clang.O3 vector_length: []; 100 lines
-x86_64.clang.O3 length_plus_one: []; 14 lines
-x86_64.clang.O3 bounded_off_by_one: []; 21 lines
-x86_64.clang.O3 signed_compare: []; 21 lines
-x86_64.clang.O3 copy_without_zero: []; 16 lines
-x86_64.clang.O3.debug length: [{"function":"strlen","bytes":null}]; 7 lines
-x86_64.clang.O3.debug compare: []; 24 lines
-x86_64.clang.O3.debug memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-x86_64.clang.O3.debug string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-x86_64.clang.O3.debug bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-x86_64.clang.O3.debug find: [{"function":"strchr","bytes":null}]; 7 lines
-x86_64.clang.O3.debug copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-x86_64.clang.O3.debug string_copy: []; 15 lines
-x86_64.clang.O3.debug short_compare: []; 26 lines
-x86_64.clang.O3.debug short_string_compare: []; 32 lines
-x86_64.clang.O3.debug word_length: []; 21 lines
-x86_64.clang.O3.debug vector_compare: []; 247 lines
-x86_64.clang.O3.debug vector_length: []; 100 lines
-x86_64.clang.O3.debug length_plus_one: []; 14 lines
-x86_64.clang.O3.debug bounded_off_by_one: []; 21 lines
-x86_64.clang.O3.debug signed_compare: []; 21 lines
-x86_64.clang.O3.debug copy_without_zero: []; 15 lines
-x86_64.gcc.O2 length: [{"function":"strlen","bytes":null}]; 7 lines
-x86_64.gcc.O2 compare: []; 27 lines
-x86_64.gcc.O2 memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-x86_64.gcc.O2 string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-x86_64.gcc.O2 bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-x86_64.gcc.O2 find: []; 18 lines
-x86_64.gcc.O2 copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-x86_64.gcc.O2 string_copy: []; 15 lines
-x86_64.gcc.O2 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
-x86_64.gcc.O2 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
-x86_64.gcc.O2 word_length: []; 23 lines
-x86_64.gcc.O2 vector_compare: []; 54 lines
-x86_64.gcc.O2 vector_length: []; 34 lines
-x86_64.gcc.O2 length_plus_one: []; 17 lines
-x86_64.gcc.O2 bounded_off_by_one: []; 21 lines
-x86_64.gcc.O2 signed_compare: []; 27 lines
-x86_64.gcc.O2 copy_without_zero: []; 15 lines
-x86_64.gcc.O2.debug length: [{"function":"strlen","bytes":null}]; 7 lines
-x86_64.gcc.O2.debug compare: []; 27 lines
-x86_64.gcc.O2.debug memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-x86_64.gcc.O2.debug string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-x86_64.gcc.O2.debug bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-x86_64.gcc.O2.debug find: []; 18 lines
-x86_64.gcc.O2.debug copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-x86_64.gcc.O2.debug string_copy: []; 15 lines
-x86_64.gcc.O2.debug short_compare: [{"function":"memcmp","bytes":3}]; 8 lines
-x86_64.gcc.O2.debug short_string_compare: [{"function":"strncmp","bytes":3}]; 8 lines
-x86_64.gcc.O2.debug word_length: []; 23 lines
-x86_64.gcc.O2.debug vector_compare: []; 52 lines
-x86_64.gcc.O2.debug vector_length: []; 34 lines
-x86_64.gcc.O2.debug length_plus_one: []; 17 lines
-x86_64.gcc.O2.debug bounded_off_by_one: []; 21 lines
-x86_64.gcc.O2.debug signed_compare: []; 27 lines
-x86_64.gcc.O2.debug copy_without_zero: []; 15 lines
-x86_64.gcc.O3 length: [{"function":"strlen","bytes":null}]; 7 lines
-x86_64.gcc.O3 compare: []; 27 lines
-x86_64.gcc.O3 memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-x86_64.gcc.O3 string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-x86_64.gcc.O3 bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-x86_64.gcc.O3 find: []; 18 lines
-x86_64.gcc.O3 copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-x86_64.gcc.O3 string_copy: []; 15 lines
-x86_64.gcc.O3 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
-x86_64.gcc.O3 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
-x86_64.gcc.O3 word_length: []; 23 lines
-x86_64.gcc.O3 vector_compare: []; 314 lines
-x86_64.gcc.O3 vector_length: []; 77 lines
-x86_64.gcc.O3 length_plus_one: []; 17 lines
-x86_64.gcc.O3 bounded_off_by_one: []; 21 lines
-x86_64.gcc.O3 signed_compare: []; 27 lines
-x86_64.gcc.O3 copy_without_zero: []; 15 lines
-x86_64.gcc.O3.debug length: [{"function":"strlen","bytes":null}]; 7 lines
-x86_64.gcc.O3.debug compare: []; 27 lines
-x86_64.gcc.O3.debug memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-x86_64.gcc.O3.debug string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-x86_64.gcc.O3.debug bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-x86_64.gcc.O3.debug find: []; 18 lines
-x86_64.gcc.O3.debug copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-x86_64.gcc.O3.debug string_copy: []; 15 lines
-x86_64.gcc.O3.debug short_compare: [{"function":"memcmp","bytes":3}]; 8 lines
-x86_64.gcc.O3.debug short_string_compare: [{"function":"strncmp","bytes":3}]; 8 lines
-x86_64.gcc.O3.debug word_length: []; 23 lines
-x86_64.gcc.O3.debug vector_compare: []; 313 lines
-x86_64.gcc.O3.debug vector_length: []; 77 lines
-x86_64.gcc.O3.debug length_plus_one: []; 17 lines
-x86_64.gcc.O3.debug bounded_off_by_one: []; 21 lines
-x86_64.gcc.O3.debug signed_compare: []; 27 lines
-x86_64.gcc.O3.debug copy_without_zero: []; 15 lines
-aarch64.clang.O2 length: [{"function":"strlen","bytes":null}]; 7 lines
-aarch64.clang.O2 compare: []; 19 lines
-aarch64.clang.O2 memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-aarch64.clang.O2 string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-aarch64.clang.O2 bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-aarch64.clang.O2 find: [{"function":"strchr","bytes":null}]; 7 lines
-aarch64.clang.O2 copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-aarch64.clang.O2 string_copy: []; 15 lines
-aarch64.clang.O2 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
-aarch64.clang.O2 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
-aarch64.clang.O2 word_length: []; 22 lines
-aarch64.clang.O2 vector_compare: []; 197 lines
-aarch64.clang.O2 vector_length: []; 99 lines
-aarch64.clang.O2 length_plus_one: []; 14 lines
-aarch64.clang.O2 bounded_off_by_one: []; 21 lines
-aarch64.clang.O2 signed_compare: []; 20 lines
-aarch64.clang.O2 copy_without_zero: []; 17 lines
-aarch64.clang.O2.debug length: [{"function":"strlen","bytes":null}]; 7 lines
-aarch64.clang.O2.debug compare: []; 19 lines
-aarch64.clang.O2.debug memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-aarch64.clang.O2.debug string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-aarch64.clang.O2.debug bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-aarch64.clang.O2.debug find: [{"function":"strchr","bytes":null}]; 7 lines
-aarch64.clang.O2.debug copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-aarch64.clang.O2.debug string_copy: []; 15 lines
-aarch64.clang.O2.debug short_compare: [{"function":"memcmp","bytes":3}]; 8 lines
-aarch64.clang.O2.debug short_string_compare: [{"function":"strncmp","bytes":3}]; 8 lines
-aarch64.clang.O2.debug word_length: []; 22 lines
-aarch64.clang.O2.debug vector_compare: []; 196 lines
-aarch64.clang.O2.debug vector_length: []; 99 lines
-aarch64.clang.O2.debug length_plus_one: []; 14 lines
-aarch64.clang.O2.debug bounded_off_by_one: []; 21 lines
-aarch64.clang.O2.debug signed_compare: []; 20 lines
-aarch64.clang.O2.debug copy_without_zero: []; 16 lines
-aarch64.clang.O3 length: [{"function":"strlen","bytes":null}]; 7 lines
-aarch64.clang.O3 compare: []; 19 lines
-aarch64.clang.O3 memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-aarch64.clang.O3 string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-aarch64.clang.O3 bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-aarch64.clang.O3 find: [{"function":"strchr","bytes":null}]; 7 lines
-aarch64.clang.O3 copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-aarch64.clang.O3 string_copy: []; 15 lines
-aarch64.clang.O3 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
-aarch64.clang.O3 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
-aarch64.clang.O3 word_length: []; 22 lines
-aarch64.clang.O3 vector_compare: []; 197 lines
-aarch64.clang.O3 vector_length: []; 99 lines
-aarch64.clang.O3 length_plus_one: []; 14 lines
-aarch64.clang.O3 bounded_off_by_one: []; 21 lines
-aarch64.clang.O3 signed_compare: []; 20 lines
-aarch64.clang.O3 copy_without_zero: []; 17 lines
-aarch64.clang.O3.debug length: [{"function":"strlen","bytes":null}]; 7 lines
-aarch64.clang.O3.debug compare: []; 19 lines
-aarch64.clang.O3.debug memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-aarch64.clang.O3.debug string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-aarch64.clang.O3.debug bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-aarch64.clang.O3.debug find: [{"function":"strchr","bytes":null}]; 7 lines
-aarch64.clang.O3.debug copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-aarch64.clang.O3.debug string_copy: []; 15 lines
-aarch64.clang.O3.debug short_compare: [{"function":"memcmp","bytes":3}]; 8 lines
-aarch64.clang.O3.debug short_string_compare: [{"function":"strncmp","bytes":3}]; 8 lines
-aarch64.clang.O3.debug word_length: []; 22 lines
-aarch64.clang.O3.debug vector_compare: []; 196 lines
-aarch64.clang.O3.debug vector_length: []; 99 lines
-aarch64.clang.O3.debug length_plus_one: []; 14 lines
-aarch64.clang.O3.debug bounded_off_by_one: []; 21 lines
-aarch64.clang.O3.debug signed_compare: []; 20 lines
-aarch64.clang.O3.debug copy_without_zero: []; 16 lines
-aarch64.gcc.O2 length: [{"function":"strlen","bytes":null}]; 7 lines
-aarch64.gcc.O2 compare: []; 27 lines
-aarch64.gcc.O2 memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-aarch64.gcc.O2 string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-aarch64.gcc.O2 bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-aarch64.gcc.O2 find: [{"function":"strchr","bytes":null}]; 7 lines
-aarch64.gcc.O2 copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-aarch64.gcc.O2 string_copy: []; 15 lines
-aarch64.gcc.O2 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
-aarch64.gcc.O2 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
-aarch64.gcc.O2 word_length: []; 24 lines
-aarch64.gcc.O2 vector_compare: []; 65 lines
-aarch64.gcc.O2 vector_length: []; 36 lines
-aarch64.gcc.O2 length_plus_one: []; 17 lines
-aarch64.gcc.O2 bounded_off_by_one: []; 21 lines
-aarch64.gcc.O2 signed_compare: []; 26 lines
-aarch64.gcc.O2 copy_without_zero: []; 16 lines
-aarch64.gcc.O2.debug length: [{"function":"strlen","bytes":null}]; 7 lines
-aarch64.gcc.O2.debug compare: []; 27 lines
-aarch64.gcc.O2.debug memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-aarch64.gcc.O2.debug string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-aarch64.gcc.O2.debug bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-aarch64.gcc.O2.debug find: [{"function":"strchr","bytes":null}]; 7 lines
-aarch64.gcc.O2.debug copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-aarch64.gcc.O2.debug string_copy: []; 15 lines
-aarch64.gcc.O2.debug short_compare: [{"function":"memcmp","bytes":3}]; 8 lines
-aarch64.gcc.O2.debug short_string_compare: [{"function":"strncmp","bytes":3}]; 8 lines
-aarch64.gcc.O2.debug word_length: []; 24 lines
-aarch64.gcc.O2.debug vector_compare: []; 63 lines
-aarch64.gcc.O2.debug vector_length: []; 36 lines
-aarch64.gcc.O2.debug length_plus_one: []; 17 lines
-aarch64.gcc.O2.debug bounded_off_by_one: []; 21 lines
-aarch64.gcc.O2.debug signed_compare: []; 26 lines
-aarch64.gcc.O2.debug copy_without_zero: []; 15 lines
-aarch64.gcc.O3 length: [{"function":"strlen","bytes":null}]; 7 lines
-aarch64.gcc.O3 compare: []; 27 lines
-aarch64.gcc.O3 memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-aarch64.gcc.O3 string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-aarch64.gcc.O3 bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-aarch64.gcc.O3 find: [{"function":"strchr","bytes":null}]; 7 lines
-aarch64.gcc.O3 copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-aarch64.gcc.O3 string_copy: []; 15 lines
-aarch64.gcc.O3 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
-aarch64.gcc.O3 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
-aarch64.gcc.O3 word_length: []; 24 lines
-aarch64.gcc.O3 vector_compare: []; 253 lines
-aarch64.gcc.O3 vector_length: []; 84 lines
-aarch64.gcc.O3 length_plus_one: []; 17 lines
-aarch64.gcc.O3 bounded_off_by_one: []; 21 lines
-aarch64.gcc.O3 signed_compare: []; 26 lines
-aarch64.gcc.O3 copy_without_zero: []; 16 lines
-aarch64.gcc.O3.debug length: [{"function":"strlen","bytes":null}]; 7 lines
-aarch64.gcc.O3.debug compare: []; 27 lines
-aarch64.gcc.O3.debug memory_compare: [{"function":"memcmp","bytes":null}]; 11 lines
-aarch64.gcc.O3.debug string_compare: [{"function":"strcmp","bytes":null}]; 8 lines
-aarch64.gcc.O3.debug bounded_compare: [{"function":"strncmp","bytes":null}]; 11 lines
-aarch64.gcc.O3.debug find: [{"function":"strchr","bytes":null}]; 7 lines
-aarch64.gcc.O3.debug copy_literal: [{"function":"strcpy","bytes":5}]; 10 lines
-aarch64.gcc.O3.debug string_copy: []; 15 lines
-aarch64.gcc.O3.debug short_compare: [{"function":"memcmp","bytes":3}]; 8 lines
-aarch64.gcc.O3.debug short_string_compare: [{"function":"strncmp","bytes":3}]; 8 lines
-aarch64.gcc.O3.debug word_length: []; 24 lines
-aarch64.gcc.O3.debug vector_compare: []; 252 lines
-aarch64.gcc.O3.debug vector_length: []; 84 lines
-aarch64.gcc.O3.debug length_plus_one: []; 17 lines
-aarch64.gcc.O3.debug bounded_off_by_one: []; 21 lines
-aarch64.gcc.O3.debug signed_compare: []; 26 lines
-aarch64.gcc.O3.debug copy_without_zero: []; 15 lines
-recognized=116 missed=76 wrong=0 negatives_rejected=80
+x86_64.clang.O2 length: [{"function":"strlen","bytes":null}]
+x86_64.clang.O2 compare: []
+x86_64.clang.O2 memory_compare: [{"function":"memcmp","bytes":null}]
+x86_64.clang.O2 string_compare: [{"function":"strcmp","bytes":null}]
+x86_64.clang.O2 bounded_compare: [{"function":"strncmp","bytes":null}]
+x86_64.clang.O2 find: [{"function":"strchr","bytes":null}]
+x86_64.clang.O2 copy_literal: [{"function":"strcpy","bytes":5}]
+x86_64.clang.O2 string_copy: []
+x86_64.clang.O2 short_compare: []
+x86_64.clang.O2 short_string_compare: []
+x86_64.clang.O2 word_length: []
+x86_64.clang.O2 vector_compare: []
+x86_64.clang.O2 vector_length: []
+x86_64.clang.O2 length_plus_one: []
+x86_64.clang.O2 bounded_off_by_one: []
+x86_64.clang.O2 signed_compare: []
+x86_64.clang.O2 copy_without_zero: []
+x86_64.clang.O3 length: [{"function":"strlen","bytes":null}]
+x86_64.clang.O3 compare: []
+x86_64.clang.O3 memory_compare: [{"function":"memcmp","bytes":null}]
+x86_64.clang.O3 string_compare: [{"function":"strcmp","bytes":null}]
+x86_64.clang.O3 bounded_compare: [{"function":"strncmp","bytes":null}]
+x86_64.clang.O3 find: [{"function":"strchr","bytes":null}]
+x86_64.clang.O3 copy_literal: [{"function":"strcpy","bytes":5}]
+x86_64.clang.O3 string_copy: []
+x86_64.clang.O3 short_compare: []
+x86_64.clang.O3 short_string_compare: []
+x86_64.clang.O3 word_length: []
+x86_64.clang.O3 vector_compare: []
+x86_64.clang.O3 vector_length: []
+x86_64.clang.O3 length_plus_one: []
+x86_64.clang.O3 bounded_off_by_one: []
+x86_64.clang.O3 signed_compare: []
+x86_64.clang.O3 copy_without_zero: []
+x86_64.gcc.O2 length: [{"function":"strlen","bytes":null}]
+x86_64.gcc.O2 compare: []
+x86_64.gcc.O2 memory_compare: [{"function":"memcmp","bytes":null}]
+x86_64.gcc.O2 string_compare: [{"function":"strcmp","bytes":null}]
+x86_64.gcc.O2 bounded_compare: [{"function":"strncmp","bytes":null}]
+x86_64.gcc.O2 find: []
+x86_64.gcc.O2 copy_literal: [{"function":"strcpy","bytes":5}]
+x86_64.gcc.O2 string_copy: []
+x86_64.gcc.O2 short_compare: [{"function":"memcmp","bytes":3}]
+x86_64.gcc.O2 short_string_compare: [{"function":"strncmp","bytes":3}]
+x86_64.gcc.O2 word_length: []
+x86_64.gcc.O2 vector_compare: []
+x86_64.gcc.O2 vector_length: []
+x86_64.gcc.O2 length_plus_one: []
+x86_64.gcc.O2 bounded_off_by_one: []
+x86_64.gcc.O2 signed_compare: []
+x86_64.gcc.O2 copy_without_zero: []
+x86_64.gcc.O3 length: [{"function":"strlen","bytes":null}]
+x86_64.gcc.O3 compare: []
+x86_64.gcc.O3 memory_compare: [{"function":"memcmp","bytes":null}]
+x86_64.gcc.O3 string_compare: [{"function":"strcmp","bytes":null}]
+x86_64.gcc.O3 bounded_compare: [{"function":"strncmp","bytes":null}]
+x86_64.gcc.O3 find: []
+x86_64.gcc.O3 copy_literal: [{"function":"strcpy","bytes":5}]
+x86_64.gcc.O3 string_copy: []
+x86_64.gcc.O3 short_compare: [{"function":"memcmp","bytes":3}]
+x86_64.gcc.O3 short_string_compare: [{"function":"strncmp","bytes":3}]
+x86_64.gcc.O3 word_length: []
+x86_64.gcc.O3 vector_compare: []
+x86_64.gcc.O3 vector_length: []
+x86_64.gcc.O3 length_plus_one: []
+x86_64.gcc.O3 bounded_off_by_one: []
+x86_64.gcc.O3 signed_compare: []
+x86_64.gcc.O3 copy_without_zero: []
+aarch64.clang.O2 length: [{"function":"strlen","bytes":null}]
+aarch64.clang.O2 compare: []
+aarch64.clang.O2 memory_compare: [{"function":"memcmp","bytes":null}]
+aarch64.clang.O2 string_compare: [{"function":"strcmp","bytes":null}]
+aarch64.clang.O2 bounded_compare: [{"function":"strncmp","bytes":null}]
+aarch64.clang.O2 find: [{"function":"strchr","bytes":null}]
+aarch64.clang.O2 copy_literal: [{"function":"strcpy","bytes":5}]
+aarch64.clang.O2 string_copy: []
+aarch64.clang.O2 short_compare: [{"function":"memcmp","bytes":3}]
+aarch64.clang.O2 short_string_compare: [{"function":"strncmp","bytes":3}]
+aarch64.clang.O2 word_length: []
+aarch64.clang.O2 vector_compare: []
+aarch64.clang.O2 vector_length: []
+aarch64.clang.O2 length_plus_one: []
+aarch64.clang.O2 bounded_off_by_one: []
+aarch64.clang.O2 signed_compare: []
+aarch64.clang.O2 copy_without_zero: []
+aarch64.clang.O3 length: [{"function":"strlen","bytes":null}]
+aarch64.clang.O3 compare: []
+aarch64.clang.O3 memory_compare: [{"function":"memcmp","bytes":null}]
+aarch64.clang.O3 string_compare: [{"function":"strcmp","bytes":null}]
+aarch64.clang.O3 bounded_compare: [{"function":"strncmp","bytes":null}]
+aarch64.clang.O3 find: [{"function":"strchr","bytes":null}]
+aarch64.clang.O3 copy_literal: [{"function":"strcpy","bytes":5}]
+aarch64.clang.O3 string_copy: []
+aarch64.clang.O3 short_compare: [{"function":"memcmp","bytes":3}]
+aarch64.clang.O3 short_string_compare: [{"function":"strncmp","bytes":3}]
+aarch64.clang.O3 word_length: []
+aarch64.clang.O3 vector_compare: []
+aarch64.clang.O3 vector_length: []
+aarch64.clang.O3 length_plus_one: []
+aarch64.clang.O3 bounded_off_by_one: []
+aarch64.clang.O3 signed_compare: []
+aarch64.clang.O3 copy_without_zero: []
+aarch64.gcc.O2 length: [{"function":"strlen","bytes":null}]
+aarch64.gcc.O2 compare: []
+aarch64.gcc.O2 memory_compare: [{"function":"memcmp","bytes":null}]
+aarch64.gcc.O2 string_compare: [{"function":"strcmp","bytes":null}]
+aarch64.gcc.O2 bounded_compare: [{"function":"strncmp","bytes":null}]
+aarch64.gcc.O2 find: [{"function":"strchr","bytes":null}]
+aarch64.gcc.O2 copy_literal: [{"function":"strcpy","bytes":5}]
+aarch64.gcc.O2 string_copy: []
+aarch64.gcc.O2 short_compare: [{"function":"memcmp","bytes":3}]
+aarch64.gcc.O2 short_string_compare: [{"function":"strncmp","bytes":3}]
+aarch64.gcc.O2 word_length: []
+aarch64.gcc.O2 vector_compare: []
+aarch64.gcc.O2 vector_length: []
+aarch64.gcc.O2 length_plus_one: []
+aarch64.gcc.O2 bounded_off_by_one: []
+aarch64.gcc.O2 signed_compare: []
+aarch64.gcc.O2 copy_without_zero: []
+aarch64.gcc.O3 length: [{"function":"strlen","bytes":null}]
+aarch64.gcc.O3 compare: []
+aarch64.gcc.O3 memory_compare: [{"function":"memcmp","bytes":null}]
+aarch64.gcc.O3 string_compare: [{"function":"strcmp","bytes":null}]
+aarch64.gcc.O3 bounded_compare: [{"function":"strncmp","bytes":null}]
+aarch64.gcc.O3 find: [{"function":"strchr","bytes":null}]
+aarch64.gcc.O3 copy_literal: [{"function":"strcpy","bytes":5}]
+aarch64.gcc.O3 string_copy: []
+aarch64.gcc.O3 short_compare: [{"function":"memcmp","bytes":3}]
+aarch64.gcc.O3 short_string_compare: [{"function":"strncmp","bytes":3}]
+aarch64.gcc.O3 word_length: []
+aarch64.gcc.O3 vector_compare: []
+aarch64.gcc.O3 vector_length: []
+aarch64.gcc.O3 length_plus_one: []
+aarch64.gcc.O3 bounded_off_by_one: []
+aarch64.gcc.O3 signed_compare: []
+aarch64.gcc.O3 copy_without_zero: []
+recognized=58 missed=38 negatives_rejected=40

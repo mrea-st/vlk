@@ -4,7 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::semantics::operand_width;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, StmtKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Narrow {
@@ -107,7 +107,7 @@ fn saved_casts(ir: &FunctionIr, held: &FxHashMap<u16, u32>) -> FxHashMap<(u16, u
     }
     let mut counts = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, value, .. } = stmt {
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             let bits = match value {
                 Expr::Bin {
                     op: BinOp::And,
@@ -166,8 +166,8 @@ pub(crate) fn read_bits(
         ref ty => ty.integer().map_or(64, |(bits, _)| bits),
     };
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 let bits = if let Some(narrow) = narrow.get(&dest.index) {
                     narrow.bits()
                 } else {
@@ -181,7 +181,7 @@ pub(crate) fn read_bits(
             }
             // A choice stored in place is printed as a compare-and-exchange,
             // which reads its values whole.
-            Stmt::Store {
+            StmtKind::Store {
                 addr,
                 value: value @ Expr::Select { .. },
                 ..
@@ -189,15 +189,15 @@ pub(crate) fn read_bits(
                 reads.read_expression(addr, 64);
                 reads.read_expression(value, 64);
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
                 reads.read_expression(addr, 64);
                 reads.read_expression(value, u32::from(*width) * 8);
             }
-            Stmt::Brif { lhs, rhs, .. } => reads.compared(lhs, rhs),
-            Stmt::Switch { index, .. } => reads.compared(index, &Expr::Const(0)),
-            Stmt::Ret { value, .. } => match value {
+            StmtKind::Brif { lhs, rhs, .. } => reads.compared(lhs, rhs),
+            StmtKind::Switch { index, .. } => reads.compared(index, &Expr::Const(0)),
+            StmtKind::Ret { value, .. } => match value {
                 Expr::Apply {
                     op: Operation::Results,
                     args,
@@ -402,38 +402,8 @@ pub fn narrow_registers(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
     let mut seen: rustc_hash::FxHashSet<u16> = rustc_hash::FxHashSet::default();
     for block in &ir.blocks {
         for stmt in &block.stmts {
-            match stmt {
-                Stmt::Machine { inputs, .. } => {
-                    for input in inputs {
-                        collect_register_read_widths(input, &mut seen, &mut wide);
-                    }
-                }
-                Stmt::Assign { value, .. } => {
-                    collect_register_read_widths(value, &mut seen, &mut wide)
-                }
-                Stmt::Store { addr, value, .. } => {
-                    collect_register_read_widths(addr, &mut seen, &mut wide);
-                    collect_register_read_widths(value, &mut seen, &mut wide);
-                }
-                Stmt::Brif { lhs, rhs, .. } => {
-                    collect_register_read_widths(lhs, &mut seen, &mut wide);
-                    collect_register_read_widths(rhs, &mut seen, &mut wide);
-                }
-                Stmt::Ret { value, .. } => {
-                    collect_register_read_widths(value, &mut seen, &mut wide)
-                }
-                Stmt::BrIndirect { target, .. } => {
-                    collect_register_read_widths(target, &mut seen, &mut wide)
-                }
-                Stmt::Switch { index, .. } => {
-                    collect_register_read_widths(index, &mut seen, &mut wide)
-                }
-                Stmt::Call { .. } => {
-                    for value in stmt.operands() {
-                        collect_register_read_widths(value, &mut seen, &mut wide);
-                    }
-                }
-                _ => {}
+            for operand in stmt.operands() {
+                collect_register_read_widths(operand, &mut seen, &mut wide);
             }
         }
     }
@@ -458,37 +428,19 @@ pub(crate) fn collect_register_read_widths(
                 wide.insert(*index);
             }
         }
-        Expr::Const(_) => {}
-        Expr::Bin { op, lhs, rhs } => {
-            // A read masked to 32 bits or fewer observes only the low 32 bits.
-            if matches!(op, BinOp::And)
-                && matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 0xffff_ffff)
-                && let Expr::Reg { index, .. } = lhs.as_ref()
-            {
-                seen.insert(*index);
-                collect_register_read_widths(rhs, seen, wide);
-                return;
-            }
-            collect_register_read_widths(lhs, seen, wide);
-            collect_register_read_widths(rhs, seen, wide);
-        }
-        Expr::Load { addr, .. } => collect_register_read_widths(addr, seen, wide),
-        Expr::SignExtend { value, .. } => collect_register_read_widths(value, seen, wide),
-        Expr::Select {
+        // A read masked to 32 bits or fewer observes only the low 32 bits.
+        Expr::Bin {
+            op: BinOp::And,
             lhs,
             rhs,
-            then,
-            els,
-            ..
-        } => {
-            collect_register_read_widths(lhs, seen, wide);
-            collect_register_read_widths(rhs, seen, wide);
-            collect_register_read_widths(then, seen, wide);
-            collect_register_read_widths(els, seen, wide);
+        } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 0xffff_ffff)
+            && let Expr::Reg { index, .. } = lhs.as_ref() =>
+        {
+            seen.insert(*index);
         }
-        Expr::Apply { args, .. } => {
-            for arg in args {
-                collect_register_read_widths(arg, seen, wide);
+        _ => {
+            for child in vlk_ir::ir::visit::children(expr) {
+                collect_register_read_widths(child, seen, wide);
             }
         }
     }

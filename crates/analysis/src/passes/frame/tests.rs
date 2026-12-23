@@ -2,7 +2,7 @@ use super::{
     drop_dead_frame_stores, elide_callee_saves, fold_frame_address_registers, rebase_frame_accesses,
 };
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 const RSP: u16 = 4;
@@ -22,20 +22,12 @@ fn stores_crossing_abi_spill_bounds_remain() {
             let mut ir = FunctionIr::single_block(
                 isa,
                 vec![
-                    Stmt::Store {
-                        addr: Expr::bin(
-                            BinOp::Add,
-                            Expr::reg(sp, bits),
-                            Expr::Const(offset as u64),
-                        ),
-                        value: Expr::Const(42),
-                        width: 2,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::Const(0),
-                        at: None,
-                    },
+                    Stmt::store(
+                        Expr::bin(BinOp::Add, Expr::reg(sp, bits), Expr::Const(offset as u64)),
+                        Expr::Const(42),
+                        2,
+                    ),
+                    Stmt::ret(Expr::Const(0)),
                 ],
             );
             ir.convention = convention;
@@ -89,30 +81,17 @@ fn abi_spills_are_private_but_stack_outputs_remain() {
                 let mut ir = FunctionIr::single_block(
                     isa,
                     vec![
-                        Stmt::Store {
-                            addr: address(spill),
-                            value: Expr::Const(42),
-                            width,
-                            at: None,
-                        },
-                        Stmt::Store {
-                            addr: address(output),
-                            value: Expr::Const(17),
-                            width,
-                            at: None,
-                        },
-                        Stmt::Ret {
-                            value: if read {
-                                Expr::Load {
-                                    addr: Box::new(address(spill)),
-                                    width,
-                                    signed: false,
-                                }
-                            } else {
-                                Expr::Const(0)
-                            },
-                            at: None,
-                        },
+                        Stmt::store(address(spill), Expr::Const(42), width),
+                        Stmt::store(address(output), Expr::Const(17), width),
+                        Stmt::ret(if read {
+                            Expr::Load {
+                                addr: Box::new(address(spill)),
+                                width,
+                                signed: false,
+                            }
+                        } else {
+                            Expr::Const(0)
+                        }),
                     ],
                 );
                 ir.convention = convention;
@@ -125,7 +104,7 @@ fn abi_spills_are_private_but_stack_outputs_remain() {
                     ir.render()
                 );
                 assert!(ir.blocks[0].stmts.iter().any(
-                    |stmt| matches!(stmt, Stmt::Store { addr, .. } if *addr == address(output))
+                    |stmt| matches!(&stmt.kind, StmtKind::Store { addr, .. } if *addr == address(output))
                 ));
             }
         }
@@ -142,16 +121,8 @@ fn unread_stores_outside_the_private_frame_remain() {
                 let mut ir = FunctionIr::single_block(
                     isa,
                     vec![
-                        Stmt::Store {
-                            addr,
-                            value: Expr::Const(42),
-                            width,
-                            at: None,
-                        },
-                        Stmt::Ret {
-                            value: Expr::Const(0),
-                            at: None,
-                        },
+                        Stmt::store(addr, Expr::Const(42), width),
+                        Stmt::ret(Expr::Const(0)),
                     ],
                 );
                 drop_dead_frame_stores(&mut ir);
@@ -170,11 +141,7 @@ fn unread_stores_outside_the_private_frame_remain() {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn adjust(delta: i64) -> Stmt {
@@ -195,10 +162,7 @@ fn restore() -> Vec<Stmt> {
             },
         ),
         adjust(8),
-        Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        },
+        Stmt::ret(Expr::reg(0, 64)),
     ]
 }
 
@@ -209,19 +173,16 @@ fn frame_pointer_function(other: Vec<Stmt>) -> FunctionIr {
         Isa::X86_64,
         vec![
             adjust(-8),
-            Stmt::Store {
-                addr: Expr::reg(RSP, 64),
-                value: Expr::reg(RBP, 64),
-                width: 8,
-                at: None,
-            },
+            Stmt::store(Expr::reg(RSP, 64), Expr::reg(RBP, 64), 8),
             assign(RBP, Expr::reg(RSP, 64)),
-            Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 0x20,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(7, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                },
             },
         ],
     );
@@ -249,12 +210,7 @@ fn a_frame_pointer_save_goes_unless_the_body_reads_it_back() {
             },
         ),
         assign(RBP, Expr::reg(3, 64)),
-        Stmt::Store {
-            addr: Expr::Const(0x1000),
-            value: Expr::reg(RBP, 64),
-            width: 8,
-            at: None,
-        },
+        Stmt::store(Expr::Const(0x1000), Expr::reg(RBP, 64), 8),
     ];
     reads_back.extend(restore());
     for (name, body, elided) in [
@@ -290,7 +246,7 @@ fn only_one_frame_pointer_setup_goes_with_its_save() {
         .iter()
         .flat_map(|block| &block.stmts)
         .filter(|stmt| {
-            matches!(stmt, Stmt::Assign { dest, value: Expr::Reg { index, .. }, .. }
+            matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Reg { index, .. }, .. }
                 if dest.index == RBP && *index == RSP)
         })
         .count();
@@ -303,16 +259,8 @@ fn keeps_a_spill_a_later_path_clobbers() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Store {
-                addr: Expr::reg(RSP, 64),
-                value: Expr::reg(0, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Br {
-                target: Some(0x10),
-                at: None,
-            },
+            Stmt::store(Expr::reg(RSP, 64), Expr::reg(0, 64), 8),
+            Stmt::branch(0x10),
         ],
     );
     ir.blocks.push(Block {
@@ -326,55 +274,44 @@ fn keeps_a_spill_a_later_path_clobbers() {
                     signed: false,
                 },
             ),
-            Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 0x30,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(7, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x30,
+                },
             },
         ],
     });
     ir.blocks.push(Block {
         start: 0x18,
         stmts: vec![
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x100),
-                through: None,
-                convention: Convention::SysV,
-                args: None,
-                floats_named: false,
-                clobbers: None,
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    Convention::SysV,
-                    vlk_base::target::Isa::X86_64,
-                    None,
-                ),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x100),
+                    outputs: vlk_ir::ir::fallback_call_outputs(
+                        Convention::SysV,
+                        vlk_base::target::Isa::X86_64,
+                        None,
+                    ),
+                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+                }),
             },
-            Stmt::Br {
-                target: Some(0x10),
-                at: None,
-            },
+            Stmt::branch(0x10),
         ],
     });
     ir.blocks.push(Block {
         start: 0x30,
-        stmts: vec![Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::reg(0, 64))],
     });
 
     elide_callee_saves(&mut ir);
 
     assert!(
-        matches!(ir.blocks[1].stmts.first(), Some(Stmt::Assign { dest, .. }) if dest.index == 0),
+        matches!(ir.blocks[1].stmts.first(), Some(Stmt { kind: StmtKind::Assign { dest, .. }, .. }) if dest.index == 0),
         "the reload after the call stays:\n{}",
         ir.render()
     );
@@ -385,33 +322,26 @@ fn keeps_a_frame_pointer_another_path_reads() {
     // The other path passes a frame address to a call that never returns.
     let mut ir = frame_pointer_function(vec![
         assign(7, Expr::reg(RBP, 64)),
-        Stmt::Call {
-            kind: vlk_types::types::CallKind::Invoke,
-            target: Some(0x100),
-            through: None,
-            convention: Convention::SysV,
-            args: None,
-            floats_named: false,
-            clobbers: None,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
+        Stmt {
             at: None,
+            kind: StmtKind::Call(Call {
+                target: Some(0x100),
+                outputs: vlk_ir::ir::fallback_call_outputs(
+                    Convention::SysV,
+                    vlk_base::target::Isa::X86_64,
+                    None,
+                ),
+                ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+            }),
         },
-        Stmt::Trap { at: None },
+        Stmt::trap(),
     ]);
     elide_callee_saves(&mut ir);
     assert!(
         ir.blocks[0]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == RBP)),
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == RBP)),
         "{}",
         ir.render()
     );
@@ -425,32 +355,21 @@ fn keeps_a_spill_the_body_reads_other_than_into_its_register() {
         width: 8,
         signed: false,
     };
-    let save = |value: Expr| Stmt::Store {
-        addr: Expr::reg(RSP, 64),
-        value,
-        width: 8,
-        at: None,
-    };
-    let returns = || {
-        vec![
-            assign(RBX, top()),
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
-        ]
-    };
+    let save = |value: Expr| Stmt::store(Expr::reg(RSP, 64), value, 8);
+    let returns = || vec![assign(RBX, top()), Stmt::ret(Expr::reg(0, 64))];
     for (name, body) in [
         (
             "a branch compares the slot",
             vec![
                 save(Expr::reg(RBX, 64)),
-                Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: top(),
-                    rhs: Expr::Const(0),
-                    target: 0x10,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: top(),
+                        rhs: Expr::Const(0),
+                        target: 0x10,
+                    },
                 },
             ],
         ),
@@ -459,12 +378,14 @@ fn keeps_a_spill_the_body_reads_other_than_into_its_register() {
             vec![
                 save(Expr::reg(RBX, 64)),
                 save(Expr::Const(0)),
-                Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(7, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x10,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(7, 64),
+                        rhs: Expr::Const(0),
+                        target: 0x10,
+                    },
                 },
             ],
         ),
@@ -489,12 +410,7 @@ fn slot(offset: i64) -> Expr {
 }
 
 fn store(offset: i64, value: Expr, width: u8) -> Stmt {
-    Stmt::Store {
-        addr: slot(offset),
-        value,
-        width,
-        at: None,
-    }
+    Stmt::store(slot(offset), value, width)
 }
 
 fn load(offset: i64, width: u8) -> Expr {
@@ -509,13 +425,7 @@ fn load(offset: i64, width: u8) -> Expr {
 fn keeps_a_store_a_wider_load_reads() {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
-        vec![
-            store(-4, Expr::Const(5), 4),
-            Stmt::Ret {
-                value: load(-8, 8),
-                at: None,
-            },
-        ],
+        vec![store(-4, Expr::Const(5), 4), Stmt::ret(load(-8, 8))],
     );
     drop_dead_frame_stores(&mut ir);
     assert_eq!(ir.blocks[0].stmts.len(), 2, "{}", ir.render());
@@ -530,10 +440,7 @@ fn drops_a_store_later_stores_cover() {
             store(-8, Expr::reg(0, 64), 8),
             store(-8, Expr::Const(1), 4),
             store(-4, Expr::Const(2), 4),
-            Stmt::Ret {
-                value: load(-8, 8),
-                at: None,
-            },
+            Stmt::ret(load(-8, 8)),
         ],
     );
     drop_dead_frame_stores(&mut ir);
@@ -547,16 +454,8 @@ fn keeps_a_store_an_address_reads_back() {
         Isa::AArch64,
         vec![
             store(-8, Expr::reg(0, 64), 8),
-            Stmt::Store {
-                addr: load(-8, 8),
-                value: Expr::Const(1),
-                width: 1,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+            Stmt::store(load(-8, 8), Expr::Const(1), 1),
+            Stmt::ret(Expr::reg(0, 64)),
         ],
     );
     drop_dead_frame_stores(&mut ir);
@@ -569,29 +468,19 @@ fn keeps_a_store_a_callee_may_read() {
         Isa::AArch64,
         vec![
             store(0, Expr::Const(9), 8),
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x100),
-                through: None,
-                convention: Convention::Aapcs64,
-                args: None,
-                floats_named: false,
-                clobbers: None,
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    Convention::Aapcs64,
-                    vlk_base::target::Isa::AArch64,
-                    None,
-                ),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x100),
+                    outputs: vlk_ir::ir::fallback_call_outputs(
+                        Convention::Aapcs64,
+                        vlk_base::target::Isa::AArch64,
+                        None,
+                    ),
+                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
+                }),
             },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(0, 64)),
         ],
     );
     drop_dead_frame_stores(&mut ir);
@@ -603,24 +492,19 @@ fn a_link_register_restored_before_a_tail_call_is_a_save() {
     // sp -= 16; [sp] = x30; f(); x30 = [sp]; sp += 16; tail g(); ret
     const SP: u16 = 31;
     const X30: u16 = 30;
-    let call = |kind| Stmt::Call {
-        kind,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::Aapcs64,
-        args: Some(Vec::new()),
-        floats_named: true,
-        clobbers: None,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::Aapcs64,
-            vlk_base::target::Isa::AArch64,
-            None,
-        ),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = |kind| Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                None,
+            ),
+            ..Call::new(kind, Convention::Aapcs64)
+        }),
     };
     let body = |tail: bool| {
         let mut stmts = vec![
@@ -628,12 +512,7 @@ fn a_link_register_restored_before_a_tail_call_is_a_save() {
                 SP,
                 Expr::bin(BinOp::Sub, Expr::reg(SP, 64), Expr::Const(16)),
             ),
-            Stmt::Store {
-                addr: Expr::reg(SP, 64),
-                value: Expr::reg(X30, 64),
-                width: 8,
-                at: None,
-            },
+            Stmt::store(Expr::reg(SP, 64), Expr::reg(X30, 64), 8),
             call(vlk_types::types::CallKind::Invoke),
             assign(
                 X30,
@@ -654,17 +533,14 @@ fn a_link_register_restored_before_a_tail_call_is_a_save() {
         } else {
             vlk_types::types::CallKind::Invoke
         }));
-        stmts.push(Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        });
+        stmts.push(Stmt::ret(Expr::reg(0, 64)));
         let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
         ir.convention = Convention::Aapcs64;
         elide_callee_saves(&mut ir);
         ir.blocks[0]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Store { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
     };
     assert!(!body(true));
     assert!(body(false));
@@ -684,29 +560,25 @@ fn a_register_holding_one_frame_address_reads_as_that_address() {
         width: 4,
         signed: false,
     };
-    let base = |index| Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value: frame(),
-        at: None,
-    };
+    let base = |index| Stmt::assign(RegRef { index, width: 64 }, frame());
     let body = |moved: bool| {
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![base(0)]);
         if moved {
-            ir.blocks[0].stmts.push(Stmt::Assign {
-                dest: RegRef {
+            ir.blocks[0].stmts.push(Stmt::assign(
+                RegRef {
                     index: RSP,
                     width: 64,
                 },
-                value: Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::Const(8)),
-                at: None,
-            });
+                Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::Const(8)),
+            ));
         }
         ir.blocks.push(Block {
             start: 0x10,
-            stmts: vec![Stmt::Ret {
-                value: load(Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(4))),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(load(Expr::bin(
+                BinOp::Add,
+                Expr::reg(0, 64),
+                Expr::Const(4),
+            )))],
         });
         ir
     };
@@ -715,10 +587,11 @@ fn a_register_holding_one_frame_address_reads_as_that_address() {
     assert!(ir.blocks[0].stmts.is_empty(), "{:?}", ir.blocks[0].stmts);
     assert_eq!(
         ir.blocks[1].stmts,
-        vec![Stmt::Ret {
-            value: load(Expr::bin(BinOp::Add, frame(), Expr::Const(4))),
-            at: None,
-        }]
+        vec![Stmt::ret(load(Expr::bin(
+            BinOp::Add,
+            frame(),
+            Expr::Const(4)
+        )),)]
     );
     // Once the stack pointer moves, the address it named is another.
     let mut moved = body(true);
@@ -738,14 +611,13 @@ fn a_register_holding_one_frame_address_reads_as_that_address() {
     );
     // A second, different definition keeps the register.
     let mut two = body(false);
-    two.blocks[0].stmts.push(Stmt::Assign {
-        dest: RegRef {
+    two.blocks[0].stmts.push(Stmt::assign(
+        RegRef {
             index: 0,
             width: 64,
         },
-        value: Expr::reg(RSP, 64),
-        at: None,
-    });
+        Expr::reg(RSP, 64),
+    ));
     let before: Vec<Vec<Stmt>> = two.blocks.iter().map(|block| block.stmts.clone()).collect();
     fold_frame_address_registers(&mut two);
     assert_eq!(
@@ -761,29 +633,21 @@ fn a_register_holding_one_frame_address_reads_as_that_address() {
 /// stack pointer and the push `word` bytes wide.
 fn pushed_frame_pointer(isa: Isa, sp: u16, frame: u16, word: u8) -> FunctionIr {
     let bits = word * 8;
-    let step = |delta: i64| Stmt::Assign {
-        dest: RegRef {
-            index: sp,
-            width: bits,
-        },
-        value: Expr::bin(BinOp::Add, Expr::reg(sp, bits), Expr::Const(delta as u64)),
-        at: None,
+    let step = |delta: i64| {
+        Stmt::assign(
+            RegRef {
+                index: sp,
+                width: bits,
+            },
+            Expr::bin(BinOp::Add, Expr::reg(sp, bits), Expr::Const(delta as u64)),
+        )
     };
-    let set = |index, value| Stmt::Assign {
-        dest: RegRef { index, width: bits },
-        value,
-        at: None,
-    };
+    let set = |index, value| Stmt::assign(RegRef { index, width: bits }, value);
     FunctionIr::single_block(
         isa,
         vec![
             step(-i64::from(word)),
-            Stmt::Store {
-                addr: Expr::reg(sp, bits),
-                value: Expr::reg(frame, bits),
-                width: word,
-                at: None,
-            },
+            Stmt::store(Expr::reg(sp, bits), Expr::reg(frame, bits), word),
             set(frame, Expr::reg(sp, bits)),
             set(0, Expr::Const(1)),
             set(
@@ -795,10 +659,7 @@ fn pushed_frame_pointer(isa: Isa, sp: u16, frame: u16, word: u8) -> FunctionIr {
                 },
             ),
             step(i64::from(word)),
-            Stmt::Ret {
-                value: Expr::reg(0, bits),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(0, bits)),
         ],
     )
 }
@@ -832,31 +693,27 @@ fn accesses_through_a_frame_address_register_use_the_stack_pointer() {
         vec![
             adjust(-0x20),
             assign(1, base(8)),
-            Stmt::Store {
-                addr: Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(4)),
-                value: Expr::reg(7, 32),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(1, 64)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            },
+            Stmt::store(
+                Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(4)),
+                Expr::reg(7, 32),
+                4,
+            ),
+            Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(1, 64)),
+                width: 8,
+                signed: false,
+            }),
         ],
     );
     rebase_frame_accesses(&mut ir);
     let stmts = &ir.blocks[0].stmts;
     assert!(
-        matches!(&stmts[2], Stmt::Store { addr, .. } if *addr == base(0xc)),
+        matches!(&stmts[2].kind, StmtKind::Store { addr, .. } if *addr == base(0xc)),
         "{}",
         ir.render()
     );
     assert!(
-        matches!(&stmts[3], Stmt::Ret { value: Expr::Load { addr, .. }, .. } if **addr == base(8)),
+        matches!(&stmts[3].kind, StmtKind::Ret { value: Expr::Load { addr, .. }, .. } if **addr == base(8)),
         "{}",
         ir.render()
     );
@@ -869,16 +726,8 @@ fn accesses_through_a_register_of_unknown_value_stay() {
         Isa::X86_64,
         vec![
             adjust(-0x20),
-            Stmt::Store {
-                addr: Expr::reg(7, 64),
-                value: Expr::Const(1),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::store(Expr::reg(7, 64), Expr::Const(1), 4),
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     let before = ir.render();
@@ -890,13 +739,7 @@ fn escaped_frame(between: Vec<Stmt>) -> FunctionIr {
     // [sp-16] = sp-32 lets the frame be read through the pointer in [sp-16].
     let mut stmts = vec![store(-16, slot(-32), 8), store(-8, Expr::reg(0, 64), 8)];
     stmts.extend(between);
-    stmts.extend([
-        store(-8, Expr::reg(1, 64), 8),
-        Stmt::Ret {
-            value: load(-8, 8),
-            at: None,
-        },
-    ]);
+    stmts.extend([store(-8, Expr::reg(1, 64), 8), Stmt::ret(load(-8, 8))]);
     FunctionIr::single_block(Isa::AArch64, stmts)
 }
 

@@ -8,7 +8,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
     let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
     let at = |name: &str| {
         program
-            .image
+            .image()
             .functions
             .values()
             .find(|function| function.name.as_deref() == Some(name))
@@ -24,11 +24,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         ("runtime.memmove", Convention::GoArm64),
         ("runtime.send", Convention::GoArm64),
     ] {
-        assert_eq!(
-            convention_of(&program.image, at(name)),
-            convention,
-            "{name}"
-        );
+        assert_eq!(convention_of(&program, at(name)), convention, "{name}");
     }
     assert_eq!(
         crate::analysis::summary::summary(&program, at("runtime.usleep")).stack,
@@ -38,7 +34,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
     // code sets it.
     let changes_g = |name: &str| {
         let summary = crate::analysis::summary::summary(&program, at(name));
-        let convention = convention_of(&program.image, at(name));
+        let convention = convention_of(&program, at(name));
         convention.clobbered_by(summary.clobbers).contains(&28)
     };
     assert!(changes_g("runtime.setg"));
@@ -54,11 +50,11 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         (0, 8)
     );
     // runtime.send stores what nanotime1 returns on the stack.
-    let send = program.image.functions.get(&at("runtime.send")).unwrap();
+    let send = program.image().functions.get(&at("runtime.send")).unwrap();
     let analysis = crate::analysis::analyze(&program, send, None).unwrap();
     let stored = analysis.ir.blocks.iter().any(|block| {
         let Some(call) = block.stmts.iter().position(|stmt| {
-            matches!(stmt, vlk_ir::ir::Stmt::Call { target: Some(target), .. } if *target == nanotime)
+            matches!(&stmt.kind, vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { target: Some(target), .. }) if *target == nanotime)
         }) else {
             return false;
         };
@@ -68,7 +64,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
             .map(|output| output.dest.index)
             .collect();
         block.stmts[call + 1..].iter().any(|stmt| {
-            let vlk_ir::ir::Stmt::Store { value, .. } = stmt else {
+            let vlk_ir::ir::StmtKind::Store { value, .. } = &stmt.kind else {
                 return false;
             };
             let mut reads = rustc_hash::FxHashSet::default();
@@ -81,7 +77,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
     // wbBufFlush1 reads.
     let find = at("runtime.findObject");
     let flush = program
-        .image
+        .image()
         .functions
         .get(&at("runtime.wbBufFlush1"))
         .unwrap();
@@ -91,7 +87,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         .iter()
         .flat_map(|block| &block.stmts)
         .find(|stmt| {
-            matches!(stmt, vlk_ir::ir::Stmt::Call { target: Some(target), .. } if *target == find)
+            matches!(&stmt.kind, vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { target: Some(target), .. }) if *target == find)
         })
         .unwrap()
         .call_outputs()
@@ -102,7 +98,7 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
     // walltime's assembly calls the vDSO through a register under the
     // procedure call standard, which keeps x20 and x21.
     let walltime = program
-        .image
+        .image()
         .functions
         .get(&at("runtime.walltime"))
         .unwrap();
@@ -113,12 +109,12 @@ fn arm64_assembly_functions_that_reach_the_callers_frame_take_the_assembly_abi()
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            vlk_ir::ir::Stmt::Call {
+        .filter_map(|stmt| match &stmt.kind {
+            vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
                 through: Some(_),
                 convention,
                 ..
-            } => Some(*convention),
+            }) => Some(*convention),
             _ => None,
         })
         .collect();
@@ -152,7 +148,8 @@ fn abi0_wrappers_initialize_fixed_registers_before_the_call() {
             Some(length as u64),
             vlk_loader::loader::NameSource::Pclntab,
         );
-        assert_eq!(convention_of(&image, 0x1000), expected);
+        let program = Program::new(image);
+        assert_eq!(convention_of(&program, 0x1000), expected);
     }
 }
 
@@ -161,7 +158,8 @@ fn c_linked_into_go_takes_the_platform_convention() {
     let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     for fixture in ["cgo_probe", "cgo_probe_stripped"] {
         let path = root.join("tests/data/cgo").join(fixture);
-        let image = crate::lift::load(&path).unwrap();
+        let program = Program::new(crate::lift::load(&path).unwrap());
+        let image = program.image();
         assert!(image.go, "{fixture}");
         // The same addresses in both builds: the stripped one keeps no
         // names of its C functions.
@@ -206,12 +204,12 @@ fn c_linked_into_go_takes_the_platform_convention() {
                 );
             }
             assert_eq!(
-                convention_of(&image, address),
+                convention_of(&program, address),
                 convention,
                 "{fixture} {name}"
             );
             assert_eq!(
-                language_convention(&image, address),
+                language_convention(image, address),
                 language,
                 "{fixture} {name}"
             );

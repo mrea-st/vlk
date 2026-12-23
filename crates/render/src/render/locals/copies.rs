@@ -1,8 +1,8 @@
 use rustc_hash::FxHashMap;
 
 use crate::render::expr::Ctx;
-use crate::render::structure::Node;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use crate::render::structure::node::{Node, for_each_sequence};
+use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
 pub(super) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>, ctx: &Ctx<'_>) -> bool {
     let Some(mut renamed) = vlk_analysis::passes::copies::redundant_copy_renames(ir) else {
@@ -25,57 +25,22 @@ pub(super) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>, ctx: &Ctx<'_>) -> boo
 }
 
 fn rewrite(nodes: &mut Vec<Node>, renamed: &FxHashMap<u16, u16>) {
-    nodes.retain(|node| {
-        !matches!(node, Node::Stmt(Stmt::Assign { dest, .. }) if renamed.contains_key(&dest.index))
+    for_each_sequence(nodes, &mut |nodes| {
+        nodes.retain_mut(|node| match node {
+            Node::Stmt(Stmt {
+                kind: StmtKind::Assign { dest, .. },
+                ..
+            }) if renamed.contains_key(&dest.index) => false,
+            Node::Stmt(stmt) => {
+                vlk_analysis::passes::coalesce::rename(stmt, renamed);
+                true
+            }
+            node => {
+                for operand in node.operands_mut() {
+                    vlk_ir::ir::visit::rename_registers(operand, renamed);
+                }
+                true
+            }
+        });
     });
-    for node in nodes {
-        match node {
-            Node::Stmt(stmt) => vlk_analysis::passes::coalesce::rename(stmt, renamed),
-            Node::If {
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
-                vlk_ir::ir::visit::rename_registers(lhs, renamed);
-                vlk_ir::ir::visit::rename_registers(rhs, renamed);
-                rewrite(then, renamed);
-                rewrite(els, renamed);
-            }
-            Node::While {
-                lhs,
-                rhs,
-                prefix,
-                body,
-                ..
-            } => {
-                vlk_ir::ir::visit::rename_registers(lhs, renamed);
-                vlk_ir::ir::visit::rename_registers(rhs, renamed);
-                rewrite(prefix, renamed);
-                rewrite(body, renamed);
-            }
-            Node::DoWhile { lhs, rhs, body, .. } => {
-                vlk_ir::ir::visit::rename_registers(lhs, renamed);
-                vlk_ir::ir::visit::rename_registers(rhs, renamed);
-                rewrite(body, renamed);
-            }
-            Node::Forever { body } => rewrite(body, renamed),
-            Node::Switch {
-                index,
-                arms,
-                default,
-                ..
-            } => {
-                vlk_ir::ir::visit::rename_registers(index, renamed);
-                for (_, body) in arms {
-                    rewrite(body, renamed);
-                }
-                if let Some(body) = default {
-                    rewrite(body, renamed);
-                }
-            }
-            _ => {}
-        }
-    }
 }

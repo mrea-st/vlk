@@ -2,9 +2,6 @@ use super::*;
 
 #[test]
 fn printed_stored_comparisons_and_carry_flags_keep_the_instruction_width() {
-    let scratch = scratch_dir("x64-flags");
-    let assembly = scratch.join("flags.s");
-    let object = scratch.join("flags.o");
     let mut source = String::from(".text\n");
     let mut names = Vec::new();
     for (suffix, instruction, memory) in [
@@ -46,16 +43,7 @@ fn printed_stored_comparisons_and_carry_flags_keep_the_instruction_width() {
     let name = "saved_frame_after_sbb";
     writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\npushq %rbp\nmovq %rsp, %rbp\npushq %rbx\nsubq $8, %rsp\nmovq %rdi, -16(%rbp)\nmovq %rdi, %rbx\nxorl %edx, %edx\nmovl $1, %esi\ncall flags_sbb_w\nmovq -16(%rbp), %rax\naddq %rbx, %rax\naddq $8, %rsp\npopq %rbx\npopq %rbp\nret\n.size {name}, .-{name}").unwrap();
     names.push(name.into());
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=x86_64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
-        &source,
-    );
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary = common::compiler::assembled("x64-flags", "x86_64-unknown-linux-gnu", &source);
     let mut text = String::from(HEADER);
     for name in &names {
         let addr = binary.find(name).unwrap().addr;
@@ -77,13 +65,5 @@ fn printed_stored_comparisons_and_carry_flags_keep_the_instruction_width() {
         "for (uint64_t i = 0; i < 100; ++i) if (saved_frame_after_sbb(i) != 2*i) return 5;\n",
     );
     text.push_str("for (unsigned a = 0; a < 256; ++a) for (unsigned b = 0; b < 256; ++b) for (unsigned c = 0; c < 2; ++c) { if (flags_adc_b(a,b,c) != expected(a,b,c,8,0)) return 3; if (flags_sbb_b(a,b,c) != expected(a,b,c,8,1)) return 4; } return 0; }\n");
-    let program = Program {
-        text: vlk::render::combine(&text),
-        ranges: Vec::new(),
-    };
-    for level in LEVELS {
-        let executable = build(&program, &scratch, level, &[]);
-        assert_eq!(run(&executable, ""), "", "{}", program.text);
-    }
-    std::fs::remove_dir_all(scratch).ok();
+    common::compiler::run_c("x64-flags", &vlk::render::combine(&text));
 }

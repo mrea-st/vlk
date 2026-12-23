@@ -12,8 +12,6 @@ vlk::suite execution::printed_code_runs_as_the_machine_code_does_2	79
 vlk::suite execution::printed_code_runs_as_the_machine_code_does_3	55
 vlk::suite golden::analysis_output_matches_golden_files	300
 vlk::suite mcp::*	13
-vlk::suite mips32::*	14
-vlk::suite mips32be::*	16
 vlk::suite raw_linux::raw_assembly_discovers_call_only_helper_and_explores_stdin	42
 vlk::suite recompile::*	186
 vlk::suite recompile::printed_code_computes_what_the_ir_does	100

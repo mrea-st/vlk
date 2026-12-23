@@ -276,7 +276,26 @@ fn check_comparison_and_transfer(arch: &str, stripped: bool) {
                 .iter()
                 .any(|function| fixture.first_names[&function.addr] == "ambiguous_a")
         );
-        assert!(correct >= 7, "recall {correct}/10");
+        let matched: Vec<&str> = report
+            .changed
+            .iter()
+            .chain(&report.identical)
+            .map(|pair| fixture.first_names[&pair.first.addr].as_str())
+            .collect();
+        let mut missed: Vec<&str> = fixture
+            .first_names
+            .values()
+            .map(String::as_str)
+            .filter(|name| !matched.contains(name))
+            .collect();
+        missed.sort_unstable();
+        // The second file has no function for two of them; two are alike,
+        // and one differs by a constant alone.
+        assert_eq!(
+            missed,
+            ["ambiguous_a", "ambiguous_b", "edited", "folded", "removed"],
+            "{arch}"
+        );
     } else {
         assert_eq!(correct, 10);
         let edited = report

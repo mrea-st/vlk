@@ -1,5 +1,5 @@
-use vlk_ir::ir::visit::expr_reads;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::visit::collect_reads;
+use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 
 /// Uses an integer stack variable in place of the register copied into it,
 /// only when every read sees the same complete value in the slot.
@@ -33,18 +33,18 @@ fn fold_stack_locals_unchecked(ir: &mut FunctionIr) -> bool {
     for block in 0..ir.blocks.len() {
         let mut index = 0;
         while index + 1 < ir.blocks[block].stmts.len() {
-            let Stmt::Assign { dest, value, .. } = &ir.blocks[block].stmts[index] else {
+            let StmtKind::Assign { dest, value, .. } = &ir.blocks[block].stmts[index].kind else {
                 index += 1;
                 continue;
             };
             let dest = *dest;
             let value = value.clone();
-            let Stmt::Store {
+            let StmtKind::Store {
                 addr,
                 value: stored,
                 width,
                 ..
-            } = &ir.blocks[block].stmts[index + 1]
+            } = &ir.blocks[block].stmts[index + 1].kind
             else {
                 index += 1;
                 continue;
@@ -52,27 +52,30 @@ fn fold_stack_locals_unchecked(ir: &mut FunctionIr) -> bool {
             let (addr, width) = (addr.clone(), *width);
             let slot = crate::passes::frame_slots::frame_slot(&addr, 0, sp);
             let integer = (ir.debug_locals.is_empty()
-                && matches!(types.get(&dest.index), Some(vlk_types::types::CType::Int { .. }))
+                && matches!(
+                    types.get(&dest.index),
+                    Some(vlk_types::types::CType::Int { .. })
+                )
                 && !crate::passes::read_once::floats(&value))
                 || ir.debug_locals.iter().any(|local| {
-                Some(local.slot) == slot
-                    && local.size == u64::from(width)
-                    && local
-                        .ty
-                        .integer()
-                        .is_some_and(|(bits, _)| bits == u32::from(width) * 8)
-                    && !matches!(&local.ty, vlk_types::types::CType::Named(name)
-                        if name.split_whitespace().any(|word| matches!(word, "bool" | "_Bool" | "volatile")))
-                    && !ir.debug_locals.iter().any(|other| {
-                        !std::ptr::eq(local, other)
-                            && i128::from(other.slot)
-                                < i128::from(local.slot) + i128::from(local.size)
-                            && i128::from(local.slot)
-                                < i128::from(other.slot) + i128::from(other.size)
-                    })
-            });
+                    Some(local.slot) == slot
+                        && local.size == u64::from(width)
+                        && local
+                            .ty
+                            .integer()
+                            .is_some_and(|(bits, _)| bits == u32::from(width) * 8)
+                        && !local.ty.is_bool()
+                        && !local.ty.is_volatile()
+                        && !ir.debug_locals.iter().any(|other| {
+                            !std::ptr::eq(local, other)
+                                && i128::from(other.slot)
+                                    < i128::from(local.slot) + i128::from(local.size)
+                                && i128::from(local.slot)
+                                    < i128::from(other.slot) + i128::from(other.size)
+                        })
+                });
             let mut sources = rustc_hash::FxHashSet::default();
-            expr_reads(&value, &mut sources);
+            collect_reads(&value, &mut sources);
             if !integer
                 || !matches!(width, 1 | 2 | 4 | 8)
                 || dest.index < VARIABLE_BASE
@@ -132,7 +135,7 @@ fn fold_stack_locals_unchecked(ir: &mut FunctionIr) -> bool {
                     if vlk_ir::ir::visit::statement_reads_register(stmt, dest.index) {
                         let mut replacement = stmt.clone();
                         if !valid
-                            || !crate::passes::read_once::substitute(&mut replacement, dest, &load)
+                            || !crate::passes::copies::substitute(&mut replacement, dest, &load)
                         {
                             safe = false;
                             break;
@@ -154,11 +157,13 @@ fn fold_stack_locals_unchecked(ir: &mut FunctionIr) -> bool {
             for (block, position, replacement) in replacements {
                 ir.blocks[block].stmts[position] = replacement;
             }
-            ir.blocks[block].stmts[index] = Stmt::Store {
-                addr,
-                value: super::truncated(&value, dest.width),
-                width,
+            ir.blocks[block].stmts[index] = Stmt {
                 at: ir.blocks[block].stmts[index + 1].origin(),
+                kind: StmtKind::Store {
+                    addr,
+                    value: super::truncated(&value, dest.width),
+                    width,
+                },
             };
             ir.blocks[block].stmts.remove(index + 1);
             changed = true;
@@ -170,15 +175,15 @@ fn fold_stack_locals_unchecked(ir: &mut FunctionIr) -> bool {
 
 fn invalidates(stmt: &Stmt, register: u16, load: &Expr) -> bool {
     vlk_ir::ir::visit::statement_writes_register(stmt, register)
-        || match stmt {
-            Stmt::Store { addr, width, .. } => {
+        || match &stmt.kind {
+            StmtKind::Store { addr, width, .. } => {
                 crate::passes::memory::split_offset(addr)
                     .1
                     .checked_add(i64::from(*width))
                     .is_none()
                     || !crate::passes::memory::loads_avoid(load, addr, *width, None)
             }
-            Stmt::Call { .. } | Stmt::Machine { .. } | Stmt::Unsupported { .. } => true,
+            StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => true,
             _ => false,
         }
 }

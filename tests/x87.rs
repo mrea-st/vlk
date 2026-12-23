@@ -69,7 +69,7 @@ fn printed(op: Operation, name: &str, ret: &str) -> String {
         .map(|index| Expr::reg(*index, 64))
         .collect();
     let value = Expr::apply(op, args);
-    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::Ret { value, at: None }]);
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
     ir.name = Some(name.to_owned());
     ir.ret_type = CType::Named(ret.to_owned());
     ir.params = registers
@@ -162,22 +162,13 @@ fn returned(target: &str, level: &str) -> impl Fn(&str) -> String {
         int after(int a, long double x, int b) { return a - b; }\n\
         double outside();\n\
         double unknown(double *p) { *p = outside(); return *p; }\n";
-    let dir = common::root().join("target/x87");
-    std::fs::create_dir_all(&dir).expect("the test output directory must be creatable");
-    let input = dir.join(format!("returned-{target}{level}.c"));
-    let object = input.with_extension("o");
-    common::compiler::compile_file(
-        std::process::Command::new("clang")
-            .args([&format!("--target={target}"), level, "-g", "-c"])
-            .arg(&input)
-            .arg("-o")
-            .arg(&object),
-        &input,
+    let binary = common::compiler::object(
+        "x87-returned",
+        &[&format!("--target={target}"), level, "-g"],
         source,
-    );
-    let binary = std::cell::RefCell::new(
-        vlk::service::Binary::open(&object).expect("the compiled object must be readable"),
-    );
+    )
+    .expect("a compiler for the target");
+    let binary = std::cell::RefCell::new(binary);
     move |name| {
         let mut binary = binary.borrow_mut();
         let address = binary.find(name).expect("the function").addr;
@@ -254,8 +245,6 @@ fn a_float_from_an_unknown_callee_is_marked() {
 
 #[test]
 fn a_result_no_declaration_names_is_found_on_the_x87_stack() {
-    let dir = common::root().join("target/x87");
-    std::fs::create_dir_all(&dir).expect("the test output directory must be creatable");
     let source = "\
         extern double outside(int);\n\
         __attribute__((noinline)) double load(double *p) { return *p; }\n\
@@ -267,19 +256,13 @@ fn a_result_no_declaration_names_is_found_on_the_x87_stack() {
         double passed(double *p) { return load(p + 1); }\n\
         int integer(double *p, double *to) { *to = *p; return 7; }\n";
     for level in ["-O0", "-O2"] {
-        let input = dir.join(format!("undeclared{level}.c"));
-        let object = input.with_extension("o");
-        common::compiler::compile_file(
-            std::process::Command::new("clang")
-                .args(["--target=i386-linux-gnu", "-mno-sse", level, "-c"])
-                .arg(&input)
-                .arg("-o")
-                .arg(&object),
-            &input,
+        let Some(mut binary) = common::compiler::object(
+            "result-no-declaration",
+            &["--target=i386-linux-gnu", "-mno-sse", level],
             source,
-        );
-        let mut binary =
-            vlk::service::Binary::open(&object).expect("the compiled object must be readable");
+        ) else {
+            continue;
+        };
         for (name, start) in [
             ("load", "double load("),
             ("single", "float single("),
@@ -447,11 +430,7 @@ static double call_clamped(double x, double y, double z) { return clamped(x, y, 
         command
     };
     let mut compilers = vec![("elf", object)];
-    if std::process::Command::new(WINDOWS)
-        .arg("--version")
-        .output()
-        .is_ok()
-    {
+    if common::tool_available(WINDOWS, "x87 code of Windows") {
         compilers.push(("windows", program));
     }
     for (system, level, kept, compile) in compilers.into_iter().flat_map(|(system, compile)| {
@@ -544,9 +523,6 @@ static double call_clamped(double x, double y, double z) { return clamped(x, y, 
 
 #[test]
 fn declared_floats_are_read_where_each_i386_convention_passes_them() {
-    let (compiler, _) = common::compiler::cross();
-    let dir = common::root().join("target/x87");
-    std::fs::create_dir_all(&dir).expect("the test output directory must be creatable");
     let conventions = [
         ("plain", "cdecl"),
         ("standard", "stdcall"),
@@ -564,19 +540,13 @@ fn declared_floats_are_read_where_each_i386_convention_passes_them() {
         })
         .collect();
     for level in ["-O0", "-O2"] {
-        let input = dir.join(format!("conventions{level}.c"));
-        let object = input.with_extension("o");
-        common::compiler::compile_file(
-            std::process::Command::new(&compiler)
-                .args(["--target=i386-linux-gnu", "-mno-sse", "-g", level, "-c"])
-                .arg(&input)
-                .arg("-o")
-                .arg(&object),
-            &input,
+        let Some(mut binary) = common::compiler::object(
+            "declared-floats-read",
+            &["--target=i386-linux-gnu", "-mno-sse", "-g", level],
             &source,
-        );
-        let mut binary =
-            vlk::service::Binary::open(&object).expect("the compiled object must be readable");
+        ) else {
+            continue;
+        };
         for (name, _) in conventions {
             let mut printed = |name: &str| {
                 let address = binary.find(name).expect("the function").addr;
@@ -612,24 +582,16 @@ fn declared_floats_are_read_where_each_i386_convention_passes_them() {
 /// What the code reads of the unit's own words is read there, not made up.
 #[test]
 fn the_words_of_the_x87_unit_are_read_from_it() {
-    let (compiler, _) = common::compiler::cross();
-    let dir = common::root().join("target/x87");
-    std::fs::create_dir_all(&dir).expect("the test output directory must be creatable");
-    let input = dir.join("words.c");
-    let object = input.with_extension("o");
     let source = "unsigned short status(void) { unsigned short w; __asm__(\"fnstsw %0\" : \"=a\"(w)); return w; }\n\
                   unsigned short control(void) { unsigned short w; __asm__(\"fnstcw %0\" : \"=m\"(w)); return w; }\n\
                   int single(void) { unsigned short w; __asm__(\"fnstcw %0\" : \"=m\"(w)); return (w & 0x300) == 0; }\n";
-    common::compiler::compile_file(
-        std::process::Command::new(compiler)
-            .args(["--target=i386-linux-gnu", "-mno-sse", "-O2", "-c"])
-            .arg(&input)
-            .arg("-o")
-            .arg(&object),
-        &input,
+    let Some(mut binary) = common::compiler::object(
+        "words-x87-unit",
+        &["--target=i386-linux-gnu", "-mno-sse", "-O2"],
         source,
-    );
-    let mut binary = vlk::service::Binary::open(&object).expect("the object must be readable");
+    ) else {
+        return;
+    };
     for (name, instruction) in [
         ("status", "fnstsw"),
         ("control", "fnstcw"),

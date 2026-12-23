@@ -2,25 +2,13 @@ use std::collections::BTreeMap;
 
 use vlk_base::error::{Error, Result};
 use vlk_loader::loader::Section;
+use vlk_loader::loader::pe::{self, Headers, Import, Imported, SECTION_HEADER};
 
-const SECTION_HEADER: usize = 40;
 /// Code that is read, written and executed.
 const WRITTEN_CODE: u32 = 0xe000_0020;
 
 fn failed<T>(message: impl Into<String>) -> Result<T> {
     Err(Error::Emulation(message.into()))
-}
-
-fn word(bytes: &[u8], offset: usize, width: usize) -> Result<u64> {
-    let Some(field) = offset
-        .checked_add(width)
-        .and_then(|end| bytes.get(offset..end))
-    else {
-        return failed("PE header is truncated");
-    };
-    let mut value = [0u8; 8];
-    value[..width].copy_from_slice(field);
-    Ok(u64::from_le_bytes(value))
 }
 
 fn put(bytes: &mut [u8], offset: usize, value: u64, width: usize) -> Result<()> {
@@ -44,76 +32,15 @@ fn align(value: u64, alignment: u64) -> Result<u64> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Headers {
-    pe: usize,
-    optional: usize,
-    wide: bool,
-    base: u64,
-    section_alignment: u64,
-    file_alignment: u64,
-    headers_size: u64,
-    table: usize,
-    count: usize,
-}
-
-impl Headers {
-    fn directory(&self) -> usize {
-        self.optional + if self.wide { 112 } else { 96 }
-    }
-
-    fn width(&self) -> usize {
-        if self.wide { 8 } else { 4 }
-    }
-}
-
-fn read_headers(input: &[u8]) -> Result<Headers> {
-    let pe = match word(input, 0x3c, 4) {
-        Ok(offset) => offset as usize,
-        Err(error) => return Err(error),
-    };
-    if input.get(pe..pe.saturating_add(4)) != Some(b"PE\0\0") {
-        return failed("PE signature is missing");
-    }
-    let (count, optional_size) = match (word(input, pe + 6, 2), word(input, pe + 20, 2)) {
-        (Ok(count), Ok(size)) => (count as usize, size as usize),
-        (Err(error), _) | (_, Err(error)) => return Err(error),
-    };
-    let optional = pe + 24;
-    let wide = match word(input, optional, 2) {
-        Ok(0x10b) => false,
-        Ok(0x20b) => true,
-        Ok(_) => return failed("PE optional header has an unknown format"),
-        Err(error) => return Err(error),
-    };
-    let base = match if wide {
-        word(input, optional + 24, 8)
-    } else {
-        word(input, optional + 28, 4)
-    } {
-        Ok(base) => base,
-        Err(error) => return Err(error),
-    };
-    let (section_alignment, file_alignment, headers_size) = match (
-        word(input, optional + 32, 4),
-        word(input, optional + 36, 4),
-        word(input, optional + 60, 4),
-    ) {
-        (Ok(section), Ok(file), Ok(headers)) => (section, file, headers),
-        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => return Err(error),
-    };
-    let table = optional + optional_size;
-    Ok(Headers {
-        pe,
-        optional,
-        wide,
-        base,
-        section_alignment,
-        file_alignment,
-        headers_size,
-        table,
-        count,
-    })
+/// The alignments of sections in memory and in the file, and the size of
+/// the headers.
+fn sizes(headers: &Headers) -> [u64; 3] {
+    [
+        headers.section_alignment,
+        headers.file_alignment,
+        headers.headers_size,
+    ]
+    .map(u64::from)
 }
 
 struct Sections {
@@ -130,57 +57,22 @@ fn place_sections(
     limit: usize,
     output: &mut Vec<u8>,
 ) -> Result<Sections> {
-    let Headers {
-        base,
-        section_alignment,
-        file_alignment,
-        headers_size,
-        table,
-        count,
-        ..
-    } = *headers;
+    let base = headers.base;
+    let [section_alignment, file_alignment, headers_size] = sizes(headers);
+    let count = headers.sections.len();
     let mut placed: Vec<(u64, u64, usize)> = Vec::new();
     let mut image_end = 0u64;
     let mut covered = headers_size;
     for index in 0..count + extra.len() {
-        let header = table + index * SECTION_HEADER;
-        let (rva, size, initialized) = if index < count {
-            let fields = (
-                word(input, header + 8, 4),
-                word(input, header + 12, 4),
-                word(input, header + 16, 4),
-                word(input, header + 20, 4),
-            );
-            let (virtual_size, rva, raw_size, raw_offset) = match fields {
-                (Ok(virtual_size), Ok(rva), Ok(raw_size), Ok(raw_offset)) => {
-                    (virtual_size, rva, raw_size, raw_offset)
-                }
-                (Err(error), _, _, _)
-                | (_, Err(error), _, _)
-                | (_, _, Err(error), _)
-                | (_, _, _, Err(error)) => return Err(error),
-            };
-            let size = if virtual_size == 0 {
-                raw_size
-            } else {
-                virtual_size
-            };
-            if raw_size != 0 {
-                covered = covered.max(raw_offset.saturating_add(raw_size));
+        let header = headers.section_table + index * SECTION_HEADER;
+        let (rva, size, initialized) = if let Some(section) = headers.sections.get(index) {
+            if section.raw_size != 0 {
+                covered = covered.max(u64::from(section.offset) + u64::from(section.raw_size));
             }
-            let kept = raw_size.min(size) as usize;
-            let initialized = if kept == 0 {
-                &[][..]
-            } else {
-                match (raw_offset as usize)
-                    .checked_add(kept)
-                    .and_then(|end| input.get(raw_offset as usize..end))
-                {
-                    Some(bytes) => bytes,
-                    None => return failed("PE section data is outside the file"),
-                }
+            let Some(initialized) = section.data(input) else {
+                return failed("PE section data is outside the file");
             };
-            (rva, size, initialized)
+            (section.address.into(), section.size().into(), initialized)
         } else {
             let region = &extra[index - count];
             let Some(rva) = region
@@ -201,13 +93,10 @@ fn place_sections(
             }
             (rva, region.size, &[][..])
         };
-        let (offset, raw_size) = match (
-            align(output.len() as u64, file_alignment),
-            align(size, file_alignment),
-        ) {
-            (Ok(offset), Ok(raw_size)) => (offset, raw_size),
-            (Err(error), _) | (_, Err(error)) => return Err(error),
-        };
+        let (offset, raw_size) = (
+            align(output.len() as u64, file_alignment)?,
+            align(size, file_alignment)?,
+        );
         let Some(end) = offset
             .checked_add(raw_size)
             .filter(|end| *end <= (limit as u64).saturating_add(headers_size))
@@ -217,38 +106,28 @@ fn place_sections(
         };
         output.resize(end as usize, 0);
         output[offset as usize..offset as usize + initialized.len()].copy_from_slice(initialized);
-        let written = [
-            put(output, header + 8, size, 4),
-            put(output, header + 12, rva, 4),
-            put(output, header + 16, raw_size, 4),
-            put(
-                output,
-                header + 20,
-                if raw_size == 0 { 0 } else { offset },
-                4,
-            ),
-        ];
-        if let Some(Err(error)) = written.into_iter().find(Result::is_err) {
-            return Err(error);
-        }
+        put(output, header + 8, size, 4)?;
+        put(output, header + 12, rva, 4)?;
+        put(output, header + 16, raw_size, 4)?;
+        put(
+            output,
+            header + 20,
+            if raw_size == 0 { 0 } else { offset },
+            4,
+        )?;
         if index >= count {
             let mut name = [0u8; 8];
             let text = format!(".vlk{}", index - count);
             name[..text.len().min(8)].copy_from_slice(&text.as_bytes()[..text.len().min(8)]);
             output[header..header + 8].copy_from_slice(&name);
             output[header + 24..header + 36].fill(0);
-            if let Err(error) = put(output, header + 36, u64::from(WRITTEN_CODE), 4) {
-                return Err(error);
-            }
+            put(output, header + 36, u64::from(WRITTEN_CODE), 4)?;
         }
         let Some(start) = base.checked_add(rva) else {
             return failed("PE section address overflows");
         };
         placed.push((start, size, offset as usize));
-        image_end = match align(rva.saturating_add(size), section_alignment) {
-            Ok(end) => end.max(image_end),
-            Err(error) => return Err(error),
-        };
+        image_end = align(rva.saturating_add(size), section_alignment)?.max(image_end);
     }
     Ok(Sections {
         placed,
@@ -257,41 +136,10 @@ fn place_sections(
     })
 }
 
-fn apply_changes(
-    output: &mut [u8],
-    placed: &[(u64, u64, usize)],
-    changes: &[crate::emulation::MemoryChange],
-) -> Result<()> {
-    for change in changes {
-        let Some(address) = vlk_base::addr::parse(&change.address) else {
-            return failed(format!(
-                "invalid written address in emulator report: {}",
-                change.address
-            ));
-        };
-        for (index, byte) in change.bytes.iter().enumerate() {
-            let Some(at) = address.checked_add(index as u64) else {
-                break;
-            };
-            let Some((start, _, offset)) = placed
-                .iter()
-                .find(|(start, size, _)| at >= *start && at - *start < *size)
-            else {
-                continue;
-            };
-            if let Some(destination) = output.get_mut(*offset + (at - *start) as usize) {
-                *destination = *byte;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Writes an import table for the imports the program resolved while it ran,
 /// in a section of its own after `image_end`. Returns the new end of the
 /// image, or `None` when no table was written.
 fn add_import_section(
-    input: &[u8],
     headers: &Headers,
     output: &mut Vec<u8>,
     placed: &[(u64, u64, usize)],
@@ -299,58 +147,55 @@ fn add_import_section(
     table_end: usize,
     image_end: u64,
 ) -> Result<Option<u64>> {
-    let Headers {
-        base,
-        section_alignment,
-        file_alignment,
-        headers_size,
-        ..
-    } = *headers;
+    let base = headers.base;
+    let [section_alignment, file_alignment, headers_size] = sizes(headers);
     let width = headers.width();
-    let directory = headers.directory();
-    let described = match word(input, directory - 4, 4) {
-        Ok(count) => count >= 2,
-        Err(error) => return Err(error),
-    };
-    let mut resolved = resolved_imports(output, placed, exports, width);
+    let directory = headers.directories + pe::IMPORTS * 8;
+    let described = headers.tables.len() > pe::IMPORTS;
+    let mut resolved = resolved_imports(output, placed, exports, base, width);
     // The table needs a section header of its own.
     if !described || resolved.is_empty() || (table_end + SECTION_HEADER) as u64 > headers_size {
         return Ok(None);
     }
     // The imports of the code that did the unpacking come first, as
     // the input lists them.
-    let mut imports = match word(input, directory + 8, 4) {
-        Ok(rva) => original_imports(output, placed, base, rva, width),
-        Err(error) => return Err(error),
+    let mapped = |address| loaded(output, placed, base, address).map(|(bytes, _)| bytes);
+    let mut imports = match headers.table(pe::IMPORTS) {
+        Some((address, _)) => {
+            pe::imports(&mapped, address, width, output.len()).map_err(Error::Emulation)?
+        }
+        None => Vec::new(),
     };
     // What the program resolved into the slots of a listed import is
     // that import.
-    resolved.retain(|run| {
-        let end = run.address + (run.functions.len() * width) as u64;
-        !imports.iter().any(|listed| {
-            run.address < listed.address + (listed.functions.len() * width) as u64
-                && listed.address < end
-        })
+    let slots = |import: &Import| {
+        let start = u64::from(import.slots);
+        start..start + (import.functions.len() * width) as u64
+    };
+    resolved.retain(|import| {
+        let own = slots(import);
+        !imports
+            .iter()
+            .map(slots)
+            .any(|listed| own.start < listed.end && listed.start < own.end)
     });
     imports.append(&mut resolved);
     let resolved = imports;
     let rva = image_end;
-    let data = import_section(&resolved, base, rva, width);
-    let (offset, raw_size) = match (
-        align(output.len() as u64, file_alignment),
-        align(data.bytes.len() as u64, file_alignment),
-    ) {
-        (Ok(offset), Ok(raw_size)) => (offset, raw_size),
-        (Err(error), _) | (_, Err(error)) => return Err(error),
-    };
+    let data = import_section(&resolved, rva, width);
+    let (offset, raw_size) = (
+        align(output.len() as u64, file_alignment)?,
+        align(data.bytes.len() as u64, file_alignment)?,
+    );
     // Each slot holds what the file of a loaded program holds there:
     // where the name of its function is.
-    for (run, names) in resolved.iter().zip(&data.names) {
+    for (import, names) in resolved.iter().zip(&data.names) {
+        let Some((_, slots)) = loaded(output, placed, base, import.slots) else {
+            continue;
+        };
         for (index, name) in names.iter().enumerate() {
-            let slot = run.offset + index * width;
-            if let Err(error) = put(output, slot, *name, width) {
-                return Err(error);
-            }
+            let slot = slots + index * width;
+            put(output, slot, *name, width)?;
         }
     }
     output.resize((offset + raw_size) as usize, 0);
@@ -358,23 +203,18 @@ fn add_import_section(
     let header = table_end;
     output[header..header + SECTION_HEADER].fill(0);
     output[header..header + 6].copy_from_slice(b".idata");
-    let written = [
-        put(output, header + 8, data.bytes.len() as u64, 4),
-        put(output, header + 12, rva, 4),
-        put(output, header + 16, raw_size, 4),
-        put(output, header + 20, offset, 4),
-        // Initialized data that is read.
-        put(output, header + 36, 0x4000_0040, 4),
-        put(output, directory + 8, rva, 4),
-        put(output, directory + 12, data.descriptors as u64, 4),
-    ];
-    if let Some(Err(error)) = written.into_iter().find(Result::is_err) {
-        return Err(error);
-    }
-    match align(rva + data.bytes.len() as u64, section_alignment) {
-        Ok(end) => Ok(Some(end)),
-        Err(error) => Err(error),
-    }
+    put(output, header + 8, data.bytes.len() as u64, 4)?;
+    put(output, header + 12, rva, 4)?;
+    put(output, header + 16, raw_size, 4)?;
+    put(output, header + 20, offset, 4)?;
+    // Initialized data that is read.
+    put(output, header + 36, 0x4000_0040, 4)?;
+    put(output, directory, rva, 4)?;
+    put(output, directory + 4, data.descriptors as u64, 4)?;
+    Ok(Some(align(
+        rva + data.bytes.len() as u64,
+        section_alignment,
+    )?))
 }
 
 /// Appends the data that follows the last section of the input, which is no
@@ -387,32 +227,20 @@ fn append_trailing_data(
     covered: u64,
     limit: usize,
 ) -> Result<()> {
-    let Headers {
-        file_alignment,
-        headers_size,
-        ..
-    } = *headers;
-    let directory = headers.directory();
+    let [_, file_alignment, headers_size] = sizes(headers);
     if let Some(rest) = input
         .get(covered as usize..)
         .filter(|rest| !rest.is_empty())
     {
-        let offset = match align(output.len() as u64, file_alignment) {
-            Ok(offset) => offset as usize,
-            Err(error) => return Err(error),
-        };
+        let offset = align(output.len() as u64, file_alignment)? as usize;
         if (offset + rest.len()) as u64 > (limit as u64).saturating_add(headers_size) {
             return failed("PE output exceeds the unpacking memory limit");
         }
         output.resize(offset, 0);
         output.extend_from_slice(rest);
         // A signature there was over the file as it was.
-        let signed = match word(input, directory - 4, 4) {
-            Ok(count) => count >= 5,
-            Err(error) => return Err(error),
-        };
-        if signed && let Err(error) = put(output, directory + 32, 0, 8) {
-            return Err(error);
+        if headers.tables.len() > pe::SIGNATURES {
+            put(output, headers.directories + pe::SIGNATURES * 8, 0, 8)?;
         }
     }
     Ok(())
@@ -429,85 +257,58 @@ pub(super) fn rebuild(
     exports: &BTreeMap<u64, String>,
     limit: usize,
 ) -> Result<Vec<u8>> {
-    let headers = match read_headers(input) {
-        Ok(headers) => headers,
-        Err(error) => return Err(error),
-    };
-    let Headers {
-        pe,
-        optional,
-        base,
-        headers_size,
-        table,
-        count,
-        ..
-    } = headers;
+    let headers = Headers::parse(input).map_err(Error::Emulation)?;
+    let count = headers.sections.len();
+    let headers_size = headers.headers_size as usize;
     let Some(table_end) = count
         .checked_add(extra.len())
         .and_then(|sections| sections.checked_mul(SECTION_HEADER))
-        .and_then(|size| table.checked_add(size))
+        .and_then(|size| headers.section_table.checked_add(size))
     else {
         return failed("PE section table overflows");
     };
     if count
         .checked_add(extra.len())
         .is_none_or(|sections| sections > 96)
-        || table_end as u64 > headers_size
-        || headers_size as usize > input.len()
+        || table_end > headers_size
+        || headers_size > input.len()
     {
         return failed("PE headers have no room for the section table");
     }
     let Some(entry) = entry
-        .checked_sub(base)
+        .checked_sub(headers.base)
         .filter(|entry| u32::try_from(*entry).is_ok())
     else {
         return failed("unpacked entry point is outside what the PE image can address");
     };
-    let mut output = input[..headers_size as usize].to_vec();
+    let mut output = input[..headers_size].to_vec();
     let Sections {
         placed,
         mut image_end,
         covered,
-    } = match place_sections(input, &headers, extra, limit, &mut output) {
-        Ok(sections) => sections,
-        Err(error) => return Err(error),
-    };
+    } = place_sections(input, &headers, extra, limit, &mut output)?;
     let mut sections = count + extra.len();
-    if let Err(error) = apply_changes(&mut output, &placed, changes) {
-        return Err(error);
-    }
-    match add_import_section(
-        input,
+    super::apply_changes(&mut output, &placed, changes);
+    if let Some(end) = add_import_section(
         &headers,
         &mut output,
         &placed,
         exports,
         table_end,
         image_end,
-    ) {
-        Ok(Some(end)) => {
-            sections += 1;
-            image_end = end;
-        }
-        Ok(None) => {}
-        Err(error) => return Err(error),
+    )? {
+        sections += 1;
+        image_end = end;
     }
     if u32::try_from(image_end).is_err() {
         return failed("PE image size overflows");
     }
-    if let Err(error) = append_trailing_data(input, &headers, &mut output, covered, limit) {
-        return Err(error);
-    }
-    let written = [
-        put(&mut output, pe + 6, sections as u64, 2),
-        put(&mut output, optional + 16, entry, 4),
-        put(&mut output, optional + 56, image_end, 4),
-        // The checksum no longer holds.
-        put(&mut output, optional + 64, 0, 4),
-    ];
-    if let Some(Err(error)) = written.into_iter().find(Result::is_err) {
-        return Err(error);
-    }
+    append_trailing_data(input, &headers, &mut output, covered, limit)?;
+    put(&mut output, headers.start + 6, sections as u64, 2)?;
+    put(&mut output, headers.optional + 16, entry, 4)?;
+    put(&mut output, headers.optional + 56, image_end, 4)?;
+    // The checksum no longer holds.
+    put(&mut output, headers.optional + 64, 0, 4)?;
     Ok(output)
 }
 
@@ -521,107 +322,40 @@ pub(super) fn mapped(
 ) -> Result<Vec<u8>> {
     let held = |size: usize| {
         let mut bytes = vec![0u8; size];
-        for change in changes {
-            let Some(address) = vlk_base::addr::parse(&change.address) else {
-                continue;
-            };
-            for (index, byte) in change.bytes.iter().enumerate() {
-                let slot = address
-                    .checked_add(index as u64)
-                    .and_then(|at| at.checked_sub(base))
-                    .and_then(|at| bytes.get_mut(at as usize));
-                if let Some(slot) = slot {
-                    *slot = *byte;
-                }
-            }
-        }
+        super::apply_changes(&mut bytes, &[(base, size as u64, 0)], changes);
         bytes
     };
-    let start = held(0x1000);
-    let pe = match word(&start, 0x3c, 4) {
-        Ok(offset) => offset as usize,
-        Err(error) => return Err(error),
-    };
-    if start.get(pe..pe.saturating_add(4)) != Some(b"PE\0\0") {
-        return failed("mapped program has no PE signature");
-    }
-    let optional = pe + 24;
-    let size = match word(&start, optional + 56, 4) {
-        Ok(size) => size as usize,
-        Err(error) => return Err(error),
-    };
+    let headers = Headers::parse(&held(0x1000)).map_err(Error::Emulation)?;
+    let size = headers.size as usize;
     if size > limit {
         return failed("mapped program exceeds the unpacking memory limit");
     }
     let mut output = held(size);
-    let field = |offset: usize, width: usize| word(&start, offset, width);
-    let (count, optional_size, wide) =
-        match (field(pe + 6, 2), field(pe + 20, 2), field(optional, 2)) {
-            (Ok(count), Ok(size), Ok(0x20b)) => (count as usize, size as usize, true),
-            (Ok(count), Ok(size), Ok(0x10b)) => (count as usize, size as usize, false),
-            (Ok(_), Ok(_), Ok(_)) => return failed("PE optional header has an unknown format"),
-            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => return Err(error),
-        };
-    let placed = if wide {
-        put(&mut output, optional + 24, base, 8)
-    } else {
-        put(&mut output, optional + 28, base, 4)
-    };
-    if let Err(error) = placed {
-        return Err(error);
-    }
-    let table = optional + optional_size;
-    for index in 0..count.min(96) {
-        let header = table + index * SECTION_HEADER;
-        let (virtual_size, rva, raw_size) = match (
-            word(&output, header + 8, 4),
-            word(&output, header + 12, 4),
-            word(&output, header + 16, 4),
-        ) {
-            (Ok(virtual_size), Ok(rva), Ok(raw_size)) => (virtual_size, rva, raw_size),
-            (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => return Err(error),
-        };
-        let wanted = if virtual_size == 0 {
-            raw_size
-        } else {
-            virtual_size
-        };
-        let kept = wanted.min((size as u64).saturating_sub(rva));
-        let written = [
-            put(&mut output, header + 16, kept, 4),
-            put(&mut output, header + 20, rva, 4),
-        ];
-        if let Some(Err(error)) = written.into_iter().find(Result::is_err) {
-            return Err(error);
-        }
+    let field = headers.optional + if headers.wide { 24 } else { 28 };
+    put(&mut output, field, base, headers.width())?;
+    for (index, section) in headers.sections.iter().enumerate() {
+        let header = headers.section_table + index * SECTION_HEADER;
+        let kept = section
+            .size()
+            .min(headers.size.saturating_sub(section.address));
+        put(&mut output, header + 16, kept.into(), 4)?;
+        put(&mut output, header + 20, section.address.into(), 4)?;
     }
     Ok(output)
 }
 
-/// Consecutive words of memory that hold addresses of functions of one
-/// library.
-struct Run {
-    address: u64,
-    offset: usize,
-    dll: String,
-    functions: Vec<Function>,
-}
-
-/// An import by name, or by its number among the exports of its library.
-enum Function {
-    Name(String),
-    Ordinal(u16),
-}
-
+/// The imports of the consecutive words of memory that hold addresses of
+/// functions of one library.
 fn resolved_imports(
     output: &[u8],
     placed: &[(u64, u64, usize)],
     exports: &BTreeMap<u64, String>,
+    base: u64,
     width: usize,
-) -> Vec<Run> {
-    let mut runs: Vec<Run> = Vec::new();
+) -> Vec<Import> {
+    let mut imports: Vec<Import> = Vec::new();
     if exports.is_empty() {
-        return runs;
+        return imports;
     }
     for &(start, size, offset) in placed {
         let Some(bytes) = output.get(offset..offset.saturating_add(size as usize)) else {
@@ -630,127 +364,48 @@ fn resolved_imports(
         for (index, slot) in bytes.chunks_exact(width).enumerate() {
             let mut value = [0u8; 8];
             value[..width].copy_from_slice(slot);
-            let Some((dll, function)) = exports
+            let Some((library, function)) = exports
                 .get(&u64::from_le_bytes(value))
                 .and_then(|name| name.split_once('!'))
             else {
                 continue;
             };
-            let address = start + (index * width) as u64;
-            match runs.last_mut() {
-                Some(run)
-                    if run.dll == dll
-                        && run.address + (run.functions.len() * width) as u64 == address =>
+            let slot = (start - base) as usize + index * width;
+            let function = Imported::Name(function.to_owned());
+            match imports.last_mut() {
+                Some(import)
+                    if import.library == library
+                        && import.slots as usize + import.functions.len() * width == slot =>
                 {
-                    run.functions.push(Function::Name(function.to_owned()));
+                    import.functions.push(function);
                 }
-                _ => runs.push(Run {
-                    address,
-                    offset: offset + index * width,
-                    dll: dll.to_owned(),
-                    functions: vec![Function::Name(function.to_owned())],
+                _ => imports.push(Import {
+                    library: library.to_owned(),
+                    slots: slot as u32,
+                    functions: vec![function],
                 }),
             }
         }
     }
-    runs
+    imports
 }
 
+/// The bytes from a relative address to the end of its section, and where
+/// they lie in the output.
 fn loaded<'a>(
     output: &'a [u8],
     placed: &[(u64, u64, usize)],
     base: u64,
-    rva: u64,
+    rva: u32,
 ) -> Option<(&'a [u8], usize)> {
-    let Some(address) = base.checked_add(rva) else {
-        return None;
-    };
-    let Some((start, size, offset)) = placed
+    let address = base.checked_add(rva.into())?;
+    let (start, size, offset) = placed
         .iter()
-        .find(|(start, size, _)| address >= *start && address - *start < *size)
-    else {
-        return None;
-    };
+        .find(|(start, size, _)| address >= *start && address - *start < *size)?;
     let from = offset + (address - start) as usize;
     output
         .get(from..offset + *size as usize)
         .map(|bytes| (bytes, from))
-}
-
-/// The imports the input's directory at `rva` lists, read from the
-/// output: those of the code that did the unpacking.
-fn original_imports(
-    output: &[u8],
-    placed: &[(u64, u64, usize)],
-    base: u64,
-    rva: u64,
-    width: usize,
-) -> Vec<Run> {
-    let mut runs = Vec::new();
-    if rva == 0 {
-        return runs;
-    }
-    let Some((descriptors, _)) = loaded(output, placed, base, rva) else {
-        return runs;
-    };
-    let text = |rva: u64| {
-        let Some((bytes, _)) = loaded(output, placed, base, rva) else {
-            return None;
-        };
-        let Some(end) = bytes.iter().position(|byte| *byte == 0) else {
-            return None;
-        };
-        std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
-    };
-    for descriptor in descriptors.as_chunks::<20>().0.iter().take(256) {
-        if descriptor.iter().all(|byte| *byte == 0) {
-            break;
-        }
-        let part = |at: usize| {
-            u64::from(u32::from_le_bytes(
-                descriptor[at..at + 4].try_into().expect("four bytes"),
-            ))
-        };
-        let (lookup, name, first) = (part(0), part(12), part(16));
-        let (Some(dll), Some((thunks, _)), Some((_, offset))) = (
-            text(name),
-            loaded(
-                output,
-                placed,
-                base,
-                if lookup == 0 { first } else { lookup },
-            ),
-            loaded(output, placed, base, first),
-        ) else {
-            continue;
-        };
-        let mut functions = Vec::new();
-        for thunk in thunks.chunks_exact(width).take(4096) {
-            let mut value = [0u8; 8];
-            value[..width].copy_from_slice(thunk);
-            let value = u64::from_le_bytes(value);
-            if value == 0 {
-                break;
-            }
-            if value >> (width * 8 - 1) != 0 {
-                functions.push(Function::Ordinal(value as u16));
-            } else if let Some(function) = text(value + 2) {
-                functions.push(Function::Name(function));
-            } else {
-                break;
-            }
-        }
-        if functions.is_empty() {
-            continue;
-        }
-        runs.push(Run {
-            address: base + first,
-            offset,
-            dll,
-            functions,
-        });
-    }
-    runs
 }
 
 struct ImportSection {
@@ -760,18 +415,18 @@ struct ImportSection {
 }
 
 /// Everything a descriptor names is in the section, as readers of import tables expect.
-fn import_section(runs: &[Run], base: u64, rva: u64, width: usize) -> ImportSection {
-    let descriptors = (runs.len() + 1) * 20;
+fn import_section(imports: &[Import], rva: u64, width: usize) -> ImportSection {
+    let descriptors = (imports.len() + 1) * 20;
     let mut bytes = vec![0u8; descriptors];
     let mut names = Vec::new();
-    for (index, run) in runs.iter().enumerate() {
+    for (index, import) in imports.iter().enumerate() {
         let lookup = bytes.len();
-        bytes.resize(lookup + (run.functions.len() + 1) * width, 0);
+        bytes.resize(lookup + (import.functions.len() + 1) * width, 0);
         let mut run_names = Vec::new();
-        for (position, function) in run.functions.iter().enumerate() {
+        for (position, function) in import.functions.iter().enumerate() {
             let name = match function {
-                Function::Ordinal(ordinal) => (1u64 << (width * 8 - 1)) | u64::from(*ordinal),
-                Function::Name(function) => {
+                Imported::Ordinal(ordinal) => (1u64 << (width * 8 - 1)) | u64::from(*ordinal),
+                Imported::Name(function) => {
                     let name = rva + bytes.len() as u64;
                     // A hint of zero, the name and its end, to an even length.
                     bytes.extend_from_slice(&[0, 0]);
@@ -788,14 +443,14 @@ fn import_section(runs: &[Run], base: u64, rva: u64, width: usize) -> ImportSect
                 .copy_from_slice(&name.to_le_bytes()[..width]);
         }
         let library = rva + bytes.len() as u64;
-        bytes.extend_from_slice(run.dll.as_bytes());
+        bytes.extend_from_slice(import.library.as_bytes());
         bytes.push(0);
         bytes.resize(bytes.len().next_multiple_of(width), 0);
         let descriptor = index * 20;
         let fields = [
             (0, rva + lookup as u64),
             (12, library),
-            (16, run.address - base),
+            (16, import.slots.into()),
         ];
         for (offset, value) in fields {
             bytes[descriptor + offset..descriptor + offset + 4]

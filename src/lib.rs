@@ -30,6 +30,7 @@ pub mod script;
 pub mod serve;
 pub mod service;
 pub use vlk_sigs::sigs;
+mod shape;
 pub mod similar;
 pub use vlk_analysis::ssa;
 pub mod string_decoding;

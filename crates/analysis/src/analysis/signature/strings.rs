@@ -1,7 +1,7 @@
 //! Byte pointer arguments the code reads as C strings, and those it may write through.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, Stmt, StmtKind, cfg};
 use vlk_types::types::CType;
 
 use super::{CalleePrototypeLookup, Origins, base_origin, base_register};
@@ -71,8 +71,7 @@ pub(super) struct Collector<'a> {
     blocks: &'a [Block],
     callees: CalleePrototypeLookup<'a>,
     sp: u16,
-    successors: Vec<Vec<usize>>,
-    loops: Vec<Option<usize>>,
+    graph: cfg::Cfg,
     text: Text,
     /// The byte value each assignment gives, by block and position.
     assigned: Vec<Vec<(usize, Value)>>,
@@ -83,14 +82,11 @@ pub(super) struct Collector<'a> {
 
 impl<'a> Collector<'a> {
     pub(super) fn new(blocks: &'a [Block], callees: CalleePrototypeLookup<'a>, sp: u16) -> Self {
-        let successors = vlk_ir::ir::cfg::block_successors(blocks);
-        let loops = vlk_ir::ir::cfg::loop_components(&successors);
         Collector {
             blocks,
             callees,
             sp,
-            successors,
-            loops,
+            graph: cfg::Cfg::normal(blocks),
             text: Text::default(),
             assigned: (0..blocks.len()).map(|_| Vec::new()).collect(),
             uses: (0..blocks.len()).map(|_| Vec::new()).collect(),
@@ -107,21 +103,21 @@ impl<'a> Collector<'a> {
         origin: &FxHashMap<u16, u16>,
         origins: &Origins,
     ) {
-        let in_loop = self.loops[block].is_some();
+        let in_loop = self.graph.loops()[block].is_some();
         let text = &mut self.text;
         let of = |expr: &Expr| held_origin(expr, origin, origins);
         for operand in stmt.operands() {
             wide_loads(operand, &of, &mut text.wide);
         }
-        match stmt {
-            Stmt::Assign { value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { value, .. } => {
                 if let Some(found) = byte(value, &of) {
                     self.assigned[block].push((position, found));
                 }
             }
-            Stmt::Brif { cond, lhs, rhs, .. } if in_loop => {
-                let loops = &self.loops;
-                let exits = self.successors[block]
+            StmtKind::Brif { cond, lhs, rhs, .. } if in_loop => {
+                let loops = self.graph.loops();
+                let exits = self.graph.successors[block]
                     .iter()
                     .any(|next| loops[*next] != loops[block]);
                 let mut tests = vec![(*cond, lhs, rhs)];
@@ -142,7 +138,7 @@ impl<'a> Collector<'a> {
                     self.uses[block].push((position, found));
                 }
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
                 if let Some(target) = of(addr) {
@@ -167,9 +163,9 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
-            Stmt::Call {
+            StmtKind::Call(Call {
                 args, convention, ..
-            } => {
+            }) => {
                 let handed: Vec<Option<u16>> = match args {
                     Some(args) => args.iter().map(&of).collect(),
                     None => convention
@@ -190,15 +186,15 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
-            Stmt::Machine { inputs, .. } => {
+            StmtKind::Machine { inputs, .. } => {
                 for input in inputs {
                     let mut reads = FxHashSet::default();
-                    vlk_ir::ir::visit::expr_reads(input, &mut reads);
+                    vlk_ir::ir::visit::collect_reads(input, &mut reads);
                     text.written
                         .extend(reads.iter().filter_map(|register| origin.get(register)));
                 }
             }
-            Stmt::Unsupported { .. } => {
+            StmtKind::Unsupported { .. } => {
                 text.written.extend(origin.values().copied());
             }
             _ => {}
@@ -209,7 +205,7 @@ impl<'a> Collector<'a> {
         let Collector {
             blocks,
             sp,
-            successors,
+            graph,
             mut text,
             assigned,
             uses,
@@ -217,7 +213,7 @@ impl<'a> Collector<'a> {
             ..
         } = self;
         if !spills.is_empty() {
-            let stores = frame_stores(blocks, &successors, sp);
+            let stores = frame_stores(blocks, &graph, sp);
             for (block, position, param) in spills {
                 if !stores
                     .as_ref()
@@ -233,57 +229,52 @@ impl<'a> Collector<'a> {
         let mut evidence: FxHashMap<u16, Evidence> = FxHashMap::default();
         let mut compared: Vec<(u16, u16)> = Vec::new();
         let mut copied: Vec<(u16, u16)> = Vec::new();
-        for_each_held(
-            blocks,
-            &successors,
-            &assigned,
-            &mut |block, position, held| {
-                let at = &uses[block];
-                let first = at.partition_point(|(used, _)| *used < position);
-                for (_, found) in at[first..].iter().take_while(|(used, _)| *used == position) {
-                    match found {
-                        Use::Compare {
-                            cond,
-                            lhs,
-                            rhs,
-                            constant,
-                            exits,
-                        } => match (resolve(*lhs, held), resolve(*rhs, held), constant) {
-                            (Some(a), Some(b), _) => {
-                                if a.delta == 0
-                                    && b.delta == 0
-                                    && matches!(cond, Cond::Eq | Cond::Ne)
-                                {
-                                    compared.push((a.param, b.param));
-                                }
+        for_each_held(blocks, &graph, &assigned, &mut |block, position, held| {
+            let at = &uses[block];
+            let first = at.partition_point(|(used, _)| *used < position);
+            for (_, found) in at[first..].iter().take_while(|(used, _)| *used == position) {
+                match found {
+                    Use::Compare {
+                        cond,
+                        lhs,
+                        rhs,
+                        constant,
+                        exits,
+                    } => match (resolve(*lhs, held), resolve(*rhs, held), constant) {
+                        (Some(a), Some(b), _) => {
+                            if a.delta == 0 && b.delta == 0 && matches!(cond, Cond::Eq | Cond::Ne) {
+                                compared.push((a.param, b.param));
                             }
-                            (Some(found), None, Some((constant, true))) => note(
-                                evidence.entry(found.param).or_default(),
-                                *cond,
-                                found.delta,
-                                *constant,
-                                *exits,
-                            ),
-                            (None, Some(found), Some((constant, false))) => note(
-                                evidence.entry(found.param).or_default(),
-                                swapped(*cond),
-                                found.delta,
-                                *constant,
-                                *exits,
-                            ),
-                            _ => {}
-                        },
-                        Use::Copy { value, target } => {
-                            if let Some(source) =
-                                resolve(*value, held).filter(|found| found.delta == 0)
-                            {
-                                copied.push((source.param, *target));
+                        }
+                        (Some(found), None, Some((constant, true))) => note(
+                            evidence.entry(found.param).or_default(),
+                            *cond,
+                            found.delta,
+                            *constant,
+                            *exits,
+                        ),
+                        (None, Some(found), Some((constant, false))) => {
+                            if let Some(cond) = cond.swap() {
+                                note(
+                                    evidence.entry(found.param).or_default(),
+                                    cond,
+                                    found.delta,
+                                    *constant,
+                                    *exits,
+                                );
                             }
+                        }
+                        _ => {}
+                    },
+                    Use::Copy { value, target } => {
+                        if let Some(source) = resolve(*value, held).filter(|found| found.delta == 0)
+                        {
+                            copied.push((source.param, *target));
                         }
                     }
                 }
-            },
-        );
+            }
+        });
         text.strings = evidence
             .into_iter()
             .filter(|(_, found)| found.terminated || found.range || found.characters.len() >= 2)
@@ -314,18 +305,18 @@ impl<'a> Collector<'a> {
 /// every path to it.
 fn for_each_held(
     blocks: &[Block],
-    successors: &[Vec<usize>],
+    graph: &cfg::Cfg,
     assigned: &[Vec<(usize, Value)>],
     visit: &mut Visit<'_, Byte>,
 ) {
-    let step =
-        |block: usize, position: usize, stmt: &Stmt, held: &mut FxHashMap<u16, Byte>| match stmt {
-            Stmt::Assign { dest, .. } => {
-                let at = &assigned[block];
-                let value = at
-                    .binary_search_by_key(&position, |(at, _)| *at)
+    let mut analysis = cfg::analysis(
+        |held: &mut FxHashMap<u16, Byte>, at: cfg::Place, stmt| match &stmt.kind {
+            StmtKind::Assign { dest, .. } => {
+                let values = &assigned[at.block];
+                let value = values
+                    .binary_search_by_key(&at.position, |(at, _)| *at)
                     .ok()
-                    .map(|found| at[found].1);
+                    .map(|found| values[found].1);
                 match resolve(value, held) {
                     Some(found) => {
                         held.insert(dest.index, found);
@@ -335,7 +326,7 @@ fn for_each_held(
                     }
                 }
             }
-            Stmt::Unsupported { .. } => held.clear(),
+            StmtKind::Unsupported { .. } => held.clear(),
             _ => {
                 if !held.is_empty() {
                     vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -343,11 +334,13 @@ fn for_each_held(
                     });
                 }
             }
-        };
+        },
+        cfg::agree,
+    );
     let start = (!blocks.is_empty()).then(|| (0, FxHashMap::default()));
-    let entry = vlk_ir::ir::cfg::forward_meet(blocks, successors, start, &step);
-    vlk_ir::ir::cfg::visit_forward(blocks, &entry, &step, |block, position, _, held| {
-        visit(block, position, held)
+    let entry = cfg::forward(&mut analysis, blocks, graph, start);
+    cfg::visit(&mut analysis, blocks, &entry, |held, at, _| {
+        visit(at.block, at.position, held)
     });
 }
 
@@ -385,21 +378,6 @@ fn note(evidence: &mut Evidence, cond: Cond, delta: u64, constant: u64, exits: b
     evidence.range |= count > 1
         && PRINTABLE.contains(&first)
         && first.saturating_add(count - 1) <= *PRINTABLE.end();
-}
-
-/// The condition that holds with the operands the other way round.
-fn swapped(cond: Cond) -> Cond {
-    match cond {
-        Cond::Cs => Cond::Ls,
-        Cond::Ls => Cond::Cs,
-        Cond::Cc => Cond::Hi,
-        Cond::Hi => Cond::Cc,
-        Cond::Ge => Cond::Le,
-        Cond::Le => Cond::Ge,
-        Cond::Gt => Cond::Lt,
-        Cond::Lt => Cond::Gt,
-        other => other,
-    }
 }
 
 /// A byte loaded through an argument or held in a register, under masks
@@ -443,11 +421,7 @@ fn byte(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>) -> Option<Value> {
 
 /// The stores into the frame, through the stack pointer or a register set
 /// from it; `None` where a frame address is used for anything else.
-fn frame_stores(
-    blocks: &[Block],
-    successors: &[Vec<usize>],
-    sp: u16,
-) -> Option<FxHashSet<(usize, usize)>> {
+fn frame_stores(blocks: &[Block], graph: &cfg::Cfg, sp: u16) -> Option<FxHashSet<(usize, usize)>> {
     fn escapes(expr: &Expr, frame: &FxHashMap<u16, ()>) -> bool {
         match expr {
             Expr::Reg { index, .. } => frame.contains_key(index),
@@ -466,8 +440,8 @@ fn frame_stores(
     let derived = |value: &Expr, frame: &FxHashMap<u16, ()>| {
         base_register(value).is_some_and(|base| frame.contains_key(&base))
     };
-    let step = |_: usize, _: usize, stmt: &Stmt, frame: &mut FxHashMap<u16, ()>| {
-        if let Stmt::Assign { dest, value, .. } = stmt
+    let step = |frame: &mut FxHashMap<u16, ()>, _: cfg::Place, stmt: &Stmt| {
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && derived(value, frame)
         {
             frame.insert(dest.index, ());
@@ -482,19 +456,30 @@ fn frame_stores(
     let mut stores = FxHashSet::default();
     let mut escaped = false;
     let start = (!blocks.is_empty()).then(|| (0, FxHashMap::from_iter([(sp, ())])));
-    let entry = vlk_ir::ir::cfg::forward_meet(blocks, successors, start, &step);
-    vlk_ir::ir::cfg::visit_forward(blocks, &entry, &step, |block, position, stmt, frame| {
+    let mut analysis = cfg::analysis(step, cfg::agree);
+    let entry = cfg::forward(&mut analysis, blocks, graph, start);
+    cfg::visit(&mut analysis, blocks, &entry, |frame, at, stmt| {
         escaped |= match stmt {
-            Stmt::Assign { value, .. } if derived(value, frame) => false,
-            Stmt::Store { addr, value, .. } => {
+            Stmt {
+                kind: StmtKind::Assign { value, .. },
+                ..
+            } if derived(value, frame) => false,
+            Stmt {
+                kind: StmtKind::Store { addr, value, .. },
+                ..
+            } => {
                 if !address_escapes(addr, frame) && derived(addr, frame) {
-                    stores.insert((block, position));
+                    stores.insert((at.block, at.position));
                 }
                 escapes(value, frame) || address_escapes(addr, frame)
             }
-            Stmt::Call {
-                args: None,
-                convention,
+            Stmt {
+                kind:
+                    StmtKind::Call(Call {
+                        args: None,
+                        convention,
+                        ..
+                    }),
                 ..
             } => {
                 convention
@@ -506,7 +491,10 @@ fn frame_stores(
                         .into_iter()
                         .any(|value| escapes(value, frame))
             }
-            Stmt::Unsupported { .. } => true,
+            Stmt {
+                kind: StmtKind::Unsupported { .. },
+                ..
+            } => true,
             other => other
                 .operands()
                 .into_iter()
@@ -546,8 +534,7 @@ fn held_origin(expr: &Expr, origin: &FxHashMap<u16, u16>, origins: &Origins) -> 
 
 fn const_target(ty: &CType) -> bool {
     matches!(ty, CType::Pointer(target)
-        if matches!(target.as_ref(), CType::Named(name)
-            if name.split_whitespace().any(|word| word == "const")))
+        if target.is_const())
 }
 
 #[cfg(test)]

@@ -28,4 +28,3 @@ for optimization in O0 O2; do
     lld-link /entry:case_xor /subsystem:console /nodefaultlib /fixed /Brepro \
         /export:case_url /out:"$out/windows.$optimization.exe" "$out/windows.$optimization.obj"
 done
-clang -O0 -fno-builtin -DNATIVE tests/string_decoding/fixtures.c -o "$out/reference"

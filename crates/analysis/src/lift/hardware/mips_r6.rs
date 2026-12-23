@@ -468,7 +468,7 @@ fn matches_linux(build: Build) {
     };
     assert_eq!(output.len(), size);
     let program = vlk_program::program::Program::new(crate::lift::load(&executable).unwrap());
-    assert!(program.image.mips_r6);
+    assert!(program.image().mips_r6);
     let mut results = output.chunks_exact(bytes).map(|chunk| {
         let mut value = [0; 8];
         if build.big {
@@ -485,12 +485,12 @@ fn matches_linux(build: Build) {
     for (index, code) in cases.iter().enumerate() {
         let name = format!("case_{index}");
         let function = program
-            .image
+            .image()
             .functions
             .values()
             .find(|function| function.name.as_deref() == Some(&name))
             .unwrap();
-        let mut ir = FunctionIr::single_block(program.image.isa, Vec::new());
+        let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
         ir.big_endian = build.big;
         ir.blocks = match super::lift(
             &program,

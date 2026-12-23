@@ -1,7 +1,9 @@
-use super::{copy_propagate, copy_propagate_guarded, inline_local_copies, truncated};
+use super::{copy_propagate, inline_local_copies, truncated};
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome};
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{
+    BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind, VARIABLE_BASE,
+};
 use vlk_types::types::{CType, Convention, Param, Precision};
 
 fn run(ir: &FunctionIr, address: u64, word: u64) -> Outcome {
@@ -24,8 +26,8 @@ fn run(ir: &FunctionIr, address: u64, word: u64) -> Outcome {
     outcome
 }
 
-fn copy_passes() -> [fn(&mut FunctionIr); 3] {
-    [inline_local_copies, copy_propagate, copy_propagate_guarded]
+fn copy_passes() -> [fn(&mut FunctionIr); 2] {
+    [inline_local_copies, copy_propagate]
 }
 
 fn stack_load(bytes: u8, signed: bool) -> Expr {
@@ -40,14 +42,13 @@ fn with_copy(value: Expr, width: u8, consumer: Stmt) -> FunctionIr {
     FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width,
                 },
                 value,
-                at: None,
-            },
+            ),
             consumer,
         ],
     )
@@ -65,7 +66,7 @@ enum Folds {
 }
 
 fn returns(value: Expr) -> Stmt {
-    Stmt::Ret { value, at: None }
+    Stmt::ret(value)
 }
 
 /// `return cond ? 1 : 2` as a branch.
@@ -73,12 +74,14 @@ fn branch_on(cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
     let mut ir = with_copy(
         stack_load(1, true),
         32,
-        Stmt::Brif {
-            cond,
-            lhs,
-            rhs,
-            target: 0x20,
+        Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond,
+                lhs,
+                rhs,
+                target: 0x20,
+            },
         },
     );
     ir.blocks.extend([
@@ -165,14 +168,13 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
             FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    Stmt::Assign {
-                        dest: RegRef {
+                    Stmt::assign(
+                        RegRef {
                             index: 0,
                             width: 32,
                         },
-                        value: Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::reg(2, 32)),
-                        at: None,
-                    },
+                        Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::reg(2, 32)),
+                    ),
                     returns(Expr::reg(0, 32)),
                 ],
             ),
@@ -278,7 +280,7 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
         rows.push((
             format!("a signed {bytes}-byte load from the frame read at 64 bits"),
             signed_load(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8))),
-            &[copy_propagate as Pass, copy_propagate_guarded],
+            &[copy_propagate as Pass],
             stack,
             words.clone(),
             Folds::Yes,
@@ -319,12 +321,18 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
             let stmts = after.blocks[0].stmts.as_slice();
             match &folds {
                 Folds::Yes => assert!(
-                    matches!(stmts, [Stmt::Ret { .. }]),
+                    matches!(
+                        stmts,
+                        [Stmt {
+                            kind: StmtKind::Ret { .. },
+                            ..
+                        }]
+                    ),
                     "{name}: {}",
                     after.render()
                 ),
                 Folds::To(value) => assert!(
-                    matches!(stmts, [Stmt::Ret { value: returned, .. }] if returned == value),
+                    matches!(stmts, [Stmt { kind: StmtKind::Ret { value: returned, .. }, .. }] if returned == value),
                     "{name}: {}",
                     after.render()
                 ),
@@ -367,27 +375,18 @@ fn load_truncation_retains_bits_without_changing_full_width_values() {
                     let before = FunctionIr::single_block(
                         Isa::X86_64,
                         vec![
-                            Stmt::Assign {
-                                dest: RegRef {
+                            Stmt::assign(
+                                RegRef {
                                     index: VARIABLE_BASE,
                                     width,
                                 },
-                                value: value.clone(),
-                                at: None,
-                            },
-                            Stmt::Ret {
-                                value: Expr::reg(VARIABLE_BASE, 64),
-                                at: None,
-                            },
+                                value.clone(),
+                            ),
+                            Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
                         ],
                     );
-                    let after = FunctionIr::single_block(
-                        Isa::X86_64,
-                        vec![Stmt::Ret {
-                            value: retained.clone(),
-                            at: None,
-                        }],
-                    );
+                    let after =
+                        FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(retained.clone())]);
                     assert_eq!(run(&before, address, word), run(&after, address, word));
                 }
             }
@@ -412,27 +411,18 @@ fn shifted_signed_loads_still_need_the_assignment_mask() {
             let before = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    Stmt::Assign {
-                        dest: RegRef {
+                    Stmt::assign(
+                        RegRef {
                             index: VARIABLE_BASE,
                             width: 32,
                         },
-                        value: value.clone(),
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::reg(VARIABLE_BASE, 64),
-                        at: None,
-                    },
+                        value.clone(),
+                    ),
+                    Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
                 ],
             );
-            let after = FunctionIr::single_block(
-                Isa::X86_64,
-                vec![Stmt::Ret {
-                    value: truncated(&value, 32),
-                    at: None,
-                }],
-            );
+            let after =
+                FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(truncated(&value, 32))]);
             let word = 1u64 << (bytes * 8 - 1);
             assert_eq!(run(&before, address, word), run(&after, address, word));
         }
@@ -446,45 +436,34 @@ fn a_further_result_in_a_parameter_register_stays_in_its_variable() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::GoAmd64,
-                args: Some(vec![Expr::reg(3, 64)]),
-                floats_named: false,
-                clobbers: None,
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    Convention::GoAmd64,
-                    vlk_base::target::Isa::X86_64,
-                    None,
-                ),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x1000),
+                    args: Some(vec![Expr::reg(3, 64)]),
+                    outputs: vlk_ir::ir::fallback_call_outputs(
+                        Convention::GoAmd64,
+                        vlk_base::target::Isa::X86_64,
+                        None,
+                    ),
+                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAmd64)
+                }),
             },
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: first,
                     width: 64,
                 },
-                value: Expr::reg(0, 64),
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+                Expr::reg(0, 64),
+            ),
+            Stmt::assign(
+                RegRef {
                     index: second,
                     width: 64,
                 },
-                value: Expr::reg(3, 64),
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(second, 64),
-                at: None,
-            },
+                Expr::reg(3, 64),
+            ),
+            Stmt::ret(Expr::reg(second, 64)),
         ],
     );
     ir.params = vec![Param {
@@ -496,7 +475,7 @@ fn a_further_result_in_a_parameter_register_stays_in_its_variable() {
     copy_propagate(&mut ir);
 
     assert!(
-        matches!(ir.blocks[0].stmts.as_slice(), [Stmt::Call { .. }, Stmt::Assign { dest, value: copied, .. }, Stmt::Assign { .. }, Stmt::Ret { value, .. }] if dest.index == first && *copied == Expr::reg(0, 64) && *value == Expr::reg(second, 64)),
+        matches!(ir.blocks[0].stmts.as_slice(), [Stmt { kind: StmtKind::Call(_), .. }, Stmt { kind: StmtKind::Assign { dest, value: copied, .. }, .. }, Stmt { kind: StmtKind::Assign { .. }, .. }, Stmt { kind: StmtKind::Ret { value, .. }, .. }] if dest.index == first && *copied == Expr::reg(0, 64) && *value == Expr::reg(second, 64)),
         "{}",
         ir.render()
     );
@@ -507,39 +486,31 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: 1,
                     width: 64,
                 },
-                value: Expr::Const(17),
+                Expr::Const(17),
+            ),
+            Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x1000),
+                    args: Some(Vec::new()),
+                    floats_named: true,
+                    clobbers: Some(Default::default()),
+                    outputs: vec![vlk_ir::ir::CallOutput {
+                        register: 1,
+                        dest: RegRef {
+                            index: VARIABLE_BASE,
+                            width: 64,
+                        },
+                    }],
+                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
+                }),
             },
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::Aapcs64,
-                args: Some(Vec::new()),
-                floats_named: true,
-                clobbers: Some(Default::default()),
-                outputs: vec![vlk_ir::ir::CallOutput {
-                    register: 1,
-                    dest: RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
-                }],
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(VARIABLE_BASE, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
         ],
     );
     let before = ir.clone();
@@ -547,7 +518,7 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
         ir = before.clone();
         pass(&mut ir);
         assert!(
-            matches!(ir.blocks[0].stmts.first(), Some(Stmt::Assign { dest, value: Expr::Const(17), .. }) if dest.index == 1),
+            matches!(ir.blocks[0].stmts.first(), Some(Stmt { kind: StmtKind::Assign { dest, value: Expr::Const(17), .. }, .. }) if dest.index == 1),
             "{}",
             ir.render()
         );
@@ -571,41 +542,33 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
 fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
     // v = rdi + 1; v = f(v); return v: the return reads the call's result.
     let v = VARIABLE_BASE;
-    let call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(vec![Expr::reg(v, 64)]),
-        floats_named: true,
-        clobbers: None,
-        outputs: vec![vlk_ir::ir::CallOutput {
-            register: 0,
-            dest: RegRef {
-                index: v,
-                width: 64,
-            },
-        }],
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(vec![Expr::reg(v, 64)]),
+            floats_named: true,
+            outputs: vec![vlk_ir::ir::CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: v,
+                    width: 64,
+                },
+            }],
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     };
     let mut ir = with_copy(
         Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
         64,
         call,
     );
-    ir.blocks[0].stmts.push(Stmt::Ret {
-        value: Expr::reg(v, 64),
-        at: None,
-    });
+    ir.blocks[0].stmts.push(Stmt::ret(Expr::reg(v, 64)));
     copy_propagate(&mut ir);
     assert!(
         matches!(
             ir.blocks[0].stmts.as_slice(),
-            [Stmt::Call { args: Some(args), .. }, Stmt::Ret { .. }]
+            [Stmt { kind: StmtKind::Call(Call { args: Some(args), .. }), .. }, Stmt { kind: StmtKind::Ret { .. }, .. }]
                 if args[0] == Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1))
         ),
         "{}",
@@ -622,42 +585,30 @@ fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
     let ir = FunctionIr::single_block(
         isa,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: sp,
                     width: 64,
                 },
-                value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-32i64 as u64)),
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+                Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-32i64 as u64)),
+            ),
+            Stmt::assign(
+                RegRef {
                     index: base,
                     width: 64,
                 },
-                value: Expr::reg(sp, 64),
+                Expr::reg(sp, 64),
+            ),
+            Stmt::store(slot.clone(), Expr::reg(4, 32), 4),
+            Stmt {
                 at: None,
-            },
-            Stmt::Store {
-                addr: slot.clone(),
-                value: Expr::reg(4, 32),
-                width: 4,
-                at: None,
-            },
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::O32,
-                args: Some(vec![Expr::reg(4, 32)]),
-                floats_named: true,
-                outputs: vlk_ir::ir::fallback_call_outputs(Convention::O32, isa, None),
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x1000),
+                    args: Some(vec![Expr::reg(4, 32)]),
+                    floats_named: true,
+                    outputs: vlk_ir::ir::fallback_call_outputs(Convention::O32, isa, None),
+                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::O32)
+                }),
             },
             returns(Expr::Load {
                 addr: Box::new(slot),
@@ -678,12 +629,12 @@ fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
         let stmts = &rewritten.blocks[0].stmts;
         let call = stmts
             .iter()
-            .position(|stmt| matches!(stmt, Stmt::Call { .. }))
+            .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
             .expect("the call");
         assert!(
-            stmts[..call]
-                .iter()
-                .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp)),
+            stmts[..call].iter().any(
+                |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp)
+            ),
             "{}",
             rewritten.render()
         );
@@ -709,35 +660,80 @@ fn a_comparison_result_moves_into_its_one_reader() {
         let mut ir = FunctionIr::single_block(
             Isa::Mips64,
             vec![
-                Stmt::Assign {
-                    dest: RegRef { index: 1, width },
-                    value: flag.clone(),
+                Stmt::assign(RegRef { index: 1, width }, flag.clone()),
+                Stmt {
                     at: None,
-                },
-                Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(1, width),
-                    rhs: Expr::Const(0),
-                    target: 0x10,
-                    at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(1, width),
+                        rhs: Expr::Const(0),
+                        target: 0x10,
+                    },
                 },
             ],
         );
         ir.blocks.push(Block {
             start: 0x10,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(0))],
         });
         inline_local_copies(&mut ir);
         assert!(
             matches!(
                 ir.blocks[0].stmts.as_slice(),
-                [Stmt::Brif { lhs, .. }] if *lhs == flag
+                [Stmt { kind: StmtKind::Brif { lhs, .. }, .. }] if *lhs == flag
             ),
             "{}",
             ir.render()
         );
+    }
+}
+
+#[test]
+fn a_switch_counts_as_a_reader_of_the_value_it_chooses_by() {
+    let value = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(3));
+    let named = || Expr::reg(VARIABLE_BASE, 64);
+    let assign = |register: u16, value: Expr| {
+        Stmt::assign(
+            RegRef {
+                index: register,
+                width: 64,
+            },
+            value,
+        )
+    };
+    let switch = |index: Expr| Stmt {
+        at: None,
+        kind: StmtKind::Switch {
+            index,
+            cases: vec![(0, 0x10)],
+            default: Some(0x10),
+            open: false,
+        },
+    };
+    let other = VARIABLE_BASE + 1;
+    for reads_twice in [true, false] {
+        let mut stmts = vec![assign(VARIABLE_BASE, value.clone())];
+        if reads_twice {
+            stmts.push(assign(
+                other,
+                Expr::bin(BinOp::Mul, named(), Expr::Const(5)),
+            ));
+        }
+        stmts.push(switch(named()));
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts.clone());
+        ir.blocks.push(Block {
+            start: 0x10,
+            stmts: vec![returns(if reads_twice {
+                Expr::reg(other, 64)
+            } else {
+                Expr::Const(0)
+            })],
+        });
+        inline_local_copies(&mut ir);
+        if reads_twice {
+            assert_eq!(ir.blocks[0].stmts, stmts);
+        } else {
+            assert_eq!(ir.blocks[0].stmts, [switch(value.clone())]);
+        }
     }
 }

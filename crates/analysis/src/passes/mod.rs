@@ -26,7 +26,7 @@ pub mod stack_origins;
 pub mod va_list;
 pub mod widths;
 pub mod word_arithmetic;
-pub mod word_pairs;
+pub mod word_members;
 pub mod x87;
 
 use vlk_ir::ir::FunctionIr;
@@ -274,21 +274,20 @@ pub fn optimize(ir: &mut FunctionIr, estimated_tables: bool) -> deobfuscation::S
     frame::fold_frame_address_registers(ir);
     frame::rebase_frame_accesses(ir);
     simplify::simplify(ir);
-    copies::copy_propagate_guarded(ir);
+    copies::copy_propagate(ir);
     dce::dce(ir);
     if !estimated_tables {
         dce::dce_flow(ir);
         memory::forward_stored_values(ir);
         copies::inline_local_copies(ir);
-        copies::copy_propagate_guarded(ir);
+        copies::copy_propagate(ir);
         simplify::simplify(ir);
         dce::dce(ir);
     }
     memory::fuse_load_op_store(ir);
-    let mut changes = deobfuscation::predicates(ir);
-    changes.mba_expressions_simplified = mba::simplify(ir);
-    changes.simplified |= changes.mba_expressions_simplified != 0;
+    let facts = crate::ssa::propagate_facts(ir);
+    let found = deobfuscation::Simplification::new(facts.branches, 0, mba::simplify(ir));
     simplify::simplify(ir);
     dce::dce(ir);
-    changes
+    found
 }

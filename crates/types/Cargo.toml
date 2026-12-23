@@ -9,6 +9,7 @@ description = "C types and calling conventions of the vlk decompiler"
 [dependencies]
 rustc-hash = "2"
 serde = { version = "1.0.229", features = ["derive"] }
+vlk-arch = { version = "0.3.0", path = "../arch" }
 vlk-base = { version = "0.3.0", path = "../base" }
 
 [lints]

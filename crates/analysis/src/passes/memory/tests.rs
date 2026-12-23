@@ -1,18 +1,13 @@
 use super::{forward_stored_values, fuse_load_op_store};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 fn slot(offset: i64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(offset as u64))
 }
 
 fn store(offset: i64, value: Expr, width: u8) -> Stmt {
-    Stmt::Store {
-        addr: slot(offset),
-        value,
-        width,
-        at: None,
-    }
+    Stmt::store(slot(offset), value, width)
 }
 
 fn load(offset: i64, width: u8) -> Expr {
@@ -25,13 +20,14 @@ fn load(offset: i64, width: u8) -> Expr {
 
 #[test]
 fn an_update_read_again_after_its_store_is_not_fused() {
-    let assign = |value| Stmt::Assign {
-        dest: RegRef {
-            index: 0,
-            width: 64,
-        },
-        value,
-        at: None,
+    let assign = |value| {
+        Stmt::assign(
+            RegRef {
+                index: 0,
+                width: 64,
+            },
+            value,
+        )
     };
     // t = *p; t = t + 1; *p = t; t = t & 0xff; return t;
     let mut ir = FunctionIr::single_block(
@@ -41,10 +37,7 @@ fn an_update_read_again_after_its_store_is_not_fused() {
             assign(Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
             store(-8, Expr::reg(0, 64), 8),
             assign(Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(0xff))),
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(0, 64)),
         ],
     );
 
@@ -59,19 +52,13 @@ fn a_value_that_loads_its_own_slot_is_not_forwarded() {
     let increment = Expr::bin(BinOp::Add, load(-8, 8), Expr::Const(1));
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
-        vec![
-            store(-8, increment, 8),
-            Stmt::Ret {
-                value: load(-8, 8),
-                at: None,
-            },
-        ],
+        vec![store(-8, increment, 8), Stmt::ret(load(-8, 8))],
     );
 
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[1], Stmt::Ret { value, .. } if *value == load(-8, 8)),
+        matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Ret { value, .. } if *value == load(-8, 8)),
         "{}",
         ir.render()
     );
@@ -89,23 +76,19 @@ fn a_store_through_a_pointer_that_may_overwrite_the_pointer_is_not_forwarded() {
         Isa::PowerPc,
         vec![
             store(24, Expr::reg(0, 32), 4),
-            Stmt::Store {
-                addr: load(24, 4),
-                value: Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::Const(3)),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: through.clone(),
-                at: None,
-            },
+            Stmt::store(
+                load(24, 4),
+                Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::Const(3)),
+                4,
+            ),
+            Stmt::ret(through.clone()),
         ],
     );
 
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. } if *value == through),
+        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == through),
         "{}",
         ir.render()
     );
@@ -122,17 +105,8 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
         width: 4,
         signed: false,
     };
-    let assign = |index, value| Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    };
-    let store = |addr, value| Stmt::Store {
-        addr,
-        value,
-        width: 4,
-        at: None,
-    };
+    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let store = |addr, value| Stmt::store(addr, value, 4);
     let open = || assign(SP, at(SP, -16));
     // Only the slot is forwarded: `*p` lies outside the frame and may be volatile.
     let forwarded = |prologue: Vec<Stmt>, base: u16, spilled: Expr| {
@@ -141,16 +115,13 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
         stmts.extend([
             store(at(base, 4), spilled),
             store(pointer.clone(), at(5, 3)),
-            Stmt::Ret {
-                value: word(pointer),
-                at: None,
-            },
+            Stmt::ret(word(pointer)),
         ]);
         let mut ir = FunctionIr::single_block(Isa::Mips32, stmts);
         forward_stored_values(&mut ir);
         matches!(
             ir.blocks[0].stmts.last(),
-            Some(Stmt::Ret { value: Expr::Load { addr, .. }, .. })
+            Some(Stmt { kind: StmtKind::Ret { value: Expr::Load { addr, .. }, .. }, .. })
                 if !vlk_ir::ir::visit::reads_memory(addr)
         )
     };
@@ -181,16 +152,13 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
                 store(at(SP, slot), reg(7)),
                 assign(6, pointer),
                 store(reg(6), reg(5)),
-                Stmt::Ret {
-                    value: word(at(SP, slot)),
-                    at: None,
-                },
+                Stmt::ret(word(at(SP, slot))),
             ],
         );
         forward_stored_values(&mut ir);
         matches!(
             ir.blocks[0].stmts.last(),
-            Some(Stmt::Ret { value, .. }) if !vlk_ir::ir::visit::reads_memory(value)
+            Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if !vlk_ir::ir::visit::reads_memory(value)
         )
     };
     assert!(past(4, reg(4)));
@@ -202,13 +170,14 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
 fn a_value_read_from_memory_moves_only_into_its_slot_s_one_reader() {
     // local = *p; return f(local);
     let returned = |stored: Expr, value: Expr| {
-        let mut ir = FunctionIr::single_block(
-            Isa::AArch64,
-            vec![store(-8, stored, 8), Stmt::Ret { value, at: None }],
-        );
+        let mut ir =
+            FunctionIr::single_block(Isa::AArch64, vec![store(-8, stored, 8), Stmt::ret(value)]);
         forward_stored_values(&mut ir);
         match &ir.blocks[0].stmts[1] {
-            Stmt::Ret { value, .. } => value.clone(),
+            Stmt {
+                kind: StmtKind::Ret { value, .. },
+                ..
+            } => value.clone(),
             other => panic!("{other:?}"),
         }
     };
@@ -242,10 +211,7 @@ fn a_forwarded_byte_is_extended_like_the_load() {
         Isa::AArch64,
         vec![
             store(-1, Expr::reg(0, 64), 1),
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Add, byte(true), byte(false)),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(BinOp::Add, byte(true), byte(false))),
         ],
     );
 
@@ -260,7 +226,7 @@ fn a_forwarded_byte_is_extended_like_the_load() {
         Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(0xff)),
     );
     assert!(
-        matches!(&ir.blocks[0].stmts[1], Stmt::Ret { value, .. } if *value == expected),
+        matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Ret { value, .. } if *value == expected),
         "{}",
         ir.render()
     );
@@ -272,25 +238,21 @@ fn a_value_whose_register_changes_is_not_forwarded() {
         Isa::AArch64,
         vec![
             store(-8, Expr::reg(0, 64), 8),
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: 0,
                     width: 64,
                 },
-                value: Expr::Const(1),
-                at: None,
-            },
-            Stmt::Ret {
-                value: load(-8, 8),
-                at: None,
-            },
+                Expr::Const(1),
+            ),
+            Stmt::ret(load(-8, 8)),
         ],
     );
 
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. } if *value == load(-8, 8)),
+        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == load(-8, 8)),
         "{}",
         ir.render()
     );
@@ -303,17 +265,14 @@ fn a_store_over_part_of_a_slot_stops_forwarding_it() {
         vec![
             store(-8, Expr::reg(0, 64), 8),
             store(-4, Expr::Const(5), 4),
-            Stmt::Ret {
-                value: load(-8, 8),
-                at: None,
-            },
+            Stmt::ret(load(-8, 8)),
         ],
     );
 
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. } if *value == load(-8, 8)),
+        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == load(-8, 8)),
         "{}",
         ir.render()
     );
@@ -324,77 +283,70 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
     // v1 = *x0; *(sp - 8) = v1; f(); if (x2 != 0) { return *(sp - 8) }, the frame
     // settled with the call made 16 bytes down.
     let v1 = vlk_ir::ir::VARIABLE_BASE;
-    let call = |stack_depth| Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: vlk_types::types::Convention::Aapcs64,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            vlk_types::types::Convention::Aapcs64,
-            vlk_base::target::Isa::AArch64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth,
-        argument_bytes: None,
+    let call = |stack_depth| Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                None,
+            ),
+            stack_depth,
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
     };
     let build = |second_store: bool, stack_depth: u64| {
         let mut first = vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: v1,
                     width: 64,
                 },
-                value: Expr::Load {
+                Expr::Load {
                     addr: Box::new(Expr::reg(0, 64)),
                     width: 8,
                     signed: false,
                 },
-                at: None,
-            },
+            ),
             store(-8, Expr::reg(v1, 64), 8),
             call(stack_depth),
         ];
         if second_store {
             first.push(store(-8, Expr::Const(0), 8));
         }
-        first.push(Stmt::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: Expr::reg(2, 64),
-            rhs: Expr::Const(0),
-            target: 0x20,
+        first.push(Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: vlk_ir::ir::Cond::Eq,
+                lhs: Expr::reg(2, 64),
+                rhs: Expr::Const(0),
+                target: 0x20,
+            },
         });
         let mut ir = FunctionIr::single_block(Isa::AArch64, first);
         ir.blocks.push(vlk_ir::ir::Block {
             start: 0x10,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(slot(-8)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Load {
+                addr: Box::new(slot(-8)),
+                width: 8,
+                signed: false,
+            })],
         });
         ir.blocks.push(vlk_ir::ir::Block {
             start: 0x20,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(0))],
         });
         ir
     };
     let mut ir = build(false, 16);
     super::forward_spilled_variables(&mut ir);
     assert!(
-        matches!(&ir.blocks[1].stmts[0], Stmt::Ret { value: Expr::Reg { index, .. }, .. } if *index == v1),
+        matches!(&ir.blocks[1].stmts[0].kind, StmtKind::Ret { value: Expr::Reg { index, .. }, .. } if *index == v1),
         "{}",
         ir.render()
     );
@@ -402,7 +354,7 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
         !ir.blocks[0]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Store { .. })),
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. })),
         "{}",
         ir.render()
     );
@@ -413,8 +365,8 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
         super::forward_spilled_variables(&mut ir);
         assert!(
             matches!(
-                &ir.blocks[1].stmts[0],
-                Stmt::Ret {
+                &ir.blocks[1].stmts[0].kind,
+                StmtKind::Ret {
                     value: Expr::Load { .. },
                     ..
                 }
@@ -438,65 +390,52 @@ fn call_forwarding_uses_all_semantic_outputs_not_renamed_physical_output_registe
         vec![
             store(16, Expr::reg(variable, 64), 8),
             store(24, Expr::reg(1, 64), 8),
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: vlk_types::types::Convention::Aapcs64,
-                args: Some(Vec::new()),
-                floats_named: true,
-                clobbers: Some([1].into_iter().collect()),
-                outputs,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x1000),
+                    args: Some(Vec::new()),
+                    floats_named: true,
+                    clobbers: Some([1].into_iter().collect()),
+                    outputs,
+                    ..Call::new(
+                        vlk_types::types::CallKind::Invoke,
+                        vlk_types::types::Convention::Aapcs64,
+                    )
+                }),
             },
-            Stmt::Ret {
-                value: Expr::bin(vlk_ir::ir::BinOp::Xor, load(16, 8), load(24, 8)),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(vlk_ir::ir::BinOp::Xor, load(16, 8), load(24, 8))),
         ],
     );
     forward_stored_values(&mut ir);
     assert!(
-        matches!(ir.blocks[0].stmts.last(), Some(Stmt::Ret { value, .. }) if *value == Expr::bin(vlk_ir::ir::BinOp::Xor, load(16, 8), Expr::reg(1, 64))),
+        matches!(ir.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == Expr::bin(vlk_ir::ir::BinOp::Xor, load(16, 8), Expr::reg(1, 64))),
         "{}",
         ir.render()
     );
 }
 #[test]
 fn a_stored_load_is_not_forwarded_past_a_call_that_may_change_what_it_loads() {
-    let call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: vlk_types::types::Convention::Aapcs64,
-        args: Some(Vec::new()),
-        floats_named: true,
-        clobbers: Some(Default::default()),
-        outputs: Vec::new(),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            clobbers: Some(Default::default()),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
     };
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
-        vec![
-            store(32, load(0, 8), 8),
-            call,
-            Stmt::Ret {
-                value: load(32, 8),
-                at: None,
-            },
-        ],
+        vec![store(32, load(0, 8), 8), call, Stmt::ret(load(32, 8))],
     );
     forward_stored_values(&mut ir);
     assert!(
-        matches!(ir.blocks[0].stmts.last(), Some(Stmt::Ret { value, .. }) if *value == load(32, 8)),
+        matches!(ir.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == load(32, 8)),
         "{}",
         ir.render()
     );
@@ -504,36 +443,27 @@ fn a_stored_load_is_not_forwarded_past_a_call_that_may_change_what_it_loads() {
 
 #[test]
 fn a_slot_is_not_forwarded_past_a_call_that_may_write_its_results_there() {
-    let call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: vlk_types::types::Convention::GoAbi0,
-        args: Some(vec![Expr::Const(2)]),
-        floats_named: true,
-        clobbers: Some(Default::default()),
-        outputs: Vec::new(),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(vec![Expr::Const(2)]),
+            floats_named: true,
+            clobbers: Some(Default::default()),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::GoAbi0,
+            )
+        }),
     };
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
-        vec![
-            store(32, Expr::Const(13), 8),
-            call,
-            Stmt::Ret {
-                value: load(32, 8),
-                at: None,
-            },
-        ],
+        vec![store(32, Expr::Const(13), 8), call, Stmt::ret(load(32, 8))],
     );
     ir.convention = vlk_types::types::Convention::GoAmd64;
     forward_stored_values(&mut ir);
     assert!(
-        matches!(ir.blocks[0].stmts.last(), Some(Stmt::Ret { value, .. }) if *value == load(32, 8)),
+        matches!(ir.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == load(32, 8)),
         "{}",
         ir.render()
     );
@@ -560,41 +490,27 @@ fn a_slot_is_not_forwarded_past_a_call_that_may_write_it_as_a_stack_argument() {
         })
         .collect();
     args.push(pair(word(8), word(12)));
-    let stored = |offset| Stmt::Store {
-        addr: at(offset),
-        value: Expr::reg(20, 32),
-        width: 4,
-        at: None,
-    };
+    let stored = |offset| Stmt::store(at(offset), Expr::reg(20, 32), 4);
     let forwarded_past_call = |offset: u64, args: Vec<Expr>| {
-        let call = Stmt::Call {
-            kind: vlk_types::types::CallKind::Invoke,
-            target: Some(0x1000),
-            through: None,
-            convention: vlk_types::types::Convention::PowerPc,
-            args: Some(args),
-            floats_named: true,
-            clobbers: Some(Default::default()),
-            outputs: Vec::new(),
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
+        let call = Stmt {
             at: None,
+            kind: StmtKind::Call(Call {
+                target: Some(0x1000),
+                args: Some(args),
+                floats_named: true,
+                clobbers: Some(Default::default()),
+                ..Call::new(
+                    vlk_types::types::CallKind::Invoke,
+                    vlk_types::types::Convention::PowerPc,
+                )
+            }),
         };
         let mut ir = FunctionIr::single_block(
             Isa::PowerPc,
-            vec![
-                stored(offset),
-                call,
-                Stmt::Ret {
-                    value: word(offset),
-                    at: None,
-                },
-            ],
+            vec![stored(offset), call, Stmt::ret(word(offset))],
         );
         forward_stored_values(&mut ir);
-        !matches!(ir.blocks[0].stmts.last(), Some(Stmt::Ret { value, .. }) if *value == word(offset))
+        !matches!(ir.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == word(offset))
     };
     // The callee owns its stack arguments and saves its return address at
     // sp+4; the caller keeps what lies past them.
@@ -614,39 +530,29 @@ fn a_slot_is_forwarded_past_a_call_beyond_its_stack_arguments() {
         signed: false,
     };
     let forwarded_past_call = |offset: u64, args: usize| {
-        let call = Stmt::Call {
-            kind: vlk_types::types::CallKind::Invoke,
-            target: Some(0x1000),
-            through: None,
-            convention: vlk_types::types::Convention::SysV,
-            args: Some(vec![Expr::Const(0); args]),
-            floats_named: true,
-            clobbers: Some(Default::default()),
-            outputs: Vec::new(),
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
+        let call = Stmt {
             at: None,
+            kind: StmtKind::Call(Call {
+                target: Some(0x1000),
+                args: Some(vec![Expr::Const(0); args]),
+                floats_named: true,
+                clobbers: Some(Default::default()),
+                ..Call::new(
+                    vlk_types::types::CallKind::Invoke,
+                    vlk_types::types::Convention::SysV,
+                )
+            }),
         };
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
-                Stmt::Store {
-                    addr: at(offset),
-                    value: Expr::reg(3, 64),
-                    width: 8,
-                    at: None,
-                },
+                Stmt::store(at(offset), Expr::reg(3, 64), 8),
                 call,
-                Stmt::Ret {
-                    value: slot(offset),
-                    at: None,
-                },
+                Stmt::ret(slot(offset)),
             ],
         );
         forward_stored_values(&mut ir);
-        !matches!(ir.blocks[0].stmts.last(), Some(Stmt::Ret { value, .. }) if *value == slot(offset))
+        !matches!(ir.blocks[0].stmts.last(), Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if *value == slot(offset))
     };
     // Arguments in registers leave the caller's frame alone; a seventh
     // travels at sp, which the callee owns.
@@ -694,21 +600,17 @@ fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
         let mut ir = FunctionIr::single_block(
             Isa::PowerPc,
             vec![
-                Stmt::Store {
-                    addr: slot(-16),
-                    value: Expr::reg(3, 64),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: read.clone(),
-                    at: None,
-                },
+                Stmt::store(slot(-16), Expr::reg(3, 64), 8),
+                Stmt::ret(read.clone()),
             ],
         );
         ir.big_endian = big_endian;
         forward_stored_values(&mut ir);
-        let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) = ir.blocks[0].stmts.last()
+        else {
             panic!("return");
         };
         assert_eq!(*value, expected.unwrap_or(read), "{}", ir.render());
@@ -719,11 +621,8 @@ fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
 fn a_big_endian_load_over_narrower_stores_joins_their_values() {
     let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
-    let store = |offset: i64, register: u16, width: u8| Stmt::Store {
-        addr: slot(offset),
-        value: Expr::reg(register, 64),
-        width,
-        at: None,
+    let store = |offset: i64, register: u16, width: u8| {
+        Stmt::store(slot(offset), Expr::reg(register, 64), width)
     };
     let part = |register: u16, mask: u64, shift: u64| {
         let part = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::Const(mask));
@@ -772,14 +671,15 @@ fn a_big_endian_load_over_narrower_stores_joins_their_values() {
             .into_iter()
             .map(|(offset, register, width)| store(offset, register, width))
             .collect();
-        stmts.push(Stmt::Ret {
-            value: read.clone(),
-            at: None,
-        });
+        stmts.push(Stmt::ret(read.clone()));
         let mut ir = FunctionIr::single_block(Isa::PowerPc, stmts);
         ir.big_endian = big_endian;
         forward_stored_values(&mut ir);
-        let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) = ir.blocks[0].stmts.last()
+        else {
             panic!("return");
         };
         assert_eq!(*value, expected.unwrap_or(read), "{}", ir.render());
@@ -789,15 +689,14 @@ fn a_big_endian_load_over_narrower_stores_joins_their_values() {
 /// An atomic add of x6 at x2, or an atomic store there.
 fn atomic(op: vlk_ir::ir::AtomicOp) -> Stmt {
     let observed = op != vlk_ir::ir::AtomicOp::Store;
-    Stmt::Machine {
-        at: None,
-        instruction: vlk_ir::ir::MachineInstruction::Atomic {
+    Stmt::machine(
+        vlk_ir::ir::MachineInstruction::Atomic {
             op,
             width: 8,
             ordering: vlk_ir::ir::Ordering::SeqCst,
         },
-        inputs: vec![Expr::reg(2, 64), Expr::reg(6, 64)],
-        outputs: if observed {
+        vec![Expr::reg(2, 64), Expr::reg(6, 64)],
+        if observed {
             vec![RegRef {
                 index: 8,
                 width: 64,
@@ -805,7 +704,7 @@ fn atomic(op: vlk_ir::ir::AtomicOp) -> Stmt {
         } else {
             Vec::new()
         },
-    }
+    )
 }
 
 fn shared(width: u8) -> Expr {
@@ -824,24 +723,13 @@ fn a_stored_value_is_forwarded_only_in_the_frame_and_past_an_atomic_only_in_the_
     let frame = |barrier: Option<Stmt>| {
         let mut stmts = vec![store(-8, Expr::reg(6, 64), 8)];
         stmts.extend(barrier);
-        stmts.push(Stmt::Ret {
-            value: load(-8, 8),
-            at: None,
-        });
+        stmts.push(Stmt::ret(load(-8, 8)));
         stmts
     };
     let pointer = |barrier: Option<Stmt>| {
-        let mut stmts = vec![Stmt::Store {
-            addr: Expr::reg(7, 64),
-            value: Expr::reg(6, 64),
-            width: 8,
-            at: None,
-        }];
+        let mut stmts = vec![Stmt::store(Expr::reg(7, 64), Expr::reg(6, 64), 8)];
         stmts.extend(barrier);
-        stmts.push(Stmt::Ret {
-            value: shared(8),
-            at: None,
-        });
+        stmts.push(Stmt::ret(shared(8)));
         stmts
     };
     for (name, stmts, forwarded) in [
@@ -861,7 +749,10 @@ fn a_stored_value_is_forwarded_only_in_the_frame_and_past_an_atomic_only_in_the_
         let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
         forward_stored_values(&mut ir);
         let returned = match ir.blocks[0].stmts.last() {
-            Some(Stmt::Ret { value, .. }) => value,
+            Some(Stmt {
+                kind: StmtKind::Ret { value, .. },
+                ..
+            }) => value,
             other => panic!("{name}: {other:?}"),
         };
         assert_eq!(
@@ -876,13 +767,14 @@ fn a_stored_value_is_forwarded_only_in_the_frame_and_past_an_atomic_only_in_the_
 #[test]
 fn a_load_update_store_fuses_across_an_atomic_only_in_the_private_frame() {
     use vlk_ir::ir::AtomicOp::{Add, Store};
-    let temporary = |value| Stmt::Assign {
-        dest: RegRef {
-            index: 0,
-            width: 64,
-        },
-        value,
-        at: None,
+    let temporary = |value| {
+        Stmt::assign(
+            RegRef {
+                index: 0,
+                width: 64,
+            },
+            value,
+        )
     };
     // t = *p; [atomic;] t = t + 1; *p = t; return 0;
     let update = |addr: Expr, barrier: Option<Stmt>| {
@@ -894,16 +786,8 @@ fn a_load_update_store_fuses_across_an_atomic_only_in_the_private_frame() {
         stmts.extend(barrier);
         stmts.extend([
             temporary(Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
-            Stmt::Store {
-                addr,
-                value: Expr::reg(0, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::store(addr, Expr::reg(0, 64), 8),
+            Stmt::ret(Expr::Const(0)),
         ]);
         stmts
     };
@@ -936,7 +820,7 @@ fn a_load_update_store_fuses_across_an_atomic_only_in_the_private_frame() {
         let left = ir.blocks[0]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == 0));
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == 0));
         assert_eq!(!left, fused, "{name}: {}", ir.render());
     }
 }
@@ -952,17 +836,9 @@ fn a_load_outside_the_frame_reads_memory_again_after_a_store() {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            Stmt::Store {
-                addr: Expr::Const(0x1000),
-                value: Expr::reg(0, 64),
-                width: 4,
-                at: None,
-            },
+            Stmt::store(Expr::Const(0x1000), Expr::reg(0, 64), 4),
             store(-8, Expr::reg(1, 64), 8),
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Add, global(), load(-8, 8)),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(BinOp::Add, global(), load(-8, 8))),
         ],
     );
 
@@ -970,7 +846,7 @@ fn a_load_outside_the_frame_reads_memory_again_after_a_store() {
 
     let expected = Expr::bin(BinOp::Add, global(), Expr::reg(1, 64));
     assert!(
-        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. } if *value == expected),
+        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == expected),
         "{}",
         ir.render()
     );
@@ -983,35 +859,26 @@ fn a_store_through_a_register_holding_a_stack_address_is_forwarded() {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: 9,
                     width: 32,
                 },
-                value: slot(-32),
-                at: None,
-            },
-            Stmt::Store {
-                addr: at(),
-                value: Expr::reg(0, 64),
+                slot(-32),
+            ),
+            Stmt::store(at(), Expr::reg(0, 64), 8),
+            Stmt::ret(Expr::Load {
+                addr: Box::new(at()),
                 width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(at()),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            },
+                signed: false,
+            }),
         ],
     );
 
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. } if *value == Expr::reg(0, 64)),
+        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == Expr::reg(0, 64)),
         "{}",
         ir.render()
     );
@@ -1026,16 +893,8 @@ fn a_store_reads_a_forwarded_slot_before_it_writes() {
         vec![
             store(-8, Expr::reg(0, 64), 8),
             store(-8, Expr::bin(BinOp::Add, load(-8, 8), Expr::Const(1)), 8),
-            Stmt::Store {
-                addr: load(-8, 8),
-                value: Expr::Const(0),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::store(load(-8, 8), Expr::Const(0), 4),
+            Stmt::ret(Expr::Const(0)),
         ],
     );
 
@@ -1044,12 +903,12 @@ fn a_store_reads_a_forwarded_slot_before_it_writes() {
     let stmts = &ir.blocks[0].stmts;
     let sum = Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1));
     assert!(
-        matches!(&stmts[1], Stmt::Store { value, .. } if *value == sum),
+        matches!(&stmts[1].kind, StmtKind::Store { value, .. } if *value == sum),
         "{}",
         ir.render()
     );
     assert!(
-        matches!(&stmts[2], Stmt::Store { addr, .. } if *addr == sum),
+        matches!(&stmts[2].kind, StmtKind::Store { addr, .. } if *addr == sum),
         "{}",
         ir.render()
     );
@@ -1064,17 +923,14 @@ fn a_signed_shift_of_a_stored_word_keeps_its_width() {
         vec![
             store(-4, Expr::Const(0x8000_0000), 4),
             store(-4, shifted(), 4),
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::ret(Expr::Const(0)),
         ],
     );
 
     forward_stored_values(&mut ir);
 
     assert!(
-        matches!(&ir.blocks[0].stmts[1], Stmt::Store { value, .. } if *value == shifted()),
+        matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Store { value, .. } if *value == shifted()),
         "{}",
         ir.render()
     );
@@ -1086,7 +942,7 @@ fn a_signed_shift_of_a_stored_word_keeps_its_width() {
 #[test]
 fn a_load_of_copied_bytes_reads_them_where_they_came_from() {
     let sum = |a, b, c| Expr::bin(BinOp::Add, a, Expr::bin(BinOp::Add, b, c));
-    let returned = |value| Stmt::Ret { value, at: None };
+    let returned = |value| Stmt::ret(value);
     let copies = || vec![store(-24, load(4, 8), 8), store(-16, load(12, 8), 8)];
     let read = sum(load(-24, 4), load(-20, 8), load(-12, 4));
 
@@ -1095,7 +951,7 @@ fn a_load_of_copied_bytes_reads_them_where_they_came_from() {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     forward_stored_values(&mut ir);
     assert!(
-        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. }
+        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. }
             if *value == sum(load(4, 4), load(8, 8), load(16, 4))),
         "{}",
         ir.render()
@@ -1108,7 +964,7 @@ fn a_load_of_copied_bytes_reads_them_where_they_came_from() {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     forward_stored_values(&mut ir);
     assert!(
-        matches!(&ir.blocks[0].stmts[3], Stmt::Ret { value, .. }
+        matches!(&ir.blocks[0].stmts[3].kind, StmtKind::Ret { value, .. }
             if *value == sum(load(4, 4), load(-20, 8), load(-12, 4))),
         "{}",
         ir.render()
@@ -1125,7 +981,7 @@ fn a_load_of_copied_bytes_reads_them_where_they_came_from() {
     );
     forward_stored_values(&mut ir);
     assert!(
-        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. } if *value == load(-20, 8)),
+        matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == load(-20, 8)),
         "{}",
         ir.render()
     );
@@ -1147,28 +1003,99 @@ fn a_load_inside_a_wider_constant_store_reads_those_bytes_of_the_constant() {
         let mut ir = FunctionIr::single_block(
             isa,
             vec![
-                Stmt::Store {
-                    addr: slot(-16),
-                    value: Expr::Const(0xc000_0000_0000_0000),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(slot(-16 + offset)),
-                        width,
-                        signed: false,
-                    },
-                    at: None,
-                },
+                Stmt::store(slot(-16), Expr::Const(0xc000_0000_0000_0000), 8),
+                Stmt::ret(Expr::Load {
+                    addr: Box::new(slot(-16 + offset)),
+                    width,
+                    signed: false,
+                }),
             ],
         );
         ir.big_endian = big_endian;
         forward_stored_values(&mut ir);
         crate::passes::simplify::simplify(&mut ir);
-        let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) = ir.blocks[0].stmts.last()
+        else {
             panic!("return");
         };
         assert_eq!(*value, Expr::Const(expected), "{}", ir.render());
+    }
+}
+
+#[test]
+fn a_fused_update_keeps_the_mask_of_the_stored_temporary() {
+    let assign = |value| {
+        Stmt::assign(
+            RegRef {
+                index: 0,
+                width: 64,
+            },
+            value,
+        )
+    };
+    let pointer = || Expr::reg(7, 64);
+    let word = Expr::Load {
+        addr: Box::new(pointer()),
+        width: 4,
+        signed: false,
+    };
+    let bin = |op, lhs, rhs| Expr::bin(op, lhs, Expr::Const(rhs));
+    let sum = bin(BinOp::Add, word.clone(), 1);
+    let apart = vec![assign(word), assign(bin(BinOp::Add, Expr::reg(0, 64), 1))];
+    let inline = vec![assign(sum.clone())];
+    for before in [apart, inline] {
+        for (mask, stored) in [
+            (0xff, bin(BinOp::And, sum.clone(), 0xff)),
+            (0xffff_ffff, sum.clone()),
+        ] {
+            let mut stmts = before.clone();
+            stmts.extend([
+                Stmt::store(pointer(), bin(BinOp::And, Expr::reg(0, 64), mask), 4),
+                Stmt::ret(Expr::Const(0)),
+            ]);
+            let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+            fuse_load_op_store(&mut ir);
+            assert!(
+                matches!(&ir.blocks[0].stmts[..], [Stmt { kind: StmtKind::Store { value, .. }, .. }, _] if *value == stored),
+                "{}",
+                ir.render()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_float_operation_is_not_forwarded_past_a_change_of_the_rounding_mode() {
+    use vlk_ir::ir::{MachineInstruction, Operation};
+    let sum = Expr::apply(
+        Operation::FloatAdd(vlk_types::types::Precision::Double),
+        vec![Expr::reg(0, 64), Expr::reg(1, 64)],
+    );
+    for (value, forwarded) in [(sum, false), (Expr::reg(0, 64), true)] {
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                store(-8, value.clone(), 8),
+                Stmt::machine(
+                    MachineInstruction::ArmSystem {
+                        register: 0x5a20,
+                        write: true,
+                    },
+                    vec![Expr::reg(2, 64)],
+                    Vec::new(),
+                ),
+                Stmt::ret(load(-8, 8)),
+            ],
+        );
+        forward_stored_values(&mut ir);
+        let expected = if forwarded { value } else { load(-8, 8) };
+        assert!(
+            matches!(&ir.blocks[0].stmts[2].kind, StmtKind::Ret { value, .. } if *value == expected),
+            "{}",
+            ir.render()
+        );
     }
 }

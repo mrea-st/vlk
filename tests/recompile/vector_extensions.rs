@@ -2,9 +2,6 @@ use super::*;
 
 #[test]
 fn printed_packed_extensions_keep_every_lane_and_read_only_the_source_width() {
-    let scratch = scratch_dir("vector-extensions");
-    let assembly = scratch.join("extensions.s");
-    let object = scratch.join("extensions.o");
     let mut source = String::from(".text\n");
     let forms = [
         ("bw", 8, 16),
@@ -28,8 +25,8 @@ fn printed_packed_extensions_keep_every_lane_and_read_only_the_source_width() {
             }
         }
     }
-    common::compiler::compile_x86_64_assembly(&compiler(), &assembly, &object, &source);
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary =
+        common::compiler::assembled("vector-extensions", "x86_64-unknown-linux-gnu", &source);
     for signed in [false, true] {
         for (suffix, source_width, destination_width) in forms {
             for memory in [false, true] {
@@ -62,21 +59,20 @@ fn printed_packed_extensions_keep_every_lane_and_read_only_the_source_width() {
             }
         }
     }
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
 fn unsigned_dword_packing_saturates_each_lane_and_preserves_the_callers_frame() {
-    let scratch = scratch_dir("unsigned-dword-packing");
-    let assembly = scratch.join("packing.s");
-    let object = scratch.join("packing.o");
     let mut source = String::from(".text\n");
     for (name, operand) in [("pack_register", "%xmm0"), ("pack_memory", "16(%rdi)")] {
         writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\npushq %rbp\nmovq %rsp, %rbp\nmovdqu (%rdi), %xmm0\npackusdw {operand}, %xmm0\nmovdqu %xmm0, (%rsi)\nmovl $7, %eax\npopq %rbp\nret\n.size {name}, .-{name}").unwrap();
     }
     source.push_str(".globl packing_caller\n.type packing_caller,@function\npacking_caller:\npushq %rbp\nmovq %rsp, %rbp\nsubq $16, %rsp\nmovq %rdx, -8(%rbp)\ncall pack_register\nmovq -8(%rbp), %rax\naddq $16, %rsp\npopq %rbp\nret\n.size packing_caller, .-packing_caller\n");
-    common::compiler::compile_x86_64_assembly(&compiler(), &assembly, &object, &source);
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary = common::compiler::assembled(
+        "unsigned-dword-packing",
+        "x86_64-unknown-linux-gnu",
+        &source,
+    );
     let mut code = String::new();
     for name in ["pack_register", "pack_memory", "packing_caller"] {
         let address = binary.find(name).unwrap().addr;
@@ -109,5 +105,4 @@ fn unsigned_dword_packing_saturates_each_lane_and_preserves_the_callers_frame() 
              input[7] = first;
          }",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }

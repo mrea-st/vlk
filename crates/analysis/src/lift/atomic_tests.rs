@@ -3,7 +3,7 @@ use std::process::Command;
 
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome};
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Param};
 
@@ -12,8 +12,11 @@ fn lifted(isa: Isa, bytes: &[u8], result: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(isa, vec![]);
     ir.blocks = super::lift(&program, 0, bytes.len() as u64, &FxHashSet::default()).unwrap();
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        assert!(!matches!(stmt, Stmt::Unsupported { .. }), "{stmt:?}");
-        if let Stmt::Ret { value, .. } = stmt {
+        assert!(
+            !matches!(&mut stmt.kind, StmtKind::Unsupported { .. }),
+            "{stmt:?}"
+        );
+        if let StmtKind::Ret { value, .. } = &mut stmt.kind {
             *value = result.clone();
         }
     }
@@ -168,6 +171,12 @@ fn arm_atomic_families_print_compile_and_execute() {
         ("store", 0xc89ffc01, 5, 3, 3, 5),
         ("byte_add", 0x38210002, 255, 3, 2, 255),
         ("half_add", 0x78210002, 65535, 3, 2, 65535),
+        ("smax", 0xf8214002, 5, 3, 5, 5),
+        ("smin", 0xf8215002, 5, 3, 3, 5),
+        ("umax", 0xf8216002, 5, 9, 9, 5),
+        ("umin", 0xf8217002, 5, 9, 5, 5),
+        ("byte_smax", 0x38214002, 255, 3, 3, 255),
+        ("byte_umax", 0x38216002, 255, 3, 255, 255),
     ] {
         let bytes = [word.to_le_bytes(), 0xd65f03c0u32.to_le_bytes()].concat();
         let ir = lifted(
@@ -185,7 +194,7 @@ fn arm_atomic_families_print_compile_and_execute() {
         ));
         main.push_str(&format!("v = {initial}; if ({name}((uint64_t)&v, {operand}, {initial}) != {result} || v != {updated}) return 1;\n"));
     }
-    for order in ["RELAXED", "ACQUIRE", "RELEASE", "ACQ_REL"] {
+    for order in ["RELAXED", "ACQUIRE", "RELEASE", "SEQ_CST"] {
         assert!(code.contains(&format!("__ATOMIC_{order}")), "{code}");
     }
     main.push_str("return 0; }\n");
@@ -361,6 +370,67 @@ fn wide_compare_exchange_compiles_and_updates_both_halves() {
 }
 
 #[test]
+fn a_compared_pair_of_registers_takes_what_memory_held() {
+    let word = |half: u16, bits: u32| {
+        Expr::bin(
+            vlk_ir::ir::BinOp::And,
+            Expr::reg(half, 64),
+            Expr::constant(vlk_ir::ir::semantics::mask(bits)),
+        )
+    };
+    // caspal of x0 and x1 with x2 and x3 at x4, and the same on w registers; ret.
+    for (code, bits) in [(0x4860_fc82u32, 64), (0x0860_fc82, 32)] {
+        let bytes: Vec<u8> = [code, 0xd65f_03c0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        for equal in [false, true] {
+            let memory = if bits == 64 {
+                vec![(0x1000, 5), (0x1008, 7)]
+            } else {
+                vec![(0x1000, 5 | 7 << 32)]
+            };
+            let setup = eval::Setup {
+                seed: 1,
+                convention: eval::Convention {
+                    arguments: &[],
+                    clobbered: &[],
+                },
+                registers: &[
+                    (0, 5),
+                    (1, if equal { 7 } else { 6 }),
+                    (2, 3),
+                    (3, 11),
+                    (4, 0x1000),
+                ],
+                memory: &memory,
+                step_limit: 100,
+            };
+            let at = |offset| Expr::Load {
+                addr: Box::new(Expr::constant(0x1000 + offset)),
+                width: (bits / 8) as u8,
+                signed: false,
+            };
+            let stored = if equal { [3, 11] } else { [5, 7] };
+            for (result, expected) in [
+                (word(0, bits), 5),
+                (word(1, bits), 7),
+                (at(0), stored[0]),
+                (at(u64::from(bits / 8)), stored[1]),
+            ] {
+                let ir = lifted(Isa::AArch64, &bytes, result);
+                assert!(
+                    matches!(eval::run(&ir, &setup), Outcome::Return { value, .. } if value == expected),
+                    "{expected}: {:?}\n{}",
+                    eval::run(&ir, &setup),
+                    ir.render()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn exclusive_retry_loops_become_one_atomic_update() {
     let mut code = String::from("#include <stdint.h>\n");
     for (name, words, result) in [
@@ -399,10 +469,216 @@ fn exclusive_retry_loops_become_one_atomic_update() {
             1,
             "{printed}"
         );
-        assert!(printed.contains("__ATOMIC_ACQ_REL"), "{printed}");
+        assert!(printed.contains("__ATOMIC_SEQ_CST"), "{printed}");
         code.push_str(&printed);
         code.push('\n');
     }
     code.push_str("int main(void) { uint64_t v = 5; if (exclusive_loop((uint64_t)&v, 3, 5) != 8 || v != 8) return 1; v = 5; return wide_status_loop((uint64_t)&v, 3, 5) != 8 || v != 8; }\n");
     compile_run(&code, "exclusive");
+}
+
+#[test]
+fn an_ordered_access_has_the_order_of_its_instruction() {
+    use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
+    for (name, word, op, ordering) in [
+        (
+            "ldar x0, [x1]",
+            0xc8df_fc20_u32,
+            AtomicOp::Load,
+            Ordering::SeqCst,
+        ),
+        (
+            "ldapr x0, [x1]",
+            0xf8bf_c020,
+            AtomicOp::Load,
+            Ordering::Acquire,
+        ),
+        (
+            "ldapur x0, [x1, #8]",
+            0xd940_8020,
+            AtomicOp::Load,
+            Ordering::Acquire,
+        ),
+        (
+            "stlr x0, [x1]",
+            0xc89f_fc20,
+            AtomicOp::Store,
+            Ordering::SeqCst,
+        ),
+        (
+            "stlur x0, [x1, #8]",
+            0xd900_8020,
+            AtomicOp::Store,
+            Ordering::SeqCst,
+        ),
+        (
+            "ldadd x2, x0, [x1]",
+            0xf822_0020,
+            AtomicOp::Add,
+            Ordering::Relaxed,
+        ),
+        (
+            "ldadda x2, x0, [x1]",
+            0xf8a2_0020,
+            AtomicOp::Add,
+            Ordering::Acquire,
+        ),
+        (
+            "ldaddl x2, x0, [x1]",
+            0xf862_0020,
+            AtomicOp::Add,
+            Ordering::Release,
+        ),
+        (
+            "ldaddal x2, x0, [x1]",
+            0xf8e2_0020,
+            AtomicOp::Add,
+            Ordering::SeqCst,
+        ),
+        (
+            "ldaddal x2, xzr, [x1]",
+            0xf8e2_003f,
+            AtomicOp::Add,
+            Ordering::Release,
+        ),
+    ] {
+        let bytes: Vec<u8> = [word, 0xd65f_03c0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let ir = lifted(Isa::AArch64, &bytes, Expr::reg(0, 64));
+        let found: Vec<_> = ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Machine {
+                    instruction:
+                        MachineInstruction::Atomic {
+                            op,
+                            width: 8,
+                            ordering,
+                        },
+                    ..
+                } => Some((*op, *ordering)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, [(op, ordering)], "{name}");
+    }
+}
+
+#[test]
+fn every_exclusive_retry_loop_becomes_an_atomic_operation() {
+    let mut code = String::from("#include <stdint.h>\n");
+    let mut main = String::from("int main(void) { uint64_t v;\n");
+    // Each takes the address in x0, x1 and x2, and returns the old value.
+    for (name, words, builtin, (initial, operand, desired, updated)) in [
+        // ldaxr x8, [x0]; add x9, x8, #1; stlxr w10, x9, [x0]; cbnz w10; mov x0, x8; ret
+        (
+            "increment",
+            vec![
+                0xc85f_fc08_u32,
+                0x9100_0509,
+                0xc80a_fc09,
+                0x35ff_ffaa,
+                0xaa08_03e0,
+            ],
+            "__atomic_fetch_add",
+            (5_u64, 0_u64, 0_u64, 6_u64),
+        ),
+        // ldxrb w8, [x0]; and w9, w8, #0xf; stxrb w10, w9, [x0]; cbnz w10; mov x0, x8
+        (
+            "keep_nibble",
+            vec![
+                0x085f_7c08,
+                0x1200_0d09,
+                0x080a_7c09,
+                0x35ff_ffaa,
+                0xaa08_03e0,
+            ],
+            "__atomic_fetch_and",
+            (0xab, 0, 0, 0xb),
+        ),
+        // ldaxr x8, [x0]; stlxr w9, x1, [x0]; cbnz w9; mov x0, x8
+        (
+            "exchange",
+            vec![0xc85f_fc08, 0xc809_fc01, 0x35ff_ffc9, 0xaa08_03e0],
+            "__atomic_exchange_n",
+            (5, 7, 0, 7),
+        ),
+        // ldaxr x8, [x0]; cmp x8, x1; b.ne 1f; stlxr w9, x2, [x0]; cbnz w9;
+        // 1: mov x0, x8
+        (
+            "replace",
+            vec![
+                0xc85f_fc08,
+                0xeb01_011f,
+                0x5400_0061,
+                0xc809_fc02,
+                0x35ff_ff89,
+                0xaa08_03e0,
+            ],
+            "__atomic_compare_exchange_n",
+            (5, 5, 9, 9),
+        ),
+        (
+            "leave",
+            vec![
+                0xc85f_fc08,
+                0xeb01_011f,
+                0x5400_0061,
+                0xc809_fc02,
+                0x35ff_ff89,
+                0xaa08_03e0,
+            ],
+            "__atomic_compare_exchange_n",
+            (5, 4, 9, 5),
+        ),
+        // ldxr x8, [x0]; mul x9, x8, x1; stxr w10, x9, [x0]; cbnz w10; mov x0, x8
+        (
+            "multiply",
+            vec![
+                0xc85f_7c08,
+                0x9b01_7d09,
+                0xc80a_7c09,
+                0x35ff_ffaa,
+                0xaa08_03e0,
+            ],
+            "__atomic_compare_exchange_n",
+            (5, 3, 0, 15),
+        ),
+        // ldxr x8, [x0]; cbz x8, 1f; sub x9, x8, #1; stxr w10, x9, [x0]; cbnz w10;
+        // 1: mov x0, x8
+        (
+            "decrement_above_zero",
+            vec![
+                0xc85f_7c08,
+                0xb400_0088,
+                0xd100_0509,
+                0xc80a_7c09,
+                0x35ff_ff8a,
+                0xaa08_03e0,
+            ],
+            "__atomic_compare_exchange_n",
+            (5, 0, 0, 4),
+        ),
+    ] {
+        let bytes: Vec<u8> = words
+            .into_iter()
+            .chain([0xd65f_03c0])
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        let ir = lifted(Isa::AArch64, &bytes, Expr::reg(0, 64));
+        let printed = check_atomic_result(ir, &[0, 1, 2], initial, operand, initial, name);
+        assert!(printed.contains(builtin), "{printed}");
+        assert!(!printed.contains("__asm__"), "{printed}");
+        code.push_str(&printed);
+        code.push('\n');
+        main.push_str(&format!(
+            "v = {initial}; if ({name}((uint64_t)&v, {operand}, {desired}) != {initial} || v != {updated}) return 1;\n"
+        ));
+    }
+    main.push_str("return 0; }\n");
+    compile_run(&format!("{code}{main}"), "retry");
 }

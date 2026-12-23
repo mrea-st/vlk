@@ -2,6 +2,9 @@ use std::sync::OnceLock;
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
+/// Statements and expressions are walked by recursion.
+const STACK_BYTES: usize = 64 << 20;
+
 pub fn pool() -> Option<&'static ThreadPool> {
     static POOL: OnceLock<Option<ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
@@ -15,7 +18,11 @@ pub fn pool() -> Option<&'static ThreadPool> {
         if threads == 1 {
             return None;
         }
-        ThreadPoolBuilder::new().num_threads(threads).build().ok()
+        ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .stack_size(STACK_BYTES)
+            .build()
+            .ok()
     })
     .as_ref()
 }

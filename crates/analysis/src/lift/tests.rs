@@ -3,7 +3,7 @@ use rustc_hash::FxHashSet;
 use super::lift;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::{Function, Image};
 
 #[test]
@@ -13,28 +13,23 @@ fn flag_predecessors_keep_repeated_edges_and_entry_backedges() {
     let blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt::Switch {
-                index: Expr::reg(0, 64),
-                cases: vec![(0, 8), (1, 8), (2, 99)],
-                default: Some(16),
+            stmts: vec![Stmt {
                 at: None,
+                kind: StmtKind::Switch {
+                    index: Expr::reg(0, 64),
+                    cases: vec![(0, 8), (1, 8), (2, 99)],
+                    default: Some(16),
+                    open: false,
+                },
             }],
         },
         Block {
             start: 8,
-            stmts: vec![Stmt::BrifFlags {
-                cond: vlk_ir::ir::Cond::Eq,
-                target: 0,
-                at: None,
-            }],
+            stmts: vec![Stmt::branch_on_flags(vlk_ir::ir::Cond::Eq, 0)],
         },
         Block {
             start: 16,
-            stmts: vec![Stmt::BrifFlags {
-                cond: vlk_ir::ir::Cond::Eq,
-                target: 0,
-                at: None,
-            }],
+            stmts: vec![Stmt::branch_on_flags(vlk_ir::ir::Cond::Eq, 0)],
         },
     ];
     let predecessors = super::flag_predecessors(&blocks);
@@ -905,7 +900,7 @@ fn shared_lifts_use_the_normalized_extra_target_set() {
         0,
         vec![0x89, 0xf8, 0x01, 0xf0, 0xc3],
     ));
-    let summaries = |_| vlk_loader::loader::Summary::default();
+    let summaries = |_| vlk_program::program::Summary::default();
     let plain = super::lift_shared(&program, 0, 5, &summaries).expect("plain lift");
     let empty = super::lift_shared_with_targets(&program, 0, 5, &FxHashSet::default(), &summaries)
         .expect("empty targets");
@@ -936,17 +931,15 @@ fn shared_target_lifts_recheck_callees_outside_the_cache_lock() {
         vec![0xe8, 0x1b, 0, 0, 0, 0xc3],
     ));
     let summaries = |_| {
-        assert!(
-            !program.lifts.locked(),
-            "summary requested outside cache lock"
-        );
-        vlk_loader::loader::Summary::default()
+        // Would never return if the store were locked here.
+        program.facts().lifts.forget_function(0x1000);
+        vlk_program::program::Summary::default()
     };
     let targets = FxHashSet::from_iter([5]);
     let first = super::lift_shared_with_targets(&program, 0, 6, &targets, &summaries)
         .expect("returning callee");
     let changed = super::lift_shared_with_targets(&program, 0, 6, &targets, &|_| {
-        vlk_loader::loader::Summary {
+        vlk_program::program::Summary {
             noreturn: true,
             ..Default::default()
         }
@@ -957,7 +950,7 @@ fn shared_target_lifts_recheck_callees_outside_the_cache_lock() {
         changed
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Trap { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Trap))
     );
     let again = super::lift_shared_with_targets(&program, 0, 6, &targets, &summaries)
         .expect("retained previous version");
@@ -969,14 +962,15 @@ fn forgetting_summarized_lifts_keeps_the_one_without_summaries() {
     let code = vec![0xe8, 0x1b, 0, 0, 0, 0xc3];
     let size = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
-    let unknown = |_| vlk_loader::loader::Summary::default();
-    let summaries = |_| vlk_loader::loader::Summary {
+    let unknown = |_| vlk_program::program::Summary::default();
+    let summaries = |_| vlk_program::program::Summary {
         arity: Some(2),
         ..Default::default()
     };
     let plain = super::lift_shared(&program, 0, size, &unknown).unwrap();
     let summarized = super::lift_shared(&program, 0, size, &summaries).unwrap();
     program
+        .facts()
         .lifts
         .forget_summarized(0, size, &FxHashSet::default());
     let plain_again = super::lift_shared(&program, 0, size, &unknown).unwrap();
@@ -984,7 +978,7 @@ fn forgetting_summarized_lifts_keeps_the_one_without_summaries() {
     let summarized_again = super::lift_shared(&program, 0, size, &summaries).unwrap();
     assert!(!std::sync::Arc::ptr_eq(&summarized, &summarized_again));
     assert_eq!(format!("{summarized:?}"), format!("{summarized_again:?}"));
-    program.lifts.clear();
+    program.facts().lifts.clear();
     let plain_anew = super::lift_shared(&program, 0, size, &unknown).unwrap();
     assert!(!std::sync::Arc::ptr_eq(&plain, &plain_anew));
     assert_eq!(format!("{plain:?}"), format!("{plain_anew:?}"));
@@ -995,12 +989,15 @@ fn forgetting_a_function_drops_the_lift_without_summaries_too() {
     let code = vec![0xe8, 0x1b, 0, 0, 0, 0xc3];
     let size = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
-    let unknown = |_| vlk_loader::loader::Summary::default();
+    let unknown = |_| vlk_program::program::Summary::default();
     let plain = super::lift_shared(&program, 0, size, &unknown).unwrap();
-    program.lifts.forget(0, size + 1, &FxHashSet::default());
+    program
+        .facts()
+        .lifts
+        .forget(0, size + 1, &FxHashSet::default());
     let kept = super::lift_shared(&program, 0, size, &unknown).unwrap();
     assert!(std::sync::Arc::ptr_eq(&plain, &kept));
-    program.lifts.forget(0, size, &FxHashSet::default());
+    program.facts().lifts.forget(0, size, &FxHashSet::default());
     let anew = super::lift_shared(&program, 0, size, &unknown).unwrap();
     assert!(!std::sync::Arc::ptr_eq(&plain, &anew));
     assert_eq!(format!("{plain:?}"), format!("{anew:?}"));
@@ -1022,10 +1019,10 @@ fn caller_analysis_retains_the_lift_without_callee_summaries() {
     ] {
         let size = code.len() as u64;
         let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
-        let unknown = |_| vlk_loader::loader::Summary::default();
+        let unknown = |_| vlk_program::program::Summary::default();
         let first = super::lift_shared(&program, 0, size, &unknown).unwrap();
         for arity in 0..5 {
-            let summaries = |_| vlk_loader::loader::Summary {
+            let summaries = |_| vlk_program::program::Summary {
                 arity: Some(arity),
                 ..Default::default()
             };
@@ -1037,19 +1034,18 @@ fn caller_analysis_retains_the_lift_without_callee_summaries() {
         }
         let again = super::lift_shared(&program, 0, size, &unknown).unwrap();
         assert!(std::sync::Arc::ptr_eq(&first, &again), "{isa}");
-        assert!(program.lifts.most_kept() <= vlk_program::program::KEPT_LIFTS);
     }
 }
 
 fn first_call(
     bytes: Vec<u8>,
     format: vlk_base::target::Format,
-    summary: vlk_loader::loader::Summary,
+    summary: vlk_program::program::Summary,
 ) -> (vlk_types::types::CallKind, Option<Vec<Expr>>) {
     let len = bytes.len() as u64;
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, bytes));
-    program.image.format = format;
-    program.image.functions.insert(
+    program.image_mut().format = format;
+    program.image_mut().functions.insert(
         32,
         Function {
             addr: 32,
@@ -1062,10 +1058,13 @@ fn first_call(
         },
     );
     let blocks = super::lift_shared(&program, 0, len, &|_| summary).unwrap();
-    let Some(Stmt::Call { kind, args, .. }) = blocks
+    let Some(Stmt {
+        kind: StmtKind::Call(Call { kind, args, .. }),
+        ..
+    }) = blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .find(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .find(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
     else {
         panic!("a call");
     };
@@ -1074,7 +1073,7 @@ fn first_call(
 
 #[test]
 fn unused_integer_positions_do_not_clear_floating_inputs() {
-    let summary = vlk_loader::loader::Summary {
+    let summary = vlk_program::program::Summary {
         arity: Some(1),
         floats: Some(2),
         inputs: Some(Default::default()),
@@ -1104,7 +1103,7 @@ fn tail_call_stack_arguments_are_read_past_the_return_address() {
         (vlk_base::target::Format::Pe, 4, 32, 40),
     ] {
         for (opcode, expected) in [(0xe8, invoke_offset), (0xe9, tail_offset)] {
-            let summary = vlk_loader::loader::Summary {
+            let summary = vlk_program::program::Summary {
                 arity: Some(count),
                 stack: 1,
                 ..Default::default()
@@ -1136,9 +1135,9 @@ fn a_string_compare_on_unknown_flags_reads_no_output_of_an_earlier_instruction()
         let mut outputs = FxHashSet::default();
         let mut reads = 0;
         for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Machine {
+            if let StmtKind::Machine {
                 outputs: written, ..
-            } = stmt
+            } = &stmt.kind
             {
                 outputs.extend(written.iter().map(|output| output.index));
                 continue;
@@ -1195,7 +1194,7 @@ fn an_x87_store_is_left_unmodeled_where_the_rounding_may_be_another() {
         blocks(code.to_vec())
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Unsupported { text, .. } if text.starts_with("Fstp")))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { text, .. } if text.starts_with("Fstp")))
     };
     // fld qword [rdi]; fstp dword [rsi]; ret
     assert!(!unmodeled(&[0xdd, 0x07, 0xd9, 0x1e, 0xc3]));
@@ -1212,8 +1211,8 @@ fn an_unmodeled_x87_instruction_changes_the_registers_in_use() {
         blocks(code.to_vec())
             .iter()
             .flat_map(|block| &block.stmts)
-            .find_map(|stmt| match stmt {
-                Stmt::Unsupported { writes, .. } => writes.clone(),
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Unsupported { writes, .. } => writes.clone(),
                 _ => None,
             })
             .expect("an unmodeled instruction")
@@ -1249,7 +1248,7 @@ fn the_x87_status_word_holds_the_last_comparison_wherever_it_is_stored() {
         let code = [&[0xd9, 0xee, 0xd9, 0xe8, 0xde, 0xd9][..], store, &[0xc3]].concat();
         let blocks = blocks(code);
         let stmts: Vec<&Stmt> = blocks.iter().flat_map(|block| &block.stmts).collect();
-        let unmodeled = |stmt: &&Stmt| matches!(stmt, Stmt::Unsupported { .. });
+        let unmodeled = |stmt: &&Stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. });
         assert!(!stmts.iter().any(unmodeled), "{stmts:?}");
         let reads = |expr: &Expr| vlk_ir::ir::visit::count_register(expr, X87_STATUS) == 1;
         let stored = stmts
@@ -1264,13 +1263,15 @@ fn what_only_an_unmodeled_x87_instruction_reads_is_dropped() {
     use vlk_arch::arch::x86::{ST0, X87_FLOATS};
     let kept = |code: &[u8]| -> Vec<bool> {
         let mut blocks = blocks(code.to_vec());
-        super::drop_unread_x87(&mut blocks);
+        crate::passes::x87::drop_unread(&mut blocks);
         blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match stmt {
-                Stmt::Assign { dest, .. } if (ST0..X87_FLOATS).contains(&dest.index) => Some(true),
-                Stmt::Assign { value, .. } => {
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Assign { dest, .. } if (ST0..X87_FLOATS).contains(&dest.index) => {
+                    Some(true)
+                }
+                StmtKind::Assign { value, .. } => {
                     assert!(matches!(value, Expr::Load { .. }));
                     Some(false)
                 }
@@ -1338,4 +1339,274 @@ fn x87_moves_keep_the_extended_values_they_move() {
         bytes(&copied, 0x2010),
         [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]
     );
+}
+
+#[test]
+fn a_counted_branch_counts_rcx_down_and_tests_it() {
+    // mov rcx, rdi; xor eax, eax, before the rows' code.
+    let counted = |code: &[u8]| [&[0x48, 0x89, 0xf9, 0x31, 0xc0], code].concat();
+    // jcc +5; mov eax, 7; ret
+    let skips = |branch: &[u8]| counted(&[branch, &[0x05, 0xb8, 7, 0, 0, 0, 0xc3]].concat());
+    // add rax, rsi; loop
+    let sum = counted(&[0x48, 0x01, 0xf0, 0xe2, 0xfb, 0xc3]);
+    // add rax, rsi; loop with ecx as the counter
+    let sum32 = counted(&[0x48, 0x01, 0xf0, 0x67, 0xe2, 0xfa, 0xc3]);
+    // inc eax; cmp eax, 3; loopne
+    let until = counted(&[0xff, 0xc0, 0x83, 0xf8, 3, 0xe0, 0xf9, 0xc3]);
+    // inc eax; cmp eax, 3; loope
+    let once = counted(&[0xff, 0xc0, 0x83, 0xf8, 3, 0xe1, 0xf9, 0xc3]);
+    // inc eax; cmp eax, eax; loope
+    let while_equal = counted(&[0xff, 0xc0, 0x39, 0xc0, 0xe1, 0xfa, 0xc3]);
+    for (name, code, rdi, expected) in [
+        ("loop", &sum, 3, 15),
+        ("loop with ecx", &sum32, 1 << 32 | 2, 10),
+        ("loopne ends on equality", &until, 10, 3),
+        ("loopne ends on the count", &until, 2, 2),
+        ("loope ends on inequality", &once, 10, 1),
+        ("loope ends on the count", &while_equal, 4, 4),
+        ("jrcxz of zero", &skips(&[0xe3]), 0, 0),
+        ("jrcxz of a high bit", &skips(&[0xe3]), 1 << 32, 7),
+        ("jecxz of a high bit", &skips(&[0x67, 0xe3]), 1 << 32, 0),
+        ("jecxz of a low bit", &skips(&[0x67, 0xe3]), 1, 7),
+    ] {
+        assert_eq!(
+            returns(Isa::X86_64, code.clone(), &[(7, rdi), (6, 5)]),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_counted_branch_on_unknown_flags_names_its_own_condition() {
+    use vlk_ir::ir::Cond;
+    // loope and loopne to themselves; ret: the branch out is taken where the
+    // flags end the loop.
+    for (opcode, ends) in [(0xe1, Cond::Ne), (0xe0, Cond::Eq)] {
+        let found: Vec<_> = blocks(vec![opcode, 0xfe, 0xc3])
+            .into_iter()
+            .flat_map(|block| block.stmts)
+            .filter_map(|stmt| match stmt.kind {
+                StmtKind::BrifFlags { cond, target, .. } => Some((cond, target)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, [(ends, 2)], "{opcode:#x}");
+    }
+}
+
+#[test]
+fn a_parity_branch_on_unknown_flags_reads_the_flags() {
+    use vlk_ir::ir::{BinOp, Cond, MachineInstruction};
+    // jp +1; ret; ret, and jnp.
+    for (opcode, expected) in [(0x7a, Cond::Ne), (0x7b, Cond::Eq)] {
+        let blocks = blocks(vec![opcode, 0x01, 0xc3, 0xc3]);
+        let [
+            Stmt {
+                kind:
+                    StmtKind::Machine {
+                        instruction: MachineInstruction::ReadFlags,
+                        outputs,
+                        ..
+                    },
+                ..
+            },
+            Stmt {
+                kind: StmtKind::Brif { cond, lhs, .. },
+                ..
+            },
+        ] = blocks[0].stmts.as_slice()
+        else {
+            panic!("{:?}", blocks[0].stmts);
+        };
+        assert_eq!(*cond, expected);
+        assert_eq!(
+            *lhs,
+            Expr::bin(
+                BinOp::And,
+                Expr::reg(outputs[0].index, 64),
+                Expr::constant(4)
+            )
+        );
+    }
+}
+
+#[test]
+fn a_division_at_a_join_reads_the_high_half_each_path_left() {
+    // mov rax, rdi; test rsi, rsi; je +5; mov rdx, rcx; jmp +2;
+    // xor edx, edx; div r8; ret
+    let code = [
+        0x48, 0x89, 0xf8, 0x48, 0x85, 0xf6, 0x74, 0x05, 0x48, 0x89, 0xca, 0xeb, 0x02, 0x31, 0xd2,
+        0x49, 0xf7, 0xf0, 0xc3,
+    ];
+    for (rsi, expected) in [(0, 0), (1, 2)] {
+        let registers = [(7, 4), (6, rsi), (1, 1), (8, 1 << 63)];
+        assert_eq!(
+            returns(Isa::X86_64, code.to_vec(), &registers),
+            expected,
+            "{rsi}"
+        );
+    }
+}
+
+#[test]
+fn a_fence_stays_a_statement() {
+    use vlk_ir::ir::{MachineInstruction, Ordering};
+    // mfence, lfence, sfence; ret
+    for (code, expected) in [
+        (
+            [0x0f, 0xae, 0xf0, 0xc3],
+            MachineInstruction::Fence(Ordering::SeqCst),
+        ),
+        (
+            [0x0f, 0xae, 0xe8, 0xc3],
+            MachineInstruction::X86Fence { stores: false },
+        ),
+        (
+            [0x0f, 0xae, 0xf8, 0xc3],
+            MachineInstruction::X86Fence { stores: true },
+        ),
+    ] {
+        let blocks = blocks(code.to_vec());
+        assert!(
+            matches!(&blocks[0].stmts[..],
+                [Stmt { kind: StmtKind::Machine { instruction, .. }, .. }, Stmt { kind: StmtKind::Ret { .. }, .. }] if *instruction == expected),
+            "{:?}",
+            blocks[0].stmts
+        );
+        assert!(vlk_ir::ir::memory::memory_ordering_barrier(
+            &blocks[0].stmts[0]
+        ));
+    }
+}
+
+#[test]
+fn an_instruction_that_leaves_the_function_ends_its_block() {
+    use vlk_base::target::Format;
+    let ends = |code: &[u8], format: Format| -> Vec<Stmt> {
+        let mut image = Image::from_code(Isa::X86_64, 0, code.to_vec());
+        image.format = format;
+        let program = vlk_program::program::Program::new(image);
+        let blocks =
+            super::lift(&program, 0, code.len() as u64, &FxHashSet::default()).expect("lifts");
+        blocks[0].stmts.clone()
+    };
+    // iret, iretd, iretq, sysretd, sysretq, sysexit, sysexitq; ret
+    for code in [
+        &[0x66, 0xcf, 0xc3][..],
+        &[0xcf, 0xc3],
+        &[0x48, 0xcf, 0xc3],
+        &[0x0f, 0x07, 0xc3],
+        &[0x48, 0x0f, 0x07, 0xc3],
+        &[0x0f, 0x35, 0xc3],
+        &[0x48, 0x0f, 0x35, 0xc3],
+    ] {
+        let stmts = ends(code, Format::Elf);
+        assert!(
+            matches!(
+                stmts[..],
+                [Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                }]
+            ),
+            "{code:x?}: {stmts:?}"
+        );
+    }
+    // retf; ret
+    let stmts = ends(&[0xcb, 0xc3], Format::Elf);
+    assert!(
+        matches!(
+            stmts[..],
+            [Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            }]
+        ),
+        "{stmts:?}"
+    );
+    // int 0x29; ret
+    let stmts = ends(&[0xcd, 0x29, 0xc3], Format::Pe);
+    assert!(
+        matches!(
+            stmts[..],
+            [Stmt {
+                kind: StmtKind::Trap,
+                ..
+            }]
+        ),
+        "{stmts:?}"
+    );
+    let stmts = ends(&[0xcd, 0x29, 0xc3], Format::Elf);
+    assert!(
+        matches!(
+            stmts[..],
+            [
+                Stmt {
+                    kind: StmtKind::Unsupported { .. },
+                    ..
+                },
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }
+            ]
+        ),
+        "{stmts:?}"
+    );
+    // hlt; ret, then sti; hlt; ret
+    let stmts = ends(&[0xf4, 0xc3], Format::Elf);
+    assert!(
+        matches!(
+            stmts[..],
+            [Stmt {
+                kind: StmtKind::Trap,
+                ..
+            }]
+        ),
+        "{stmts:?}"
+    );
+    let stmts = ends(&[0xfb, 0xf4, 0xc3], Format::Elf);
+    assert!(
+        matches!(
+            stmts[..],
+            [
+                Stmt {
+                    kind: StmtKind::Unsupported { .. },
+                    ..
+                },
+                Stmt {
+                    kind: StmtKind::Unsupported { .. },
+                    ..
+                },
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }
+            ]
+        ),
+        "{stmts:?}"
+    );
+}
+
+#[test]
+fn an_x87_comparison_into_the_flags_keeps_the_status_word() {
+    // fldz; fld1; fcom st1; fcomi st0, st0; fnstsw ax; ret: 1 is above 0, so
+    // C0, C2 and C3 are clear, where the equal operands of fcomi would set C3.
+    let code = vec![
+        0xd9, 0xee, 0xd9, 0xe8, 0xd8, 0xd1, 0xdb, 0xf0, 0xdf, 0xe0, 0xc3,
+    ];
+    let mut stored = Vec::new();
+    let mut status = Vec::new();
+    for stmt in blocks(code).into_iter().flat_map(|block| block.stmts) {
+        if let StmtKind::Assign { dest, value, .. } = stmt.kind {
+            if dest.index == vlk_arch::arch::x86::X87_STATUS {
+                status.push(value);
+            } else if vlk_ir::ir::visit::count_register(&value, vlk_arch::arch::x86::X87_STATUS) > 0
+            {
+                stored.push(status.len());
+            }
+        }
+    }
+    assert_eq!((status.len(), stored), (1, vec![1]));
 }

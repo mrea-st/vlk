@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::{CType, Param, Precision};
 
 fn function(stmts: Vec<Stmt>, params: &[CType]) -> FunctionIr {
@@ -30,7 +30,7 @@ fn rendered(stmts: Vec<Stmt>, params: &[CType]) -> String {
 }
 
 fn global_returned(value: Expr, ty: CType, params: &[CType]) -> String {
-    let mut ir = function(vec![Stmt::Ret { value, at: None }], params);
+    let mut ir = function(vec![Stmt::ret(value)], params);
     ir.ret_type = ty;
     let symbols = crate::render::Symbols {
         data: FxHashMap::from_iter([(0x1000, "counter".to_owned())]),
@@ -40,7 +40,7 @@ fn global_returned(value: Expr, ty: CType, params: &[CType]) -> String {
 }
 
 fn returned(value: Expr, params: &[CType]) -> String {
-    rendered(vec![Stmt::Ret { value, at: None }], params)
+    rendered(vec![Stmt::ret(value)], params)
 }
 
 fn pointer() -> CType {
@@ -174,22 +174,9 @@ fn shift_update_uses_a_decimal_count() {
     };
     let text = rendered(
         vec![
-            Stmt::Store {
-                addr: slot.clone(),
-                value: Expr::reg(7, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: slot,
-                value: Expr::bin(BinOp::Sar, load.clone(), Expr::Const(3)),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: load,
-                at: None,
-            },
+            Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
+            Stmt::store(slot, Expr::bin(BinOp::Sar, load.clone(), Expr::Const(3)), 8),
+            Stmt::ret(load),
         ],
         &[CType::U64],
     );
@@ -708,39 +695,22 @@ fn a_whole_pointer_local_load_is_an_address_but_a_partial_load_is_integer() {
     };
     let setup = || {
         vec![
-            Stmt::Store {
-                addr: slot.clone(),
-                value: Expr::reg(7, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: slot.clone(),
-                value: Expr::bin(BinOp::Add, loaded(8), Expr::Const(4)),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: loaded(8),
-                value: Expr::Const(1),
-                width: 1,
-                at: None,
-            },
+            Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
+            Stmt::store(
+                slot.clone(),
+                Expr::bin(BinOp::Add, loaded(8), Expr::Const(4)),
+                8,
+            ),
+            Stmt::store(loaded(8), Expr::Const(1), 1),
         ]
     };
     let mut stmts = setup();
-    stmts.push(Stmt::Ret {
-        value: Expr::bin(BinOp::And, loaded(8), Expr::Const(7)),
-        at: None,
-    });
+    stmts.push(Stmt::ret(Expr::bin(BinOp::And, loaded(8), Expr::Const(7))));
     let text = rendered(stmts, &[CType::pointer_to(CType::int(1, false))]);
     assert!(text.contains("uint8_t *result;"), "{text}");
     assert!(text.contains("return (uintptr_t)result & 0x7;"), "{text}");
     let mut stmts = setup();
-    stmts.push(Stmt::Ret {
-        value: loaded(4),
-        at: None,
-    });
+    stmts.push(Stmt::ret(loaded(4)));
     let text = rendered(stmts, &[CType::pointer_to(CType::int(1, false))]);
     assert!(text.contains("return *(uint32_t *)&result;"), "{text}");
 }
@@ -758,13 +728,7 @@ struct Spelled {
 
 fn assert_spelled(rows: impl IntoIterator<Item = Spelled>) {
     for row in rows {
-        let mut ir = function(
-            vec![Stmt::Ret {
-                value: row.value,
-                at: None,
-            }],
-            &row.params,
-        );
+        let mut ir = function(vec![Stmt::ret(row.value)], &row.params);
         ir.ret_type = row.ret;
         let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
         for part in row.present {
@@ -925,34 +889,30 @@ fn a_32_bit_address_local_computes_in_the_width_it_is_declared_with() {
         width: 4,
         signed: false,
     };
-    let address = Stmt::Assign {
-        dest: vlk_ir::ir::RegRef {
+    let address = Stmt::assign(
+        vlk_ir::ir::RegRef {
             index: 0,
             width: 64,
         },
-        value: mask(Expr::bin(
+        mask(Expr::bin(
             BinOp::Add,
             Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(12)),
             Expr::Const(8),
         )),
-        at: None,
-    };
-    let read = Stmt::Ret {
-        value: Expr::bin(
+    );
+    let read = Stmt::ret(Expr::bin(
+        BinOp::Add,
+        load(mask(Expr::bin(
             BinOp::Add,
-            load(mask(Expr::bin(
-                BinOp::Add,
-                Expr::reg(0, 64),
-                Expr::Const(0xffff_fffc),
-            ))),
-            Expr::bin(
-                BinOp::Add,
-                load(Expr::reg(0, 64)),
-                Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::Const(3)),
-            ),
+            Expr::reg(0, 64),
+            Expr::Const(0xffff_fffc),
+        ))),
+        Expr::bin(
+            BinOp::Add,
+            load(Expr::reg(0, 64)),
+            Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::Const(3)),
         ),
-        at: None,
-    };
+    ));
     let mut ir = function(vec![address, read], &[CType::U32]);
     ir.isa = Isa::I386;
     ir.ret_type = CType::U32;
@@ -964,7 +924,7 @@ fn a_32_bit_address_local_computes_in_the_width_it_is_declared_with() {
 #[test]
 fn a_32_bit_addition_of_a_word_with_its_sign_bit_set_is_a_subtraction() {
     let value = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0xffff_fff0));
-    let mut ir = function(vec![Stmt::Ret { value, at: None }], &[CType::U32]);
+    let mut ir = function(vec![Stmt::ret(value)], &[CType::U32]);
     ir.ret_type = CType::U32;
     let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
     assert!(text.contains("return a0 - 16;"), "{text}");
@@ -975,26 +935,22 @@ fn a_sign_bit_test_of_a_signed_variable_is_a_comparison_with_zero() {
     let test = |param: CType| {
         let mut ir = function(
             vec![
-                Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0x8000_0000)),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0x8000_0000)),
+                        rhs: Expr::Const(0),
+                        target: 0x20,
+                    },
                 },
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(0)),
             ],
             &[param],
         );
         ir.blocks.push(vlk_ir::ir::Block {
             start: 0x20,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(1),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(1))],
         });
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };
@@ -1009,10 +965,11 @@ fn a_byte_pointer_less_a_variable_offset_needs_no_cast_to_its_own_type() {
     let bytes = CType::pointer_to(CType::int(1, false));
     let text = |params: &[CType]| {
         let mut ir = function(
-            vec![Stmt::Ret {
-                value: Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::reg(6, 64)),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::bin(
+                BinOp::Sub,
+                Expr::reg(7, 64),
+                Expr::reg(6, 64),
+            ))],
             params,
         );
         ir.ret_type = bytes.clone();
@@ -1032,16 +989,13 @@ fn a_byte_pointer_less_a_variable_offset_needs_no_cast_to_its_own_type() {
 #[test]
 fn a_pointer_on_a_32_bit_target_compares_with_an_integer_at_its_width() {
     let mut ir = function(
-        vec![Stmt::Ret {
-            value: Expr::Select {
-                cond: Cond::Ne,
-                lhs: Box::new(Expr::reg(7, 32)),
-                rhs: Box::new(Expr::reg(6, 32)),
-                then: Box::new(Expr::Const(1)),
-                els: Box::new(Expr::Const(0)),
-            },
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Select {
+            cond: Cond::Ne,
+            lhs: Box::new(Expr::reg(7, 32)),
+            rhs: Box::new(Expr::reg(6, 32)),
+            then: Box::new(Expr::Const(1)),
+            els: Box::new(Expr::Const(0)),
+        })],
         &[pointer(), CType::U32],
     );
     ir.isa = Isa::RiscV32;
@@ -1078,32 +1032,23 @@ fn narrow_integers_and_pointers_convert_through_uintptr_t() {
         signed: false,
     };
     let text = render(
-        vec![Stmt::Ret {
-            value: load(Expr::bin(
-                BinOp::And,
-                Expr::bin(BinOp::Add, Expr::reg(4, 32), Expr::reg(5, 32)),
-                Expr::Const(0xffff_ffff),
-            )),
-            at: None,
-        }],
+        vec![Stmt::ret(load(Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Add, Expr::reg(4, 32), Expr::reg(5, 32)),
+            Expr::Const(0xffff_ffff),
+        )))],
         &[CType::U32, CType::U32],
         CType::U32,
     );
     assert!(text.contains("*(uint32_t *)(uintptr_t)(a0 + a1)"), "{text}");
-    let text = render(
-        vec![Stmt::Ret {
-            value: load(Expr::Const(0x1000)),
-            at: None,
-        }],
-        &[],
-        CType::U32,
-    );
+    let text = render(vec![Stmt::ret(load(Expr::Const(0x1000)))], &[], CType::U32);
     assert!(!text.contains("(uintptr_t)"), "{text}");
     let text = render(
-        vec![Stmt::Ret {
-            value: Expr::bin(BinOp::Add, Expr::reg(4, 32), Expr::Const(1)),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::bin(
+            BinOp::Add,
+            Expr::reg(4, 32),
+            Expr::Const(1),
+        ))],
         &[CType::pointer_to(CType::U32)],
         CType::U32,
     );

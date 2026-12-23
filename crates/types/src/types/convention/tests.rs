@@ -1,6 +1,6 @@
 use super::{CallKind, Convention, Extension};
 use crate::types::CType;
-use vlk_base::target::{Format, Isa};
+use vlk_base::target::Isa;
 
 fn named(name: &str) -> CType {
     CType::Named(name.to_owned())
@@ -18,7 +18,7 @@ fn extended(bits: u8, width: u8, signed: bool) -> Option<Extension> {
 fn both(convention: Convention, ty: &str) -> (Option<Extension>, Option<Extension>) {
     let ty = named(ty);
     (
-        convention.argument_extension(&ty, Format::Elf),
+        convention.argument_extension(&ty),
         convention.result_extension(&ty),
     )
 }
@@ -53,7 +53,7 @@ fn risc_v_and_mips64_sign_extend_every_32_bit_integer() {
             CType::I32,
         ] {
             assert_eq!(
-                convention.argument_extension(&ty, Format::Elf),
+                convention.argument_extension(&ty),
                 extended(32, 64, true),
                 "{ty:?}"
             );
@@ -146,7 +146,7 @@ fn mips_o32_extends_narrow_arguments_alone() {
 /// as everything does under the standard ABI.
 #[test]
 fn apple_aarch64_extends_narrow_arguments_to_32_bits() {
-    let apple = |ty: &str| Convention::Aapcs64.argument_extension(&named(ty), Format::MachO);
+    let apple = |ty: &str| Convention::AppleArm64.argument_extension(&named(ty));
     assert_eq!(apple("short"), extended(16, 32, true));
     assert_eq!(apple("unsigned short"), extended(16, 32, false));
     assert_eq!(apple("bool"), extended(8, 32, false));
@@ -173,13 +173,13 @@ fn a_plain_char_is_as_signed_as_the_abi_makes_it() {
             64
         };
         assert_eq!(
-            convention.argument_extension(&named("const char"), Format::Elf),
+            convention.argument_extension(&named("const char")),
             extended(8, width, signed),
             "{convention:?}"
         );
     }
     assert_eq!(
-        Convention::Aapcs64.argument_extension(&named("char"), Format::MachO),
+        Convention::AppleArm64.argument_extension(&named("char")),
         extended(8, 32, true)
     );
 }
@@ -200,7 +200,7 @@ fn nothing_is_known_of_wide_values_or_where_the_abi_leaves_the_bits_open() {
             CType::Void,
         ] {
             assert_eq!(
-                convention.argument_extension(&ty, Format::Elf),
+                convention.argument_extension(&ty),
                 None,
                 "{convention:?} {ty:?}"
             );
@@ -362,7 +362,7 @@ fn go_s_write_barrier_returns_its_buffer_where_the_isa_puts_it() {
 #[test]
 fn a_narrow_stack_slot_extends_its_value_whatever_the_abi_says() {
     for convention in [Convention::Cdecl, Convention::Stdcall, Convention::Aapcs32] {
-        let slot = |ty: &str| convention.slot_extension(&named(ty), 32, Format::Elf);
+        let slot = |ty: &str| convention.slot_extension(&named(ty), 32);
         assert_eq!(slot("short"), extended(16, 32, true), "{convention:?}");
         assert_eq!(
             slot("unsigned char"),
@@ -370,5 +370,46 @@ fn a_narrow_stack_slot_extends_its_value_whatever_the_abi_says() {
             "{convention:?}"
         );
         assert_eq!(slot("int"), None, "{convention:?}");
+    }
+}
+
+/// Whatever convention a function of a target follows, the target lays its
+/// types out in one way.
+#[test]
+fn a_definition_is_laid_out_for_every_convention_of_its_target() {
+    let definition = |convention| crate::types::Definition {
+        name: "struct pair".to_owned(),
+        members: vec!["int a;".to_owned()],
+        fields: vec!["a".to_owned()],
+        contains: Vec::new(),
+        size: 4,
+        alignment: Some(4),
+        compatible_with: vec![convention],
+    };
+    let targets = [
+        vec![Convention::Cdecl, Convention::Thiscall, Convention::Regparm],
+        vec![Convention::SysV, Convention::GoAmd64, Convention::GoAbi0],
+        vec![Convention::Win64],
+        vec![
+            Convention::Aapcs64,
+            Convention::AppleArm64,
+            Convention::GoArm64,
+        ],
+        vec![Convention::O32],
+        vec![Convention::N64],
+        vec![Convention::Elfv2],
+    ];
+    for (at, target) in targets.iter().enumerate() {
+        for known in target {
+            for (other, conventions) in targets.iter().enumerate() {
+                for asked in conventions {
+                    assert_eq!(
+                        definition(*known).laid_out_for(*asked),
+                        at == other,
+                        "{known:?}, {asked:?}"
+                    );
+                }
+            }
+        }
     }
 }

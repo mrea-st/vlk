@@ -1,127 +1,45 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_base::target::{Format, Isa};
+use vlk_loader::loader::Image;
+use vlk_loader::loader::pe::{self, Headers};
 
 use super::{Export, Module, Process, Runner, apis, crt, module_name};
 
-struct Headers {
-    base: u64,
-    size: u64,
-    headers_size: u64,
-    exports: (u64, u64),
-    tls: (u64, u64),
-}
-
-fn word(bytes: &[u8], offset: usize, width: usize) -> Result<u64, String> {
-    let Some(end) = offset.checked_add(width) else {
-        return Err("PE header offset overflows".to_owned());
-    };
-    let Some(bytes) = bytes
-        .get(offset..end)
-        .filter(|_| matches!(width, 1 | 2 | 4 | 8))
-    else {
-        return Err(format!("missing PE header field at offset 0x{offset:x}"));
-    };
-    let mut value = [0; 8];
-    value[..width].copy_from_slice(bytes);
-    Ok(u64::from_le_bytes(value))
-}
-
-fn headers(image: &vlk_loader::loader::Image) -> Result<Headers, String> {
-    let Some(dos) = image.read(0, 64).filter(|bytes| bytes.starts_with(b"MZ")) else {
-        return Err("missing DOS header".to_owned());
-    };
-    let offset = match word(dos, 0x3c, 4) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let Some(nt) = image
-        .read(offset, 24)
-        .filter(|bytes| bytes.starts_with(b"PE\0\0"))
-    else {
-        return Err(format!("missing PE header at file offset 0x{offset:x}"));
-    };
-    let optional_size = match word(nt, 20, 2) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let Some(optional) = offset
-        .checked_add(24)
-        .and_then(|offset| image.read(offset, optional_size))
-    else {
-        return Err("missing PE optional header".to_owned());
-    };
-    let width = vlk_arch::arch::pointer_bytes(image.isa) as usize;
-    let magic = if width == 8 { 0x20b } else { 0x10b };
-    let optional_magic = match word(optional, 0, 2) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    if optional_magic != magic {
+/// The headers of the program's file, which must describe an image that can
+/// be loaded.
+fn headers(image: &Image) -> Result<Headers, String> {
+    let headers = Headers::parse(image.input())?;
+    if headers.width() != usize::from(vlk_arch::arch::pointer_bytes(image.isa)) {
         return Err("PE optional header does not match the architecture".to_owned());
     }
-    let base = match word(optional, if width == 8 { 24 } else { 28 }, width) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let size = match word(optional, 56, 4) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let headers_size = match word(optional, 60, 4) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let limit = if width == 8 { u64::MAX } else { 1u64 << 32 };
-    if size == 0
-        || headers_size == 0
-        || headers_size > super::super::HEAP_SIZE
-        || headers_size > size
-        || base.checked_add(size).is_none_or(|end| end > limit)
-        || image.read(0, headers_size).is_none()
+    let limit = if headers.wide { u64::MAX } else { 1 << 32 };
+    let size = u64::from(headers.size);
+    if headers.headers_size == 0
+        || headers.headers_size > headers.size
+        || u64::from(headers.headers_size) > super::super::HEAP_SIZE
+        || headers.base.checked_add(size).is_none_or(|end| end > limit)
     {
         return Err("invalid PE image or header size".to_owned());
     }
-    let directory_start = if width == 8 { 112 } else { 96 };
-    let directories = match word(optional, directory_start - 4, 4) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let directory = |index: usize| -> Result<(u64, u64), String> {
-        if index as u64 >= directories {
-            return Ok((0, 0));
-        }
-        let rva = match word(optional, directory_start + index * 8, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let data_size = match word(optional, directory_start + index * 8 + 4, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        if rva == 0 {
-            return Ok((0, 0));
-        }
-        if rva.checked_add(data_size).is_none_or(|end| end > size) {
+    for (index, (address, length)) in headers.tables.iter().enumerate() {
+        // Signatures are not loaded: theirs is a place in the file.
+        if index != pe::SIGNATURES
+            && *address != 0
+            && u64::from(*address) + u64::from(*length) > size
+        {
             return Err(format!("PE data directory {index} exceeds the image"));
         }
-        Ok((base + rva, data_size))
-    };
-    let exports_directory = match directory(0) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let tls_directory = match directory(9) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    Ok(Headers {
-        base,
-        size,
-        headers_size,
-        exports: exports_directory,
-        tls: tls_directory,
-    })
+    }
+    Ok(headers)
+}
+
+/// The bytes of the file from a relative address to the end of its section.
+fn mapped(image: &Image, base: u64, address: u32) -> Option<&[u8]> {
+    let address = base.checked_add(address.into())?;
+    let section = image.section_at(address)?;
+    let length = section.file_size.checked_sub(address - section.vaddr)?;
+    image.read_vaddr(address, length)
 }
 
 fn put(bytes: &mut [u8], offset: usize, value: u64, width: usize) {
@@ -275,18 +193,12 @@ impl Runner<'_> {
         }
         let length = bytes.len() as u16;
         bytes.extend_from_slice(&[0, 0]);
-        match self.setup_bytes(&bytes) {
-            Ok(pointer) => Ok((pointer, length)),
-            Err(error) => Err(error),
-        }
+        Ok((self.setup_bytes(&bytes)?, length))
     }
 
     fn setup_unicode(&mut self, address: u64, text: &str) -> Result<u64, String> {
-        let (pointer, length) = match self.setup_wide(text) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
+        let (pointer, length) = self.setup_wide(text)?;
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         self.setup_store(address, u64::from(length), 2);
         self.setup_store(address + 2, u64::from(length) + 2, 2);
         self.setup_store(address + u64::from(width), pointer, width);
@@ -300,7 +212,7 @@ impl Runner<'_> {
         if !self.options.skip_calls {
             return;
         }
-        for name in vlk_prototypes::prototypes::library_functions(&self.program.image, dll) {
+        for name in vlk_prototypes::prototypes::library_functions(self.program.image(), dll) {
             functions.insert(name.to_owned());
         }
     }
@@ -311,20 +223,13 @@ impl Runner<'_> {
         functions: BTreeSet<String>,
         width: u8,
     ) -> Result<Module, String> {
-        let (mut bytes, layout) = match synthetic_image(dll, &functions, width as usize) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let base = match self
+        let (mut bytes, layout) = synthetic_image(dll, &functions, width as usize)?;
+        let base = self
             .machine
             .strict_memory
             .as_mut()
             .expect("strict memory")
-            .map_zeroed(bytes.len() as u64, true)
-        {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+            .map_zeroed(bytes.len() as u64, true)?;
         put(
             &mut bytes,
             0x98 + if width == 8 { 24 } else { 28 },
@@ -363,10 +268,7 @@ impl Runner<'_> {
             .collect();
         self.list_known_functions(dll, &mut functions);
         let width = vlk_arch::arch::pointer_bytes(self.machine.isa);
-        let module = match self.map_module(dll, functions, width) {
-            Ok(module) => module,
-            Err(error) => return Err(error),
-        };
+        let module = self.map_module(dll, functions, width)?;
         let base = module.base;
         let process = self
             .windows
@@ -414,40 +316,35 @@ impl Runner<'_> {
     }
 
     pub(in super::super) fn initialize_windows(&mut self) -> Result<(), String> {
-        if self.program.image.format != Format::Pe
-            || !matches!(self.program.image.isa, Isa::X86_64 | Isa::I386)
+        if self.program.image().format != Format::Pe
+            || !matches!(self.program.image().isa, Isa::X86_64 | Isa::I386)
             || self.recovery.is_some()
         {
             return Ok(());
         }
-        let header = match headers(&self.program.image) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
-        if let Err(error) = self
-            .machine
+        let header = headers(self.program.image())?;
+        let tls = header
+            .table(pe::THREAD_STORAGE)
+            .map_or((0, 0), |(address, size)| {
+                (header.base + u64::from(address), size.into())
+            });
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
+        self.machine
             .strict_memory
             .as_mut()
             .expect("strict memory")
-            .map(header.base, header.headers_size, true)
-        {
-            return Err(error);
-        }
+            .map(header.base, header.headers_size.into(), true)?;
         let bytes = self
             .program
-            .image
-            .read(0, header.headers_size)
+            .image()
+            .read(0, header.headers_size.into())
             .expect("validated PE headers");
         for (offset, &byte) in bytes.iter().enumerate() {
             self.machine
                 .memory
                 .insert(header.base + offset as u64, byte);
         }
-        let (modules, exports) = match self.load_modules(&header, width) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let (modules, exports) = self.load_modules(&header, width)?;
         let peb = self.allocate(0x400);
         let ldr = self.allocate(0x80);
         let parameters = self.allocate(0x100);
@@ -471,7 +368,7 @@ impl Runner<'_> {
             .as_ref()
             .expect("strict memory")
             .tls_base;
-        let stack_end = crate::eval::stack_top(self.program.image.isa) + 0x1000;
+        let stack_end = crate::eval::stack_top(self.program.image().isa) + 0x1000;
         for (address, value) in [
             (teb, if width == 4 { u64::from(u32::MAX) } else { 0 }),
             (teb + u64::from(width), stack_end),
@@ -499,47 +396,25 @@ impl Runner<'_> {
         memory.watch_read(flags, 4, "PEB.NtGlobalFlag");
         self.setup_store(ldr, if width == 8 { 0x58 } else { 0x30 }, 4);
         self.setup_store(ldr + 4, 1, 1);
-        if let Err(error) = self.setup_module_list(ldr, &modules, width) {
-            return Err(error);
-        }
+        self.setup_module_list(ldr, &modules, width)?;
         let image_name = parameters + if width == 8 { 0x60 } else { 0x38 };
-        if let Err(error) = self.setup_unicode(image_name, &self.options.windows.image_path) {
-            return Err(error);
-        }
-        let command_wide = match self.setup_unicode(
+        self.setup_unicode(image_name, &self.options.windows.image_path)?;
+        let command_wide = self.setup_unicode(
             image_name + u64::from(width) * 2,
             &self.options.windows.command_line,
-        ) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        )?;
         let command_ansi = if self.options.windows.command_line.is_ascii() {
             let mut bytes = self.options.windows.command_line.as_bytes().to_vec();
             bytes.push(0);
-            match self.setup_bytes(&bytes) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            }
+            self.setup_bytes(&bytes)?
         } else {
             0
         };
-        let environment = match self.setup_environment(parameters, width) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let callbacks = match self.setup_static_tls(header.tls, teb) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let heap = match self.setup_bytes(&[0; 64]) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let environment = self.setup_environment(parameters, width)?;
+        let callbacks = self.setup_static_tls(tls, teb)?;
+        let heap = self.setup_bytes(&[0; 64])?;
         self.setup_store(peb + if width == 8 { 0x30 } else { 0x18 }, heap, width);
-        let registry = match super::registry::contents(&self.options.windows.registry) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let registry = super::registry::contents(&self.options.windows.registry)?;
         self.windows = Some(Process {
             modules,
             exports,
@@ -549,8 +424,9 @@ impl Runner<'_> {
             crt_exiting: false,
             exit_handlers: Vec::new(),
             exception_active: false,
-            instruction_state: None,
-            tls_directory: header.tls,
+            overwritten: Vec::new(),
+            protections: BTreeMap::new(),
+            tls_directory: tls,
             threads: BTreeMap::new(),
             active_thread: None,
             teb,
@@ -558,7 +434,6 @@ impl Runner<'_> {
             command_line: [command_ansi, command_wide],
             environment_bytes: environment,
             environment_blocks: BTreeSet::new(),
-            elapsed: 0,
             tls_used: [false; 64],
             heap,
             heap_blocks: BTreeMap::new(),
@@ -585,9 +460,9 @@ impl Runner<'_> {
             name: module_name(&self.options.windows.image_path),
             path: self.options.windows.image_path.clone(),
             base: header.base,
-            size: header.size,
+            size: header.size.into(),
             // The program is no modeled image with entry points to add.
-            entries: header.size,
+            entries: header.size.into(),
             exports: BTreeMap::new(),
         }];
         let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -595,7 +470,7 @@ impl Runner<'_> {
             names.insert(dll.to_owned(), BTreeSet::new());
         }
         let mut imports = BTreeMap::new();
-        for (&slot, qualified) in &self.program.image.qualified_imports {
+        for (&slot, qualified) in &self.program.image().qualified_imports {
             let Some((dll, name)) = qualified.split_once('!') else {
                 return Err(format!("invalid qualified import at 0x{slot:x}"));
             };
@@ -635,10 +510,7 @@ impl Runner<'_> {
                 functions.insert(name.to_owned());
             }
             self.list_known_functions(&dll, &mut functions);
-            let module = match self.map_module(&dll, functions, width) {
-                Ok(module) => module,
-                Err(error) => return Err(error),
-            };
+            let module = self.map_module(&dll, functions, width)?;
             for (name, (address, _)) in &module.exports {
                 exports.insert(
                     *address,
@@ -667,10 +539,7 @@ impl Runner<'_> {
             }
             self.setup_store(slot, address, width);
         }
-        let main_exports = match self.main_exports(header) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let main_exports = self.main_exports(header)?;
         modules[0].exports = main_exports;
         Ok((modules, exports))
     }
@@ -685,17 +554,13 @@ impl Runner<'_> {
             self.setup_store(entry + u64::from(width) * 6, module.base, width);
             self.setup_store(entry + u64::from(width) * 8, module.size, 4);
             let full = entry + if width == 8 { 0x48 } else { 0x24 };
-            if let Err(error) = self.setup_unicode(full, &module.path) {
-                return Err(error);
-            }
+            self.setup_unicode(full, &module.path)?;
             let basename = module
                 .path
                 .rsplit(['\\', '/'])
                 .next()
                 .unwrap_or(&module.path);
-            if let Err(error) = self.setup_unicode(full + u64::from(width) * 2, basename) {
-                return Err(error);
-            }
+            self.setup_unicode(full + u64::from(width) * 2, basename)?;
             entries.push(entry);
         }
         for list in 0..3u64 {
@@ -748,10 +613,7 @@ impl Runner<'_> {
             environment.extend_from_slice(&[0, 0]);
         }
         environment.extend_from_slice(&[0, 0]);
-        let environment_pointer = match self.setup_bytes(&environment) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let environment_pointer = self.setup_bytes(&environment)?;
         self.setup_store(
             parameters + if width == 8 { 0x80 } else { 0x48 },
             environment_pointer,
@@ -761,116 +623,26 @@ impl Runner<'_> {
     }
 
     fn image_word(&self, address: u64, width: u8) -> Result<u64, String> {
-        let Some(bytes) = self.program.image.read_vaddr(address, u64::from(width)) else {
+        let Some(bytes) = self.program.image().read_vaddr(address, u64::from(width)) else {
             return Err(format!("missing PE data at 0x{address:x}"));
         };
-        word(bytes, 0, width as usize)
+        Ok(self.program.image().value(bytes))
     }
 
     fn main_exports(&self, header: &Headers) -> Result<BTreeMap<String, (u64, u32)>, String> {
-        let mut exports = BTreeMap::new();
-        let (directory, size) = header.exports;
-        if directory == 0 {
-            return Ok(exports);
-        }
-        if size < 40 {
-            return Err("truncated PE export directory".to_owned());
-        }
-        let ordinal_base = match self.image_word(directory + 16, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
+        let Some(table) = header.table(pe::EXPORTS) else {
+            return Ok(BTreeMap::new());
         };
-        let count = match self.image_word(directory + 24, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        if count > 4096 {
-            return Err("main module has more than 4096 named exports".to_owned());
-        }
-        let functions = match self.image_word(directory + 28, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let names = match self.image_word(directory + 32, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let ordinals = match self.image_word(directory + 36, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let function_count = match self.image_word(directory + 20, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        for (rva, count, width) in [
-            (functions, function_count, 4),
-            (names, count, 4),
-            (ordinals, count, 2),
-        ] {
-            if count
-                .checked_mul(width)
-                .and_then(|size| rva.checked_add(size))
-                .is_none_or(|end| end > header.size)
-            {
-                return Err("PE export table exceeds the image".to_owned());
-            }
-        }
-        for index in 0..count {
-            let rva = match self.image_word(header.base + names + index * 4, 4) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if rva >= header.size {
-                return Err("PE export name is outside the image".to_owned());
-            }
-            let mut name = Vec::new();
-            let mut terminated = false;
-            for offset in 0..4096.min(header.size - rva) {
-                let loaded = match self.image_word(header.base + rva + offset, 1) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let byte = loaded as u8;
-                if byte == 0 {
-                    terminated = true;
-                    break;
-                }
-                name.push(byte);
-            }
-            if !terminated {
-                return Err("unterminated PE export name".to_owned());
-            }
-            let ordinal = match self.image_word(header.base + ordinals + index * 2, 2) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if ordinal >= function_count {
-                return Err("PE export ordinal exceeds the function table".to_owned());
-            }
-            let rva = match self.image_word(header.base + functions + ordinal * 4, 4) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if rva == 0 || rva >= header.size {
-                continue;
-            }
-            let address = header.base + rva;
-            if (directory..directory + size).contains(&address) {
-                continue;
-            }
-            let Ok(name) = String::from_utf8(name) else {
-                return Err("PE export name is not UTF-8".to_owned());
-            };
-            let Some(ordinal) = ordinal_base
-                .checked_add(ordinal)
-                .and_then(|value| u32::try_from(value).ok())
-            else {
-                return Err("PE export ordinal overflows".to_owned());
-            };
-            exports.insert(name, (address, ordinal));
-        }
-        Ok(exports)
+        let image = self.program.image();
+        let exports = pe::exports(&|address| mapped(image, header.base, address), table)?;
+        Ok(exports
+            .into_iter()
+            .filter(|export| export.address < header.size)
+            .map(|export| {
+                let address = header.base + u64::from(export.address);
+                (export.name, (address, export.ordinal))
+            })
+            .collect())
     }
 
     pub(super) fn setup_static_tls(
@@ -882,30 +654,15 @@ impl Runner<'_> {
         if directory == 0 {
             return Ok(Vec::new());
         }
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         if size < u64::from(width) * 4 + 8 {
             return Err("truncated PE TLS directory".to_owned());
         }
-        let start = match self.image_word(directory, width) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let end = match self.image_word(directory + u64::from(width), width) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let index = match self.image_word(directory + u64::from(width) * 2, width) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let callbacks = match self.image_word(directory + u64::from(width) * 3, width) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let zero = match self.image_word(directory + u64::from(width) * 4, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let start = self.image_word(directory, width)?;
+        let end = self.image_word(directory + u64::from(width), width)?;
+        let index = self.image_word(directory + u64::from(width) * 2, width)?;
+        let callbacks = self.image_word(directory + u64::from(width) * 3, width)?;
+        let zero = self.image_word(directory + u64::from(width) * 4, 4)?;
         let Some(length) = end.checked_sub(start) else {
             return Err("PE TLS template ends before its start".to_owned());
         };
@@ -915,10 +672,7 @@ impl Runner<'_> {
         else {
             return Err("PE TLS data exceeds 16 MiB".to_owned());
         };
-        let flags = match self.image_word(directory + u64::from(width) * 4 + 4, 4) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let flags = self.image_word(directory + u64::from(width) * 4 + 4, 4)?;
         let alignment = (flags >> 20) & 15;
         if alignment == 15 {
             return Err("invalid PE TLS alignment".to_owned());
@@ -938,7 +692,7 @@ impl Runner<'_> {
             return Err("PE TLS allocation failed".to_owned());
         }
         if length != 0 {
-            let Some(bytes) = self.program.image.read_vaddr(start, length) else {
+            let Some(bytes) = self.program.image().read_vaddr(start, length) else {
                 return Err("PE TLS template is not mapped".to_owned());
             };
             for (offset, &byte) in bytes.iter().enumerate() {
@@ -967,16 +721,13 @@ impl Runner<'_> {
             let Some(at) = callbacks.checked_add(offset * u64::from(width)) else {
                 return Err("PE TLS callback table overflows".to_owned());
             };
-            let address = match self.image_word(at, width) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let address = self.image_word(at, width)?;
             if address == 0 {
                 return Ok(addresses);
             }
             if !self
                 .program
-                .image
+                .image()
                 .section_at(address)
                 .is_some_and(|section| section.executable)
             {

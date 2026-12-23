@@ -4,7 +4,7 @@
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
-use vlk_ir::ir::{ConstantTable, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{ConstantTable, Expr, FunctionIr};
 use vlk_loader::loader::Image;
 
 use crate::ssa::ranges::Ranges;
@@ -111,19 +111,7 @@ pub(super) fn constant_tables(ir: &FunctionIr, image: &Image) -> Vec<ConstantTab
             continue;
         }
         for stmt in &body.stmts {
-            let mut values: Vec<&Expr> = Vec::new();
-            match stmt {
-                Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => values.push(value),
-                Stmt::Store { addr, value, .. } => values.extend([addr, value]),
-                Stmt::Brif { lhs, rhs, .. } => values.extend([lhs, rhs]),
-                Stmt::Switch { index, .. } => values.push(index),
-                Stmt::Call { through, args, .. } => {
-                    values.extend(through.iter());
-                    values.extend(args.iter().flatten());
-                }
-                _ => {}
-            }
-            for value in values {
+            for value in stmt.operands() {
                 found.walk(value, &ranges, block);
             }
         }
@@ -155,7 +143,7 @@ pub(super) fn constant_tables(ir: &FunctionIr, image: &Image) -> Vec<ConstantTab
 mod tests {
     use super::*;
     use vlk_base::target::Isa;
-    use vlk_ir::ir::{BinOp, Block, Cond};
+    use vlk_ir::ir::{BinOp, Block, Cond, Stmt, StmtKind};
     use vlk_loader::loader::Section;
 
     const DATA: u64 = 0x2000;
@@ -196,18 +184,17 @@ mod tests {
     fn guarded(last: u64, value: Expr) -> FunctionIr {
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
         let blocks = [
-            vec![Stmt::Brif {
-                cond: Cond::Hi,
-                lhs: index(),
-                rhs: Expr::Const(last),
-                target: 0x20,
+            vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Hi,
+                    lhs: index(),
+                    rhs: Expr::Const(last),
+                    target: 0x20,
+                },
             }],
-            vec![Stmt::Ret { value, at: None }],
-            vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            vec![Stmt::ret(value)],
+            vec![Stmt::ret(Expr::Const(0))],
         ];
         ir.blocks = blocks
             .into_iter()
@@ -251,13 +238,8 @@ mod tests {
     #[test]
     fn a_table_without_a_known_end_is_not_recorded() {
         let image = image();
-        let unguarded = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![Stmt::Ret {
-                value: load(at(index()), 1),
-                at: None,
-            }],
-        );
+        let unguarded =
+            FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(load(at(index()), 1))]);
         let past_the_section = guarded(16, load(at(index()), 1));
         let unaligned = guarded(2, load(at(index()), 4));
         let address_kept = guarded(

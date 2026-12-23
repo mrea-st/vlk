@@ -1,8 +1,9 @@
 mod loops;
 
+use super::lines::Body;
 use super::{
-    BinOp, Ctx, Expr, Node, Stmt, calls, condition, conformed, expr, int, narrow_write,
-    render_stmt, type_of,
+    BinOp, Call, Ctx, Expr, Node, Stmt, StmtKind, calls, condition, conformed, expr, int,
+    narrow_write, render_stmt, type_of,
 };
 
 /// The `case` labels for `values`: a run of three or more consecutive values
@@ -47,22 +48,22 @@ pub(super) fn case_labels(values: &[i64], ty: super::int::Int) -> Vec<String> {
     labels
 }
 
-pub(super) fn indent(depth: usize, out: &mut String) {
-    for _ in 0..depth {
-        out.push_str("    ");
-    }
-}
-
 fn merged_effect_origin(nodes: &[Node]) -> Option<u64> {
-    let stores = nodes
-        .iter()
-        .any(|node| matches!(node, Node::Stmt(Stmt::Store { .. })));
+    let stores = nodes.iter().any(|node| {
+        matches!(
+            node,
+            Node::Stmt(Stmt {
+                kind: StmtKind::Store { .. },
+                ..
+            })
+        )
+    });
     let mut at = None;
     for node in nodes {
         let Node::Stmt(stmt) = node else {
             return None;
         };
-        if stores && !matches!(stmt, Stmt::Store { .. }) {
+        if stores && !matches!(&stmt.kind, StmtKind::Store { .. }) {
             continue;
         }
         let Some(origin) = stmt.origin() else {
@@ -84,8 +85,8 @@ fn only_vector_count(rest: &[Node]) -> bool {
             return false;
         };
         let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        match stmt {
-            Stmt::Call { args: Some(_), .. } => {
+        match &stmt.kind {
+            StmtKind::Call(Call { args: Some(_), .. }) => {
                 return !stmt.operands().into_iter().any(|operand| {
                     let mut read = rustc_hash::FxHashSet::default();
                     vlk_ir::ir::visit::collect_reads(operand, &mut read);
@@ -97,39 +98,29 @@ fn only_vector_count(rest: &[Node]) -> bool {
             {
                 return false;
             }
-            Stmt::Assign { .. } | Stmt::Store { .. } => {}
+            StmtKind::Assign { .. } | StmtKind::Store { .. } => {}
             _ => return false,
         }
     }
     false
 }
 
-pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut String, ctx: &Ctx<'_>) {
+pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>) {
     let mut index = 0;
     while index < nodes.len() {
         if let (Node::Stmt(stmt), Some(next)) = (&nodes[index], nodes.get(index + 1))
             && let Some(text) = super::machine::in_condition(stmt, next, depth, ctx)
                 .or_else(|| super::variadic::in_reader(stmt, next, depth, ctx))
         {
-            out.push_str(&text);
+            out.append(text);
             index += 2;
             continue;
         }
         if let Some((count, text)) = super::aggregates::render(&nodes[index..], ctx)
             .or_else(|| super::transfers::render(&nodes[index..], ctx))
         {
-            for line in text.lines() {
-                indent(depth, out);
-                out.push_str(line);
-                out.push('\n');
-                if ctx.symbols.addresses && text.lines().count() == 1 {
-                    super::addresses::append(
-                        out,
-                        merged_effect_origin(&nodes[index..index + count]),
-                        ctx.symbols.addresses,
-                    );
-                }
-            }
+            let origin = merged_effect_origin(&nodes[index..index + count]);
+            out.statement(depth, &text, origin);
             index += count;
             continue;
         }
@@ -141,11 +132,20 @@ pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut String, ctx: 
             index += count;
             continue;
         }
-        // A trap right after a call is the one a compiler puts after a call
-        // that never returns; the call already ends the path.
-        if matches!(nodes[index], Node::Stmt(Stmt::Trap { .. }))
+        // A call known not to return ends in a trap that is no instruction of
+        // its own.
+        if let Node::Stmt(Stmt {
+            at,
+            kind: StmtKind::Trap,
+        }) = &nodes[index]
             && index > 0
-            && matches!(nodes[index - 1], Node::Stmt(Stmt::Call { .. }))
+            && let Node::Stmt(
+                call @ Stmt {
+                    kind: StmtKind::Call(_),
+                    ..
+                },
+            ) = &nodes[index - 1]
+            && (at.is_none() || *at == call.origin())
         {
             index += 1;
             continue;
@@ -157,9 +157,13 @@ pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut String, ctx: 
         // On x86-64, `al` tells a variadic callee how many vector registers
         // carry arguments; setting it is no part of the call as C writes it.
         if ctx.isa == vlk_base::target::Isa::X86_64
-            && let Some(Node::Stmt(Stmt::Assign {
-                dest,
-                value: Expr::Const(0..=8),
+            && let Some(Node::Stmt(Stmt {
+                kind:
+                    StmtKind::Assign {
+                        dest,
+                        value: Expr::Const(0..=8),
+                        ..
+                    },
                 ..
             })) = nodes.get(index)
             && dest.index == vlk_arch::arch::RETURN
@@ -176,16 +180,23 @@ pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut String, ctx: 
         // expression: `x = f(a)` or `return f(a)`.
         if let (
             Some(Node::Stmt(
-                call @ Stmt::Call {
-                    target: Some(target),
-                    through: None,
+                call @ Stmt {
+                    kind:
+                        StmtKind::Call(Call {
+                            target: Some(target),
+                            through: None,
+                            ..
+                        }),
                     ..
                 },
             )),
-            Some(Node::Stmt(Stmt::Assign { dest, value, .. })),
-            Some(Node::Stmt(Stmt::Ret {
-                value: returned,
+            Some(Node::Stmt(Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            })),
+            Some(Node::Stmt(Stmt {
                 at,
+                kind: StmtKind::Ret { value: returned },
             })),
         ) = (nodes.get(index), nodes.get(index + 1), nodes.get(index + 2))
             && ctx.callee_signatures.contains_key(target)
@@ -198,15 +209,17 @@ pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut String, ctx: 
             && u32::from(dest.width) >= stored.bits
             && let Some(text) = calls::call_in_reader(
                 call,
-                &Node::Stmt(Stmt::Ret {
-                    value: value.clone(),
+                &Node::Stmt(Stmt {
                     at: *at,
+                    kind: StmtKind::Ret {
+                        value: value.clone(),
+                    },
                 }),
                 depth,
                 ctx,
             )
         {
-            out.push_str(&text);
+            out.append(text);
             index += 3;
             continue;
         }
@@ -214,11 +227,18 @@ pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut String, ctx: 
             index += count;
             continue;
         }
-        if let (Some(Node::Stmt(call @ Stmt::Call { .. })), Some(next)) =
-            (nodes.get(index), nodes.get(index + 1))
+        if let (
+            Some(Node::Stmt(
+                call @ Stmt {
+                    kind: StmtKind::Call(_),
+                    ..
+                },
+            )),
+            Some(next),
+        ) = (nodes.get(index), nodes.get(index + 1))
             && let Some(text) = calls::call_in_reader(call, next, depth, ctx)
         {
-            out.push_str(&text);
+            out.append(text);
             index += 2;
             continue;
         }
@@ -230,33 +250,36 @@ pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut String, ctx: 
 /// Prints a compare-and-exchange at the head of `nodes`: the old value
 /// read, and the new one stored in its place when the old one was the
 /// expected one. Returns the number of nodes printed.
-fn compare_exchange(
-    nodes: &[Node],
-    depth: usize,
-    out: &mut String,
-    ctx: &Ctx<'_>,
-) -> Option<usize> {
+fn compare_exchange(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>) -> Option<usize> {
     let (
-        Some(Node::Stmt(Stmt::Assign {
-            dest,
-            value:
-                loaded @ Expr::Load {
-                    addr,
-                    width,
-                    signed: false,
+        Some(Node::Stmt(Stmt {
+            kind:
+                StmtKind::Assign {
+                    dest,
+                    value:
+                        loaded @ Expr::Load {
+                            addr,
+                            width,
+                            signed: false,
+                        },
+                    ..
                 },
             ..
         })),
-        Some(Node::Stmt(Stmt::Store {
-            addr: stored,
-            width: stored_width,
-            value:
-                Expr::Select {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs,
-                    rhs: expected,
-                    then: replacement,
-                    els,
+        Some(Node::Stmt(Stmt {
+            kind:
+                StmtKind::Store {
+                    addr: stored,
+                    width: stored_width,
+                    value:
+                        Expr::Select {
+                            cond: vlk_ir::ir::Cond::Eq,
+                            lhs,
+                            rhs: expected,
+                            then: replacement,
+                            els,
+                        },
+                    ..
                 },
             ..
         })),
@@ -273,7 +296,6 @@ fn compare_exchange(
     {
         return None;
     }
-    indent(depth, out);
     let address = format!(
         "({} *){}",
         type_of(*width, false),
@@ -293,22 +315,18 @@ fn compare_exchange(
         int::ALL,
         13,
     );
-    let pointer = ctx.pointer_types.get(&dest.index).map(String::as_str);
-    out.push_str(&format!(
-        "{} = {};\n",
+    let pointer = ctx.pointer_types.get(&dest.index);
+    let text = format!(
+        "{} = {};",
         ctx.register(dest.index, dest.width),
         narrow_write(
             dest.index,
             dest.width,
-            conformed(loaded, call, pointer, ctx),
+            conformed(loaded, call, pointer, ctx).text,
             ctx
         )
-    ));
-    super::addresses::append(
-        out,
-        merged_effect_origin(&nodes[..2]),
-        ctx.symbols.addresses,
     );
+    out.line(depth, text, merged_effect_origin(&nodes[..2]));
     Some(2)
 }
 
@@ -318,14 +336,17 @@ fn compare_exchange(
 fn returned_assignment(
     nodes: &[Node],
     depth: usize,
-    out: &mut String,
+    out: &mut Body,
     ctx: &Ctx<'_>,
 ) -> Option<usize> {
     if let (
-        Some(Node::Stmt(Stmt::Assign { dest, value, .. })),
-        Some(Node::Stmt(Stmt::Ret {
-            value: returned,
+        Some(Node::Stmt(Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        })),
+        Some(Node::Stmt(Stmt {
             at,
+            kind: StmtKind::Ret { value: returned },
         })),
     ) = (nodes.first(), nodes.get(1))
         && dest.index >= vlk_ir::ir::VARIABLE_BASE
@@ -349,12 +370,14 @@ fn returned_assignment(
             _ => None,
         }
     {
-        for line in render_stmt(&Stmt::Ret { value, at: *at }, ctx).lines() {
-            indent(depth, out);
-            out.push_str(line);
-            out.push('\n');
-        }
-        super::addresses::append(out, *at, ctx.symbols.addresses);
+        let text = render_stmt(
+            &Stmt {
+                at: *at,
+                kind: StmtKind::Ret { value },
+            },
+            ctx,
+        );
+        out.statement(depth, &text, *at);
         return Some(2);
     }
     None
@@ -363,26 +386,32 @@ fn returned_assignment(
 /// Prints consecutive instructions the lifter could not model as one
 /// note instead of one comment per instruction. Returns the number of
 /// nodes printed.
-fn unsupported_run(nodes: &[Node], depth: usize, out: &mut String) -> Option<usize> {
-    let Some(Node::Stmt(Stmt::Unsupported { text, .. })) = nodes.first() else {
+fn unsupported_run(nodes: &[Node], depth: usize, out: &mut Body) -> Option<usize> {
+    let Some(Node::Stmt(Stmt {
+        kind: StmtKind::Unsupported { text, .. },
+        ..
+    })) = nodes.first()
+    else {
         return None;
     };
+    let origin = nodes.first().and_then(Node::origin);
     let mut merged = text.clone();
     let mut count = 1;
-    while let Some(Node::Stmt(Stmt::Unsupported { text, .. })) = nodes.get(count) {
+    while let Some(Node::Stmt(Stmt {
+        kind: StmtKind::Unsupported { text, .. },
+        ..
+    })) = nodes.get(count)
+    {
         merged.push_str(", ");
         merged.push_str(text);
         count += 1;
     }
-    indent(depth, out);
-    if count > 1 {
-        out.push_str(&format!(
-            "/* unsupported ({} steps): {} */\n",
-            count, merged
-        ));
+    let text = if count > 1 {
+        format!("/* unsupported ({count} steps): {merged} */")
     } else {
-        out.push_str(&format!("/* unsupported: {} */\n", merged));
-    }
+        format!("/* unsupported: {merged} */")
+    };
+    out.line(depth, text, origin);
     Some(count)
 }
 
@@ -393,19 +422,25 @@ fn counted_loop(
     nodes: &[Node],
     index: usize,
     depth: usize,
-    out: &mut String,
+    out: &mut Body,
     ctx: &Ctx<'_>,
 ) -> Option<usize> {
     let Node::Stmt(init) = &nodes[index] else {
         return None;
     };
     let mut next = index + 1;
-    while let Some(Node::Stmt(stmt @ Stmt::Assign { .. })) = nodes.get(next) {
-        let Stmt::Assign {
+    while let Some(Node::Stmt(
+        stmt @ Stmt {
+            kind: StmtKind::Assign { .. },
+            ..
+        },
+    )) = nodes.get(next)
+    {
+        let StmtKind::Assign {
             dest,
             value: Expr::Const(_),
             ..
-        } = init
+        } = &init.kind
         else {
             break;
         };
@@ -419,7 +454,7 @@ fn counted_loop(
         && let Some(text) = loops::for_loop(init, looped, &nodes[..next], depth, ctx)
     {
         render_nodes(&nodes[index + 1..next], depth, out, ctx);
-        out.push_str(&text);
+        out.append(text);
         return Some(next + 1);
     }
     None
@@ -428,42 +463,54 @@ fn counted_loop(
 /// Prints a call and the statement after it as one line, when that
 /// statement only takes the call's result. Returns the number of nodes
 /// printed.
-fn call_with_reader(
-    nodes: &[Node],
-    depth: usize,
-    out: &mut String,
-    ctx: &Ctx<'_>,
-) -> Option<usize> {
-    if let (Some(Node::Stmt(call @ Stmt::Call { .. })), Some(Node::Stmt(next))) =
-        (nodes.first(), nodes.get(1))
+fn call_with_reader(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>) -> Option<usize> {
+    if let (
+        Some(Node::Stmt(
+            call @ Stmt {
+                kind: StmtKind::Call(_),
+                ..
+            },
+        )),
+        Some(Node::Stmt(next)),
+    ) = (nodes.first(), nodes.get(1))
         && let Some(text) = fused_call(call, next, ctx)
     {
-        indent(depth, out);
-        out.push_str(&text);
-        out.push('\n');
         let at = match next {
-            Stmt::Ret { at: None, .. }
-                if matches!(
-                    call,
-                    Stmt::Call {
-                        kind: vlk_types::types::CallKind::Tail,
-                        ..
-                    }
-                ) =>
+            Stmt {
+                at: None,
+                kind: StmtKind::Ret { .. },
+            } if matches!(
+                &call.kind,
+                StmtKind::Call(Call {
+                    kind: vlk_types::types::CallKind::Tail,
+                    ..
+                })
+            ) =>
             {
                 call.origin()
             }
-            Stmt::Assign { at, .. } | Stmt::Store { at, .. } | Stmt::Ret { at, .. } => *at,
+            Stmt {
+                at,
+                kind: StmtKind::Assign { .. },
+            }
+            | Stmt {
+                at,
+                kind: StmtKind::Store { .. },
+            }
+            | Stmt {
+                at,
+                kind: StmtKind::Ret { .. },
+            } => *at,
             _ => None,
         };
-        super::addresses::append(out, at, ctx.symbols.addresses);
+        out.statement(depth, &text, at);
         return Some(2);
     }
     None
 }
 
 fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
-    if let Stmt::Ret { value, .. } = next {
+    if let StmtKind::Ret { value, .. } = &next.kind {
         return calls::returned(call, value, ctx)
             .map(|text| format!("{text}{}", via_comment(call, ctx)));
     }
@@ -484,30 +531,24 @@ fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
     };
     let comment = via_comment(call, ctx);
     let takes = |value: &Expr| *value == Expr::reg(result.index, result.width);
-    match next {
-        Stmt::Store {
+    match &next.kind {
+        StmtKind::Store {
             value, width: 8, ..
         } if result.index < vlk_ir::ir::VARIABLE_BASE
             && ctx.read_once.contains(&result.index)
             && takes(value) =>
         {
-            let stored = render_stmt(next, ctx);
-            let Some((target, _)) = stored.split_once(" = ") else {
-                return None;
-            };
-            Some(format!("{target} = {};{comment}", call_text.text()))
+            let target = super::stmt::assignment(next, ctx)?.target;
+            Some(format!("{target} = {};{comment}", call_text.text))
         }
-        Stmt::Assign { value, dest, .. }
+        StmtKind::Assign { value, dest, .. }
             if result.index < vlk_ir::ir::VARIABLE_BASE
                 && ctx.read_once.contains(&result.index)
                 && dest.width == 64
                 && takes(value) =>
         {
-            let assigned = render_stmt(next, ctx);
-            let Some((target, _)) = assigned.split_once(" = ") else {
-                return None;
-            };
-            Some(format!("{target} = {};{comment}", call_text.text()))
+            let target = super::stmt::assignment(next, ctx)?.target;
+            Some(format!("{target} = {};{comment}", call_text.text))
         }
         _ => None,
     }
@@ -516,32 +557,29 @@ fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
 /// What a call that was or is indirect reads its callee's address from,
 /// as a comment after it.
 pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
-    let mut comment = match stmt {
-        Stmt::Call {
+    let mut comment = match &stmt.kind {
+        StmtKind::Call(Call {
             target: Some(target),
             ..
-        } if ctx.ir.callee_result_addresses.contains(target)
+        }) if ctx.ir.callee_result_addresses.contains(target)
             && !ctx.ir.callee_composites.contains_key(target) =>
         {
             " /* last argument: result address */".to_owned()
         }
-        Stmt::Call {
-            target: None,
-            through: Some(through),
-            ..
-        } => ctx
-            .symbols
-            .api_hash_comments
-            .get(&(ctx.ir.addr, through.clone()))
-            .cloned()
-            .unwrap_or_default(),
         _ => String::new(),
     };
-    let Stmt::Call {
+    let own = stmt
+        .origin()
+        .filter(|_| matches!(&stmt.kind, StmtKind::Call(_)))
+        .and_then(|at| ctx.symbols.call_comments.get(&at));
+    for text in own.into_iter().flatten() {
+        comment.push_str(&format!(" /* {text} */"));
+    }
+    let StmtKind::Call(Call {
         target,
         via: Some(via),
         ..
-    } = stmt
+    }) = &stmt.kind
     else {
         return comment;
     };
@@ -553,7 +591,7 @@ pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
     comment
 }
 
-pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx<'_>) {
+pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'_>) {
     if let Node::If {
         cond,
         lhs,
@@ -574,12 +612,13 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
             at: None,
         };
         if let Some(text) = loops::for_loop(init, &guarded, &[], depth + 1, ctx) {
-            indent(depth, out);
-            out.push_str(&format!("if ({}) {{\n", condition(*cond, lhs, rhs, ctx)));
-            super::addresses::append(out, *at, ctx.symbols.addresses);
-            out.push_str(&text);
-            indent(depth, out);
-            out.push_str("}\n");
+            out.line(
+                depth,
+                format!("if ({}) {{", condition(*cond, lhs, rhs, ctx)),
+                *at,
+            );
+            out.append(text);
+            out.line(depth, "}", None);
             return;
         }
     }
@@ -591,20 +630,7 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
                 text.find('\n').unwrap_or(text.len()),
                 &via_comment(stmt, ctx),
             );
-            if !text.is_empty() {
-                for line in text.lines() {
-                    indent(depth, out);
-                    out.push_str(line);
-                    out.push('\n');
-                    if ctx.symbols.addresses
-                        && (text.lines().count() == 1
-                            || matches!(stmt, Stmt::Ret { .. })
-                                && line.trim_start().starts_with("return "))
-                    {
-                        super::addresses::append(out, stmt.origin(), ctx.symbols.addresses);
-                    }
-                }
-            }
+            out.statement(depth, &text, stmt.origin());
         }
         Node::Label(address) => {
             if let Some(sites) = ctx.landing_pads.get(address) {
@@ -612,14 +638,16 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
                     .iter()
                     .map(|(start, end)| format!("0x{start:x}-0x{end:x}"))
                     .collect();
-                indent(depth.saturating_sub(1), out);
-                out.push_str(&format!(
-                    "/* landing pad: an exception thrown by a call at {} arrives here */\n",
-                    ranges.join(", ")
-                ));
+                out.line(
+                    depth.saturating_sub(1),
+                    format!(
+                        "/* landing pad: an exception thrown by a call at {} arrives here */",
+                        ranges.join(", ")
+                    ),
+                    None,
+                );
             }
-            indent(depth.saturating_sub(1), out);
-            out.push_str(&format!("L_{address:x}:\n"));
+            out.line(depth.saturating_sub(1), format!("L_{address:x}:"), None);
         }
         Node::If {
             cond,
@@ -629,9 +657,11 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
             els,
             at,
         } => {
-            indent(depth, out);
-            out.push_str(&format!("if ({}) {{\n", condition(*cond, lhs, rhs, ctx)));
-            super::addresses::append(out, *at, ctx.symbols.addresses);
+            out.line(
+                depth,
+                format!("if ({}) {{", condition(*cond, lhs, rhs, ctx)),
+                *at,
+            );
             render_nodes(then, depth + 1, out, ctx);
             // An `else` holding only another `if` continues the chain.
             let mut els = els;
@@ -646,22 +676,19 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
                 },
             ] = els.as_slice()
             {
-                indent(depth, out);
-                out.push_str(&format!(
-                    "}} else if ({}) {{\n",
-                    condition(*cond, lhs, rhs, ctx)
-                ));
-                super::addresses::append(out, *at, ctx.symbols.addresses);
+                out.line(
+                    depth,
+                    format!("}} else if ({}) {{", condition(*cond, lhs, rhs, ctx)),
+                    *at,
+                );
                 render_nodes(then, depth + 1, out, ctx);
                 els = rest;
             }
             if !els.is_empty() {
-                indent(depth, out);
-                out.push_str("} else {\n");
+                out.line(depth, "} else {", None);
                 render_nodes(els, depth + 1, out, ctx);
             }
-            indent(depth, out);
-            out.push_str("}\n");
+            out.line(depth, "}", None);
         }
         // A switch whose cases only leave it runs its default when the value
         // is none of them.
@@ -693,12 +720,9 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
                     )
                 })
                 .collect();
-            indent(depth, out);
-            out.push_str(&format!("if ({}) {{\n", tests.join(" && ")));
-            super::addresses::append(out, *at, ctx.symbols.addresses);
+            out.line(depth, format!("if ({}) {{", tests.join(" && ")), *at);
             render_nodes(rest, depth + 1, out, ctx);
-            indent(depth, out);
-            out.push_str("}\n");
+            out.line(depth, "}", None);
         }
         Node::Switch {
             index,
@@ -706,19 +730,15 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
             default,
             at,
         } => {
-            indent(depth, out);
             let printed = expr::switch_index(index, ctx);
-            out.push_str(&format!("switch ({}) {{\n", printed.text));
-            super::addresses::append(out, *at, ctx.symbols.addresses);
+            out.line(depth, format!("switch ({}) {{", printed.text), *at);
             for (values, body) in arms {
                 for label in case_labels(values, printed.ty) {
-                    indent(depth, out);
-                    out.push_str(&format!("{label}:\n"));
+                    out.line(depth, format!("{label}:"), None);
                 }
                 render_nodes(body, depth + 1, out, ctx);
-                if super::structure::case_falls_through(body) {
-                    indent(depth + 1, out);
-                    out.push_str("/* fallthrough */\n");
+                if !super::structure::ends(body) {
+                    out.line(depth + 1, "/* fallthrough */", None);
                 }
             }
             // Cases taking every value a mask leaves need no default.
@@ -728,15 +748,26 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
                     rhs,
                     ..
                 } => match **rhs {
-                    Expr::Const(mask) if mask < 4096 => (0..=mask as i64)
-                        .all(|value| arms.iter().any(|(values, _)| values.contains(&value))),
+                    Expr::Const(mask) => {
+                        let values: rustc_hash::FxHashSet<i64> = arms
+                            .iter()
+                            .flat_map(|(values, _)| values)
+                            .copied()
+                            .collect();
+                        vlk_analysis::ssa::ranges::Fact {
+                            zeros: !mask,
+                            ones: 0,
+                            lo: 0,
+                            hi: mask,
+                        }
+                        .all(|value| values.contains(&(value as i64)))
+                    }
                     _ => false,
                 },
                 _ => false,
             };
             if default.is_some() || !covered {
-                indent(depth, out);
-                out.push_str("default:\n");
+                out.line(depth, "default:", None);
             }
             match default {
                 Some(body) => render_nodes(body, depth + 1, out, ctx),
@@ -744,29 +775,21 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
                 // A table with no bounds check: the compiler knew no other
                 // value reaches it.
                 None => {
-                    indent(depth + 1, out);
-                    out.push_str("__builtin_unreachable();\n");
+                    out.line(depth + 1, "__builtin_unreachable();", None);
                 }
             }
-            indent(depth, out);
-            out.push_str("}\n");
+            out.line(depth, "}", None);
         }
         Node::Break { at } => {
-            indent(depth, out);
-            out.push_str("break;\n");
-            super::addresses::append(out, *at, ctx.symbols.addresses);
+            out.line(depth, "break;", *at);
         }
         Node::Continue { at } => {
-            indent(depth, out);
-            out.push_str("continue;\n");
-            super::addresses::append(out, *at, ctx.symbols.addresses);
+            out.line(depth, "continue;", *at);
         }
         Node::Forever { body } => {
-            indent(depth, out);
-            out.push_str("for (;;) {\n");
+            out.line(depth, "for (;;) {", None);
             render_nodes(body, depth + 1, out, ctx);
-            indent(depth, out);
-            out.push_str("}\n");
+            out.line(depth, "}", None);
         }
         Node::While {
             prefix,
@@ -776,24 +799,21 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
             body,
             at,
         } => {
-            indent(depth, out);
             if prefix.is_empty() {
-                out.push_str(&format!("while ({}) {{\n", condition(*cond, lhs, rhs, ctx)));
-                super::addresses::append(out, *at, ctx.symbols.addresses);
+                let test = condition(*cond, lhs, rhs, ctx);
+                out.line(depth, format!("while ({test}) {{"), *at);
                 render_nodes(body, depth + 1, out, ctx);
             } else {
-                out.push_str("while (true) {\n");
+                out.line(depth, "while (true) {", None);
                 render_nodes(prefix, depth + 1, out, ctx);
-                indent(depth + 1, out);
-                out.push_str(&format!(
-                    "if ({}) break;\n",
-                    condition(cond.invert(), lhs, rhs, ctx)
-                ));
-                super::addresses::append(out, *at, ctx.symbols.addresses);
+                out.line(
+                    depth + 1,
+                    format!("if ({}) break;", condition(cond.invert(), lhs, rhs, ctx)),
+                    *at,
+                );
                 render_nodes(body, depth + 1, out, ctx);
             }
-            indent(depth, out);
-            out.push_str("}\n");
+            out.line(depth, "}", None);
         }
         Node::DoWhile {
             cond,
@@ -802,15 +822,13 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
             body,
             at,
         } => {
-            indent(depth, out);
-            out.push_str("do {\n");
+            out.line(depth, "do {", None);
             render_nodes(body, depth + 1, out, ctx);
-            indent(depth, out);
-            out.push_str(&format!(
-                "}} while ({});\n",
-                condition(*cond, lhs, rhs, ctx)
-            ));
-            super::addresses::append(out, *at, ctx.symbols.addresses);
+            out.line(
+                depth,
+                format!("}} while ({});", condition(*cond, lhs, rhs, ctx)),
+                *at,
+            );
         }
     }
 }

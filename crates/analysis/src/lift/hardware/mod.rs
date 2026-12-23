@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use super::lift;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{FunctionIr, StmtKind};
 use vlk_loader::loader::Image;
 
 fn value(seed: u64, key: u64) -> u64 {
@@ -155,8 +155,8 @@ fn unsupported(ir: &FunctionIr) -> Option<String> {
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .find_map(|stmt| match stmt {
-            Stmt::Unsupported { text, .. } => {
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Unsupported { text, .. } => {
                 Some(text.split(' ').next().unwrap_or(text).to_owned())
             }
             _ => None,
@@ -167,7 +167,7 @@ fn branches_on_unknown_flags(ir: &FunctionIr) -> bool {
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(stmt, Stmt::BrifFlags { .. }))
+        .any(|stmt| matches!(&stmt.kind, StmtKind::BrifFlags { .. }))
 }
 
 /// How the lifted code's registers differ from the processor's: None when

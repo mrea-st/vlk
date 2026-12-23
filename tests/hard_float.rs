@@ -1,10 +1,5 @@
 use crate::common;
 
-use std::path::Path;
-use std::process::Command;
-
-use vlk::service::Binary;
-
 const FUNCTIONS: [&str; 14] = [
     "fscale",
     "mixed",
@@ -124,30 +119,6 @@ fn driver() -> String {
     main
 }
 
-fn run(source: &Path, executable: &Path) -> String {
-    let output = common::compiler::run(
-        Command::new("clang")
-            .args(["-std=c17", "-O0", "-ffp-contract=off", "-o"])
-            .arg(executable)
-            .arg(source)
-            .arg("-lm"),
-        None,
-    );
-    assert!(
-        output.status.success(),
-        "{}: {}",
-        source.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let output = Command::new(executable).output().expect("run program");
-    assert!(
-        output.status.success(),
-        "{}: {output:?}",
-        executable.display()
-    );
-    String::from_utf8(output.stdout).expect("printed text")
-}
-
 /// Code built for the VFP variant of the ARM procedure call standard passes
 /// floats in s0 to s15 and doubles in d0 to d7, filling a single register a
 /// double's alignment skipped and spilling to the stack once they run out;
@@ -156,15 +127,17 @@ fn run(source: &Path, executable: &Path) -> String {
 /// shows which registers hold floats and doubles.
 #[test]
 fn hard_float_code_takes_and_returns_floats_in_float_registers() {
-    let scratch = common::root().join("target/hard-float-tests");
-    std::fs::create_dir_all(&scratch).expect("create scratch directory");
-    let case = common::root().join("tests/cases/hard_float.c");
-    let source = std::fs::read_to_string(&case).expect("read case");
+    let source = std::fs::read_to_string(common::root().join("tests/cases/hard_float.c"))
+        .expect("read case");
     let prelude = "#include <math.h>\n#include <stdio.h>\n";
-    let reference = scratch.join("reference.c");
-    std::fs::write(&reference, format!("{prelude}{source}{}", driver())).expect("write reference");
-    let expected = run(&reference, &scratch.join("reference"));
-    let mut compiled = 0;
+    let run = |program: &str| {
+        common::compiler::run_c_with(
+            "hard-float",
+            &["-ffp-contract=off"],
+            &format!("{prelude}{program}{}", driver()),
+        )
+    };
+    let expected = run(&source);
     for (target, mode) in [
         ("armv7-unknown-linux-gnueabihf", "-marm"),
         ("thumbv7-unknown-linux-gnueabihf", "-mthumb"),
@@ -174,28 +147,22 @@ fn hard_float_code_takes_and_returns_floats_in_float_registers() {
             .flat_map(|level| [(level, "-g"), (level, "-g0")])
         {
             let tag = format!("{target}{mode}{level}{debug}");
-            let object = scratch.join(format!("{tag}.o"));
-            let mut compiler = Command::new("clang");
-            compiler
-                .arg(format!("--target={target}"))
-                .args([
-                    "-c",
+            let Some(mut binary) = common::compiler::object(
+                "hard-float",
+                &[
+                    &format!("--target={target}"),
                     "-fno-pic",
                     "-fno-inline",
                     "-ffp-contract=off",
                     "-mfloat-abi=hard",
                     mode,
                     level,
-                ])
-                .arg(&case)
-                .arg("-o")
-                .arg(&object)
-                .arg(debug);
-            if !common::compiler::run(&mut compiler, None).status.success() {
-                vlk_base::skip_test(format!("no compiler for {target} on PATH"));
+                    debug,
+                ],
+                &source,
+            ) else {
                 continue;
-            }
-            let mut binary = Binary::open(&object).expect("open object");
+            };
             let mut code = String::new();
             for function in FUNCTIONS {
                 let address = binary.find(function).expect("function exists").addr;
@@ -223,27 +190,12 @@ fn hard_float_code_takes_and_returns_floats_in_float_registers() {
                     "{tag}: {keep:?}"
                 );
             }
-            let printed = scratch.join(format!("{tag}.c"));
             let order = if debug == "-g" { "" } else { REGISTER_ORDER };
-            std::fs::write(
-                &printed,
-                format!(
-                    "{prelude}{}{order}{}",
-                    vlk::render::combine(&code),
-                    driver()
-                ),
-            )
-            .expect("write printed C");
             assert_eq!(
-                run(&printed, &scratch.join(&tag)),
+                run(&format!("{}{order}", vlk::render::combine(&code))),
                 expected,
-                "{tag}: {}",
-                printed.display()
+                "{tag}: {code}"
             );
-            compiled += 1;
         }
-    }
-    if compiled == 0 {
-        vlk_base::skip_test("no compiler for a hard-float ARM target on PATH");
     }
 }

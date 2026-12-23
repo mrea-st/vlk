@@ -6,21 +6,15 @@ pub(super) fn arm32_slot(image: &Image, target: u64) -> Option<u64> {
         return None;
     }
     let target = image.code_address(target);
-    let Some(section) = image.section_at(target) else {
-        return None;
-    };
+    let section = image.section_at(target)?;
     if section.name != ".plt" || section.size.saturating_sub(target - section.vaddr) < 12 {
         return None;
     }
-    let Ok(address) = u32::try_from(target) else {
-        return None;
-    };
+    let address = u32::try_from(target).ok()?;
     if target.saturating_add(12) > 1u64 << 32 {
         return None;
     }
-    let Some(bytes) = image.read_vaddr(target, 12) else {
-        return None;
-    };
+    let bytes = image.read_vaddr(target, 12)?;
     let words: [u32; 3] = std::array::from_fn(|index| {
         let start = index * 4;
         u32::from_le_bytes([
@@ -30,9 +24,7 @@ pub(super) fn arm32_slot(image: &Image, target: u64) -> Option<u64> {
             bytes[start + 3],
         ])
     });
-    let Some(slot) = vlk_loader::loader::arm_linkage::slot(words, address) else {
-        return None;
-    };
+    let slot = vlk_loader::loader::arm_linkage::slot(words, address)?;
     image
         .imports
         .contains_key(&u64::from(slot))

@@ -70,6 +70,7 @@ fn printed_byte_loop_uses_named_narrow_locals() {
                 registers: &[(ir.params[0].index, 3)],
                 memory: &[(global, value)],
                 step_limit: trials::STEP_LIMIT,
+                ..Default::default()
             },
         );
         let Outcome::Return {
@@ -86,14 +87,7 @@ fn printed_byte_loop_uses_named_narrow_locals() {
         writeln!(source, "state = {value}; effects = 0; if ((uint32_t)decrement_byte(3) != UINT32_C({expected}) || state != {byte} || effects != {}) return 1;", calls.len()).unwrap();
     }
     source.push_str("return 0;\n}\n");
-    let program = Program {
-        text: source,
-        ranges: Vec::new(),
-    };
-    for level in LEVELS {
-        let executable = build(&program, &scratch, level, &[]);
-        assert_eq!(run(&executable, ""), "");
-    }
+    common::compiler::run_c("register-locals", &source);
     std::fs::remove_dir_all(scratch).ok();
 }
 
@@ -110,39 +104,27 @@ fn printed_implicit_call_output_keeps_its_high_bits() {
         }],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: 2,
                     width: 64,
                 },
-                value: Expr::reg(7, 64),
-                at: None,
-            },
-            Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::SysV,
-                args: Some(vec![Expr::reg(2, 32)]),
-                floats_named: false,
-                outputs: vec![CallOutput {
+                Expr::reg(7, 64),
+            ),
+            call(
+                Convention::SysV,
+                Some(0x1000),
+                Some(vec![Expr::reg(2, 32)]),
+                vec![CallOutput {
                     register: 2,
                     dest: RegRef {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
                 }],
-                clobbers: Some(Registers::default()),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(VARIABLE_BASE, 64),
-                at: None,
-            },
+                Some(Registers::default()),
+            ),
+            Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
         ],
     );
     let symbols = vlk::render::Symbols {
@@ -163,13 +145,8 @@ fn printed_implicit_call_output_keeps_its_high_bits() {
             &ir,
             &eval::Setup {
                 seed: 1,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
                 registers: &[(7, value)],
-                memory: &[],
-                step_limit: 100,
+                ..Default::default()
             },
         );
         let Outcome::Return {
@@ -185,14 +162,5 @@ fn printed_implicit_call_output_keeps_its_high_bits() {
         writeln!(source, "effects = 0; if (keep_output(UINT64_C({value})) != UINT64_C({expected}) || effects != 1) return 1;").unwrap();
     }
     source.push_str("return 0;\n}\n");
-    let scratch = scratch_dir("implicit-call-output");
-    let program = Program {
-        text: source,
-        ranges: Vec::new(),
-    };
-    for level in LEVELS {
-        let executable = build(&program, &scratch, level, &[]);
-        assert_eq!(run(&executable, ""), "");
-    }
-    std::fs::remove_dir_all(scratch).ok();
+    common::compiler::run_c("implicit-call-output", &source);
 }

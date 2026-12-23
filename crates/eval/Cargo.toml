@@ -8,11 +8,10 @@ description = "Emulation, symbolic execution and unpacking of the vlk decompiler
 
 [dependencies]
 iced-x86 = "1.21.0"
-libc = "0.2"
 object = { version = "0.40.0", features = ["all"] }
 rustc-hash = "2"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["raw_value"] }
+serde_json = "1.0.154"
 vlk-analysis = { version = "0.3.0", path = "../analysis" }
 vlk-arch = { version = "0.3.0", path = "../arch" }
 vlk-base = { version = "0.3.0", path = "../base" }
@@ -22,9 +21,6 @@ vlk-program = { version = "0.3.0", path = "../program" }
 vlk-prototypes = { version = "0.3.0", path = "../prototypes" }
 vlk-smt = { version = "0.3.0", path = "../smt" }
 vlk-types = { version = "0.3.0", path = "../types" }
-
-[dev-dependencies]
-vlk = { path = "../.." }
 
 [lints]
 workspace = true

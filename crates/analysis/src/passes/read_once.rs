@@ -1,16 +1,13 @@
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::cfg::{all_successors, live_in_and_out, opaque};
+use vlk_ir::ir::cfg::{Cfg, live_in_and_out, opaque};
 
-use crate::passes::copies::{
-    comparison_preserved, left_by_call, substitute_register_in_expression, truncated,
-};
+use crate::passes::copies::{left_by_call, substitute, truncated};
 use vlk_ir::ir::visit::{
-    children, children_mut, collect_reads, count_register, expr_width, faults, reads_memory,
-    statement_registers,
+    children, collect_reads, count_register, expr_width, faults, reads_memory, statement_registers,
 };
 use vlk_ir::ir::{
-    BinOp, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, TEMP_BASE, VALUE_BASE, VARIABLE_BASE,
+    BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, TEMP_BASE, VALUE_BASE, VARIABLE_BASE,
 };
 use vlk_types::types::CType;
 
@@ -55,7 +52,7 @@ fn allocated_frame_load(value: &Expr, ir: &FunctionIr, sp: u16) -> bool {
 pub fn frame_load_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(
-        |stmt| matches!(stmt, Stmt::Assign { value, .. } if allocated_frame_load(value, ir, sp)),
+        |stmt| matches!(&stmt.kind, StmtKind::Assign { value, .. } if allocated_frame_load(value, ir, sp)),
     ) {
         return None;
     }
@@ -74,29 +71,16 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads) {
     let types = crate::analysis::variables::types(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let (live_in, live_out) = live_in_and_out(ir);
-    let successors = all_successors(ir);
-    let chained = chained(ir, &successors);
-    let predecessors = vlk_ir::ir::cfg::predecessor_counts(ir);
+    let cfg = Cfg::of(ir);
     let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
-    let mut uses = rustc_hash::FxHashMap::<u16, usize>::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        for register in vlk_ir::ir::visit::statement_reads(stmt) {
-            let count = uses.entry(register).or_default();
-            *count = count.saturating_add(count_operands(stmt, register).max(1));
-        }
-    }
-    let split = ir.landing_pads.is_empty() && !ir.blocks.iter().any(opaque);
     let kept = |index: u16, value: &Expr, ir: &FunctionIr| {
         !(VARIABLE_BASE..VALUE_BASE).contains(&index)
             || types.get(&index).is_none_or(|ty| match ty {
                 CType::Int { .. } => false,
-                CType::Named(name)
+                CType::Named(_)
                     if unsigned_integer(ty)
                         && integer_value(value, ir, &types, ty)
-                        && !faults(value)
-                        && !name
-                            .split_whitespace()
-                            .any(|word| matches!(word, "bool" | "_Bool" | "char" | "volatile")) =>
+                        && !faults(value) =>
                 {
                     false
                 }
@@ -113,55 +97,23 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads) {
         let mut index = ir.blocks[block].stmts.len();
         while index > 0 {
             index -= 1;
-            let Stmt::Assign { dest, value, .. } = &ir.blocks[block].stmts[index] else {
+            let StmtKind::Assign { dest, value, .. } = &ir.blocks[block].stmts[index].kind else {
                 continue;
             };
             if kept(dest.index, value, ir) {
                 continue;
             }
             let (dest, value) = (*dest, truncated(value, dest.width));
-            let mut path = None;
-            if split
-                && chained[block].is_none()
-                && block.saturating_add(1) < ir.blocks.len()
-                && matches!(ir.blocks[block].stmts.last(), Some(Stmt::Brif { target, .. })
-                    if ir.blocks.iter().any(|block| block.start == *target))
-                && uses.get(&dest.index) == Some(&1)
-                && types
-                    .get(&dest.index)
-                    .is_some_and(|ty| unsigned_integer(ty) && integer_value(&value, ir, &types, ty))
-                && !faults(&value)
-            {
-                let mut sources = FxHashSet::default();
-                collect_reads(&value, &mut sources);
-                // Moving a local's read would also change its live range.
-                if sources.iter().all(|source| {
-                    *source < TEMP_BASE && ir.params.iter().any(|param| param.index == *source)
-                }) {
-                    let targets: Vec<_> = successors[block]
-                        .iter()
-                        .copied()
-                        .filter(|next| {
-                            *next != 0
-                                && *next != block
-                                && predecessors.get(&ir.blocks[*next].start) == Some(&1)
-                                && live_in[*next].contains(&dest.index)
-                        })
-                        .collect();
-                    if let [next] = targets.as_slice() {
-                        let mut extended = chained.clone();
-                        extended[block] = Some(*next);
-                        path = Some(extended);
-                    }
-                }
-            }
             let Some((at, reader)) = reader(
                 ir,
-                path.as_deref().unwrap_or(&chained),
+                &Paths {
+                    cfg: &cfg,
+                    live_in: &live_in,
+                    live_out: &live_out,
+                },
                 (block, index),
                 dest.index,
                 &value,
-                &live_out,
                 frame_loads,
             ) else {
                 continue;
@@ -192,18 +144,7 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads) {
 }
 
 fn unsigned_integer(ty: &CType) -> bool {
-    ty.integer()
-        .is_some_and(|(bits, signed)| matches!(bits, 32 | 64) && !signed)
-        && match ty {
-            CType::Int { .. } => true,
-            CType::Named(name) => name.split_whitespace().all(|word| {
-                matches!(
-                    word,
-                    "const" | "unsigned" | "int" | "long" | "uint32_t" | "uint64_t"
-                )
-            }),
-            _ => false,
-        }
+    matches!(ty.integer(), Some((32 | 64, false))) && !ty.is_volatile()
 }
 
 fn integer_value(
@@ -219,12 +160,7 @@ fn integer_value(
             .find(|param| param.index == *index)
             .map(|param| &param.ty)
             .or_else(|| types.get(index))
-            .is_some_and(|ty| {
-                unsigned_integer(ty)
-                    && ty.integer() == expected.integer()
-                    && !matches!(ty, CType::Named(name)
-                        if name.split_whitespace().any(|word| matches!(word, "char" | "volatile")))
-            }),
+            .is_some_and(|ty| unsigned_integer(ty) && ty.integer() == expected.integer()),
         Expr::Load { .. } => false,
         _ => children(expr)
             .into_iter()
@@ -232,32 +168,37 @@ fn integer_value(
     }
 }
 
-fn chained(ir: &FunctionIr, successors: &[Vec<usize>]) -> Vec<Option<usize>> {
-    let mut entries = vec![0usize; successors.len()];
-    for next in successors.iter().flatten() {
-        entries[*next] += 1;
+struct Paths<'a> {
+    cfg: &'a Cfg,
+    live_in: &'a [FxHashSet<u16>],
+    live_out: &'a [FxHashSet<u16>],
+}
+
+impl Paths<'_> {
+    /// The one block after `block` where `register` still counts, when only
+    /// `block` leads there.
+    fn next(&self, ir: &FunctionIr, block: usize, register: u16) -> Option<usize> {
+        let mut live = self.cfg.successors[block]
+            .iter()
+            .filter(|next| self.live_in[**next].contains(&register));
+        let next = *live.next()?;
+        (live.next().is_none()
+            && next != block
+            && next != 0
+            && self.cfg.predecessors[next].len() == 1
+            && !opaque(&ir.blocks[next]))
+        .then_some(next)
     }
-    successors
-        .iter()
-        .enumerate()
-        .map(|(index, next)| match next.as_slice() {
-            [next] if *next != index && *next != 0 && entries[*next] == 1 => {
-                (!opaque(&ir.blocks[*next])).then_some(*next)
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 /// No later statement reads `dest` before it is assigned again, nor a later block when
 /// the last block searched leaves it as it is.
 fn reader(
     ir: &FunctionIr,
-    chained: &[Option<usize>],
+    paths: &Paths<'_>,
     def: (usize, usize),
     dest: u16,
     value: &Expr,
-    live_out: &[FxHashSet<u16>],
     frame_loads: FrameLoads,
 ) -> Option<(usize, usize)> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
@@ -270,10 +211,7 @@ fn reader(
     if expr_width(value).is_none()
         && !(matches!(value, Expr::Select { then, els, .. }
             if matches!(then.as_ref(), Expr::Const(0 | 1))
-                && matches!(els.as_ref(), Expr::Const(0 | 1)))
-            && sources.iter().all(|source| {
-                *source < TEMP_BASE && ir.params.iter().any(|param| param.index == *source)
-            }))
+                && matches!(els.as_ref(), Expr::Const(0 | 1))))
     {
         return None;
     }
@@ -309,19 +247,19 @@ fn reader(
             if writes.iter().any(|written| sources.contains(written)) {
                 return None;
             }
-            let quiet = match stmt {
-                Stmt::Assign { value, .. } => !reads_memory(value) || frame_load,
-                Stmt::Store { addr, width, .. } if frame_load => {
+            let quiet = match &stmt.kind {
+                StmtKind::Assign { value, .. } => !reads_memory(value) || frame_load,
+                StmtKind::Store { addr, width, .. } if frame_load => {
                     super::memory::loads_avoid(value, addr, *width, None)
                 }
-                Stmt::Br { .. } => true,
+                StmtKind::Br { .. } => true,
                 _ => false,
             };
             if ordered && !quiet {
                 return None;
             }
         }
-        match chained[block] {
+        match paths.next(ir, block, dest) {
             Some(next) if next != def.0 => {
                 block = next;
                 start = 0;
@@ -329,7 +267,7 @@ fn reader(
             _ => break,
         }
     }
-    found.filter(|_| !live_out[block].contains(&dest))
+    found.filter(|_| !paths.live_out[block].contains(&dest))
 }
 
 /// How many times the expressions of `stmt` that a value may move into read
@@ -342,12 +280,12 @@ fn count_operands(stmt: &Stmt, dest: u16) -> usize {
     {
         return 0;
     }
-    match stmt {
-        Stmt::Call {
+    match &stmt.kind {
+        StmtKind::Call(Call {
             args: Some(args),
             through,
             ..
-        } => {
+        }) => {
             let through = through
                 .as_ref()
                 .map_or(0, |through| count_register(through, dest));
@@ -357,8 +295,8 @@ fn count_operands(stmt: &Stmt, dest: u16) -> usize {
             args.iter().map(|arg| count_register(arg, dest)).sum()
         }
         // What else a function returns reads as a note after the return.
-        Stmt::Call { .. }
-        | Stmt::Ret {
+        StmtKind::Call(_)
+        | StmtKind::Ret {
             value:
                 Expr::Apply {
                     op: Operation::Results,
@@ -374,109 +312,14 @@ fn count_operands(stmt: &Stmt, dest: u16) -> usize {
     }
 }
 
-/// Replaces the read of `dest` in the statement with the value; false when
-/// the read's width does not fit the value's.
-pub fn substitute(stmt: &mut Stmt, dest: RegRef, value: &Expr) -> bool {
-    if stmt
-        .preserved_output_sources()
-        .iter()
-        .any(|(_, source)| *source == dest.index)
-    {
-        return false;
-    }
-    let original_width = match stmt {
-        Stmt::Brif { lhs, rhs, .. } => Some(vlk_ir::ir::semantics::operand_width(lhs, rhs)),
-        _ => None,
-    };
-    let width = expr_width(value).unwrap_or(64);
-    if let Stmt::Brif {
-        cond: Cond::Eq | Cond::Ne,
-        lhs,
-        rhs,
-        ..
-    } = stmt
-    {
-        substitute_tested(lhs, rhs, dest, value);
-        substitute_tested(rhs, lhs, dest, value);
-    }
-    if let Stmt::Ret {
-        value: Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-        },
-        ..
-    } = stmt
-        && matches!(value, Expr::Load { .. })
-        && let (Expr::Reg { index, width: read }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
-        && *index == dest.index
-        && *mask <= vlk_ir::ir::semantics::mask(u32::from((*read).min(dest.width).min(width)))
-    {
-        **lhs = value.clone();
-    }
-    let mut ok = true;
-    for operand in stmt.operands_mut() {
-        substitute_masked(operand, dest, value);
-        substitute_register_in_expression(operand, dest.index, width, value, &mut ok);
-    }
-    ok && match (&*stmt, original_width) {
-        (Stmt::Brif { cond, lhs, rhs, .. }, Some(width)) => {
-            comparison_preserved(*cond, width, lhs, rhs)
-        }
-        _ => true,
-    }
-}
-
-/// Replaces `dest & mask` compared for equality with a constant, when the
-/// mask and the constant both fit the value, whatever the widths of the
-/// read and the value: `(v7 & 0x4) != 0x0`.
-fn substitute_tested(tested: &mut Expr, other: &Expr, dest: RegRef, value: &Expr) {
-    let bits = vlk_ir::ir::semantics::width(value).min(u32::from(dest.width));
-    let fits = |constant: u64| bits >= 64 || constant >> bits == 0;
-    if let Expr::Bin {
-        op: BinOp::And,
-        lhs,
-        rhs,
-    } = tested
-        && let (Expr::Reg { index, width }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
-        && *index == dest.index
-        && fits(*mask)
-        && (u32::from(*width) >= 64 || mask >> width == 0)
-        && matches!(other, Expr::Const(constant) if fits(*constant))
-    {
-        **lhs = value.clone();
-    }
-}
-
-/// Replaces a read of `dest` cut to its low 8, 16 or 32 bits, which the
-/// value has too, whatever the widths of the read and the value.
-fn substitute_masked(expr: &mut Expr, dest: RegRef, value: &Expr) {
-    if let Expr::Bin {
-        op: BinOp::And,
-        lhs,
-        rhs,
-    } = expr
-        && let (Expr::Reg { index, width }, Expr::Const(mask @ (0xff | 0xffff | 0xffff_ffff))) =
-            (lhs.as_ref(), rhs.as_ref())
-        && *index == dest.index
-        && mask.count_ones() <= u32::from((*width).min(dest.width))
-    {
-        **lhs = value.clone();
-        return;
-    }
-    for child in children_mut(expr) {
-        substitute_masked(child, dest, value);
-    }
-}
-
 fn readable(stmt: &Stmt, sp: u16) -> bool {
     let operands = || stmt.operands().into_iter();
     let fits = operands()
         .all(|operand| size(operand, sp) <= OPERAND_NODES && depth(operand, sp) <= OPERAND_DEPTH);
     let total: usize = operands().map(|operand| size(operand, sp)).sum();
-    fits && match stmt {
-        Stmt::Brif { .. } => total <= CONDITION_NODES,
-        Stmt::Call { .. } => total <= ARGUMENT_NODES,
+    fits && match &stmt.kind {
+        StmtKind::Brif { .. } => total <= CONDITION_NODES,
+        StmtKind::Call(_) => total <= ARGUMENT_NODES,
         _ => true,
     }
 }

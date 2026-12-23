@@ -97,6 +97,12 @@ pub struct Function {
 }
 
 impl Function {
+    /// Whether it only jumps to a function of another module.
+    #[must_use]
+    pub fn is_import_stub(&self) -> bool {
+        self.sources.contains(&NameSource::Plt)
+    }
+
     pub(super) fn merge(&mut self, name: Option<String>, size: Option<u64>, source: NameSource) {
         if let Some(name) = name {
             let name = demangle(&name).unwrap_or(name);
@@ -115,82 +121,6 @@ impl Function {
             self.sources.push(source);
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Summary {
-    /// How many integer argument registers it reads, when known.
-    pub arity: Option<usize>,
-    /// How many floating-point argument registers it reads, when known.
-    pub floats: Option<usize>,
-    /// The incoming registers the body uses, excluding unused argument positions.
-    pub inputs: Option<vlk_types::types::Registers>,
-    /// The registers its declaration places parameters in, whether or not
-    /// the body uses them, where one is known that takes no structure.
-    #[serde(default)]
-    pub declared: Option<vlk_types::types::Registers>,
-    /// How many 8-byte arguments it reads past the registers.
-    pub stack: usize,
-    /// Whether the function is declared to take a structure in them.
-    pub stack_structure: bool,
-    /// How many bytes it reads of each of its first stack arguments, where
-    /// fewer than eight; zero where it reads all eight.
-    pub stack_widths: [u8; 16],
-    /// The results it writes past its stack arguments under Go's assembly
-    /// ABI, in order: offset from the first argument, and width in bytes.
-    /// A zero width ends them.
-    pub stack_results: [(u16, u8); 9],
-    /// It reads `AArch64`'s indirect result register: it returns through
-    /// memory the caller points it at.
-    pub indirect_result: bool,
-    /// Every value it returns is 32 bits wide: a call to it writes only
-    /// the low half of the return register.
-    pub narrow_return: bool,
-    /// The bytes of the float it returns in the float return register: 4
-    /// or 8, or 0 when it returns none there or that is not known. On x86, 10
-    /// for a `long double` on the x87 stack.
-    #[serde(default)]
-    pub float_return: u8,
-    /// The registers it may return with changed, when every way out of it
-    /// is known; the ones it saves and restores are not among them.
-    pub clobbers: Option<vlk_types::types::Registers>,
-    /// How many integer arguments it names before the further ones it
-    /// takes, when its code shows that it takes further ones; else zero. Of
-    /// an import nothing declares, how many every call of it passes.
-    #[serde(default)]
-    pub further_from: u8,
-    /// The argument positions, from the lowest bit, an import nothing declares takes
-    /// floats at, under a convention that counts both kinds together.
-    #[serde(default)]
-    pub float_positions: u16,
-
-    pub noreturn: bool,
-}
-
-/// What the types of a function's parameters tell the analysis of a caller
-/// about the arguments it passes. Unlike a summary, nothing lifted or
-/// summarized reads these.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ParameterKinds {
-    /// Whether recovered parameter types may change under C's default argument promotions.
-    pub promoted: Option<bool>,
-    /// The integer arguments it takes as pointers, one bit for each.
-    pub pointers: u32,
-    /// The integer arguments it reads as C strings, one bit for each.
-    pub strings: u32,
-    /// The integer arguments it takes as 64-bit integers, one bit for each.
-    #[serde(default)]
-    pub wide: u32,
-}
-
-/// What the code of an i386 function shows of its convention.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct I386Scan {
-    /// The bytes of ecx, in the low four bits, and of edx it reads before
-    /// writing them.
-    pub inputs: u8,
-    /// The bytes its returns pop, when they all agree.
-    pub cleanup: Option<u16>,
 }
 
 /// A part of an image built of several, such as a kext of a kernel
@@ -285,7 +215,7 @@ pub struct Image {
     pub debug_path: Option<std::path::PathBuf>,
     pub sections: Vec<Section>,
     pub load_segments: Vec<Section>,
-    pub functions: super::Functions,
+    pub functions: BTreeMap<u64, Function>,
     pub data_symbols: BTreeMap<u64, String>,
     /// The size of each named datum whose size is known.
     pub data_sizes: BTreeMap<u64, u64>,
@@ -322,17 +252,6 @@ pub struct Image {
     /// The functions of the image itself that its linkage stubs reach, by the address of
     /// the stub, unless another module replaces them.
     pub local_stubs: FxHashMap<u64, u64>,
-    /// Go functions called through the assembly ABI: their callers zero
-    /// xmm15 again right after each call. Built on first use.
-    pub go_abi0: std::sync::OnceLock<rustc_hash::FxHashSet<u64>>,
-    /// For i386 functions by address and size. Filled on use.
-    pub i386_scans: std::sync::Mutex<FxHashMap<(u64, u64), I386Scan>>,
-    /// The i386 functions that take their first argument in eax. Built on
-    /// first use.
-    pub i386_register_callees: std::sync::OnceLock<rustc_hash::FxHashSet<u64>>,
-    /// The registers debug information has the parameters of i386 functions
-    /// in on entry. Built on first use.
-    pub i386_declared_registers: std::sync::OnceLock<FxHashMap<u64, u32>>,
     /// The functions of a relocatable object that other modules can call.
     pub global_functions: rustc_hash::FxHashSet<u64>,
     /// The unwind table's rows, by address. Built on first use.
@@ -464,6 +383,38 @@ impl Image {
         self.byte_order
     }
 
+    /// `convention` as the image's code follows it.
+    #[must_use]
+    pub fn abi(&self, convention: vlk_types::types::Convention) -> vlk_types::types::Abi {
+        vlk_types::types::Abi {
+            floats: self.float_abi,
+            big_endian: self.byte_order == Some(object::Endianness::Big),
+            ..vlk_types::types::Abi::new(convention, self.format)
+        }
+    }
+
+    /// The convention of the image's platform, where the places of a
+    /// declaration's values are known. Of the 64-bit PowerPC ABIs only the
+    /// little-endian one is, and a 64-bit file that passes no doubles in
+    /// registers follows a variant whose results are not read as declared.
+    pub fn platform_abi(&self) -> Result<vlk_types::types::Abi, vlk_types::types::AbiIssue> {
+        use vlk_base::target::FloatAbi;
+        use vlk_types::types::{AbiIssue, Convention, abi};
+        let convention = abi::convention(self.isa, self.format)?;
+        let known = match convention {
+            Convention::Lp64 | Convention::N64 => self.float_abi == FloatAbi::Double,
+            Convention::Elfv2 => {
+                self.float_abi == FloatAbi::Double
+                    && self.byte_order == Some(object::Endianness::Little)
+            }
+            _ => true,
+        };
+        if !known {
+            return Err(AbiIssue::UnsupportedProfile);
+        }
+        Ok(self.abi(convention))
+    }
+
     /// The address a MIPS or PowerPC image keeps in the entry of its global
     /// offset table at `address`: fixed before the image runs, unless the
     /// entry names an import or holds the zero a linker gives a symbol it
@@ -572,10 +523,6 @@ impl Image {
             go_argument_registers: Default::default(),
             go_results: Default::default(),
             go_argument_sizes: Default::default(),
-            go_abi0: Default::default(),
-            i386_scans: Default::default(),
-            i386_register_callees: Default::default(),
-            i386_declared_registers: Default::default(),
             global_functions: Default::default(),
             stack_rows: Default::default(),
             landing_sites: Default::default(),

@@ -13,9 +13,9 @@ pub(super) fn normalize(
     end: u64,
     relocated: &FxHashSet<usize>,
     information: &mut usize,
-) -> bool {
+) -> Option<()> {
     if !body.bytes.len().is_multiple_of(4) || end > u64::from(u32::MAX) {
-        return false;
+        return None;
     }
     let decoder = InstDecoder::default().allow_nonconforming(false);
     let mut last_end = 0;
@@ -38,7 +38,7 @@ pub(super) fn normalize(
             Err(_) if vlk_analysis::lift::arm32_position_independent_instruction(&chunk) => {
                 continue;
             }
-            Err(_) => return false,
+            Err(_) => return None,
         };
         let return_branch = instruction.opcode == Opcode::BX
             && matches!(instruction.operands[0], Operand::Reg(reg) if reg.number() == 14);
@@ -53,19 +53,13 @@ pub(super) fn normalize(
         }
         if matches!(instruction.opcode, Opcode::BX | Opcode::BLX) {
             if !matches!(instruction.operands[0], Operand::Reg(reg) if reg.number() != 15) {
-                return false;
+                return None;
             }
             terminal = instruction.opcode == Opcode::BX && word >> 28 == 14;
             continue;
         }
         if matches!(instruction.opcode, Opcode::B | Opcode::BL) {
-            let delta = i64::from(((word << 8) as i32) >> 6) + 8;
-            let Some(target) = addr
-                .checked_add(offset as u64)
-                .and_then(|pc| pc.checked_add_signed(delta))
-            else {
-                return false;
-            };
+            let target = branch_target(word, addr.checked_add(offset as u64)?)?;
             let external = !(addr..end).contains(&target) || relocated.contains(&offset);
             if instruction.opcode == Opcode::BL || external {
                 body.bytes[offset..offset + 4].copy_from_slice(&(word & 0xff00_0000).to_le_bytes());
@@ -104,7 +98,7 @@ pub(super) fn normalize(
                 _ => false,
             };
             if !independent {
-                return false;
+                return None;
             }
         }
     }
@@ -112,18 +106,23 @@ pub(super) fn normalize(
         .iter()
         .any(|target| !(target - addr).is_multiple_of(4))
     {
-        return false;
+        return None;
     }
     if terminal {
         if local_targets
             .iter()
             .any(|target| *target >= addr + last_end as u64)
         {
-            return false;
+            return None;
         }
         body.bytes.truncate(last_end);
     }
-    true
+    Some(())
+}
+
+/// Where the `b` or `bl` instruction `word` at `pc` goes.
+pub(in crate::sigs::bytes) fn branch_target(word: u32, pc: u64) -> Option<u64> {
+    pc.checked_add_signed(super::word_distance(word, 24) + 8)
 }
 
 fn independent_shift(shift: &RegShift) -> bool {

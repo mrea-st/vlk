@@ -1,242 +1,112 @@
+use vlk_base::target::Isa;
+use vlk_types::types::Convention;
+
+mod arm;
+mod generic;
 mod mips;
 mod powerpc;
+mod x86;
 
-pub fn arity(name: &str) -> Option<usize> {
-    Some(match name {
-        "fork" | "getegid" | "geteuid" | "getgid" | "getpgrp" | "getpid" | "getppid" | "gettid"
-        | "getuid" | "inotify_init" | "munlockall" | "pause" | "rt_sigreturn" | "sched_yield"
-        | "setsid" | "sigreturn" | "sync" | "vhangup" => 0,
-        "acct"
-        | "adjtimex"
-        | "alarm"
-        | "brk"
-        | "chdir"
-        | "chroot"
-        | "close"
-        | "dup"
-        | "epoll_create"
-        | "exit"
-        | "exit_group"
-        | "fchdir"
-        | "fdatasync"
-        | "fsync"
-        | "getpgid"
-        | "getsid"
-        | "mlockall"
-        | "nice"
-        | "personality"
-        | "rmdir"
-        | "sched_get_priority_max"
-        | "sched_get_priority_min"
-        | "set_thread_area"
-        | "set_tid_address"
-        | "setfsgid"
-        | "setfsuid"
-        | "setgid"
-        | "setuid"
-        | "stime"
-        | "swapoff"
-        | "syncfs"
-        | "sysinfo"
-        | "time"
-        | "times"
-        | "umask"
-        | "uname"
-        | "unlink"
-        | "unshare" => 1,
-        "access"
-        | "arch_prctl"
-        | "capget"
-        | "capset"
-        | "chmod"
-        | "clock_getres"
-        | "clock_gettime"
-        | "clock_settime"
-        | "creat"
-        | "delete_module"
-        | "dup2"
-        | "fchmod"
-        | "flock"
-        | "fstat"
-        | "fstat64"
-        | "fstatfs"
-        | "ftruncate"
-        | "getcwd"
-        | "getgroups"
-        | "getitimer"
-        | "getpriority"
-        | "getrlimit"
-        | "getrusage"
-        | "gettimeofday"
-        | "kill"
-        | "link"
-        | "listen"
-        | "lstat"
-        | "lstat64"
-        | "mkdir"
-        | "mlock"
-        | "munlock"
-        | "munmap"
-        | "nanosleep"
-        | "pipe2"
-        | "pivot_root"
-        | "rename"
-        | "rt_sigpending"
-        | "sched_getparam"
-        | "sched_rr_get_interval"
-        | "sched_setparam"
-        | "setdomainname"
-        | "setgroups"
-        | "sethostname"
-        | "setns"
-        | "setpgid"
-        | "setregid"
-        | "setreuid"
-        | "setrlimit"
-        | "settimeofday"
-        | "shutdown"
-        | "sigaltstack"
-        | "stat"
-        | "stat64"
-        | "statfs"
-        | "swapon"
-        | "symlink"
-        | "tkill"
-        | "truncate"
-        | "umount2"
-        | "utime"
-        | "utimes" => 2,
-        "accept" | "bind" | "chown" | "connect" | "dup3" | "execve" | "faccessat" | "fchmodat"
-        | "fchown" | "fcntl" | "fcntl64" | "fstatfs64" | "futimesat" | "getdents"
-        | "getdents64" | "getpeername" | "getrandom" | "getresgid" | "getresuid"
-        | "getsockname" | "init_module" | "ioctl" | "lchown" | "lseek" | "madvise" | "mincore"
-        | "mkdirat" | "mknod" | "mprotect" | "msync" | "open" | "poll" | "read" | "readlink"
-        | "readv" | "recvmsg" | "sched_getaffinity" | "sched_setaffinity"
-        | "sched_setscheduler" | "sendmsg" | "setitimer" | "setpriority" | "setresgid"
-        | "setresuid" | "socket" | "statfs64" | "symlinkat" | "syslog" | "tgkill" | "unlinkat"
-        | "waitpid" | "write" | "writev" => 3,
-        "clock_nanosleep" | "epoll_ctl" | "epoll_wait" | "fstatat64" | "ftruncate64"
-        | "mknodat" | "newfstatat" | "openat" | "prlimit64" | "ptrace" | "quotactl"
-        | "readlinkat" | "reboot" | "recv" | "renameat" | "rt_sigaction" | "rt_sigprocmask"
-        | "rt_sigtimedwait" | "send" | "sendfile" | "sendfile64" | "socketpair" | "truncate64"
-        | "utimensat" | "wait4" => 4,
-        "_llseek" | "_newselect" | "clone" | "fchownat" | "getsockopt" | "linkat" | "mount"
-        | "mremap" | "prctl" | "select" | "setsockopt" => 5,
-        "epoll_pwait" | "futex" | "ipc" | "mmap" | "mmap2" | "pselect6" | "recvfrom" | "sendto"
-        | "splice" => 6,
-        _ => return None,
+/// The number of a system call, its name and how many registers its arguments take:
+/// two for a 64-bit value in 32-bit code, the first of an even number where the ABI
+/// aligns it, with the one it skips counted.
+type Row = (u64, &'static str, u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemCall {
+    pub name: &'static str,
+    /// How many registers its arguments take.
+    pub arguments: usize,
+}
+
+/// The Linux system call `number` stands for in code for `isa`, as the library function
+/// `syscall` takes it.
+#[must_use]
+pub fn of(isa: Isa, number: u64) -> Option<SystemCall> {
+    let table = match isa {
+        Isa::X86_64 => x86::X86_64,
+        Isa::I386 => x86::I386,
+        Isa::AArch64 | Isa::RiscV64 => generic::GENERIC,
+        Isa::RiscV32 => generic::RISCV32,
+        Isa::Arm32 => arm::ARM,
+        Isa::Mips32 => mips::O32,
+        Isa::Mips64 => mips::N64,
+        Isa::PowerPc => powerpc::PPC32,
+        Isa::PowerPc64 => powerpc::PPC64,
+        Isa::Wasm32 | Isa::Unsupported => return None,
+    };
+    let row = table.binary_search_by_key(&number, |row| row.0).ok()?;
+    let (_, name, arguments) = table[row];
+    Some(SystemCall {
+        name,
+        arguments: usize::from(arguments),
     })
 }
 
-pub fn name(convention: vlk_types::types::Convention, number: u64) -> Option<&'static str> {
-    const X86: &[(u64, &str)] = &[
-        (0, "read"),
-        (1, "write"),
-        (2, "open"),
-        (3, "close"),
-        (4, "stat"),
-        (5, "fstat"),
-        (8, "lseek"),
-        (9, "mmap"),
-        (10, "mprotect"),
-        (11, "munmap"),
-        (12, "brk"),
-        (13, "rt_sigaction"),
-        (14, "rt_sigprocmask"),
-        (15, "rt_sigreturn"),
-        (16, "ioctl"),
-        (20, "writev"),
-        (24, "sched_yield"),
-        (27, "mincore"),
-        (28, "madvise"),
-        (35, "nanosleep"),
-        (39, "getpid"),
-        (56, "clone"),
-        (57, "fork"),
-        (59, "execve"),
-        (60, "exit"),
-        (61, "wait4"),
-        (62, "kill"),
-        (63, "uname"),
-        (72, "fcntl"),
-        (131, "sigaltstack"),
-        (158, "arch_prctl"),
-        (186, "gettid"),
-        (200, "tkill"),
-        (202, "futex"),
-        (204, "sched_getaffinity"),
-        (228, "clock_gettime"),
-        (230, "clock_nanosleep"),
-        (231, "exit_group"),
-        (232, "epoll_wait"),
-        (233, "epoll_ctl"),
-        (234, "tgkill"),
-        (257, "openat"),
-        (281, "epoll_pwait"),
-        (291, "epoll_create1"),
-        (293, "pipe2"),
-        (302, "prlimit64"),
-        (318, "getrandom"),
+/// The system call an instruction in code for `isa` makes under `convention`: 64-bit x86
+/// code can make those of 32-bit code too.
+#[must_use]
+pub fn called(isa: Isa, convention: Convention, number: u64) -> Option<SystemCall> {
+    match convention {
+        Convention::SyscallI386 => of(Isa::I386, number),
+        _ if convention.is_system_call() => of(isa, number),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ISAS: [Isa; 10] = [
+        Isa::X86_64,
+        Isa::I386,
+        Isa::AArch64,
+        Isa::RiscV64,
+        Isa::RiscV32,
+        Isa::Arm32,
+        Isa::Mips32,
+        Isa::Mips64,
+        Isa::PowerPc,
+        Isa::PowerPc64,
     ];
-    const ARM: &[(u64, &str)] = &[
-        (17, "getcwd"),
-        (25, "fcntl"),
-        (29, "ioctl"),
-        (56, "openat"),
-        (57, "close"),
-        (62, "lseek"),
-        (63, "read"),
-        (64, "write"),
-        (66, "writev"),
-        (93, "exit"),
-        (94, "exit_group"),
-        (98, "futex"),
-        (101, "nanosleep"),
-        (113, "clock_gettime"),
-        (115, "clock_nanosleep"),
-        (122, "sched_getaffinity"),
-        (124, "sched_yield"),
-        (129, "kill"),
-        (130, "tkill"),
-        (131, "tgkill"),
-        (132, "sigaltstack"),
-        (134, "rt_sigaction"),
-        (135, "rt_sigprocmask"),
-        (139, "rt_sigreturn"),
-        (160, "uname"),
-        (172, "getpid"),
-        (178, "gettid"),
-        (214, "brk"),
-        (215, "munmap"),
-        (220, "clone"),
-        (221, "execve"),
-        (222, "mmap"),
-        (226, "mprotect"),
-        (232, "mincore"),
-        (233, "madvise"),
-        (260, "wait4"),
-        (261, "prlimit64"),
-        (278, "getrandom"),
-    ];
-    let table = match convention {
-        vlk_types::types::Convention::SyscallI386 => {
-            &[(1, "exit"), (3, "read"), (4, "write"), (252, "exit_group")]
+
+    #[test]
+    fn tables_are_sorted_by_number() {
+        for table in [
+            x86::X86_64,
+            x86::I386,
+            arm::ARM,
+            generic::GENERIC,
+            generic::RISCV32,
+            mips::O32,
+            mips::N64,
+            powerpc::PPC32,
+            powerpc::PPC64,
+        ] {
+            assert!(table.is_sorted_by(|a, b| a.0 < b.0));
         }
-        vlk_types::types::Convention::SyscallX86 => X86,
-        // RISC-V Linux numbers its system calls as AArch64 Linux does.
-        vlk_types::types::Convention::SyscallArm | vlk_types::types::Convention::SyscallRiscv => {
-            ARM
+    }
+
+    #[test]
+    fn a_64_bit_offset_takes_the_registers_its_abi_gives_it() {
+        let numbers = [17, 180, 67, 67, 67, 180, 4200, 5016, 179, 179];
+        let registers = [4, 5, 4, 4, 6, 6, 6, 4, 6, 4];
+        for ((isa, number), arguments) in ISAS.into_iter().zip(numbers).zip(registers) {
+            let name = "pread64";
+            assert_eq!(
+                of(isa, number),
+                Some(SystemCall { name, arguments }),
+                "{isa:?}"
+            );
         }
-        vlk_types::types::Convention::SyscallMips => mips::O32,
-        vlk_types::types::Convention::SyscallMips64 => mips::N64,
-        vlk_types::types::Convention::SyscallPowerPc => powerpc::NUMBERS,
-        vlk_types::types::Convention::SyscallPowerPc64 if !powerpc::ONLY_32.contains(&number) => {
-            powerpc::NUMBERS
-        }
-        _ => return None,
-    };
-    table
-        .iter()
-        .find(|(known, _)| *known == number)
-        .map(|(_, name)| *name)
+    }
+
+    #[test]
+    fn code_for_64_bit_x86_can_make_the_calls_of_32_bit_code() {
+        let name = |convention, number| Some(called(Isa::X86_64, convention, number)?.name);
+        assert_eq!(name(Convention::SyscallX86, 1), Some("write"));
+        assert_eq!(name(Convention::SyscallI386, 1), Some("exit"));
+        assert_eq!(name(Convention::SysV, 1), None);
+    }
 }

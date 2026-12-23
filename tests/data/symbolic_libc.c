@@ -33,6 +33,7 @@ extern int strcasecmp(const char *, const char *);
 extern char *strdup(const char *);
 extern void *realloc(void *, size_t);
 extern void free(void *);
+extern void *malloc(size_t);
 #ifndef __linux__
 static void *memory_reverse_find(const void *memory, int character, size_t size) {
     const unsigned char *bytes = (const unsigned char *)memory;
@@ -90,6 +91,18 @@ int scan_characters(void) { char s[3]; return scanf("%3c", s) == 1 && memcmp(s, 
 int scan_string(void) { unsigned n = 0; char s[4]; if (!gets(s)) return 0; return sscanf(s, "%2u", &n) == 1 && n == 42; }
 int line_compare(void) { char s[5]; return fgets(s, 5, stdin) && strncmp(s, "yes", 3) == 0; }
 int allocated_line(void) { char *s = 0; size_t n = 0; return getline(&s, &n, stdin) == 3 && memcmp(s, "yes", 3) == 0; }
+int freed_line(void) { char *s = 0; size_t n = 0; long count = getline(&s, &n, stdin); int found = count == 3 && s[0] == 'y'; free(s); return found; }
+int large_allocation(void) { unsigned char *p = malloc(100000); if (!p) return 2; p[99999] = getchar(); int found = p[99999] == 'y'; free(p); return found; }
+int counted_loop(int limit) { volatile int sum = 0; for (int i = 0; i < limit; ++i) sum += i & 3; return sum; }
+unsigned selected(unsigned x) {
+    unsigned value = 1;
+    for (int i = 0; i < 12; ++i) {
+        unsigned other = value * 7 + 1;
+        value += 3;
+        if (__builtin_unpredictable(x >> i & 1)) value = other;
+    }
+    return value;
+}
 int integer_check(void) { char s[4]; return gets(s) && atoi(s) == 42; }
 int integer_hex(void) { char s[4], *end; if (!gets(s)) return 0; long n = strtol(s, &end, 16); return n == 42 && *end == 0; }
 int copy_check(void) {

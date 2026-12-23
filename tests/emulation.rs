@@ -1,19 +1,12 @@
 use crate::common;
-#[path = "emulation/cxx.rs"]
 mod cxx;
-#[path = "emulation/edges.rs"]
 mod edges;
-#[path = "emulation/io.rs"]
 mod io;
-#[path = "emulation/matrix.rs"]
+mod library;
 mod matrix;
-#[path = "emulation/runtime.rs"]
 mod runtime;
-#[path = "emulation/segments.rs"]
 mod segments;
-#[path = "emulation/streams.rs"]
 mod streams;
-#[path = "emulation/windows.rs"]
 mod windows;
 
 use std::fs;
@@ -137,27 +130,11 @@ fn build_fixture(architecture: &str) -> PathBuf {
 fn native_results() -> &'static [u32; 4] {
     static RESULTS: OnceLock<[u32; 4]> = OnceLock::new();
     RESULTS.get_or_init(|| {
-        let scratch = common::root().join(format!("target/emulation-tests/native-{}", std::process::id()));
-        fs::create_dir_all(&scratch).expect("creating native reference directory");
-        let source = format!("{SOURCE}\n#include <stdio.h>\nint main(void) {{ test_entry(); return fwrite(results, sizeof(results), 1, stdout) == 1 ? 0 : 1; }}\n");
-        let path = scratch.join("reference");
-        common::compiler::compile_file(
-            Command::new("clang").args(["-O1", "-fno-builtin"]).arg(scratch.join("reference.c")).arg("-o").arg(&path),
-            &scratch.join("reference.c"),
-            &source,
-        );
-        let output = Command::new(path)
-            .output()
-            .expect("valid compiled fixture state");
-        assert!(output.status.success(), "{output:?}");
-        assert_eq!(output.stdout.len(), 16);
-        std::array::from_fn(|index| {
-            u32::from_le_bytes(
-                output.stdout[index * 4..index * 4 + 4]
-                    .try_into()
-                    .expect("valid compiled fixture state"),
-            )
-        })
+        let source = format!("{SOURCE}\n#include <stdio.h>\nint main(void) {{ test_entry(); for (int i = 0; i < 4; ++i) printf(\"%u\\n\", results[i]); return 0; }}\n");
+        let printed =
+            common::compiler::run_c_with("native-results", &["-fno-builtin"], &source);
+        let results: Vec<u32> = printed.lines().map(|line| line.parse().expect("a number")).collect();
+        results.try_into().expect("four results")
     })
 }
 
@@ -217,7 +194,7 @@ fn check_imported_hooks(architecture: &str) {
     let region = report
         .memory
         .iter()
-        .find(|region| region.address == "0x10000000")
+        .find(|region| region.address == 0x1000_0000)
         .expect("the hook's memory writes");
     assert_eq!(region.bytes, vec![1, 1, 2, 1]);
 }
@@ -259,8 +236,7 @@ fn check_architecture(architecture: &str) {
         .map(|offset| {
             let address = data_address + offset;
             for region in &report.memory {
-                let start =
-                    vlk::addr::parse(&region.address).expect("valid compiled fixture state");
+                let start = region.address;
                 if address >= start
                     && let Some(byte) = region.bytes.get((address - start) as usize)
                 {
@@ -328,9 +304,10 @@ fn check_architecture(architecture: &str) {
             eprintln!("{architecture}: compiled C matches architecture runner and emulation");
         }
         Err(error) if runner.is_some() && error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!(
-                "{architecture}: runner unavailable; compiled target compared with native fixed-width C results"
-            )
+            vlk_base::skip_test(format!(
+                "{architecture}: no {} on PATH; compared with native fixed-width C results",
+                runner.unwrap_or_default()
+            ));
         }
         Err(error) => panic!("{architecture}: {error}"),
     }
@@ -550,7 +527,7 @@ int main(void) {
     );
     let mut bytes = [0u8; 32];
     for region in &report.memory {
-        let address = vlk::addr::parse(&region.address).expect("valid compiled fixture state");
+        let address = region.address;
         for (offset, &byte) in region.bytes.iter().enumerate() {
             if let Some(index) = (address + offset as u64)
                 .checked_sub(0x1000_0000)

@@ -17,21 +17,23 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
     let position = original.blocks[0]
         .stmts
         .iter()
-        .position(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .unwrap();
     for variant in 0..5 {
         let mut ir = original.clone();
         match variant {
             0 => ir.params[0].ty = CType::pointer_to(CType::Void),
             1 => {
-                if let Stmt::Call { convention, .. } = &mut ir.blocks[0].stmts[position] {
+                if let StmtKind::Call(Call { convention, .. }) =
+                    &mut ir.blocks[0].stmts[position].kind
+                {
                     *convention = Convention::SysV;
                 }
             }
             2 => {
-                if let Stmt::Call {
+                if let StmtKind::Call(Call {
                     args: Some(args), ..
-                } = &mut ir.blocks[0].stmts[position]
+                }) = &mut ir.blocks[0].stmts[position].kind
                 {
                     args.clear();
                 }
@@ -39,20 +41,12 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
             3 => {
                 let output = ir.blocks[0].stmts[position].call_outputs()[0].dest.index;
                 ir.ret_type = CType::U64;
-                *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::Ret {
-                    value: Expr::reg(output, 64),
-                    at: None,
-                };
+                *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(Expr::reg(output, 64));
             }
             _ => {
                 ir.blocks[0].stmts.insert(
                     position,
-                    Stmt::Store {
-                        addr: Expr::reg(ir.params[0].index, 64),
-                        value: Expr::Const(0),
-                        width: 8,
-                        at: None,
-                    },
+                    Stmt::store(Expr::reg(ir.params[0].index, 64), Expr::Const(0), 8),
                 );
             }
         }

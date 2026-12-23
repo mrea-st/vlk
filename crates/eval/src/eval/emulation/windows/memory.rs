@@ -38,13 +38,8 @@ impl Runner<'_> {
     /// Windows program filled with the headers and sections of a PE file,
     /// whose image covers the address.
     pub(in crate::eval::emulation) fn windows_mapped_program(&self, address: u64) -> Option<u64> {
-        let Some(state) = &self.windows else {
-            return None;
-        };
-        let Some((&base, allocation)) = state.virtual_allocations.range(..=address).next_back()
-        else {
-            return None;
-        };
+        let state = self.windows.as_ref()?;
+        let (&base, allocation) = state.virtual_allocations.range(..=address).next_back()?;
         if address - base >= allocation.size {
             return None;
         }
@@ -139,20 +134,11 @@ impl Runner<'_> {
             return Ok(0);
         }
         if old != 0 && pointer != old {
-            let bytes = match self.bytes_at(old, Some(old_size.min(size) as usize)) {
-                Ok(bytes) => bytes,
-                Err(stop) => return Err(stop),
-            };
-            if let Err(stop) = self.store_bytes(pointer, &bytes) {
-                return Err(stop);
-            }
+            let bytes = self.bytes_at(old, Some(old_size.min(size) as usize))?;
+            self.store_bytes(pointer, &bytes)?;
         }
-        if flags & 8 != 0
-            && size > old_size
-            && let Err(stop) =
-                self.store_bytes(pointer + old_size, &vec![0; (size - old_size) as usize])
-        {
-            return Err(stop);
+        if flags & 8 != 0 && size > old_size {
+            self.store_bytes(pointer + old_size, &vec![0; (size - old_size) as usize])?;
         }
         if pointer != old {
             self.windows_state_mut().heap_blocks.remove(&old);
@@ -187,6 +173,43 @@ impl Runner<'_> {
         }
     }
 
+    /// `VirtualProtect` on memory the program did not allocate itself: a
+    /// section of its file, or the heap.
+    fn protect_image_or_heap(&mut self, args: &[u64]) -> Result<u64, Stop> {
+        let protection = args[2] as u32;
+        let permissions = access(protection)?;
+        let Some((start, end)) = page_range(args[0], args[1]) else {
+            return self.windows_failure(87);
+        };
+        if args[3] == 0 {
+            return self.windows_failure(998);
+        }
+        self.check_memory_range(args[3], 4, /* write */ true)?;
+        let section = self.program.image().section_at(args[0]);
+        let initial = section.map_or(0x04, |section| {
+            match (section.executable, section.read_only) {
+                (true, _) => 0x20,
+                (false, true) => 0x02,
+                (false, false) => 0x04,
+            }
+        });
+        let protections = &self.windows_state().protections;
+        let old = protections.get(&start).copied().unwrap_or(initial);
+        self.machine.store(args[3], old.into(), 4);
+        let memory = self.machine.strict_memory.as_mut().expect("strict memory");
+        if memory
+            .protect_pages(start, end - start, permissions)
+            .is_err()
+        {
+            return self.windows_failure(487);
+        }
+        let pages = (start..end).step_by(0x1000);
+        self.windows_state_mut()
+            .protections
+            .extend(pages.map(|page| (page, protection)));
+        Ok(1)
+    }
+
     pub(super) fn windows_virtual_memory(&mut self, name: &str, args: &[u64]) -> Result<u64, Stop> {
         if name == "VirtualAlloc" {
             return self.virtual_allocate(args);
@@ -195,40 +218,11 @@ impl Runner<'_> {
             return self.windows_failure(87);
         }
         let address = args[0];
-        // Run for what it leaves in memory, a program may write any of its
-        // sections: the change succeeds and reports what the section had.
         if name == "VirtualProtect"
-            && self.options.skip_calls
-            && let Some(section) = self.program.image.section_at(address)
-        {
-            let old: u32 = if section.executable {
-                0x20
-            } else if section.read_only {
-                0x02
-            } else {
-                0x04
-            };
-            if args[3] == 0 {
-                return self.windows_failure(998);
-            }
-            if let Err(stop) = self.check_memory_range(args[3], 4, /* write */ true) {
-                return Err(Stop::Error(format!(
-                    "VirtualProtect: invalid output pointer 0x{:x}: {stop:?}",
-                    args[3]
-                )));
-            }
-            for (offset, byte) in old.to_le_bytes().into_iter().enumerate() {
-                self.machine.memory.insert(args[3] + offset as u64, byte);
-            }
-            return Ok(1);
-        }
-        if name == "VirtualProtect"
-            && (self.program.image.section_at(address).is_some()
+            && (self.program.image().section_at(address).is_some()
                 || (self.heap_base..self.heap_base + HEAP_SIZE).contains(&address))
         {
-            return Err(Stop::Error(
-                "VirtualProtect on image sections or the heap is unsupported".to_owned(),
-            ));
+            return self.protect_image_or_heap(args);
         }
         let Some((&base, allocation)) = self
             .windows_state()
@@ -276,10 +270,7 @@ impl Runner<'_> {
         let last = ((end - base) / 0x1000) as usize;
         if name == "VirtualProtect" {
             let protection = args[2] as u32;
-            let permissions = match access(protection) {
-                Ok(access) => access,
-                Err(stop) => return Err(stop),
-            };
+            let permissions = access(protection)?;
             if allocation.pages[first..last].iter().any(Option::is_none) {
                 return self.windows_failure(487);
             }
@@ -298,9 +289,7 @@ impl Runner<'_> {
                     "VirtualProtect output in the changed region is unsupported".to_owned(),
                 ));
             }
-            if let Err(stop) = self.protect_virtual_pages(start, end - start, permissions) {
-                return Err(stop);
-            }
+            self.protect_virtual_pages(start, end - start, permissions)?;
             self.windows_state_mut()
                 .virtual_allocations
                 .get_mut(&base)
@@ -311,9 +300,7 @@ impl Runner<'_> {
                 self.machine.memory.insert(args[3] + offset as u64, byte);
             }
         } else {
-            if let Err(stop) = self.protect_virtual_pages(start, end - start, Access::None) {
-                return Err(stop);
-            }
+            self.protect_virtual_pages(start, end - start, Access::None)?;
             self.windows_state_mut()
                 .virtual_allocations
                 .get_mut(&base)
@@ -335,10 +322,7 @@ impl Runner<'_> {
             )));
         }
         let protection = args[3] as u32;
-        let permissions = match access(protection) {
-            Ok(access) => access,
-            Err(stop) => return Err(stop),
-        };
+        let permissions = access(protection)?;
         let reserve = flags & 0x2000 != 0 || args[0] == 0;
         let Some((start, end)) = page_range(args[0], args[1]) else {
             return self.windows_failure(87);
@@ -373,9 +357,7 @@ impl Runner<'_> {
                 }
                 start
             };
-            if let Err(stop) = self.protect_virtual_pages(base, size, Access::None) {
-                return Err(stop);
-            }
+            self.protect_virtual_pages(base, size, Access::None)?;
             self.windows_state_mut().virtual_allocations.insert(
                 base,
                 Allocation {
@@ -402,9 +384,7 @@ impl Runner<'_> {
         if flags & 0x1000 != 0 {
             let first = ((pointer - base) / 0x1000) as usize;
             let last = first + (size / 0x1000) as usize;
-            if let Err(stop) = self.protect_virtual_pages(pointer, size, permissions) {
-                return Err(stop);
-            }
+            self.protect_virtual_pages(pointer, size, permissions)?;
             // New reservations are zero-filled; decommit removes stored bytes.
             self.windows_state_mut()
                 .virtual_allocations

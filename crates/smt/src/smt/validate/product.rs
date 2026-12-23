@@ -1,23 +1,15 @@
 //! Checks a pass application as a whole, for rewrites a statement-by-statement
 //! comparison cannot justify. Both sides run block by block from entry states related
-//! by inferred invariants (Houdini); the rest goes to z3's Horn engine. Taken as given:
+//! by inferred invariants (Houdini); the rest goes to z3's Horn engine. What a proof takes on
+//! trust is recorded with it as an [`Assumption`]. The model itself has it that:
 //! - A callee changes registers and memory as a function of what the IR says it reads.
-//! - Callee summaries are right, and so is a narrower return type a pass gives the
-//!   function; [`Application::assumptions`] names those an application's check takes.
-//! - A call reads no argument in a register holding scratch it passes by, as
-//!   [`facts::scratch_reads`] finds it from the convention tables.
-//! - A callee of known arguments leaves the caller's frame alone above its stack
-//!   arguments when the original never uses a frame address as a value.
 //! - Bits from undefined values (`poison`) are not compared where a value leaves the
 //!   function, and an unmodeled operation is the same unknown function on both sides.
-//! - Nothing after a division by zero is compared, as on x86.
-//! - On 32-bit address architectures the stack pointer starts clear of zero and of the
-//!   top of the address space, aligned as the entry alignment says.
-//! - Memory holds the bytes in `constant_reads` on entry and after each call, and a store
-//!   leaves them as they are.
-//! - The frame lies outside the binary's `loaded` sections.
+//! - A function's callers see the result it returns, the registers in
+//!   [`Application::compared`] and memory.
 
 mod abstraction;
+mod assumption;
 mod block_sets;
 mod candidates;
 mod dead_stores;
@@ -61,6 +53,31 @@ pub struct Frames {
     pub after: Vec<Vec<Option<i64>>>,
 }
 
+/// Why a register is compared at a return.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compared {
+    /// The function does not give it back as it found it, though its convention has it do so.
+    Changed,
+    /// Whether the function gives it back is not followed.
+    Unfollowed,
+    /// A caller reads it as a further result.
+    Read,
+}
+
+/// A result of which the rewritten side returns fewer bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Narrowed {
+    /// The low bits the original returns.
+    pub bits: u32,
+    /// Whether a caller that reads more of the rewritten side's result finds it sign-extended.
+    pub signed: bool,
+    /// Whether the function's declaration gives it the rewritten side's type.
+    pub declared: bool,
+    /// The most low bits a caller in the binary reads; none without a caller that reads the
+    /// result.
+    pub read: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Application {
     pub site: &'static str,
@@ -73,8 +90,15 @@ pub struct Application {
     /// What the pass changed besides the blocks that the check takes as one fact of
     /// both sides.
     pub unmodeled: Option<&'static str>,
-    /// Whether the rewritten side's return type keeps fewer bits than the original's.
-    pub result_narrowed: bool,
+    /// How the rewritten side returns less than the original, where its type does.
+    pub narrowed: Option<Narrowed>,
+    /// The registers compared at each return, with the low bits compared.
+    pub compared: BTreeMap<u16, (u32, Compared)>,
+    /// Whether a side divides by a value that may be zero, where such a division faults.
+    pub faulting_division: bool,
+    /// Whether a register is taken to come back from a slot of the frame past a store or a
+    /// call that may reach it.
+    pub addressed_saves: bool,
     /// Whether the passes' own analysis finds the frame private where
     /// [`private_frame`] does not.
     pub frame_disputed: bool,
@@ -100,8 +124,8 @@ pub struct Application {
     pub convention: vlk_types::types::Convention,
     /// The stack pointer and what the function knows of it on entry.
     pub entry_alignment: Option<(u16, vlk_types::types::EntryAlignment)>,
-    /// The low bits of a returned value both sides' return types keep; none when
-    /// either returns nothing.
+    /// The low bits of the returned value the rewritten side's return type keeps; none when
+    /// it returns nothing.
     pub returned: Option<u32>,
     /// Callees the pass takes to return 32-bit values, as their summaries
     /// find them.
@@ -172,7 +196,10 @@ impl Application {
             before,
             after,
             unmodeled,
-            result_narrowed,
+            narrowed,
+            compared,
+            faulting_division,
+            addressed_saves,
             frame_disputed,
             landing_pads,
             narrow_stack,
@@ -206,7 +233,8 @@ impl Application {
         write!(
             hashing,
             "site {site:?}\nbefore {before:?}\nafter {after:?}\n\
-             unmodeled {unmodeled:?}\nresult_narrowed {result_narrowed:?}\n\
+             unmodeled {unmodeled:?}\nnarrowed {narrowed:?}\ncompared {compared:?}\nfaulting_division {faulting_division:?}\n\
+             addressed_saves {addressed_saves:?}\n\
              frame_disputed {frame_disputed:?}\nlanding_pads {landing_pads:?}\nnarrow_stack {narrow_stack:?}\n\
              big_endian {big_endian:?}\n\
              stack_entries {stack_entries:?}\nprivate_frame {private_frame:?}\n\
@@ -234,75 +262,14 @@ impl Application {
         hashing.0.finalize().into()
     }
 
-    /// The facts about callees and callers this application's check takes rather than
-    /// proves, each named for counting the proofs that rest on it.
-    #[must_use]
-    pub fn assumptions(&self) -> Vec<&'static str> {
-        let calls: Vec<&vlk_ir::ir::Stmt> = self
-            .before
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter(|stmt| matches!(stmt, vlk_ir::ir::Stmt::Call { .. }))
-            .collect();
-        let calling = |targets: &BTreeSet<u64>| {
-            calls.iter().any(|stmt| {
-                matches!(stmt, vlk_ir::ir::Stmt::Call { target: Some(target), .. }
-                    if targets.contains(target))
-            })
-        };
-        let mut assumptions = Vec::new();
-        if self.site == "passes::signature::standard_main" {
-            assumptions.push("main takes and returns what the C standard gives it");
+    /// What takes `alignment` for the stack pointer's on entry.
+    fn alignment_assumed(&self, alignment: vlk_types::types::EntryAlignment) -> Assumption {
+        let promised = self.convention.entry_alignment();
+        if promised.is_some_and(|promised| alignment.modulus > promised.modulus) {
+            Assumption::AnyAlignment
+        } else {
+            Assumption::AlignedStack
         }
-        if !self.variable_arguments().is_empty() {
-            assumptions.push("no variable argument lies in the list it is read through");
-        }
-        if let (Some((_, taken)), Some(promised)) =
-            (self.entry_alignment, self.convention.entry_alignment())
-            && taken.modulus > promised.modulus
-        {
-            assumptions.push(
-                "a function that rounds its stack pointer works the same from any alignment on entry",
-            );
-        }
-        if calling(&self.narrow_results) {
-            assumptions.push("a callee's summary: it returns a 32-bit value");
-        }
-        if calling(&self.without_result_address) {
-            assumptions.push("a callee's summary: it takes no result address");
-        }
-        if !self.scratch_reads.is_empty() {
-            assumptions.push("a call takes no argument in scratch it passes by");
-        }
-        if self.result_narrowed {
-            assumptions.push("the narrower return type keeps the whole result");
-        }
-        if !self.unset_on_entry.is_empty()
-            && self
-                .after
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .flat_map(vlk_ir::ir::Stmt::operands)
-                .any(|expr| side::undefined_count(expr) > 0)
-        {
-            assumptions.push("the declaration takes every argument the function reads");
-        }
-        if dead_stores::assumes_unaddressable_saves(self) {
-            assumptions.push(dead_stores::UNADDRESSABLE_SAVES);
-        }
-        assumptions.extend(dead_stores::assumed_unpassed(self));
-        if dead_stores::assumes_meaningless_scratch(self) {
-            assumptions.push(dead_stores::MEANINGLESS_SCRATCH);
-        }
-        if self.private_frame.is_some() && !calls.is_empty() {
-            assumptions.push("a callee writes the caller's frame only up to its stack arguments");
-        }
-        for assumption in self.first.iter().flat_map(|first| first.assumptions()) {
-            if !assumptions.contains(&assumption) {
-                assumptions.push(assumption);
-            }
-        }
-        assumptions
     }
 
     /// The value register `index` enters the function with, in terms of the
@@ -362,7 +329,22 @@ impl Application {
     /// The registers that recovering `va_arg` gives the rewritten side for the arguments it
     /// reads: those the original has nowhere.
     fn variable_arguments(&self) -> BTreeSet<u16> {
-        if self.site != "passes::va_list::recover" {
+        let reads = |blocks: &[Block]| {
+            blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .filter(|stmt| {
+                    matches!(
+                        &stmt.kind,
+                        vlk_ir::ir::StmtKind::Machine {
+                            instruction: vlk_ir::ir::MachineInstruction::VaArg(_),
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        if reads(&self.after) <= reads(&self.before) {
             return BTreeSet::new();
         }
         let assigned = |blocks: &[Block]| -> BTreeSet<u16> {
@@ -397,6 +379,14 @@ const NARROW_STACK: (u64, u64) = (
     (1 << 32) - vlk_ir::ir::memory::NARROW_FRAME as u64,
 );
 
+/// A verdict with what it rests on and what it took.
+pub struct Check {
+    pub verdict: Verdict,
+    /// What a proof takes on trust; of another verdict, what the last attempt took.
+    pub assumed: BTreeSet<Assumption>,
+    pub stats: Stats,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// The rewritten function does what the original did.
@@ -405,10 +395,31 @@ pub enum Verdict {
     /// that breaks it. Either the pass changed what the function does, or
     /// it relies on a fact the invariants cannot express.
     NotProved { what: String, state: String },
+    /// A state that breaks an obligation, of a kind the check may find where the rewritten
+    /// function does what the original did, for `reason`.
+    Unsure {
+        reason: &'static str,
+        what: String,
+        state: String,
+    },
     /// The application has something the check does not model.
     Unchecked(&'static str),
     /// The solver gave up on an obligation.
     Unknown { what: String, reason: String },
+}
+
+impl Verdict {
+    /// A refutation as one the check may find of a right rewrite too.
+    fn unsure(self, reason: &'static str) -> Self {
+        match self {
+            Self::NotProved { what, state } => Self::Unsure {
+                reason,
+                what,
+                state,
+            },
+            verdict => verdict,
+        }
+    }
 }
 
 /// Equations between an expression of the original function, evaluated by
@@ -441,8 +452,9 @@ pub fn private_frame(
     facts::frame_private(blocks, landing_pads, sp).then_some(sp)
 }
 
+pub use assumption::Assumption;
 pub use block_sets::paired;
-pub use dead_stores::thinned;
+pub use dead_stores::{separable, thinned};
 pub use facts::scratch_reads;
 
 /// An application the time runs out on is undecided unless proved or refuted by then: a
@@ -455,19 +467,20 @@ pub fn check_measured(
     bounded_rlimit: u64,
     seconds: Option<u64>,
     replies: Option<&std::sync::Arc<dyn super::Replies>>,
-) -> (Verdict, Stats) {
+) -> Check {
     let deadline =
         seconds.map(|seconds| std::time::Instant::now() + std::time::Duration::from_secs(seconds));
     let Some(mut solver) =
         Solver::start_until(deadline).map(|solver| solver.keeping(replies.cloned()))
     else {
-        return (
-            Verdict::Unknown {
+        return Check {
+            verdict: Verdict::Unknown {
                 what: String::new(),
                 reason: "z3 unavailable".to_owned(),
             },
-            Stats::default(),
-        );
+            assumed: BTreeSet::new(),
+            stats: Stats::default(),
+        };
     };
     let verdict = match check_with(application, &mut solver, rlimit, bounded_rlimit) {
         Verdict::Unknown { what, .. } if solver.expired() => Verdict::Unknown {
@@ -476,7 +489,11 @@ pub fn check_measured(
         },
         verdict => verdict,
     };
-    (verdict, std::mem::take(&mut solver.stats))
+    Check {
+        verdict,
+        assumed: std::mem::take(&mut solver.assumed),
+        stats: std::mem::take(&mut solver.stats),
+    }
 }
 
 fn check_with(
@@ -492,14 +509,84 @@ fn check_with(
     let ordered = stores_in_order(application);
     let application = ordered.as_ref().unwrap_or(application);
     let verdict = crate::smt::with_constant_reads(&application.constant_reads, || {
-        check_reading(application, solver, rlimit, bounded_rlimit)
+        check_result(application, solver, rlimit, bounded_rlimit)
     });
-    // A pass may rely on a frame its own analysis finds private; the check takes that
-    // from none but its own, so it leaves such an application to be looked at.
-    if application.frame_disputed && matches!(verdict, Verdict::NotProved { .. }) {
-        return Verdict::Unchecked("only the passes' own analysis finds the frame private");
+    // A pass may rely on a frame its own analysis finds private, which the check takes from
+    // none but its own.
+    if application.frame_disputed {
+        return verdict.unsure("only the passes' own analysis finds the frame private");
     }
     verdict
+}
+
+/// A result the rewritten side returns less of is compared as far as that goes, and then
+/// whole, as a caller that reads more finds it extended. Where it differs there, the
+/// declaration or what the callers read says whether that part counts.
+fn check_result(
+    application: &Application,
+    solver: &mut Solver,
+    rlimit: u64,
+    bounded_rlimit: u64,
+) -> Verdict {
+    let verdict = check_reading(application, solver, rlimit, bounded_rlimit);
+    let Some(narrowed) = application.narrowed else {
+        return verdict;
+    };
+    if verdict != Verdict::Proved || narrowed.declared {
+        return verdict;
+    }
+    let read_past = narrowed
+        .read
+        .filter(|read| *read > application.returned.unwrap_or(0));
+    if let Some(kept) = application.returned {
+        let assumed = std::mem::take(&mut solver.assumed);
+        let whole = extended_result(application, kept, narrowed);
+        let verdict = check_reading(&whole, solver, rlimit / 10, bounded_rlimit / 10);
+        if verdict == Verdict::Proved || read_past.is_some() {
+            return verdict;
+        }
+        solver.assumed = assumed;
+    } else if let Some(read) = read_past {
+        return Verdict::NotProved {
+            what: format!("the {read} bits of the result that a caller reads"),
+            state: String::new(),
+        };
+    } else if run::returns_leftover(application) {
+        solver.assumed.insert(Assumption::MeaninglessScratch);
+        return verdict;
+    }
+    solver.assumed.insert(match narrowed.read {
+        Some(_) => Assumption::UnreadResult,
+        None => Assumption::UnseenCallers,
+    });
+    verdict
+}
+
+/// `application` with each value the rewritten side returns as a caller finds it that reads
+/// all the original returns.
+fn extended_result(application: &Application, kept: u32, narrowed: Narrowed) -> Application {
+    let mut whole = application.clone();
+    let stmts = whole.after.iter_mut().flat_map(|block| &mut block.stmts);
+    for stmt in stmts {
+        if let vlk_ir::ir::StmtKind::Ret { value, .. } = &mut stmt.kind {
+            let returned = std::mem::replace(value, Expr::Const(0));
+            *value = if narrowed.signed {
+                Expr::SignExtend {
+                    value: Box::new(returned),
+                    width: kept as u8,
+                }
+            } else {
+                Expr::Bin {
+                    op: vlk_ir::ir::BinOp::And,
+                    lhs: Box::new(returned),
+                    rhs: Box::new(Expr::Const(vlk_ir::ir::semantics::mask(kept))),
+                }
+            };
+        }
+    }
+    whole.returned = Some(narrowed.bits);
+    whole.narrowed = None;
+    whole
 }
 
 fn check_reading(
@@ -511,9 +598,10 @@ fn check_reading(
     if let Some(reason) = application.unmodeled {
         return Verdict::Unchecked(reason);
     }
+    let mut trusted = BTreeSet::new();
     if let Some(first) = &application.first {
         match dead_stores::check(first) {
-            Some(Ok(())) => {}
+            Some(Ok(assumed)) => trusted = assumed,
             Some(Err(reason)) => return Verdict::Unchecked(reason),
             None => {
                 return Verdict::Unchecked(
@@ -525,17 +613,25 @@ fn check_reading(
     // What the walk over removed stores does not show is for the solver, which keeps each
     // side's private frame apart where it can; where it cannot either, the walk says why.
     let walked = dead_stores::check(application);
-    if let Some(Ok(())) = walked {
+    if let Some(Ok(assumed)) = walked {
+        trusted.extend(assumed);
+        solver.assumed = trusted;
         return Verdict::Proved;
     }
     let assigned = undefined::assigned(application);
     let read = assigned.as_ref().unwrap_or(application);
-    let verdict = match solved(read, solver, rlimit, bounded_rlimit) {
-        // The rewrite may have chosen a value for the undefined one, which the
-        // comparison does not follow.
-        Verdict::NotProved { .. } if assigned.is_some() => Verdict::Unchecked(undefined::HANDED_ON),
-        verdict => verdict,
-    };
+    let mut verdict = solved(read, solver, rlimit, bounded_rlimit);
+    solver.assumed.extend(trusted);
+    // The rewrite may have chosen a value for the undefined one, which the comparison does
+    // not follow.
+    if undefined::handed_on(&application.before) {
+        verdict = verdict.unsure(undefined::HANDED_ON);
+    }
+    if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::UNFOLLOWED_RETURN))
+    {
+        verdict =
+            verdict.unsure("the walk does not follow whether the function gives a register back");
+    }
     match (verdict, walked) {
         (Verdict::Unchecked(_), Some(Err(reason))) => Verdict::Unchecked(reason),
         (verdict, _) => verdict,
@@ -646,6 +742,7 @@ fn proved_by(
         .find(|&known| (known as u8).to_string() == model)?
         .of(application)?;
     let mut product = Product::new(&application).ok()?;
+    solver.assumed = product.trusted(&application);
     let blocks = product.runs.len();
     let (mut hinted, found) = hints::read(equations, &product.candidates, blocks)?;
     // Those not found may be of the candidates left out at first.
@@ -693,7 +790,7 @@ fn check_each_model(
             && what.ends_with(slots::UNSEEN_STACK_READ)
         {
             let reason = "a callee of unknown arguments may read the frame as stack arguments";
-            return (Verdict::Unchecked(reason), Model::Separated);
+            return (again.unsure(reason), Model::Separated);
         }
         if !matches!(again, Verdict::Unchecked(_)) || matches!(verdict, Verdict::Unchecked(_)) {
             return (again, Model::Separated);
@@ -731,6 +828,7 @@ fn check_model(
         Ok(product) => product,
         Err(reason) => return Verdict::Unchecked(reason),
     };
+    solver.assumed = product.trusted(application);
     solver.stats.blocks = product.runs.len();
     solver.stats.candidates = product.candidates.len();
 
@@ -811,6 +909,20 @@ fn check_model(
         },
         Reply::Unsat | Reply::Unknown(_) => failed,
     }
+}
+
+/// How many loads each block makes.
+fn loads(blocks: &[Block]) -> Vec<usize> {
+    fn within(expr: &Expr) -> usize {
+        let children = vlk_ir::ir::visit::children(expr);
+        usize::from(matches!(expr, Expr::Load { .. }))
+            + children.into_iter().map(within).sum::<usize>()
+    }
+    let operands = |stmt: &vlk_ir::ir::Stmt| stmt.operands().into_iter().map(within).sum::<usize>();
+    blocks
+        .iter()
+        .map(|block| block.stmts.iter().map(operands).sum())
+        .collect()
 }
 
 /// Both sides of every block, run from the entry states, with the
@@ -918,7 +1030,11 @@ impl Product {
             })
             .collect();
         registers.extend(masked.iter().map(|&register| poison::of(register)));
-        let left = left_on_entry(before, &application.unset_on_entry);
+        let left = left_on_entry(
+            before,
+            &application.landing_pads,
+            &application.unset_on_entry,
+        );
         // The blocks' edges, which the candidates each keeps follow from.
         let none = vec![BTreeSet::new(); before.len()];
         let runs = (0..before.len())
@@ -981,6 +1097,29 @@ impl Product {
             runnable: samples::runnable(application),
             followed,
         })
+    }
+
+    /// What the blocks' runs and the application take on trust.
+    fn trusted(&self, application: &Application) -> BTreeSet<Assumption> {
+        let mut assumed = self.start.0.assumed.clone();
+        for (run, _) in self
+            .runs
+            .iter()
+            .zip(&self.reached)
+            .filter(|(_, reached)| **reached)
+        {
+            assumed.extend(&run.script.assumed);
+        }
+        if application.faulting_division {
+            assumed.insert(Assumption::FaultingDivision);
+        }
+        if !application.constant_reads.is_empty() {
+            assumed.insert(Assumption::ConstantData);
+        }
+        if loads(&application.before) != loads(&application.after) {
+            assumed.insert(Assumption::PlainLoads);
+        }
+        assumed
     }
 
     fn proof(&self) -> String {
@@ -1421,10 +1560,6 @@ fn declared(query: &str) -> Vec<&str> {
         .collect()
 }
 
-fn has_load(expr: &Expr) -> bool {
-    matches!(expr, Expr::Load { .. }) || vlk_ir::ir::visit::children(expr).into_iter().any(has_load)
-}
-
 impl Product {
     /// The symbols each side reads registers as that `invariant` makes equal across the
     /// two sides, with the undefined-bit masks: registers equal through a chain of its
@@ -1499,7 +1634,7 @@ impl Product {
             };
             let mut read = BTreeSet::new();
             super::registers_read(value, &mut read);
-            let alike = !has_load(value)
+            let alike = !vlk_ir::ir::visit::reads_memory(value)
                 && read.iter().all(|&register| {
                     class.contains_key(&(0, register))
                         && class.get(&(0, register)) == class.get(&(1, register))

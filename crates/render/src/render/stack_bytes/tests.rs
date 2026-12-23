@@ -27,10 +27,7 @@ fn function(stmts: Vec<Stmt>) -> FunctionIr {
 
 #[test]
 fn stack_parameter_names_avoid_c_keywords_and_existing_suffixes() {
-    let mut ir = function(vec![Stmt::Ret {
-        value: load(4, 8),
-        at: None,
-    }]);
+    let mut ir = function(vec![Stmt::ret(load(4, 8))]);
     ir.name = Some("stack_keyword".to_owned());
     ir.stack_params[0].name = "constexpr".to_owned();
     ir.stack_params[1].name = "constexpr_2".to_owned();
@@ -40,10 +37,7 @@ fn stack_parameter_names_avoid_c_keywords_and_existing_suffixes() {
 
 #[test]
 fn the_arguments_area_is_declared_where_its_start_is_set() {
-    let mut ir = function(vec![Stmt::Ret {
-        value: load(4, 8),
-        at: None,
-    }]);
+    let mut ir = function(vec![Stmt::ret(load(4, 8))]);
     ir.name = Some("crossing".to_owned());
     let code = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
     assert!(code.contains("unsigned char incoming_bytes[0x"), "{code}");

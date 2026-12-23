@@ -1,4 +1,4 @@
-use vlk_ir::ir::{Expr, Stmt};
+use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 use crate::lift::Summaries;
@@ -7,9 +7,13 @@ use crate::lift::Summaries;
 /// write of it is a constant.
 fn left_in(stmts: &[Stmt], register: u16) -> Option<u64> {
     stmts.iter().fold(None, |held, stmt| match stmt {
-        Stmt::Assign {
-            dest,
-            value: Expr::Const(value),
+        Stmt {
+            kind:
+                StmtKind::Assign {
+                    dest,
+                    value: Expr::Const(value),
+                    ..
+                },
             ..
         } if dest.index == register => Some(*value),
         other if vlk_ir::ir::visit::statement_writes_register(other, register) => None,
@@ -33,21 +37,28 @@ pub(in crate::lift) fn split_shared_calls(
         let ends = matches!(
             shared.stmts.last(),
             Some(
-                Stmt::Br {
-                    target: Some(_),
+                Stmt {
+                    kind: StmtKind::Br { .. },
                     ..
-                } | Stmt::Ret { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. }
+                } | Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                }
             )
         );
         // The first call of the block whose format the block does not set.
         let call = shared.stmts.iter().enumerate().find_map(|(at, stmt)| {
-            let Stmt::Call {
+            let StmtKind::Call(Call {
                 target: Some(target),
                 convention: convention @ (Convention::O32 | Convention::N64),
                 ..
-            } = stmt
+            }) = &stmt.kind
             else {
                 return None;
             };
@@ -65,7 +76,7 @@ pub(in crate::lift) fn split_shared_calls(
             continue;
         };
         let start = shared.start;
-        let jumps_here = |block: &vlk_ir::ir::Block| matches!(block.stmts.last(), Some(Stmt::Br { target: Some(target), .. }) if *target == start);
+        let jumps_here = |block: &vlk_ir::ir::Block| matches!(block.stmts.last(), Some(Stmt { kind: StmtKind::Br { target, .. }, .. }) if *target == start);
         let setting: Vec<(usize, u64)> = blocks
             .iter()
             .enumerate()
@@ -85,25 +96,35 @@ pub(in crate::lift) fn split_shared_calls(
         let falls_in = !matches!(
             blocks[index - 1].stmts.last(),
             Some(
-                Stmt::Br { .. }
-                    | Stmt::Ret { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::Switch { .. }
+                Stmt {
+                    kind: StmtKind::Br { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Switch { .. },
+                    ..
+                }
             )
         );
         let reached = falls_in
             || kept.contains(&start)
             || blocks.iter().any(|block| {
-                block.stmts.iter().any(|stmt| match stmt {
-                    Stmt::Br {
-                        target: Some(target),
-                        ..
-                    }
-                    | Stmt::Brif { target, .. }
-                    | Stmt::BrifFlags { target, .. } => *target == start,
-                    Stmt::Switch { cases, default, .. } => {
+                block.stmts.iter().any(|stmt| match &stmt.kind {
+                    StmtKind::Br { target, .. }
+                    | StmtKind::Brif { target, .. }
+                    | StmtKind::BrifFlags { target, .. } => *target == start,
+                    StmtKind::Switch { cases, default, .. } => {
                         cases.iter().any(|(_, target)| *target == start) || *default == Some(start)
                     }
                     _ => false,
@@ -122,8 +143,9 @@ mod tests {
     use rustc_hash::FxHashSet;
 
     use vlk_base::target::Isa;
-    use vlk_ir::ir::{Block, Cond, Expr, RegRef, Stmt};
-    use vlk_loader::loader::{Image, Summary};
+    use vlk_ir::ir::{Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
+    use vlk_loader::loader::Image;
+    use vlk_program::program::Summary;
     use vlk_types::types::{CallKind, Convention};
 
     const START: u64 = 0x1000;
@@ -142,41 +164,36 @@ mod tests {
     }
 
     fn set(value: u64) -> Stmt {
-        Stmt::Assign {
-            dest: RegRef {
+        Stmt::assign(
+            RegRef {
                 index: Convention::O32.arguments()[0],
                 width: 64,
             },
-            value: Expr::Const(value),
-            at: None,
-        }
+            Expr::Const(value),
+        )
     }
 
     fn jump(target: u64) -> Stmt {
-        Stmt::Br {
-            target: Some(target),
-            at: None,
-        }
+        Stmt::branch(target)
     }
 
     fn returns() -> Stmt {
-        Stmt::Ret {
-            value: Expr::reg(vlk_arch::arch::RETURN, 32),
-            at: None,
-        }
+        Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 32))
     }
 
-    fn blocks(image: &Image, first: u64, second: u64) -> Vec<Block> {
-        let call = crate::lift::call(CallKind::Invoke, image, &summaries, Some(CALLEE), 0);
+    fn blocks(program: &vlk_program::program::Program, first: u64, second: u64) -> Vec<Block> {
+        let call = crate::lift::call(CallKind::Invoke, program, &summaries, Some(CALLEE), 0);
         vec![
             Block {
                 start: 0x100,
-                stmts: vec![Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(9, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x120,
+                stmts: vec![Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(9, 64),
+                        rhs: Expr::Const(0),
+                        target: 0x120,
+                    },
                 }],
             },
             Block {
@@ -202,10 +219,10 @@ mod tests {
         block
             .stmts
             .iter()
-            .find_map(|stmt| match stmt {
-                Stmt::Call {
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Call(Call {
                     args: Some(args), ..
-                } => Some(args.len()),
+                }) => Some(args.len()),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{block:?}"))
@@ -213,36 +230,42 @@ mod tests {
 
     #[test]
     fn a_call_two_formats_reach_is_made_once_for_each() {
-        let image = image();
-        let mut split = blocks(&image, START, START + 5);
+        let program = vlk_program::program::Program::new(image());
+        let mut split = blocks(&program, START, START + 5);
         super::split_shared_calls(&summaries, &FxHashSet::default(), &mut split);
-        count(&image, &mut split);
+        count(program.image(), &mut split);
         assert_eq!(
             split.iter().map(|block| block.start).collect::<Vec<_>>(),
             [0x100, 0x110, 0x120]
         );
-        assert!(matches!(split[1].stmts.last(), Some(Stmt::Ret { .. })));
+        assert!(matches!(
+            split[1].stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        ));
         assert_eq!(arguments(&split[1]), 1);
         assert_eq!(arguments(&split[2]), 3);
     }
 
     #[test]
     fn a_shared_call_stays_where_copying_would_not_help() {
-        let image = image();
-        let same = blocks(&image, START, START);
+        let program = vlk_program::program::Program::new(image());
+        let same = blocks(&program, START, START);
         let mut split = same.clone();
         super::split_shared_calls(&summaries, &FxHashSet::default(), &mut split);
-        count(&image, &mut split);
+        count(program.image(), &mut split);
         assert_eq!(split.len(), same.len());
         // A block reached in a way the statements do not show is kept
         // beside its copies.
-        let mut split = blocks(&image, START, START + 5);
+        let mut split = blocks(&program, START, START + 5);
         super::split_shared_calls(&summaries, &FxHashSet::from_iter([0x130]), &mut split);
-        count(&image, &mut split);
+        count(program.image(), &mut split);
         assert_eq!(split.len(), 4);
         assert_eq!(arguments(&split[1]), 1);
         // A block that sets the format itself is not shared in that sense.
-        let mut own = blocks(&image, START, START + 5);
+        let mut own = blocks(&program, START, START + 5);
         own[3].stmts.insert(0, set(START));
         let before = own.len();
         super::split_shared_calls(&summaries, &FxHashSet::default(), &mut own);

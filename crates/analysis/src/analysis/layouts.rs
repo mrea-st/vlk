@@ -9,7 +9,7 @@ pub fn usable(ir: &FunctionIr, definition: &Definition, name: &str) -> bool {
         || definition.size > i64::MAX as u64
         || !alignment.is_power_of_two()
         || !definition.size.is_multiple_of(alignment)
-        || definition.compatible_profiles.is_empty()
+        || definition.compatible_with.is_empty()
     {
         return false;
     }
@@ -62,19 +62,19 @@ pub fn usable(ir: &FunctionIr, definition: &Definition, name: &str) -> bool {
             || field.width != width
             || alignment < width
             || field.offset < 0
-            || field.offset as u64 != end
-            || !end.is_multiple_of(width)
+            // Padding the member's alignment makes may be left undeclared.
+            || field.offset as u64 != end.next_multiple_of(width)
             || !definition.fields.contains(&field.name)
         {
             return false;
         }
-        let Some(next) = end.checked_add(width) else {
+        let Some(next) = (field.offset as u64).checked_add(width) else {
             return false;
         };
         end = next;
         named += 1;
     }
-    named > 0 && named == fields.len() && end == definition.size
+    named > 0 && named == fields.len() && end.next_multiple_of(alignment) == definition.size
 }
 
 /// A scalar a structure or union holds at some depth: its access path
@@ -161,8 +161,7 @@ fn scalar_width(ty: &CType) -> Option<u8> {
     if let Some(precision) = ty.precision() {
         return Some(precision.bits() / 8);
     }
-    if matches!(ty, CType::Named(name) if name.split_whitespace().any(|word| matches!(word, "bool" | "_Bool")))
-    {
+    if ty.is_bool() {
         return None;
     }
     ty.integer()

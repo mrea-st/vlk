@@ -6,12 +6,14 @@ use std::collections::BTreeMap;
 
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::va_list::{Arg, Descriptor, Start};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, MachineInstruction, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CType, Convention};
 
 mod addressed;
 mod passed;
 mod region;
+
+pub(crate) use passed::with_frame_addresses;
 
 const TOP: u16 = u16::MAX;
 const STACK: u16 = u16::MAX - 1;
@@ -371,7 +373,7 @@ impl State {
     /// list's statements computed, without reading memory or the stack
     /// pointer.
     fn independent(&self, stmt: &Stmt, list: &List, opaque: &FxHashSet<u16>) -> bool {
-        let Stmt::Assign { dest, value, .. } = stmt else {
+        let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             return false;
         };
         let reads = vlk_ir::ir::visit::statement_reads(stmt);
@@ -394,16 +396,16 @@ impl State {
         stack: &Expr,
     ) -> Option<usize> {
         for (position, stmt) in ir.blocks[block].stmts.iter().enumerate().skip(stop) {
-            if let Stmt::Store {
+            if let StmtKind::Store {
                 addr, value, width, ..
-            } = stmt
+            } = &stmt.kind
                 && slot(addr, list.sp) == Some(list.stack())
             {
                 let next = self.eval(value, list, None)?;
                 return (*width == list.layout.descriptor().pointer && next == *stack)
                     .then_some(position);
             }
-            if matches!(stmt, Stmt::Store { addr, .. } if slot(addr, list.sp).is_none())
+            if matches!(&stmt.kind, StmtKind::Store { addr, .. } if slot(addr, list.sp).is_none())
                 || position > stop
                     && stmt
                         .operands()
@@ -616,7 +618,7 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
         (Isa::AArch64, Convention::Aapcs64, Some(Format::Elf | Format::Raw)) if !ir.big_endian => {
             Layout::Aapcs64
         }
-        (Isa::AArch64, Convention::Aapcs64, Some(Format::MachO)) if !ir.big_endian => {
+        (Isa::AArch64, Convention::AppleArm64, _) if !ir.big_endian => {
             Layout::Stack { start: 0, word: 8 }
         }
         (Isa::PowerPc, Convention::PowerPc, _) if ir.big_endian => Layout::PowerPc,
@@ -673,25 +675,20 @@ fn recover_reads(ir: &mut FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opti
     let guarded =
         crate::analysis::variadic::register_saves(&candidate).is_some_and(|saves| saves.guard);
     let init_blocks = if guarded { 3 } else { 1 };
-    let predecessors = vlk_ir::ir::cfg::predecessor_counts(&candidate);
-    if predecessors
-        .get(&candidate.blocks[0].start)
-        .copied()
-        .unwrap_or(0)
-        != 0
-    {
+    let cfg = vlk_ir::ir::cfg::Cfg::of(&candidate);
+    if !cfg.predecessors[0].is_empty() {
         return None;
     }
-    if init_blocks == 3
-        && ({
-            let successors = vlk_ir::ir::cfg::all_successors(&candidate);
-            let mut edges = successors[0].clone();
-            edges.sort_unstable();
-            edges != vec![1, 2] || successors[1] != vec![2]
-        } || predecessors.get(&candidate.blocks[1].start) != Some(&1)
-            || predecessors.get(&candidate.blocks[2].start) != Some(&2))
-    {
-        return None;
+    if init_blocks == 3 {
+        let mut first = cfg.successors[0].clone();
+        first.sort_unstable();
+        if first != [1, 2]
+            || cfg.successors[1] != [2]
+            || cfg.predecessors[1].len() != 1
+            || cfg.predecessors[2].len() != 2
+        {
+            return None;
+        }
     }
     let mut candidates = vec![candidate];
     if init_blocks == 1 && matches!(layout, Layout::Stack { .. } | Layout::Pointer { .. }) {
@@ -795,8 +792,8 @@ fn recover_reads(ir: &mut FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opti
                     .into_iter()
                     .flat_map(|saves| &saves.stores)
                     .filter_map(|(block, position)| {
-                        match &candidate.blocks[*block].stmts[*position] {
-                            Stmt::Store { addr, width, .. } => {
+                        match &candidate.blocks[*block].stmts[*position].kind {
+                            StmtKind::Store { addr, width, .. } => {
                                 slot(addr, sp).map(|offset| (offset, *width))
                             }
                             _ => None,
@@ -815,8 +812,8 @@ fn recover_reads(ir: &mut FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opti
                         .blocks
                         .iter()
                         .flat_map(|block| &block.stmts)
-                        .filter_map(|stmt| match stmt {
-                            Stmt::Store { value, .. } | Stmt::Assign { value, .. } => {
+                        .filter_map(|stmt| match &stmt.kind {
+                            StmtKind::Store { value, .. } | StmtKind::Assign { value, .. } => {
                                 slot(value, sp)
                                     .filter(|at| *at >= incoming)
                                     .map(|at| (at, 1))
@@ -895,8 +892,8 @@ fn read_registers_from_saves(
     let saves_register = |stmt: &Stmt| {
         saves.iter().position(|save| {
             matches!((save, stmt), (
-                Stmt::Store { addr: to, value: Expr::Reg { index: saved, .. }, .. },
-                Stmt::Store { addr, value: Expr::Reg { index, width: bits }, width, .. },
+                Stmt { kind: StmtKind::Store { addr: to, value: Expr::Reg { index: saved, .. }, .. }, .. },
+                Stmt { kind: StmtKind::Store { addr, value: Expr::Reg { index, width: bits }, width, .. }, .. },
             ) if *width == word
                 && *bits >= 8 * word
                 && index == saved
@@ -929,7 +926,7 @@ fn read_registers_from_saves(
         .flat_map(|block| &block.stmts)
         .any(|stmt| {
             if whole {
-                matches!(stmt, Stmt::Store { addr, .. }
+                matches!(&stmt.kind, StmtKind::Store { addr, .. }
                     if references_ranges(addr, sp, &slots))
             } else {
                 stmt.operands().into_iter().any(|expr| {
@@ -957,18 +954,17 @@ fn read_registers_from_saves(
     for (register, (at, _)) in registers[..read].iter().zip(slots) {
         let width = if bits[register] >> 32 == 0 { 4 } else { word };
         let value = fresh_register(used)?;
-        entry.push(Stmt::Assign {
-            dest: RegRef {
+        entry.push(Stmt::assign(
+            RegRef {
                 index: value,
                 width: 64,
             },
-            value: Expr::Load {
+            Expr::Load {
                 addr: Box::new(address(sp, at + padding(size, width, ir.big_endian))),
                 width,
                 signed: false,
             },
-            at: None,
-        });
+        ));
         values.push((*register, value));
     }
     for stmt in rest.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
@@ -984,7 +980,7 @@ fn read_registers_from_saves(
 /// it.
 fn read_after_write(ir: &FunctionIr, registers: &[u16]) -> bool {
     let mut written: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.blocks.len()];
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     let mut pending: Vec<usize> = (0..ir.blocks.len()).collect();
     while let Some(block) = pending.pop() {
         let mut now = written[block].clone();
@@ -1075,16 +1071,18 @@ fn split_setups(
     let first = layout.incoming(ir.params.len() as i64);
     let stmts = &ir.blocks[0].stmts;
     let initial = |stmt: &Stmt, at: i64| {
-        matches!(stmt, Stmt::Store { addr, value, width, .. }
+        matches!(&stmt.kind, StmtKind::Store { addr, value, width, .. }
             if *width == pointer && slot(addr, sp) == Some(at) && slot(value, sp) == Some(first))
     };
     let Some(from) = stmts.iter().position(|stmt| match stmt {
-        Stmt::Assign { value, .. } => {
-            slot(value, sp).is_none() && mentions_arguments(value, first, sp)
-        }
-        Stmt::Store { value, .. } => {
-            slot(value, sp) != Some(first) && mentions_arguments(value, first, sp)
-        }
+        Stmt {
+            kind: StmtKind::Assign { value, .. },
+            ..
+        } => slot(value, sp).is_none() && mentions_arguments(value, first, sp),
+        Stmt {
+            kind: StmtKind::Store { value, .. },
+            ..
+        } => slot(value, sp) != Some(first) && mentions_arguments(value, first, sp),
         stmt => stmt
             .operands()
             .into_iter()
@@ -1098,8 +1096,8 @@ fn split_setups(
     };
     let mut slots: Vec<i64> = stmts[from..]
         .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::Store { addr, width, .. } if *width == pointer => {
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Store { addr, width, .. } if *width == pointer => {
                 slot(addr, sp).filter(|at| *at <= -i64::from(pointer))
             }
             _ => None,
@@ -1110,7 +1108,7 @@ fn split_setups(
     let mut found = Vec::new();
     for at in slots {
         let set = stmts[..from].iter().rev().find(|stmt| {
-            matches!(stmt, Stmt::Store { addr, width, .. }
+            matches!(&stmt.kind, StmtKind::Store { addr, width, .. }
             if slot(addr, sp).is_none_or(|start| {
                 start < at + i64::from(pointer) && start + i64::from(*width) > at
             }))
@@ -1147,9 +1145,14 @@ fn split_setups(
         .stmts
         .iter()
         .position(|stmt| match stmt {
-            Stmt::Assign { value, .. } | Stmt::Store { value, .. } => {
-                slot(value, sp).is_none() && mentions_arguments(value, first, sp)
+            Stmt {
+                kind: StmtKind::Assign { value, .. },
+                ..
             }
+            | Stmt {
+                kind: StmtKind::Store { value, .. },
+                ..
+            } => slot(value, sp).is_none() && mentions_arguments(value, first, sp),
             stmt => stmt
                 .operands()
                 .into_iter()
@@ -1164,9 +1167,9 @@ fn split_setups(
         let mut split = whole.clone();
         let mut rest = split.blocks[0].stmts.split_off(from);
         for (position, argument) in &order.passed {
-            if let Stmt::Call {
+            if let StmtKind::Call(Call {
                 args: Some(args), ..
-            } = &mut rest[position - from]
+            }) = &mut rest[position - from].kind
             {
                 args[*argument] = Expr::Load {
                     addr: Box::new(address(sp, at)),
@@ -1195,12 +1198,7 @@ fn split_setups(
 }
 
 fn set_slot(at: i64, value: Expr, width: u8, sp: u16) -> Stmt {
-    Stmt::Store {
-        addr: address(sp, at),
-        value,
-        width,
-        at: None,
-    }
+    Stmt::store(address(sp, at), value, width)
 }
 
 /// Reads each argument that `stmts`, a block, loads more than once into a
@@ -1238,9 +1236,9 @@ fn read_arguments_once(stmts: &mut Vec<Stmt>, first: i64, sp: u16, used: &mut Fx
         let again = found.into_iter().cloned().find_map(|load| {
             let end = stmts[position..]
                 .iter()
-                .position(|stmt| match stmt {
-                    Stmt::Store { addr, .. } => slot(addr, sp).is_none_or(|at| at >= first),
-                    Stmt::Assign { .. } => false,
+                .position(|stmt| match &stmt.kind {
+                    StmtKind::Store { addr, .. } => slot(addr, sp).is_none_or(|at| at >= first),
+                    StmtKind::Assign { .. } => false,
                     _ => true,
                 })
                 .map_or(stmts.len(), |end| position + end + 1);
@@ -1259,14 +1257,13 @@ fn read_arguments_once(stmts: &mut Vec<Stmt>, first: i64, sp: u16, used: &mut Fx
             }
             stmts.insert(
                 position,
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: register,
                         width: 64,
                     },
-                    value: load,
-                    at: None,
-                },
+                    load,
+                ),
             );
         }
         position += 1;
@@ -1325,13 +1322,21 @@ fn reads_in_order(
             match stmt {
                 // A variable that keeps the address, which goes when nothing
                 // reads it.
-                Stmt::Assign { value, .. } if slot(value, sp).is_some() => {}
-                Stmt::Store { addr, value, .. }
-                    if slot(addr, sp).is_some_and(|at| at < first) && slot(value, sp).is_some() => {
-                }
-                Stmt::Call {
-                    args: Some(args),
-                    through,
+                Stmt {
+                    kind: StmtKind::Assign { value, .. },
+                    ..
+                } if slot(value, sp).is_some() => {}
+                Stmt {
+                    kind: StmtKind::Store { addr, value, .. },
+                    ..
+                } if slot(addr, sp).is_some_and(|at| at < first) && slot(value, sp).is_some() => {}
+                Stmt {
+                    kind:
+                        StmtKind::Call(Call {
+                            args: Some(args),
+                            through,
+                            ..
+                        }),
                     ..
                 } => {
                     for (argument, expr) in args.iter().enumerate() {
@@ -1414,18 +1419,17 @@ fn read_arguments_from(
     }
     ir.blocks[1].stmts.insert(
         0,
-        Stmt::Assign {
-            dest: RegRef {
+        Stmt::assign(
+            RegRef {
                 index: list,
                 width: 64,
             },
-            value: Expr::Load {
+            Expr::Load {
                 addr: Box::new(address(sp, at)),
                 width: pointer,
                 signed: false,
             },
-            at: None,
-        },
+        ),
     );
 }
 
@@ -1481,17 +1485,21 @@ fn start(
     let mut guard = None;
     if let Some(saves) = saves {
         for (block, position) in &saves.stores {
-            let Stmt::Store {
+            let StmtKind::Store {
                 addr, value, width, ..
-            } = &ir.blocks[*block].stmts[*position]
+            } = &ir.blocks[*block].stmts[*position].kind
             else {
                 return None;
             };
             stores.push((slot(addr, list.sp)?, *width, value.clone()));
         }
         if saves.guard {
-            let Some(Stmt::Brif {
-                lhs: Expr::Bin { lhs, .. },
+            let Some(Stmt {
+                kind:
+                    StmtKind::Brif {
+                        lhs: Expr::Bin { lhs, .. },
+                        ..
+                    },
                 ..
             }) = ir.blocks[0].stmts.last()
             else {
@@ -1536,9 +1544,8 @@ fn start(
         _ => 0,
     };
     inputs.extend(guard.clone());
-    let start = Stmt::Machine {
-        at: None,
-        instruction: MachineInstruction::VaStart(Start {
+    let start = Stmt::machine(
+        MachineInstruction::VaStart(Start {
             layout: list.layout.ir(),
             named: u8::try_from(list.named).ok()?,
             named_floats: 0,
@@ -1548,8 +1555,8 @@ fn start(
             again: false,
         }),
         inputs,
-        outputs: Vec::new(),
-    };
+        Vec::new(),
+    );
     // Its saves, without the stores that set up the list, are the
     // function's own.
     let expanded = vlk_ir::ir::va_list::expansion(&start, ir.big_endian)?;
@@ -1557,9 +1564,9 @@ fn start(
     let made = &expanded[..expanded.len().checked_sub(fields)?];
     if made.len() != stores.len()
         || !made.iter().all(|stmt| {
-            let Stmt::Store {
+            let StmtKind::Store {
                 addr, value, width, ..
-            } = stmt
+            } = &stmt.kind
             else {
                 return false;
             };
@@ -1582,7 +1589,7 @@ fn start(
 /// Whether `stmt` stores to a field of the list, or to both counts at once.
 fn sets_up(list: &List, stmt: &Stmt) -> bool {
     let descriptor = list.layout.descriptor();
-    matches!(stmt, Stmt::Store { addr, width, .. }
+    matches!(&stmt.kind, StmtKind::Store { addr, width, .. }
         if slot(addr, list.sp).is_some_and(|offset| list.fields().iter().any(|(field, size)|
             offset >= *field && offset.checked_add(i64::from(*width)).is_some_and(|end| end <= field + i64::from(*size))
         ) || descriptor.counters.is_some_and(|(at, size)| *width == size && offset == list.base + at)))
@@ -1614,7 +1621,7 @@ fn place_start(
     let (Some(&first), Some(&last)) = (removed.first(), removed.last()) else {
         return false;
     };
-    let Stmt::Machine { inputs, .. } = &start else {
+    let StmtKind::Machine { inputs, .. } = &start.kind else {
         return false;
     };
     let mut saved = FxHashSet::default();
@@ -1624,8 +1631,10 @@ fn place_start(
     let written: Vec<(i64, u8)> = vlk_ir::ir::va_list::expansion(&start, ir.big_endian)
         .into_iter()
         .flatten()
-        .filter_map(|stmt| match stmt {
-            Stmt::Store { addr, width, .. } => slot(&addr, list.sp).map(|offset| (offset, width)),
+        .filter_map(|stmt| match stmt.kind {
+            StmtKind::Store { addr, width, .. } => {
+                slot(&addr, list.sp).map(|offset| (offset, width))
+            }
             _ => None,
         })
         .collect();
@@ -1643,7 +1652,7 @@ fn place_start(
                     .operands()
                     .into_iter()
                     .any(|expr| reads_slots(expr, list.sp, &written))
-                || matches!(stmt, Stmt::Store { addr, width, .. }
+                || matches!(&stmt.kind, StmtKind::Store { addr, width, .. }
                     if slot(addr, list.sp).is_none_or(|offset| written.iter().any(|(start, size)|
                         offset < start + i64::from(*size) && offset + i64::from(*width) > *start)))
             {
@@ -1679,16 +1688,13 @@ fn recoverable_shape(ir: &FunctionIr) -> bool {
         || !plain_result(&ir.ret_type)
         || ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             !matches!(
-                stmt,
-                Stmt::Assign { .. }
-                    | Stmt::Store { .. }
-                    | Stmt::Br {
-                        target: Some(_),
-                        ..
-                    }
-                    | Stmt::Brif { .. }
-                    | Stmt::Ret { .. }
-                    | Stmt::Call { args: Some(_), .. }
+                &stmt.kind,
+                StmtKind::Assign { .. }
+                    | StmtKind::Store { .. }
+                    | StmtKind::Br { .. }
+                    | StmtKind::Brif { .. }
+                    | StmtKind::Ret { .. }
+                    | StmtKind::Call(Call { args: Some(_), .. })
             )
         })
     {
@@ -1705,17 +1711,13 @@ fn recoverable_shape(ir: &FunctionIr) -> bool {
     }
     for (index, block) in ir.blocks.iter().enumerate() {
         for stmt in &block.stmts {
-            match stmt {
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                }
-                | Stmt::Brif { target, .. }
+            match &stmt.kind {
+                StmtKind::Br { target, .. } | StmtKind::Brif { target, .. }
                     if !ir.blocks.iter().any(|block| block.start == *target) =>
                 {
                     return false;
                 }
-                Stmt::Ret {
+                StmtKind::Ret {
                     value:
                         Expr::Apply {
                             op: vlk_ir::ir::Operation::Results,
@@ -1730,11 +1732,13 @@ fn recoverable_shape(ir: &FunctionIr) -> bool {
             && !matches!(
                 block.stmts.last(),
                 Some(
-                    Stmt::Ret { .. }
-                        | Stmt::Br {
-                            target: Some(_),
-                            ..
-                        }
+                    Stmt {
+                        kind: StmtKind::Ret { .. },
+                        ..
+                    } | Stmt {
+                        kind: StmtKind::Br { .. },
+                        ..
+                    }
                 )
             )
         {
@@ -1764,7 +1768,7 @@ fn propagate_frame_addresses(candidate: &mut FunctionIr, layout: Layout, sp: u16
             continue;
         }
         for (position, stmt) in contents.stmts.iter().enumerate() {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.width == 64
                 && slot(value, sp).is_some()
                 && ir
@@ -1838,7 +1842,7 @@ fn forward(stmts: &mut [Stmt], arguments: &[u16], (sp, address): (u16, u8)) {
                 && !matches!(value, Expr::Reg { index, .. } if writes.contains(index))
         });
         written.extend(writes);
-        if let Stmt::Assign { dest, value, .. } = stmt
+        if let StmtKind::Assign { dest, value, .. } = &mut stmt.kind
             && dest.width >= address
             && (slot(value, sp).is_some()
                 || matches!(value, Expr::Reg { index, width }
@@ -1871,8 +1875,8 @@ fn initial_state(
     };
     for block in candidate.blocks.iter().take(init_blocks) {
         for stmt in &block.stmts {
-            match stmt {
-                Stmt::Assign { dest, value, .. } => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } => {
                     let value = initial
                         .eval(value, &dummy, None)
                         .unwrap_or(Expr::reg(UNKNOWN, 64));
@@ -1883,7 +1887,7 @@ fn initial_state(
                     };
                     initial.regs.insert(dest.index, value);
                 }
-                Stmt::Store {
+                StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     let Some(addr) = initial.eval(addr, &dummy, None) else {
@@ -1899,7 +1903,7 @@ fn initial_state(
                         return None;
                     }
                 }
-                Stmt::Brif { .. } | Stmt::Br { .. } => {}
+                StmtKind::Brif { .. } | StmtKind::Br { .. } => {}
                 _ => return None,
             }
         }
@@ -1923,8 +1927,8 @@ fn save_areas(
     }
     let saved = |register| {
         saves.stores.iter().find_map(|(block, position)| {
-            match &ir.blocks[*block].stmts[*position] {
-                Stmt::Store {
+            match &ir.blocks[*block].stmts[*position].kind {
+                StmtKind::Store {
                     addr,
                     value: Expr::Reg { index, .. },
                     ..
@@ -1964,9 +1968,9 @@ fn initial_areas(ir: &FunctionIr, initial: &State, list: &List) -> Option<Vec<Ex
     let saves = crate::analysis::variadic::register_saves(ir)?;
     let areas = save_areas(ir, Some(&saves), list)?;
     if saves.stores.iter().any(|(block, position)| {
-        let Stmt::Store {
+        let StmtKind::Store {
             addr, value, width, ..
-        } = &ir.blocks[*block].stmts[*position]
+        } = &ir.blocks[*block].stmts[*position].kind
         else {
             return true;
         };
@@ -2129,8 +2133,8 @@ fn trace(
             if !positions.insert((block, position)) {
                 return None;
             }
-            match replacement {
-                Stmt::Assign { dest, value, .. } if matches!(dest.width, 32 | 64) => {
+            match replacement.kind {
+                StmtKind::Assign { dest, value, .. } if matches!(dest.width, 32 | 64) => {
                     let value = if dest.width == 32 {
                         list.low_word(value)
                     } else {
@@ -2139,7 +2143,7 @@ fn trace(
                     state.regs.insert(dest.index, value);
                     state.registers.insert(dest.index);
                 }
-                Stmt::Store {
+                StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     let Some(offset) = slot(&addr, list.sp) else {
@@ -2164,22 +2168,19 @@ fn trace(
                         return None;
                     }
                 }
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                } => {
+                StmtKind::Br { target, .. } => {
                     next = ir.blocks.iter().position(|block| block.start == target);
                     break;
                 }
-                Stmt::Brif {
+                StmtKind::Brif {
                     cond,
                     lhs: Expr::Const(lhs),
                     rhs: Expr::Const(rhs),
                     target,
                     ..
                 } => {
-                    let bits = match stmt {
-                        Stmt::Brif { lhs, rhs, .. } => {
+                    let bits = match &stmt.kind {
+                        StmtKind::Brif { lhs, rhs, .. } => {
                             vlk_ir::ir::semantics::operand_width(lhs, rhs)
                         }
                         _ => 64,
@@ -2223,8 +2224,8 @@ fn add_empty_paths(
                 continue;
             }
             if let [
-                Stmt::Br {
-                    target: Some(target),
+                Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 },
             ] = contents.stmts.as_slice()
@@ -2304,12 +2305,15 @@ impl Access {
         if ir.blocks.iter().any(|block| {
             matches!(
                 block.stmts.last(),
-                Some(Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. })
+                Some(Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                })
             )
         }) {
             return vec![true; ir.blocks.len()];
         }
-        let mut successors = vlk_ir::ir::cfg::all_successors(ir);
+        let mut successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
         for (block, next) in successors.iter_mut().enumerate() {
             let len = ir.blocks[block].stmts.len();
             if len > 0
@@ -2326,7 +2330,7 @@ impl Access {
     /// Whether a statement that stays reads `register` as the expansion
     /// leaves it, on some path from where it stops.
     fn read_after_stop(&self, ir: &FunctionIr, register: u16) -> bool {
-        let successors = vlk_ir::ir::cfg::all_successors(ir);
+        let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
         let mut seen = FxHashSet::default();
         let mut pending = vec![(self.stop.0, self.stop.1 + 1)];
         while let Some((block, from)) = pending.pop() {
@@ -2370,7 +2374,7 @@ fn entered_from_outside(
     removed: &FxHashSet<usize>,
     live: &[bool],
 ) -> bool {
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     removed
         .iter()
         .copied()
@@ -2458,11 +2462,11 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
         return None;
     };
     let dominates = |a: usize, b: usize| cfg.dominators().dominates(a, b);
-    let touches_field = |stmt: &Stmt| match stmt {
-        Stmt::Store { addr, width, .. } => slot(addr, list.sp).is_none_or(|offset| {
+    let touches_field = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Store { addr, width, .. } => slot(addr, list.sp).is_none_or(|offset| {
             offset < field + i64::from(word) && offset + i64::from(*width) > field
         }),
-        Stmt::Call { .. } | Stmt::Machine { .. } | Stmt::Unsupported { .. } => true,
+        StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => true,
         _ => false,
     };
     let stores: Vec<(usize, usize)> = body
@@ -2479,9 +2483,9 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
     let [(store_block, store_at)] = stores.as_slice() else {
         return None;
     };
-    let Stmt::Store {
+    let StmtKind::Store {
         addr, value, width, ..
-    } = &ir.blocks[*store_block].stmts[*store_at]
+    } = &ir.blocks[*store_block].stmts[*store_at].kind
     else {
         return None;
     };
@@ -2518,7 +2522,8 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
         match writes(*index, true).as_slice() {
             [] => {}
             [(block, position)] => {
-                let Stmt::Assign { dest, value, .. } = &ir.blocks[*block].stmts[*position] else {
+                let StmtKind::Assign { dest, value, .. } = &ir.blocks[*block].stmts[*position].kind
+                else {
                     return None;
                 };
                 let step = affine(value, bits);
@@ -2555,7 +2560,7 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
         let [(block, position)] = set_at.as_slice() else {
             return None;
         };
-        let Stmt::Assign { dest, value, .. } = &ir.blocks[*block].stmts[*position] else {
+        let StmtKind::Assign { dest, value, .. } = &ir.blocks[*block].stmts[*position].kind else {
             return None;
         };
         if *block != *entry
@@ -2754,7 +2759,10 @@ fn step_held(stmt: &Stmt, list: &List, addressed: bool, known: &mut Known) {
         }
     };
     match stmt {
-        Stmt::Assign { dest, value, .. } => {
+        Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        } => {
             let width = u32::from(dest.width);
             let now = held(value, list, known).filter(|(held, _)| width >= held.bits());
             known.retain(|(register, _), _| *register != dest.index);
@@ -2762,8 +2770,11 @@ fn step_held(stmt: &Stmt, list: &List, addressed: bool, known: &mut Known) {
                 set(known, dest.index, held, exact || width == held.bits());
             }
         }
-        Stmt::Store {
-            addr, value, width, ..
+        Stmt {
+            kind: StmtKind::Store {
+                addr, value, width, ..
+            },
+            ..
         } => {
             let Some(offset) = slot(addr, list.sp) else {
                 if addressed {
@@ -2808,7 +2819,10 @@ fn list_reached(ir: &FunctionIr, list: &List) -> bool {
         .any(|stmt| match stmt {
             // The fields point to arguments, and one may point just past the
             // saved ones, where the list may start.
-            Stmt::Store { addr, value, .. } => match slot(addr, list.sp) {
+            Stmt {
+                kind: StmtKind::Store { addr, value, .. },
+                ..
+            } => match slot(addr, list.sp) {
                 Some(offset) => !list.holds(offset) && takes_address(value, list),
                 None => takes_address(addr, list) || takes_address(value, list),
             },
@@ -2824,11 +2838,14 @@ fn list_reached(ir: &FunctionIr, list: &List) -> bool {
 /// access then reads and writes the list alone.
 fn read_from_list(ir: &mut FunctionIr, list: &List) {
     let addressed = list_reached(ir, list);
-    let entry = vlk_ir::ir::cfg::forward_meet(
+    let entry = vlk_ir::ir::cfg::forward(
+        &mut vlk_ir::ir::cfg::analysis(
+            |known: &mut Known, _, stmt| step_held(stmt, list, addressed, known),
+            vlk_ir::ir::cfg::agree,
+        ),
         &ir.blocks,
-        &vlk_ir::ir::cfg::all_successors(ir),
+        &vlk_ir::ir::cfg::Cfg::of(ir),
         [(0, Known::default())],
-        |_, _, stmt, known| step_held(stmt, list, addressed, known),
     );
     let used = used_bits(ir);
     let mut leaving = Vec::new();
@@ -2844,10 +2861,17 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
                 replace_held(operand, kept, list, &known);
             }
             if let (
-                Stmt::Brif { cond, lhs, rhs, .. },
-                Stmt::Brif {
-                    lhs: left,
-                    rhs: right,
+                Stmt {
+                    kind: StmtKind::Brif { cond, lhs, rhs, .. },
+                    ..
+                },
+                Stmt {
+                    kind:
+                        StmtKind::Brif {
+                            lhs: left,
+                            rhs: right,
+                            ..
+                        },
                     ..
                 },
             ) = (&*stmt, &original)
@@ -2862,7 +2886,7 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
     // Where only some of the ways into a block leave a register holding a
     // field, those ways set it from the list last.
     let live = vlk_ir::ir::cfg::live_in(ir);
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     for (index, known) in leaving.into_iter().enumerate() {
         let mut lost: Vec<(u16, Held)> = known
             .iter()
@@ -2883,7 +2907,7 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
                     .iter()
                     .rev()
                     .find(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *register));
-                !matches!(last, Some(Stmt::Assign { value, .. })
+                !matches!(last, Some(Stmt { kind: StmtKind::Assign { value, .. }, .. })
                     if held(value, list, &Known::default()).is_some_and(|(read, _)| read == *now))
             })
             .collect();
@@ -2891,16 +2915,23 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
         lost.dedup();
         let stmts = &mut ir.blocks[index].stmts;
         let end = match stmts.last() {
-            Some(Stmt::Assign { .. } | Stmt::Store { .. }) | None => stmts.len(),
+            Some(
+                Stmt {
+                    kind: StmtKind::Assign { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Store { .. },
+                    ..
+                },
+            )
+            | None => stmts.len(),
             Some(_) => stmts.len() - 1,
         };
         stmts.splice(
             end..end,
-            lost.into_iter().map(|(index, held)| Stmt::Assign {
-                at: None,
-                dest: RegRef { index, width: 64 },
-                value: held.read(list.sp),
-            }),
+            lost.into_iter()
+                .map(|(index, held)| Stmt::assign(RegRef { index, width: 64 }, held.read(list.sp))),
         );
     }
 }
@@ -2910,11 +2941,17 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
 fn kept_bits(stmt: &Stmt, used: &FxHashMap<u16, u64>) -> Vec<u64> {
     use vlk_ir::ir::semantics::mask;
     match stmt {
-        Stmt::Assign { dest, .. } => {
+        Stmt {
+            kind: StmtKind::Assign { dest, .. },
+            ..
+        } => {
             let used = used.get(&dest.index).copied().unwrap_or(0);
             vec![used & mask(u32::from(dest.width))]
         }
-        Stmt::Store { value, width, .. } => stmt
+        Stmt {
+            kind: StmtKind::Store { value, width, .. },
+            ..
+        } => stmt
             .operands()
             .into_iter()
             .map(|operand| {
@@ -3075,10 +3112,10 @@ fn recover_access(
             .rev()
             .filter_map(|from| {
                 let stores: Vec<usize> = (from..stmts.len())
-                    .filter(|q| matches!(stmts[*q], Stmt::Store { .. }))
+                    .filter(|q| matches!(&stmts[*q].kind, StmtKind::Store { .. }))
                     .collect();
                 let fixed = stores.iter().all(|&q| {
-                    let Stmt::Store { addr, width, .. } = &stmts[q] else {
+                    let StmtKind::Store { addr, width, .. } = &stmts[q].kind else {
                         return false;
                     };
                     let Some(offset) = slot(addr, list.sp) else {
@@ -3157,11 +3194,11 @@ fn known_count(ir: &FunctionIr, list: &List, setup: usize, start: usize) -> Opti
     }
     let changes_list = |stmt: &Stmt| {
         matches!(
-            stmt,
-            Stmt::Store { .. }
-                | Stmt::Call { .. }
-                | Stmt::Machine { .. }
-                | Stmt::Unsupported { .. }
+            &stmt.kind,
+            StmtKind::Store { .. }
+                | StmtKind::Call(_)
+                | StmtKind::Machine { .. }
+                | StmtKind::Unsupported { .. }
         )
     };
     if before
@@ -3315,19 +3352,21 @@ fn recover_access_from(
     let Some(dest) = fresh_register(fresh) else {
         return false;
     };
-    let read = Stmt::Machine {
+    let read = Stmt {
         at: replacement.origin(),
-        instruction: MachineInstruction::VaArg(Arg {
-            layout: list.layout.ir(),
-            float: list.floating,
-            width,
-            signed,
-        }),
-        inputs: vec![address(list.sp, list.base)],
-        outputs: vec![RegRef {
-            index: dest,
-            width: 64,
-        }],
+        kind: StmtKind::Machine {
+            instruction: MachineInstruction::VaArg(Arg {
+                layout: list.layout.ir(),
+                float: list.floating,
+                width,
+                signed,
+            }),
+            inputs: vec![address(list.sp, list.base)],
+            outputs: vec![RegRef {
+                index: dest,
+                width: 64,
+            }],
+        },
     };
     let mut replacement = replacement;
     for operand in replacement.operands_mut() {
@@ -3353,10 +3392,7 @@ fn recover_access_from(
     }
     ir.blocks[stop.0].stmts.insert(stop.1 - before_stop, read);
     if !within {
-        ir.blocks[start].stmts.push(Stmt::Br {
-            target: Some(target),
-            at: None,
-        });
+        ir.blocks[start].stmts.push(Stmt::branch(target));
     }
     // The blocks only the branches the expansion takes in lead to go too.
     let mut block_index = 0;
@@ -3376,8 +3412,8 @@ fn sign_unextended_arguments(ir: &mut FunctionIr) {
         ir.blocks
             .iter_mut()
             .flat_map(|block| &mut block.stmts)
-            .filter_map(|stmt| match stmt {
-                Stmt::Machine {
+            .filter_map(|stmt| match &mut stmt.kind {
+                StmtKind::Machine {
                     instruction: MachineInstruction::VaArg(arg),
                     outputs,
                     ..
@@ -3444,14 +3480,14 @@ fn only_low_bits(stmt: &Stmt, width: u8) -> bool {
     }
     let bits = u32::from(width) * 8;
     let mask = vlk_ir::ir::semantics::mask(bits);
-    match stmt {
-        Stmt::Assign { dest, value, .. } => {
+    match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } => {
             low(value)
                 && (u32::from(dest.width) <= bits
                     || matches!(value, Expr::Bin { op: BinOp::And, rhs, .. }
                         if matches!(**rhs, Expr::Const(kept) if kept & !mask == 0)))
         }
-        Stmt::Store {
+        StmtKind::Store {
             value,
             width: stored,
             ..
@@ -3623,7 +3659,7 @@ fn join_word_pair(
                 }
                 let mut written = false;
                 vlk_ir::ir::visit::for_each_write(stmt, |index| written |= reads.contains(&index));
-                if !matches!(stmt, Stmt::Assign { .. }) || written {
+                if !matches!(&stmt.kind, StmtKind::Assign { .. }) || written {
                     break;
                 }
             }
@@ -3647,17 +3683,19 @@ fn join_word_pair(
             let at = stmts[position].origin();
             stmts.insert(
                 position,
-                Stmt::Assign {
+                Stmt {
                     at,
-                    dest: RegRef {
-                        index: joined,
-                        width: 64,
+                    kind: StmtKind::Assign {
+                        dest: RegRef {
+                            index: joined,
+                            width: 64,
+                        },
+                        value: Expr::bin(
+                            BinOp::Or,
+                            Expr::bin(BinOp::Shl, word(high), Expr::Const(32)),
+                            word(low),
+                        ),
                     },
-                    value: Expr::bin(
-                        BinOp::Or,
-                        Expr::bin(BinOp::Shl, word(high), Expr::Const(32)),
-                        word(low),
-                    ),
                 },
             );
             return;
@@ -3696,7 +3734,7 @@ fn reads_double(ir: &FunctionIr, stmt: &Stmt, register: u16) -> bool {
         matches!(expr, Expr::Load { addr, width: 8, .. }
             if matches!(addr.as_ref(), Expr::Reg { index, .. } if *index == register))
     }
-    if let Stmt::Assign { dest, value, .. } = stmt
+    if let StmtKind::Assign { dest, value, .. } = &stmt.kind
         && argument(value, register)
     {
         return crate::analysis::variables::types(ir)
@@ -3793,7 +3831,7 @@ fn drop_unused_addresses(ir: &mut FunctionIr, sp: u16, addressed: &[(i64, u8)]) 
     // on its way to a slot.
     let mut assignments: rustc_hash::FxHashMap<u16, Vec<&Expr>> = Default::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, value, .. } = stmt {
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             assignments.entry(dest.index).or_default().push(value);
         } else {
             vlk_ir::ir::visit::for_each_write(stmt, |index| {
@@ -3807,7 +3845,7 @@ fn drop_unused_addresses(ir: &mut FunctionIr, sp: u16, addressed: &[(i64, u8)]) 
             [value]
                 if references_ranges(value, sp, addressed) && {
                     let mut reads = FxHashSet::default();
-                    vlk_ir::ir::visit::expr_reads(value, &mut reads);
+                    vlk_ir::ir::visit::collect_reads(value, &mut reads);
                     reads.iter().all(|register| *register == sp)
                 } =>
             {
@@ -3820,9 +3858,9 @@ fn drop_unused_addresses(ir: &mut FunctionIr, sp: u16, addressed: &[(i64, u8)]) 
     let mut slots = FxHashSet::default();
     for block in &mut omitted.blocks {
         block.stmts.retain(|stmt| {
-            let Stmt::Store {
+            let StmtKind::Store {
                 addr, value, width, ..
-            } = stmt
+            } = &stmt.kind
             else {
                 return true;
             };
@@ -3858,7 +3896,7 @@ fn drop_unused_addresses(ir: &mut FunctionIr, sp: u16, addressed: &[(i64, u8)]) 
         .collect();
     for block in &mut omitted.blocks {
         block.stmts.retain(
-            |stmt| !matches!(stmt, Stmt::Assign { dest, .. } if unread.contains(&dest.index)),
+            |stmt| !matches!(&stmt.kind, StmtKind::Assign { dest, .. } if unread.contains(&dest.index)),
         );
     }
     if slots.is_empty() || crate::passes::memory::frame_address_escapes(&omitted, sp) {

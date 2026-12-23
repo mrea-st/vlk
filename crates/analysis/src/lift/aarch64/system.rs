@@ -1,60 +1,37 @@
-use super::{
-    Expr, Instruction, Lifter, Operand, RegRef, Stmt, Write, a64, destination, memory,
-    register_width,
-};
+use super::{Expr, Instruction, Lifter, Operand, RegRef, Stmt, Write, a64};
 use vlk_ir::ir::MachineInstruction;
 
-pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
+pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     use a64::Opcode as O;
     let mut inputs = Vec::new();
-    let mut dest = None;
+    let mut result = false;
     let instruction = match ins.opcode {
-        O::PRFM | O::PRFUM => return true,
+        O::PRFM | O::PRFUM => return Some(()),
         O::DMB(option) => MachineInstruction::ArmBarrier { kind: 0, option },
         O::DSB(option) => MachineInstruction::ArmBarrier { kind: 1, option },
         O::ISB => {
             let Operand::Imm16(option) = ins.operands[0] else {
-                return false;
+                return None;
             };
             MachineInstruction::ArmBarrier {
                 kind: 2,
                 option: option as u8,
             }
         }
-        O::LDAPR | O::LDAPRB | O::LDAPRH | O::LDAPUR | O::LDAPURB | O::LDAPURH => {
-            let Some(register_bits) = register_width(ins.operands[0]) else {
-                return false;
-            };
-            let width = match ins.opcode {
-                O::LDAPRB | O::LDAPURB => 1,
-                O::LDAPRH | O::LDAPURH => 2,
-                _ => register_bits / 8,
-            };
-            let Some(mem) = memory::memory(ins.operands[1], 64) else {
-                return false;
-            };
-            inputs.push(mem.address);
-            dest = destination(ins.operands[0]);
-            MachineInstruction::ArmLoadAcquire { width }
-        }
         O::MRS | O::MSR => {
             let write = ins.opcode == O::MSR;
             let Operand::SystemReg(register) = ins.operands[usize::from(!write)] else {
-                return false;
+                return None;
             };
-            // Arithmetic and floating-point operations do not materialize these
-            // registers, so their reads and writes must remain unsupported.
-            if matches!(register, 0x5a10 | 0x5a20 | 0x5a21) {
-                return false;
+            // Nothing in the IR holds the flags of NZCV and FPSR, which other
+            // instructions write.
+            if matches!(register, 0x5a10 | 0x5a21) {
+                return None;
             }
             if write {
-                let Some(value) = lifter.operand(ins.operands[1], 64) else {
-                    return false;
-                };
-                inputs.push(value);
-            } else {
-                dest = destination(ins.operands[0]);
+                inputs.push(lifter.operand(ins.operands[1], 64)?);
             }
+            result = !write;
             MachineInstruction::ArmSystem { register, write }
         }
         O::SYS(ops)
@@ -63,24 +40,16 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
                 && ins.operands[1] == Operand::ControlReg(7)
                 && ins.operands[2] == Operand::ControlReg(4) =>
         {
-            let Some(address) = lifter.operand(ins.operands[0], 64) else {
-                return false;
-            };
-            inputs.push(address);
+            inputs.push(lifter.operand(ins.operands[0], 64)?);
             MachineInstruction::ArmCacheZero
         }
         O::PACGA => {
-            let (Some(value), Some(modifier)) = (
-                lifter.operand(ins.operands[1], 64),
-                lifter.operand(ins.operands[2], 64),
-            ) else {
-                return false;
-            };
-            inputs.extend([value, modifier]);
-            dest = destination(ins.operands[0]);
+            inputs.push(lifter.operand(ins.operands[1], 64)?);
+            inputs.push(lifter.operand(ins.operands[2], 64)?);
+            result = true;
             MachineInstruction::ArmPacGeneric
         }
-        _ => return false,
+        _ => return None,
     };
     let output = RegRef {
         index: vlk_ir::ir::temporaries::AARCH64_OUTPUTS,
@@ -90,23 +59,13 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
         lifter.out.preserve(Write::Memory);
     }
     lifter.out.preserve(Write::Register(output.index, None));
-    lifter.out.stmts.push(Stmt::Machine {
-        at: None,
+    lifter.out.stmts.push(Stmt::machine(
         instruction,
         inputs,
-        outputs: if matches!(
-            instruction,
-            MachineInstruction::ArmSystem { write: false, .. }
-                | MachineInstruction::ArmLoadAcquire { .. }
-                | MachineInstruction::ArmPacGeneric
-        ) {
-            vec![output]
-        } else {
-            vec![]
-        },
-    });
-    if let Some(dest) = dest {
-        lifter.assign(dest, Expr::reg(output.index, 64));
+        if result { vec![output] } else { vec![] },
+    ));
+    if result {
+        lifter.put(ins.operands[0], Expr::reg(output.index, 64))?;
     }
-    true
+    Some(())
 }

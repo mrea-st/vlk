@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::Stmt;
+use vlk_ir::ir::{Call, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 /// Go code on x86-64 keeps xmm15 zero: it holds zero as a function starts
@@ -15,7 +15,7 @@ pub(super) fn initialize_go_registers(
     }
     for block in blocks.iter_mut() {
         block.stmts.retain(|stmt| {
-            !matches!(stmt, vlk_ir::ir::Stmt::Assign {
+            !matches!(&stmt.kind, vlk_ir::ir::StmtKind::Assign {
                 dest: vlk_ir::ir::RegRef { index: 14, width: 64 },
                 value: vlk_ir::ir::Expr::Load { addr, width: 8, .. },
                 ..
@@ -36,14 +36,13 @@ pub(super) fn initialize_go_registers(
     ] {
         first.stmts.insert(
             0,
-            vlk_ir::ir::Stmt::Assign {
-                dest: vlk_ir::ir::RegRef {
+            vlk_ir::ir::Stmt::assign(
+                vlk_ir::ir::RegRef {
                     index: half,
                     width: 64,
                 },
-                value: vlk_ir::ir::Expr::constant(0),
-                at: None,
-            },
+                vlk_ir::ir::Expr::constant(0),
+            ),
         );
     }
 }
@@ -63,7 +62,11 @@ pub(super) fn drop_stack_growth_check(blocks: &mut Vec<vlk_ir::ir::Block>, image
     };
     let mut dropped = FxHashSet::default();
     for index in 0..blocks.len() {
-        let Some(Stmt::Brif { target, .. }) = blocks[index].stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::Brif { target, .. },
+            ..
+        }) = blocks[index].stmts.last()
+        else {
             continue;
         };
         let target = *target;
@@ -73,7 +76,7 @@ pub(super) fn drop_stack_growth_check(blocks: &mut Vec<vlk_ir::ir::Block>, image
         let calls_growth = blocks[growth]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Call { target: Some(callee), .. } if grows(*callee)));
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { target: Some(callee), .. }) if grows(*callee)));
         let Some(next) = blocks.get(index + 1).map(|block| block.start) else {
             continue;
         };
@@ -83,7 +86,11 @@ pub(super) fn drop_stack_growth_check(blocks: &mut Vec<vlk_ir::ir::Block>, image
         // What the check compares is read for it alone: the stack limit,
         // which AArch64 loads into a scratch register first, and for a
         // large frame the stack pointer less the frame.
-        let Some(Stmt::Brif { lhs, rhs, .. }) = blocks[index].stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::Brif { lhs, rhs, .. },
+            ..
+        }) = blocks[index].stmts.last()
+        else {
             continue;
         };
         let sp = vlk_arch::arch::stack_pointer(image.isa);
@@ -94,7 +101,7 @@ pub(super) fn drop_stack_growth_check(blocks: &mut Vec<vlk_ir::ir::Block>, image
         let stmts = &mut blocks[index].stmts;
         let mut kept = stmts.len() - 1;
         while kept > 0
-            && let Stmt::Assign { dest, value, .. } = &stmts[kept - 1]
+            && let StmtKind::Assign { dest, value, .. } = &stmts[kept - 1].kind
             && compared.contains(&dest.index)
         {
             vlk_ir::ir::visit::collect_reads(value, &mut compared);
@@ -102,13 +109,10 @@ pub(super) fn drop_stack_growth_check(blocks: &mut Vec<vlk_ir::ir::Block>, image
             kept -= 1;
         }
         stmts.drain(kept..stmts.len() - 1);
-        *blocks[index].stmts.last_mut().expect("a branch") = Stmt::Br {
-            target: Some(next),
-            at: None,
-        };
+        *blocks[index].stmts.last_mut().expect("a branch") = Stmt::branch(next);
         dropped.insert(growth);
         if let Some(next) = blocks.get(growth + 1)
-            && matches!(next.stmts.last(), Some(Stmt::Br { target: Some(start), .. }) if *start == entry)
+            && matches!(next.stmts.last(), Some(Stmt { kind: StmtKind::Br { target: start, .. }, .. }) if *start == entry)
         {
             dropped.insert(growth + 1);
         }

@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::Analysis;
-use vlk_ir::ir::{Expr, Stmt};
+use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::CType;
 
 pub fn recover(program: &Program, functions: &mut [Analysis]) {
-    let image = &program.image;
+    let image = program.image();
     let available: BTreeSet<_> = functions.iter().map(|analysis| analysis.ir.addr).collect();
     let imports = import_parameters(program, functions, &available);
     let targets: BTreeSet<_> = functions
@@ -22,23 +22,22 @@ pub fn recover(program: &Program, functions: &mut [Analysis]) {
                 && crate::analysis::results::callers(program, ir.addr)
                     .iter()
                     .all(|address| available.contains(address))
-                && !image.functions.get(&ir.addr).is_some_and(|function| {
-                    function
-                        .sources
-                        .contains(&vlk_loader::loader::NameSource::Plt)
-                }))
+                && !image
+                    .functions
+                    .get(&ir.addr)
+                    .is_some_and(|function| function.is_import_stub()))
             .then_some(ir.addr)
         })
         .collect();
     let mut parameters: BTreeMap<u64, Vec<CType>> = BTreeMap::new();
     for analysis in functions.iter() {
         for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
-            let Stmt::Call {
+            let StmtKind::Call(Call {
                 target: Some(target),
                 through: None,
                 args: Some(args),
                 ..
-            } = stmt
+            }) = &stmt.kind
             else {
                 continue;
             };
@@ -93,9 +92,7 @@ pub fn unknown_import(image: &Image, target: u64) -> bool {
     let Some(function) = image.functions.get(&target) else {
         return false;
     };
-    function
-        .sources
-        .contains(&vlk_loader::loader::NameSource::Plt)
+    function.is_import_stub()
         && function
             .name
             .as_ref()
@@ -107,17 +104,20 @@ fn import_parameters(
     functions: &[Analysis],
     available: &BTreeSet<u64>,
 ) -> BTreeMap<u64, Vec<CType>> {
-    let image = &program.image;
+    let image = program.image();
     let mut found: BTreeMap<u64, Option<Vec<CType>>> = BTreeMap::new();
     let mut seen: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for analysis in functions {
         for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
-            let Stmt::Call {
-                target: Some(target),
-                through: None,
-                args,
+            let Stmt {
                 at,
-                ..
+                kind:
+                    StmtKind::Call(Call {
+                        target: Some(target),
+                        through: None,
+                        args,
+                        ..
+                    }),
             } = stmt
             else {
                 continue;

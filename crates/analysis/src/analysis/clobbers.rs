@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::{BinOp, Block, Expr, MachineInstruction, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, MachineInstruction, RegRef, Stmt, StmtKind};
 use vlk_types::types::{Convention, Registers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -675,7 +675,8 @@ impl State {
             if matches!(
                 instruction,
                 MachineInstruction::ArmBarrier { .. }
-                    | MachineInstruction::ArmLoadAcquire { .. }
+                    | MachineInstruction::Fence(_)
+                    | MachineInstruction::X86Fence { .. }
                     | MachineInstruction::ArmExclusive { .. }
             ) {
                 self.forget_above_entry();
@@ -739,12 +740,12 @@ impl State {
     /// `known` is what is known of the registers the callee changes, in place of what
     /// the call holds.
     fn call(&mut self, stmt: &Stmt, known: Option<Option<Registers>>, clobbered: &[u16]) {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             convention,
             outputs,
             clobbers,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             return;
         };
@@ -862,16 +863,16 @@ pub(crate) fn clobbers_knowing(
             .expect("a block is queued once entered");
         let mut block_terminated = false;
         for stmt in &blocks[index].stmts {
-            match stmt {
-                Stmt::Machine {
+            match &stmt.kind {
+                StmtKind::Machine {
                     instruction,
                     inputs,
                     outputs,
                     ..
                 } => state.run_machine(instruction, inputs, outputs, clobbered),
-                Stmt::Assign { dest, value, .. } => state.assign(*dest, value),
+                StmtKind::Assign { dest, value, .. } => state.assign(*dest, value),
                 // Touching a page of the stack stores what it already holds.
-                Stmt::Store {
+                StmtKind::Store {
                     addr,
                     value:
                         Expr::Load {
@@ -882,7 +883,7 @@ pub(crate) fn clobbers_knowing(
                     width,
                     ..
                 } if from.as_ref() == addr && read == width => {}
-                Stmt::Store {
+                StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     state.expose(value);
@@ -897,10 +898,10 @@ pub(crate) fn clobbers_knowing(
                         _ => state.write_through(addr, *width, clobbered),
                     }
                 }
-                Stmt::Call { target, .. } => {
+                StmtKind::Call(Call { target, .. }) => {
                     state.call(stmt, target.and_then(known), clobbered);
                 }
-                Stmt::Unsupported { writes, .. } => {
+                StmtKind::Unsupported { writes, .. } => {
                     state.lost = true;
                     match writes {
                         Some(writes) => {
@@ -911,7 +912,7 @@ pub(crate) fn clobbers_knowing(
                         None => state.machine = [Value::Other; MACHINE_REGISTER_COUNT],
                     }
                 }
-                Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. } => {
+                StmtKind::Brif { target, .. } | StmtKind::BrifFlags { target, .. } => {
                     enter(
                         &starts,
                         &mut entry_states,
@@ -921,10 +922,7 @@ pub(crate) fn clobbers_knowing(
                         &state,
                     )?;
                 }
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                } => {
+                StmtKind::Br { target, .. } => {
                     enter(
                         &starts,
                         &mut entry_states,
@@ -936,7 +934,7 @@ pub(crate) fn clobbers_knowing(
                     block_terminated = true;
                     break;
                 }
-                Stmt::Switch { cases, default, .. } => {
+                StmtKind::Switch { cases, default, .. } => {
                     let targets = cases.iter().map(|(_, target)| target).chain(default);
                     for target in targets {
                         enter(
@@ -951,7 +949,7 @@ pub(crate) fn clobbers_knowing(
                     block_terminated = true;
                     break;
                 }
-                Stmt::Ret { .. } => {
+                StmtKind::Ret { .. } => {
                     if state.register(sp) != Value::Frame(0) || (state.narrow != 0 && state.lost) {
                         return None;
                     }
@@ -966,11 +964,11 @@ pub(crate) fn clobbers_knowing(
                     block_terminated = true;
                     break;
                 }
-                Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } => {
+                StmtKind::Trap | StmtKind::ExceptionReturn => {
                     block_terminated = true;
                     break;
                 }
-                Stmt::Br { target: None, .. } | Stmt::BrIndirect { .. } => return None,
+                StmtKind::BrIndirect { .. } => return None,
             }
         }
         if !block_terminated {

@@ -4,7 +4,7 @@
 
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 pub struct RegisterSaves {
@@ -21,7 +21,7 @@ pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         return None;
     }
     match ir.convention {
-        Convention::SysV | Convention::Aapcs64 => sysv_saves(ir),
+        Convention::SysV | Convention::Aapcs64 | Convention::AppleArm64 => sysv_saves(ir),
         Convention::PowerPc => powerpc_saves(ir),
         convention => pointer_saves(ir, argument_save_area(convention)?),
     }
@@ -32,16 +32,20 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     let index = |start: u64| ir.blocks.iter().position(|block| block.start == start);
     // SysV skips the floating-point saves, which come next, when al is zero.
     let guard = match ir.blocks[0].stmts.last() {
-        Some(Stmt::Brif {
-            cond: Cond::Eq,
-            lhs:
-                Expr::Bin {
-                    op: BinOp::And,
-                    lhs,
-                    rhs,
+        Some(Stmt {
+            kind:
+                StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs:
+                        Expr::Bin {
+                            op: BinOp::And,
+                            lhs,
+                            rhs,
+                        },
+                    rhs: Expr::Const(0),
+                    target,
+                    ..
                 },
-            rhs: Expr::Const(0),
-            target,
             ..
         }) if ir.convention == Convention::SysV
             && matches!(
@@ -74,12 +78,12 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     let mut written: FxHashSet<u16> = FxHashSet::default();
     for &block in &blocks {
         for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
-            if let Stmt::Store {
+            if let StmtKind::Store {
                 addr,
                 value: Expr::Reg { index, width: 64 },
                 width: 8,
                 ..
-            } = stmt
+            } = &stmt.kind
                 && let Some(offset) = slot(addr, sp)
                 && !written.contains(index)
             {
@@ -136,8 +140,8 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         keep.insert(register + 1);
     }
     stores.retain(|(block, position)| {
-        matches!(&ir.blocks[*block].stmts[*position],
-            Stmt::Store { value: Expr::Reg { index, .. }, .. } if keep.contains(index))
+        matches!(&ir.blocks[*block].stmts[*position].kind,
+            StmtKind::Store { value: Expr::Reg { index, .. }, .. } if keep.contains(index))
     });
     // SysV's floating-point block holds nothing but their saves.
     if guard.is_some()
@@ -195,9 +199,10 @@ fn address_taken(ir: &FunctionIr, offset: u64) -> bool {
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| match stmt {
-            Stmt::Store { addr, value, .. } => {
-                taken(value, offset, sp) || slot(addr, sp).is_none() && taken(addr, offset, sp)
-            }
+            Stmt {
+                kind: StmtKind::Store { addr, value, .. },
+                ..
+            } => taken(value, offset, sp) || slot(addr, sp).is_none() && taken(addr, offset, sp),
             stmt => stmt
                 .operands()
                 .into_iter()
@@ -213,7 +218,7 @@ fn entry_saves(ir: &FunctionIr, width: u8) -> Vec<(u16, u64, usize)> {
     let mut saves = Vec::new();
     let mut written: FxHashSet<u16> = FxHashSet::default();
     for (position, stmt) in ir.blocks[0].stmts.iter().enumerate() {
-        if let Stmt::Store {
+        if let StmtKind::Store {
             addr,
             value: Expr::Reg {
                 index,
@@ -221,7 +226,7 @@ fn entry_saves(ir: &FunctionIr, width: u8) -> Vec<(u16, u64, usize)> {
             },
             width: stored,
             ..
-        } = stmt
+        } = &stmt.kind
             && *stored == width
             && (*register == 64 || u32::from(*register) == 8 * u32::from(width))
             && let Some(offset) = slot(addr, sp)
@@ -288,17 +293,16 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         })
         .count();
     // The list starts past the named registers, read or not.
-    let counted =
-        stores.iter().find_map(
-            |(block, position)| match &ir.blocks[*block].stmts[*position] {
-                Stmt::Store {
-                    addr,
-                    value: Expr::Reg { index, .. },
-                    ..
-                } if *index == arguments[0] => powerpc_count(ir, slot(addr, sp)?),
-                _ => None,
-            },
-        );
+    let counted = stores.iter().find_map(|(block, position)| {
+        match &ir.blocks[*block].stmts[*position].kind {
+            StmtKind::Store {
+                addr,
+                value: Expr::Reg { index, .. },
+                ..
+            } if *index == arguments[0] => powerpc_count(ir, slot(addr, sp)?),
+            _ => None,
+        }
+    });
     let unread_from = arguments.len() - unnamed.len();
     let named = named.max(
         counted
@@ -324,15 +328,15 @@ fn powerpc_count(ir: &FunctionIr, area: u64) -> Option<usize> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let stmts = &ir.blocks[0].stmts;
     stmts.iter().find_map(|stmt| {
-        let Stmt::Store { addr, value, .. } = stmt else {
+        let StmtKind::Store { addr, value, .. } = &stmt.kind else {
             return None;
         };
         if slot(value, sp) != Some(area) {
             return None;
         }
         let list = slot(addr, sp)?.wrapping_sub(8);
-        stmts.iter().find_map(|stmt| match stmt {
-            Stmt::Store {
+        stmts.iter().find_map(|stmt| match &stmt.kind {
+            StmtKind::Store {
                 addr,
                 value: Expr::Const(count),
                 width,
@@ -394,45 +398,202 @@ fn pointer_saves(ir: &FunctionIr, (area, word): (i64, u8)) -> Option<RegisterSav
     })
 }
 
-/// How many integer arguments a function names before the further ones its
-/// code shows it takes, or zero.
-pub(crate) fn further_arguments_from(
+/// The further arguments a function's code shows it takes.
+#[derive(Default)]
+pub(crate) struct Further {
+    /// How many integer arguments it names before them, or zero where it
+    /// takes none.
+    pub from: u8,
+    /// Whether it takes no integers among them from registers.
+    pub skips_integers: bool,
+    /// Whether it takes no floats at all from registers.
+    pub skips_floats: bool,
+}
+
+impl Further {
+    fn past(from: u8) -> Self {
+        Self {
+            from,
+            ..Self::default()
+        }
+    }
+}
+
+/// What `blocks` show of the arguments past the named ones. `apple` is how
+/// many argument registers a function of Apple arm64 reads.
+pub(crate) fn further_arguments(
     isa: vlk_base::target::Isa,
+    apple: Option<usize>,
     convention: Convention,
     blocks: &[vlk_ir::ir::Block],
-) -> u8 {
+) -> Further {
     if matches!(convention, Convention::O32 | Convention::N64) {
-        return mips_further_arguments_from(blocks, convention);
+        return Further::past(mips_further_arguments_from(blocks, convention));
     }
     let arguments = convention.arguments();
+    // A System V function saves the vector registers in a block of its own.
+    let entry = if convention == Convention::SysV { 3 } else { 1 };
     let stores_last = |block: &vlk_ir::ir::Block| {
         block.stmts.iter().any(|stmt| {
-            matches!(stmt, Stmt::Store { value: Expr::Reg { index, .. }, .. }
+            matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
                 if Some(index) == arguments.last())
         })
     };
+    let apple = apple.filter(|_| addresses_frame(isa, blocks));
     let on_stack = isa == vlk_base::target::Isa::I386 && convention.stack_arguments().is_some();
-    if !(on_stack || blocks.first().is_some_and(stores_last)) {
-        return 0;
+    if !(on_stack || apple.is_some() || blocks.iter().take(entry).any(stores_last)) {
+        return Further::default();
     }
     let mut ir = FunctionIr::single_block(isa, Vec::new());
     ir.convention = convention;
     ir.blocks = blocks.to_vec();
     crate::passes::frame_slots::settle(&mut ir);
     if on_stack {
-        return stack_arguments_from(&ir);
+        return Further::past(stack_arguments_from(&ir));
     }
     // A register written after its save is another value.
     let split = super::optimization::registers_to_split(&ir);
     crate::ssa::split_variables(&mut ir, &split);
-    let saves = if convention == Convention::Win64 {
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    ir = crate::passes::va_list::with_frame_addresses(&ir, sp);
+    if let Some(read) = apple {
+        // The frame record is the first thing below the arguments. The frame
+        // no longer holds it once it is settled.
+        let link = vlk_arch::arch::link_register(isa);
+        let record = blocks.iter().take(1).any(|block| {
+            block.stmts.iter().any(|stmt| {
+                matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, .. }
+                    if Some(*index) == link)
+            })
+        });
+        return Further {
+            from: apple_arguments_from(&ir, read.max(1), record),
+            skips_integers: true,
+            skips_floats: true,
+        };
+    }
+    let found = if convention == Convention::Win64 {
         // The caller provides the home area, just past the return address.
         pointer_saves(&ir, (8, 8))
     } else {
-        register_saves(&ir)
-            .or_else(|| with_direct_saves(&ir).and_then(|direct| register_saves(&direct)))
+        register_saves(&ir).or_else(|| {
+            let direct = with_direct_saves(&ir)?;
+            let saves = register_saves(&direct)?;
+            ir = direct;
+            Some(saves)
+        })
     };
-    saves.map_or(0, |saves| (arguments.len() - saves.unnamed.len()) as u8)
+    let Some(saves) = found else {
+        return Further::default();
+    };
+    let (skips_integers, skips_floats) = skipped(&ir, &saves);
+    Further {
+        from: (arguments.len() - saves.unnamed.len()) as u8,
+        skips_integers,
+        skips_floats,
+    }
+}
+
+/// Whether a function whose list counts integers and floats apart leaves
+/// the count of each alone, and so takes none from a register.
+fn skipped(ir: &FunctionIr, saves: &RegisterSaves) -> (bool, bool) {
+    fn reads(expr: &Expr, list: i64, size: i64, sp: u16, found: &mut Vec<(i64, i64)>) {
+        if let Expr::Load { addr, width, .. } = expr
+            && let Some(at) = slot(addr, sp)
+        {
+            let at = (at as i64).wrapping_sub(list);
+            found.push((at, at.saturating_add(i64::from(*width))));
+            return;
+        }
+        // Whoever gets the address of the list may read all of it.
+        if let Some(at) = slot(expr, sp) {
+            if (0..size).contains(&(at as i64).wrapping_sub(list)) {
+                found.push((0, size));
+            }
+            return;
+        }
+        for child in vlk_ir::ir::visit::children(expr) {
+            reads(child, list, size, sp, found);
+        }
+    }
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let floats = ir.convention.float_arguments();
+    let place = |register: u16| {
+        saves.stores.iter().find_map(|(block, position)| {
+            match &ir.blocks[*block].stmts[*position].kind {
+                StmtKind::Store {
+                    addr,
+                    value: Expr::Reg { index, .. },
+                    ..
+                } if *index == register => slot(addr, sp),
+                _ => None,
+            }
+        })
+    };
+    let integers = |word: u64| {
+        let first = ir.convention.arguments().len() - saves.unnamed.len();
+        Some(place(*saves.unnamed.first()?)?.wrapping_sub(word * first as u64))
+    };
+    // An address the list keeps, where it keeps it, where it counts each
+    // kind, and its size.
+    let (kept, at, counts, size) = match ir.convention {
+        Convention::SysV => (integers(8), 16, [(0, 4), (4, 8)], 24),
+        Convention::PowerPc => (integers(4), 8, [(0, 1), (1, 2)], 12),
+        Convention::Aapcs64 => (
+            place(floats[0]).map(|first| first.wrapping_add(16 * floats.len() as u64)),
+            16,
+            [(24, 28), (28, 32)],
+            32,
+        ),
+        _ => return (false, false),
+    };
+    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut lists = stmts().filter_map(|stmt| match &stmt.kind {
+        StmtKind::Store { addr, value, .. } if kept.is_some() && slot(value, sp) == kept => {
+            Some(slot(addr, sp).map(|slot| (slot as i64).wrapping_sub(at)))
+        }
+        _ => None,
+    });
+    let (Some(Some(list)), None) = (lists.next(), lists.next()) else {
+        return (false, false);
+    };
+    let mut found = Vec::new();
+    // What such a call reads is not known.
+    let calls = stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })));
+    for stmt in stmts() {
+        match stmt {
+            // What reads the register reads the address.
+            Stmt {
+                kind: StmtKind::Assign { value, .. },
+                ..
+            } if !calls && slot(value, sp).is_some() => {}
+            Stmt {
+                kind: StmtKind::Store { addr, value, .. },
+                ..
+            } => {
+                let at = slot(addr, sp);
+                if at.is_none() {
+                    reads(addr, list, size, sp, &mut found);
+                }
+                // What `va_start` keeps in the list are addresses too.
+                let started = |at: u64| (0..size).contains(&(at as i64).wrapping_sub(list));
+                if !(at.is_some_and(started) && slot(value, sp).is_some()) {
+                    reads(value, list, size, sp, &mut found);
+                }
+            }
+            stmt => {
+                for operand in stmt.operands() {
+                    reads(operand, list, size, sp, &mut found);
+                }
+            }
+        }
+    }
+    let [integers, passed] =
+        counts.map(|(start, end)| !found.iter().any(|(from, to)| *from < end && *to > start));
+    (
+        integers,
+        passed && !read_elsewhere(ir, &saves.stores, floats),
+    )
 }
 
 /// Where every argument is on the stack, the list is the address of the word
@@ -457,6 +618,87 @@ fn stack_arguments_from(ir: &FunctionIr) -> u8 {
                 && (*named..32).all(|position| !read.contains(&place(position)))
         })
         .map_or(0, |named| (registers as i64 + named) as u8)
+}
+
+/// Apple passes every further argument on the stack, so a function that has
+/// argument registers left takes the address of the first one there only for
+/// a list. An array of a function that saves no return address may end
+/// there too, but nothing goes past its end.
+fn apple_arguments_from(ir: &FunctionIr, named: usize, record: bool) -> u8 {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    if named >= ir.convention.arguments().len() {
+        return 0;
+    }
+    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let kept = |value: &Expr| slot(value, sp).filter(|at| (*at as i64) >= 0);
+    let taken = stmts().any(|stmt| match &stmt.kind {
+        StmtKind::Store { value, .. } => kept(value).is_some_and(|at| record || at > 0),
+        StmtKind::Call(Call { args, .. }) => {
+            record && args.iter().flatten().any(|arg| kept(arg).is_some())
+        }
+        _ => false,
+    });
+    let slots: FxHashSet<u64> = stmts()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Store { addr, value, .. } if kept(value).is_some() => slot(addr, sp),
+            _ => None,
+        })
+        .collect();
+    let from_list = |expr: &Expr| {
+        matches!(expr, Expr::Load { addr, .. }
+            if slot(addr, sp).is_some_and(|at| slots.contains(&at)))
+    };
+    let holders: FxHashSet<u16> = stmts()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if from_list(value) => Some(dest.index),
+            _ => None,
+        })
+        .collect();
+    let past = |expr: &Expr| {
+        matches!(expr, Expr::Bin { op: BinOp::Add, lhs, rhs }
+            if matches!(rhs.as_ref(), Expr::Const(past) if (*past as i64) > 0)
+                && (from_list(lhs)
+                    || matches!(lhs.as_ref(), Expr::Reg { index, .. } if holders.contains(index))))
+    };
+    let advances: FxHashSet<u16> = stmts()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if past(value) => Some(dest.index),
+            _ => None,
+        })
+        .collect();
+    let advanced = stmts().any(|stmt| {
+        matches!(&stmt.kind, StmtKind::Store { addr, value, .. }
+            if slot(addr, sp).is_some_and(|at| slots.contains(&at))
+                && (past(value)
+                    || matches!(value, Expr::Reg { index, .. } if advances.contains(index))))
+    });
+    if taken || advanced { named as u8 } else { 0 }
+}
+
+/// Whether the code computes an address in the frame besides those of the
+/// frame pointer and of what it loads and stores.
+fn addresses_frame(isa: vlk_base::target::Isa, blocks: &[vlk_ir::ir::Block]) -> bool {
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let fp = vlk_arch::arch::frame_pointer(isa);
+    blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        let value = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if dest.index != sp && dest.index != fp => value,
+            StmtKind::Store { value, .. } => value,
+            _ => return false,
+        };
+        match value {
+            Expr::Reg { index, .. } => *index == sp,
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => {
+                matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == sp || *index == fp)
+                    && matches!(rhs.as_ref(), Expr::Const(_))
+            }
+            _ => false,
+        }
+    })
 }
 
 fn loaded_slots(expr: &Expr, sp: u16, found: &mut FxHashSet<u64>) {
@@ -502,8 +744,8 @@ fn mips_further_arguments_from(blocks: &[vlk_ir::ir::Block], convention: Convent
     let mut saved: Vec<(usize, u64)> = Vec::new();
     let mut taken: Vec<u64> = Vec::new();
     for stmt in &entry.stmts {
-        match stmt {
-            Stmt::Assign { dest, value, .. } if dest.index == sp => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if dest.index == sp => {
                 let size = match value {
                     Expr::Bin { op, lhs, rhs } => match (op, lhs.as_ref(), rhs.as_ref()) {
                         (BinOp::Sub, Expr::Reg { index, .. }, Expr::Const(size))
@@ -525,7 +767,7 @@ fn mips_further_arguments_from(blocks: &[vlk_ir::ir::Block], convention: Convent
                     _ => break,
                 }
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr,
                 value: Expr::Reg { index, .. },
                 width,
@@ -538,7 +780,7 @@ fn mips_further_arguments_from(blocks: &[vlk_ir::ir::Block], convention: Convent
                     saved.push((position, offset));
                 }
             }
-            Stmt::Assign { value, .. } => {
+            StmtKind::Assign { value, .. } => {
                 let address = match value {
                     Expr::Bin {
                         op: BinOp::And,
@@ -549,7 +791,7 @@ fn mips_further_arguments_from(blocks: &[vlk_ir::ir::Block], convention: Convent
                 };
                 taken.extend(based(address));
             }
-            Stmt::Call { .. } => break,
+            StmtKind::Call(_) => break,
             _ => {}
         }
         written.extend(vlk_ir::ir::visit::statement_writes(stmt));
@@ -565,7 +807,7 @@ fn mips_further_arguments_from(blocks: &[vlk_ir::ir::Block], convention: Convent
             if vlk_ir::ir::visit::statement_writes_register(stmt, sp) {
                 break;
             }
-            if let Stmt::Assign { value, .. } = stmt {
+            if let StmtKind::Assign { value, .. } = &stmt.kind {
                 let address = match value {
                     Expr::Bin {
                         op: BinOp::And,
@@ -653,9 +895,9 @@ fn with_direct_saves(ir: &FunctionIr) -> Option<FunctionIr> {
     let mut written: FxHashSet<u16> = FxHashSet::default();
     let mut found = false;
     for stmt in &mut direct.blocks.first_mut()?.stmts {
-        if let Stmt::Store {
+        if let StmtKind::Store {
             addr, value, width, ..
-        } = stmt
+        } = &mut stmt.kind
             && slot(addr, sp).is_some()
             && let Expr::Reg { index, .. } = value
             && let Some((_, argument, _)) = copies
@@ -668,11 +910,11 @@ fn with_direct_saves(ir: &FunctionIr) -> Option<FunctionIr> {
         let writes = vlk_ir::ir::visit::statement_writes(stmt);
         copies.retain(|(copy, argument, _)| !writes.contains(copy) && !writes.contains(argument));
         written.extend(writes);
-        if let Stmt::Assign {
+        if let StmtKind::Assign {
             dest,
             value: Expr::Reg { index, width },
             ..
-        } = stmt
+        } = &mut stmt.kind
             && arguments.contains(index)
             && !written.contains(index)
         {
@@ -680,6 +922,15 @@ fn with_direct_saves(ir: &FunctionIr) -> Option<FunctionIr> {
         }
     }
     found.then_some(direct)
+}
+
+/// Marks a function that finds every further argument on the stack, and so
+/// saves no register for them, by the address of the first one it keeps.
+pub(crate) fn mark_stack_variadic(ir: &mut FunctionIr, program: &super::Program) {
+    if !ir.variadic && matches!(ir.convention, Convention::AppleArm64 | Convention::Cdecl) {
+        let from = super::summary::summary(program, ir.addr).further_from;
+        ir.variadic = from != 0 && usize::from(from) == ir.params.len() + ir.stack_params.len();
+    }
 }
 
 pub(crate) fn mark_variadic(ir: &mut FunctionIr) {

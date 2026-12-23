@@ -1,7 +1,7 @@
 use super::{order_switch_cases, share_switch_tails};
 use crate::render::structure::Node;
 use crate::render::structure::equivalence::assert_equivalent;
-use vlk_ir::ir::{BinOp, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Convention, Registers};
 
 const CELL: u64 = 0x1000;
@@ -14,16 +14,15 @@ fn record(value: u64) -> Node {
         width: 8,
         signed: false,
     };
-    Node::Stmt(Stmt::Store {
-        addr: Expr::Const(CELL),
-        value: Expr::bin(
+    Node::Stmt(Stmt::store(
+        Expr::Const(CELL),
+        Expr::bin(
             BinOp::Add,
             Expr::bin(BinOp::Mul, cell, Expr::Const(8)),
             Expr::Const(value),
         ),
-        width: 8,
-        at: None,
-    })
+        8,
+    ))
 }
 
 fn brk() -> Node {
@@ -31,31 +30,23 @@ fn brk() -> Node {
 }
 
 fn jump(target: u64) -> Node {
-    Node::Stmt(Stmt::Br {
-        target: Some(target),
-        at: None,
-    })
+    Node::Stmt(Stmt::branch(target))
 }
 
 fn call(outputs: Option<Registers>) -> Node {
-    Node::Stmt(Stmt::Call {
-        kind: CallKind::Invoke,
-        target: Some(0x5000),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            outputs,
-        ),
-        clobbers: Some(Registers::default()),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Node::Stmt(Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x5000),
+            args: Some(Vec::new()),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                outputs,
+            ),
+            clobbers: Some(Registers::default()),
+            ..Call::new(CallKind::Invoke, Convention::SysV)
+        }),
     })
 }
 
@@ -68,10 +59,7 @@ fn switch(width: u8, arms: Vec<(Vec<i64>, Vec<Node>)>, default: Option<Vec<Node>
             at: None,
         },
         record(9),
-        Node::Stmt(Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        }),
+        Node::Stmt(Stmt::ret(Expr::Const(0))),
     ]
 }
 

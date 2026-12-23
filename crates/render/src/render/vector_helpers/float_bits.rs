@@ -81,6 +81,45 @@ pub(super) fn half(op: Operation) -> Option<String> {
     Some(guarded(&name, &body))
 }
 
+/// The smaller or larger of two floats, taken and given as themselves.
+pub(super) fn extreme(op: Operation) -> Option<String> {
+    let Operation::FloatExtreme {
+        precision,
+        larger,
+        numbers,
+    } = op
+    else {
+        return None;
+    };
+    let name = super::name(op);
+    let (float, bits, quiet) = match precision {
+        Precision::Single => ("float", "uint32_t", 22),
+        Precision::Double => ("double", "uint64_t", 51),
+    };
+    // What is given where `a` is the smaller, and where it is not.
+    let (smaller, other) = if larger { ("b", "a") } else { ("a", "b") };
+    // A quiet NaN loses to a number.
+    let lost = if numbers {
+        format!(
+            "    union {{ {float} value; {bits} bits; }} x = {{ a }}, y = {{ b }};
+    if (a != a && b == b && (x.bits >> {quiet} & 1)) return b;
+    if (b != b && a == a && (y.bits >> {quiet} & 1)) return a;
+"
+        )
+    } else {
+        String::new()
+    };
+    let body = format!(
+        "static inline {float} {name}({float} a, {float} b) {{
+{lost}    if (a != a || b != b) return a + b;
+    if (a == b) return __builtin_signbit(a) ? {smaller} : {other};
+    return a < b ? {smaller} : {other};
+}}
+"
+    );
+    Some(guarded(&name, &body))
+}
+
 /// The conversion of a `long double` to an integer, the lowest one where it has
 /// none, and the comparison of two as the x87 condition bits.
 pub(super) fn extended_operation(op: ExtendedOp) -> Option<String> {

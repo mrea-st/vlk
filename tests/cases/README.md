@@ -17,7 +17,7 @@ tests/cases/
 
 ## 難易度の段
 
-`tests/scripts/ladder.sh` は `tests/expect/ladder.tsv` の期待値を L0 から順に評価します。
+C のケースは難しさの順に並べてあります。印字される C は `tests/golden/fixtures/` にあります。
 易しい段が壊れたら、難しい段より先に直します。
 
 | 段 | 確認すること | 主なケース | ビルド |
@@ -30,6 +30,3 @@ tests/cases/
 | L5 | switch(ジャンプテーブル、値テーブル) | `c/l5_switch.c`、`c/switch_jumptable.c` | `-O2` + `ld.lld` |
 | L6 | テールコールの境界、6 引数、64bit、strip 済み | `c/l6_abi.c`、`c/tail_*.c` | `-O2`、`llvm-strip` |
 | L7 | Go の pclntab、Rust のデマングル、strip 済みバイナリ | `go/*.go`、`rust/*.rs` | `go build`、`rustc -O` |
-
-期待値は `has`(含む)、`nothas`(含まない)、`count`(関数の数)、`has_any`(`A|B` のどれかを含む)で書きます。
-コンパイラによって形が変わる箇所には `has_any` を使います。

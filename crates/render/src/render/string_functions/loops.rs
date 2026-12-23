@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use super::{Values, add, assignments, byte, evaluate, narrow, subtract};
 use crate::render::{Ctx, InlineFunction, Node, render_expr};
-use vlk_ir::ir::{Cond, Expr, Stmt};
+use vlk_ir::ir::{Cond, Expr, Stmt, StmtKind};
+use vlk_types::types::CType;
 
 #[derive(Clone)]
 struct Test {
@@ -56,7 +57,10 @@ fn execute(
     };
     *budget = remaining;
     match node {
-        Node::Stmt(Stmt::Assign { dest, value, .. }) => {
+        Node::Stmt(Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        }) => {
             used(value, &mut state);
             if !assignments(
                 std::slice::from_ref(node),
@@ -68,7 +72,10 @@ fn execute(
             state.written.insert(dest.index);
             execute(rest, state, tail, paths, budget)
         }
-        Node::Stmt(Stmt::Ret { value, .. }) => {
+        Node::Stmt(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) => {
             used(value, &mut state);
             let Some(value) = evaluate(value, &state.values, &mut state.reads) else {
                 return false;
@@ -733,7 +740,7 @@ pub(super) fn render(
         if super::is_current_function("strchr", ctx) {
             return None;
         }
-        let cast = ctx.return_pointer_type.as_deref().unwrap_or("uint64_t");
+        let cast = ctx.return_pointer_type.as_ref().unwrap_or(&CType::U64);
         let call = format!(
             "({cast})__builtin_strchr({}, (int)({}))",
             super::argument(&bases[0], "strchr", ctx),
@@ -825,10 +832,7 @@ mod tests {
             step(
                 &node,
                 Values::new(),
-                &[Node::Stmt(Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None
-                })]
+                &[Node::Stmt(Stmt::ret(Expr::Const(0),))]
             )
             .is_none()
         );

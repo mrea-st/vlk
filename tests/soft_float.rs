@@ -1,10 +1,6 @@
 use crate::common;
 
 use std::fmt::Write as _;
-use std::path::Path;
-use std::process::Command;
-
-use vlk::service::Binary;
 
 const FUNCTIONS: [&str; 8] = [
     "mix",
@@ -71,45 +67,23 @@ fn driver() -> String {
     main
 }
 
-fn run(source: &Path, executable: &Path) -> String {
-    let output = common::compiler::run(
-        Command::new("clang")
-            .args(["-std=c17", "-O0", "-ffp-contract=off", "-o"])
-            .arg(executable)
-            .arg(source)
-            .arg("-lm"),
-        None,
-    );
-    assert!(
-        output.status.success(),
-        "{}: {}",
-        source.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let output = Command::new(executable).output().expect("run program");
-    assert!(
-        output.status.success(),
-        "{}: {output:?}",
-        executable.display()
-    );
-    String::from_utf8(output.stdout).expect("printed text")
-}
-
 /// Code built for a convention without float registers passes floats in
 /// integer registers and calls a run-time function for each operation; the
 /// printed C takes and returns the floats and performs those operations,
 /// computing what the original source does.
 #[test]
 fn soft_float_code_prints_the_float_operations_it_calls_for() {
-    let scratch = common::root().join("target/soft-float-tests");
-    std::fs::create_dir_all(&scratch).expect("create scratch directory");
-    let case = common::root().join("tests/cases/soft_float.c");
-    let source = std::fs::read_to_string(&case).expect("read case");
+    let source = std::fs::read_to_string(common::root().join("tests/cases/soft_float.c"))
+        .expect("read case");
     let prelude = "#include <math.h>\n#include <stdio.h>\n";
-    let reference = scratch.join("reference.c");
-    std::fs::write(&reference, format!("{prelude}{source}{}", driver())).expect("write reference");
-    let expected = run(&reference, &scratch.join("reference"));
-    let mut compiled = 0;
+    let run = |program: &str| {
+        common::compiler::run_c_with(
+            "soft-float",
+            &["-ffp-contract=off"],
+            &format!("{prelude}{program}{}", driver()),
+        )
+    };
+    let expected = run(&source);
     for (target, flags) in [
         ("riscv32-linux-gnu", &["-march=rv32imac", "-mabi=ilp32"][..]),
         ("armv7-linux-gnueabi", &["-mfloat-abi=soft", "-marm"]),
@@ -123,21 +97,12 @@ fn soft_float_code_prints_the_float_operations_it_calls_for() {
     ] {
         for level in ["-O0", "-O2"] {
             let tag = format!("{target}{}{level}", flags.join(""));
-            let object = scratch.join(format!("{tag}.o"));
-            let mut compiler = Command::new("clang");
-            compiler
-                .arg(format!("--target={target}"))
-                .args(["-c", "-fno-pic", "-fno-inline", level])
-                .args(flags)
-                .arg(&case)
-                .arg("-o")
-                .arg(&object)
-                .arg("-g");
-            if !common::compiler::run(&mut compiler, None).status.success() {
-                vlk_base::skip_test(format!("no compiler for {target} on PATH"));
+            let target_flag = format!("--target={target}");
+            let mut options = vec![target_flag.as_str(), "-fno-pic", "-fno-inline", "-g", level];
+            options.extend(flags);
+            let Some(mut binary) = common::compiler::object("soft-float", &options, &source) else {
                 continue;
-            }
-            let mut binary = Binary::open(&object).expect("open object");
+            };
             let mut code = String::new();
             for function in FUNCTIONS {
                 let address = binary.find(function).expect("function exists").addr;
@@ -151,22 +116,7 @@ fn soft_float_code_prints_the_float_operations_it_calls_for() {
                 );
                 code.push_str(&printed);
             }
-            let printed = scratch.join(format!("{tag}.c"));
-            std::fs::write(
-                &printed,
-                format!("{prelude}{}{}", vlk::render::combine(&code), driver()),
-            )
-            .expect("write printed C");
-            assert_eq!(
-                run(&printed, &scratch.join(&tag)),
-                expected,
-                "{tag}: {}",
-                printed.display()
-            );
-            compiled += 1;
+            assert_eq!(run(&vlk::render::combine(&code)), expected, "{tag}: {code}");
         }
-    }
-    if compiled == 0 {
-        vlk_base::skip_test("no compiler for a soft-float target on PATH");
     }
 }

@@ -32,15 +32,8 @@ pub fn serialize_option<S: serde::Serializer>(
 }
 
 pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    use serde::Deserialize;
-    let text = match String::deserialize(deserializer) {
-        Ok(text) => text,
-        Err(error) => return Err(error),
-    };
-    match parse(&text) {
-        Some(address) => Ok(address),
-        None => Err(serde::de::Error::custom("invalid address")),
-    }
+    let text = String::deserialize(deserializer)?;
+    parse(&text).ok_or_else(|| serde::de::Error::custom("invalid address"))
 }
 
 /// An unsigned integer, or a decimal or hexadecimal string for full precision.
@@ -56,13 +49,9 @@ impl Word {
     pub fn value(&self) -> Result<u64, Error> {
         match self {
             Self::Integer(value) if *value < (1 << 53) => Ok(*value),
-            Self::Text(text) => match parse(text) {
-                Some(value) => Ok(value),
-                None => Err(Error::Emulation(format!(
-                    "invalid unsigned integer: {text}"
-                ))),
-            },
-            Self::Integer(_) => Err(Error::Emulation(
+            Self::Text(text) => parse(text)
+                .ok_or_else(|| Error::Number(format!("invalid unsigned integer: {text}"))),
+            Self::Integer(_) => Err(Error::Number(
                 "use a string for integers above 2^53 - 1".to_owned(),
             )),
         }

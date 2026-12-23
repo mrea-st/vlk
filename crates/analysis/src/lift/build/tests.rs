@@ -1,7 +1,7 @@
 use super::finish_instruction;
 use crate::lift::flags::Flags;
 use crate::lift::machine::{Emitter, Machine};
-use vlk_ir::ir::{Expr, Stmt};
+use vlk_ir::ir::{Expr, Stmt, StmtKind};
 
 struct Fixed {
     out: Emitter,
@@ -36,10 +36,6 @@ impl Machine for Fixed {
         false
     }
 
-    fn name(&self, (): &()) -> String {
-        "Frob".to_owned()
-    }
-
     fn written(&mut self, (): &()) -> Option<Vec<u16>> {
         self.written.clone()
     }
@@ -54,41 +50,33 @@ impl Machine for Fixed {
 }
 
 #[test]
-fn an_operand_the_lifter_could_not_express_leaves_a_note() {
-    let mut machine = Fixed::pending();
-    machine.written = Some(vec![3, 4]);
-    machine.out.incomplete.set(true);
-    finish_instruction(&mut machine, &(), 0, 0x1234);
-    let [Stmt::Unsupported { text, writes, .. }] = machine.out.stmts.as_slice() else {
-        panic!("{:?}", machine.out.stmts);
-    };
-    assert_eq!(text, "Frob operands at 0x1234");
-    assert_eq!(writes.as_deref(), Some([3, 4].as_slice()));
-    assert!(machine.out.flags.touched);
-}
-
-#[test]
 fn an_unsupported_statement_keeps_the_registers_it_names() {
     let mut machine = Fixed::pending();
     machine.written = Some(vec![3]);
-    machine.out.stmts.push(Stmt::Unsupported {
-        text: "frob".to_owned(),
-        writes: Some(vec![9]),
+    machine.out.stmts.push(Stmt {
         at: None,
+        kind: StmtKind::Unsupported {
+            wants_flags: false,
+            text: "frob".to_owned(),
+            writes: Some(vec![9]),
+        },
     });
-    finish_instruction(&mut machine, &(), 0, 0);
+    finish_instruction(&mut machine, &(), 0);
     assert!(
-        matches!(machine.out.stmts.as_slice(), [Stmt::Unsupported { writes: Some(writes), .. }]
+        matches!(machine.out.stmts.as_slice(), [Stmt { kind: StmtKind::Unsupported { writes: Some(writes), .. }, .. }]
             if writes == &[9]),
         "{:?}",
         machine.out.stmts
     );
     let mut machine = Fixed::pending();
     machine.out.stmts.push(Stmt::unsupported("frob"));
-    finish_instruction(&mut machine, &(), 0, 0);
+    finish_instruction(&mut machine, &(), 0);
     assert!(matches!(
         machine.out.stmts.as_slice(),
-        [Stmt::Unsupported { writes: None, .. }]
+        [Stmt {
+            kind: StmtKind::Unsupported { writes: None, .. },
+            ..
+        }]
     ));
 }
 
@@ -99,16 +87,16 @@ fn flags_set_in_a_way_not_modelled_are_unknown() {
     machine
         .out
         .set_flags(Some(Flags::difference(Expr::reg(5, 64), Expr::Const(1))));
-    finish_instruction(&mut machine, &(), 0, 0);
+    finish_instruction(&mut machine, &(), 0);
     assert!(machine.out.flags.pending.is_some());
     assert!(machine.out.flags.touched);
     let mut machine = Fixed::pending();
     machine.sets_flags = true;
-    finish_instruction(&mut machine, &(), 0, 0);
+    finish_instruction(&mut machine, &(), 0);
     assert!(machine.out.flags.pending.is_none());
     assert!(machine.out.flags.touched);
     let mut machine = Fixed::pending();
-    finish_instruction(&mut machine, &(), 0, 0);
+    finish_instruction(&mut machine, &(), 0);
     assert!(machine.out.flags.pending.is_some());
     assert!(!machine.out.flags.touched);
 }
@@ -119,7 +107,7 @@ fn an_unsupported_instruction_that_only_reads_the_flags_leaves_them() {
         let mut machine = Fixed::pending();
         machine.reads_flags = reads_flags;
         machine.out.stmts.push(Stmt::unsupported("frob"));
-        finish_instruction(&mut machine, &(), 0, 0);
+        finish_instruction(&mut machine, &(), 0);
         assert_eq!(machine.out.flags.touched, touched);
         assert!(machine.out.flags.pending.is_some());
     }

@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, Stmt};
+use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 #[derive(Default)]
@@ -73,6 +73,7 @@ pub(super) fn stack_arguments(
             convention,
             Convention::Aapcs32
                 | Convention::Aapcs64
+                | Convention::AppleArm64
                 | Convention::Lp64
                 | Convention::Ilp32
                 | Convention::O32
@@ -246,8 +247,10 @@ impl CallerFrame {
         held: &mut FxHashMap<u16, i64>,
         written: &mut Written,
     ) {
-        let assigned = match stmt {
-            Stmt::Assign { dest, value, .. } if dest.width == 64 => self.offset_of(value, frame),
+        let assigned = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if dest.width == 64 => {
+                self.offset_of(value, frame)
+            }
             _ => None,
         };
         let preserved: Vec<_> = stmt
@@ -265,7 +268,7 @@ impl CallerFrame {
             })
             .collect();
         if self.tracks_writes
-            && let Stmt::Store { addr, width, .. } = stmt
+            && let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(at) = self.located(addr, frame, held)
             && let Some(bytes) = self.bounded_bytes(at, *width)
         {
@@ -288,7 +291,7 @@ impl CallerFrame {
                 held.insert(destination, at);
             }
         };
-        if let Stmt::Assign { dest, .. } = stmt
+        if let StmtKind::Assign { dest, .. } = &stmt.kind
             && let Some(at) = assigned
         {
             insert(dest.index, at);
@@ -322,7 +325,7 @@ impl CallerFrame {
             let mut exceptional: Option<(Frame, Written)> = None;
             for stmt in &blocks[index].stmts {
                 self.step(stmt, &mut frame, &mut held, &mut written);
-                if matches!(stmt, Stmt::Call { .. })
+                if matches!(&stmt.kind, StmtKind::Call(_))
                     && (!edges.exceptional.is_empty() || edges.unknown_exceptional)
                 {
                     match &mut exceptional {
@@ -340,7 +343,7 @@ impl CallerFrame {
             if blocks[index]
                 .stmts
                 .iter()
-                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
+                .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
             {
                 exceptional = None;
             }
@@ -387,8 +390,8 @@ impl CallerFrame {
             for value in stmt.operands() {
                 all_loads(value, &mut loads);
             }
-            let stored = match stmt {
-                Stmt::Store { addr, width, .. } => Some((addr, *width)),
+            let stored = match &stmt.kind {
+                StmtKind::Store { addr, width, .. } => Some((addr, *width)),
                 _ => None,
             };
             for (addr, width) in loads.iter().copied().chain(stored) {
@@ -396,19 +399,19 @@ impl CallerFrame {
                     uses.pointees.entry(slot).or_insert(width);
                 }
             }
-            if let Stmt::Assign {
+            if let StmtKind::Assign {
                 dest,
                 value: Expr::Load { addr, width: 8, .. },
                 ..
-            } = stmt
+            } = &stmt.kind
                 && matches!(self.isa, Isa::I386 | Isa::X86_64)
                 && dest.index == vlk_arch::arch::x86::st(0, false)
                 && let Some(at) = self.located(addr, &frame, &held)
             {
                 uses.extended.insert(at);
             }
-            let loaded = match stmt {
-                Stmt::Assign { dest, value, .. } => {
+            let loaded = match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } => {
                     Some((dest.index, self.argument_value(value, &frame, &held)))
                 }
                 _ => None,
@@ -436,13 +439,13 @@ impl CallerFrame {
                     *reach = (*reach).max(at - self.slot(at) + i64::from(width));
                 }
             }
-            match stmt {
-                Stmt::Store { addr, width, .. } if self.go_assembly && effects => {
+            match &stmt.kind {
+                StmtKind::Store { addr, width, .. } if self.go_assembly && effects => {
                     if let Some(at) = self.located(addr, &frame, &held) {
                         uses.written.push((at, i64::from(*width)));
                     }
                 }
-                Stmt::Call { .. } if self.go_assembly && effects => {
+                StmtKind::Call(_) if self.go_assembly && effects => {
                     uses.handed.extend(
                         vlk_ir::ir::visit::statement_reads(stmt)
                             .iter()

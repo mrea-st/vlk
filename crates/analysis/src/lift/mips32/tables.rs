@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 
 use vlk_arch::arch::mips32::{FP, SP};
-use vlk_ir::ir::{BinOp, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, Stmt, StmtKind};
 
 /// Optimized code that runs out of registers keeps a jump table's address in a frame
 /// slot. Only a read-only data address in a slot at a fixed stack offset, stored on
@@ -12,10 +12,15 @@ pub(crate) fn fold_table_slots(
     cases: &FxHashSet<u64>,
     tables: &[(u64, Vec<u64>)],
 ) -> bool {
-    if !blocks
-        .iter()
-        .any(|block| matches!(block.stmts.last(), Some(Stmt::BrIndirect { .. })))
-    {
+    if !blocks.iter().any(|block| {
+        matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            })
+        )
+    }) {
         return false;
     }
     let slot = |addr: &Expr| match addr {
@@ -37,8 +42,8 @@ pub(crate) fn fold_table_slots(
     for (index, block) in blocks.iter().enumerate() {
         let mut moves = Vec::new();
         for (position, stmt) in block.stmts.iter().enumerate() {
-            match stmt {
-                Stmt::Assign { dest, value, .. } if dest.index == SP => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } if dest.index == SP => {
                     let Expr::Bin { op, lhs, rhs } = value else {
                         return false;
                     };
@@ -57,7 +62,7 @@ pub(crate) fn fold_table_slots(
                 }
                 // A frame pointer names the slots too. The address of a
                 // local in that register, as in any other, is not one.
-                Stmt::Assign {
+                StmtKind::Assign {
                     dest,
                     value: Expr::Reg { index: SP, .. },
                     ..
@@ -68,11 +73,22 @@ pub(crate) fn fold_table_slots(
         // The frame is closed where the function returns: in the block
         // that does, or as the last thing before one that only returns,
         // which a way out that opens no frame shares.
-        let returns = matches!(block.stmts.last(), Some(Stmt::Ret { .. }))
-            || (matches!(moves.last(), Some((last, false)) if last + 1 == block.stmts.len())
-                && blocks
-                    .get(index + 1)
-                    .is_some_and(|next| matches!(next.stmts.as_slice(), [Stmt::Ret { .. }])));
+        let returns = matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        ) || (matches!(moves.last(), Some((last, false)) if last + 1 == block.stmts.len())
+            && blocks.get(index + 1).is_some_and(|next| {
+                matches!(
+                    next.stmts.as_slice(),
+                    [Stmt {
+                        kind: StmtKind::Ret { .. },
+                        ..
+                    }]
+                )
+            }));
         body.push(match moves.as_slice() {
             [] => 0..block.stmts.len(),
             [(opened, true)] if opening.is_none() => {
@@ -86,7 +102,7 @@ pub(crate) fn fold_table_slots(
     let Some(opening) = opening else {
         return false;
     };
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
+    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
     // Where a jump through a register may go besides where it is known
     // to: the cases of the tables read so far, and every block no path
     // shown reaches, which is a case of a table not read yet.
@@ -99,7 +115,15 @@ pub(crate) fn fold_table_slots(
         .collect();
     let blocks_start: Vec<u64> = blocks.iter().map(|block| block.start).collect();
     let jumps: Vec<usize> = (0..blocks.len())
-        .filter(|index| matches!(blocks[*index].stmts.last(), Some(Stmt::BrIndirect { .. })))
+        .filter(|index| {
+            matches!(
+                blocks[*index].stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                })
+            )
+        })
         .collect();
     // The graph with the other jumps through a register going to any
     // landing; where the jump ending `lower` goes is past it.
@@ -166,8 +190,8 @@ pub(crate) fn fold_table_slots(
         }
     }
     fn step(stmt: &Stmt, known: &mut Known) {
-        let set = match stmt {
-            Stmt::Assign {
+        let set = match &stmt.kind {
+            StmtKind::Assign {
                 dest, value: set, ..
             } => constant(set, known).map(|value| (dest.index, value)),
             _ => None,
@@ -205,9 +229,9 @@ pub(crate) fn fold_table_slots(
             _ => Known::default(),
         };
         for (position, stmt) in block.stmts.iter().enumerate() {
-            if let Stmt::Store {
+            if let StmtKind::Store {
                 addr, value, width, ..
-            } = stmt
+            } = &stmt.kind
                 && let Some(offset) = slot(addr)
             {
                 // A store where the frame is not known to be open may be
@@ -250,7 +274,13 @@ pub(crate) fn fold_table_slots(
     }
     let mut folded = false;
     for (index, block) in blocks.iter_mut().enumerate() {
-        if !matches!(block.stmts.last(), Some(Stmt::BrIndirect { .. })) {
+        if !matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            })
+        ) {
             continue;
         }
         for (position, stmt) in block.stmts.iter_mut().enumerate() {
@@ -319,8 +349,8 @@ pub(crate) fn drop_global_pointer_saves(
         return;
     };
     let word = vlk_arch::arch::pointer_bytes(ir.isa);
-    let saved = |stmt: &Stmt| match stmt {
-        Stmt::Store {
+    let saved = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Store {
             addr,
             value: Expr::Const(value),
             width,
@@ -349,9 +379,9 @@ pub(crate) fn drop_global_pointer_saves(
         }
         if let Some(slot) = saved(stmt) {
             slots.insert(slot);
-        } else if let Stmt::Store {
+        } else if let StmtKind::Store {
             addr, value, width, ..
-        } = stmt
+        } = &stmt.kind
         {
             named(addr, *width, &mut others);
             named(value, 1, &mut others);

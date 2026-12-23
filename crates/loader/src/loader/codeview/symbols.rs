@@ -411,7 +411,10 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
                         .map(Some)
                         .ok_or(AbiIssue::UnknownLayout)
                 },
-                abi_profile: Ok(vlk_types::types::AbiProfile::Win64),
+                abi: Ok(vlk_types::types::Abi::new(
+                    vlk_types::types::Convention::Win64,
+                    vlk_base::target::Format::Pe,
+                )),
                 source: FunctionSource {
                     function: TypeSource {
                         unit: super::SOURCE,

@@ -2,9 +2,14 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::{Block, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::cfg::{Closure, closed};
+use vlk_ir::ir::{Block, Expr, FunctionIr, Stmt, StmtKind};
 
 pub(super) fn remove(ir: &mut FunctionIr) -> usize {
+    crate::passes::checked("passes::deobfuscation::dispatcher", ir, remove_unchecked)
+}
+
+fn remove_unchecked(ir: &mut FunctionIr) -> usize {
     vlk_base::timing::scope!("deobfuscation::dispatcher");
     if !ir
         .blocks
@@ -14,45 +19,29 @@ pub(super) fn remove(ir: &mut FunctionIr) -> usize {
     {
         return 0;
     }
-    if !ir.landing_pads.is_empty() || ir.blocks.iter().any(vlk_ir::ir::cfg::opaque) {
+    if !closed(&ir.blocks, &ir.landing_pads, Closure::Branches) {
         return 0;
     }
-    let starts: FxHashSet<u64> = ir.blocks.iter().map(|block| block.start).collect();
-    for block in &ir.blocks {
-        let valid = match block.stmts.last() {
-            Some(
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                }
-                | Stmt::Brif { target, .. },
-            ) => starts.contains(target),
-            Some(Stmt::Switch { cases, default, .. }) => {
-                default.is_some_and(|target| starts.contains(&target))
-                    && cases.iter().all(|(_, target)| starts.contains(target))
-            }
-            Some(Stmt::BrifFlags { .. }) => false,
-            _ => true,
-        };
-        if !valid {
-            return 0;
-        }
-    }
     let mut removed = 0;
-    // Each success deletes at least one decision block.
+    // Each success deletes at least one decision block, and may let another go.
     loop {
-        let mut changed = false;
-        for header in 1..ir.blocks.len() {
-            let Some(state) = state_register(&ir.blocks[header]) else {
-                continue;
-            };
-            if let Some(count) = rewrite(ir, header, state) {
+        let before = removed;
+        let headers: Vec<u64> = ir
+            .blocks
+            .iter()
+            .skip(1)
+            .filter(|block| state_register(block).is_some())
+            .map(|block| block.start)
+            .collect();
+        for start in headers {
+            if let Some(header) = ir.blocks.iter().position(|block| block.start == start)
+                && let Some(state) = state_register(&ir.blocks[header])
+                && let Some(count) = rewrite(ir, header, state)
+            {
                 removed += count;
-                changed = true;
-                break;
             }
         }
-        if !changed {
+        if removed == before {
             return removed;
         }
     }
@@ -63,15 +52,15 @@ fn state_register(block: &Block) -> Option<u16> {
         return None;
     }
     let mut reads = FxHashSet::default();
-    match &block.stmts[0] {
-        Stmt::Brif { lhs, rhs, .. } => {
+    match &block.stmts[0].kind {
+        StmtKind::Brif { lhs, rhs, .. } => {
             if !super::total(lhs) || !super::total(rhs) {
                 return None;
             }
             vlk_ir::ir::visit::collect_reads(lhs, &mut reads);
             vlk_ir::ir::visit::collect_reads(rhs, &mut reads);
         }
-        Stmt::Switch { index, .. } if super::total(index) => {
+        StmtKind::Switch { index, .. } if super::total(index) => {
             vlk_ir::ir::visit::collect_reads(index, &mut reads);
         }
         _ => return None,
@@ -89,8 +78,8 @@ fn dispatcher_block(block: &Block, state: u16) -> bool {
     block.stmts.is_empty()
         || matches!(
             block.stmts.as_slice(),
-            [Stmt::Br {
-                target: Some(_),
+            [Stmt {
+                kind: StmtKind::Br { .. },
                 ..
             }]
         )
@@ -99,79 +88,63 @@ fn dispatcher_block(block: &Block, state: u16) -> bool {
 
 fn resolve(
     ir: &FunctionIr,
+    starts: &FxHashMap<u64, usize>,
     region: &FxHashSet<usize>,
     header: usize,
     state: u16,
     value: u64,
 ) -> Option<u64> {
+    let known = |index| (index == state).then_some(value);
     let mut at = header;
     let mut seen = FxHashSet::default();
     while region.contains(&at) {
         if !seen.insert(at) {
             return None;
         }
+        let fallthrough = ir.blocks.get(at + 1).map(|block| block.start);
         let next = match ir.blocks[at].stmts.last() {
-            Some(Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
-                ..
-            }) => {
-                let register = |index| (index == state).then_some(value);
-                let (Some(a), Some(b)) = (
-                    vlk_ir::ir::semantics::evaluate(lhs, &register),
-                    vlk_ir::ir::semantics::evaluate(rhs, &register),
-                ) else {
-                    return None;
-                };
-                if vlk_ir::ir::semantics::holds(
-                    *cond,
-                    a,
-                    b,
-                    vlk_ir::ir::semantics::operand_width(lhs, rhs),
-                ) {
-                    *target
-                } else {
-                    match ir.blocks.get(at + 1) {
-                        Some(block) => block.start,
-                        None => return None,
-                    }
-                }
-            }
-            Some(Stmt::Switch {
-                index,
-                cases,
-                default,
-                ..
-            }) => {
-                let Some(value) = vlk_ir::ir::semantics::evaluate(index, &|index| {
-                    (index == state).then_some(value)
-                }) else {
-                    return None;
-                };
-                match cases.iter().find(|(case, _)| *case as u64 == value) {
-                    Some((_, target)) => *target,
-                    None => match default {
-                        Some(target) => *target,
-                        None => return None,
+            Some(Stmt {
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        lhs,
+                        rhs,
+                        target,
+                        ..
                     },
+                ..
+            }) => {
+                let width = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+                let a = vlk_ir::ir::semantics::evaluate(lhs, &known)?;
+                let b = vlk_ir::ir::semantics::evaluate(rhs, &known)?;
+                if vlk_ir::ir::semantics::holds(*cond, a, b, width) {
+                    Some(*target)
+                } else {
+                    fallthrough
                 }
             }
-            Some(Stmt::Br {
-                target: Some(target),
+            Some(Stmt {
+                kind:
+                    StmtKind::Switch {
+                        index,
+                        cases,
+                        default,
+                        ..
+                    },
                 ..
-            }) => *target,
-            None => match ir.blocks.get(at + 1) {
-                Some(block) => block.start,
-                None => return None,
-            },
-            _ => return None,
+            }) => {
+                let value = vlk_ir::ir::semantics::evaluate(index, &known)?;
+                let case = cases.iter().find(|(case, _)| *case as u64 == value);
+                case.map(|(_, target)| *target).or(*default)
+            }
+            Some(Stmt {
+                kind: StmtKind::Br { target, .. },
+                ..
+            }) => Some(*target),
+            None => fallthrough,
+            _ => None,
         };
-        let Some(index) = ir.blocks.iter().position(|block| block.start == next) else {
-            return None;
-        };
-        at = index;
+        at = *starts.get(&next?)?;
     }
     Some(ir.blocks[at].start)
 }
@@ -223,8 +196,8 @@ fn region(
             if region.contains(&at)
                 || !matches!(
                     block.stmts.as_slice(),
-                    [Stmt::Br {
-                        target: Some(_),
+                    [Stmt {
+                        kind: StmtKind::Br { .. },
                         ..
                     }]
                 )
@@ -257,8 +230,8 @@ fn prove_transitions(
         if !written.contains(&state) {
             continue;
         }
-        match stmt {
-            Stmt::Assign { dest, value, .. } if dest.width == 32 || dest.width == 64 => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if dest.width == 32 || dest.width == 64 => {
                 if constants(value).is_none() {
                     return None;
                 }
@@ -266,8 +239,8 @@ fn prove_transitions(
             _ => return None,
         }
     }
-    let counts = vlk_ir::ir::cfg::predecessor_counts(ir);
     let predecessors = vlk_ir::ir::cfg::predecessors(successors);
+    let starts = vlk_ir::ir::cfg::index(&ir.blocks);
     let mut edits = FxHashMap::default();
     let mut states = FxHashSet::default();
     for (at, next) in successors.iter().enumerate() {
@@ -294,8 +267,8 @@ fn prove_transitions(
                 .iter()
                 .enumerate()
                 .rev()
-                .find_map(|(position, stmt)| match stmt {
-                    Stmt::Assign { dest, value, .. } if dest.index == state => {
+                .find_map(|(position, stmt)| match &stmt.kind {
+                    StmtKind::Assign { dest, value, .. } if dest.index == state => {
                         Some((position, dest, value))
                     }
                     _ => None,
@@ -322,8 +295,8 @@ fn prove_transitions(
                             || !matches!(
                                 ir.blocks[from].stmts.get(position + 1..),
                                 Some(
-                                    [] | [Stmt::Br {
-                                        target: Some(_),
+                                    [] | [Stmt {
+                                        kind: StmtKind::Br { .. },
                                         ..
                                     }]
                                 )
@@ -342,7 +315,7 @@ fn prove_transitions(
                 }
                 break value;
             }
-            if counts.get(&ir.blocks[from].start).copied() != Some(1) {
+            if predecessors[from].len() != 1 {
                 return None;
             }
             let [previous] = predecessors[from].as_slice() else {
@@ -353,18 +326,13 @@ fn prove_transitions(
             }
             from = *previous;
         };
-        let Some(values) = constants(&value) else {
-            return None;
-        };
+        let values = constants(&value)?;
         states.extend(values.iter().copied());
         let mut targets = FxHashMap::default();
         for entry in entries {
             let mut resolved = Vec::new();
             for value in &values {
-                let Some(target) = resolve(ir, region, entry, state, *value) else {
-                    return None;
-                };
-                resolved.push(target);
+                resolved.push(resolve(ir, &starts, region, entry, state, *value)?);
             }
             targets.insert(ir.blocks[entry].start, resolved);
         }
@@ -382,7 +350,7 @@ fn prove_transitions(
     })
 }
 
-fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<FunctionIr> {
+fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<Vec<Block>> {
     let mut blocks = Vec::new();
     // Branches use addresses for identity only; reserve an unused address for a
     // conditional transition's explicit false edge.
@@ -391,44 +359,50 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
         let mut block = original.clone();
         if let Some(Transition { value, targets }) = edits.get(&at) {
             if let Expr::Select { cond, lhs, rhs, .. } = value {
-                let Some(resolved) = targets.values().next() else {
-                    return None;
-                };
-                if matches!(block.stmts.last(), Some(Stmt::Br { .. })) {
+                let resolved = targets.values().next()?;
+                if matches!(
+                    block.stmts.last(),
+                    Some(Stmt {
+                        kind: StmtKind::Br { .. },
+                        ..
+                    })
+                ) {
                     block.stmts.pop();
                 }
-                block.stmts.push(Stmt::Brif {
-                    cond: *cond,
-                    lhs: lhs.as_ref().clone(),
-                    rhs: rhs.as_ref().clone(),
-                    target: resolved[0],
+                block.stmts.push(Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: *cond,
+                        lhs: lhs.as_ref().clone(),
+                        rhs: rhs.as_ref().clone(),
+                        target: resolved[0],
+                    },
                 });
                 blocks.push(block);
-                address = match address.checked_add(1) {
-                    Some(address) => address,
-                    None => return None,
-                };
+                address = address.checked_add(1)?;
                 blocks.push(Block {
                     start: address,
-                    stmts: vec![Stmt::Br {
-                        target: Some(resolved[1]),
-                        at: None,
-                    }],
+                    stmts: vec![Stmt::branch(resolved[1])],
                 });
                 continue;
             }
             match block.stmts.last_mut() {
-                Some(Stmt::Br {
-                    target: Some(target),
+                Some(Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 })
-                | Some(Stmt::Brif { target, .. }) => {
+                | Some(Stmt {
+                    kind: StmtKind::Brif { target, .. },
+                    ..
+                }) => {
                     if let Some(resolved) = targets.get(target) {
                         *target = resolved[0];
                     }
                 }
-                Some(Stmt::Switch { .. }) => return None,
+                Some(Stmt {
+                    kind: StmtKind::Switch { .. },
+                    ..
+                }) => return None,
                 _ => {}
             }
             let fallthrough = ir
@@ -436,38 +410,39 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
                 .get(at + 1)
                 .and_then(|next| targets.get(&next.start));
             if let Some(resolved) = fallthrough {
-                if matches!(block.stmts.last(), Some(Stmt::Brif { .. })) {
+                if matches!(
+                    block.stmts.last(),
+                    Some(Stmt {
+                        kind: StmtKind::Brif { .. },
+                        ..
+                    })
+                ) {
                     blocks.push(block);
-                    address = match address.checked_add(1) {
-                        Some(address) => address,
-                        None => return None,
-                    };
+                    address = address.checked_add(1)?;
                     blocks.push(Block {
                         start: address,
-                        stmts: vec![Stmt::Br {
-                            target: Some(resolved[0]),
-                            at: None,
-                        }],
+                        stmts: vec![Stmt::branch(resolved[0])],
                     });
                     continue;
                 }
-                if !matches!(block.stmts.last(), Some(Stmt::Br { .. })) {
-                    block.stmts.push(Stmt::Br {
-                        target: Some(resolved[0]),
-                        at: None,
-                    });
+                if !matches!(
+                    block.stmts.last(),
+                    Some(Stmt {
+                        kind: StmtKind::Br { .. },
+                        ..
+                    })
+                ) {
+                    block.stmts.push(Stmt::branch(resolved[0]));
                 }
             }
         }
         blocks.push(block);
     }
-    let mut rewritten = ir.clone();
-    rewritten.blocks = blocks;
-    Some(rewritten)
+    Some(blocks)
 }
 
 fn rewrite(ir: &mut FunctionIr, header: usize, state: u16) -> Option<usize> {
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     let region = region(ir, &successors, header, state);
     if region.contains(&0) {
         return None;
@@ -476,25 +451,25 @@ fn rewrite(ir: &mut FunctionIr, header: usize, state: u16) -> Option<usize> {
         .iter()
         .filter(|at| state_register(&ir.blocks[**at]) == Some(state))
         .count();
-    if decisions < 2 && !matches!(ir.blocks[header].stmts.last(), Some(Stmt::Switch { .. })) {
-        return None;
-    }
-    let Some(transitions) = prove_transitions(ir, &successors, &region, state) else {
-        return None;
-    };
-    let Some(mut rewritten) = edit_blocks(ir, &transitions.edits) else {
-        return None;
-    };
-    let reached = vlk_ir::ir::cfg::reached(&rewritten);
-    if region
-        .iter()
-        .any(|at| reached.contains(&ir.blocks[*at].start))
+    if decisions < 2
+        && !matches!(
+            ir.blocks[header].stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Switch { .. },
+                ..
+            })
+        )
     {
         return None;
     }
-    rewritten
-        .blocks
-        .retain(|block| reached.contains(&block.start));
-    *ir = rewritten;
+    let transitions = prove_transitions(ir, &successors, &region, state)?;
+    let blocks = edit_blocks(ir, &transitions.edits)?;
+    let original = std::mem::replace(&mut ir.blocks, blocks);
+    let reached = vlk_ir::ir::cfg::Cfg::of(ir);
+    if region.iter().any(|at| reached.reaches(original[*at].start)) {
+        ir.blocks = original;
+        return None;
+    }
+    ir.blocks.retain(|block| reached.reaches(block.start));
     Some(transitions.state_count)
 }

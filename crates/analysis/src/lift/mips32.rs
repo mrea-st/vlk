@@ -27,7 +27,7 @@ use super::constants::{Known, Rules};
 use steps::written_register;
 use vlk_arch::arch::mips32::{F0, F1, FLAG0, FP, GP, HI, LO, RA, SP, THREAD, slot};
 use vlk_arch::arch::mips64;
-use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, MachineInstruction, Operation, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Convention, Precision};
 
 const WORD: u64 = 0xffff_ffff;
@@ -52,6 +52,7 @@ pub(super) struct Step {
 
 pub(super) struct Lifter<'a> {
     out: super::Emitter,
+    program: &'a vlk_program::program::Program,
     image: &'a vlk_loader::loader::Image,
     /// The function's start, which t9 holds on entry to position-
     /// independent code.
@@ -120,9 +121,11 @@ fn offset_by(value: Expr, offset: i64) -> Expr {
 }
 
 impl<'a> Lifter<'a> {
-    pub(super) fn new(image: &'a vlk_loader::loader::Image, start: u64) -> Self {
+    pub(super) fn new(program: &'a vlk_program::program::Program, start: u64) -> Self {
+        let image = program.image();
         Self {
             out: super::Emitter::default(),
+            program,
             image,
             start,
             big: image.byte_order() == Some(object::Endianness::Big),
@@ -204,11 +207,9 @@ impl<'a> Lifter<'a> {
     }
 
     fn assign_slot(&mut self, index: u16, value: Expr) {
-        self.out.stmts.push(Stmt::Assign {
-            dest: RegRef { index, width: 64 },
-            value,
-            at: None,
-        });
+        self.out
+            .stmts
+            .push(Stmt::assign(RegRef { index, width: 64 }, value));
     }
 
     fn write(&mut self, register: u8, value: Expr) {
@@ -277,10 +278,13 @@ impl<'a> Lifter<'a> {
     }
 
     fn unsupported(&mut self, instruction: &Instruction, pc: u64, writes: Option<Vec<u16>>) {
-        self.out.stmts.push(Stmt::Unsupported {
+        self.out.stmts.push(Stmt {
             at: None,
-            text: format!("{} at 0x{pc:x}", text::text(instruction, pc)),
-            writes,
+            kind: StmtKind::Unsupported {
+                wants_flags: false,
+                text: format!("{} at 0x{pc:x}", text::text(instruction, pc)),
+                writes,
+            },
         });
     }
 
@@ -400,7 +404,7 @@ impl<'a> Lifter<'a> {
             (Some(target), _) => {
                 self.out
                     .stmts
-                    .push(bare(CallKind::Invoke, self.image, Some(target)));
+                    .push(bare(CallKind::Invoke, self.program, Some(target)));
             }
             (None, Some(through)) => {
                 self.out.stmts.push(super::call_through_as(
@@ -496,12 +500,7 @@ impl<'a> Lifter<'a> {
             let value = if double { value } else { self.word(value) };
             self.write(rt, value);
         } else {
-            self.out.stmts.push(Stmt::Store {
-                addr: aligned,
-                value,
-                width: bytes,
-                at: None,
-            });
+            self.out.stmts.push(Stmt::store(aligned, value, bytes));
         }
     }
 
@@ -869,15 +868,14 @@ impl<'a> Lifter<'a> {
             }
             Op::Store { bytes } => {
                 let value = self.read(rt);
-                self.out.stmts.push(Stmt::Store {
-                    addr: self.address(rs, imm),
-                    value: match slot(rt) {
+                self.out.stmts.push(Stmt::store(
+                    self.address(rs, imm),
+                    match slot(rt) {
                         Some(index @ (SP | FP)) if !self.wide => Expr::reg(index, 32),
                         _ => value,
                     },
-                    width: bytes,
-                    at: None,
-                });
+                    bytes,
+                ));
             }
             // The two halves of an unaligned access, matched as a pair by
             // the decoder: the right half names the address.
@@ -890,12 +888,11 @@ impl<'a> Lifter<'a> {
                 self.write(rt, value);
             }
             Op::StoreRight { double } if unaligned => {
-                self.out.stmts.push(Stmt::Store {
-                    addr: self.address(rs, imm),
-                    value: self.read(rt),
-                    width: if double { 8 } else { 4 },
-                    at: None,
-                });
+                self.out.stmts.push(Stmt::store(
+                    self.address(rs, imm),
+                    self.read(rt),
+                    if double { 8 } else { 4 },
+                ));
             }
             Op::LoadLeft { .. }
             | Op::LoadRight { .. }
@@ -913,17 +910,16 @@ impl<'a> Lifter<'a> {
                 if !load {
                     inputs.push(self.read(rt));
                 }
-                self.out.stmts.push(Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::ArmExclusive {
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::ArmExclusive {
                         load,
                         width: if double { 8 } else { 4 },
                         pair: false,
                         ordered: false,
                     },
                     inputs,
-                    outputs: vec![output],
-                });
+                    vec![output],
+                ));
                 // A load gives the word; a store gives one when it took
                 // place, where the monitor's status is zero.
                 let value = if load {
@@ -941,20 +937,17 @@ impl<'a> Lifter<'a> {
                 } else {
                     Convention::SyscallMips
                 };
-                self.out.stmts.push(Stmt::Call {
-                    kind: CallKind::Syscall,
-                    target: None,
-                    through: None,
-                    convention,
-                    args: None,
-                    floats_named: true,
-                    clobbers: None,
-                    outputs: vlk_ir::ir::fallback_call_outputs(convention, self.image.isa, None),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
+                self.out.stmts.push(Stmt {
                     at: None,
+                    kind: StmtKind::Call(Call {
+                        floats_named: true,
+                        outputs: vlk_ir::ir::fallback_call_outputs(
+                            convention,
+                            self.image.isa,
+                            None,
+                        ),
+                        ..Call::new(CallKind::Syscall, convention)
+                    }),
                 });
             }
             Op::ReadHardware => {
@@ -1259,15 +1252,14 @@ impl<'a> Lifter<'a> {
                 } else {
                     (Vec::new(), vec![output])
                 };
-                self.out.stmts.push(Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::MipsFloatControl {
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::MipsFloatControl {
                         register: rd,
                         write,
                     },
                     inputs,
                     outputs,
-                });
+                ));
                 if !write {
                     self.write(rt, Expr::reg(output.index, 64));
                 }
@@ -1281,12 +1273,11 @@ impl<'a> Lifter<'a> {
                 self.write_float(ft, precision(double), value);
             }
             Op::FloatStore { double } => {
-                self.out.stmts.push(Stmt::Store {
-                    addr: self.address(rs, imm),
-                    value: self.read_float(ft, precision(double)),
-                    width: if double { 8 } else { 4 },
-                    at: None,
-                });
+                self.out.stmts.push(Stmt::store(
+                    self.address(rs, imm),
+                    self.read_float(ft, precision(double)),
+                    if double { 8 } else { 4 },
+                ));
             }
             Op::FloatLoadIndexed { double } => {
                 let addr = self.indexed(rs, rt);
@@ -1299,12 +1290,11 @@ impl<'a> Lifter<'a> {
             }
             Op::FloatStoreIndexed { double } => {
                 let addr = self.indexed(rs, rt);
-                self.out.stmts.push(Stmt::Store {
+                self.out.stmts.push(Stmt::store(
                     addr,
-                    value: self.read_float(fs, precision(double)),
-                    width: if double { 8 } else { 4 },
-                    at: None,
-                });
+                    self.read_float(fs, precision(double)),
+                    if double { 8 } else { 4 },
+                ));
             }
             _ => self.release6_float(instruction, pc),
         }
@@ -1389,10 +1379,7 @@ impl<'a> Lifter<'a> {
             through,
             self.convention(),
         ));
-        self.out.stmts.push(Stmt::Ret {
-            value: self.returned(),
-            at: None,
-        });
+        self.out.stmts.push(Stmt::ret(self.returned()));
     }
 
     /// A conditional branch on general registers. Returns whether it ends
@@ -1427,12 +1414,14 @@ impl<'a> Lifter<'a> {
             // The slot runs only when the branch is taken: leave
             // for the instruction past it otherwise. The slot is
             // the next step, which then goes to the target.
-            self.out.stmts.push(Stmt::Brif {
-                cond: cond.invert(),
-                lhs: self.read(rs),
-                rhs,
-                target: pc.wrapping_add(8),
+            self.out.stmts.push(Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: cond.invert(),
+                    lhs: self.read(rs),
+                    rhs,
+                    target: pc.wrapping_add(8),
+                },
             });
             return true;
         }
@@ -1443,17 +1432,16 @@ impl<'a> Lifter<'a> {
             return false;
         }
         self.out.stmts.push(if always {
-            Stmt::Br {
-                target: Some(target),
-                at: None,
-            }
+            Stmt::branch(target)
         } else {
-            Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond,
+                    lhs,
+                    rhs,
+                    target,
+                },
             }
         });
         true
@@ -1467,12 +1455,14 @@ impl<'a> Lifter<'a> {
             return;
         };
         if likely {
-            self.out.stmts.push(Stmt::Brif {
-                cond: if set { Cond::Eq } else { Cond::Ne },
-                lhs: self.flag(flag),
-                rhs: Expr::constant(0),
-                target: pc.wrapping_add(8),
+            self.out.stmts.push(Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: if set { Cond::Eq } else { Cond::Ne },
+                    lhs: self.flag(flag),
+                    rhs: Expr::constant(0),
+                    target: pc.wrapping_add(8),
+                },
             });
             return;
         }
@@ -1489,12 +1479,14 @@ impl<'a> Lifter<'a> {
             self.flag(flag)
         };
         self.delay_slot(step, pc);
-        self.out.stmts.push(Stmt::Brif {
-            cond: if set { Cond::Ne } else { Cond::Eq },
-            lhs,
-            rhs: Expr::constant(0),
-            target,
+        self.out.stmts.push(Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: if set { Cond::Ne } else { Cond::Eq },
+                lhs,
+                rhs: Expr::constant(0),
+                target,
+            },
         });
     }
 
@@ -1527,7 +1519,10 @@ impl<'a> Lifter<'a> {
                 true
             }
             (false, None) => {
-                self.out.stmts.push(Stmt::Br { target, at: None });
+                match target {
+                    Some(target) => self.out.stmts.push(Stmt::branch(target)),
+                    None => self.unsupported(&step.instruction, pc, None),
+                }
                 true
             }
         }
@@ -1545,10 +1540,7 @@ impl<'a> Lifter<'a> {
         }
         self.delay_slot(step, pc);
         if returns {
-            self.out.stmts.push(Stmt::Ret {
-                value: self.returned(),
-                at: None,
-            });
+            self.out.stmts.push(Stmt::ret(self.returned()));
             true
         } else if link {
             // What the block built in the register may make this
@@ -1561,10 +1553,7 @@ impl<'a> Lifter<'a> {
             self.tail_call(through);
             true
         } else {
-            self.out.stmts.push(Stmt::BrIndirect {
-                target: through,
-                at: None,
-            });
+            self.out.stmts.push(Stmt::jump(through));
             true
         }
     }
@@ -1587,7 +1576,7 @@ impl<'a> Lifter<'a> {
             Op::Jump { link } => self.jump(step, pc, link),
             Op::JumpRegister { link } => self.jump_register(step, pc, link),
             Op::Break => {
-                self.out.stmts.push(Stmt::Trap { at: None });
+                self.out.stmts.push(Stmt::trap());
                 true
             }
             _ => {
@@ -1597,10 +1586,7 @@ impl<'a> Lifter<'a> {
         };
         match step.then {
             Some(target) if !ended => {
-                self.out.stmts.push(Stmt::Br {
-                    target: Some(target),
-                    at: None,
-                });
+                self.out.stmts.push(Stmt::branch(target));
                 true
             }
             _ => ended,

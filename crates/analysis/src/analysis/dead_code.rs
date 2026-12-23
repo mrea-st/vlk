@@ -1,22 +1,12 @@
-use rustc_hash::FxHashSet;
-
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{FunctionIr, StmtKind, cfg::Cfg};
 use vlk_loader::loader::Image;
 
 pub(super) fn drop_unreached(
     blocks: &mut Vec<vlk_ir::ir::Block>,
-    landing_pads: &[(u64, Vec<(u64, u64)>)],
+    landing_pads: &vlk_ir::ir::cfg::LandingPads,
 ) {
-    use vlk_ir::ir::Stmt;
-    if blocks.iter().any(|block| {
-        matches!(
-            block.stmts.last(),
-            Some(Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. })
-        )
-    }) {
-        return;
-    }
-    let Some(seen) = vlk_ir::ir::cfg::reachable(blocks, landing_pads) else {
+    let cfg = Cfg::new(blocks, landing_pads);
+    let Some(seen) = cfg.reached_within() else {
         return;
     };
     let mut position = 0;
@@ -27,17 +17,12 @@ pub(super) fn drop_unreached(
 }
 
 /// A landing pad no path reached to begin with stays.
-pub(super) fn drop_folded_away(ir: &mut FunctionIr, reached: &FxHashSet<u64>) {
-    if ir
-        .blocks
-        .iter()
-        .any(|block| matches!(block.stmts.last(), Some(Stmt::BrIndirect { .. })))
-    {
-        return;
+pub(super) fn drop_folded_away(ir: &mut FunctionIr, before: &Cfg) {
+    let now = Cfg::of(ir);
+    if now.reached_within().is_some() {
+        ir.blocks
+            .retain(|block| now.reaches(block.start) || !before.reaches(block.start));
     }
-    let now = vlk_ir::ir::cfg::reached(ir);
-    ir.blocks
-        .retain(|block| now.contains(&block.start) || !reached.contains(&block.start));
 }
 
 /// Only loads from code or constant data go; other loads may touch a device.
@@ -104,7 +89,7 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
         let mut keep = vec![true; ir.blocks[index].stmts.len()];
         for (position, stmt) in ir.blocks[index].stmts.iter().enumerate().rev() {
             let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && !live.contains(&dest.index)
                 && constant_loads(value, &constant, sp)
             {

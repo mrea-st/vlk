@@ -11,29 +11,17 @@ fn frame(offset: i64) -> Expr {
 }
 
 fn store(offset: i64, width: u8) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr: frame(offset),
-        value: Expr::Const(0),
-        width,
-    }
+    Stmt::store(frame(offset), Expr::Const(0), width)
 }
 
 fn call(args: Vec<Expr>) -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x2000),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(args),
-        floats_named: false,
-        outputs: Vec::new(),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: Some(0x1004),
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            args: Some(args),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     }
 }
 
@@ -81,10 +69,7 @@ fn a_callee_reaching_past_the_object_it_is_passed_is_refuted() {
 #[test]
 fn accesses_in_a_landing_pad_are_checked_too() {
     let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
-    let ret = || Stmt::Ret {
-        at: None,
-        value: Expr::reg(0, 64),
-    };
+    let ret = || Stmt::ret(Expr::reg(0, 64));
     let checked = |stored: Stmt, pads: Vec<(u64, Vec<(u64, u64)>)>| {
         let reach = ArgumentReach {
             at: 0x1004,
@@ -115,31 +100,24 @@ fn accesses_in_a_landing_pad_are_checked_too() {
 fn through_a_slot(addresses: &[i64]) -> Vec<Stmt> {
     let mut stmts: Vec<Stmt> = addresses
         .iter()
-        .map(|address| Stmt::Store {
-            at: None,
-            addr: frame(-40),
-            value: frame(*address),
-            width: 8,
-        })
+        .map(|address| Stmt::store(frame(-40), frame(*address), 8))
         .collect();
-    stmts.push(Stmt::Assign {
-        at: None,
-        dest: RegRef {
+    stmts.push(Stmt::assign(
+        RegRef {
             index: 1,
             width: 64,
         },
-        value: Expr::Load {
+        Expr::Load {
             addr: Box::new(frame(-40)),
             width: 8,
             signed: false,
         },
-    });
-    stmts.push(Stmt::Store {
-        at: None,
-        addr: raw_bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8)),
-        value: Expr::Const(0),
-        width: 8,
-    });
+    ));
+    stmts.push(Stmt::store(
+        raw_bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8)),
+        Expr::Const(0),
+        8,
+    ));
     stmts
 }
 
@@ -162,18 +140,8 @@ fn an_access_through_an_address_kept_in_the_frame_is_followed() {
 #[test]
 fn what_the_check_cannot_place_does_not_hold() {
     let checked = |stmts| check(&function(stmts, vec![(-32, 32)], Vec::new()));
-    let through = |addr| Stmt::Store {
-        at: None,
-        addr,
-        value: Expr::Const(0),
-        width: 8,
-    };
-    let kept_outside = Stmt::Store {
-        at: None,
-        addr: Expr::reg(2, 64),
-        value: frame(-32),
-        width: 8,
-    };
+    let through = |addr| Stmt::store(addr, Expr::Const(0), 8);
+    let kept_outside = Stmt::store(Expr::reg(2, 64), frame(-32), 8);
     let loaded = Expr::Load {
         addr: Box::new(Expr::reg(2, 64)),
         width: 8,
@@ -188,4 +156,55 @@ fn what_the_check_cannot_place_does_not_hold() {
     ] {
         assert!(matches!(checked(stmts), Outcome::Unchecked(_)));
     }
+}
+
+#[test]
+fn an_address_a_callee_may_find_otherwise_than_by_an_argument_does_not_hold() {
+    let assign = |index: u16, value: Expr| Stmt::assign(RegRef { index, width: 64 }, value);
+    let unknown = || {
+        let mut unknown = call(Vec::new());
+        if let StmtKind::Call(Call { args, .. }) = &mut unknown.kind {
+            *args = None;
+        }
+        unknown
+    };
+    let checked = |stmts, reaches| check(&function(stmts, vec![(-48, 16), (-32, 32)], reaches));
+    // The first argument register, of a call whose arguments are not known.
+    let passing = |value| checked(vec![assign(7, value), unknown()], Vec::new());
+    assert_eq!(passing(Expr::Const(0)), Outcome::Holds);
+    assert!(matches!(passing(frame(-32)), Outcome::Unchecked(_)));
+
+    // An object that holds the address of the other.
+    let given = |stored: Expr, bytes| {
+        let keep = Stmt::store(frame(-40), stored, 8);
+        let reach = ArgumentReach {
+            at: 0x1004,
+            argument: 0,
+            bytes,
+        };
+        checked(vec![keep, call(vec![frame(-48)])], vec![reach])
+    };
+    assert_eq!(given(Expr::Const(0), 16), Outcome::Holds);
+    for bytes in [8, 16] {
+        assert!(matches!(given(frame(-32), bytes), Outcome::Unchecked(_)));
+    }
+
+    // Bytes in no object.
+    let reach = ArgumentReach {
+        at: 0x1004,
+        argument: 0,
+        bytes: 8,
+    };
+    let bare = checked(vec![call(vec![frame(-64)])], vec![reach]);
+    assert!(matches!(bare, Outcome::Unchecked(_)));
+
+    // Half of a slot that holds an address.
+    let half = Expr::Load {
+        addr: Box::new(frame(-44)),
+        width: 4,
+        signed: false,
+    };
+    let keep = Stmt::store(frame(-48), frame(-32), 8);
+    let read = checked(vec![keep, assign(1, half)], Vec::new());
+    assert!(matches!(read, Outcome::Unchecked(_)));
 }

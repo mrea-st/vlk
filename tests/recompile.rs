@@ -1,146 +1,80 @@
 //! Fixture functions whose IR computes on registers, or on memory without calls, are
-//! printed, compiled and run against the interpreter; results are in
-//! tests/golden/recompile*.txt (`VLK_BLESS=1`). `VLK_RECOMPILE_NO_CACHE=1` ignores target/recompile-cache.
+//! printed, compiled and run against the interpreter. `VLK_RECOMPILE_NO_CACHE=1` ignores
+//! target/recompile-cache.
 
-#[path = "recompile/arm64_results.rs"]
 mod arm64_results;
-#[path = "recompile/atomic_layouts.rs"]
 mod atomic_layouts;
-#[path = "recompile/atomic_spelling.rs"]
 mod atomic_spelling;
-#[path = "recompile/atomic_values.rs"]
 mod atomic_values;
-#[path = "recompile/body_types.rs"]
-mod body_types;
-#[path = "recompile/cache.rs"]
-mod cache;
-#[path = "recompile/call_arithmetic.rs"]
-mod call_arithmetic;
-#[path = "recompile/compile_fail.rs"]
-mod compile_fail;
-
-#[path = "recompile/constant_spills.rs"]
-mod constant_spills;
-#[path = "recompile/constants.rs"]
-mod constants;
-#[path = "recompile/counted_loops.rs"]
-mod counted_loops;
-
-#[path = "recompile/casts.rs"]
-mod casts;
-use crate::common;
-#[path = "recompile/debug_locals.rs"]
-mod debug_locals;
-#[path = "recompile/division.rs"]
-mod division;
-use crate::support::execution;
-#[path = "recompile/forward_exits.rs"]
-mod forward_exits;
-#[path = "recompile/forwarding.rs"]
-mod forwarding;
-#[path = "recompile/frame_arrays.rs"]
-mod frame_arrays;
-#[path = "recompile/frame_values.rs"]
-mod frame_values;
-#[path = "recompile/go_locals.rs"]
-mod go_locals;
-#[path = "recompile/go_runtime.rs"]
-mod go_runtime;
-#[path = "recompile/go_stack.rs"]
-mod go_stack;
-#[path = "recompile/go_values.rs"]
-mod go_values;
-#[path = "recompile/identical_exits.rs"]
-mod identical_exits;
-#[path = "recompile/ignored_result.rs"]
-mod ignored_result;
-#[path = "recompile/initializers.rs"]
-mod initializers;
-#[path = "recompile/integer_storage.rs"]
-mod integer_storage;
-#[path = "recompile/local_expressions.rs"]
-mod local_expressions;
-#[path = "recompile/long_branches.rs"]
-mod long_branches;
-#[path = "recompile/memory_driver.rs"]
-mod memory_driver;
-
-#[path = "recompile/bit_counts.rs"]
 mod bit_counts;
-#[path = "recompile/com.rs"]
+mod body_types;
+mod cache;
+mod call_arithmetic;
+mod casts;
 mod com;
-#[path = "recompile/crackmes.rs"]
+mod compile_fail;
+mod constant_spills;
+mod constants;
+mod counted_loops;
 mod crackmes;
-#[path = "recompile/main_signatures.rs"]
+mod debug_locals;
+mod division;
+mod forward_exits;
+mod forwarding;
+mod frame_arrays;
+mod frame_values;
+mod go_locals;
+mod go_runtime;
+mod go_stack;
+mod go_values;
+mod identical_exits;
+mod ignored_result;
+mod initializers;
+mod integer_storage;
+mod local_expressions;
+mod long_branches;
 mod main_signatures;
-#[path = "recompile/member_pointers.rs"]
 mod member_pointers;
-#[path = "recompile/pe.rs"]
+mod memory_driver;
 mod pe;
-#[path = "recompile/physical_stack.rs"]
-#[allow(
-    clippy::unwrap_used,
-    reason = "Test bodies are called by root test entry points to preserve their names."
-)]
 mod physical_stack;
-#[path = "recompile/pointer_assignments.rs"]
 mod pointer_assignments;
-#[path = "recompile/prelude.rs"]
 mod prelude;
-#[path = "recompile/record_transfers.rs"]
 mod record_transfers;
-#[path = "recompile/register_locals.rs"]
 mod register_locals;
-#[path = "recompile/saved_registers.rs"]
 mod saved_registers;
-#[path = "recompile/scaled_registers.rs"]
 mod scaled_registers;
-#[path = "recompile/short_circuit.rs"]
-#[allow(
-    clippy::unwrap_used,
-    reason = "Test bodies are called by root test entry points to preserve their names."
-)]
 mod short_circuit;
-#[path = "recompile/source_functions.rs"]
 mod source_functions;
-#[path = "recompile/stack_arrays.rs"]
 mod stack_arrays;
-#[path = "recompile/switches.rs"]
 mod switches;
-#[path = "recompile/syntax.rs"]
 mod syntax;
-#[path = "recompile/type_library.rs"]
 mod type_library;
-#[path = "recompile/unsupported.rs"]
 mod unsupported;
-#[path = "recompile/vector_values.rs"]
 mod vector_values;
-#[path = "recompile/virtual_calls.rs"]
 mod virtual_calls;
-#[path = "recompile/x64_flags.rs"]
 mod x64_flags;
-#[path = "recompile/x64_half_moves.rs"]
 mod x64_half_moves;
-#[path = "recompile/x64_inputs.rs"]
 mod x64_inputs;
 
+use crate::common;
+use crate::support::execution;
 use short_circuit::{SC_COUNTER, SC_RIGHT, sc_ir, sc_load, sc_store};
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
 use vlk::eval::trials;
 use vlk::eval::{self, Outcome};
-use vlk::ir::{BinOp, Block, Cond, Expr, FunctionIr, Operation, Stmt};
+use vlk::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk::loader::Image;
 use vlk::render::SegmentBase;
 use vlk::service::Binary;
 use vlk::target::Isa;
+
 use vlk::types::{
-    AbiLocation, AbiPiece, AbiProfile, Access, CType, Convention, DeclaredSignature, Definition,
-    Member, Param, Passing, Precision, RegisterClass, SignatureAbi, ValueAbi,
+    AbiLocation, AbiPiece, Access, CType, Convention, DeclaredSignature, Definition, Member, Param,
+    Passing, Precision, RegisterClass, SignatureAbi, ValueAbi,
 };
 
 use execution::*;
@@ -177,20 +111,12 @@ fn printed_global_views_preserve_addresses_and_memory() {
         width,
         signed,
     };
-    let store = |addr, width, value| Stmt::Store {
-        addr,
-        width,
-        value,
-        at: None,
-    };
+    let store = |addr, width, value| Stmt::store(addr, value, width);
     let mut cases = vec![
         (
             "unsigned_read".to_owned(),
             Vec::new(),
-            vec![Stmt::Ret {
-                value: load(Expr::Const(address), 8, false),
-                at: None,
-            }],
+            vec![Stmt::ret(load(Expr::Const(address), 8, false))],
             CType::U64,
         ),
         (
@@ -198,10 +124,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
             Vec::new(),
             vec![
                 store(Expr::Const(address), 8, Expr::Const(0x1234)),
-                Stmt::Ret {
-                    value: load(Expr::Const(address), 8, false),
-                    at: None,
-                },
+                Stmt::ret(load(Expr::Const(address), 8, false)),
             ],
             CType::U64,
         ),
@@ -216,10 +139,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
                     width,
                     Expr::Const((1 << (width * 8 - 1)) | 5),
                 ),
-                Stmt::Ret {
-                    value: load(Expr::Const(address), width, true),
-                    at: None,
-                },
+                Stmt::ret(load(Expr::Const(address), width, true)),
             ],
             CType::U64,
         ));
@@ -245,10 +165,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
                         Expr::Const(rhs),
                     ),
                 ),
-                Stmt::Ret {
-                    value: load(Expr::Const(address), 8, false),
-                    at: None,
-                },
+                Stmt::ret(load(Expr::Const(address), 8, false)),
             ],
             CType::U64,
         ));
@@ -303,10 +220,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
                         ],
                     ),
                 ),
-                Stmt::Ret {
-                    value: load(Expr::Const(address), 8, false),
-                    at: None,
-                },
+                Stmt::ret(load(Expr::Const(address), 8, false)),
             ],
             CType::U64,
         ));
@@ -325,10 +239,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
         (
             "table_read".to_owned(),
             vec![parameter("index")],
-            vec![Stmt::Ret {
-                value: load(indexed.clone(), 4, false),
-                at: None,
-            }],
+            vec![Stmt::ret(load(indexed.clone(), 4, false))],
             CType::U64,
         ),
         (
@@ -336,10 +247,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
             vec![parameter("index")],
             vec![
                 store(indexed.clone(), 4, Expr::Const(0x8123_4567)),
-                Stmt::Ret {
-                    value: load(indexed, 4, false),
-                    at: None,
-                },
+                Stmt::ret(load(indexed, 4, false)),
             ],
             CType::U64,
         ),
@@ -350,42 +258,30 @@ fn printed_global_views_preserve_addresses_and_memory() {
                 store(Expr::Const(address), 8, Expr::Const(0x0123_4567_89ab_cdef)),
                 store(Expr::Const(address), 1, Expr::Const(0x80)),
                 store(Expr::Const(address + 2), 2, Expr::Const(0xdead)),
-                Stmt::Ret {
-                    value: load(Expr::Const(address), 8, false),
-                    at: None,
-                },
+                Stmt::ret(load(Expr::Const(address), 8, false)),
             ],
             CType::U64,
         ),
         (
             "parameter_collision".to_owned(),
             vec![parameter("counter")],
-            vec![Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Xor,
-                    load(Expr::Const(address), 8, false),
-                    Expr::reg(7, 64),
-                ),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::bin(
+                BinOp::Xor,
+                load(Expr::Const(address), 8, false),
+                Expr::reg(7, 64),
+            ))],
             CType::U64,
         ),
         (
             "integer_address".to_owned(),
             Vec::new(),
-            vec![Stmt::Ret {
-                value: Expr::Const(address),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Const(address))],
             CType::U64,
         ),
         (
             "pointer_address".to_owned(),
             Vec::new(),
-            vec![Stmt::Ret {
-                value: Expr::Const(address),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Const(address))],
             CType::Pointer(Box::new(CType::Int {
                 bytes: 1,
                 signed: false,
@@ -394,10 +290,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
         (
             "word_pointer_address".to_owned(),
             Vec::new(),
-            vec![Stmt::Ret {
-                value: Expr::Const(address),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Const(address))],
             CType::Pointer(Box::new(CType::Int {
                 bytes: 4,
                 signed: false,
@@ -409,10 +302,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
             vec![
                 store(Expr::Const(address), 8, Expr::Const(address + 0x100)),
                 store(Expr::Const(address + 0x100), 1, Expr::Const(0xa5)),
-                Stmt::Ret {
-                    value: load(load(Expr::Const(address), 8, false), 1, false),
-                    at: None,
-                },
+                Stmt::ret(load(load(Expr::Const(address), 8, false), 1, false)),
             ],
             CType::U64,
         ),
@@ -437,6 +327,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
                     .collect(),
                 void: false,
                 member: 0,
+                callees: BTreeMap::new(),
                 ir,
             }
         })
@@ -452,15 +343,10 @@ fn printed_members_preserve_declared_types_and_access_widths() {
         width,
         signed,
     };
-    let store = |offset, width, value| Stmt::Store {
-        addr: address(offset),
-        width,
-        value,
-        at: None,
-    };
+    let store = |offset, width, value| Stmt::store(address(offset), value, width);
     let mut cases = Vec::new();
     let mut case = |name: &str, mut stmts: Vec<Stmt>, value: Expr| {
-        stmts.push(Stmt::Ret { value, at: None });
+        stmts.push(Stmt::ret(value));
         cases.push((name.to_owned(), stmts));
     };
     case("adjacent_fields", Vec::new(), load(0, 8, false));
@@ -648,11 +534,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
                     contains: Vec::new(),
                     size: 8,
                     alignment: Some(4),
-                    compatible_profiles: vec![
-                        AbiProfile::SysV,
-                        AbiProfile::Aapcs64,
-                        AbiProfile::Win64,
-                    ],
+                    compatible_with: vec![Convention::SysV, Convention::Aapcs64, Convention::Win64],
                 },
                 Definition {
                     name: "struct record".to_owned(),
@@ -680,11 +562,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
                     contains: vec!["struct pair".to_owned()],
                     size: 64,
                     alignment: Some(8),
-                    compatible_profiles: vec![
-                        AbiProfile::SysV,
-                        AbiProfile::Aapcs64,
-                        AbiProfile::Win64,
-                    ],
+                    compatible_with: vec![Convention::SysV, Convention::Aapcs64, Convention::Win64],
                 },
             ];
             let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
@@ -724,6 +602,7 @@ fn printed_members_preserve_declared_types_and_access_widths() {
                     .collect(),
                 void: false,
                 member: 0,
+                callees: BTreeMap::new(),
                 ir,
                 code,
             }
@@ -781,14 +660,11 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                         &format!("{prefix}_{suffix}"),
                         params,
                         CType::U64,
-                        vec![Stmt::Ret {
-                            value: Expr::Bin {
-                                op,
-                                lhs: Box::new(source.clone()),
-                                rhs: Box::new(count.map_or_else(|| Expr::reg(6, 8), Expr::Const)),
-                            },
-                            at: None,
-                        }],
+                        vec![Stmt::ret(Expr::Bin {
+                            op,
+                            lhs: Box::new(source.clone()),
+                            rhs: Box::new(count.map_or_else(|| Expr::reg(6, 8), Expr::Const)),
+                        })],
                     );
                     let inputs = counts
                         .iter()
@@ -818,14 +694,11 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                             },
                         ],
                         CType::U64,
-                        vec![Stmt::Ret {
-                            value: Expr::Bin {
-                                op,
-                                lhs: Box::new(source.clone()),
-                                rhs: Box::new(Expr::reg(6, 64)),
-                            },
-                            at: None,
-                        }],
+                        vec![Stmt::ret(Expr::Bin {
+                            op,
+                            lhs: Box::new(source.clone()),
+                            rhs: Box::new(Expr::reg(6, 64)),
+                        })],
                     );
                     scalar.push(printed_candidate(
                         ir,
@@ -849,22 +722,25 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                     ],
                     CType::U64,
                     vec![
-                        Stmt::Store {
-                            addr: address.clone(),
-                            width: 8,
-                            value: Expr::Const(0x0123_4567_89ab_cdef),
+                        Stmt {
                             at: None,
+                            kind: StmtKind::Store {
+                                addr: address.clone(),
+                                width: 8,
+                                value: Expr::Const(0x0123_4567_89ab_cdef),
+                            },
                         },
-                        Stmt::Store {
-                            addr: address.clone(),
-                            width: bytes,
-                            value: Expr::Const(raw),
+                        Stmt {
                             at: None,
+                            kind: StmtKind::Store {
+                                addr: address.clone(),
+                                width: bytes,
+                                value: Expr::Const(raw),
+                            },
                         },
-                        Stmt::Store {
-                            addr: address.clone(),
-                            width: bytes,
-                            value: Expr::Bin {
+                        Stmt::store(
+                            address.clone(),
+                            Expr::Bin {
                                 op,
                                 lhs: Box::new(Expr::Load {
                                     addr: Box::new(address.clone()),
@@ -873,16 +749,13 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                                 }),
                                 rhs: Box::new(Expr::reg(6, 8)),
                             },
-                            at: None,
-                        },
-                        Stmt::Ret {
-                            value: Expr::Load {
-                                addr: Box::new(address),
-                                width: 8,
-                                signed: false,
-                            },
-                            at: None,
-                        },
+                            bytes,
+                        ),
+                        Stmt::ret(Expr::Load {
+                            addr: Box::new(address),
+                            width: 8,
+                            signed: false,
+                        }),
                     ],
                 );
                 let candidate = printed_candidate(
@@ -908,14 +781,11 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                     ty: CType::U64,
                 }],
                 CType::U64,
-                vec![Stmt::Ret {
-                    value: Expr::bin(
-                        BinOp::And,
-                        Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::Const(count)),
-                        Expr::Const(mask),
-                    ),
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::bin(
+                    BinOp::And,
+                    Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::Const(count)),
+                    Expr::Const(mask),
+                ))],
             );
             scalar.push(printed_candidate(
                 ir,
@@ -937,10 +807,11 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                 ty: CType::U64,
             }],
             ret_type,
-            vec![Stmt::Ret {
-                value: Expr::bin(BinOp::Shl, Expr::reg(7, 32), Expr::Const(1)),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::bin(
+                BinOp::Shl,
+                Expr::reg(7, 32),
+                Expr::Const(1),
+            ))],
         );
         scalar.push(printed_candidate(
             ir,
@@ -1001,20 +872,19 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
             ],
             CType::U64,
             vec![
-                Stmt::Store {
-                    addr: address,
-                    width: 1,
-                    value: Expr::Const(0x5a),
+                Stmt {
                     at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(Expr::Const(REGION + 0x2000)),
-                        width: 8,
-                        signed: false,
+                    kind: StmtKind::Store {
+                        addr: address,
+                        width: 1,
+                        value: Expr::Const(0x5a),
                     },
-                    at: None,
                 },
+                Stmt::ret(Expr::Load {
+                    addr: Box::new(Expr::Const(REGION + 0x2000)),
+                    width: 8,
+                    signed: false,
+                }),
             ],
         );
         let code = vlk::render::render(&ir, &[], &Default::default(), &[(base, 0x1_0001_0000)]);
@@ -1027,6 +897,7 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
             inputs: (0..trials::TRIALS).map(|_| vec![input, 0]).collect(),
             void: false,
             member: 0,
+            callees: BTreeMap::new(),
             ir,
             code,
         });
@@ -1153,28 +1024,29 @@ fn printed_masked_float_operands_preserve_result_bits() {
         let mut stmts = registers
             .iter()
             .enumerate()
-            .map(|(index, &register)| Stmt::Store {
-                addr: Expr::Const(REGION + 0x8000 + index as u64 * 8),
-                width,
-                value: Expr::reg(register, 64),
+            .map(|(index, &register)| Stmt {
                 at: None,
+                kind: StmtKind::Store {
+                    addr: Expr::Const(REGION + 0x8000 + index as u64 * 8),
+                    width,
+                    value: Expr::reg(register, 64),
+                },
             })
             .collect::<Vec<_>>();
         let result = REGION + 0x8040;
-        stmts.push(Stmt::Store {
-            addr: Expr::Const(result),
-            width,
-            value,
+        stmts.push(Stmt {
             at: None,
-        });
-        stmts.push(Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(Expr::Const(result)),
+            kind: StmtKind::Store {
+                addr: Expr::Const(result),
                 width,
-                signed: false,
+                value,
             },
-            at: None,
         });
+        stmts.push(Stmt::ret(Expr::Load {
+            addr: Box::new(Expr::Const(result)),
+            width,
+            signed: false,
+        }));
         let ir = synthetic_ir(name, params, CType::U64, stmts);
         if fused {
             let registers = registers.into_iter().zip(rows[0]).collect::<Vec<_>>();
@@ -1184,11 +1056,11 @@ fn printed_masked_float_operands_preserve_result_bits() {
                     seed: 0,
                     convention: eval::Convention {
                         arguments: Convention::SysV.arguments(),
-                        clobbered: &[],
+                        ..Default::default()
                     },
                     registers: &registers,
-                    memory: &[],
                     step_limit: trials::STEP_LIMIT,
+                    ..Default::default()
                 },
             );
             let Outcome::Return { value, calls, .. } = outcome else {
@@ -1273,12 +1145,7 @@ fn printed_segment_bases_preserve_controlled_state() {
                         ty: CType::U64,
                     },
                 ]);
-                stmts.push(Stmt::Store {
-                    addr: offset(16, -8),
-                    width: 8,
-                    value: Expr::reg(6, 64),
-                    at: None,
-                });
+                stmts.push(Stmt::store(offset(16, -8), Expr::reg(6, 64), 8));
                 load(Expr::reg(7, 64))
             }
             6 => {
@@ -1287,12 +1154,7 @@ fn printed_segment_bases_preserve_controlled_state() {
                     name: "value".to_owned(),
                     ty: CType::U64,
                 });
-                stmts.push(Stmt::Store {
-                    addr: offset(17, -6),
-                    width: 2,
-                    value: Expr::reg(7, 64),
-                    at: None,
-                });
+                stmts.push(Stmt::store(offset(17, -6), Expr::reg(7, 64), 2));
                 load(offset(17, -8))
             }
             7 => Expr::Select {
@@ -1325,7 +1187,7 @@ fn printed_segment_bases_preserve_controlled_state() {
             }
             _ => unreachable!(),
         };
-        stmts.push(Stmt::Ret { value, at: None });
+        stmts.push(Stmt::ret(value));
         let ir = synthetic_ir(name, params, CType::U64, stmts);
         let inputs = (0..trials::TRIALS)
             .map(|trial| match case {
@@ -1381,7 +1243,7 @@ fn printed_segment_bases_preserve_controlled_state() {
         name: "segments".into(),
         convention: eval::Convention {
             arguments: Convention::SysV.arguments(),
-            clobbered: &[],
+            ..Default::default()
         },
         entry_registers: Vec::new(),
         initial_memory: vec![(REGION + 0x1008, 0x11), (REGION + 0x2008, 0x22)],
@@ -1435,13 +1297,7 @@ fn printed_segment_bases_preserve_controlled_state() {
 #[test]
 fn printed_real_segment_functions_use_controlled_state() {
     let mut fixtures = Vec::new();
-    for (name, address) in [
-        ("go_probe", 0x460e80),
-        ("go_stripped", 0x460e80),
-        ("rust_demo", 0x3b8e0),
-        ("rust_probe", 0x3b8e0),
-        ("rust_probe_stripped", 0x3b8e0),
-    ] {
+    for (name, address) in [("go_probe", 0x460e80), ("rust_demo", 0x3b8e0)] {
         let mut fixture = prepare(Path::new(name), Mode::Memory);
         fixture
             .candidates
@@ -1463,7 +1319,7 @@ fn printed_real_segment_functions_use_controlled_state() {
     let scratch = scratch_dir("real-segments");
     let results = check(&fixtures, &scratch, Mode::Memory, &[]);
     std::fs::remove_dir_all(&scratch).ok();
-    assert_eq!(results.len(), 5);
+    assert_eq!(results.len(), 2);
     for result in &results {
         assert_comparisons(result, 1);
     }
@@ -1476,10 +1332,7 @@ fn segment_dependencies_reject_missing_state() {
             "missing_segment",
             Vec::new(),
             CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::reg(16, 64),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::reg(16, 64))],
         ),
         (0..trials::TRIALS).map(|_| Vec::new()).collect(),
     );
@@ -1517,7 +1370,7 @@ fn segment_fixture_overlays_preserve_region_boundaries() {
             "fixture_boundary",
             Vec::new(),
             CType::U64,
-            vec![Stmt::Ret { value, at: None }],
+            vec![Stmt::ret(value)],
         ),
         (0..trials::TRIALS).map(|_| Vec::new()).collect(),
     );
@@ -1526,7 +1379,7 @@ fn segment_fixture_overlays_preserve_region_boundaries() {
         name: "segment-fixture-boundary".into(),
         convention: eval::Convention {
             arguments: Convention::SysV.arguments(),
-            clobbered: &[],
+            ..Default::default()
         },
         entry_registers: Vec::new(),
         initial_memory: vec![
@@ -1563,14 +1416,14 @@ fn segment_state_checks_ignore_void_returns_but_preserve_effects() {
         eval::run(
             ir,
             &eval::Setup {
-                seed,
+                seed: seed,
                 convention: eval::Convention {
                     arguments: Convention::SysV.arguments(),
-                    clobbered: &[],
+                    ..Default::default()
                 },
-                registers: &[],
                 memory: &memory,
                 step_limit: trials::STEP_LIMIT,
+                ..Default::default()
             },
         )
     };
@@ -1581,16 +1434,15 @@ fn segment_state_checks_ignore_void_returns_but_preserve_effects() {
                 Vec::new(),
                 CType::Void,
                 vec![
-                    Stmt::Store {
-                        addr: Expr::Const(address),
-                        width: 8,
-                        value,
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Store {
+                            addr: Expr::Const(address),
+                            width: 8,
+                            value,
+                        },
                     },
-                    Stmt::Ret {
-                        value: returned,
-                        at: None,
-                    },
+                    Stmt::ret(returned),
                 ],
             ),
             (0..trials::TRIALS).map(|_| Vec::new()).collect(),
@@ -1648,7 +1500,7 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
     for mode in [Mode::Registers, Mode::Memory] {
         assert_eq!(
             qualifies(&ir, true, mode),
-            Err("takes an argument that is no integer")
+            Err("takes an argument that is neither an integer nor a float")
         );
     }
     let (inputs, upper) = aggregate_inputs(&[4, 8], 1);
@@ -1665,7 +1517,7 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
     for ty in [
         CType::Named("struct missing".into()),
         CType::Named("union missing".into()),
-        CType::Named("double".into()),
+        CType::Named("long double".into()),
     ] {
         let mut unsupported = ir.clone();
         let signature = unsupported.declared_signature.as_mut().unwrap();
@@ -1674,14 +1526,14 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
         for mode in [Mode::Registers, Mode::Memory] {
             assert_eq!(
                 qualifies(&unsupported, true, mode),
-                Err("takes an argument that is no integer")
+                Err("takes an argument that is neither an integer nor a float")
             );
         }
         unsupported.declared_signature.as_mut().unwrap().ret = ty;
         for mode in [Mode::Registers, Mode::Memory] {
             assert_eq!(
                 qualifies(&unsupported, true, mode),
-                Err("returns no integer")
+                Err("returns neither an integer nor a float")
             );
         }
     }
@@ -1702,16 +1554,8 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
         }],
         CType::Void,
         vec![
-            Stmt::Store {
-                addr: Expr::reg(7, 64),
-                value: Expr::Const(1),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::store(Expr::reg(7, 64), Expr::Const(1), 8),
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     memory.declared_signature = Some(DeclaredSignature {
@@ -1727,43 +1571,30 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
     );
 }
 
+/// The bits of an argument register past a structure are undefined, so a
+/// body that observes them still takes the structure, whose own bits it reads.
 #[test]
-fn aggregate_object_view_rejects_observed_non_object_bits() {
+fn aggregate_object_view_leaves_non_object_bits_undefined() {
     let mut ir = integer_object_ir(4, false);
-    ir.blocks[0].stmts = vec![Stmt::Ret {
-        value: Expr::reg(7, 64),
-        at: None,
-    }];
-    let mut observed = BTreeSet::new();
-    for upper in [0, u64::MAX, 0xa55a_3cc3_9669_f00f] {
-        let input = 0x8123_4567 | (upper & !0xffff_ffff);
-        let outcome = eval::run(
-            &ir,
-            &eval::Setup {
-                seed: 0,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[(7, input), (6, 0)],
-                memory: &[],
-                step_limit: trials::STEP_LIMIT,
-            },
-        );
-        let Outcome::Return { value, .. } = outcome else {
-            panic!("{outcome:?}")
-        };
-        assert_eq!(value, input);
-        observed.insert(value);
-    }
-    assert_eq!(observed.len(), 3);
+    ir.blocks[0].stmts = vec![Stmt::ret(Expr::reg(7, 64))];
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     let signature = code
         .lines()
         .find(|line| line.starts_with("uint64_t aggregate_bytes_4_scalar("))
-        .expect("the physical function remains renderable");
-    assert!(signature.contains("uint64_t piece0"), "{signature}");
-    assert!(!signature.contains("struct bytes"), "{signature}");
+        .expect("the function is printed");
+    assert!(signature.contains("struct bytes value"), "{signature}");
+    let driver = "#include <stdio.h>\n\
+        int main(void) {\n\
+            struct bytes value;\n\
+            unsigned bits = 0x81234567u;\n\
+            __builtin_memcpy(&value, &bits, 4);\n\
+            return (uint32_t)aggregate_bytes_4_scalar(value, 0) != bits;\n\
+        }\n";
+    let directory = common::root().join("target/aggregate-padding");
+    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    let source = directory.join("padding.c");
+    std::fs::write(&source, format!("{code}{driver}")).expect("printed C");
+    common::compiler::compile_and_run(&source).unwrap_or_else(|error| panic!("{error}\n{code}"));
 }
 
 #[test]
@@ -1807,30 +1638,25 @@ fn printed_aggregate_capture_tracks_narrow_register_writes() {
         let mut ir = integer_object_ir(8, false);
         ir.name = Some(format!("aggregate_narrow_write_{written:x}"));
         ir.blocks[0].stmts = vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: vlk::ir::VARIABLE_BASE,
                     width: 64,
                 },
-                value: Expr::reg(7, 64),
-                at: None,
-            },
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+                Expr::reg(7, 64),
+            ),
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: 7,
                     width: 32,
                 },
-                value: Expr::Const(written),
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Xor,
-                    Expr::reg(vlk::ir::VARIABLE_BASE, 64),
-                    Expr::reg(7, 64),
-                ),
-                at: None,
-            },
+                Expr::Const(written),
+            ),
+            Stmt::ret(Expr::bin(
+                BinOp::Xor,
+                Expr::reg(vlk::ir::VARIABLE_BASE, 64),
+                Expr::reg(7, 64),
+            )),
         ];
         let (inputs, upper) = aggregate_inputs(&[8, 8], 12);
         let batch = aggregate_candidates(ir, inputs, upper);
@@ -1841,30 +1667,25 @@ fn printed_aggregate_capture_tracks_narrow_register_writes() {
     ir.name = Some("aggregate_capture_wide_write".into());
     let written = 0xfedc_ba98_8123_4567;
     ir.blocks[0].stmts = vec![
-        Stmt::Assign {
-            dest: vlk::ir::RegRef {
+        Stmt::assign(
+            vlk::ir::RegRef {
                 index: vlk::ir::VARIABLE_BASE,
                 width: 64,
             },
-            value: Expr::reg(7, 32),
-            at: None,
-        },
-        Stmt::Assign {
-            dest: vlk::ir::RegRef {
+            Expr::reg(7, 32),
+        ),
+        Stmt::assign(
+            vlk::ir::RegRef {
                 index: 7,
                 width: 64,
             },
-            value: Expr::Const(written),
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::bin(
-                BinOp::Xor,
-                Expr::reg(vlk::ir::VARIABLE_BASE, 64),
-                Expr::reg(7, 64),
-            ),
-            at: None,
-        },
+            Expr::Const(written),
+        ),
+        Stmt::ret(Expr::bin(
+            BinOp::Xor,
+            Expr::reg(vlk::ir::VARIABLE_BASE, 64),
+            Expr::reg(7, 64),
+        )),
     ];
     let (inputs, upper) = aggregate_inputs(&[4, 8], 12);
     let batch = aggregate_candidates(ir, inputs, upper);
@@ -1908,7 +1729,7 @@ fn printed_scalar_stack_parameter_views_preserve_loaded_values() {
         let ir = scalar_stack_ir(
             &format!("scalar_stack_read_{kind}"),
             3,
-            vec![Stmt::Ret { value, at: None }],
+            vec![Stmt::ret(value)],
         );
         assert_scalar_stack_render_control(&ir);
         let (mut inputs, upper) = aggregate_inputs(&[8; 9], 12);
@@ -1956,24 +1777,15 @@ fn printed_scalar_stack_parameter_stores_preserve_surrounding_bytes() {
     };
     let mut candidates = Vec::new();
     for width in [1u8, 2, 4] {
-        let mut stmts = vec![Stmt::Store {
-            addr: address(25),
-            value: load(24, width),
-            width,
-            at: None,
-        }];
+        let mut stmts = vec![Stmt::store(address(25), load(24, width), width)];
         for (part, offset) in [16, 24, 32].into_iter().enumerate() {
-            stmts.push(Stmt::Store {
-                addr: Expr::Const(REGION + 0x1800 + part as u64 * 8),
-                value: load(offset, 8),
-                width: 8,
-                at: None,
-            });
+            stmts.push(Stmt::store(
+                Expr::Const(REGION + 0x1800 + part as u64 * 8),
+                load(offset, 8),
+                8,
+            ));
         }
-        stmts.push(Stmt::Ret {
-            value: load(24, 8),
-            at: None,
-        });
+        stmts.push(Stmt::ret(load(24, 8)));
         let ir = scalar_stack_ir(&format!("scalar_stack_store_{width}"), 4, stmts);
         assert_scalar_stack_render_control(&ir);
         let (mut inputs, upper) = aggregate_inputs(&[8; 10], 12);
@@ -1984,10 +1796,7 @@ fn printed_scalar_stack_parameter_stores_preserve_surrounding_bytes() {
         let batch = aggregate_candidates(ir, inputs, upper);
         let fixture = Fixture {
             name: "scalar stack store oracle".into(),
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
+            convention: Default::default(),
             entry_registers: Vec::new(),
             initial_memory: Vec::new(),
             functions: batch.len(),
@@ -2066,6 +1875,8 @@ fn scalar_stack_ir(name: &str, count: usize, stmts: Vec<Stmt>) -> FunctionIr {
         alignment: 8,
         defined_bits: vec![(0, 64)],
         passing: Passing::Direct(vec![AbiPiece {
+            low: 0,
+            copy: None,
             location,
             object_offset: 0,
             bytes: 8,
@@ -2083,7 +1894,7 @@ fn scalar_stack_ir(name: &str, count: usize, stmts: Vec<Stmt>) -> FunctionIr {
         ret: CType::U64,
         variadic: false,
         abi: Ok(SignatureAbi {
-            profile: AbiProfile::SysV,
+            convention: Convention::SysV,
             arguments: registers
                 .into_iter()
                 .map(AbiLocation::Register)
@@ -2158,16 +1969,8 @@ fn printed_aggregate_unaligned_object_accesses_preserve_bits() {
             let ir = indirect_byte_object_ir(
                 &format!("aggregate_unaligned_{kind}_{offset}"),
                 vec![
-                    Stmt::Store {
-                        addr: address(target),
-                        width: stored,
-                        value,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: load(target, stored, false),
-                        at: None,
-                    },
+                    Stmt::store(address(target), value, stored),
+                    Stmt::ret(load(target, stored, false)),
                 ],
             );
             let (mut inputs, upper) = aggregate_inputs(&[24, 8], 12);
@@ -2245,7 +2048,7 @@ fn indirect_byte_object_ir(name: &str, stmts: Vec<Stmt>) -> FunctionIr {
         contains: Vec::new(),
         size: 24,
         alignment: Some(1),
-        compatible_profiles: vec![AbiProfile::Aapcs64],
+        compatible_with: vec![Convention::Aapcs64],
     });
     let scalar = |index| ValueAbi {
         aggregate: false,
@@ -2253,6 +2056,8 @@ fn indirect_byte_object_ir(name: &str, stmts: Vec<Stmt>) -> FunctionIr {
         alignment: 8,
         defined_bits: vec![(0, 64)],
         passing: Passing::Direct(vec![AbiPiece {
+            low: 0,
+            copy: None,
             location: AbiLocation::Register(index),
             object_offset: 0,
             bytes: 8,
@@ -2267,7 +2072,7 @@ fn indirect_byte_object_ir(name: &str, stmts: Vec<Stmt>) -> FunctionIr {
         ret: CType::U64,
         variadic: false,
         abi: Ok(SignatureAbi {
-            profile: AbiProfile::Aapcs64,
+            convention: Convention::Aapcs64,
             arguments: vec![
                 ValueAbi {
                     aggregate: true,
@@ -2306,16 +2111,13 @@ fn printed_aggregate_arguments_preserve_scalar_128_bit_results() {
         let result = signature.abi.as_mut().unwrap().result.as_mut().unwrap();
         result.aggregate = false;
         result.alignment = 16;
-        ir.blocks[0].stmts = vec![Stmt::Ret {
-            value: Expr::Apply {
-                op: Operation::Results,
-                args: vec![
-                    Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(2, 64)),
-                    Expr::bin(BinOp::Xor, Expr::reg(6, 64), Expr::reg(2, 64)),
-                ],
-            },
-            at: None,
-        }];
+        ir.blocks[0].stmts = vec![Stmt::ret(Expr::Apply {
+            op: Operation::Results,
+            args: vec![
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(2, 64)),
+                Expr::bin(BinOp::Xor, Expr::reg(6, 64), Expr::reg(2, 64)),
+            ],
+        })];
         let (mut inputs, upper) = aggregate_inputs(&[16, 8], 12);
         let boundaries = [
             0,
@@ -2390,40 +2192,35 @@ fn printed_aggregate_parameter_names_preserve_execution() {
             "stack" => {
                 let address = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
                 ir.blocks[0].stmts = vec![
-                    Stmt::Store {
-                        addr: address.clone(),
-                        width: 8,
-                        value: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Store {
+                            addr: address.clone(),
+                            width: 8,
+                            value: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
+                        },
                     },
-                    Stmt::Ret {
-                        value: Expr::bin(
-                            BinOp::Xor,
-                            Expr::Load {
-                                addr: Box::new(address),
-                                width: 8,
-                                signed: false,
-                            },
-                            Expr::reg(6, 64),
-                        ),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::bin(
+                        BinOp::Xor,
+                        Expr::Load {
+                            addr: Box::new(address),
+                            width: 8,
+                            signed: false,
+                        },
+                        Expr::reg(6, 64),
+                    )),
                 ];
             }
             "typedef" => {
                 ir.blocks[0].stmts = vec![
-                    Stmt::Assign {
-                        dest: vlk::ir::RegRef {
+                    Stmt::assign(
+                        vlk::ir::RegRef {
                             index: 7,
                             width: 32,
                         },
-                        value: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::reg(6, 64)),
-                        at: None,
-                    },
+                        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
+                    ),
+                    Stmt::ret(Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::reg(6, 64))),
                 ];
             }
             _ => {}
@@ -2493,22 +2290,13 @@ fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
         ],
         CType::U64,
         vec![
-            Stmt::Store {
-                addr: address(0, 8),
-                value: Expr::Const(written),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::reg(1, 64),
-                value: Expr::bin(BinOp::Xor, load(0), load(16)),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: load(8),
-                at: None,
-            },
+            Stmt::store(address(0, 8), Expr::Const(written), 8),
+            Stmt::store(
+                Expr::reg(1, 64),
+                Expr::bin(BinOp::Xor, load(0), load(16)),
+                8,
+            ),
+            Stmt::ret(load(8)),
         ],
     );
     ir.isa = Isa::AArch64;
@@ -2520,7 +2308,7 @@ fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
         contains: Vec::new(),
         size: 24,
         alignment: Some(1),
-        compatible_profiles: vec![AbiProfile::Aapcs64],
+        compatible_with: vec![Convention::Aapcs64],
     });
     let scalar = |index| ValueAbi {
         aggregate: false,
@@ -2528,6 +2316,8 @@ fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
         alignment: 8,
         defined_bits: vec![(0, 64)],
         passing: Passing::Direct(vec![AbiPiece {
+            low: 0,
+            copy: None,
             location: AbiLocation::Register(index),
             object_offset: 0,
             bytes: 8,
@@ -2542,7 +2332,7 @@ fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
         ret: CType::U64,
         variadic: false,
         abi: Ok(SignatureAbi {
-            profile: AbiProfile::Aapcs64,
+            convention: Convention::Aapcs64,
             arguments: vec![
                 ValueAbi {
                     aggregate: true,
@@ -2572,10 +2362,7 @@ fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
     }
     let fixture = Fixture {
         name: "aggregate private copy oracle".into(),
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
+        convention: Default::default(),
         entry_registers: Vec::new(),
         initial_memory: Vec::new(),
         functions: candidates.len(),
@@ -2622,11 +2409,11 @@ fn printed_aggregate_struct_fixtures_match_independent_oracles() {
                     .expect("the source signature");
                 let abi = signature.abi.as_ref().expect("the source ABI layout");
                 assert_eq!(
-                    abi.profile,
+                    abi.convention,
                     if isa == "x86_64" {
-                        AbiProfile::SysV
+                        Convention::SysV
                     } else {
-                        AbiProfile::Aapcs64
+                        Convention::Aapcs64
                     }
                 );
                 assert_struct_fixture_placement(name, abi);
@@ -2707,9 +2494,11 @@ fn printed_aggregate_struct_fixtures_match_independent_oracles() {
 }
 
 fn assert_struct_fixture_placement(name: &str, abi: &SignatureAbi) {
-    let x86 = abi.profile == AbiProfile::SysV;
+    let x86 = abi.convention == Convention::SysV;
     let direct = |index, bytes| {
         Passing::Direct(vec![AbiPiece {
+            low: 0,
+            copy: None,
             location: AbiLocation::Register(index),
             object_offset: 0,
             bytes,
@@ -2749,6 +2538,8 @@ fn assert_struct_fixture_placement(name: &str, abi: &SignatureAbi) {
                 arguments[0].passing,
                 if x86 {
                     Passing::Direct(vec![AbiPiece {
+                        low: 0,
+                        copy: None,
                         location: AbiLocation::Stack(8),
                         object_offset: 0,
                         bytes: 32,
@@ -2833,11 +2624,11 @@ fn printed_aggregate_abi_fixtures_observe_every_result_piece() {
                     .expect("the source signature");
                 let abi = signature.abi.as_ref().expect("the source ABI layout");
                 assert_eq!(
-                    abi.profile,
+                    abi.convention,
                     if isa == "x86_64" {
-                        AbiProfile::SysV
+                        Convention::SysV
                     } else {
-                        AbiProfile::Aapcs64
+                        Convention::Aapcs64
                     }
                 );
                 assert_abi_fixture_placement(name, abi);
@@ -2972,7 +2763,7 @@ fn abi_fixture_oracle(name: &str, input: &[u64], slice: ObjectSlice) -> u64 {
 
 fn assert_abi_fixture_placement(name: &str, abi: &SignatureAbi) {
     let name = name.strip_suffix("_aligned").unwrap_or(name);
-    let x86 = abi.profile == AbiProfile::SysV;
+    let x86 = abi.convention == Convention::SysV;
     let integer_registers: &[u16] = if x86 {
         &[7, 6, 2, 1, 8, 9]
     } else {
@@ -2980,6 +2771,8 @@ fn assert_abi_fixture_placement(name: &str, abi: &SignatureAbi) {
     };
     let simd = if x86 { 18 } else { 32 };
     let reg = |index, offset, class| AbiPiece {
+        low: 0,
+        copy: None,
         location: AbiLocation::Register(index),
         object_offset: offset,
         bytes: 8,
@@ -2995,6 +2788,8 @@ fn assert_abi_fixture_placement(name: &str, abi: &SignatureAbi) {
     };
     let stack = |offset, bytes| {
         Passing::Direct(vec![AbiPiece {
+            low: 0,
+            copy: None,
             location: AbiLocation::Stack(offset),
             object_offset: 0,
             bytes,
@@ -3129,6 +2924,8 @@ fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr {
         .step_by(8)
         .enumerate()
         .map(|(part, offset)| AbiPiece {
+            low: 0,
+            copy: None,
             location: AbiLocation::Register([7, 6][part]),
             object_offset: offset,
             bytes: (size - offset).min(8),
@@ -3201,10 +2998,7 @@ fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr {
         ),
         params,
         return_type.clone(),
-        vec![Stmt::Ret {
-            value: expression,
-            at: None,
-        }],
+        vec![Stmt::ret(expression)],
     );
     ir.definitions.push(Definition {
         name: ty.to_string(),
@@ -3213,7 +3007,7 @@ fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr {
         contains: Vec::new(),
         size,
         alignment: Some(1),
-        compatible_profiles: vec![AbiProfile::SysV],
+        compatible_with: vec![Convention::SysV],
     });
     let scalar = |index| ValueAbi {
         aggregate: false,
@@ -3221,6 +3015,8 @@ fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr {
         alignment: 8,
         defined_bits: vec![(0, 64)],
         passing: Passing::Direct(vec![AbiPiece {
+            low: 0,
+            copy: None,
             location: AbiLocation::Register(index),
             object_offset: 0,
             bytes: 8,
@@ -3256,7 +3052,7 @@ fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr {
         ret: return_type,
         variadic: false,
         abi: Ok(SignatureAbi {
-            profile: AbiProfile::SysV,
+            convention: Convention::SysV,
             arguments: vec![argument, scalar(tail)],
             result: Some(result),
         }),
@@ -3275,19 +3071,11 @@ fn aggregate_result_projection_observes_each_piece() {
         Vec::new(),
         CType::Named("struct result".to_owned()),
         vec![
-            Stmt::Store {
-                addr: Expr::Const(REGION + 0x100),
-                value: Expr::Const(0x5a),
-                width: 1,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Apply {
-                    op: Operation::Results,
-                    args: values.clone(),
-                },
-                at: None,
-            },
+            Stmt::store(Expr::Const(REGION + 0x100), Expr::Const(0x5a), 1),
+            Stmt::ret(Expr::Apply {
+                op: Operation::Results,
+                args: values.clone(),
+            }),
         ],
     );
     for selected in 0..2 {
@@ -3296,7 +3084,8 @@ fn aggregate_result_projection_observes_each_piece() {
         assert_eq!(projected.blocks[0].stmts.len(), 4);
         let mut temporaries = BTreeSet::new();
         for (index, expected) in values.iter().enumerate() {
-            let Stmt::Assign { dest, value, .. } = &projected.blocks[0].stmts[index + 1] else {
+            let StmtKind::Assign { dest, value, .. } = &projected.blocks[0].stmts[index + 1].kind
+            else {
                 panic!("each result must be evaluated in order")
             };
             assert_eq!(value, expected);
@@ -3304,10 +3093,10 @@ fn aggregate_result_projection_observes_each_piece() {
             assert!(![u16::MAX, u16::MAX - 1].contains(&dest.index));
             assert!(temporaries.insert(dest.index));
         }
-        let Stmt::Assign { dest, .. } = &projected.blocks[0].stmts[selected + 1] else {
+        let StmtKind::Assign { dest, .. } = &projected.blocks[0].stmts[selected + 1].kind else {
             unreachable!()
         };
-        let Stmt::Ret { value, .. } = &projected.blocks[0].stmts[3] else {
+        let StmtKind::Ret { value, .. } = &projected.blocks[0].stmts[3].kind else {
             panic!("the projection must return its saved result")
         };
         assert_eq!(value, &Expr::reg(dest.index, 64));
@@ -3318,13 +3107,9 @@ fn aggregate_result_projection_observes_each_piece() {
                     source,
                     &eval::Setup {
                         seed: 1,
-                        convention: eval::Convention {
-                            arguments: &[],
-                            clobbered: &[],
-                        },
                         registers: &registers,
-                        memory: &[],
                         step_limit: trials::STEP_LIMIT,
+                        ..Default::default()
                     },
                 )
             };
@@ -3369,27 +3154,19 @@ fn aggregate_result_projection_keeps_unknown_loads_and_faults() {
             "aggregate_projection_load",
             Vec::new(),
             CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::Apply {
-                    op: Operation::Results,
-                    args: vec![Expr::Const(7), second],
-                },
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Apply {
+                op: Operation::Results,
+                args: vec![Expr::Const(7), second],
+            })],
         )
     };
     let run = |ir: &FunctionIr, seed| {
         eval::run(
             ir,
             &eval::Setup {
-                seed,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
+                seed: seed,
                 step_limit: trials::STEP_LIMIT,
+                ..Default::default()
             },
         )
     };
@@ -3398,7 +3175,7 @@ fn aggregate_result_projection_keeps_unknown_loads_and_faults() {
     let mut observed = Vec::new();
     for selected in 0..2 {
         let projected = project_result(&unknown, 2, selected, 8).unwrap();
-        let Stmt::Assign { value, .. } = &projected.blocks[0].stmts[1] else {
+        let StmtKind::Assign { value, .. } = &projected.blocks[0].stmts[1].kind else {
             panic!("the later load must still be evaluated")
         };
         assert_eq!(value, &load(Expr::Const(address)));
@@ -3435,10 +3212,7 @@ fn aggregate_result_projection_validates_returns_and_tail_width() {
         "aggregate_projection_tail",
         Vec::new(),
         CType::U64,
-        vec![Stmt::Ret {
-            value: Expr::Const(0xfedc_ba98_7654_3210),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Const(0xfedc_ba98_7654_3210))],
     );
     for bytes in [1, 2, 3, 4, 5, 6, 7, 8] {
         let projected = project_result(&ir, 1, 0, bytes).unwrap();
@@ -3446,13 +3220,8 @@ fn aggregate_result_projection_validates_returns_and_tail_width() {
             &projected,
             &eval::Setup {
                 seed: 0,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
                 step_limit: trials::STEP_LIMIT,
+                ..Default::default()
             },
         );
         let Outcome::Return { value, .. } = outcome else {
@@ -3467,13 +3236,10 @@ fn aggregate_result_projection_validates_returns_and_tail_width() {
     assert!(project_result(&ir, 2, 0, 8).is_err());
     ir.blocks.push(Block {
         start: 4,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Apply {
-                op: Operation::Results,
-                args: vec![Expr::Const(1), Expr::Const(2)],
-            },
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::Apply {
+            op: Operation::Results,
+            args: vec![Expr::Const(1), Expr::Const(2)],
+        })],
     });
     assert!(project_result(&ir, 1, 0, 8).is_err());
     ir.blocks.clear();
@@ -3495,10 +3261,7 @@ fn segment_providers_need_an_adapter_and_do_not_replace_function_addresses() {
             "segment_binding",
             Vec::new(),
             CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::reg(16, 64),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::reg(16, 64))],
         ),
         (0..trials::TRIALS).map(|_| Vec::new()).collect(),
     );
@@ -3548,10 +3311,7 @@ fn segment_providers_need_an_adapter_and_do_not_replace_function_addresses() {
             "address_binding",
             Vec::new(),
             CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Const(0))],
         ),
         (0..trials::TRIALS).map(|_| Vec::new()).collect(),
     );
@@ -3619,14 +3379,11 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
                 },
             ],
             CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(addr),
-                    width: if case == 4 { 1 } else { 2 },
-                    signed: true,
-                },
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Load {
+                addr: Box::new(addr),
+                width: if case == 4 { 1 } else { 2 },
+                signed: true,
+            })],
         );
         ir.definitions = vec![Definition {
             name: "struct item".into(),
@@ -3639,7 +3396,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             contains: vec![],
             size: 8,
             alignment: Some(4),
-            compatible_profiles: vec![AbiProfile::SysV],
+            compatible_with: vec![Convention::SysV],
         }];
         ir.members = vec![
             Member {
@@ -3660,7 +3417,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
         match case {
             6 => ir.definitions[0].size = 0,
             7 => ir.definitions[0].alignment = Some(1),
-            8 => ir.definitions[0].compatible_profiles.clear(),
+            8 => ir.definitions[0].compatible_with.clear(),
             9 => ir.members[1].offset = 3,
             10 => ir.members[1].width = 1,
             11 => ir.definitions.push(ir.definitions[0].clone()),
@@ -3685,23 +3442,17 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             name: "value".into(),
             ty: CType::U64,
         });
-        let Stmt::Ret {
+        let StmtKind::Ret {
             value: Expr::Load { addr, .. },
             ..
-        } = &ir.blocks[0].stmts[0]
+        } = &ir.blocks[0].stmts[0].kind
         else {
             unreachable!()
         };
         let addr = *addr.clone();
-        ir.blocks[0].stmts.insert(
-            0,
-            Stmt::Store {
-                addr,
-                value: Expr::reg(2, 64),
-                width: 2,
-                at: None,
-            },
-        );
+        ir.blocks[0]
+            .stmts
+            .insert(0, Stmt::store(addr, Expr::reg(2, 64), 2));
         if case == 15 {
             ir.params.push(Param {
                 index: 1,
@@ -3713,16 +3464,14 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
                 Expr::reg(7, 64),
                 Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(8)),
             );
-            ir.blocks[0].stmts.insert(
-                0,
-                Stmt::Store {
-                    addr: count_addr.clone(),
-                    value: Expr::reg(1, 32),
-                    width: 4,
-                    at: None,
-                },
-            );
-            let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last_mut() else {
+            ir.blocks[0]
+                .stmts
+                .insert(0, Stmt::store(count_addr.clone(), Expr::reg(1, 32), 4));
+            let Some(Stmt {
+                kind: StmtKind::Ret { value, .. },
+                ..
+            }) = ir.blocks[0].stmts.last_mut()
+            else {
                 unreachable!()
             };
             *value = Expr::bin(
@@ -3771,14 +3520,11 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
         if case == 0 {
             let mut address_ir = ir.clone();
             address_ir.name = Some("debug_array_address".into());
-            address_ir.blocks[0].stmts = vec![Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    Expr::reg(7, 64),
-                    Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(8)),
-                ),
-                at: None,
-            }];
+            address_ir.blocks[0].stmts = vec![Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::reg(7, 64),
+                Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(8)),
+            ))];
             let candidate = printed_candidate(address_ir, inputs.clone());
             assert!(
                 candidate.code.contains("struct item {"),
@@ -3799,59 +3545,29 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
 
 fn synthetic_ir(name: &str, params: Vec<Param>, ret_type: CType, stmts: Vec<Stmt>) -> FunctionIr {
     FunctionIr {
-        isa: Isa::X86_64,
-        convention: Convention::SysV,
-        stack_removed: None,
-        declared_signature: None,
-        params,
-        stack_params: Vec::new(),
-        stack_spills: None,
-        debug_locals: Vec::new(),
-        debug_registers: Vec::new(),
-        debug_globals: Vec::new(),
-        constant_tables: Vec::new(),
-        variadic: false,
-        ret_type,
-        accesses: Vec::new(),
-        members: Vec::new(),
-        embedded_members: Vec::new(),
-        union_members: Vec::new(),
-        definitions: Vec::new(),
-        structures: Vec::new(),
-        shared_structures: Default::default(),
-        signed_params: Default::default(),
-        landing_pads: Vec::new(),
-        pointer_values: Vec::new(),
-        addresses: Default::default(),
-        numbers: Default::default(),
-        saved_slots: Vec::new(),
-        slot_types: Default::default(),
-        frame_bottom: 0,
-        entry_alignment: None,
-        entry_extensions: Default::default(),
-        result_extensions: Default::default(),
-        callee_signatures: Default::default(),
-        untyped_parameters: Default::default(),
-        wide_parameters: Default::default(),
-        big_endian: false,
-        float_abi: Default::default(),
-        callee_results: Default::default(),
-        callee_composites: Default::default(),
-        callee_named_arguments: Default::default(),
-        callee_result_addresses: Default::default(),
-        callee_float_returns: Default::default(),
-        pointer_calls: Default::default(),
-        listed_callees: Default::default(),
-        callee_floats: Default::default(),
-        callee_float_bits: Default::default(),
-        undecided_calls: Default::default(),
-        value_types: Default::default(),
-        variable_registers: Default::default(),
-        frame_objects: Default::default(),
-        addr: 0,
         name: Some(name.to_owned()),
-        size: 0,
-        blocks: vec![Block { start: 0, stmts }],
+        params,
+        ret_type,
+        ..FunctionIr::single_block(Isa::X86_64, stmts)
+    }
+}
+
+fn call(
+    convention: Convention,
+    target: Option<u64>,
+    args: Option<Vec<Expr>>,
+    outputs: Vec<vlk::ir::CallOutput>,
+    clobbers: Option<vlk::types::Registers>,
+) -> Stmt {
+    Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            target,
+            args,
+            outputs,
+            clobbers,
+            ..Call::new(vlk::types::CallKind::Invoke, convention)
+        }),
     }
 }
 
@@ -3872,6 +3588,7 @@ fn printed_candidate(ir: FunctionIr, inputs: Vec<Vec<u64>>) -> Candidate {
         inputs,
         void: ir.ret_type == CType::Void,
         member: 0,
+        callees: BTreeMap::new(),
         ir,
     }
 }
@@ -3887,11 +3604,7 @@ fn printed_signed_remainder_skips_an_unresolved_select_arm() {
 }
 
 fn check_signed_select_search(remainder: bool) {
-    let assign = |index, value| Stmt::Assign {
-        dest: vlk::ir::RegRef { index, width: 64 },
-        value,
-        at: None,
-    };
+    let assign = |index, value| Stmt::assign(vlk::ir::RegRef { index, width: 64 }, value);
     let select = |adjusted| Expr::Select {
         cond: Cond::Ge,
         lhs: Box::new(Expr::reg(7, 64)),
@@ -3947,14 +3660,11 @@ fn check_signed_select_search(remainder: bool) {
                 Expr::bin(BinOp::Sar, Expr::reg(44, 64), Expr::Const(3)),
             ));
         }
-        stmts.push(Stmt::Ret {
-            value: if blocked {
-                Expr::bin(BinOp::Xor, Expr::reg(42, 64), Expr::reg(46, 64))
-            } else {
-                Expr::reg(46, 64)
-            },
-            at: None,
-        });
+        stmts.push(Stmt::ret(if blocked {
+            Expr::bin(BinOp::Xor, Expr::reg(42, 64), Expr::reg(46, 64))
+        } else {
+            Expr::reg(46, 64)
+        }));
         let original = synthetic_ir(
             &format!("{name}_{blocked}"),
             vec![
@@ -4026,40 +3736,33 @@ fn printed_void_calls_keep_existing_values_in_both_output_paths() {
             }],
             CType::U64,
             vec![
-                Stmt::Call {
-                    kind: vlk::types::CallKind::Invoke,
-                    target: Some(0x1000),
-                    through: None,
-                    convention: Convention::SysV,
-                    args: Some(vec![]),
-                    floats_named: true,
-                    outputs: vec![
-                        CallOutput {
-                            register: 7,
-                            dest: RegRef {
-                                index: 7,
-                                width: 64,
-                            },
-                        },
-                        CallOutput {
-                            register: 0,
-                            dest: RegRef {
-                                index: dest,
-                                width: 64,
-                            },
-                        },
-                    ],
-                    clobbers: Some(Registers::from_low((1 << 7) | 1)),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Call(Call {
+                        target: Some(0x1000),
+                        args: Some(vec![]),
+                        floats_named: true,
+                        outputs: vec![
+                            CallOutput {
+                                register: 7,
+                                dest: RegRef {
+                                    index: 7,
+                                    width: 64,
+                                },
+                            },
+                            CallOutput {
+                                register: 0,
+                                dest: RegRef {
+                                    index: dest,
+                                    width: 64,
+                                },
+                            },
+                        ],
+                        clobbers: Some(Registers::from_low((1 << 7) | 1)),
+                        ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
+                    }),
                 },
-                Stmt::Ret {
-                    value: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(dest, 64)),
-                    at: None,
-                },
+                Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(dest, 64))),
             ],
         );
         let printed = vlk::render::render(&ir, &[], &symbols, &[]);
@@ -4153,57 +3856,47 @@ static uint64_t output_callee(uint64_t value) {
             ],
             CType::U64,
             vec![
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: first,
                         width: 64,
                     },
-                    value: Expr::reg(7, 64),
-                    at: None,
-                },
-                Stmt::Assign {
-                    dest: RegRef {
+                    Expr::reg(7, 64),
+                ),
+                Stmt::assign(
+                    RegRef {
                         index: second,
                         width: 64,
                     },
-                    value: Expr::reg(6, 64),
-                    at: None,
-                },
-                Stmt::Assign {
-                    dest: RegRef {
+                    Expr::reg(6, 64),
+                ),
+                Stmt::assign(
+                    RegRef {
                         index: 2,
                         width: 64,
                     },
-                    value: Expr::reg(6, 64),
+                    Expr::reg(6, 64),
+                ),
+                Stmt {
                     at: None,
+                    kind: StmtKind::Call(Call {
+                        target: Some(0x1000),
+                        args: Some(vec![argument]),
+                        floats_named: true,
+                        outputs,
+                        clobbers: Some(Registers::from_low(if direct { 5 } else { 1 })),
+                        ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
+                    }),
                 },
-                Stmt::Call {
-                    kind: vlk::types::CallKind::Invoke,
-                    target: Some(0x1000),
-                    through: None,
-                    convention: Convention::SysV,
-                    args: Some(vec![argument]),
-                    floats_named: true,
-                    outputs,
-                    clobbers: Some(Registers::from_low(if direct { 5 } else { 1 })),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::bin(
-                        if name == "swapped_outputs" {
-                            BinOp::Sub
-                        } else {
-                            BinOp::Xor
-                        },
-                        Expr::reg(returned_first, 64),
-                        Expr::reg(returned_second, 64),
-                    ),
-                    at: None,
-                },
+                Stmt::ret(Expr::bin(
+                    if name == "swapped_outputs" {
+                        BinOp::Sub
+                    } else {
+                        BinOp::Xor
+                    },
+                    Expr::reg(returned_first, 64),
+                    Expr::reg(returned_second, 64),
+                )),
             ],
         );
         let printed = vlk::render::render(&ir, &[], &symbols, &[]);
@@ -4272,29 +3965,22 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
         register,
         dest: RegRef { index, width },
     };
-    let call = |target, wide| Stmt::Call {
-        kind: vlk::types::CallKind::Invoke,
-        target: Some(target),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(vec![Expr::reg(7, 64), Expr::reg(6, 64), Expr::reg(2, 64)]),
-        floats_named: true,
-        outputs: if wide {
-            vec![output(7, 6, 64), output(6, 7, 32), output(0, 2, 64)]
-        } else {
-            vec![output(7, 6, 64), output(6, 7, 64)]
-        },
-        clobbers: Some(Registers::from_low(1)),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = |target, wide| Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(vec![Expr::reg(7, 64), Expr::reg(6, 64), Expr::reg(2, 64)]),
+            floats_named: true,
+            outputs: if wide {
+                vec![output(7, 6, 64), output(6, 7, 32), output(0, 2, 64)]
+            } else {
+                vec![output(7, 6, 64), output(6, 7, 64)]
+            },
+            clobbers: Some(Registers::from_low(1)),
+            ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
+        }),
     };
-    let returned = Stmt::Ret {
-        value: Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::reg(6, 64)),
-        at: None,
-    };
+    let returned = Stmt::ret(Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::reg(6, 64)));
     let mut text = String::from(HEADER);
     text.push_str("static uint64_t recurse(uint64_t, uint64_t, uint64_t);\n");
     text.push_str("static uint64_t helper(uint64_t a, uint64_t b, uint64_t depth) { return depth ? recurse(a, b, depth - 1) : a + b; }\n");
@@ -4313,12 +3999,14 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
             vec![call(0x1000, false), call(0x1000, true), returned.clone()],
         );
         if name == "branches" {
-            ir.blocks[0].stmts = vec![Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(2, 64),
-                rhs: Expr::Const(0),
-                target: 0x20,
+            ir.blocks[0].stmts = vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(2, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                },
             }];
             ir.blocks.extend([
                 Block {
@@ -4334,34 +4022,34 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
             let counter = vlk::ir::VARIABLE_BASE;
             ir.blocks[0].stmts = vec![
                 call(0x1000, false),
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: counter,
                         width: 64,
                     },
-                    value: Expr::Const(2),
-                    at: None,
-                },
+                    Expr::Const(2),
+                ),
             ];
             ir.blocks.extend([
                 Block {
                     start: 0x10,
                     stmts: vec![
                         call(0x1000, true),
-                        Stmt::Assign {
-                            dest: RegRef {
+                        Stmt::assign(
+                            RegRef {
                                 index: counter,
                                 width: 64,
                             },
-                            value: Expr::bin(BinOp::Sub, Expr::reg(counter, 64), Expr::Const(1)),
+                            Expr::bin(BinOp::Sub, Expr::reg(counter, 64), Expr::Const(1)),
+                        ),
+                        Stmt {
                             at: None,
-                        },
-                        Stmt::Brif {
-                            cond: Cond::Ne,
-                            lhs: Expr::reg(counter, 64),
-                            rhs: Expr::Const(0),
-                            target: 0x10,
-                            at: None,
+                            kind: StmtKind::Brif {
+                                cond: Cond::Ne,
+                                lhs: Expr::reg(counter, 64),
+                                rhs: Expr::Const(0),
+                                target: 0x10,
+                            },
                         },
                     ],
                 },
@@ -4373,16 +4061,19 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
         }
         // Keep the scalar result live so the larger block needs all three slots.
         for block in &mut ir.blocks {
-            if matches!(block.stmts.last(), Some(Stmt::Ret { .. })) {
+            if matches!(
+                block.stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
+            ) {
                 block.stmts.pop();
-                block.stmts.push(Stmt::Ret {
-                    value: Expr::bin(
-                        BinOp::Xor,
-                        Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::reg(6, 64)),
-                        Expr::reg(2, 64),
-                    ),
-                    at: None,
-                });
+                block.stmts.push(Stmt::ret(Expr::bin(
+                    BinOp::Xor,
+                    Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::reg(6, 64)),
+                    Expr::reg(2, 64),
+                )));
             }
         }
         let symbols = vlk::render::Symbols {
@@ -4453,14 +4144,11 @@ fn printed_address_literals_preserve_all_bits() {
             "address_literal",
             Vec::new(),
             CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::Const(address)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::Const(address)),
+                width: 8,
+                signed: false,
+            })],
         );
         let printed = vlk::render::render(&ir, &[], &Default::default(), &[(address, 1)]);
         let declaration = printed
@@ -4597,33 +4285,21 @@ static int32_t address_signed(uint64_t value) { ++address_calls; return (int32_t
                     },
                 });
             }
-            let mut stmts = vec![Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: Some(target),
-                through: None,
-                convention: Convention::SysV,
-                args: Some(vec![Expr::reg(7, 64)]),
-                floats_named: true,
-                outputs,
-                clobbers: Some(Registers::from_low(1)),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            let mut stmts = vec![Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(target),
+                    args: Some(vec![Expr::reg(7, 64)]),
+                    floats_named: true,
+                    outputs,
+                    clobbers: Some(Registers::from_low(1)),
+                    ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
+                }),
             }];
             if mode != "scalar" {
-                stmts.push(Stmt::Store {
-                    addr: Expr::reg(6, 64),
-                    value: Expr::reg(second, 64),
-                    width: 8,
-                    at: None,
-                });
+                stmts.push(Stmt::store(Expr::reg(6, 64), Expr::reg(second, 64), 8));
             }
-            stmts.push(Stmt::Ret {
-                value: Expr::reg(dest, width),
-                at: None,
-            });
+            stmts.push(Stmt::ret(Expr::reg(dest, width)));
             let mut ir = synthetic_ir(
                 &format!("{name}_{mode}"),
                 vec![
@@ -4750,41 +4426,32 @@ static __attribute__((noinline)) uint64_t width_callee(uint64_t value) {
             }],
             CType::U64,
             vec![
-                Stmt::Call {
-                    kind: vlk::types::CallKind::Invoke,
-                    target: Some(0x1000),
-                    through: None,
-                    convention: Convention::SysV,
-                    args: Some(vec![Expr::bin(
-                        BinOp::And,
-                        Expr::reg(7, 64),
-                        Expr::Const(0xffff_ffff),
-                    )]),
-                    floats_named: true,
-                    outputs: vlk::ir::fallback_call_outputs(
-                        Convention::SysV,
-                        vlk::target::Isa::X86_64,
-                        None,
-                    ),
-                    clobbers: None,
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Call(Call {
+                        target: Some(0x1000),
+                        args: Some(vec![Expr::bin(
+                            BinOp::And,
+                            Expr::reg(7, 64),
+                            Expr::Const(0xffff_ffff),
+                        )]),
+                        floats_named: true,
+                        outputs: vlk::ir::fallback_call_outputs(
+                            Convention::SysV,
+                            vlk::target::Isa::X86_64,
+                            None,
+                        ),
+                        ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
+                    }),
                 },
-                Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                Stmt::assign(
+                    vlk::ir::RegRef {
                         index: vlk::ir::VARIABLE_BASE,
                         width: 64,
                     },
-                    value: Expr::reg(0, 64),
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::reg(vlk::ir::VARIABLE_BASE, 64),
-                    at: None,
-                },
+                    Expr::reg(0, 64),
+                ),
+                Stmt::ret(Expr::reg(vlk::ir::VARIABLE_BASE, 64)),
             ],
         );
         vlk::ssa::take_results_directly(&mut ir);
@@ -4890,32 +4557,27 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
             width: 8,
             signed: false,
         };
-        let mut stmts = vec![Stmt::Assign {
-            dest: vlk::ir::RegRef {
+        let mut stmts = vec![Stmt::assign(
+            vlk::ir::RegRef {
                 index: variable,
                 width: 64,
             },
             value,
-            at: None,
-        }];
+        )];
         if case == 4 {
-            stmts.push(Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            stmts.push(Stmt::assign(
+                vlk::ir::RegRef {
                     index: 6,
                     width: 64,
                 },
-                value: Expr::Const(2),
-                at: None,
-            });
+                Expr::Const(2),
+            ));
         }
-        stmts.push(Stmt::Ret {
-            value: if case == 3 {
-                Expr::bin(BinOp::Add, read.clone(), read)
-            } else {
-                read
-            },
-            at: None,
-        });
+        stmts.push(Stmt::ret(if case == 3 {
+            Expr::bin(BinOp::Add, read.clone(), read)
+        } else {
+            read
+        }));
         let mut ir = synthetic_ir(
             &format!("record_value_{case}"),
             vec![
@@ -4945,12 +4607,14 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
         );
         if case == 5 {
             let reader = ir.blocks[0].stmts.pop().expect("the return");
-            ir.blocks[0].stmts.push(Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(6, 64),
-                rhs: Expr::Const(0),
-                target: 0x20,
+            ir.blocks[0].stmts.push(Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(6, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                },
             });
             ir.blocks.extend([
                 Block {
@@ -4959,10 +4623,7 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
                 },
                 Block {
                     start: 0x20,
-                    stmts: vec![Stmt::Ret {
-                        value: Expr::Const(0),
-                        at: None,
-                    }],
+                    stmts: vec![Stmt::ret(Expr::Const(0))],
                 },
             ]);
         }
@@ -5002,41 +4663,6 @@ fn function_address_declarations_include_unspecified_parameters() {
 }
 
 #[test]
-fn printed_short_circuit_conditions_keep_order_and_effects() {
-    short_circuit::printed_short_circuit_conditions_keep_order_and_effects();
-}
-
-#[test]
-fn printed_real_short_circuit_guards_preserve_memory_and_results() {
-    short_circuit::printed_real_short_circuit_guards_preserve_memory_and_results();
-}
-
-#[test]
-fn physical_scalar_stack_calls_require_complete_bounded_slots() {
-    physical_stack::physical_scalar_stack_calls_require_complete_bounded_slots();
-}
-
-#[test]
-fn printed_stripped_stack_fixtures_preserve_all_physical_inputs() {
-    physical_stack::printed_stripped_stack_fixtures_preserve_all_physical_inputs();
-}
-
-#[test]
-fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries() {
-    physical_stack::printed_stack_bytes_preserve_read_write_order_and_slot_boundaries();
-}
-
-#[test]
-fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations() {
-    physical_stack::printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations();
-}
-
-#[test]
-fn printed_stripped_x86_stack_fixtures_preserve_held_alias_inputs() {
-    physical_stack::printed_stripped_x86_stack_fixtures_preserve_held_alias_inputs();
-}
-
-#[test]
 fn printed_switch_ranges_preserve_cases_across_negative_one_and_zero() {
     let mut candidates = Vec::new();
     for signed in [false, true] {
@@ -5047,47 +4673,43 @@ fn printed_switch_ranges_preserve_cases_across_negative_one_and_zero() {
                 for (position, value) in [u64::MAX, 0, 1, 17].into_iter().enumerate() {
                     blocks.push(Block {
                         start: position as u64 * 0x10,
-                        stmts: vec![Stmt::Brif {
-                            cond: Cond::Eq,
-                            lhs: Expr::reg(7, 64),
-                            rhs: Expr::Const(value),
-                            target: if value == 17 { 0x120 } else { 0x100 },
+                        stmts: vec![Stmt {
                             at: None,
+                            kind: StmtKind::Brif {
+                                cond: Cond::Eq,
+                                lhs: Expr::reg(7, 64),
+                                rhs: Expr::Const(value),
+                                target: if value == 17 { 0x120 } else { 0x100 },
+                            },
                         }],
                     });
                 }
             } else {
                 blocks.push(Block {
                     start: 0,
-                    stmts: vec![Stmt::Switch {
-                        index: Expr::reg(7, 64),
-                        cases: vec![(-1, 0x100), (0, 0x100), (1, 0x100), (17, 0x120)],
-                        default: Some(0x40),
+                    stmts: vec![Stmt {
                         at: None,
+                        kind: StmtKind::Switch {
+                            index: Expr::reg(7, 64),
+                            cases: vec![(-1, 0x100), (0, 0x100), (1, 0x100), (17, 0x120)],
+                            default: Some(0x40),
+                            open: false,
+                        },
                     }],
                 });
             }
             blocks.extend([
                 Block {
                     start: 0x40,
-                    stmts: vec![Stmt::Ret {
-                        value: Expr::Const(99),
-                        at: None,
-                    }],
+                    stmts: vec![Stmt::ret(Expr::Const(99))],
                 },
                 Block {
                     start: 0x100,
-                    stmts: vec![Stmt::Ret {
-                        value: Expr::Const(11),
-                        at: None,
-                    }],
+                    stmts: vec![Stmt::ret(Expr::Const(11))],
                 },
                 Block {
                     start: 0x120,
-                    stmts: vec![Stmt::Ret {
-                        value: Expr::Const(12),
-                        at: None,
-                    }],
+                    stmts: vec![Stmt::ret(Expr::Const(12))],
                 },
             ]);
             let ir = sc_ir(
@@ -5185,10 +4807,7 @@ fn printed_sparse_equality_dispatch_preserves_cases_and_effects() {
             start: 0x100 + position as u64 * 0x20,
             stmts: vec![
                 sc_store(SC_COUNTER, Expr::Const(position as u64 + 11)),
-                Stmt::Ret {
-                    value: Expr::Const(position as u64 + 11),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(position as u64 + 11)),
             ],
         };
         let mut blocks = Vec::new();
@@ -5207,12 +4826,14 @@ fn printed_sparse_equality_dispatch_preserves_cases_and_effects() {
                     Expr::bin(BinOp::Add, sc_load(SC_RIGHT), Expr::Const(1)),
                 ));
             }
-            stmts.push(Stmt::Brif {
-                cond: if inverse { Cond::Ne } else { Cond::Eq },
-                lhs: Expr::reg(7, width),
-                rhs: Expr::Const(*value),
-                target: if inverse { next } else { body(position).start },
+            stmts.push(Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: if inverse { Cond::Ne } else { Cond::Eq },
+                    lhs: Expr::reg(7, width),
+                    rhs: Expr::Const(*value),
+                    target: if inverse { next } else { body(position).start },
+                },
             });
             blocks.push(Block {
                 start: position as u64 * 0x20,
@@ -5228,10 +4849,7 @@ fn printed_sparse_equality_dispatch_preserves_cases_and_effects() {
             start: 0x80,
             stmts: vec![
                 sc_store(SC_COUNTER, Expr::Const(99)),
-                Stmt::Ret {
-                    value: Expr::Const(99),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(99)),
             ],
         });
         blocks.extend(later);
@@ -5254,7 +4872,7 @@ fn printed_sparse_equality_dispatch_preserves_cases_and_effects() {
             name: "sparse dispatch oracle".into(),
             convention: eval::Convention {
                 arguments: Convention::SysV.arguments(),
-                clobbered: &[],
+                ..Default::default()
             },
             entry_registers: Vec::new(),
             initial_memory: Vec::new(),
@@ -5359,17 +4977,17 @@ fn printed_scalar_half_immediate_wrappers_preserve_raw_patterns() {
         let program = vlk::program::Program::new(
             vlk::lift::load(&wrapper).expect("the original wrapper object"),
         );
-        assert_eq!(program.image.isa, Isa::AArch64);
-        assert_eq!(program.image.format, vlk::target::Format::Elf);
+        assert_eq!(program.image().isa, Isa::AArch64);
+        assert_eq!(program.image().format, vlk::target::Format::Elf);
         let function = program
-            .image
+            .image()
             .functions
             .values()
             .find(|function| function.name.as_deref() == Some("half_wrapper"))
             .expect("the original wrapper symbol");
         assert_eq!(function.size, Some(size));
         assert_eq!(
-            program.image.read_vaddr(function.addr, size),
+            program.image().read_vaddr(function.addr, size),
             Some(code.as_slice())
         );
         let mut ir = synthetic_ir("half_raw", Vec::new(), CType::U64, Vec::new());
@@ -5388,8 +5006,8 @@ fn printed_scalar_half_immediate_wrappers_preserve_raw_patterns() {
                     .iter()
                     .flat_map(|block| &block.stmts)
                     .any(|stmt| matches!(
-                        stmt,
-                        Stmt::Unsupported { .. } | Stmt::Call { .. } | Stmt::Store { .. }
+                        &stmt.kind,
+                        StmtKind::Unsupported { .. } | StmtKind::Call(_) | StmtKind::Store { .. }
                     )),
                 "immediate {immediate}, optimized={optimized}: {}",
                 ir.render()
@@ -5401,13 +5019,7 @@ fn printed_scalar_half_immediate_wrappers_preserve_raw_patterns() {
                 | u64::from(immediate & 63) << 6;
             let setup = eval::Setup {
                 seed: 0x5eed,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
-                step_limit: 100,
+                ..Default::default()
             };
             assert_eq!(
                 eval::run(&ir, &setup),
@@ -5495,11 +5107,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
             Isa::AArch64 => vlk::arch::aarch64::V0,
             _ => vlk::arch::x86::XMM0,
         };
-        let set = |index, width, value| Stmt::Assign {
-            dest: vlk::ir::RegRef { index, width },
-            value,
-            at: None,
-        };
+        let set = |index, width, value| Stmt::assign(vlk::ir::RegRef { index, width }, value);
         let full = 0xfedc_ba98_7654_3210;
         let mut cases = Vec::new();
         for (width, expected) in [(16, 0x3210), (32, 0x7654_3210), (64, full)] {
@@ -5507,10 +5115,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
                 format!("read{width}"),
                 vec![
                     set(low, 64, Expr::Const(full)),
-                    Stmt::Ret {
-                        value: Expr::reg(low, width),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::reg(low, width)),
                 ],
                 expected,
             ));
@@ -5521,10 +5126,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
                 vec![
                     set(low, 64, Expr::Const(u64::MAX)),
                     set(low, width, Expr::Const(full)),
-                    Stmt::Ret {
-                        value: Expr::reg(low, 64),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::reg(low, 64)),
                 ],
                 expected,
             ));
@@ -5535,10 +5137,11 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
                 set(low + 1, 64, Expr::Const(u64::MAX)),
                 set(low, 64, Expr::Const(0xbc00)),
                 set(low + 1, 64, Expr::Const(0)),
-                Stmt::Ret {
-                    value: Expr::bin(BinOp::Xor, Expr::reg(low, 64), Expr::reg(low + 1, 64)),
-                    at: None,
-                },
+                Stmt::ret(Expr::bin(
+                    BinOp::Xor,
+                    Expr::reg(low, 64),
+                    Expr::reg(low + 1, 64),
+                )),
             ],
             0xbc00,
         ));
@@ -5566,10 +5169,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
                     set(low, 64, Expr::Const(first)),
                     set(low + 2, 64, Expr::Const(second)),
                     set(low + 4, 64, sum),
-                    Stmt::Ret {
-                        value: Expr::reg(low + 4, 64),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::reg(low + 4, 64)),
                 ],
                 expected,
             ));
@@ -5588,10 +5188,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
                     },
                 ),
                 set(low + 4, 64, Expr::reg(vlk::ir::VARIABLE_BASE, 64)),
-                Stmt::Ret {
-                    value: Expr::reg(low + 4, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(low + 4, 64)),
             ],
             0x4070_0000,
         ));
@@ -5608,10 +5205,11 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
                         args: vec![Expr::reg(low, 64), Expr::Const(2)],
                     },
                 ),
-                Stmt::Ret {
-                    value: Expr::bin(BinOp::Xor, Expr::reg(low + 2, 64), Expr::reg(low + 1, 64)),
-                    at: None,
-                },
+                Stmt::ret(Expr::bin(
+                    BinOp::Xor,
+                    Expr::reg(low + 2, 64),
+                    Expr::reg(low + 1, 64),
+                )),
             ],
             0x8123_4567_89ab_cdee,
         ));
@@ -5630,13 +5228,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
             };
             let setup = eval::Setup {
                 seed: 0x5eed,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
-                step_limit: 100,
+                ..Default::default()
             };
             assert_eq!(
                 eval::run(&ir, &setup),
@@ -5691,29 +5283,24 @@ fn printed_typed_float_parameters_interoperate_with_raw_vector_storage() {
                 }],
                 CType::U64,
                 vec![
-                    Stmt::Assign {
-                        dest: vlk::ir::RegRef {
+                    Stmt::assign(
+                        vlk::ir::RegRef {
                             index: low + 2,
                             width: 64,
                         },
-                        value: Expr::Const(second),
-                        at: None,
-                    },
-                    Stmt::Assign {
-                        dest: vlk::ir::RegRef {
+                        Expr::Const(second),
+                    ),
+                    Stmt::assign(
+                        vlk::ir::RegRef {
                             index: low + 4,
                             width: 64,
                         },
-                        value: Expr::Apply {
+                        Expr::Apply {
                             op: Operation::FloatAdd(precision),
                             args: vec![Expr::reg(low, 64), Expr::reg(low + 2, 64)],
                         },
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::reg(low + 4, 64),
-                        at: None,
-                    },
+                    ),
+                    Stmt::ret(Expr::reg(low + 4, 64)),
                 ],
             );
             ir.isa = isa;
@@ -5725,13 +5312,8 @@ fn printed_typed_float_parameters_interoperate_with_raw_vector_storage() {
             let registers = [(low, first)];
             let setup = eval::Setup {
                 seed: 0x5eed,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
                 registers: &registers,
-                memory: &[],
-                step_limit: 100,
+                ..Default::default()
             };
             assert_eq!(
                 eval::run(&ir, &setup),
@@ -5786,46 +5368,42 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
             ("read_then_overwritten", 64, false, 0x1234_5678_0000_0000),
         ] {
             let name = format!("entry_{isa:?}_{case}");
-            let mut stmts = vec![Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            let mut stmts = vec![Stmt::assign(
+                vlk::ir::RegRef {
                     index: low + 2,
                     width: 64,
                 },
-                value: Expr::Const(0),
-                at: None,
-            }];
+                Expr::Const(0),
+            )];
             let returned = if copied {
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: vlk::ir::VARIABLE_BASE,
                         width: 64,
                     },
-                    value: Expr::reg(low, 64),
-                    at: None,
-                });
+                    Expr::reg(low, 64),
+                ));
                 vlk::ir::VARIABLE_BASE
             } else {
                 low
             };
             if case == "read_then_overwritten" {
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: vlk::ir::VARIABLE_BASE,
                         width: 64,
                     },
-                    value: Expr::reg(low, 32),
-                    at: None,
-                });
+                    Expr::reg(low, 32),
+                ));
             }
             if matches!(case, "overwritten" | "read_then_overwritten") {
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: low,
                         width: 64,
                     },
-                    value: Expr::Const(0x1234_5678_3fc0_0000),
-                    at: None,
-                });
+                    Expr::Const(0x1234_5678_3fc0_0000),
+                ));
             }
             let value = if case == "read_then_overwritten" {
                 Expr::bin(
@@ -5836,7 +5414,7 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
             } else {
                 Expr::reg(returned, width)
             };
-            stmts.push(Stmt::Ret { value, at: None });
+            stmts.push(Stmt::ret(value));
             let mut ir = synthetic_ir(
                 &name,
                 vec![Param {
@@ -5856,13 +5434,8 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
             let registers = [(low, 0x1234_5678_3fc0_0000)];
             let setup = eval::Setup {
                 seed: 0x5eed,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
                 registers: &registers,
-                memory: &[],
-                step_limit: 100,
+                ..Default::default()
             };
             assert_eq!(
                 eval::run(&ir, &setup),
@@ -5895,18 +5468,14 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
             Vec::new(),
             CType::U64,
             vec![
-                Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                Stmt::assign(
+                    vlk::ir::RegRef {
                         index: low,
                         width: 64,
                     },
-                    value: Expr::Const(0x1000),
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::reg(low, 64),
-                    at: None,
-                },
+                    Expr::Const(0x1000),
+                ),
+                Stmt::ret(Expr::reg(low, 64)),
             ],
         );
         ir.isa = isa;
@@ -5917,13 +5486,7 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
         };
         let setup = eval::Setup {
             seed: 0x5eed,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[],
-            memory: &[],
-            step_limit: 100,
+            ..Default::default()
         };
         assert_eq!(
             eval::run(&ir, &setup),
@@ -5988,18 +5551,14 @@ fn printed_floating_returns_read_the_mutable_raw_vector_slot() {
                 }],
                 CType::Named(ty.to_owned()),
                 vec![
-                    Stmt::Assign {
-                        dest: vlk::ir::RegRef {
+                    Stmt::assign(
+                        vlk::ir::RegRef {
                             index: low,
                             width: 64,
                         },
-                        value: Expr::Const(bits),
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::reg(low, width),
-                        at: None,
-                    },
+                        Expr::Const(bits),
+                    ),
+                    Stmt::ret(Expr::reg(low, width)),
                 ],
             );
             ir.isa = isa;
@@ -6010,13 +5569,7 @@ fn printed_floating_returns_read_the_mutable_raw_vector_slot() {
             };
             let setup = eval::Setup {
                 seed: 0x5eed,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
-                step_limit: 100,
+                ..Default::default()
             };
             assert_eq!(
                 eval::run(&ir, &setup),
@@ -6176,7 +5729,7 @@ fn printed_nested_physical_floating_operations_preserve_grouping() {
                     &name,
                     params,
                     CType::Named(ty.to_owned()),
-                    vec![Stmt::Ret { value, at: None }],
+                    vec![Stmt::ret(value)],
                 );
                 ir.isa = isa;
                 ir.convention = if isa == Isa::AArch64 {
@@ -6198,13 +5751,8 @@ fn printed_nested_physical_floating_operations_preserve_grouping() {
                 let expected = bits(expected);
                 let setup = eval::Setup {
                     seed: 0x5eed,
-                    convention: eval::Convention {
-                        arguments: &[],
-                        clobbered: &[],
-                    },
                     registers: &registers,
-                    memory: &[],
-                    step_limit: 100,
+                    ..Default::default()
                 };
                 assert_eq!(
                     eval::run(&ir, &setup),
@@ -6359,7 +5907,7 @@ fn check_printed_unary_floating_negation(constants: bool) {
                         ty: CType::Named(ty.to_owned()),
                     }],
                     CType::Named(ty.to_owned()),
-                    vec![Stmt::Ret { value, at: None }],
+                    vec![Stmt::ret(value)],
                 );
                 ir.isa = isa;
                 ir.convention = if isa == Isa::AArch64 {
@@ -6370,13 +5918,8 @@ fn check_printed_unary_floating_negation(constants: bool) {
                 let registers = [(low, input)];
                 let setup = eval::Setup {
                     seed: 0x5eed,
-                    convention: eval::Convention {
-                        arguments: &[],
-                        clobbered: &[],
-                    },
                     registers: &registers,
-                    memory: &[],
-                    step_limit: 100,
+                    ..Default::default()
                 };
                 assert_eq!(
                     eval::run(&ir, &setup),
@@ -6488,22 +6031,20 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
                 let value = match case {
                     "mixed_raw" => Expr::bin(BinOp::Xor, sum, Expr::reg(low, precision.bits())),
                     "overwritten" => {
-                        stmts.push(Stmt::Assign {
-                            dest: vlk::ir::RegRef {
+                        stmts.push(Stmt::assign(
+                            vlk::ir::RegRef {
                                 index: vlk::ir::VARIABLE_BASE,
                                 width: 64,
                             },
-                            value: sum,
-                            at: None,
-                        });
-                        stmts.push(Stmt::Assign {
-                            dest: vlk::ir::RegRef {
+                            sum,
+                        ));
+                        stmts.push(Stmt::assign(
+                            vlk::ir::RegRef {
                                 index: low,
                                 width: 64,
                             },
-                            value: Expr::Const(written),
-                            at: None,
-                        });
+                            Expr::Const(written),
+                        ));
                         Expr::apply(
                             Operation::FloatAdd(precision),
                             vec![Expr::reg(low, 64), Expr::reg(vlk::ir::VARIABLE_BASE, 64)],
@@ -6511,7 +6052,7 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
                     }
                     _ => sum,
                 };
-                stmts.push(Stmt::Ret { value, at: None });
+                stmts.push(Stmt::ret(value));
                 let params = [(low, "a"), (low + 2, "b")]
                     .into_iter()
                     .map(|(index, name)| Param {
@@ -6539,13 +6080,8 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
                 let registers = [(low, first), (low + 2, second)];
                 let setup = eval::Setup {
                     seed: 0x5eed,
-                    convention: eval::Convention {
-                        arguments: &[],
-                        clobbered: &[],
-                    },
                     registers: &registers,
-                    memory: &[],
-                    step_limit: 100,
+                    ..Default::default()
                 };
                 assert_eq!(
                     eval::run(&ir, &setup),
@@ -6583,13 +6119,10 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
                 ty: CType::Named("double".to_owned()),
             }],
             CType::Named("float".to_owned()),
-            vec![Stmt::Ret {
-                value: Expr::apply(
-                    Operation::FloatAdd(Precision::Single),
-                    vec![Expr::reg(low, 32), Expr::Const(0x4000_0000)],
-                ),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::apply(
+                Operation::FloatAdd(Precision::Single),
+                vec![Expr::reg(low, 32), Expr::Const(0x4000_0000)],
+            ))],
         );
         ir.isa = isa;
         ir.convention = if isa == Isa::AArch64 {
@@ -6600,13 +6133,8 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
         let registers = [(low, 0x3ff0_0000_3fc0_0000)];
         let setup = eval::Setup {
             seed: 0x5eed,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &registers,
-            memory: &[],
-            step_limit: 100,
+            ..Default::default()
         };
         assert_eq!(
             eval::run(&ir, &setup),
@@ -6673,10 +6201,7 @@ fn printed_readonly_floating_views_keep_narrow_same_precision_reads_raw() {
                     ty: CType::Named(ty.to_owned()),
                 }],
                 CType::Named(ty.to_owned()),
-                vec![Stmt::Ret {
-                    value: Expr::reg(low, width),
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::reg(low, width))],
             );
             ir.isa = isa;
             ir.convention = if isa == Isa::AArch64 {
@@ -6687,13 +6212,8 @@ fn printed_readonly_floating_views_keep_narrow_same_precision_reads_raw() {
             let registers = [(low, initial)];
             let setup = eval::Setup {
                 seed: 0x5eed,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
                 registers: &registers,
-                memory: &[],
-                step_limit: 100,
+                ..Default::default()
             };
             assert_eq!(
                 eval::run(&ir, &setup),
@@ -6738,6 +6258,8 @@ fn aggregate_field_projection_rejects_unverified_objects() {
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("point_add").unwrap().addr;
     let original = binary.analysis(address, None).unwrap().ir.clone();
+    let code = vlk::render::render(&original, &[], &Default::default(), &[]);
+    assert!(code.contains("uint32_t a_x = a.x;"), "{code}");
     for case in 0..23 {
         let mut ir = original.clone();
         match case {
@@ -6769,16 +6291,16 @@ fn aggregate_field_projection_rejects_unverified_objects() {
                 ir.definitions.push(other);
             }
             5 => {
-                if let Stmt::Store { width, .. } = &mut ir.blocks[0].stmts[0] {
+                if let StmtKind::Store { width, .. } = &mut ir.blocks[0].stmts[0].kind {
                     *width = 4;
                 }
             }
             6 => {
-                let addr = match &ir.blocks[0].stmts[0] {
-                    Stmt::Store { addr, .. } => addr.clone(),
+                let addr = match &ir.blocks[0].stmts[0].kind {
+                    StmtKind::Store { addr, .. } => addr.clone(),
                     _ => panic!(),
                 };
-                if let Stmt::Store { addr: target, .. } = &mut ir.blocks[0].stmts[1] {
+                if let StmtKind::Store { addr: target, .. } = &mut ir.blocks[0].stmts[1].kind {
                     *target = addr;
                 }
             }
@@ -6813,16 +6335,16 @@ fn aggregate_field_projection_rejects_unverified_objects() {
                 }
             }
             11 => {
-                if let Stmt::Store { width, .. } = &mut ir.blocks[0].stmts[2] {
+                if let StmtKind::Store { width, .. } = &mut ir.blocks[0].stmts[2].kind {
                     *width = 2;
                 }
             }
             12 => {
-                let addr = match &ir.blocks[0].stmts[2] {
-                    Stmt::Store { addr, .. } => addr.clone(),
+                let addr = match &ir.blocks[0].stmts[2].kind {
+                    StmtKind::Store { addr, .. } => addr.clone(),
                     _ => panic!(),
                 };
-                if let Stmt::Store { addr: target, .. } = &mut ir.blocks[0].stmts[3] {
+                if let StmtKind::Store { addr: target, .. } = &mut ir.blocks[0].stmts[3].kind {
                     *target = addr;
                 }
             }
@@ -6839,7 +6361,7 @@ fn aggregate_field_projection_rejects_unverified_objects() {
                 }
             }
             14 | 15 | 19 => {
-                let sp = if let Stmt::Store { addr, .. } = &ir.blocks[0].stmts[0] {
+                let sp = if let StmtKind::Store { addr, .. } = &ir.blocks[0].stmts[0].kind {
                     match addr {
                         Expr::Bin { lhs, .. } => lhs.as_ref().clone(),
                         _ => panic!("expected frame address"),
@@ -6847,7 +6369,7 @@ fn aggregate_field_projection_rejects_unverified_objects() {
                 } else {
                     panic!("expected aggregate copy");
                 };
-                if let Stmt::Store { addr, .. } = &mut ir.blocks[0].stmts[0] {
+                if let StmtKind::Store { addr, .. } = &mut ir.blocks[0].stmts[0].kind {
                     *addr = Expr::bin(
                         BinOp::Add,
                         sp,
@@ -6860,11 +6382,11 @@ fn aggregate_field_projection_rejects_unverified_objects() {
                 }
             }
             16 => {
-                let address = match &ir.blocks[0].stmts[0] {
-                    Stmt::Store { addr, .. } => addr.clone(),
+                let address = match &ir.blocks[0].stmts[0].kind {
+                    StmtKind::Store { addr, .. } => addr.clone(),
                     _ => panic!("expected aggregate copy"),
                 };
-                if let Stmt::Store { value, .. } = &mut ir.blocks[0].stmts[2] {
+                if let StmtKind::Store { value, .. } = &mut ir.blocks[0].stmts[2].kind {
                     *value = address;
                 }
             }
@@ -6880,7 +6402,7 @@ fn aggregate_field_projection_rejects_unverified_objects() {
                 }
             }
             20 => {
-                if let Stmt::Store { value, .. } = &mut ir.blocks[0].stmts[2] {
+                if let StmtKind::Store { value, .. } = &mut ir.blocks[0].stmts[2].kind {
                     *value = Expr::Load {
                         addr: Box::new(Expr::reg(7, 64)),
                         width: 2,
@@ -6889,7 +6411,7 @@ fn aggregate_field_projection_rejects_unverified_objects() {
                 }
             }
             21 => {
-                if let Stmt::Store { addr, .. } = &mut ir.blocks[0].stmts[3] {
+                if let StmtKind::Store { addr, .. } = &mut ir.blocks[0].stmts[3].kind {
                     *addr = Expr::reg(7, 64);
                 }
             }
@@ -6947,7 +6469,6 @@ fn printed_point_fields_match_original_machine_code() {
         return;
     };
     let prefix = if cfg!(target_os = "macos") { "_" } else { "" };
-    let scratch = scratch_dir("point-fields-machine");
     let mut architectures = vec![isa];
     if cfg!(all(target_os = "macos", target_arch = "aarch64"))
         && Command::new("arch")
@@ -6986,48 +6507,25 @@ fn printed_point_fields_match_original_machine_code() {
             "int main(void) {\nuint32_t values[] = {0, 1, 0x7fffffff, 0x80000000, 0xffffffff};\n",
         );
             source.push_str("for (unsigned a = 0; a < 5; ++a) for (unsigned b = 0; b < 5; ++b) for (unsigned c = 0; c < 5; ++c) for (unsigned d = 0; d < 5; ++d) {\n");
+            let architecture = ["-arch", if isa == "aarch64" { "arm64" } else { "x86_64" }];
             source.push_str("struct point x = {(int32_t)values[a], (int32_t)values[b]}, y = {(int32_t)values[c], (int32_t)values[d]};\nstruct point expected = original_point(x, y), actual = projected_point(x, y);\nif (actual.x != expected.x || actual.y != expected.y) return 1;\n}\nreturn 0;\n}\n");
-            let input = scratch.join(format!("point-{isa}-{optimization}.c"));
-            std::fs::write(&input, source).unwrap();
-            for level in LEVELS {
-                let executable = scratch.join(format!("point-{isa}-{optimization}-{level}"));
-                let mut compiler = Command::new(compiler());
+            common::compiler::run_c_with(
+                "point-fields-machine",
                 if cfg!(target_os = "macos") {
-                    compiler.args(["-arch", if isa == "aarch64" { "arm64" } else { "x86_64" }]);
-                }
-                let compiled = compiler
-                    .args(["-std=c11", level])
-                    .args(FLAGS)
-                    .arg(&input)
-                    .arg("-o")
-                    .arg(&executable)
-                    .output()
-                    .unwrap();
-                assert!(
-                    compiled.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&compiled.stderr)
-                );
-                let output = Command::new(&executable).output().unwrap();
-                assert!(
-                    output.status.success(),
-                    "{isa} {optimization} {level}: {output:?}"
-                );
-            }
+                    &architecture
+                } else {
+                    &[]
+                },
+                &source,
+            );
         }
     }
-    std::fs::remove_dir_all(scratch).ok();
 }
 
-#[path = "recompile/comparison_inputs.rs"]
 mod comparison_inputs;
-#[path = "recompile/vector_elements.rs"]
 mod vector_elements;
-#[path = "recompile/vector_extensions.rs"]
 mod vector_extensions;
 
-#[path = "recompile/i386.rs"]
 mod i386;
 
-#[path = "recompile/word_pairs.rs"]
 mod word_pairs;

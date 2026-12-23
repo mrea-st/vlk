@@ -46,7 +46,7 @@ fn shift_width_bounds_cover_evaluated_results() {
 
 #[test]
 fn address_conversion_only_changes_pointer_values() {
-    let pointer = Printed::pointer("p + 0x1".to_owned(), 10).address_integer();
+    let pointer = Printed::pointer("p + 0x1".to_owned(), 10, None).address_integer();
     assert_eq!(pointer.kind, ValueKind::Integer);
     assert_eq!(pointer.text, "(uintptr_t)(p + 0x1)");
     assert_eq!(pointer.ty, Int::U64);
@@ -70,7 +70,7 @@ fn destination_conversion_omits_only_outer_integer_casts() {
     );
     assert_eq!(value.cast(64, true, 64).cast(64, false, ALL).text, "x");
     assert_eq!(
-        Printed::pointer("p".into(), 13)
+        Printed::pointer("p".into(), 13, None)
             .cast(64, false, ALL)
             .assigned(64)
             .text,
@@ -79,22 +79,9 @@ fn destination_conversion_omits_only_outer_integer_casts() {
 }
 
 #[test]
-fn a_cast_spelled_around_an_unfollowed_value_is_left_only_to_destinations() {
-    let variable = Printed::new(
-        "v".into(),
-        Int {
-            bits: 64,
-            signed: true,
-        },
-        ALL,
-        13,
-    );
-    let call = variable.spelled_cast(
-        "((int64_t)(f()))".into(),
-        Printed::opaque("f()".into(), 13),
-        64,
-    );
-    assert_eq!(call.text, "((int64_t)(f()))");
+fn a_cast_of_an_unfollowed_value_is_left_only_to_destinations() {
+    let call = Printed::opaque("f()".into(), 13).cast(64, true, ALL);
+    assert_eq!(call.text, "(int64_t)f()");
     assert_eq!(call.clone().assigned(64).text, "f()");
     assert_eq!(call.clone().assigned(32).text, "f()");
     // The call's own type is not followed, so a reader of another type casts it.
@@ -264,12 +251,12 @@ fn a_variable_fits_in_the_bits_its_values_range_over() {
     // division alone would put at 16 bits.
     let ir = FunctionIr::single_block(
         vlk_base::target::Isa::X86_64,
-        vec![Stmt::Assign {
-            dest: RegRef {
+        vec![Stmt::assign(
+            RegRef {
                 index: VARIABLE_BASE,
                 width: 64,
             },
-            value: Expr::bin(
+            Expr::bin(
                 BinOp::DivU,
                 Expr::Load {
                     addr: Box::new(Expr::reg(7, 64)),
@@ -278,8 +265,7 @@ fn a_variable_fits_in_the_bits_its_values_range_over() {
                 },
                 Expr::Const(0x100),
             ),
-            at: None,
-        }],
+        )],
     );
     assert_eq!(
         vlk_analysis::analysis::value_width::value_bits(&ir).get(&VARIABLE_BASE),

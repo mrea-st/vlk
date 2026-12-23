@@ -4,7 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::{BinOp, Block, Expr, Stmt, Table, Via};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind, Table, Via, cfg};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::Convention;
@@ -117,7 +117,7 @@ struct Tracker<'a> {
 
 impl Tracker<'_> {
     fn pointer_value(&self, value: Value) -> Value {
-        if vlk_arch::arch::pointer_bytes(self.program.image.isa) != 4 {
+        if vlk_arch::arch::pointer_bytes(self.program.image().isa) != 4 {
             return value;
         }
         match value {
@@ -131,7 +131,7 @@ impl Tracker<'_> {
         let Some(returns) = self.returns.as_ref() else {
             return None;
         };
-        if crate::lift::convention_of(&self.program.image, target) != convention {
+        if crate::lift::convention_of(self.program, target) != convention {
             return None;
         }
         if let Some(known) = returns.borrow().get(&target) {
@@ -147,8 +147,8 @@ impl Tracker<'_> {
     /// once the object holds it.
     fn durable(&self, value: &Value) -> bool {
         matches!(value, Value::Const(table, _)
-            if read_only_word(&self.program.image, *table)
-                .is_some_and(|word| self.program.image.functions.contains_key(&word)))
+            if read_only_word(self.program.image(), *table)
+                .is_some_and(|word| self.program.image().functions.contains_key(&word)))
     }
 
     fn on_stack(&self, value: Value) -> bool {
@@ -157,7 +157,7 @@ impl Tracker<'_> {
 
     fn may_alias(&self, stored: Value, stored_width: u8, addr: Value, width: u8) -> bool {
         let overlap = |a: u64, b: u64| {
-            let distance = if vlk_arch::arch::pointer_bytes(self.program.image.isa) == 4 {
+            let distance = if vlk_arch::arch::pointer_bytes(self.program.image().isa) == 4 {
                 i64::from((a as u32).wrapping_sub(b as u32) as i32)
             } else {
                 a.wrapping_sub(b) as i64
@@ -181,7 +181,7 @@ impl Tracker<'_> {
                 Value::Const(value & vlk_ir::ir::semantics::mask(u32::from(width)), None)
             }
             (value @ Value::Sym(..), 32)
-                if vlk_arch::arch::pointer_bytes(self.program.image.isa) == 4 =>
+                if vlk_arch::arch::pointer_bytes(self.program.image().isa) == 4 =>
             {
                 self.pointer_value(value)
             }
@@ -206,7 +206,7 @@ impl Tracker<'_> {
                     }
                     (BinOp::And, value, Value::Const(0xffff_ffff, _))
                     | (BinOp::And, Value::Const(0xffff_ffff, _), value)
-                        if vlk_arch::arch::pointer_bytes(self.program.image.isa) == 4 =>
+                        if vlk_arch::arch::pointer_bytes(self.program.image().isa) == 4 =>
                     {
                         self.pointer_value(value)
                     }
@@ -225,7 +225,7 @@ impl Tracker<'_> {
                 rhs,
                 then,
                 els,
-            } if self.program.image.isa == vlk_base::target::Isa::Arm32 => {
+            } if self.program.image().isa == vlk_base::target::Isa::Arm32 => {
                 match (
                     self.eval(state, lhs, site, loads),
                     self.eval(state, rhs, site, loads),
@@ -261,12 +261,12 @@ impl Tracker<'_> {
                 let name = Base::Def(site.0, site.1, *loads);
                 *loads += 1;
                 self.loads.borrow_mut().insert(name, addr);
-                if *width == vlk_arch::arch::pointer_bytes(self.program.image.isa) {
+                if *width == vlk_arch::arch::pointer_bytes(self.program.image().isa) {
                     if let Value::Const(slot, _) = addr
-                        && self.program.image.imports.contains_key(&slot)
+                        && self.program.image().imports.contains_key(&slot)
                         && self
                             .program
-                            .image
+                            .image()
                             .import_addends
                             .get(&slot)
                             .is_none_or(|addend| *addend == 0)
@@ -277,7 +277,7 @@ impl Tracker<'_> {
                         return *value;
                     }
                     if let (Value::Const(at, _), Value::Const(table, _)) = (addr, table)
-                        && let Some(word) = read_only_word(&self.program.image, at)
+                        && let Some(word) = read_only_word(self.program.image(), at)
                     {
                         return Value::Const(word, Some((table, offset)));
                     }
@@ -307,8 +307,8 @@ impl Tracker<'_> {
 
     fn step(&self, state: &mut State, stmt: &Stmt, site: (u32, u32)) {
         let mut loads = 0;
-        match stmt {
-            Stmt::Machine {
+        match &stmt.kind {
+            StmtKind::Machine {
                 instruction,
                 outputs,
                 ..
@@ -317,7 +317,8 @@ impl Tracker<'_> {
                     instruction,
                     vlk_ir::ir::MachineInstruction::Atomic { .. }
                         | vlk_ir::ir::MachineInstruction::ArmBarrier { .. }
-                        | vlk_ir::ir::MachineInstruction::ArmLoadAcquire { .. }
+                        | vlk_ir::ir::MachineInstruction::Fence(_)
+                        | vlk_ir::ir::MachineInstruction::X86Fence { .. }
                         | vlk_ir::ir::MachineInstruction::ArmExclusive { .. }
                         | vlk_ir::ir::MachineInstruction::ArmCacheZero
                 ) {
@@ -327,7 +328,7 @@ impl Tracker<'_> {
                     state.regs.insert(output.index, Value::Unknown);
                 }
             }
-            Stmt::Assign { dest, value, .. } => {
+            StmtKind::Assign { dest, value, .. } => {
                 let value = self.narrow(self.eval(state, value, site, &mut loads), dest.width);
                 let value = if dest.index < 16 {
                     self.pointer_value(value)
@@ -336,7 +337,7 @@ impl Tracker<'_> {
                 };
                 state.regs.insert(dest.index, value);
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
                 let addr = self.pointer_value(self.eval(state, addr, site, &mut loads));
@@ -351,9 +352,9 @@ impl Tracker<'_> {
                     state.memory.insert((addr.key(), *width), value);
                 }
             }
-            Stmt::Call {
+            StmtKind::Call(Call {
                 target, convention, ..
-            } => {
+            }) => {
                 let first = convention
                     .arguments()
                     .first()
@@ -405,13 +406,13 @@ impl Tracker<'_> {
                     && object != Value::Unknown
                     && let Some(table) = installed_table(self.program, *target)
                 {
-                    let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
+                    let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
                     state
                         .memory
                         .insert((object.key(), width), Value::Const(table, None));
                 }
             }
-            Stmt::Unsupported { writes, .. } => {
+            StmtKind::Unsupported { writes, .. } => {
                 self.forget(state, None);
                 match writes {
                     Some(writes) => {
@@ -429,55 +430,50 @@ impl Tracker<'_> {
         }
     }
 
-    /// A block with a call that unwinds into a landing pad also flows there.
-    fn solve(&self, blocks: &[Block], pads: &[(u64, Vec<(u64, u64)>)]) -> Vec<Option<State>> {
-        let mut entry: Vec<Option<State>> = vec![None; blocks.len()];
-        if blocks.is_empty() {
-            return entry;
+    /// A block only an exception or an unresolved jump reaches starts knowing
+    /// nothing.
+    fn solve(&self, blocks: &[Block], pads: &cfg::LandingPads) -> Vec<Option<State>> {
+        let graph = cfg::Cfg::new(blocks, pads);
+        let mut reached = graph.reached().to_vec();
+        let mut starts = Vec::new();
+        if !blocks.is_empty() {
+            starts.push((0, State::entry()));
         }
-        let successors: Vec<Vec<usize>> = vlk_ir::ir::cfg::all_edges(blocks, pads)
-            .into_iter()
-            .map(vlk_ir::ir::cfg::BlockSuccessors::merged)
-            .collect();
-        entry[0] = Some(State::entry());
-        let mut pending = vec![0];
-        // Blocks only an exception or an unresolved jump reaches start
-        // knowing nothing, once the rest has settled.
-        let mut unreached = (1..blocks.len()).rev();
-        loop {
-            while let Some(index) = pending.pop() {
-                let mut state = entry[index].clone().expect("a reached block");
-                for (position, stmt) in blocks[index].stmts.iter().enumerate() {
-                    self.step(&mut state, stmt, (index as u32, position as u32));
-                }
-                for &next in &successors[index] {
-                    let merged = match &entry[next] {
-                        Some(old) => old.meet(&state, next as u32),
-                        None => state.clone(),
-                    };
-                    if entry[next].as_ref() != Some(&merged) {
-                        entry[next] = Some(merged);
-                        pending.push(next);
-                    }
+        for block in (1..blocks.len()).rev() {
+            if !std::mem::replace(&mut reached[block], true) {
+                starts.push((
+                    block,
+                    State {
+                        regs: BTreeMap::new(),
+                        rest: Rest::Join(block as u32),
+                        memory: BTreeMap::new(),
+                    },
+                ));
+                for (seen, after) in reached.iter_mut().zip(graph.after([block])) {
+                    *seen |= after;
                 }
             }
-            let Some(index) = unreached.find(|index| entry[*index].is_none()) else {
-                return entry;
-            };
-            entry[index] = Some(State {
-                regs: BTreeMap::new(),
-                rest: Rest::Join(index as u32),
-                memory: BTreeMap::new(),
-            });
-            pending.push(index);
         }
+        cfg::forward(&mut &*self, blocks, &graph, starts)
+    }
+}
+
+impl cfg::Forward for &Tracker<'_> {
+    type State = State;
+
+    fn step(&mut self, state: &mut State, at: cfg::Place, stmt: &Stmt) {
+        Tracker::step(self, state, stmt, (at.block as u32, at.position as u32));
+    }
+
+    fn join(&self, known: &mut State, other: &State, block: usize) -> bool {
+        cfg::replace(known, known.meet(other, block as u32))
     }
 }
 
 /// Constant indirect destinations proved from statements in the same block.
 /// Unknown entry values prevent assumptions about unresolved incoming edges.
 pub(crate) fn constant_branch_targets(blocks: &[Block], program: &Program) -> FxHashMap<u64, u64> {
-    let image = &program.image;
+    let image = program.image();
     let tracker = Tracker {
         program,
         sp: vlk_arch::arch::stack_pointer(image.isa),
@@ -494,7 +490,7 @@ pub(crate) fn constant_branch_targets(blocks: &[Block], program: &Program) -> Fx
         };
         for (position, stmt) in block.stmts.iter().enumerate() {
             let site = (index as u32, position as u32);
-            if let Stmt::BrIndirect { target, .. } = stmt
+            if let StmtKind::BrIndirect { target, .. } = &stmt.kind
                 && let Value::Const(target, _) = tracker.eval(&state, target, site, &mut 0)
             {
                 targets.insert(block.start, target);
@@ -537,8 +533,8 @@ fn is_code(image: &Image, word: Option<u64>) -> bool {
 /// they are, else where code takes the address of words of code after
 /// the offset to the object's top and the type information.
 fn vtables(program: &Program) -> &BTreeSet<u64> {
-    let image = &program.image;
-    image.functions.virtual_tables().points.get_or_init(|| {
+    let image = program.image();
+    program.facts().virtual_tables.points.get_or_init(|| {
         let w = pointer_bytes(image);
         let mut found: BTreeSet<u64> = image
             .data_symbols
@@ -554,6 +550,7 @@ fn vtables(program: &Program) -> &BTreeSet<u64> {
         }
         if found.is_empty() && !image.go {
             let addressed = program
+                .facts()
                 .addressed
                 .get_or_init(|| super::jump_table::referenced_addresses(image));
             found.extend(addressed.iter().copied().filter(|point| {
@@ -575,17 +572,15 @@ fn vtables(program: &Program) -> &BTreeSet<u64> {
 /// The functions slot `slot` holds in the C++ tables long enough to have
 /// it, the smallest first.
 fn slot_functions(program: &Program, slot: u64) -> std::sync::Arc<[u64]> {
-    let tables = program.image.functions.virtual_tables();
-    let mut known = tables.slots.lock().expect("slot functions lock");
-    std::sync::Arc::clone(
-        known
-            .entry(slot)
-            .or_insert_with(|| find_slot_functions(program, slot).into()),
-    )
+    program
+        .facts()
+        .virtual_tables
+        .slots
+        .get_or(slot, || find_slot_functions(program, slot).into())
 }
 
 fn find_slot_functions(program: &Program, slot: u64) -> Vec<u64> {
-    let image = &program.image;
+    let image = program.image();
     let w = pointer_bytes(image);
     let mut found: Vec<u64> = vtables(program)
         .iter()
@@ -614,7 +609,7 @@ const MAX_CANDIDATES: usize = 4;
 /// Go, whose function values and interface tables only Go code calls
 /// through.
 fn via(program: &Program, from: Option<(u64, u64)>, go: bool) -> Via {
-    let image = &program.image;
+    let image = program.image();
     let make = |table, slot| Via {
         table,
         slot,
@@ -652,23 +647,17 @@ fn via(program: &Program, from: Option<(u64, u64)>, go: bool) -> Via {
 }
 
 fn installed_table(program: &Program, addr: u64) -> Option<u64> {
-    if let Some(known) = program.installs.lock().expect("installs lock").get(&addr) {
-        return *known;
-    }
-    let found = find_installed_table(program, addr);
     program
+        .facts()
         .installs
-        .lock()
-        .expect("installs lock")
-        .insert(addr, found);
-    found
+        .get_or(addr, || find_installed_table(program, addr))
 }
 
 /// Constructors are short; longer functions are not looked into.
 const MAX_ANALYZED_FUNCTION_SIZE: u64 = 512;
 
 fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
-    let image = &program.image;
+    let image = program.image();
     let Some(function) = image.functions.get(&addr) else {
         return None;
     };
@@ -681,7 +670,10 @@ fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
     let Some(blocks) = crate::lift::lift(program, addr, size, &FxHashSet::default()).ok() else {
         return None;
     };
-    let Some(value) = crate::lift::convention_of(image, addr).arguments().first() else {
+    let Some(value) = crate::lift::convention_of(program, addr)
+        .arguments()
+        .first()
+    else {
         return None;
     };
     let first = *value;
@@ -699,7 +691,7 @@ fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
             continue;
         };
         for (position, stmt) in block.stmts.iter().enumerate() {
-            if let Stmt::Ret { .. } = stmt {
+            if let StmtKind::Ret { .. } = &stmt.kind {
                 let left = state.memory.get(&(
                     Value::Sym(Base::Entry(first), 0),
                     vlk_arch::arch::pointer_bytes(image.isa),
@@ -721,7 +713,7 @@ fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
 }
 
 fn returned_by(program: &Program, addr: u64) -> Option<u64> {
-    let image = &program.image;
+    let image = program.image();
     let Some(function) = image.functions.get(&addr) else {
         return None;
     };
@@ -737,12 +729,13 @@ fn returned_by(program: &Program, addr: u64) -> Option<u64> {
     let Some(end) = addr.checked_add(size) else {
         return None;
     };
-    let convention = crate::lift::convention_of(image, addr);
+    let convention = crate::lift::convention_of(program, addr);
     if !matches!(
         convention,
         Convention::SysV
             | Convention::Win64
             | Convention::Aapcs64
+            | Convention::AppleArm64
             | Convention::Lp64
             | Convention::N64
             | Convention::GoAmd64
@@ -768,7 +761,7 @@ fn returned_from(
     primary: u16,
     blocks: &[Block],
 ) -> Option<u64> {
-    let image = &program.image;
+    let image = program.image();
     let Some(first) = blocks.first() else {
         return None;
     };
@@ -779,11 +772,11 @@ fn returned_from(
                 || block.start >= end
                 || block.stmts.iter().any(|stmt| {
                     matches!(
-                        stmt,
-                        Stmt::Call { .. }
-                            | Stmt::Store { .. }
-                            | Stmt::Machine { .. }
-                            | Stmt::Unsupported { .. }
+                        &stmt.kind,
+                        StmtKind::Call(_)
+                            | StmtKind::Store { .. }
+                            | StmtKind::Machine { .. }
+                            | StmtKind::Unsupported { .. }
                     )
                 })
         })
@@ -804,7 +797,7 @@ fn returned_from(
             return None;
         };
         for (position, stmt) in block.stmts.iter().enumerate() {
-            if matches!(stmt, Stmt::Ret { .. }) {
+            if matches!(&stmt.kind, StmtKind::Ret { .. }) {
                 match (state.reg(primary), returned) {
                     (Value::Const(value, _), None)
                         if image.functions.contains_key(&value)
@@ -841,15 +834,15 @@ fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
             };
             if prefix.iter().any(|stmt| {
                 matches!(
-                    stmt,
-                    Stmt::Brif { .. }
-                        | Stmt::BrifFlags { .. }
-                        | Stmt::Br { .. }
-                        | Stmt::BrIndirect { .. }
-                        | Stmt::Switch { .. }
-                        | Stmt::Ret { .. }
-                        | Stmt::Trap { .. }
-                        | Stmt::ExceptionReturn { .. }
+                    &stmt.kind,
+                    StmtKind::Brif { .. }
+                        | StmtKind::BrifFlags { .. }
+                        | StmtKind::Br { .. }
+                        | StmtKind::BrIndirect { .. }
+                        | StmtKind::Switch { .. }
+                        | StmtKind::Ret { .. }
+                        | StmtKind::Trap
+                        | StmtKind::ExceptionReturn
                 )
             }) {
                 return false;
@@ -859,35 +852,32 @@ fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
                     (edges == Edges::Any || next > index) && block.start == target
                 })
             };
-            match last {
-                Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } => true,
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                } => known(*target),
-                Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. } => {
+            match &last.kind {
+                StmtKind::Ret { .. } | StmtKind::Trap | StmtKind::ExceptionReturn => true,
+                StmtKind::Br { target, .. } => known(*target),
+                StmtKind::Brif { target, .. } | StmtKind::BrifFlags { target, .. } => {
                     known(*target) && index + 1 < blocks.len()
                 }
-                Stmt::Switch {
+                StmtKind::Switch {
                     cases,
                     default: Some(default),
                     ..
                 } => known(*default) && cases.iter().all(|(_, target)| known(*target)),
-                Stmt::Assign { .. }
-                | Stmt::Store { .. }
-                | Stmt::Call { .. }
-                | Stmt::Machine { .. }
-                | Stmt::Unsupported { .. } => index + 1 < blocks.len(),
+                StmtKind::Assign { .. }
+                | StmtKind::Store { .. }
+                | StmtKind::Call(_)
+                | StmtKind::Machine { .. }
+                | StmtKind::Unsupported { .. } => index + 1 < blocks.len(),
                 _ => false,
             }
         })
 }
 
 pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], program: &Program) {
-    let image = &program.image;
+    let image = program.image();
     let indirect = |stmt: &Stmt| {
-        matches!(stmt, Stmt::Call { target: None, through: Some(through), convention, .. }
-            if !matches!(convention, Convention::SyscallI386 | Convention::SyscallX86 | Convention::SyscallArm | Convention::SyscallRiscv | Convention::SyscallMips | Convention::SyscallMips64 | Convention::SyscallPowerPc | Convention::SyscallPowerPc64)
+        matches!(&stmt.kind, StmtKind::Call(Call { target: None, through: Some(through), convention, .. })
+            if !convention.is_system_call()
                 && vlk_prototypes::prototypes::import_name(image, through).is_none())
     };
     if !blocks.iter().flat_map(|block| &block.stmts).any(indirect) {
@@ -916,10 +906,10 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         for (position, stmt) in block.stmts.iter().enumerate() {
             let site = (index as u32, position as u32);
             if indirect(stmt)
-                && let Stmt::Call {
+                && let StmtKind::Call(Call {
                     through: Some(through),
                     ..
-                } = stmt
+                }) = &stmt.kind
                 && let Some(decision) = decide(&tracker, &state, through, site, types.as_ref())
             {
                 decisions.push((index, position, decision));
@@ -933,14 +923,14 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         .is_some_and(|block| image.go_code(block.start));
     for (index, position, decision) in decisions.into_iter().rev() {
         let stmts = &mut blocks[index].stmts;
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             kind,
             through: Some(through),
             convention,
             args,
             floats_named,
             ..
-        } = &stmts[position]
+        }) = &stmts[position].kind
         else {
             continue;
         };
@@ -952,8 +942,12 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         let keep_placed = |call: &mut Stmt| {
             if let (
                 Some((placed, named)),
-                Stmt::Call {
-                    args, floats_named, ..
+                Stmt {
+                    kind:
+                        StmtKind::Call(Call {
+                            args, floats_named, ..
+                        }),
+                    ..
                 },
             ) = (&placed, call)
             {
@@ -963,19 +957,19 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         };
         match decision {
             Decision::Direct(target, found) => {
-                let mut call = crate::lift::call(kind, image, &summaries, Some(target), target);
+                let mut call = crate::lift::call(kind, program, &summaries, Some(target), target);
                 keep_placed(&mut call);
-                if let Stmt::Call { via, .. } = &mut call {
+                if let StmtKind::Call(Call { via, .. }) = &mut call.kind {
                     *via = Some(Box::new(self::via(program, found, go)));
                 }
                 stmts[position] = call;
                 // A tail call's results go to this function's caller.
                 if kind == vlk_types::types::CallKind::Invoke {
-                    let results = crate::lift::stack_results(image, &summaries, target);
+                    let results = crate::lift::stack_results(program, &summaries, target);
                     stmts.splice(position + 1..position + 1, results);
                     if summaries(target).noreturn {
                         stmts.truncate(position + 1);
-                        stmts.push(Stmt::Trap { at: None });
+                        stmts.push(Stmt::trap());
                     }
                 }
                 remove_call_target_assignments(stmts, position, &through);
@@ -993,12 +987,12 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
             }
             Decision::Slot(found) => {
                 let arity = common_arity(program, &found.candidates);
-                if let Stmt::Call {
+                if let StmtKind::Call(Call {
                     via,
                     args,
                     convention,
                     ..
-                } = &mut stmts[position]
+                }) = &mut stmts[position].kind
                 {
                     if args.is_none() && arity.is_some() {
                         *args = crate::lift::arguments(kind, *convention, image.isa, arity, 0);
@@ -1009,7 +1003,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         }
     }
     if let Some(start) = blocks.first().map(|block| block.start) {
-        let convention = crate::lift::convention_of(image, start);
+        let convention = crate::lift::convention_of(program, start);
         crate::lift::count_further_arguments(image, &summaries, convention, blocks);
     }
 }
@@ -1046,7 +1040,18 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
             Some((_, reads)) => !reads.contains(&register),
             None => matches!(
                 stmts.last(),
-                Some(Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::ExceptionReturn { .. })
+                Some(
+                    Stmt {
+                        kind: StmtKind::Ret { .. },
+                        ..
+                    } | Stmt {
+                        kind: StmtKind::Trap,
+                        ..
+                    } | Stmt {
+                        kind: StmtKind::ExceptionReturn,
+                        ..
+                    }
+                )
             ),
         };
         if !vlk_ir::ir::visit::statement_writes_register(&stmts[position], register) && !overwritten
@@ -1059,7 +1064,7 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
         else {
             continue;
         };
-        let Stmt::Assign { value, .. } = &stmts[at] else {
+        let StmtKind::Assign { value, .. } = &stmts[at].kind else {
             continue;
         };
         let read_later = stmts[at + 1..=position]
@@ -1082,7 +1087,7 @@ fn decide(
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
 ) -> Option<Decision> {
     let program = tracker.program;
-    let image = &program.image;
+    let image = program.image();
     let mut loads = 0;
     match tracker.eval(state, through, site, &mut loads) {
         Value::Const(target, from) if image.functions.contains_key(&image.code_address(target)) => {
@@ -1116,8 +1121,9 @@ fn decide(
                         ty.is_pointer() || ty.integer().is_some_and(|(bits, _)| bits <= 64)
                     })
                 })
-                && let Ok(profile) = types.abi_profile
-                && let Some(position) = super::abi::convention(profile)
+                && let Ok(abi) = types.abi
+                && let Some(position) = abi
+                    .convention
                     .arguments()
                     .iter()
                     .position(|arg| arg == register)
@@ -1142,7 +1148,7 @@ fn decide(
                 // smallest, whose summaries tend to reach the fewest functions.
                 let mut unknown = Vec::new();
                 let known = functions.iter().copied().filter(|candidate| {
-                    let known = super::summary::known(program, *candidate).is_some();
+                    let known = program.facts().summaries.contains(*candidate);
                     if !known {
                         unknown.push(*candidate);
                     }

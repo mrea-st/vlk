@@ -1,7 +1,8 @@
-use super::{children, children_mut, terminates, writes_in};
+use super::terminates;
 use crate::render::structure::Node;
+use crate::render::structure::node::{for_each, has_label, jumps, leaves, writes};
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::Stmt;
+use vlk_ir::ir::{Stmt, StmtKind};
 
 const TAIL_STATEMENTS: usize = 6;
 
@@ -9,7 +10,7 @@ pub(super) const TAIL_LINES: usize = 8;
 
 pub(crate) fn flatten_early_returns(nodes: &mut Vec<Node>) {
     for node in nodes.iter_mut() {
-        for child in children_mut(node) {
+        for child in node.bodies_mut() {
             flatten_early_returns(child);
         }
     }
@@ -50,23 +51,6 @@ pub(crate) fn flatten_early_returns(nodes: &mut Vec<Node>) {
 /// trapping after a call that does not return, with those statements. A one-line tail
 /// such as `return f(x);` is copied to every jump.
 pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
-    fn jumps(nodes: &[Node], counts: &mut FxHashMap<u64, usize>) {
-        for node in nodes {
-            if let Node::Stmt(
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                }
-                | Stmt::Brif { target, .. },
-            ) = node
-            {
-                *counts.entry(*target).or_default() += 1;
-            }
-            for child in children(node) {
-                jumps(child, counts);
-            }
-        }
-    }
     /// Whether `nodes` fit in `remaining` statements, jumping only to
     /// `known` tails; the first label looked up and not known goes to
     /// `missing`.
@@ -78,14 +62,23 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
     ) -> bool {
         fn cleanup(nodes: &[Node]) -> bool {
             nodes.iter().any(|node| match node {
-                Node::Stmt(Stmt::Store { .. } | Stmt::Call { .. }) => true,
+                Node::Stmt(
+                    Stmt {
+                        kind: StmtKind::Store { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Call(_),
+                        ..
+                    },
+                ) => true,
                 Node::If { then, els, .. } => cleanup(then) || cleanup(els),
                 _ => false,
             })
         }
         for node in nodes {
-            if let Node::Stmt(Stmt::Br {
-                target: Some(target),
+            if let Node::Stmt(Stmt {
+                kind: StmtKind::Br { target, .. },
                 ..
             }) = node
             {
@@ -104,15 +97,39 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
             *remaining = left;
             match node {
                 Node::Stmt(
-                    Stmt::Assign { .. }
-                    | Stmt::Store { .. }
-                    | Stmt::Call { .. }
-                    | Stmt::Unsupported { .. }
-                    | Stmt::Ret { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. },
+                    Stmt {
+                        kind: StmtKind::Assign { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Store { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Call(_),
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Unsupported { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Ret { .. },
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::Trap,
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::ExceptionReturn,
+                        ..
+                    },
                 ) => {}
-                Node::Stmt(Stmt::Brif { target, .. }) => {
+                Node::Stmt(Stmt {
+                    kind: StmtKind::Brif { target, .. },
+                    ..
+                }) => {
                     let Some(tail) = known.get(target) else {
                         missing.push(*target);
                         return false;
@@ -169,7 +186,7 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
             } else {
                 // Loop bodies repeat and switch cases may fall into another
                 // case, so neither inherits the enclosing continuation.
-                for child in children(&nodes[index]) {
+                for child in nodes[index].bodies() {
                     collect(child, &[], candidates, reach);
                 }
             }
@@ -190,7 +207,7 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
             let mut expanded = vec![(*next).clone()];
             replace(&mut expanded, known, missing);
             tail.extend(expanded);
-            if super::ends(&tail, false) {
+            if leaves(&tail) {
                 return Some(tail);
             }
         }
@@ -199,12 +216,15 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
     fn replace(nodes: &mut Vec<Node>, tails: &FxHashMap<u64, Vec<Node>>, missing: &mut Vec<u64>) {
         let mut index = 0;
         while index < nodes.len() {
-            if let Node::Stmt(Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            if let Node::Stmt(Stmt {
                 at,
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        lhs,
+                        rhs,
+                        target,
+                    },
             }) = &nodes[index]
             {
                 let Some(tail) = tails.get(target) else {
@@ -223,8 +243,8 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                 index += 1;
                 continue;
             }
-            if let Node::Stmt(Stmt::Br {
-                target: Some(target),
+            if let Node::Stmt(Stmt {
+                kind: StmtKind::Br { target, .. },
                 ..
             }) = &nodes[index]
             {
@@ -239,7 +259,7 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                 index += length;
                 continue;
             }
-            for child in children_mut(&mut nodes[index]) {
+            for child in nodes[index].bodies_mut() {
                 replace(child, tails, missing);
             }
             index += 1;
@@ -276,8 +296,7 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
         }
         tails.extend(found);
     }
-    let mut counts = FxHashMap::default();
-    jumps(nodes, &mut counts);
+    let counts = jumps(nodes);
     tails.retain(|label, tail| {
         let added = added_lines(tail);
         added.saturating_mul(counts.get(label).copied().unwrap_or(0)) <= TAIL_LINES
@@ -295,8 +314,14 @@ fn added_lines(tail: &[Node]) -> usize {
         tail,
         [
             ..,
-            Node::Stmt(Stmt::Call { .. }),
-            Node::Stmt(Stmt::Ret { .. })
+            Node::Stmt(Stmt {
+                kind: StmtKind::Call(_),
+                ..
+            }),
+            Node::Stmt(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
         ]
     );
     let lines: usize = tail
@@ -325,11 +350,14 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
     fn walk(nodes: &mut [Node], known: &mut Known) {
         for node in nodes.iter_mut() {
             // A jump into a nested body can bypass the assignments before it.
-            if !known.is_empty() && super::super::label_count(std::slice::from_ref(node)) != 0 {
+            if !known.is_empty() && has_label(std::slice::from_ref(node)) {
                 known.clear();
             }
             match node {
-                Node::Stmt(Stmt::Ret { value, .. }) => {
+                Node::Stmt(Stmt {
+                    kind: StmtKind::Ret { value, .. },
+                    ..
+                }) => {
                     let replaced = match value {
                         Expr::Reg { index, .. } => known.get(index).map(|c| Expr::Const(*c)),
                         Expr::Bin {
@@ -352,11 +380,11 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
                     vlk_ir::ir::visit::for_each_write(stmt, |written| {
                         known.remove(&written);
                     });
-                    if let Stmt::Assign {
+                    if let StmtKind::Assign {
                         dest,
                         value: Expr::Const(c),
                         ..
-                    } = stmt
+                    } = &mut stmt.kind
                         && dest.index >= vlk_ir::ir::VARIABLE_BASE
                         && dest.width == 64
                     {
@@ -367,24 +395,22 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
                     walk(then, &mut known.clone());
                     walk(els, &mut known.clone());
                     if !known.is_empty() {
-                        let mut written = rustc_hash::FxHashSet::default();
-                        writes_in(then, &mut written);
-                        writes_in(els, &mut written);
+                        let mut written = writes(then);
+                        written.extend(writes(els));
                         known.retain(|variable, _| !written.contains(variable));
                     }
                 }
                 // A loop's body may run after its own later writes; a
                 // label may be entered from anywhere.
                 other => {
-                    for child in children_mut(other) {
+                    for child in other.bodies_mut() {
                         walk(child, &mut Known::default());
                     }
                     if matches!(other, Node::Label(_)) {
                         known.clear();
                     }
                     if !known.is_empty() {
-                        let mut written = rustc_hash::FxHashSet::default();
-                        writes_in(std::slice::from_ref(other), &mut written);
+                        let written = writes(std::slice::from_ref(other));
                         known.retain(|variable, _| !written.contains(variable));
                     }
                 }
@@ -393,79 +419,42 @@ pub(crate) fn return_known_constants(nodes: &mut Vec<Node>) {
     }
     walk(nodes, &mut Known::default());
     let mut read = rustc_hash::FxHashSet::default();
-    reads_in(nodes, &mut read);
-    drop_unread(nodes, &read);
-}
-
-fn reads_in(nodes: &[Node], out: &mut rustc_hash::FxHashSet<u16>) {
-    for node in nodes {
-        match node {
-            Node::Stmt(stmt) => vlk_ir::ir::visit::collect_statement_reads(stmt, out),
-            Node::If {
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
-                vlk_ir::ir::visit::collect_reads(lhs, out);
-                vlk_ir::ir::visit::collect_reads(rhs, out);
-                reads_in(then, out);
-                reads_in(els, out);
+    for_each(nodes, &mut |node| match node {
+        Node::Stmt(stmt) => vlk_ir::ir::visit::collect_statement_reads(stmt, &mut read),
+        _ => {
+            for operand in node.operands() {
+                vlk_ir::ir::visit::collect_reads(operand, &mut read);
             }
-            Node::DoWhile { lhs, rhs, body, .. } => {
-                vlk_ir::ir::visit::collect_reads(lhs, out);
-                vlk_ir::ir::visit::collect_reads(rhs, out);
-                reads_in(body, out);
-            }
-            Node::While {
-                prefix,
-                lhs,
-                rhs,
-                body,
-                ..
-            } => {
-                vlk_ir::ir::visit::collect_reads(lhs, out);
-                vlk_ir::ir::visit::collect_reads(rhs, out);
-                reads_in(prefix, out);
-                reads_in(body, out);
-            }
-            Node::Forever { body } => reads_in(body, out),
-            Node::Switch {
-                index,
-                arms,
-                default,
-                ..
-            } => {
-                vlk_ir::ir::visit::collect_reads(index, out);
-                for (_, body) in arms {
-                    reads_in(body, out);
-                }
-                if let Some(body) = default {
-                    reads_in(body, out);
-                }
-            }
-            Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => {}
         }
-    }
+    });
+    drop_unread(nodes, &read);
 }
 
 /// Drops the assignments of constants to variables `read` does not hold,
 /// and those right before a return that does not read them.
 fn drop_unread(nodes: &mut Vec<Node>, read: &rustc_hash::FxHashSet<u16>) {
     nodes.retain(|node| {
-        !matches!(node, Node::Stmt(Stmt::Assign { dest, value: vlk_ir::ir::Expr::Const(_), .. })
+        !matches!(node, Node::Stmt(Stmt { kind: StmtKind::Assign { dest, value: vlk_ir::ir::Expr::Const(_), .. }, .. })
             if dest.index >= vlk_ir::ir::VARIABLE_BASE && !read.contains(&dest.index))
     });
     let mut index = 0;
     while index + 1 < nodes.len() {
         if let (
-            Node::Stmt(Stmt::Assign {
-                dest,
-                value: vlk_ir::ir::Expr::Const(_),
+            Node::Stmt(Stmt {
+                kind:
+                    StmtKind::Assign {
+                        dest,
+                        value: vlk_ir::ir::Expr::Const(_),
+                        ..
+                    },
                 ..
             }),
-            Node::Stmt(ret @ Stmt::Ret { .. }),
+            Node::Stmt(
+                ret @ Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                },
+            ),
         ) = (&nodes[index], &nodes[index + 1])
             && dest.index >= vlk_ir::ir::VARIABLE_BASE
             && !vlk_ir::ir::visit::statement_reads_register(ret, dest.index)
@@ -476,7 +465,7 @@ fn drop_unread(nodes: &mut Vec<Node>, read: &rustc_hash::FxHashSet<u16>) {
         index += 1;
     }
     for node in nodes.iter_mut() {
-        for child in children_mut(node) {
+        for child in node.bodies_mut() {
             drop_unread(child, read);
         }
     }

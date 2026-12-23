@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, Operation, Stmt};
+use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_prototypes::prototypes::{Prototype, preferred};
 use vlk_types::types::{Access, CType, Convention, Param, Registers};
 
@@ -38,38 +38,6 @@ pub struct Signature {
     pub stack_extended: Vec<i64>,
     /// The first two stack words are one argument of 16 bytes.
     pub stack_pair: bool,
-}
-
-fn reads(expr: &Expr, into: &mut FxHashSet<u16>) {
-    match expr {
-        Expr::Reg { index, .. } => {
-            into.insert(*index);
-        }
-        Expr::Bin { lhs, rhs, .. } => {
-            reads(lhs, into);
-            reads(rhs, into);
-        }
-        Expr::Load { addr, .. } => reads(addr, into),
-        Expr::SignExtend { value, .. } => reads(value, into),
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
-            reads(lhs, into);
-            reads(rhs, into);
-            reads(then, into);
-            reads(els, into);
-        }
-        Expr::Apply { args, .. } => {
-            for arg in args {
-                reads(arg, into);
-            }
-        }
-        Expr::Const(_) => {}
-    }
 }
 
 /// The new bits of `r = (r & keep) | value`, a write of part of a register
@@ -144,7 +112,7 @@ fn note_signed_cond(cond: vlk_ir::ir::Cond, operands: &[&Expr], signed: &mut FxH
         return;
     }
     for expr in operands {
-        reads(expr, signed);
+        vlk_ir::ir::visit::collect_reads(expr, signed);
     }
 }
 
@@ -153,10 +121,10 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
         Expr::Bin { op, lhs, rhs } => {
             match op {
                 vlk_ir::ir::BinOp::DivS | vlk_ir::ir::BinOp::ModS => {
-                    reads(lhs, signed);
-                    reads(rhs, signed);
+                    vlk_ir::ir::visit::collect_reads(lhs, signed);
+                    vlk_ir::ir::visit::collect_reads(rhs, signed);
                 }
-                vlk_ir::ir::BinOp::Sar => reads(lhs, signed),
+                vlk_ir::ir::BinOp::Sar => vlk_ir::ir::visit::collect_reads(lhs, signed),
                 _ => {}
             }
             signed_in_expr(lhs, signed);
@@ -181,7 +149,7 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
             // Converting a signed integer to a float reads it as signed.
             if let vlk_ir::ir::Operation::IntToFloat { signed: true, .. } = op {
                 for arg in args {
-                    reads(arg, signed);
+                    vlk_ir::ir::visit::collect_reads(arg, signed);
                 }
             }
             for arg in args {
@@ -206,70 +174,73 @@ fn needed_assignments(
     isa: Isa,
     convention: Convention,
 ) -> Vec<Vec<bool>> {
-    let mut needed: Vec<Vec<bool>> = blocks
-        .iter()
-        .map(|block| vec![true; block.stmts.len()])
-        .collect();
     if registers.is_empty()
         || !matches!(
             convention,
             Convention::SysV
                 | Convention::Win64
                 | Convention::Aapcs64
+                | Convention::AppleArm64
                 | Convention::Lp64
                 | Convention::Ilp32
                 | Convention::N64
         )
     {
-        return needed;
+        return blocks
+            .iter()
+            .map(|block| vec![true; block.stmts.len()])
+            .collect();
     }
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
-    let mut incoming = vec![FxHashSet::default(); blocks.len()];
-    loop {
-        let mut changed = false;
-        for index in (0..blocks.len()).rev() {
-            let mut live: FxHashSet<_> = successors[index]
-                .iter()
-                .flat_map(|next| incoming[*next].iter().copied())
+    // Goes from after a statement to before it, and tells whether it is needed.
+    let step = |index: usize, position: usize, live: &mut FxHashSet<u16>| {
+        let stmts = &blocks[index].stmts;
+        let stmt = &stmts[position];
+        let (writes, reads) = &registers[index][position];
+        // The raw return may name only the first integer result.
+        if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+            live.extend(convention.results());
+        }
+        let unread = matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
+            if !live.contains(&dest.index)
+                && !crate::passes::frame::reads_outside_frame(
+                    value,
+                    vlk_arch::arch::stack_pointer(isa),
+                )
+                && !writes
+                    .iter()
+                    .chain(reads)
+                    .any(|register| vlk_arch::arch::vector_half(isa, *register).is_some()));
+        if unread || overwritten(stmts, position) {
+            return false;
+        }
+        live.retain(|register| writes.binary_search(register).is_err());
+        live.extend(reads.iter().copied());
+        true
+    };
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    let leaving = |entries: &[FxHashSet<u16>], index: usize, live: &mut FxHashSet<u16>| {
+        for next in &cfg.successors[index] {
+            live.extend(&entries[*next]);
+        }
+    };
+    let entries = vlk_ir::ir::cfg::backward(&cfg, &FxHashSet::default(), |index, known, live| {
+        leaving(known, index, live);
+        for position in (0..blocks[index].stmts.len()).rev() {
+            step(index, position, live);
+        }
+    });
+    (0..blocks.len())
+        .map(|index| {
+            let mut live = FxHashSet::default();
+            leaving(&entries, index, &mut live);
+            let mut needed: Vec<bool> = (0..blocks[index].stmts.len())
+                .rev()
+                .map(|position| step(index, position, &mut live))
                 .collect();
-            let reversed_statements = blocks[index].stmts.iter().enumerate().rev();
-            for (position, stmt) in reversed_statements {
-                let (writes, reads) = &registers[index][position];
-                // The raw return may name only the first integer result.
-                if matches!(stmt, Stmt::Ret { .. }) {
-                    live.extend(convention.results());
-                }
-                if let Stmt::Assign { dest, value, .. } = stmt
-                    && !live.contains(&dest.index)
-                    && !crate::passes::frame::reads_outside_frame(
-                        value,
-                        vlk_arch::arch::stack_pointer(isa),
-                    )
-                    && !writes
-                        .iter()
-                        .chain(reads)
-                        .any(|register| vlk_arch::arch::vector_half(isa, *register).is_some())
-                {
-                    needed[index][position] = false;
-                    continue;
-                }
-                if overwritten(&blocks[index].stmts, position) {
-                    needed[index][position] = false;
-                    continue;
-                }
-                needed[index][position] = true;
-                live.retain(|register| writes.binary_search(register).is_err());
-                live.extend(reads.iter().copied());
-            }
-            if live != incoming[index] {
-                incoming[index] = live;
-                changed = true;
-            }
-        }
-        if !changed {
-            return needed;
-        }
-    }
+            needed.reverse();
+            needed
+        })
+        .collect()
 }
 
 /// Whether the store at `position` is stored over again before anything
@@ -277,14 +248,18 @@ fn needed_assignments(
 /// no load, call or change to the address between.
 fn overwritten(stmts: &[Stmt], position: usize) -> bool {
     use vlk_ir::ir::visit::reads_memory;
-    let Some(Stmt::Store { addr, width, .. }) = stmts.get(position) else {
+    let Some(Stmt {
+        kind: StmtKind::Store { addr, width, .. },
+        ..
+    }) = stmts.get(position)
+    else {
         return false;
     };
     let mut address = FxHashSet::default();
-    reads(addr, &mut address);
+    vlk_ir::ir::visit::collect_reads(addr, &mut address);
     for stmt in &stmts[position + 1..] {
-        match stmt {
-            Stmt::Store {
+        match &stmt.kind {
+            StmtKind::Store {
                 addr: next,
                 width: next_width,
                 value,
@@ -297,7 +272,7 @@ fn overwritten(stmts: &[Stmt], position: usize) -> bool {
                     return true;
                 }
             }
-            Stmt::Assign { dest, value, .. } => {
+            StmtKind::Assign { dest, value, .. } => {
                 if reads_memory(value) || address.contains(&dest.index) {
                     return false;
                 }
@@ -326,13 +301,14 @@ pub(super) enum Typing {
 /// only from calls to it, or an i386 function that shows no parameter
 /// otherwise, also gets the registers it reads as parameters.
 pub(super) fn recover_for(
-    image: &vlk_loader::loader::Image,
+    program: &vlk_program::program::Program,
     function: &vlk_loader::loader::Function,
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     typing: Typing,
 ) -> Signature {
-    let convention = crate::lift::convention_of(image, function.addr);
+    let image = program.image();
+    let convention = crate::lift::convention_of(program, function.addr);
     let mut signature = recover_in(
         blocks,
         landing_pads,
@@ -371,7 +347,7 @@ pub(super) fn recover_for(
         && !blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::ExceptionReturn { .. }));
+            .any(|stmt| matches!(&stmt.kind, StmtKind::ExceptionReturn));
     if called {
         declare_registers_before_stack(&mut signature, image.isa, convention);
     }
@@ -405,7 +381,10 @@ pub(super) fn declare_registers_before_stack(
         | Convention::N64
         | Convention::Win64
         | Convention::Elfv2 => true,
-        Convention::Aapcs32 | Convention::Aapcs64 | Convention::PowerPc => !every_float,
+        Convention::Aapcs32
+        | Convention::Aapcs64
+        | Convention::AppleArm64
+        | Convention::PowerPc => !every_float,
         _ => false,
     };
     let count = arguments
@@ -418,7 +397,7 @@ pub(super) fn declare_registers_before_stack(
     // Under AAPCS64 an argument of two doublewords, a structure or a
     // 128-bit integer, that finds only x7 left goes to the stack whole and
     // leaves x7 unused: the stack's first argument is that one.
-    if convention == Convention::Aapcs64
+    if matches!(convention, Convention::Aapcs64 | Convention::AppleArm64)
         && count + 1 == arguments.len()
         && signature.stack.starts_with(&[0, 8])
     {
@@ -531,7 +510,7 @@ fn add_register_parameters(
         convention.results().contains(&register)
             && !convention.arguments().contains(&register)
             && !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-                !matches!(stmt, Stmt::Ret { value: Expr::Reg { index, .. }, .. } if *index == register)
+                !matches!(&stmt.kind, StmtKind::Ret { value: Expr::Reg { index, .. }, .. } if *index == register)
                     && vlk_ir::ir::visit::statement_reads_register(stmt, register)
             })
     };
@@ -643,10 +622,10 @@ fn recover_in(
     let passed: Vec<&Expr> = blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Call {
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call {
                 args: Some(args), ..
-            } => Some(args),
+            }) => Some(args),
             _ => None,
         })
         .flatten()
@@ -657,8 +636,8 @@ fn recover_in(
         .collect();
     let saved_only = |register: u16| {
         blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
-            let operands = match stmt {
-                Stmt::Store {
+            let operands = match &stmt.kind {
+                StmtKind::Store {
                     addr,
                     value: Expr::Reg { index, .. },
                     ..
@@ -667,7 +646,7 @@ fn recover_in(
             };
             operands.into_iter().all(|value| {
                 let mut read = FxHashSet::default();
-                reads(value, &mut read);
+                vlk_ir::ir::visit::collect_reads(value, &mut read);
                 !read.contains(&register)
             })
         })
@@ -766,6 +745,7 @@ fn recover_in(
             if matches!(
                 convention,
                 Convention::Aapcs64
+                    | Convention::AppleArm64
                     | Convention::Aapcs32
                     | Convention::GoArm64
                     | Convention::GoAbi0Arm64
@@ -856,21 +836,26 @@ fn stored_unset(
         let stmts = &blocks[block].stmts;
         let mut reads = FxHashSet::default();
         for operand in stmts[position].operands() {
-            vlk_ir::ir::visit::expr_reads(operand, &mut reads);
+            vlk_ir::ir::visit::collect_reads(operand, &mut reads);
         }
         match &stmts[position] {
-            Stmt::Call { .. } if !reads.contains(&register) => continue,
-            Stmt::Store { at: Some(at), .. } => {
+            Stmt {
+                kind: StmtKind::Call(_),
+                ..
+            } if !reads.contains(&register) => continue,
+            Stmt {
+                at: Some(at),
+                kind: StmtKind::Store { .. },
+            } => {
                 let mut together = FxHashSet::default();
                 for stmt in stmts {
-                    if let Stmt::Store {
+                    if let Stmt {
                         at: Some(other),
-                        value,
-                        ..
+                        kind: StmtKind::Store { value, .. },
                     } = stmt
                         && other == at
                     {
-                        vlk_ir::ir::visit::expr_reads(value, &mut together);
+                        vlk_ir::ir::visit::collect_reads(value, &mut together);
                     }
                 }
                 if !whole(*before)
@@ -902,9 +887,9 @@ fn parameter_types(
     // often only from its write to the end of the block.
     let mut definitions: FxHashMap<u16, usize> = FxHashMap::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Assign { dest, .. } => *definitions.entry(dest.index).or_default() += 1,
-            Stmt::Call { .. } | Stmt::Machine { .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, .. } => *definitions.entry(dest.index).or_default() += 1,
+            StmtKind::Call(_) | StmtKind::Machine { .. } => {
                 vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     *definitions.entry(register).or_default() += 2;
                 });
@@ -922,12 +907,12 @@ fn parameter_types(
     let mut spilled: FxHashMap<Expr, Option<u16>> = FxHashMap::default();
     let mut written: FxHashSet<u16> = FxHashSet::default();
     for stmt in blocks.first().map_or(&[][..], |block| &block.stmts) {
-        if let Stmt::Store {
+        if let StmtKind::Store {
             addr,
             value: Expr::Reg { index, .. },
             width: 8,
             ..
-        } = stmt
+        } = &stmt.kind
             && !written.contains(index)
             && let Some(param) = entry_origins.get(index)
         {
@@ -1015,13 +1000,13 @@ fn parameter_types(
     let mut stored: FxHashSet<u16> = FxHashSet::default();
     let entry = origins.entries(blocks);
     origins.visit(blocks, &entry, &mut |_, _, stmt, origin| {
-        if let Stmt::Store { addr, .. } = stmt
+        if let StmtKind::Store { addr, .. } = &stmt.kind
             && let Some(target) = base_origin(addr, origin).or_else(|| origins.slot_origin(addr))
         {
             stored.insert(target);
         }
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 if let Some((addr, width)) = load_of(value) {
                     note(
                         addr,
@@ -1054,7 +1039,7 @@ fn parameter_types(
                     }
                 }
             }
-            Stmt::Machine {
+            StmtKind::Machine {
                 instruction: vlk_ir::ir::MachineInstruction::Atomic { width, .. },
                 inputs,
                 ..
@@ -1063,7 +1048,7 @@ fn parameter_types(
                     note(addr, *width, None, None, origin, &mut pointer_elements);
                 }
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, width, value, ..
             } => {
                 let register = match value {
@@ -1076,20 +1061,20 @@ fn parameter_types(
                 };
                 note(addr, *width, register, None, origin, &mut pointer_elements);
             }
-            Stmt::Brif { lhs, rhs, .. } => {
+            StmtKind::Brif { lhs, rhs, .. } => {
                 for value in [lhs, rhs] {
                     note_integer_loads(value, origin, &mut pointer_elements);
                 }
             }
-            Stmt::Ret { value, .. } => {
+            StmtKind::Ret { value, .. } => {
                 note_integer_loads(value, origin, &mut pointer_elements);
             }
             // An argument the code calls or jumps through points at code.
-            Stmt::Call {
+            StmtKind::Call(Call {
                 through: Some(Expr::Reg { index, .. }),
                 ..
-            }
-            | Stmt::BrIndirect {
+            })
+            | StmtKind::BrIndirect {
                 target: Expr::Reg { index, .. },
                 ..
             } => {
@@ -1154,18 +1139,18 @@ fn signed_parameters(
     let mut signed_args: FxHashSet<u16> = FxHashSet::default();
     origins.visit(blocks, entry, &mut |_, _, stmt, origin| {
         let mut signed: FxHashSet<u16> = FxHashSet::default();
-        match stmt {
-            Stmt::Brif { cond, lhs, rhs, .. } => {
+        match &stmt.kind {
+            StmtKind::Brif { cond, lhs, rhs, .. } => {
                 note_signed_cond(*cond, &[lhs, rhs], &mut signed);
             }
-            Stmt::Assign { value, .. } => signed_in_expr(value, &mut signed),
-            Stmt::Store { addr, value, .. } => {
+            StmtKind::Assign { value, .. } => signed_in_expr(value, &mut signed),
+            StmtKind::Store { addr, value, .. } => {
                 signed_in_expr(addr, &mut signed);
                 signed_in_expr(value, &mut signed);
             }
-            Stmt::Ret { value, .. } => signed_in_expr(value, &mut signed),
-            Stmt::Switch { index, .. } => signed_in_expr(index, &mut signed),
-            Stmt::Call { .. } => {
+            StmtKind::Ret { value, .. } => signed_in_expr(value, &mut signed),
+            StmtKind::Switch { index, .. } => signed_in_expr(index, &mut signed),
+            StmtKind::Call(_) => {
                 for value in stmt.operands() {
                     signed_in_expr(value, &mut signed);
                 }
@@ -1195,11 +1180,11 @@ fn parameter_accesses(blocks: &[Block], params: &[Param]) -> Vec<Access> {
     loop {
         let mut changed = false;
         for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Assign {
+            if let StmtKind::Assign {
                 dest,
                 value: Expr::Reg { index, .. },
                 ..
-            } = stmt
+            } = &stmt.kind
                 && !copies.contains_key(&dest.index)
                 && let Some(param) = copies.get(index).copied()
             {
@@ -1214,13 +1199,13 @@ fn parameter_accesses(blocks: &[Block], params: &[Param]) -> Vec<Access> {
     let redefined: FxHashSet<u16> = blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, value, .. } if !matches!(value, Expr::Reg { .. }) => {
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if !matches!(value, Expr::Reg { .. }) => {
                 let Some(param) = copies.get(&dest.index) else {
                     return None;
                 };
                 let mut read = FxHashSet::default();
-                reads(value, &mut read);
+                vlk_ir::ir::visit::collect_reads(value, &mut read);
                 read.iter()
                     .any(|register| copies.get(register) == Some(param))
                     .then_some(dest.index)
@@ -1231,12 +1216,12 @@ fn parameter_accesses(blocks: &[Block], params: &[Param]) -> Vec<Access> {
     let mut offsets: FxHashMap<u16, std::collections::BTreeMap<u64, u8>> = FxHashMap::default();
     for block in blocks {
         for stmt in &block.stmts {
-            let (addr, width) = match stmt {
-                Stmt::Assign { value, .. } => match load_of(value) {
+            let (addr, width) = match &stmt.kind {
+                StmtKind::Assign { value, .. } => match load_of(value) {
                     Some((addr, width)) => (addr, width),
                     None => continue,
                 },
-                Stmt::Store { addr, width, .. } => (addr, *width),
+                StmtKind::Store { addr, width, .. } => (addr, *width),
                 _ => continue,
             };
             let Some((base, offset)) = split_address(addr) else {
@@ -1309,19 +1294,23 @@ fn register_inputs(
 
     // Registers written on every path to each block; a register read before
     // it is written is an argument.
-    let predecessors = vlk_ir::ir::cfg::predecessors(&vlk_ir::ir::cfg::known_successors(blocks));
+    let predecessors = vlk_ir::ir::cfg::Cfg::normal(blocks).predecessors;
 
     let entry = written_on_entry(blocks, &predecessors, universe, float_arguments, go);
 
     let returns_argument = !matches!(
         convention,
-        Convention::Aapcs64 | Convention::Aapcs32 | Convention::Lp64 | Convention::Ilp32
+        Convention::Aapcs64
+            | Convention::AppleArm64
+            | Convention::Aapcs32
+            | Convention::Lp64
+            | Convention::Ilp32
     ) && arguments.contains(&vlk_arch::arch::RETURN);
     let effects = blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(stmt, Stmt::Store { .. } | Stmt::Call { .. })
+        matches!(&stmt.kind, StmtKind::Store { .. } | StmtKind::Call(_))
             || matches!(
-                stmt,
-                Stmt::Machine {
+                &stmt.kind,
+                StmtKind::Machine {
                     instruction: vlk_ir::ir::MachineInstruction::Atomic { .. },
                     ..
                 }
@@ -1365,7 +1354,7 @@ fn register_inputs(
                 written = before;
             }
             // Results can pass incoming values through without an explicit read.
-            if known_inputs && matches!(stmt, Stmt::Ret { .. }) {
+            if known_inputs && matches!(&stmt.kind, StmtKind::Ret { .. }) {
                 for register in convention.results() {
                     if !written.contains(*register) {
                         incoming.insert(*register);
@@ -1380,26 +1369,29 @@ fn register_inputs(
                 }
             }
             used.clear();
-            match stmt {
-                Stmt::Machine { inputs, .. } => {
+            match &stmt.kind {
+                StmtKind::Machine { inputs, .. } => {
                     for input in inputs {
-                        reads(input, &mut used);
+                        vlk_ir::ir::visit::collect_reads(input, &mut used);
                     }
                 }
-                Stmt::Assign { dest, value, .. } => {
+                StmtKind::Assign { dest, value, .. } => {
                     if needed[index][position] {
-                        reads(assigned_source(value, dest.index), &mut used);
+                        vlk_ir::ir::visit::collect_reads(
+                            assigned_source(value, dest.index),
+                            &mut used,
+                        );
                     }
                 }
-                Stmt::Store { addr, value, .. } => {
+                StmtKind::Store { addr, value, .. } => {
                     if needed[index][position] {
-                        reads(addr, &mut used);
-                        reads(value, &mut used);
+                        vlk_ir::ir::visit::collect_reads(addr, &mut used);
+                        vlk_ir::ir::visit::collect_reads(value, &mut used);
                     }
                 }
-                Stmt::Brif { lhs, rhs, .. } => {
-                    reads(lhs, &mut used);
-                    reads(rhs, &mut used);
+                StmtKind::Brif { lhs, rhs, .. } => {
+                    vlk_ir::ir::visit::collect_reads(lhs, &mut used);
+                    vlk_ir::ir::visit::collect_reads(rhs, &mut used);
                 }
                 // AAPCS64 can return an unchanged first argument even when
                 // the function has effects. Other conventions keep the
@@ -1407,7 +1399,7 @@ fn register_inputs(
                 // A further result left as it came in is no word of the
                 // result, as an absent slice has no length: only the first
                 // tells of an argument.
-                Stmt::Ret {
+                StmtKind::Ret {
                     value:
                         Expr::Apply {
                             op: vlk_ir::ir::Operation::Results,
@@ -1417,25 +1409,31 @@ fn register_inputs(
                 } if !convention.go_registers()
                     && (matches!(
                         convention,
-                        Convention::Aapcs64 | Convention::Lp64 | Convention::Ilp32
+                        Convention::Aapcs64
+                            | Convention::AppleArm64
+                            | Convention::Lp64
+                            | Convention::Ilp32
                     ) || !(returns_argument && effects)) =>
                 {
                     if let Some(first) = args.first() {
-                        reads(first, &mut used);
+                        vlk_ir::ir::visit::collect_reads(first, &mut used);
                     }
                 }
-                Stmt::Ret { value, .. }
+                StmtKind::Ret { value, .. }
                     if matches!(
                         convention,
-                        Convention::Aapcs64 | Convention::Lp64 | Convention::Ilp32
+                        Convention::Aapcs64
+                            | Convention::AppleArm64
+                            | Convention::Lp64
+                            | Convention::Ilp32
                     ) || !(returns_argument && effects) =>
                 {
-                    reads(value, &mut used)
+                    vlk_ir::ir::visit::collect_reads(value, &mut used)
                 }
                 // The first of several results may be the argument the
                 // function leaves alone; the others it returns are read,
                 // where results come back in the registers of arguments.
-                Stmt::Ret {
+                StmtKind::Ret {
                     value:
                         Expr::Apply {
                             op: vlk_ir::ir::Operation::Results,
@@ -1444,21 +1442,25 @@ fn register_inputs(
                     ..
                 } if convention.go_registers() => {
                     for value in args.iter().skip(1) {
-                        reads(value, &mut used);
+                        vlk_ir::ir::visit::collect_reads(value, &mut used);
                     }
                 }
-                Stmt::Ret { .. } => {}
-                Stmt::BrIndirect { target, .. } => reads(target, &mut used),
-                Stmt::Switch { index, .. } => reads(index, &mut used),
-                Stmt::Call {
+                StmtKind::Ret { .. } => {}
+                StmtKind::BrIndirect { target, .. } => {
+                    vlk_ir::ir::visit::collect_reads(target, &mut used)
+                }
+                StmtKind::Switch { index, .. } => {
+                    vlk_ir::ir::visit::collect_reads(index, &mut used)
+                }
+                StmtKind::Call(Call {
                     kind,
                     convention: called,
                     through,
                     args,
                     ..
-                } => {
+                }) => {
                     for value in through.iter().chain(args.iter().flatten()) {
-                        reads(value, &mut used);
+                        vlk_ir::ir::visit::collect_reads(value, &mut used);
                     }
                     // A call with unknown arguments gets the argument registers up to the last
                     // one the block sets; earlier ones it does not set hold the function's own.
@@ -1480,7 +1482,7 @@ fn register_inputs(
                             block,
                             position,
                             &predecessors[index],
-                            *called,
+                            (isa, *called),
                             &mut used,
                         );
                     }
@@ -1502,8 +1504,8 @@ fn register_inputs(
                     inputs.insert(register);
                     read_at.entry(register).or_default().push((index, position));
                     // A write of the low bits keeps the rest without reading it.
-                    let operands = match stmt {
-                        Stmt::Assign { dest, value, .. } => {
+                    let operands = match &stmt.kind {
+                        StmtKind::Assign { dest, value, .. } => {
                             vec![assigned_source(value, dest.index)]
                         }
                         _ => stmt.operands().into_iter().collect(),
@@ -1523,15 +1525,15 @@ fn register_inputs(
                     }
                 }
             }
-            match stmt {
-                Stmt::Assign { dest, .. } => written.insert(dest.index),
-                Stmt::Machine { outputs, .. } => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, .. } => written.insert(dest.index),
+                StmtKind::Machine { outputs, .. } => {
                     for output in outputs {
                         written.insert(output.index);
                     }
                 }
-                Stmt::Call { .. } => written = written.union(call_writes(stmt, go)),
-                Stmt::Unsupported { .. } => {
+                StmtKind::Call(_) => written = written.union(call_writes(stmt, go)),
+                StmtKind::Unsupported { .. } => {
                     for &register in float_arguments {
                         written.insert(register);
                     }
@@ -1554,14 +1556,14 @@ fn call_writes(stmt: &Stmt, go: bool) -> Registers {
     // Internal calls can preserve argument registers the ABI permits them
     // to change. Their summaries determine which entry values survive.
     let mut written = Registers::default();
-    let Stmt::Call { convention, .. } = stmt else {
+    let StmtKind::Call(Call { convention, .. }) = &stmt.kind else {
         return written;
     };
     vlk_ir::ir::visit::for_each_write(stmt, |register| written.insert(register));
     if go
         || matches!(
             convention,
-            Convention::Aapcs64 | Convention::Lp64 | Convention::Ilp32
+            Convention::Aapcs64 | Convention::AppleArm64 | Convention::Lp64 | Convention::Ilp32
         )
     {
         // Save/restore reads can otherwise introduce extra arguments.
@@ -1592,17 +1594,17 @@ fn written_on_entry(
         .map(|block| {
             let mut written = Registers::default();
             for stmt in &block.stmts {
-                match stmt {
-                    Stmt::Assign { dest, .. } => written.insert(dest.index),
-                    Stmt::Machine { outputs, .. } => {
+                match &stmt.kind {
+                    StmtKind::Assign { dest, .. } => written.insert(dest.index),
+                    StmtKind::Machine { outputs, .. } => {
                         for output in outputs {
                             written.insert(output.index);
                         }
                     }
-                    Stmt::Call { .. } => written = written.union(call_writes(stmt, go)),
+                    StmtKind::Call(_) => written = written.union(call_writes(stmt, go)),
                     // Unsupported instructions are mostly vector ones, which
                     // may write any floating-point register.
-                    Stmt::Unsupported { .. } => {
+                    StmtKind::Unsupported { .. } => {
                         for &register in float_arguments {
                             written.insert(register);
                         }
@@ -1656,9 +1658,9 @@ fn definite_path_writes(
             block
                 .stmts
                 .iter()
-                .map(|stmt| match stmt {
-                    Stmt::Call { .. } => call_writes(stmt, go),
-                    Stmt::Unsupported { .. } => float_arguments.iter().copied().collect(),
+                .map(|stmt| match &stmt.kind {
+                    StmtKind::Call(_) => call_writes(stmt, go),
+                    StmtKind::Unsupported { .. } => float_arguments.iter().copied().collect(),
                     _ => {
                         let mut written = Registers::default();
                         vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -1684,20 +1686,20 @@ fn inherited_call_arguments(
     let registers = called.arguments();
     let since = block.stmts[..position]
         .iter()
-        .rposition(|earlier| matches!(earlier, Stmt::Call { .. }))
+        .rposition(|earlier| matches!(&earlier.kind, StmtKind::Call(_)))
         .map_or(0, |call| call + 1);
     let mut set = FxHashSet::default();
     for earlier in &block.stmts[since..position] {
         let mut read = FxHashSet::default();
         for operand in earlier.operands() {
-            reads(operand, &mut read);
+            vlk_ir::ir::visit::collect_reads(operand, &mut read);
         }
         set.retain(|register| !read.contains(register));
         set.extend(vlk_ir::ir::visit::statement_writes(earlier));
     }
     if let Some(through) = through {
         let mut read = FxHashSet::default();
-        reads(through, &mut read);
+        vlk_ir::ir::visit::collect_reads(through, &mut read);
         set.retain(|register| !read.contains(register));
     }
     if let Some(last) = registers
@@ -1714,7 +1716,7 @@ fn system_call_reads(
     block: &Block,
     position: usize,
     predecessors: &[usize],
-    called: Convention,
+    (isa, called): (Isa, Convention),
     used: &mut FxHashSet<u16>,
 ) {
     let registers = called.arguments();
@@ -1723,8 +1725,8 @@ fn system_call_reads(
             block.stmts[..position]
                 .iter()
                 .rev()
-                .find_map(|earlier| match earlier {
-                    Stmt::Assign { dest, value, .. } if dest.index == *register => {
+                .find_map(|earlier| match &earlier.kind {
+                    StmtKind::Assign { dest, value, .. } if dest.index == *register => {
                         Some(match value {
                             Expr::Const(number) => Some(*number),
                             _ => None,
@@ -1744,15 +1746,19 @@ fn system_call_reads(
                 return None;
             };
             let last = |block: &Block| {
-                block.stmts.iter().rev().find_map(|earlier| match earlier {
-                    Stmt::Assign { dest, value, .. } if dest.index == *register => {
-                        Some(match value {
-                            Expr::Const(number) => Some(*number),
-                            _ => None,
-                        })
-                    }
-                    _ => None,
-                })
+                block
+                    .stmts
+                    .iter()
+                    .rev()
+                    .find_map(|earlier| match &earlier.kind {
+                        StmtKind::Assign { dest, value, .. } if dest.index == *register => {
+                            Some(match value {
+                                Expr::Const(number) => Some(*number),
+                                _ => None,
+                            })
+                        }
+                        _ => None,
+                    })
             };
             let Some(Some(value)) = last(&blocks[*first]) else {
                 return None;
@@ -1764,7 +1770,7 @@ fn system_call_reads(
     };
     match number {
         Some(Some(number)) => used.extend(
-            super::call_arguments::system_call_arguments(called, number, operation)
+            super::call_arguments::system_call_arguments(isa, called, number, operation)
                 .into_iter()
                 .flatten(),
         ),
@@ -1773,7 +1779,7 @@ fn system_call_reads(
             blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .any(|other| matches!(other, Stmt::Assign { dest, .. } if dest.index == *first))
+                .any(|other| matches!(&other.kind, StmtKind::Assign { dest, .. } if dest.index == *first))
         }) => {}
         None => used.extend(registers),
     }
@@ -1824,8 +1830,7 @@ pub fn hand_on_strings(
 /// Whether a type points at characters.
 pub fn reads_string(ty: &CType) -> bool {
     matches!(ty, CType::Pointer(target)
-        if matches!(target.as_ref(), CType::Named(name)
-            if name.split_whitespace().filter(|word| *word != "const").eq(["char"])))
+        if target.is_plain_char())
 }
 
 /// The arguments handed on at the positions `bits` gives for each callee.
@@ -1863,12 +1868,12 @@ fn handed_on(
     };
     origins.settle(blocks);
     origins.walk(blocks, &mut |_, _, stmt, origin| {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             target: Some(target),
             args,
             convention,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             return;
         };
@@ -1908,9 +1913,9 @@ fn prototype_types(
 ) -> FxHashMap<u16, CType> {
     let mut offered: FxHashMap<u16, CType> = FxHashMap::default();
     origins.walk(blocks, &mut |_, _, stmt, origin| {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             args, convention, ..
-        } = stmt
+        }) = &stmt.kind
         else {
             return;
         };
@@ -2076,12 +2081,13 @@ impl Origins {
         entry: &[Option<FxHashMap<u16, u16>>],
         visit: &mut OriginVisit<'_>,
     ) {
-        vlk_ir::ir::cfg::visit_forward(
-            blocks,
-            entry,
-            |_, _, stmt, origin| self.step(stmt, origin, None),
-            visit,
+        let mut analysis = vlk_ir::ir::cfg::analysis(
+            |origin: &mut FxHashMap<u16, u16>, _, stmt| self.step(stmt, origin, None),
+            vlk_ir::ir::cfg::agree,
         );
+        vlk_ir::ir::cfg::visit(&mut analysis, blocks, entry, |origin, at, stmt| {
+            visit(at.block, at.position, stmt, origin)
+        });
     }
 
     /// The origins on entry to each block the entry reaches.
@@ -2089,16 +2095,21 @@ impl Origins {
         if blocks.is_empty() {
             return Vec::new();
         }
-        let successors = vlk_ir::ir::cfg::block_successors(blocks);
         let mut start = self.global.clone();
         start.extend(
             self.entry
                 .iter()
                 .map(|(register, param)| (*register, *param)),
         );
-        vlk_ir::ir::cfg::forward_meet(blocks, &successors, [(0, start)], |_, _, stmt, origin| {
-            self.step(stmt, origin, None)
-        })
+        vlk_ir::ir::cfg::forward(
+            &mut vlk_ir::ir::cfg::analysis(
+                |origin: &mut FxHashMap<u16, u16>, _, stmt| self.step(stmt, origin, None),
+                vlk_ir::ir::cfg::agree,
+            ),
+            blocks,
+            &vlk_ir::ir::cfg::Cfg::normal(blocks),
+            [(0, start)],
+        )
     }
 
     fn walk_from(
@@ -2108,18 +2119,22 @@ impl Origins {
         visit: &mut OriginVisit<'_>,
     ) -> FoundOrigins {
         let mut found = (self.global.clone(), FxHashMap::default());
-        vlk_ir::ir::cfg::visit_forward(
-            blocks,
-            entry,
-            |_, _, stmt, origin| self.step(stmt, origin, Some(&mut found)),
-            visit,
+        let mut analysis = vlk_ir::ir::cfg::analysis(
+            |origin: &mut FxHashMap<u16, u16>, _, stmt| {
+                self.step(stmt, origin, Some(&mut found));
+            },
+            vlk_ir::ir::cfg::agree,
         );
+        vlk_ir::ir::cfg::visit(&mut analysis, blocks, entry, |origin, at, stmt| {
+            visit(at.block, at.position, stmt, origin)
+        });
+        drop(analysis);
         // An instruction that writes memory where no store shows it leaves
         // only the private slots of a fixed frame as they were stored.
         if blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             matches!(
-                stmt,
-                Stmt::Machine {
+                &stmt.kind,
+                StmtKind::Machine {
                     instruction: vlk_ir::ir::MachineInstruction::Atomic { .. }
                         | vlk_ir::ir::MachineInstruction::ArmExclusive { .. }
                         | vlk_ir::ir::MachineInstruction::ArmCacheZero,
@@ -2133,8 +2148,8 @@ impl Origins {
                 let private: FxHashSet<_> = blocks
                     .iter()
                     .flat_map(|block| &block.stmts)
-                    .filter_map(|stmt| match stmt {
-                        Stmt::Store { addr, .. }
+                    .filter_map(|stmt| match &stmt.kind {
+                        StmtKind::Store { addr, .. }
                             if crate::passes::memory::private_address(addr, 8, self.sp) =>
                         {
                             Some(addr)
@@ -2168,8 +2183,8 @@ impl Origins {
         origin: &mut FxHashMap<u16, u16>,
         found: Option<&mut FoundOrigins>,
     ) {
-        match stmt {
-            Stmt::Store {
+        match &stmt.kind {
+            StmtKind::Store {
                 addr,
                 value,
                 width: 8,
@@ -2199,7 +2214,7 @@ impl Origins {
                     }
                 }
             }
-            Stmt::Assign { dest, value, .. } => {
+            StmtKind::Assign { dest, value, .. } => {
                 let source = match value {
                     Expr::Load { addr, width: 8, .. } => {
                         self.slots.get(addr.as_ref()).copied().flatten()
@@ -2221,12 +2236,12 @@ impl Origins {
                     }
                 }
             }
-            Stmt::Machine { outputs, .. } => {
+            StmtKind::Machine { outputs, .. } => {
                 for output in outputs {
                     origin.remove(&output.index);
                 }
             }
-            Stmt::Call { .. } => {
+            StmtKind::Call(_) => {
                 let preserved: Vec<_> = stmt
                     .preserved_output_sources()
                     .into_iter()

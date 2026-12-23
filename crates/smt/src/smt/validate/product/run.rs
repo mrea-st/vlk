@@ -3,11 +3,11 @@ use std::rc::Rc;
 
 use super::poison;
 use super::side::{Kept, Layer, Side, Writes, undefined_count};
-use super::{Application, Candidate, NARROW_STACK, Shared};
-use crate::smt::validate::{BITS, MEMORY, Script, expressions, registers_read, shape};
+use super::{Application, Assumption, Candidate, Compared, NARROW_STACK, Shared};
+use crate::smt::validate::{BITS, MEMORY, Script, registers_read, shape};
 use crate::smt::{Value, condition, constant, low};
 use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
-use vlk_ir::ir::{Cond, Expr, RegRef, Stmt};
+use vlk_ir::ir::{Call, Cond, Expr, RegRef, Stmt, StmtKind};
 
 pub(super) struct Edge {
     pub(super) target: usize,
@@ -29,6 +29,9 @@ pub(super) struct Run {
     pub(super) obligations: Vec<(String, String)>,
     pub(super) meetings: Vec<Meeting>,
 }
+
+/// Ends what an obligation compares of a register that the function may well give back.
+pub(super) const UNFOLLOWED_RETURN: &str = "which the function may give back";
 
 /// Two assignments of one place, one on each side, whose values are other terms.
 pub(super) struct Meeting {
@@ -63,6 +66,7 @@ pub(super) fn starting(
         name
     };
     let mut facts = Vec::new();
+    let mut trusted = BTreeSet::new();
     for &register in registers {
         if poison::is(register) {
             let mask = name(0, register);
@@ -81,8 +85,10 @@ pub(super) fn starting(
                 "(= {before} {})",
                 super::extended(&before, *extension)
             ));
+            trusted.insert(Assumption::ExtendedArgument);
         }
         if application.narrow_stack == Some(register) {
+            trusted.insert(Assumption::StackPlace);
             facts.push(format!(
                 "(bvuge {before} {}) (bvule {before} {})",
                 constant(NARROW_STACK.0),
@@ -92,6 +98,7 @@ pub(super) fn starting(
         if let Some((sp, alignment)) = application.entry_alignment
             && sp == register
         {
+            trusted.insert(application.alignment_assumed(alignment));
             facts.push(format!(
                 "(= (bvand {before} {}) {})",
                 constant(alignment.modulus - 1),
@@ -111,6 +118,7 @@ pub(super) fn starting(
             facts.push(format!("(= {before} {})", super::half(&whole, shift)));
         }
     }
+    script.assumed.extend(trusted);
     format!("(and true {})", facts.join(" "))
 }
 
@@ -153,6 +161,7 @@ pub(super) fn start(application: &Application, candidates: &[Candidate]) -> (Scr
             let any = format!("q{register}");
             script.declare(&any, BITS);
             let term = script.define(BITS, super::extended(&any, *extension));
+            script.trust(Assumption::ExtendedArgument);
             before.registers.insert(register, term.clone());
             after.registers.insert(register, term);
         }
@@ -206,13 +215,13 @@ pub(super) fn instantiate(
 pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
     fn kind(stmt: &Stmt) -> Stmt {
         let mut kind = stmt.clone();
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             args,
             outputs,
             pushed_args,
             stack_depth,
             ..
-        } = &mut kind
+        }) = &mut kind.kind
         {
             *args = None;
             *pushed_args = 0;
@@ -222,7 +231,16 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
         kind
     }
     let mut original = kind(old);
-    if let (Stmt::Switch { default, .. }, Stmt::Switch { default: None, .. }) = (&mut original, new)
+    if let (
+        Stmt {
+            kind: StmtKind::Switch { default, .. },
+            ..
+        },
+        Stmt {
+            kind: StmtKind::Switch { default: None, .. },
+            ..
+        },
+    ) = (&mut original, new)
     {
         *default = None;
     }
@@ -252,15 +270,23 @@ fn call_inputs(
     (sp, pointer_bits, big_endian): (u16, u32, bool),
 ) -> Result<(Vec<Input>, Vec<u16>), &'static str> {
     let (
-        Stmt::Call {
-            through: old_through,
-            args: old_args,
-            convention,
+        Stmt {
+            kind:
+                StmtKind::Call(Call {
+                    through: old_through,
+                    args: old_args,
+                    convention,
+                    ..
+                }),
             ..
         },
-        Stmt::Call {
-            through: new_through,
-            args: new_args,
+        Stmt {
+            kind:
+                StmtKind::Call(Call {
+                    through: new_through,
+                    args: new_args,
+                    ..
+                }),
             ..
         },
     ) = (old, new)
@@ -328,9 +354,9 @@ fn stack_words(
     unnaming: &Stmt,
     (sp, pointer_bits, big_endian): (u16, u32, bool),
 ) -> Option<Vec<Input>> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         kind, convention, ..
-    } = unnaming
+    }) = &unnaming.kind
     else {
         return None;
     };
@@ -370,7 +396,7 @@ fn stack_words(
 }
 
 pub(super) fn observable(stmt: &Stmt) -> bool {
-    !matches!(stmt, Stmt::Assign { .. })
+    !matches!(&stmt.kind, StmtKind::Assign { .. })
 }
 
 /// Whether the two values are the same terms with the same definedness, so
@@ -498,6 +524,7 @@ pub(super) fn run(
         false
     };
     if application.narrow_stack.is_some() {
+        script.trust(Assumption::StackPlace);
         for entered in entered.iter().flatten() {
             facts.push(format!(
                 "(bvuge {entered} {}) (bvule {entered} {})",
@@ -509,6 +536,7 @@ pub(super) fn run(
     if let Some((register, alignment)) = application.entry_alignment
         && register == *sp
     {
+        script.trust(application.alignment_assumed(alignment));
         for entered in entered.iter().flatten() {
             facts.push(format!(
                 "(= (bvand {entered} {}) {})",
@@ -563,9 +591,10 @@ pub(super) fn run(
         }
         // An operation the solver does not model is one function of its arguments on
         // both sides; an undefined value, any value on each, is not one.
-        if expressions(old_stmt)
+        if old_stmt
+            .operands()
             .into_iter()
-            .chain(expressions(new_stmt))
+            .chain(new_stmt.operands())
             .any(|expr| undefined_count(expr) > 0)
         {
             return Err(super::undefined::HANDED_ON);
@@ -595,12 +624,20 @@ pub(super) fn run(
         };
         match (old_stmt, new_stmt) {
             (
-                Stmt::Store {
-                    addr, value, width, ..
+                Stmt {
+                    kind:
+                        StmtKind::Store {
+                            addr, value, width, ..
+                        },
+                    ..
                 },
-                Stmt::Store {
-                    addr: new_addr,
-                    value: new_value,
+                Stmt {
+                    kind:
+                        StmtKind::Store {
+                            addr: new_addr,
+                            value: new_value,
+                            ..
+                        },
                     ..
                 },
             ) => {
@@ -633,6 +670,9 @@ pub(super) fn run(
                     .as_ref()
                     .is_some_and(|frame| frame.offset(addr).is_some())
                 {
+                    if !application.loaded.is_empty() {
+                        script.trust(Assumption::StackOutsideSections);
+                    }
                     let outside =
                         outside_loaded(&a.term, *width, &application.loaded, pointer_bits.into());
                     before.assume(&mut script, &outside);
@@ -659,17 +699,25 @@ pub(super) fn run(
                 }
             }
             (
-                Stmt::Brif {
-                    cond,
-                    lhs,
-                    rhs,
-                    target: address,
+                Stmt {
+                    kind:
+                        StmtKind::Brif {
+                            cond,
+                            lhs,
+                            rhs,
+                            target: address,
+                            ..
+                        },
                     ..
                 },
-                Stmt::Brif {
-                    cond: new_cond,
-                    lhs: new_lhs,
-                    rhs: new_rhs,
+                Stmt {
+                    kind:
+                        StmtKind::Brif {
+                            cond: new_cond,
+                            lhs: new_lhs,
+                            rhs: new_rhs,
+                            ..
+                        },
                     ..
                 },
             ) => {
@@ -696,11 +744,17 @@ pub(super) fn run(
                 path = script.define("Bool", format!("(and {path} (not {}))", old.term));
             }
             (
-                Stmt::Br {
-                    target: Some(address),
+                Stmt {
+                    kind:
+                        StmtKind::Br {
+                            target: address, ..
+                        },
                     ..
                 },
-                Stmt::Br { .. },
+                Stmt {
+                    kind: StmtKind::Br { .. },
+                    ..
+                },
             ) => {
                 edges.push((
                     target(*address)?,
@@ -711,15 +765,23 @@ pub(super) fn run(
                 ended = true;
             }
             (
-                Stmt::Switch {
-                    index,
-                    cases,
-                    default,
+                Stmt {
+                    kind:
+                        StmtKind::Switch {
+                            index,
+                            cases,
+                            default,
+                            ..
+                        },
                     ..
                 },
-                Stmt::Switch {
-                    index: new_index,
-                    default: new_default,
+                Stmt {
+                    kind:
+                        StmtKind::Switch {
+                            index: new_index,
+                            default: new_default,
+                            ..
+                        },
                     ..
                 },
             ) => {
@@ -756,9 +818,16 @@ pub(super) fn run(
                 ended = true;
             }
             (
-                Stmt::Ret { value, .. },
-                Stmt::Ret {
-                    value: new_value, ..
+                Stmt {
+                    kind: StmtKind::Ret { value, .. },
+                    ..
+                },
+                Stmt {
+                    kind:
+                        StmtKind::Ret {
+                            value: new_value, ..
+                        },
+                    ..
                 },
             ) => {
                 if let Some(bits) = application.returned {
@@ -775,22 +844,74 @@ pub(super) fn run(
                 } else if let Some(undefined) = undefined_after(&path, &before, &after) {
                     obligations.push((what.clone(), undefined));
                 }
+                if application.addressed_saves {
+                    script.trust(Assumption::UnaddressedSaves);
+                }
+                for (&register, &(bits, compared)) in &application.compared {
+                    let held = Expr::reg(register, 64);
+                    let first = obligations.len();
+                    compare(
+                        &mut script,
+                        &mut before,
+                        &mut after,
+                        &held,
+                        &held,
+                        bits,
+                        true,
+                        &mut obligations,
+                    );
+                    let why = match compared {
+                        Compared::Changed => "which the function changes",
+                        Compared::Read => "which a caller reads",
+                        Compared::Unfollowed => UNFOLLOWED_RETURN,
+                    };
+                    for (compared, _) in &mut obligations[first..] {
+                        *compared = format!("{what}: register {register}, {why}");
+                    }
+                }
                 ended = true;
             }
-            (Stmt::ExceptionReturn { .. }, Stmt::ExceptionReturn { .. }) => {
+            (
+                Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                },
+                Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                },
+            ) => {
                 if let Some(undefined) = undefined_after(&path, &before, &after) {
                     obligations.push((what.clone(), undefined));
                 }
                 ended = true;
             }
-            (Stmt::Trap { .. }, Stmt::Trap { .. }) => {
+            (
+                Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                },
+                Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                },
+            ) => {
                 obligations.push((
                     what.clone(),
                     format!("(and {path} {} (not {}))", before.defined, after.defined),
                 ));
                 ended = true;
             }
-            (Stmt::Call { .. }, Stmt::Call { .. }) => {
+            (
+                Stmt {
+                    kind: StmtKind::Call(_),
+                    ..
+                },
+                Stmt {
+                    kind: StmtKind::Call(_),
+                    ..
+                },
+            ) => {
                 let (inputs, paired) = call_inputs(
                     old_stmt,
                     new_stmt,
@@ -844,15 +965,16 @@ pub(super) fn run(
                 read.retain(|register| !paired.contains(register));
                 // A callee whose summary takes no result address does not
                 // read the register that would carry one.
-                if let Stmt::Call {
+                if let StmtKind::Call(Call {
                     target: Some(target),
                     args: Some(_),
                     convention: vlk_types::types::Convention::Aapcs64,
                     ..
-                } = old_stmt
+                }) = &old_stmt.kind
                     && application.without_result_address.contains(target)
+                    && read.remove(&8)
                 {
-                    read.remove(&8);
+                    script.trust(Assumption::NoResultAddress);
                 }
                 // Scratch a call passes by in a register it reads unnamed is
                 // not what it reads, as `split_variables` takes it.
@@ -860,7 +982,21 @@ pub(super) fn run(
                     .scratch_reads
                     .get(&(application.before[index].start, at_old))
                 {
-                    read.retain(|register| !scratch.contains(register));
+                    let vectors = match &old_stmt.kind {
+                        StmtKind::Call(Call { convention, .. }) => convention.float_arguments(),
+                        _ => &[],
+                    };
+                    read.retain(|register| {
+                        let passed_by = scratch.contains(register);
+                        if passed_by {
+                            script.trust(if vectors.contains(register) {
+                                Assumption::VectorScratch
+                            } else {
+                                Assumption::PassedByScratch
+                            });
+                        }
+                        !passed_by
+                    });
                 }
                 for register in read {
                     let undefined = poison::mask(
@@ -893,15 +1029,16 @@ pub(super) fn run(
                     .iter()
                     .map(|&register| (register, script.havoc(BITS)))
                     .collect();
-                if let Stmt::Call {
+                if let StmtKind::Call(Call {
                     target: Some(target),
                     ..
-                } = old_stmt
+                }) = &old_stmt.kind
                     && application.narrow_results.contains(target)
                     && let Some(primary) = old_stmt.primary_call_output()
                     && let Some(value) = fresh.get_mut(&primary.register)
                 {
                     let low = script.havoc("(_ BitVec 32)");
+                    script.trust(Assumption::NarrowCallee);
                     *value = script.define(BITS, format!("((_ zero_extend 32) {low})"));
                 }
                 if let Some(extension) = application.result_extensions.of(old_stmt)
@@ -909,6 +1046,7 @@ pub(super) fn run(
                     && let Some(value) = fresh.get_mut(&primary.register)
                 {
                     *value = script.define(BITS, super::extended(value, extension));
+                    script.trust(Assumption::ExtendedResult);
                 }
                 // A changed register an output takes leaves its value in the
                 // output's destination alone, as the passes read a call: the
@@ -929,8 +1067,9 @@ pub(super) fn run(
                 // A call that throws leaves no outputs: the landing pads it unwinds to
                 // start with what it changed, the exception and its selector, and the
                 // stack pointer as it was at the call, less the arguments pushed for it.
-                let Stmt::Call {
-                    kind, at: call_at, ..
+                let Stmt {
+                    at: call_at,
+                    kind: StmtKind::Call(Call { kind, .. }),
                 } = old_stmt
                 else {
                     unreachable!("a call");
@@ -1069,6 +1208,7 @@ pub(super) fn run(
                 // what its convention keeps. A pass may move one side's stack pointer, so a
                 // byte is kept only where both sides place it so.
                 if let Some((sp, (old_offset, new_offset), owned)) = owned {
+                    script.trust(Assumption::KeptFrame);
                     let entry = |term: String, offset: i64| {
                         if offset == 0 {
                             term
@@ -1117,7 +1257,7 @@ pub(super) fn run(
                         side.follow_frame(stmt, *sp);
                         // The unwinder takes the arguments pushed for the call off the
                         // stack before it enters the landing pad.
-                        if let Stmt::Call { pushed_args, .. } = stmt
+                        if let StmtKind::Call(Call { pushed_args, .. }) = &stmt.kind
                             && *pushed_args != 0
                         {
                             let stack = Expr::reg(*sp, pointer_bits);
@@ -1156,11 +1296,19 @@ pub(super) fn run(
                 }
             }
             (
-                Stmt::Machine {
-                    inputs, outputs, ..
+                Stmt {
+                    kind:
+                        StmtKind::Machine {
+                            inputs, outputs, ..
+                        },
+                    ..
                 },
-                Stmt::Machine {
-                    inputs: new_inputs, ..
+                Stmt {
+                    kind:
+                        StmtKind::Machine {
+                            inputs: new_inputs, ..
+                        },
+                    ..
                 },
             ) => {
                 for (old, new) in inputs.iter().zip(new_inputs) {
@@ -1224,10 +1372,27 @@ pub(super) fn run(
                 before.memory.clone_from(&memory);
                 after.memory = memory;
             }
-            (Stmt::BrifFlags { .. }, _) => return Err("a branch on flags"),
-            (Stmt::Br { target: None, .. }, _) => return Err("a branch to an unknown place"),
-            (Stmt::BrIndirect { .. }, _) => return Err("an indirect branch"),
-            (Stmt::Unsupported { .. }, _) => return Err("an unsupported statement"),
+            (
+                Stmt {
+                    kind: StmtKind::BrifFlags { .. },
+                    ..
+                },
+                _,
+            ) => return Err("a branch on flags"),
+            (
+                Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                },
+                _,
+            ) => return Err("an indirect branch"),
+            (
+                Stmt {
+                    kind: StmtKind::Unsupported { .. },
+                    ..
+                },
+                _,
+            ) => return Err("an unsupported statement"),
             _ => unreachable!("statements of one shape are of one kind"),
         }
         before.follow_frame(old_stmt, *sp);
@@ -1254,6 +1419,17 @@ pub(super) fn run(
                 undefined,
             ));
         }
+    }
+    // A register the declaration passes nothing in is matched with an undefined value.
+    if left
+        .iter()
+        .any(|register| application.unset_on_entry.contains(register))
+        && new
+            .iter()
+            .flat_map(Stmt::operands)
+            .any(|expr| undefined_count(expr) > 0)
+    {
+        script.trust(Assumption::DeclaredArguments);
     }
     // A way to a block the rewritten side does not go to has to be one never taken.
     edges.retain(|(target, path, before, _)| {
@@ -1350,8 +1526,9 @@ fn assign_stretch<'a>(
     type Key<'a> = (Option<u64>, RegRef, &'a Expr);
     fn key(stmt: &Stmt) -> Option<Key<'_>> {
         match stmt {
-            Stmt::Assign {
-                at, dest, value, ..
+            Stmt {
+                at,
+                kind: StmtKind::Assign { dest, value, .. },
             } => Some((*at, *dest, value)),
             _ => None,
         }
@@ -1377,18 +1554,22 @@ fn assign_stretch<'a>(
             .find(|(paired, _)| Some(*paired) == wanted)
             .map_or_else(Vec::new, |(_, names)| names.clone())
     };
-    // An undefined value the rewritten side puts where the original computes from an
-    // undefined value or a call's leftover is taken as that expression's value: one
-    // choice of the rewrite's undefined values matches each of the original's.
+    // An undefined value the rewritten side puts where the original has an undefined value
+    // or a call's leftover is taken as that one: the original may choose it as the rewritten
+    // side does. An expression computed from one need not reach every value.
     // The n-th assignment of a place on one side pairs with the n-th on the other, when
     // both sides assign it as often: temporaries are assigned more than once.
     let paired = |stmt: &Stmt| -> Option<&Expr> {
-        let Stmt::Assign { at, dest, value } = stmt else {
+        let Stmt {
+            at,
+            kind: StmtKind::Assign { dest, value },
+        } = stmt
+        else {
             return None;
         };
         let place = |stmts: &'a [Stmt]| {
             stmts.iter().filter(
-                move |stmt| matches!(stmt, Stmt::Assign { at: a, dest: d, .. } if a == at && d == dest),
+                move |stmt| matches!(stmt, Stmt { at: a, kind: StmtKind::Assign { dest: d, .. } } if a == at && d == dest),
             )
         };
         if place(old).count() != place(new).count() {
@@ -1396,14 +1577,17 @@ fn assign_stretch<'a>(
         }
         let nth = place(old).position(|other| std::ptr::eq(other, stmt))?;
         match place(new).nth(nth) {
-            Some(Stmt::Assign { value: other, .. }) if other != value => Some(other),
+            Some(Stmt {
+                kind: StmtKind::Assign { value: other, .. },
+                ..
+            }) if other != value => Some(other),
             _ => None,
         }
     };
     // When the two sides have as many unchosen undefined values, the rewritten
     // side's may be chosen as the original's in order, as for an inlined copy.
     let free = |stmt: &Stmt, original: bool| -> usize {
-        let Stmt::Assign { value, .. } = stmt else {
+        let StmtKind::Assign { value, .. } = &stmt.kind else {
             return 0;
         };
         if !names(stmt).is_empty() {
@@ -1417,7 +1601,7 @@ fn assign_stretch<'a>(
             .iter()
             .position(|candidate| paired(candidate).is_some_and(|other| std::ptr::eq(other, value)))
         {
-            let Stmt::Assign { value: kept, .. } = &old[position] else {
+            let StmtKind::Assign { value: kept, .. } = &old[position].kind else {
                 unreachable!("a paired statement is an assignment");
             };
             let mut holes = Vec::new();
@@ -1452,7 +1636,7 @@ fn assign_stretch<'a>(
     for (position, stmt) in old.iter().enumerate() {
         let mut own = Vec::new();
         if let Some(other) = paired(stmt)
-            && let Stmt::Assign { value, .. } = stmt
+            && let StmtKind::Assign { value, .. } = &stmt.kind
         {
             own = (0..undefined_count(value))
                 .map(|_| script.havoc(BITS))
@@ -1470,11 +1654,13 @@ fn assign_stretch<'a>(
                                 script.havoc(BITS)
                             }
                         }
-                        _ if undefined_count(hole) > 0 => {
+                        Expr::Apply {
+                            op: vlk_ir::ir::Operation::Undefined,
+                            ..
+                        } => {
                             let first = undefined_before(value, hole)
                                 .expect("a hole is part of the original's value");
-                            let given = &own[first..first + undefined_count(hole)];
-                            before.evaluate(script, hole, given).term
+                            own[first].clone()
                         }
                         _ => script.havoc(BITS),
                     })
@@ -1495,7 +1681,7 @@ fn assign_stretch<'a>(
                 chosen.push((other, terms));
             }
         }
-        if let Stmt::Assign { dest, value, .. } = stmt {
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             let names = if !own.is_empty() {
                 own
             } else if !shared_old[position].is_empty() {
@@ -1534,7 +1720,7 @@ fn assign_stretch<'a>(
     }
     let mut seen: BTreeMap<(Option<u64>, u16, u8), usize> = BTreeMap::new();
     for (position, stmt) in new.iter().enumerate() {
-        if let Stmt::Assign { dest, value, .. } = stmt {
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             let terms = chosen
                 .iter()
                 .find(|(paired, _)| std::ptr::eq(*paired, value))
@@ -1550,6 +1736,7 @@ fn assign_stretch<'a>(
             // Of the states both sides may reach the block in, not of the rewritten side alone,
             // whose operations have to be defined wherever the original's are.
             for apart in after.apart(script, *dest, value) {
+                script.trust(Assumption::ApartArguments);
                 before.assume(script, &apart);
                 after.assume(script, &apart);
             }
@@ -1639,14 +1826,14 @@ pub(super) fn through_copies(old: &[Stmt], position: usize, new: &Expr) -> Optio
                 .zip(new_children)
                 .all(|(old, new)| matched(old, values, new, holes))
     }
-    let Stmt::Assign { value: last, .. } = old.get(position)? else {
+    let StmtKind::Assign { value: last, .. } = &old.get(position)?.kind else {
         return None;
     };
     let mut kept = BTreeSet::new();
     registers_read(new, &mut kept);
     let mut values: Rc<Values> = Rc::default();
     for stmt in &old[..position] {
-        let Stmt::Assign { dest, value, .. } = stmt else {
+        let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             continue;
         };
         let mut read = BTreeSet::new();
@@ -1773,12 +1960,59 @@ pub(super) fn truth(
     }
 }
 
+/// The registers `left` holding nothing to rely on after `stmt`, of those before it.
+fn leave(stmt: &Stmt, left: &mut BTreeSet<u16>) {
+    for register in vlk_ir::ir::visit::statement_writes(stmt) {
+        left.remove(&register);
+    }
+    if matches!(&stmt.kind, StmtKind::Call(_)) {
+        let routed: BTreeSet<u16> = stmt
+            .call_outputs()
+            .iter()
+            .map(|output| output.register)
+            .collect();
+        for register in stmt.call_clobbers() {
+            if !routed.contains(&register) {
+                left.insert(register);
+            }
+        }
+        for output in stmt.call_outputs() {
+            left.remove(&output.dest.index);
+        }
+    }
+}
+
+/// Whether each return of the original returns a register that holds nothing to rely on: what
+/// a call left in it, or what a scratch register that carries no argument had on entry.
+pub(super) fn returns_leftover(application: &Application) -> bool {
+    let convention = application.convention;
+    let mut unset = application.unset_on_entry.clone();
+    unset.extend(
+        convention
+            .clobbered()
+            .iter()
+            .filter(|register| super::dead_stores::enters_meaningless(convention, **register)),
+    );
+    let blocks = &application.before;
+    let left = left_on_entry(blocks, &application.landing_pads, &unset);
+    blocks.iter().zip(left).all(|(block, mut left)| {
+        block.stmts.iter().all(|stmt| {
+            let kept = !matches!(&stmt.kind, StmtKind::Ret { value, .. }
+                if !matches!(value, Expr::Reg { index, .. } if left.contains(index)));
+            leave(stmt, &mut left);
+            kept
+        })
+    })
+}
+
 /// The registers each block of `blocks` enters holding nothing to rely on,
 /// on every path from the first block: what a call left in them, a register
 /// it changes and no output takes, or, from the function's entry, `unset`;
-/// none for a block no path reaches.
+/// none for a block no path reaches. A call that throws leaves no outputs, and the
+/// landing pad finds the exception and its selector.
 pub(super) fn left_on_entry(
     blocks: &[vlk_ir::ir::Block],
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
     unset: &BTreeSet<u16>,
 ) -> Vec<BTreeSet<u16>> {
     let index = vlk_ir::ir::cfg::index(blocks);
@@ -1790,56 +2024,55 @@ pub(super) fn left_on_entry(
     let mut pending = vec![0];
     while let Some(position) = pending.pop() {
         let mut left = entries[position].clone().expect("a block reached");
-        let mut targets = Vec::new();
+        let mut ways: Vec<(u64, BTreeSet<u16>)> = Vec::new();
         let mut ended = false;
+        let extent = (
+            blocks[position].start,
+            blocks.get(position + 1).map_or(u64::MAX, |next| next.start),
+        );
         for stmt in &blocks[position].stmts {
-            for register in vlk_ir::ir::visit::statement_writes(stmt) {
-                left.remove(&register);
+            if let Stmt {
+                at,
+                kind: StmtKind::Call(_),
+            } = stmt
+            {
+                let mut thrown = left.clone();
+                thrown.extend(stmt.call_clobbers());
+                thrown.remove(&vlk_ir::ir::EXCEPTION);
+                thrown.remove(&vlk_ir::ir::SELECTOR);
+                let pads = super::facts::unwinds(landing_pads, extent, *at);
+                ways.extend(pads.into_iter().map(|pad| (pad, thrown.clone())));
             }
-            if matches!(stmt, Stmt::Call { .. }) {
-                let routed: BTreeSet<u16> = stmt
-                    .call_outputs()
-                    .iter()
-                    .map(|output| output.register)
-                    .collect();
-                for register in stmt.call_clobbers() {
-                    if !routed.contains(&register) {
-                        left.insert(register);
-                    }
-                }
-                for output in stmt.call_outputs() {
-                    left.remove(&output.dest.index);
-                }
-            }
-            match stmt {
-                Stmt::Brif { target, .. } => targets.push(*target),
-                Stmt::Br { target, .. } => {
-                    targets.extend(*target);
+            leave(stmt, &mut left);
+            match &stmt.kind {
+                StmtKind::Brif { target, .. } => ways.push((*target, left.clone())),
+                StmtKind::Br { target, .. } => {
+                    ways.push((*target, left.clone()));
                     ended = true;
                 }
-                Stmt::Switch { cases, default, .. } => {
-                    targets.extend(cases.iter().map(|(_, target)| *target));
-                    targets.extend(*default);
+                StmtKind::Switch { cases, default, .. } => {
+                    let targets = cases.iter().map(|(_, target)| *target).chain(*default);
+                    ways.extend(targets.map(|target| (target, left.clone())));
                     ended = true;
                 }
-                Stmt::Ret { .. }
-                | Stmt::Trap { .. }
-                | Stmt::ExceptionReturn { .. }
-                | Stmt::BrIndirect { .. } => ended = true,
+                StmtKind::Ret { .. }
+                | StmtKind::Trap
+                | StmtKind::ExceptionReturn
+                | StmtKind::BrIndirect { .. } => ended = true,
                 _ => {}
             }
             if ended {
                 break;
             }
         }
-        let mut next: Vec<usize> = targets
+        let mut next: Vec<(usize, BTreeSet<u16>)> = ways
             .into_iter()
-            .filter_map(|target| index.get(&target).copied())
+            .filter_map(|(target, left)| Some((*index.get(&target)?, left)))
             .collect();
         if !ended && position + 1 < blocks.len() {
-            next.push(position + 1);
+            next.push((position + 1, left));
         }
-        for target in next {
+        for (target, left) in next {
             let joined = match &entries[target] {
                 None => left.clone(),
                 Some(known) => known.intersection(&left).copied().collect(),
@@ -1862,8 +2095,8 @@ fn stack_origin(side: &Side, sp: u16, offset: i64) -> Option<i64> {
 
 /// How far below the stack pointer a call was made, where the frame is settled.
 fn stack_depth(stmt: &Stmt) -> i64 {
-    match stmt {
-        Stmt::Call { stack_depth, .. } => *stack_depth as i64,
+    match &stmt.kind {
+        StmtKind::Call(Call { stack_depth, .. }) => *stack_depth as i64,
         _ => 0,
     }
 }

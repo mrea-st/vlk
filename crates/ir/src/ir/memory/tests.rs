@@ -9,20 +9,14 @@ const RAX: u16 = 0;
 const RDI: u16 = 7;
 
 fn call(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
-    Stmt::Call {
-        kind: CallKind::Invoke,
-        target: Some(0x9000),
-        through: None,
-        convention,
-        args,
-        floats_named: false,
-        outputs: fallback_call_outputs(convention, vlk_base::target::Isa::X86_64, None),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x9000),
+            args,
+            outputs: fallback_call_outputs(convention, vlk_base::target::Isa::X86_64, None),
+            ..Call::new(CallKind::Invoke, convention)
+        }),
     }
 }
 
@@ -48,27 +42,15 @@ fn load(addr: Expr, width: u8) -> Expr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        at: None,
-        dest: RegRef { index, width: 64 },
-        value,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width: 8,
-    }
+    Stmt::store(addr, value, 8)
 }
 
 fn ret() -> Stmt {
-    Stmt::Ret {
-        value: Expr::Const(0),
-        at: None,
-    }
+    Stmt::ret(Expr::Const(0))
 }
 
 fn block(start: u64, stmts: Vec<Stmt>) -> Block {
@@ -285,7 +267,7 @@ fn a_go_assembly_callee_writes_the_arguments_and_results_its_function_table_give
         (Convention::GoAbi0, 0, 8),
     ] {
         let mut assembly = call(convention, values(1));
-        if let Stmt::Call { argument_bytes, .. } = &mut assembly {
+        if let StmtKind::Call(Call { argument_bytes, .. }) = &mut assembly.kind {
             *argument_bytes = Some(bytes);
         }
         assert_eq!(
@@ -301,7 +283,7 @@ fn a_go_assembly_callee_writes_the_arguments_and_results_its_function_table_give
         signed: false,
     };
     let mut assembly = call(Convention::GoAbi0, Some(vec![kept]));
-    if let Stmt::Call { argument_bytes, .. } = &mut assembly {
+    if let StmtKind::Call(Call { argument_bytes, .. }) = &mut assembly.kind {
         *argument_bytes = Some(8);
     }
     let reach = call_reach(&assembly, Convention::GoAmd64, |addr| sp_offset(addr, SP))
@@ -407,7 +389,7 @@ fn call_reach_is_from_where_the_stack_pointer_stands_when_the_call_was_made_lowe
     // with no argument, only below the call's stack pointer.
     let past_sp = |addr: &Expr| sp_offset(addr, SP);
     let mut settled = call(Convention::Cdecl, Some(vec![load(sp_plus(-20), 4)]));
-    if let Stmt::Call { stack_depth, .. } = &mut settled {
+    if let StmtKind::Call(Call { stack_depth, .. }) = &mut settled.kind {
         *stack_depth = 24;
     }
     assert_eq!(
@@ -417,7 +399,7 @@ fn call_reach_is_from_where_the_stack_pointer_stands_when_the_call_was_made_lowe
             kept: (-24, -24)
         })
     );
-    if let Stmt::Call { args, .. } = &mut settled {
+    if let StmtKind::Call(Call { args, .. }) = &mut settled.kind {
         *args = values(0);
     }
     assert_eq!(
@@ -492,12 +474,14 @@ fn stack_offsets_follow_constant_moves_and_copies_until_written() {
             vec![
                 block(
                     0,
-                    vec![Stmt::Brif {
+                    vec![Stmt {
                         at: None,
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(RAX, 64),
-                        rhs: Expr::Const(0),
-                        target: 2,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: Expr::reg(RAX, 64),
+                            rhs: Expr::Const(0),
+                            target: 2,
+                        },
                     }],
                 ),
                 block(1, vec![assign(SP, sp_minus(8))]),
@@ -508,13 +492,7 @@ fn stack_offsets_follow_constant_moves_and_copies_until_written() {
         (
             "unreachable block",
             vec![
-                block(
-                    0,
-                    vec![Stmt::Br {
-                        at: None,
-                        target: Some(2),
-                    }],
-                ),
+                block(0, vec![Stmt::branch(2)]),
                 block(1, vec![assign(SP, load(Expr::Const(0), 8))]),
                 block(2, vec![ret()]),
             ],
@@ -529,12 +507,15 @@ fn stack_offsets_follow_constant_moves_and_copies_until_written() {
 fn stack_offsets_enter_a_landing_pad_with_the_arguments_pushed_for_the_call_taken_off() {
     let invoke = |at: u64, pushed_args: u64| {
         let mut invoke = call(Convention::SysV, values(0));
-        if let Stmt::Call {
+        if let Stmt {
             at: call_at,
-            pushed_args: pushed,
-            stack_depth: 0,
-            argument_bytes: None,
-            ..
+            kind:
+                StmtKind::Call(Call {
+                    pushed_args: pushed,
+                    stack_depth: 0,
+                    argument_bytes: None,
+                    ..
+                }),
         } = &mut invoke
         {
             *call_at = Some(at);
@@ -676,12 +657,14 @@ fn frame_addresses_drop_a_base_two_edges_bring_at_different_offsets() {
             vec![
                 assign(RBX, sp_minus(8)),
                 assign(RDI, sp_minus(24)),
-                Stmt::Brif {
+                Stmt {
                     at: None,
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(RAX, 64),
-                    rhs: Expr::Const(0),
-                    target: 2,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(RAX, 64),
+                        rhs: Expr::Const(0),
+                        target: 2,
+                    },
                 },
             ],
         ),
@@ -714,4 +697,35 @@ fn addresses_wrapped_to_32_bits_from_one_base_are_disjoint_modulo_the_wrap() {
     assert!(disjoint(&wrapped(0xffff_fffc), 4, &wrapped(0), 4, None));
     assert!(!disjoint(&wrapped(0xffff_fffe), 4, &wrapped(0), 4, None));
     assert!(!disjoint(&wrapped(0x10), 4, &wrapped(0x12), 2, None));
+}
+
+#[test]
+fn a_frame_of_32_bit_addresses_is_kept_where_they_are_followed_at_32_bits() {
+    use crate::ir::Block;
+    let esp = || Expr::reg(SP, 32);
+    let slot = || Expr::bin(BinOp::Add, esp(), Expr::Const(4));
+    let blocks = [Block {
+        start: 0,
+        stmts: vec![
+            Stmt::assign(
+                RegRef {
+                    index: SP,
+                    width: 32,
+                },
+                Expr::bin(BinOp::Sub, esp(), Expr::Const(8)),
+            ),
+            Stmt::store(slot(), Expr::reg(0, 32), 4),
+            Stmt::ret(Expr::Load {
+                addr: Box::new(slot()),
+                width: 4,
+                signed: false,
+            }),
+        ],
+    }];
+    assert!(frame_kept(&blocks, SP, true));
+    // Read as 64-bit addresses, the stack pointer set at 32 bits is no longer followed.
+    assert!(!frame_kept(&blocks, SP, false));
+    let mut handed_on = blocks;
+    handed_on[0].stmts[1] = Stmt::store(Expr::Const(0x1000), slot(), 4);
+    assert!(!frame_kept(&handed_on, SP, true));
 }

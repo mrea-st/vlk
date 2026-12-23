@@ -4,7 +4,7 @@ use super::decode::Xlen;
 use super::{decode, function_starts, text};
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 const RET: u32 = 0x0000_8067;
@@ -188,8 +188,8 @@ fn a_far_jump_goes_to_a_block_of_the_function() {
     );
     assert!(matches!(
         ir.blocks[0].stmts.last(),
-        Some(Stmt::Br {
-            target: Some(0x100c),
+        Some(Stmt {
+            kind: StmtKind::Br { target: 0x100c, .. },
             ..
         })
     ));
@@ -215,11 +215,11 @@ fn a_far_call_names_its_target() {
     let ir = lifted(code(&[0x0000_0097, 0x0100_80e7, RET]));
     assert!(
         ir.blocks[0].stmts.iter().any(|stmt| matches!(
-            stmt,
-            Stmt::Call {
+            &stmt.kind,
+            StmtKind::Call(Call {
                 target: Some(0x1010),
                 ..
-            }
+            })
         )),
         "{}",
         ir.render()
@@ -256,8 +256,8 @@ fn control_register_accesses_are_machine_statements() {
     let machine: Vec<_> = ir.blocks[0]
         .stmts
         .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::Machine {
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Machine {
                 instruction,
                 inputs,
                 outputs,
@@ -301,7 +301,7 @@ fn control_register_accesses_are_machine_statements() {
         !ir.blocks[0]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
     );
     let printed = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     for expected in ["csrr %0, 0x3", "csrrw %0, 0x2, %1", "csrc 0x1, %0"] {
@@ -311,14 +311,15 @@ fn control_register_accesses_are_machine_statements() {
 
 #[test]
 fn a_static_rounding_mode_makes_a_machine_statement() {
-    use vlk_ir::ir::MachineInstruction;
+    use vlk_ir::ir::{MachineInstruction, RoundedOperation};
+    use vlk_types::types::Precision;
     // fadd.d fa0, fa0, fa1, rtz; fcvt.s.w fa0, a0, rup; fadd.d fa0, fa0, fa1; ret
     let ir = lifted(code(&[0x02b5_1553, 0xd005_3553, 0x02b5_7553, RET]));
     let machine: Vec<_> = ir.blocks[0]
         .stmts
         .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::Machine {
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Machine {
                 instruction,
                 inputs,
                 ..
@@ -331,14 +332,18 @@ fn a_static_rounding_mode_makes_a_machine_statement() {
         [
             (
                 MachineInstruction::RiscvRounded {
-                    mnemonic: "fadd.d",
+                    operation: RoundedOperation::Add(Precision::Double),
                     mode: 1
                 },
                 2
             ),
             (
                 MachineInstruction::RiscvRounded {
-                    mnemonic: "fcvt.s.w",
+                    operation: RoundedOperation::FromInteger {
+                        to: Precision::Single,
+                        word: true,
+                        signed: true
+                    },
                     mode: 3
                 },
                 1
@@ -351,7 +356,7 @@ fn a_static_rounding_mode_makes_a_machine_statement() {
         !ir.blocks[0]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
     );
     let printed = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     for expected in [

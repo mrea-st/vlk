@@ -3,7 +3,6 @@
 //! tests/golden/metrics.txt; any change fails until blessed with `VLK_BLESS=1`.
 
 use crate::common;
-#[path = "metrics/structures.rs"]
 mod structures;
 
 use rustc_hash::FxHashMap;

@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::render::{Ctx, InlineFunction, Node, render_expr};
-use vlk_ir::ir::{BinOp, Cond, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, Stmt, StmtKind};
+use vlk_types::types::CType;
 
 mod bounded;
 mod loops;
@@ -62,10 +63,12 @@ fn constant(value: &Expr, predicate: &impl Fn(Cond, &Expr, &Expr) -> Option<bool
 fn argument(value: &Expr, function: &str, ctx: &Ctx<'_>) -> String {
     let printed = crate::render::expr::print(value, ctx, 64);
     if let Expr::Reg { index, width: 64 } = value
-        && let Some(ty) = ctx.pointer_types.get(index)
-        && ((function == "memcmp" && !ty.contains("volatile") && !ty.contains('('))
-            || ty == "char *"
-            || ty == "const char *")
+        && let Some(CType::Pointer(target)) = ctx.pointer_types.get(index)
+        && target.points_as(&if function == "memcmp" {
+            CType::Named("const void".to_owned())
+        } else {
+            CType::Named("const char".to_owned())
+        })
         && printed.is_pointer()
     {
         return printed.text;
@@ -76,7 +79,7 @@ fn argument(value: &Expr, function: &str, ctx: &Ctx<'_>) -> String {
 fn comparison(call: &str, function: &str, bytes: Option<u64>, ctx: &Ctx<'_>) -> String {
     let mut reserved: rustc_hash::FxHashSet<String> =
         ctx.names.values().map(|name| (*name).to_owned()).collect();
-    reserved.extend(ctx.slots.values().cloned());
+    reserved.extend(ctx.places.values().filter_map(|place| place.name.clone()));
     for block in &ctx.ir.blocks {
         for stmt in &block.stmts {
             let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
@@ -302,7 +305,11 @@ fn evaluate(value: &Expr, values: &Values, reads: &mut Vec<Expr>) -> Option<Expr
 
 fn assignments(nodes: &[Node], values: &mut Values, reads: &mut Vec<Expr>) -> bool {
     for node in nodes {
-        let Node::Stmt(Stmt::Assign { dest, value, .. }) = node else {
+        let Node::Stmt(Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        }) = node
+        else {
             return false;
         };
         let Some(value) = evaluate(value, values, reads) else {
@@ -342,7 +349,14 @@ fn zero_test(
 }
 
 fn returned(nodes: &[Node], values: &Values) -> Option<Expr> {
-    let Some((Node::Stmt(Stmt::Ret { value, .. }), prefix)) = nodes.split_last() else {
+    let Some((
+        Node::Stmt(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }),
+        prefix,
+    )) = nodes.split_last()
+    else {
         return None;
     };
     let mut values = values.clone();
@@ -360,8 +374,11 @@ fn returned(nodes: &[Node], values: &Values) -> Option<Expr> {
 fn empty_return(nodes: &[Node]) -> bool {
     matches!(
         nodes,
-        [Node::Stmt(Stmt::Ret {
-            value: Expr::Const(0),
+        [Node::Stmt(Stmt {
+            kind: StmtKind::Ret {
+                value: Expr::Const(0),
+                ..
+            },
             ..
         })]
     )
@@ -537,7 +554,7 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<String> {
         }
     }
     for stmt in ctx.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, .. } = stmt
+        if let StmtKind::Assign { dest, .. } = &stmt.kind
             && dest.width < 32
         {
             partial

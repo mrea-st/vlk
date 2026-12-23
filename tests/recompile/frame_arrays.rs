@@ -85,8 +85,8 @@ fn check_against_original_with_flags(
                         clobbered: ir.convention.clobbered(),
                     },
                     registers: &registers,
-                    memory: &[],
                     step_limit: trials::STEP_LIMIT,
+                    ..Default::default()
                 },
             );
             let Outcome::Return { value, calls, .. } = outcome else {
@@ -117,14 +117,7 @@ fn check_against_original_with_flags(
     text.push_str("int main(void) {\n");
     text.push_str(&checks);
     text.push_str("return 0;\n}\n");
-    let program = Program {
-        text,
-        ranges: Vec::new(),
-    };
-    for level in LEVELS {
-        let executable = build(&program, &scratch, level, &[]);
-        assert_eq!(run(&executable, ""), "", "{}", program.text);
-    }
+    common::compiler::run_c(pass, &text);
     std::fs::remove_dir_all(scratch).ok();
     printed_code
 }

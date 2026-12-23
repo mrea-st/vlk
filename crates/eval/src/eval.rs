@@ -5,16 +5,20 @@
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod code;
 mod cxx;
+mod domain;
 pub mod emulation;
+mod library;
 mod random;
+mod results;
 mod stdio;
 pub(crate) mod symbolic;
 mod syscalls;
 pub mod trials;
 
 use vlk_ir::ir::semantics::{holds, mask, operand_width, sign_extend};
-use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{self, Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 pub const STACK_TOP: u64 = 0x7fff_ff00_0000;
 
@@ -27,6 +31,7 @@ pub fn stack_top(isa: vlk_base::target::Isa) -> u64 {
     }
 }
 
+#[derive(Default)]
 pub struct Convention<'a> {
     pub arguments: &'a [u16],
     pub clobbered: &'a [u16],
@@ -40,6 +45,18 @@ pub struct Setup<'a> {
     /// Initial little-endian 64-bit words; other memory reads hashed bytes.
     pub memory: &'a [(u64, u64)],
     pub step_limit: usize,
+}
+
+impl Default for Setup<'_> {
+    fn default() -> Self {
+        Self {
+            seed: 0,
+            convention: Convention::default(),
+            registers: &[],
+            memory: &[],
+            step_limit: 1000,
+        }
+    }
 }
 
 /// Bytes a run reads where it wrote nothing, in place of hashed ones, as
@@ -269,10 +286,7 @@ pub fn registers_after(
     ir: &FunctionIr,
     setup: &Setup<'_>,
 ) -> Result<FxHashMap<u16, u64>, &'static str> {
-    let state = match state_after(ir, setup) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let state = state_after(ir, setup)?;
     Ok(state.0)
 }
 
@@ -291,9 +305,7 @@ pub fn state_after_with_machine(
 ) -> Result<State, &'static str> {
     let mut machine = Machine::new(ir, setup);
     machine.source = Some(source);
-    if let Err(reason) = machine.execute(setup.step_limit, &mut Unobserved) {
-        return Err(reason);
-    }
+    machine.execute(setup.step_limit, &mut Unobserved)?;
     Ok((machine.registers, machine.memory))
 }
 
@@ -568,10 +580,7 @@ impl Machine<'_> {
             Expr::Apply { op, args } => {
                 let mut values = Vec::new();
                 for arg in args {
-                    match self.eval_resolved(arg, resolved) {
-                        Ok(value) => values.push(value),
-                        Err(reason) => return Err(reason),
-                    }
+                    values.push(self.eval_resolved(arg, resolved)?);
                 }
                 if self.strict_memory.is_some() && *op == vlk_ir::ir::Operation::Undefined {
                     return Err("undefined operation result");
@@ -598,26 +607,16 @@ impl Machine<'_> {
                 width,
                 signed,
             } => {
-                let value = self.load(
-                    match self.eval_resolved(addr, resolved) {
-                        Ok(value) => value,
-                        Err(reason) => return Err(reason),
-                    },
-                    *width,
-                );
+                let value = self.load(self.eval_resolved(addr, resolved)?, *width);
                 if *signed {
                     sign_extend(value, u32::from(*width) * 8) as u64
                 } else {
                     value
                 }
             }
-            Expr::SignExtend { value, width } => sign_extend(
-                match self.eval_resolved(value, resolved) {
-                    Ok(value) => value,
-                    Err(reason) => return Err(reason),
-                },
-                u32::from(*width) * 8,
-            ) as u64,
+            Expr::SignExtend { value, width } => {
+                sign_extend(self.eval_resolved(value, resolved)?, u32::from(*width) * 8) as u64
+            }
             Expr::Select {
                 cond,
                 lhs,
@@ -628,37 +627,19 @@ impl Machine<'_> {
                 let bits = operand_width(lhs, rhs);
                 if holds(
                     *cond,
-                    match self.eval_resolved(lhs, resolved) {
-                        Ok(value) => value,
-                        Err(reason) => return Err(reason),
-                    },
-                    match self.eval_resolved(rhs, resolved) {
-                        Ok(value) => value,
-                        Err(reason) => return Err(reason),
-                    },
+                    self.eval_resolved(lhs, resolved)?,
+                    self.eval_resolved(rhs, resolved)?,
                     bits,
                 ) {
-                    match self.eval_resolved(then, resolved) {
-                        Ok(value) => value,
-                        Err(reason) => return Err(reason),
-                    }
+                    self.eval_resolved(then, resolved)?
                 } else {
-                    match self.eval_resolved(els, resolved) {
-                        Ok(value) => value,
-                        Err(reason) => return Err(reason),
-                    }
+                    self.eval_resolved(els, resolved)?
                 }
             }
             Expr::Bin { op, lhs, rhs } => {
                 let (a, b) = (
-                    match self.eval_resolved(lhs, resolved) {
-                        Ok(value) => value,
-                        Err(reason) => return Err(reason),
-                    },
-                    match self.eval_resolved(rhs, resolved) {
-                        Ok(value) => value,
-                        Err(reason) => return Err(reason),
-                    },
+                    self.eval_resolved(lhs, resolved)?,
+                    self.eval_resolved(rhs, resolved)?,
                 );
                 let bits = operand_width(lhs, rhs);
                 match vlk_ir::ir::semantics::scalar(*op, a, b, bits) {
@@ -724,35 +705,23 @@ impl Machine<'_> {
             observe.block(current.start);
             let mut next = block + 1;
             for stmt in &current.stmts {
-                last_was_call = matches!(stmt, Stmt::Call { .. });
+                last_was_call = matches!(&stmt.kind, StmtKind::Call(_));
                 steps += 1;
                 if steps > step_limit {
                     return Err("step limit");
                 }
-                match stmt {
-                    Stmt::Assign { dest, value, .. } => {
-                        let value = match self.eval(value) {
-                            Ok(value) => value,
-                            Err(reason) => return Err(reason),
-                        };
+                match &stmt.kind {
+                    StmtKind::Assign { dest, value, .. } => {
+                        let value = self.eval(value)?;
                         self.assign(*dest, value);
                     }
-                    Stmt::Store {
+                    StmtKind::Store {
                         addr, value, width, ..
                     } => {
-                        let (addr, value) = (
-                            match self.eval(addr) {
-                                Ok(value) => value,
-                                Err(reason) => return Err(reason),
-                            },
-                            match self.eval(value) {
-                                Ok(value) => value,
-                                Err(reason) => return Err(reason),
-                            },
-                        );
+                        let (addr, value) = (self.eval(addr)?, self.eval(value)?);
                         self.store(addr, value, *width);
                     }
-                    Stmt::Brif {
+                    StmtKind::Brif {
                         cond,
                         lhs,
                         rhs,
@@ -760,18 +729,7 @@ impl Machine<'_> {
                         ..
                     } => {
                         let bits = operand_width(lhs, rhs);
-                        if holds(
-                            *cond,
-                            match self.eval(lhs) {
-                                Ok(value) => value,
-                                Err(reason) => return Err(reason),
-                            },
-                            match self.eval(rhs) {
-                                Ok(value) => value,
-                                Err(reason) => return Err(reason),
-                            },
-                            bits,
-                        ) {
+                        if holds(*cond, self.eval(lhs)?, self.eval(rhs)?, bits) {
                             next = match self.jump(*target, stmt.origin(), observe) {
                                 Flow::Block(index) => index,
                                 Flow::Return(value) => return Ok(Some(value)),
@@ -779,7 +737,7 @@ impl Machine<'_> {
                             break;
                         }
                     }
-                    Stmt::BrifFlags { target, .. } => {
+                    StmtKind::BrifFlags { target, .. } => {
                         let count = branch_decisions_by_target.entry(*target).or_insert(0);
                         *count += 1;
                         if hash(self.seed, *target ^ (*count << 48)) & 1 == 1 {
@@ -790,22 +748,15 @@ impl Machine<'_> {
                             break;
                         }
                     }
-                    Stmt::Br {
-                        target: Some(target),
-                        ..
-                    } => {
+                    StmtKind::Br { target, .. } => {
                         next = match self.jump(*target, stmt.origin(), observe) {
                             Flow::Block(index) => index,
                             Flow::Return(value) => return Ok(Some(value)),
                         };
                         break;
                     }
-                    Stmt::Br { target: None, .. } => return Err("dynamic branch"),
-                    Stmt::BrIndirect { target, .. } => {
-                        let target = match self.eval(target) {
-                            Ok(value) => value,
-                            Err(reason) => return Err(reason),
-                        };
+                    StmtKind::BrIndirect { target, .. } => {
+                        let target = self.eval(target)?;
                         let target = vlk_arch::arch::code_address(self.isa, target);
                         match self.jump(target, stmt.origin(), observe) {
                             Flow::Block(index) => {
@@ -815,16 +766,13 @@ impl Machine<'_> {
                             Flow::Return(value) => return Ok(Some(value)),
                         }
                     }
-                    Stmt::Switch {
+                    StmtKind::Switch {
                         index,
                         cases,
                         default,
                         ..
                     } => {
-                        let index = match self.eval(index) {
-                            Ok(value) => value,
-                            Err(reason) => return Err(reason),
-                        } as i64;
+                        let index = self.eval(index)? as i64;
                         let Some(target) = cases
                             .iter()
                             .find(|(value, _)| *value == index)
@@ -839,7 +787,7 @@ impl Machine<'_> {
                         };
                         break;
                     }
-                    Stmt::Call {
+                    StmtKind::Call(ir::Call {
                         target,
                         through,
                         args,
@@ -847,25 +795,17 @@ impl Machine<'_> {
                         convention,
                         clobbers,
                         ..
-                    } => {
+                    }) => {
                         let target = match through {
-                            Some(through) => Some(match self.eval(through) {
-                                Ok(value) => value,
-                                Err(reason) => return Err(reason),
-                            }),
+                            Some(through) => Some(self.eval(through)?),
                             None => *target,
                         }
                         .map(|target| vlk_arch::arch::code_address(self.isa, target));
                         let arguments = match args {
                             Some(args) => {
-                                match args
-                                    .iter()
+                                args.iter()
                                     .map(|arg| self.eval(arg))
-                                    .collect::<Result<Vec<u64>, _>>()
-                                {
-                                    Ok(arguments) => arguments,
-                                    Err(reason) => return Err(reason),
-                                }
+                                    .collect::<Result<Vec<u64>, _>>()?
                             }
                             // The registers its own convention passes, as a
                             // system call's number and arguments.
@@ -932,15 +872,12 @@ impl Machine<'_> {
                             self.assign(dest, value);
                         }
                     }
-                    Stmt::Ret { value, .. } => {
-                        return Ok(Some(match self.eval(value) {
-                            Ok(value) => value,
-                            Err(reason) => return Err(reason),
-                        }));
+                    StmtKind::Ret { value, .. } => {
+                        return Ok(Some(self.eval(value)?));
                     }
-                    Stmt::Trap { .. } => return Ok(None),
-                    Stmt::ExceptionReturn { .. } => return Err("an exception return"),
-                    Stmt::Machine {
+                    StmtKind::Trap => return Ok(None),
+                    StmtKind::ExceptionReturn => return Err("an exception return"),
+                    StmtKind::Machine {
                         instruction,
                         inputs,
                         outputs,
@@ -950,11 +887,9 @@ impl Machine<'_> {
                             Some(expanded) => expanded.iter().try_for_each(|stmt| self.plain(stmt)),
                             None => self.machine_statement(instruction, inputs, outputs),
                         };
-                        if let Err(reason) = ran {
-                            return Err(reason);
-                        }
+                        ran?;
                     }
-                    Stmt::Unsupported { .. } => return Err("unsupported instruction"),
+                    StmtKind::Unsupported { .. } => return Err("unsupported instruction"),
                 }
                 // A write to read-only data faults, as on the processor.
                 if self.faulted {
@@ -972,25 +907,16 @@ impl Machine<'_> {
     }
 
     fn plain(&mut self, stmt: &Stmt) -> Result<(), &'static str> {
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
-                let value = match self.eval(value) {
-                    Ok(value) => value,
-                    Err(reason) => return Err(reason),
-                };
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
+                let value = self.eval(value)?;
                 self.assign(*dest, value);
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
-                let addr = match self.eval(addr) {
-                    Ok(value) => value,
-                    Err(reason) => return Err(reason),
-                };
-                let value = match self.eval(value) {
-                    Ok(value) => value,
-                    Err(reason) => return Err(reason),
-                };
+                let addr = self.eval(addr)?;
+                let value = self.eval(value)?;
                 self.store(addr, value, *width);
             }
             _ => return Err("not an assignment or a store"),
@@ -998,7 +924,7 @@ impl Machine<'_> {
         Ok(())
     }
 
-    /// Runs a machine instruction: an acquire load, an atomic memory operation,
+    /// Runs a machine instruction: an atomic memory operation,
     /// or one whose outputs the machine source supplied by the caller computes.
     fn machine_statement(
         &mut self,
@@ -1015,27 +941,17 @@ impl Machine<'_> {
         ) {
             return Err("exclusive access requires an external memory monitor");
         }
-        if let vlk_ir::ir::MachineInstruction::ArmLoadAcquire { width } = instruction {
-            let Some(input) = inputs.first() else {
-                return Err("missing acquire-load address");
-            };
-            let address = match self.eval(input) {
-                Ok(address) => address,
-                Err(reason) => return Err(reason),
-            };
-            let value = self.load(address, *width);
-            for output in outputs {
-                self.assign(*output, value);
-            }
+        if matches!(
+            instruction,
+            vlk_ir::ir::MachineInstruction::Fence(_)
+                | vlk_ir::ir::MachineInstruction::X86Fence { .. }
+        ) {
             return Ok(());
         }
         if let vlk_ir::ir::MachineInstruction::Atomic { op, width, .. } = instruction {
             let mut args = Vec::new();
             for input in inputs {
-                match self.eval(input) {
-                    Ok(value) => args.push(value),
-                    Err(reason) => return Err(reason),
-                }
+                args.push(self.eval(input)?);
             }
             if outputs.len() == 2 {
                 let half = *width / 2;
@@ -1068,15 +984,9 @@ impl Machine<'_> {
         };
         let mut arguments = Vec::new();
         for input in inputs {
-            match self.eval(input) {
-                Ok(value) => arguments.push(value),
-                Err(reason) => return Err(reason),
-            }
+            arguments.push(self.eval(input)?);
         }
-        let mut values = match source(*instruction, &arguments) {
-            Ok(values) => values,
-            Err(reason) => return Err(reason),
-        };
+        let mut values = source(*instruction, &arguments)?;
         if values.len() != outputs.len() {
             return Err("invalid machine-state output count");
         }
@@ -1127,23 +1037,19 @@ mod tests {
             FunctionIr::single_block(
                 vlk_base::target::Isa::X86_64,
                 vec![
-                    Stmt::Machine {
-                        at: None,
-                        instruction: MachineInstruction::Atomic {
+                    Stmt::machine(
+                        MachineInstruction::Atomic {
                             op: AtomicOp::CompareExchange,
                             width: 4,
                             ordering: Ordering::SeqCst,
                         },
-                        inputs: vec![Expr::Const(0x5000), Expr::Const(9), Expr::Const(expected)],
-                        outputs: vec![RegRef {
+                        vec![Expr::Const(0x5000), Expr::Const(9), Expr::Const(expected)],
+                        vec![RegRef {
                             index: 0,
                             width: 64,
                         }],
-                    },
-                    Stmt::Ret {
-                        at: None,
-                        value: Expr::reg(0, 64),
-                    },
+                    ),
+                    Stmt::ret(Expr::reg(0, 64)),
                 ],
             )
         };
@@ -1178,10 +1084,7 @@ mod tests {
     fn a_declared_narrow_argument_enters_extended() {
         let mut ir = FunctionIr::single_block(
             vlk_base::target::Isa::RiscV64,
-            vec![Stmt::Ret {
-                at: None,
-                value: Expr::reg(1, 64),
-            }],
+            vec![Stmt::ret(Expr::reg(1, 64))],
         );
         let raw = 0x1234_5678_8000_0000;
         assert_eq!(returned(&ir, &[(1, raw)]), raw);
@@ -1193,31 +1096,22 @@ mod tests {
     /// callee's result may be anything.
     #[test]
     fn a_declared_narrow_result_arrives_extended() {
-        let call = |target| Stmt::Call {
-            kind: CallKind::Invoke,
-            target: Some(target),
-            through: None,
-            convention: CallingConvention::Lp64,
-            args: Some(Vec::new()),
-            floats_named: false,
-            outputs: vec![vlk_ir::ir::CallOutput {
-                register: 0,
-                dest: RegRef {
-                    index: 0,
-                    width: 64,
-                },
-            }],
-            clobbers: None,
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
+        let call = |target| Stmt {
             at: None,
+            kind: StmtKind::Call(ir::Call {
+                target: Some(target),
+                args: Some(Vec::new()),
+                outputs: vec![vlk_ir::ir::CallOutput {
+                    register: 0,
+                    dest: RegRef {
+                        index: 0,
+                        width: 64,
+                    },
+                }],
+                ..ir::Call::new(CallKind::Invoke, CallingConvention::Lp64)
+            }),
         };
-        let ret = Stmt::Ret {
-            at: None,
-            value: Expr::reg(0, 64),
-        };
+        let ret = Stmt::ret(Expr::reg(0, 64));
         let extended = |value: u64| value == WORD.apply(value);
         let mut ir = FunctionIr::single_block(
             vlk_base::target::Isa::RiscV64,
@@ -1237,20 +1131,12 @@ mod tests {
             let ir = FunctionIr::single_block(
                 isa,
                 vec![
-                    Stmt::Store {
-                        at: None,
-                        addr: Expr::Const(0xffff_fffe),
-                        value: Expr::Const(0x1122_3344),
-                        width: 4,
-                    },
-                    Stmt::Ret {
-                        at: None,
-                        value: Expr::Load {
-                            addr: Box::new(Expr::Const(0)),
-                            width: 2,
-                            signed: false,
-                        },
-                    },
+                    Stmt::store(Expr::Const(0xffff_fffe), Expr::Const(0x1122_3344), 4),
+                    Stmt::ret(Expr::Load {
+                        addr: Box::new(Expr::Const(0)),
+                        width: 2,
+                        signed: false,
+                    }),
                 ],
             );
             let setup = Setup {

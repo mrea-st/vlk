@@ -1,8 +1,10 @@
+mod build;
 mod print;
 #[cfg(kani)]
 mod proofs;
 mod registers;
 
+pub use build::Origin;
 pub use print::*;
 pub use registers::{
     EXCEPTION, EXCHANGE, FLAG_CARRIED, FLAG_OPERANDS, PARAMETER_BASE, SELECTOR,
@@ -12,6 +14,7 @@ pub use registers::{
 
 pub mod cfg;
 pub mod def_use;
+pub mod frame;
 pub mod memory;
 pub mod semantics;
 pub mod va_list;
@@ -38,18 +41,10 @@ impl ResultExtensions {
     /// How `stmt`, a call, leaves its primary result.
     #[must_use]
     pub fn of(&self, stmt: &Stmt) -> Option<Extension> {
-        match stmt {
-            Stmt::Call {
-                target: Some(target),
-                through: None,
-                ..
-            } => self.callees.get(target).copied(),
-            Stmt::Call {
-                target: None,
-                through: Some(_),
-                at: Some(at),
-                ..
-            } => self.sites.get(at).copied(),
+        let call = stmt.call()?;
+        match (call.target, &call.through) {
+            (Some(target), None) => self.callees.get(&target).copied(),
+            (None, Some(_)) => self.sites.get(&stmt.at?).copied(),
             _ => None,
         }
     }
@@ -153,6 +148,24 @@ impl Cond {
             Cond::Gt => Cond::Le,
             Cond::Le => Cond::Gt,
         }
+    }
+
+    /// The predicate that holds of the operands exchanged (`a < b` is
+    /// `b > a`), or `None` for one of a single result's flags.
+    #[must_use]
+    pub fn swap(self) -> Option<Cond> {
+        Some(match self {
+            Cond::Eq | Cond::Ne => self,
+            Cond::Cc => Cond::Hi,
+            Cond::Hi => Cond::Cc,
+            Cond::Cs => Cond::Ls,
+            Cond::Ls => Cond::Cs,
+            Cond::Lt => Cond::Gt,
+            Cond::Gt => Cond::Lt,
+            Cond::Ge => Cond::Le,
+            Cond::Le => Cond::Ge,
+            Cond::Mi | Cond::Pl | Cond::Vs | Cond::Vc => return None,
+        })
     }
 
     #[must_use]
@@ -289,6 +302,7 @@ pub enum AesRound {
     Decrypt,
     DecryptLast,
     MixColumns,
+    InverseMixColumns,
 }
 
 /// An operation on each pair of lanes of two vectors' halves.
@@ -317,6 +331,8 @@ pub enum LaneOp {
     /// Signed low byte of each second-source lane: left if positive,
     /// logical right if negative; shifts beyond the lane produce zero.
     ShiftVariableUnsigned,
+    /// The same, but arithmetic right, which fills the lane with its sign.
+    ShiftVariableSigned,
     /// Sums and differences held at the lane's limits instead of wrapping.
     AddSaturatingSigned,
     AddSaturatingUnsigned,
@@ -347,6 +363,14 @@ pub enum Operation {
     FloatAbs(Precision),
     /// `a * b + c`, rounded once.
     FloatMulAdd(Precision),
+    /// The smaller of two floats, or the `larger`; of two zeros the negative one is
+    /// the smaller. A NaN gives the NaN a sum of the two does, but with `numbers` a
+    /// quiet one gives the other operand.
+    FloatExtreme {
+        precision: Precision,
+        larger: bool,
+        numbers: bool,
+    },
     /// One when the comparison holds and zero otherwise; a NaN makes the
     /// ordered comparisons false and `FloatUnordered` true.
     FloatEqual(Precision),
@@ -433,6 +457,12 @@ pub enum Operation {
         castagnoli: bool,
         bits: u8,
     },
+    /// The bits of the first argument at the ones of the second, gathered at
+    /// the low end in their order.
+    GatherBits,
+    /// The low bits of the first argument spread, in their order, over the
+    /// ones of the second.
+    ScatterBits,
     /// Counts over the low `bits`; a zero value counts `bits`.
     CountLeadingZeros(u8),
     CountTrailingZeros(u8),
@@ -449,6 +479,12 @@ pub enum Operation {
     /// of 64 bits, lowest first.
     Permute {
         bits: u8,
+        tables: u8,
+    },
+    /// For each byte of the first argument the byte it numbers of the table the arguments
+    /// after the second hold, `tables` halves of 64 bits, lowest first; one past the table
+    /// gives the byte at the same place of the second argument.
+    Lookup {
         tables: u8,
     },
     /// Each byte of the first argument multiplied, as a vector over GF(2),
@@ -520,6 +556,7 @@ impl Operation {
             | Operation::FloatAbs(p)
             | Operation::FloatRound(p, _)
             | Operation::FloatMulAdd(p)
+            | Operation::FloatExtreme { precision: p, .. }
             | Operation::IntToFloat { to: p, .. }
             | Operation::FloatConvert { to: p, .. }
             | Operation::RoundExtended(p)
@@ -540,6 +577,7 @@ impl Operation {
             | Operation::FloatAbs(p)
             | Operation::FloatRound(p, _)
             | Operation::FloatMulAdd(p)
+            | Operation::FloatExtreme { precision: p, .. }
             | Operation::FloatEqual(p)
             | Operation::FloatLess(p)
             | Operation::FloatLessEqual(p)
@@ -578,6 +616,7 @@ impl Operation {
             | Operation::FloatQuiet(_)
             | Operation::ReciprocalEstimate { .. } => 1,
             Operation::Permute { tables, .. } => 1 + usize::from(tables),
+            Operation::Lookup { tables } => 2 + usize::from(tables),
             Operation::LongDouble(words) => usize::from(words),
             Operation::Compress { parts, .. } => 2 + usize::from(parts),
             Operation::Undefined => 0,
@@ -638,12 +677,29 @@ impl Expr {
             op.arity(),
             "operation operands must match its arity"
         );
+        // Comparing or subtracting a value's lanes with themselves, as `pcmpeqd x, x`
+        // does to set every bit, reads nothing of them.
+        if let (Operation::Lanes(lane, _), [a, b]) = (op, args.as_slice())
+            && a == b
+            && !visit::reads_memory(a)
+            && !visit::faults(a)
+        {
+            match lane {
+                LaneOp::Equal | LaneOp::GreaterEqualSigned | LaneOp::GreaterEqualUnsigned => {
+                    return Expr::Const(u64::MAX);
+                }
+                LaneOp::Sub | LaneOp::GreaterSigned | LaneOp::GreaterUnsigned => {
+                    return Expr::Const(0);
+                }
+                _ => {}
+            }
+        }
         Expr::Apply { op, args }
     }
 
     #[must_use]
     pub fn constant(value: u64) -> Self {
-        Expr::Const(value)
+        Expr::number(value)
     }
 
     #[must_use]
@@ -809,23 +865,90 @@ pub fn fallback_call_outputs(
         .collect()
 }
 
-/// Named apart so that reading one back keeps no borrow of the bytes read.
-type Mnemonic = &'static str;
+/// The operation of a RISC-V float instruction that rounds as it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RoundedOperation {
+    Add(Precision),
+    Subtract(Precision),
+    Multiply(Precision),
+    Divide(Precision),
+    SquareRoot(Precision),
+    /// `a * b + c`.
+    MultiplyAdd(Precision),
+    /// `a * b - c`.
+    MultiplySubtract(Precision),
+    /// `c - a * b`.
+    NegatedMultiplySubtract(Precision),
+    /// `-(a * b) - c`.
+    NegatedMultiplyAdd(Precision),
+    /// A double to a single.
+    Narrow,
+    /// An integer of 32 bits (`word`) or 64 to a float.
+    FromInteger {
+        to: Precision,
+        word: bool,
+        signed: bool,
+    },
+}
 
-/// A mnemonic read back as the one string kept for it, as the lifter names each
-/// with a single string; the mnemonics are few.
-fn interned<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<Mnemonic, D::Error> {
-    static KNOWN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-    let text = <String as serde::Deserialize>::deserialize(deserializer)?;
-    let mut known = KNOWN.lock().expect("mnemonic lock");
-    if let Some(found) = known.iter().find(|known| **known == text) {
-        return Ok(found);
+impl RoundedOperation {
+    #[must_use]
+    pub fn result(self) -> Precision {
+        match self {
+            Self::Add(precision)
+            | Self::Subtract(precision)
+            | Self::Multiply(precision)
+            | Self::Divide(precision)
+            | Self::SquareRoot(precision)
+            | Self::MultiplyAdd(precision)
+            | Self::MultiplySubtract(precision)
+            | Self::NegatedMultiplySubtract(precision)
+            | Self::NegatedMultiplyAdd(precision)
+            | Self::FromInteger { to: precision, .. } => precision,
+            Self::Narrow => Precision::Single,
+        }
     }
-    let kept: &'static str = Box::leak(text.into_boxed_str());
-    known.push(kept);
-    Ok(kept)
+
+    /// The precision of the operands, or `None` for an integer.
+    #[must_use]
+    pub fn operands(self) -> Option<Precision> {
+        match self {
+            Self::FromInteger { .. } => None,
+            Self::Narrow => Some(Precision::Double),
+            other => Some(other.result()),
+        }
+    }
+
+    #[must_use]
+    pub fn mnemonic(self) -> String {
+        let name = match self {
+            Self::Add(_) => "fadd",
+            Self::Subtract(_) => "fsub",
+            Self::Multiply(_) => "fmul",
+            Self::Divide(_) => "fdiv",
+            Self::SquareRoot(_) => "fsqrt",
+            Self::MultiplyAdd(_) => "fmadd",
+            Self::MultiplySubtract(_) => "fmsub",
+            Self::NegatedMultiplySubtract(_) => "fnmsub",
+            Self::NegatedMultiplyAdd(_) => "fnmadd",
+            Self::Narrow | Self::FromInteger { .. } => "fcvt",
+        };
+        let from = match self {
+            Self::Narrow => ".d",
+            Self::FromInteger { word, signed, .. } => match (word, signed) {
+                (true, true) => ".w",
+                (true, false) => ".wu",
+                (false, true) => ".l",
+                (false, false) => ".lu",
+            },
+            _ => "",
+        };
+        let precision = match self.result() {
+            Precision::Single => "s",
+            Precision::Double => "d",
+        };
+        format!("{name}.{precision}{from}")
+    }
 }
 
 /// A machine operation the IR keeps whole, with inputs and outputs,
@@ -850,8 +973,7 @@ pub enum MachineInstruction {
     /// away), not as the IR's arithmetic does. The inputs are the bits of
     /// its operands, in order, and the output the bits of its result.
     RiscvRounded {
-        #[serde(deserialize_with = "interned")]
-        mnemonic: Mnemonic,
+        operation: RoundedOperation,
         mode: u8,
     },
     /// The x87 status or control word read into the output. The status word's
@@ -859,14 +981,17 @@ pub enum MachineInstruction {
     X87Word { status: bool },
     /// `AArch64` DMB (0), DSB (1), or ISB (2), with its domain/type option.
     ArmBarrier { kind: u8, option: u8 },
+    /// Orders the memory accesses before it and after it for other threads.
+    Fence(Ordering),
+    /// `sfence`, which orders stores that bypass the caches, or `lfence`, which
+    /// holds back later instructions until earlier ones are done.
+    X86Fence { stores: bool },
     /// DC ZVA: zero the cache block containing the input address.
     ArmCacheZero,
     /// PACGA: the generic authentication code of the first input under the
     /// second as modifier, in the output's upper 32 bits. The key is
     /// processor state the IR does not hold.
     ArmPacGeneric,
-    /// `RCpc` acquire load: address input, zero-extended value output.
-    ArmLoadAcquire { width: u8 },
     /// Exclusive-monitor memory access. Loads return one or two values;
     /// stores take address and values, and return the architectural status.
     ArmExclusive {
@@ -900,6 +1025,57 @@ pub enum MachineInstruction {
     VaStart(va_list::Start),
     /// `va_arg`, as [`va_list::Arg`] describes its input and output.
     VaArg(va_list::Arg),
+}
+
+/// The memory a machine instruction accesses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineAccess {
+    None,
+    /// So many bytes from the address that is its first input.
+    Bytes(u8),
+    Unknown,
+}
+
+impl MachineInstruction {
+    #[must_use]
+    pub fn access(&self) -> MachineAccess {
+        match self {
+            Self::Atomic { width, .. } => MachineAccess::Bytes(*width),
+            Self::ArmExclusive { width, pair, .. } => {
+                MachineAccess::Bytes(width.saturating_mul(if *pair { 2 } else { 1 }))
+            }
+            Self::ArmCacheZero | Self::VaStart(_) | Self::VaArg(_) => MachineAccess::Unknown,
+            Self::ArmSystem { .. }
+            | Self::RiscvCsr { .. }
+            | Self::MipsFloatControl { .. }
+            | Self::ArmFloatStatus { .. }
+            | Self::RiscvRounded { .. }
+            | Self::X87Word { .. }
+            | Self::ArmBarrier { .. }
+            | Self::Fence(_)
+            | Self::X86Fence { .. }
+            | Self::ArmPacGeneric
+            | Self::Cpuid
+            | Self::Xgetbv
+            | Self::Rdtsc
+            | Self::Rdtscp
+            | Self::ReadFlags
+            | Self::WriteFlags => MachineAccess::None,
+        }
+    }
+
+    /// Whether it reads or writes the state float operations round by and
+    /// leave their exceptions in.
+    #[must_use]
+    pub fn uses_float_environment(self) -> bool {
+        matches!(
+            self,
+            Self::ArmSystem { .. }
+                | Self::RiscvCsr { .. }
+                | Self::MipsFloatControl { .. }
+                | Self::ArmFloatStatus { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -997,328 +1173,315 @@ impl Ordering {
     }
 }
 
+/// A statement, and the instruction that performs it, when known.
 #[derive(Debug, Clone, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum Stmt {
+pub struct Stmt {
+    pub at: Option<u64>,
+    pub kind: StmtKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum StmtKind {
     /// An indivisible machine operation. Outputs are simultaneous writes.
     Machine {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
         instruction: MachineInstruction,
         inputs: Vec<Expr>,
         outputs: Vec<RegRef>,
     },
     Assign {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
         dest: RegRef,
         value: Expr,
     },
     Store {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
         addr: Expr,
         value: Expr,
         width: u8,
     },
     Brif {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
         cond: Cond,
         lhs: Expr,
         rhs: Expr,
         target: u64,
     },
+    /// A branch on flags the code before it does not decide.
     BrifFlags {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
         cond: Cond,
         target: u64,
     },
     Br {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
-        target: Option<u64>,
+        target: u64,
     },
     BrIndirect {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
         target: Expr,
     },
     Switch {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
         index: Expr,
         cases: Vec<(i64, u64)>,
         default: Option<u64>,
+        /// Whether the program may have more cases than these, as where the
+        /// end of its table is estimated.
+        open: bool,
     },
-    Call {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
-        kind: CallKind,
-        target: Option<u64>,
-        /// The address an indirect call computes, when `target` is unknown.
-        through: Option<Expr>,
-        convention: Convention,
-        /// The arguments, when the number the callee takes is known; else the
-        /// call reads every argument register of its convention.
-        args: Option<Vec<Expr>>,
-        /// `args` lists the floating-point arguments too, so the call reads no
-        /// other floating-point register. They come after the integer ones,
-        /// or, in a call of a declared function under a convention that
-        /// splits wide arguments, where the declaration has them.
-        floats_named: bool,
-        outputs: Vec<CallOutput>,
-        /// The registers the callee may leave changed, when its summary
-        /// knows them; else the call changes those its convention lets it.
-        clobbers: Option<Registers>,
-        /// The table the machine code loads the callee's address from,
-        /// when it is one: for a call with `target` known, the indirect
-        /// call it was; for one still through a pointer, the slot it reads.
-        via: Option<Box<Via>>,
-        /// The bytes of arguments pushed for the call that unwinding into a
-        /// landing pad takes off the stack: the pad starts with the stack
-        /// pointer this far above where it was at the call.
-        pushed_args: u64,
-        /// How far below where it stands at the call the stack pointer was
-        /// when the call was made, where a pass has stopped moving it for the
-        /// frame: the callee writes only below there.
-        stack_depth: u64,
-        /// The bytes of arguments and results Go's function table gives a
-        /// callee of its assembly ABI, all of which it may write.
-        argument_bytes: Option<u32>,
-    },
+    Call(Call),
     Ret {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
         value: Expr,
     },
-    /// An instruction the lifter does not model, and the registers it may
-    /// write, when known; otherwise it may write any machine register.
+    /// An instruction the lifter does not model.
     Unsupported {
-        /// The instruction that performs this effect, when known.
-        at: Option<u64>,
         text: String,
+        /// The registers it may write, when known; otherwise it may write any machine
+        /// register.
         writes: Option<Vec<u16>>,
+        /// Whether it is modelled but for flags the code before it does not decide.
+        wants_flags: bool,
     },
     /// A trap the CPU cannot return from (`int3`, `ud2`, `brk`).
-    Trap { at: Option<u64> },
+    Trap,
     /// A return from an exception (`eret`): control goes on where the
     /// exception was taken, from the state it saved, and never comes back
     /// to the code after it or reaches the function's caller.
-    ExceptionReturn { at: Option<u64> },
+    ExceptionReturn,
 }
 
-impl Stmt {
-    pub fn with_origin(mut self, address: Option<u64>) -> Self {
-        self.set_origin(address);
-        self
+#[derive(Debug, Clone, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Call {
+    pub kind: CallKind,
+    pub target: Option<u64>,
+    /// The address an indirect call computes, when `target` is unknown.
+    pub through: Option<Expr>,
+    pub convention: Convention,
+    /// The arguments, when the number the callee takes is known; else the
+    /// call reads every argument register of its convention.
+    pub args: Option<Vec<Expr>>,
+    /// `args` lists the floating-point arguments too, so the call reads no
+    /// other floating-point register. They come after the integer ones,
+    /// or, in a call of a declared function under a convention that
+    /// splits wide arguments, where the declaration has them.
+    pub floats_named: bool,
+    pub outputs: Vec<CallOutput>,
+    /// The registers the callee may leave changed, when its summary
+    /// knows them; else the call changes those its convention lets it.
+    pub clobbers: Option<Registers>,
+    /// The table the machine code loads the callee's address from,
+    /// when it is one: for a call with `target` known, the indirect
+    /// call it was; for one still through a pointer, the slot it reads.
+    pub via: Option<Box<Via>>,
+    /// The bytes of arguments pushed for the call that unwinding into a
+    /// landing pad takes off the stack: the pad starts with the stack
+    /// pointer this far above where it was at the call.
+    pub pushed_args: u64,
+    /// How far below where it stands at the call the stack pointer was
+    /// when the call was made, where a pass has stopped moving it for the
+    /// frame: the callee writes only below there.
+    pub stack_depth: u64,
+    /// The bytes of arguments and results Go's function table gives a
+    /// callee of its assembly ABI, all of which it may write.
+    pub argument_bytes: Option<u32>,
+}
+
+impl Call {
+    /// The result in the first result register.
+    #[must_use]
+    pub fn primary_output(&self) -> Option<&CallOutput> {
+        let primary = self.convention.results().first()?;
+        self.outputs
+            .iter()
+            .find(|output| output.register == *primary)
     }
 
     #[must_use]
-    #[inline]
+    pub fn preserved_output_sources(&self) -> Vec<(usize, u16)> {
+        self.outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, output)| {
+                !self
+                    .convention
+                    .clobbers_register(self.clobbers, output.register)
+            })
+            .map(|(index, output)| (index, output.register))
+            .collect()
+    }
+
+    /// The registers the call reads that `args` does not name.
+    #[must_use]
+    pub fn unnamed_reads(&self) -> Vec<u16> {
+        let mut addressing = rustc_hash::FxHashSet::default();
+        if let Some(through) = &self.through {
+            visit::collect_reads(through, &mut addressing);
+        }
+        if self.args.is_none() {
+            return self
+                .convention
+                .call_reads_through(&addressing, self.floats_named);
+        }
+        // The register a call goes through holds the callee's address,
+        // not an argument the convention reads unnamed.
+        self.convention
+            .unnamed_reads(self.floats_named)
+            .into_iter()
+            .filter(|register| {
+                !addressing.contains(register) || !self.convention.call_extra().contains(register)
+            })
+            .collect()
+    }
+}
+
+impl From<StmtKind> for Stmt {
+    fn from(kind: StmtKind) -> Self {
+        Self { at: None, kind }
+    }
+}
+
+impl From<Call> for Stmt {
+    fn from(call: Call) -> Self {
+        StmtKind::Call(call).into()
+    }
+}
+
+impl Stmt {
+    #[must_use]
+    pub fn with_origin(self, at: Option<u64>) -> Self {
+        Self { at, ..self }
+    }
+
+    #[must_use]
     pub fn origin(&self) -> Option<u64> {
-        match self {
-            Self::Assign { at, .. }
-            | Self::Store { at, .. }
-            | Self::Call { at, .. }
-            | Self::Brif { at, .. }
-            | Self::BrifFlags { at, .. }
-            | Self::Br { at, .. }
-            | Self::BrIndirect { at, .. }
-            | Self::Switch { at, .. }
-            | Self::Ret { at, .. }
-            | Self::Machine { at, .. }
-            | Self::Unsupported { at, .. }
-            | Self::Trap { at }
-            | Self::ExceptionReturn { at } => *at,
+        self.at
+    }
+
+    pub fn set_origin(&mut self, at: Option<u64>) {
+        self.at = at;
+    }
+
+    #[must_use]
+    pub fn call(&self) -> Option<&Call> {
+        match &self.kind {
+            StmtKind::Call(call) => Some(call),
+            _ => None,
         }
     }
 
-    #[inline]
-    pub fn set_origin(&mut self, address: Option<u64>) {
-        match self {
-            Self::Assign { at, .. }
-            | Self::Store { at, .. }
-            | Self::Call { at, .. }
-            | Self::Brif { at, .. }
-            | Self::BrifFlags { at, .. }
-            | Self::Br { at, .. }
-            | Self::BrIndirect { at, .. }
-            | Self::Switch { at, .. }
-            | Self::Ret { at, .. }
-            | Self::Machine { at, .. }
-            | Self::Unsupported { at, .. }
-            | Self::Trap { at }
-            | Self::ExceptionReturn { at } => *at = address,
+    pub fn call_mut(&mut self) -> Option<&mut Call> {
+        match &mut self.kind {
+            StmtKind::Call(call) => Some(call),
+            _ => None,
         }
     }
 
     #[must_use]
     pub fn call_outputs(&self) -> &[CallOutput] {
-        match self {
-            Stmt::Call { outputs, .. } => outputs,
-            _ => &[],
-        }
+        self.call().map_or(&[], |call| &call.outputs)
     }
 
     pub fn call_outputs_mut(&mut self) -> &mut [CallOutput] {
-        match self {
-            Stmt::Call { outputs, .. } => outputs,
-            _ => &mut [],
-        }
+        self.call_mut().map_or(&mut [], |call| &mut call.outputs)
     }
 
     #[must_use]
     pub fn primary_call_output(&self) -> Option<&CallOutput> {
-        let Stmt::Call {
-            convention,
-            outputs,
-            ..
-        } = self
-        else {
-            return None;
-        };
-        let primary = convention.results().first()?;
-        outputs.iter().find(|output| output.register == *primary)
+        self.call().and_then(Call::primary_output)
     }
 
     #[must_use]
     pub fn preserved_output_sources(&self) -> Vec<(usize, u16)> {
-        let Stmt::Call {
-            outputs,
-            convention,
-            clobbers,
-            ..
-        } = self
-        else {
-            return Vec::new();
-        };
-        outputs
-            .iter()
-            .enumerate()
-            .filter(|(_, output)| !convention.clobbers_register(*clobbers, output.register))
-            .map(|(index, output)| (index, output.register))
-            .collect()
+        self.call()
+            .map(Call::preserved_output_sources)
+            .unwrap_or_default()
     }
 
     #[must_use]
     pub fn call_clobbers(&self) -> Vec<u16> {
-        match self {
-            Stmt::Call {
-                convention,
-                clobbers,
-                ..
-            } => convention.clobbered_by(*clobbers),
-            _ => Vec::new(),
-        }
+        self.call()
+            .map(|call| call.convention.clobbered_by(call.clobbers))
+            .unwrap_or_default()
     }
 
     #[must_use]
     pub fn unnamed_call_reads(&self) -> Vec<u16> {
-        match self {
-            // The register a call goes through holds the callee's address,
-            // not an argument the convention reads unnamed.
-            Stmt::Call {
-                convention,
-                args: Some(_),
-                floats_named,
-                through,
-                ..
-            } => {
-                let mut addressing = rustc_hash::FxHashSet::default();
-                if let Some(through) = through {
-                    crate::ir::visit::collect_reads(through, &mut addressing);
-                }
-                convention
-                    .unnamed_reads(*floats_named)
-                    .into_iter()
-                    .filter(|register| {
-                        !addressing.contains(register)
-                            || !convention.call_extra().contains(register)
-                    })
-                    .collect()
-            }
-            Stmt::Call {
-                convention,
-                through,
-                floats_named,
-                ..
-            } => {
-                let mut addressing = rustc_hash::FxHashSet::default();
-                if let Some(through) = through {
-                    visit::collect_reads(through, &mut addressing);
-                }
-                convention.call_reads_through(&addressing, *floats_named)
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    pub fn unsupported(text: impl Into<String>) -> Self {
-        Stmt::Unsupported {
-            at: None,
-            text: text.into(),
-            writes: None,
-        }
+        self.call().map(Call::unnamed_reads).unwrap_or_default()
     }
 
     /// The expressions the statement evaluates, in order.
     pub fn operands(&self) -> impl IntoIterator<Item = &Expr> {
-        let (named, listed): ([Option<&Expr>; 2], &[Expr]) = match self {
-            Stmt::Machine { inputs, .. } => ([None, None], inputs),
-            Stmt::Assign { value, .. }
-            | Stmt::Ret { value, .. }
-            | Stmt::BrIndirect { target: value, .. }
-            | Stmt::Switch { index: value, .. } => ([Some(value), None], &[]),
-            Stmt::Store {
+        let (named, listed): ([Option<&Expr>; 2], &[Expr]) = match &self.kind {
+            StmtKind::Machine { inputs, .. } => ([None, None], inputs),
+            StmtKind::Assign { value, .. }
+            | StmtKind::Ret { value }
+            | StmtKind::BrIndirect { target: value }
+            | StmtKind::Switch { index: value, .. } => ([Some(value), None], &[]),
+            StmtKind::Store {
                 addr: first,
                 value: second,
                 ..
             }
-            | Stmt::Brif {
+            | StmtKind::Brif {
                 lhs: first,
                 rhs: second,
                 ..
             } => ([Some(first), Some(second)], &[]),
-            Stmt::Call { through, args, .. } => (
-                [through.as_ref(), None],
-                args.as_deref().unwrap_or_default(),
+            StmtKind::Call(call) => (
+                [call.through.as_ref(), None],
+                call.args.as_deref().unwrap_or_default(),
             ),
-            Stmt::BrifFlags { .. }
-            | Stmt::Br { .. }
-            | Stmt::Unsupported { .. }
-            | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. } => ([None, None], &[]),
+            StmtKind::BrifFlags { .. }
+            | StmtKind::Br { .. }
+            | StmtKind::Unsupported { .. }
+            | StmtKind::Trap
+            | StmtKind::ExceptionReturn => ([None, None], &[]),
         };
         named.into_iter().flatten().chain(listed)
     }
 
+    /// The addresses the statement may jump to.
+    pub fn targets(&self) -> impl Iterator<Item = &u64> {
+        let (named, cases): (_, &[(i64, u64)]) = match &self.kind {
+            StmtKind::Br { target }
+            | StmtKind::Brif { target, .. }
+            | StmtKind::BrifFlags { target, .. } => (Some(target), &[]),
+            StmtKind::Switch { cases, default, .. } => (default.as_ref(), cases),
+            _ => (None, &[]),
+        };
+        cases.iter().map(|(_, target)| target).chain(named)
+    }
+
+    pub fn targets_mut(&mut self) -> impl Iterator<Item = &mut u64> {
+        let (named, cases): (_, &mut [(i64, u64)]) = match &mut self.kind {
+            StmtKind::Br { target }
+            | StmtKind::Brif { target, .. }
+            | StmtKind::BrifFlags { target, .. } => (Some(target), &mut []),
+            StmtKind::Switch { cases, default, .. } => (default.as_mut(), cases),
+            _ => (None, &mut []),
+        };
+        cases.iter_mut().map(|(_, target)| target).chain(named)
+    }
+
     pub fn operands_mut(&mut self) -> impl IntoIterator<Item = &mut Expr> {
-        let (named, listed): ([Option<&mut Expr>; 2], &mut [Expr]) = match self {
-            Stmt::Machine { inputs, .. } => ([None, None], inputs),
-            Stmt::Assign { value, .. }
-            | Stmt::Ret { value, .. }
-            | Stmt::BrIndirect { target: value, .. }
-            | Stmt::Switch { index: value, .. } => ([Some(value), None], &mut []),
-            Stmt::Store {
+        let (named, listed): ([Option<&mut Expr>; 2], &mut [Expr]) = match &mut self.kind {
+            StmtKind::Machine { inputs, .. } => ([None, None], inputs),
+            StmtKind::Assign { value, .. }
+            | StmtKind::Ret { value }
+            | StmtKind::BrIndirect { target: value }
+            | StmtKind::Switch { index: value, .. } => ([Some(value), None], &mut []),
+            StmtKind::Store {
                 addr: first,
                 value: second,
                 ..
             }
-            | Stmt::Brif {
+            | StmtKind::Brif {
                 lhs: first,
                 rhs: second,
                 ..
             } => ([Some(first), Some(second)], &mut []),
-            Stmt::Call { through, args, .. } => (
-                [through.as_mut(), None],
-                args.as_deref_mut().unwrap_or_default(),
+            StmtKind::Call(call) => (
+                [call.through.as_mut(), None],
+                call.args.as_deref_mut().unwrap_or_default(),
             ),
-            Stmt::BrifFlags { .. }
-            | Stmt::Br { .. }
-            | Stmt::Unsupported { .. }
-            | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. } => ([None, None], &mut []),
+            StmtKind::BrifFlags { .. }
+            | StmtKind::Br { .. }
+            | StmtKind::Unsupported { .. }
+            | StmtKind::Trap
+            | StmtKind::ExceptionReturn => ([None, None], &mut []),
         };
         named.into_iter().flatten().chain(listed)
     }
@@ -1437,8 +1600,8 @@ pub struct FunctionIr {
     /// The parameters that the functions called directly take as 64-bit
     /// integers, by function and position.
     pub wide_parameters: std::collections::BTreeSet<(u64, usize)>,
-    /// The declarations of functions called directly on 32-bit ARM that
-    /// take or return a structure or union, whose words the calls pass.
+    /// The declarations of functions called directly that return a structure
+    /// or union, or on 32-bit ARM take one, whose words the calls pass.
     pub callee_composites: std::collections::BTreeMap<u64, DeclaredSignature>,
     pub big_endian: bool,
     pub float_abi: vlk_base::target::FloatAbi,
@@ -1473,6 +1636,9 @@ pub struct FunctionIr {
     /// The calls, by address, that may pass more arguments than is known, each with the
     /// positions of the parameters it hands on in floating-point registers.
     pub undecided_calls: std::collections::BTreeMap<u64, Vec<usize>>,
+    /// The positions of the arguments each call, by address, of a variadic
+    /// function of the program passes as doubles.
+    pub double_arguments: std::collections::BTreeMap<u64, Vec<usize>>,
     /// The types the prototypes of the library functions the body calls
     /// give the variables it passes them and those holding their results.
     pub value_types: std::collections::BTreeMap<u16, CType>,
@@ -1535,6 +1701,7 @@ impl FunctionIr {
             callee_floats: Default::default(),
             callee_float_bits: Default::default(),
             undecided_calls: Default::default(),
+            double_arguments: Default::default(),
             value_types: std::collections::BTreeMap::new(),
             variable_registers: std::collections::BTreeMap::new(),
             frame_objects: FrameObjects::default(),

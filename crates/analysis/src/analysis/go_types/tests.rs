@@ -10,8 +10,8 @@ fn runtime_pointer_summaries_preserve_all_return_bits() {
             .join("tests/fixtures")
             .join(fixture);
         let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
-        for function in program.image.functions.values() {
-            let Some(prototype) = runtime(&program.image, function.addr) else {
+        for function in program.image().functions.values() {
+            let Some(prototype) = runtime(&program, function.addr) else {
                 continue;
             };
             let summary = crate::analysis::summary::summary(&program, function.addr);
@@ -32,18 +32,15 @@ fn runtime_pointer_summaries_preserve_all_return_bits() {
 #[test]
 fn standalone_shape_requires_a_full_field_access() {
     for (offset, width, expected) in [(0, 8, true), (8, 8, true), (16, 8, false), (8, 4, false)] {
-        let stmt = Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(Expr::bin(
-                    vlk_ir::ir::BinOp::Add,
-                    Expr::reg(7, 64),
-                    Expr::Const(offset),
-                )),
-                width,
-                signed: false,
-            },
-            at: None,
-        };
+        let stmt = Stmt::ret(Expr::Load {
+            addr: Box::new(Expr::bin(
+                vlk_ir::ir::BinOp::Add,
+                Expr::reg(7, 64),
+                Expr::Const(offset),
+            )),
+            width,
+            signed: false,
+        });
         assert_eq!(shape_access(&stmt, 7, 16), expected);
         assert!(!shape_access(&stmt, 8, 16));
     }
@@ -77,39 +74,32 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Call {
-                kind: CallKind::Invoke,
-                target: Some(target),
-                through: None,
-                convention: Convention::GoAmd64,
-                args: Some(vec![Expr::Const(descriptor)]),
-                floats_named: true,
-                outputs: vec![CallOutput {
-                    register: 0,
-                    dest: RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
-                }],
-                clobbers: Some([0].into_iter().collect()),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(target),
+                    args: Some(vec![Expr::Const(descriptor)]),
+                    floats_named: true,
+                    outputs: vec![CallOutput {
+                        register: 0,
+                        dest: RegRef {
+                            index: VARIABLE_BASE,
+                            width: 64,
+                        },
+                    }],
+                    clobbers: Some([0].into_iter().collect()),
+                    ..Call::new(CallKind::Invoke, Convention::GoAmd64)
+                }),
             },
-            Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::bin(
-                        vlk_ir::ir::BinOp::Add,
-                        Expr::reg(VARIABLE_BASE, 64),
-                        Expr::Const(member.offset as u64),
-                    )),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            },
+            Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::bin(
+                    vlk_ir::ir::BinOp::Add,
+                    Expr::reg(VARIABLE_BASE, 64),
+                    Expr::Const(member.offset as u64),
+                )),
+                width: 8,
+                signed: false,
+            }),
         ],
     );
     ir.name = Some("read_record".into());

@@ -10,12 +10,7 @@ fn slot(offset: i64) -> Expr {
 }
 
 fn store(offset: i64, value: Expr, width: u8) -> Stmt {
-    Stmt::Store {
-        addr: slot(offset),
-        value,
-        width,
-        at: None,
-    }
+    Stmt::store(slot(offset), value, width)
 }
 
 fn load(offset: i64, width: u8, signed: bool) -> Expr {
@@ -27,11 +22,7 @@ fn load(offset: i64, width: u8, signed: bool) -> Expr {
 }
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width }, value)
 }
 
 fn diamond(name: &str, width: u8, signed: bool) -> FunctionIr {
@@ -67,32 +58,25 @@ fn diamond(name: &str, width: u8, signed: bool) -> FunctionIr {
             bytes: 8,
             signed: false,
         },
-        vec![Stmt::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(b, 64),
-            rhs: Expr::Const(0),
-            target: 0x20,
+        vec![Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Eq,
+                lhs: Expr::reg(b, 64),
+                rhs: Expr::Const(0),
+                target: 0x20,
+            },
         }],
     );
     for start in [0x10, 0x20] {
         ir.blocks.push(Block {
             start,
-            stmts: vec![
-                store(-8, value.clone(), width),
-                Stmt::Br {
-                    target: Some(0x30),
-                    at: None,
-                },
-            ],
+            stmts: vec![store(-8, value.clone(), width), Stmt::branch(0x30)],
         });
     }
     ir.blocks.push(Block {
         start: 0x30,
-        stmts: vec![Stmt::Ret {
-            value: load(-8, width, signed),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(load(-8, width, signed))],
     });
     ir
 }
@@ -100,7 +84,7 @@ fn diamond(name: &str, width: u8, signed: bool) -> FunctionIr {
 fn forward(ir: &FunctionIr) -> FunctionIr {
     let mut optimized = ir.clone();
     vlk::passes::memory::forward_stored_values(&mut optimized);
-    vlk::passes::copies::copy_propagate_guarded(&mut optimized);
+    vlk::passes::copies::copy_propagate(&mut optimized);
     vlk::passes::simplify::simplify(&mut optimized);
     vlk::passes::dce::dce(&mut optimized);
     vlk::passes::frame_slots::settle(&mut optimized);
@@ -145,22 +129,14 @@ fn assert_forwarded(ir: &FunctionIr, expected: bool) {
     }
 }
 
-fn call() -> Stmt {
-    Stmt::Call {
-        kind: vlk::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::SysV,
-        args: None,
-        floats_named: false,
-        outputs: vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
-        at: None,
-    }
+fn unknown_call() -> Stmt {
+    call(
+        Convention::SysV,
+        Some(0x1000),
+        None,
+        vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
+        None,
+    )
 }
 
 #[test]
@@ -174,22 +150,14 @@ fn printed_frame_join_values_keep_uncertain_reads() {
     for block in &mut constant.blocks[1..3] {
         block.stmts[0] = store(-8, Expr::Const(1), 1);
     }
-    constant.blocks[3].stmts[0] = Stmt::Ret {
-        value: Expr::bin(BinOp::And, load(-8, 1, false), Expr::Const(1)),
-        at: None,
-    };
+    constant.blocks[3].stmts[0] =
+        Stmt::ret(Expr::bin(BinOp::And, load(-8, 1, false), Expr::Const(1)));
     let text = printed(&forward(&constant));
     assert!(text.contains("return 1;"), "{text}");
     let mut unreachable = base.clone();
     unreachable.blocks.push(Block {
         start: 0x40,
-        stmts: vec![
-            store(-8, Expr::Const(7), 8),
-            Stmt::Br {
-                target: Some(0x30),
-                at: None,
-            },
-        ],
+        stmts: vec![store(-8, Expr::Const(7), 8), Stmt::branch(0x30)],
     });
     assert_forwarded(&unreachable, true);
     for case in [
@@ -222,10 +190,7 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                 ir.blocks[1].stmts.remove(0);
             }
             "uninitialized_loop" => {
-                ir.blocks[1].stmts[1] = Stmt::Br {
-                    target: Some(0),
-                    at: None,
-                };
+                ir.blocks[1].stmts[1] = Stmt::branch(0);
                 ir.blocks[2].stmts.remove(0);
             }
             "partial" => ir.blocks[1].stmts[0] = store(-8, Expr::reg(a, 64), 4),
@@ -243,43 +208,31 @@ fn printed_frame_join_values_keep_uncertain_reads() {
             "escape" => ir.blocks[1]
                 .stmts
                 .insert(before_jump, assign(vlk::ir::VARIABLE_BASE, 64, slot(-8))),
-            "call" => ir.blocks[1].stmts.insert(before_jump, call()),
+            "call" => ir.blocks[1].stmts.insert(before_jump, unknown_call()),
             "unknown_store" => ir.blocks[1].stmts.insert(
                 before_jump,
-                Stmt::Store {
-                    addr: Expr::reg(a, 64),
-                    value: Expr::Const(3),
-                    width: 8,
-                    at: None,
-                },
+                Stmt::store(Expr::reg(a, 64), Expr::Const(3), 8),
             ),
             "unsupported" => ir.blocks[1].stmts.insert(
                 before_jump,
-                Stmt::Unsupported {
+                Stmt {
                     at: None,
-                    text: "opaque".into(),
-                    writes: Some(Vec::new()),
+                    kind: StmtKind::Unsupported {
+                        wants_flags: false,
+                        text: "opaque".into(),
+                        writes: Some(Vec::new()),
+                    },
                 },
             ),
             "exception" | "unknown_exception" => {
-                ir.blocks[1].stmts.insert(before_jump, call());
+                ir.blocks[1].stmts.insert(before_jump, unknown_call());
                 ir.landing_pads.push((
                     if case == "exception" { 0x30 } else { 0x80 },
                     vec![(0x10, 0x20)],
                 ));
             }
-            "unknown_edge" => {
-                ir.blocks[1].stmts[before_jump] = Stmt::Br {
-                    target: None,
-                    at: None,
-                }
-            }
-            "missing_target" => {
-                ir.blocks[1].stmts[before_jump] = Stmt::Br {
-                    target: Some(0x80),
-                    at: None,
-                }
-            }
+            "unknown_edge" => ir.blocks[1].stmts[before_jump] = Stmt::jump(Expr::reg(0, 64)),
+            "missing_target" => ir.blocks[1].stmts[before_jump] = Stmt::branch(0x80),
             "moving_frame" => ir.blocks[1].stmts.insert(
                 before_jump,
                 assign(
@@ -297,7 +250,7 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                     .insert(0, assign(fp, 64, Expr::reg(sp, 64)));
                 let address = Expr::bin(BinOp::Sub, Expr::reg(fp, 64), Expr::Const(8));
                 for block in &mut ir.blocks[1..3] {
-                    let Stmt::Store { addr, .. } = &mut block.stmts[0] else {
+                    let StmtKind::Store { addr, .. } = &mut block.stmts[0].kind else {
                         unreachable!()
                     };
                     *addr = address.clone();
@@ -310,14 +263,11 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                         Expr::bin(BinOp::Add, Expr::reg(fp, 64), Expr::Const(16)),
                     ),
                 );
-                ir.blocks[3].stmts[0] = Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(address),
-                        width: 8,
-                        signed: false,
-                    },
-                    at: None,
-                };
+                ir.blocks[3].stmts[0] = Stmt::ret(Expr::Load {
+                    addr: Box::new(address),
+                    width: 8,
+                    signed: false,
+                });
             }
             "memory_value" => {
                 for block in &mut ir.blocks[1..3] {
@@ -340,8 +290,11 @@ fn printed_frame_join_values_keep_uncertain_reads() {
         assert!(
             matches!(
                 optimized.blocks[3].stmts.as_slice(),
-                [Stmt::Ret {
-                    value: Expr::Load { .. },
+                [Stmt {
+                    kind: StmtKind::Ret {
+                        value: Expr::Load { .. },
+                        ..
+                    },
                     ..
                 }]
             ),
@@ -399,13 +352,7 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         let mut ir = diamond(&format!("frame_loop_{changes_value}"), 8, false);
         let initial = ir.blocks[1].stmts[0].clone();
         ir.blocks[0].stmts.insert(0, initial);
-        ir.blocks[1].stmts = vec![
-            assign(b, 64, Expr::Const(0)),
-            Stmt::Br {
-                target: Some(0),
-                at: None,
-            },
-        ];
+        ir.blocks[1].stmts = vec![assign(b, 64, Expr::Const(0)), Stmt::branch(0)];
         // Reenter the condition without rerunning the initializing store.
         let condition = ir.blocks[0].stmts.pop().unwrap();
         ir.blocks.insert(
@@ -415,14 +362,8 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
                 stmts: vec![condition],
             },
         );
-        ir.blocks[2].stmts[1] = Stmt::Br {
-            target: Some(8),
-            at: None,
-        };
-        ir.blocks[3].stmts = vec![Stmt::Br {
-            target: Some(0x30),
-            at: None,
-        }];
+        ir.blocks[2].stmts[1] = Stmt::branch(8);
+        ir.blocks[3].stmts = vec![Stmt::branch(0x30)];
         if changes_value {
             ir.blocks[2].stmts.insert(0, store(-8, Expr::Const(7), 8));
         }
@@ -449,31 +390,27 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
                 block.stmts[0] = store(-8, Expr::Const(1u64 << (bits - 1)), width);
             }
             if condition {
-                ir.blocks[3].stmts = vec![Stmt::Brif {
-                    cond: Cond::Lt,
-                    lhs: load(-8, width, false),
-                    rhs: Expr::Const(0),
-                    target: 0x50,
+                ir.blocks[3].stmts = vec![Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Lt,
+                        lhs: load(-8, width, false),
+                        rhs: Expr::Const(0),
+                        target: 0x50,
+                    },
                 }];
                 for (start, value) in [(0x40, 0), (0x50, 1)] {
                     ir.blocks.push(Block {
                         start,
-                        stmts: vec![Stmt::Ret {
-                            value: Expr::Const(value),
-                            at: None,
-                        }],
+                        stmts: vec![Stmt::ret(Expr::Const(value))],
                     });
                 }
             } else {
-                ir.blocks[3].stmts = vec![Stmt::Ret {
-                    value: Expr::bin(
-                        BinOp::And,
-                        Expr::bin(BinOp::Sar, load(-8, width, false), Expr::Const(1)),
-                        Expr::Const(u64::MAX >> (64 - bits)),
-                    ),
-                    at: None,
-                }];
+                ir.blocks[3].stmts = vec![Stmt::ret(Expr::bin(
+                    BinOp::And,
+                    Expr::bin(BinOp::Sar, load(-8, width, false), Expr::Const(1)),
+                    Expr::Const(u64::MAX >> (64 - bits)),
+                ))];
             }
             let text = printed(&forward(&ir));
             if width < 8 {
@@ -486,16 +423,13 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
     for block in &mut narrow.blocks[1..3] {
         block.stmts[0] = store(-8, Expr::reg(a, 8), 8);
     }
-    narrow.blocks[3].stmts[0] = Stmt::Ret {
-        value: Expr::Select {
-            cond: Cond::Lt,
-            lhs: Box::new(load(-8, 8, false)),
-            rhs: Box::new(Expr::Const(0)),
-            then: Box::new(Expr::Const(1)),
-            els: Box::new(Expr::Const(0)),
-        },
-        at: None,
-    };
+    narrow.blocks[3].stmts[0] = Stmt::ret(Expr::Select {
+        cond: Cond::Lt,
+        lhs: Box::new(load(-8, 8, false)),
+        rhs: Box::new(Expr::Const(0)),
+        then: Box::new(Expr::Const(1)),
+        els: Box::new(Expr::Const(0)),
+    });
     assert!(printed(&forward(&narrow)).contains("/* [sp"));
     cases.push(narrow);
     let mut inputs = Vec::new();
@@ -603,24 +537,16 @@ fn printed_local_offsets_preserve_operator_precedence() {
             CType::U64,
             vec![
                 store(-8, Expr::Const(0x8877_6655_4433_2211), 8),
-                Stmt::Store {
-                    addr: address.clone(),
-                    value: Expr::Const(0xa5),
-                    width: 1,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::bin(
-                        BinOp::Xor,
-                        load(-8, 8, false),
-                        Expr::Load {
-                            addr: Box::new(address),
-                            width: 1,
-                            signed: false,
-                        },
-                    ),
-                    at: None,
-                },
+                Stmt::store(address.clone(), Expr::Const(0xa5), 1),
+                Stmt::ret(Expr::bin(
+                    BinOp::Xor,
+                    load(-8, 8, false),
+                    Expr::Load {
+                        addr: Box::new(address),
+                        width: 1,
+                        signed: false,
+                    },
+                )),
             ],
         );
         let candidate = printed_candidate(ir, (0..=1).map(|a| vec![a]).collect());
@@ -647,8 +573,8 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
             "uninitialized" => {
                 ir.blocks[1].stmts.remove(0);
             }
-            "call" => ir.blocks[3].stmts.insert(0, call()),
-            _ => ir.blocks[3].stmts = vec![Stmt::Trap { at: None }],
+            "call" => ir.blocks[3].stmts.insert(0, unknown_call()),
+            _ => ir.blocks[3].stmts = vec![Stmt::trap()],
         }
         vlk::passes::memory::promote_frame_slots(&mut ir);
         assert!(printed(&ir).contains("/* [sp"), "{case}: {}", printed(&ir));
@@ -680,15 +606,9 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
             8,
         ),
         assign(b, 64, Expr::Const(0)),
-        Stmt::Br {
-            target: Some(8),
-            at: None,
-        },
+        Stmt::branch(8),
     ];
-    looping.blocks[3].stmts = vec![Stmt::Br {
-        target: Some(0x30),
-        at: None,
-    }];
+    looping.blocks[3].stmts = vec![Stmt::branch(0x30)];
     cases.push((looping, true));
     let mut snapshot = diamond("promoted_frame_snapshot", 8, false);
     let saved = vlk::ir::TEMP_BASE + 51;
@@ -700,16 +620,14 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
             store(0, Expr::Const(22), 8),
         ],
     );
-    snapshot.blocks[3].stmts[0] = Stmt::Ret {
-        value: Expr::bin(BinOp::Add, Expr::reg(saved, 64), load(-8, 8, false)),
-        at: None,
-    };
+    snapshot.blocks[3].stmts[0] = Stmt::ret(Expr::bin(
+        BinOp::Add,
+        Expr::reg(saved, 64),
+        load(-8, 8, false),
+    ));
     cases.push((snapshot, false));
     let mut narrow = diamond("promoted_narrow_fallback", 8, false);
-    narrow.blocks[3].stmts[0] = Stmt::Ret {
-        value: load(-8, 1, true),
-        at: None,
-    };
+    narrow.blocks[3].stmts[0] = Stmt::ret(load(-8, 1, true));
     cases.push((narrow, false));
     let mut escaped = diamond("promoted_escape_fallback", 8, false);
     escaped.blocks[0]
@@ -717,12 +635,7 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
         .insert(0, assign(vlk::ir::TEMP_BASE + 50, 64, slot(-8)));
     escaped.blocks[3].stmts.insert(
         0,
-        Stmt::Store {
-            addr: Expr::reg(vlk::ir::TEMP_BASE + 50, 64),
-            value: Expr::reg(b, 64),
-            width: 8,
-            at: None,
-        },
+        Stmt::store(Expr::reg(vlk::ir::TEMP_BASE + 50, 64), Expr::reg(b, 64), 8),
     );
     cases.push((escaped, false));
     let mut candidates = Vec::new();
@@ -737,7 +650,7 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
             promoted,
             "{text}"
         );
-        vlk::passes::copies::copy_propagate_guarded(&mut optimized);
+        vlk::passes::copies::copy_propagate(&mut optimized);
         vlk::passes::simplify::simplify(&mut optimized);
         vlk::passes::dce::dce(&mut optimized);
         vlk::passes::frame_slots::settle(&mut optimized);
@@ -755,10 +668,10 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
 #[test]
 fn printed_promoted_slots_survive_recursive_calls() {
     let sp = vlk::arch::stack_pointer(Isa::X86_64);
-    let mut invocation = call();
-    if let Stmt::Call {
+    let mut invocation = unknown_call();
+    if let StmtKind::Call(Call {
         args, floats_named, ..
-    } = &mut invocation
+    }) = &mut invocation.kind
     {
         *args = Some(vec![Expr::bin(
             BinOp::Sub,
@@ -783,14 +696,11 @@ fn printed_promoted_slots_survive_recursive_calls() {
             ),
             store(16, Expr::reg(7, 64), 8),
             invocation,
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Add, load(16, 8, false), Expr::reg(0, 64)),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(BinOp::Add, load(16, 8, false), Expr::reg(0, 64))),
         ],
     );
     vlk::passes::memory::promote_frame_slots(&mut ir);
-    vlk::passes::copies::copy_propagate_guarded(&mut ir);
+    vlk::passes::copies::copy_propagate(&mut ir);
     vlk::passes::dce::dce(&mut ir);
     let symbols = vlk::render::Symbols {
         functions: [(0x1000, "frame_helper".into())].into_iter().collect(),
@@ -831,10 +741,10 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
         "go",
         "narrow_sp",
     ] {
-        let mut invocation = call();
-        if let Stmt::Call {
+        let mut invocation = unknown_call();
+        if let StmtKind::Call(Call {
             args, convention, ..
-        } = &mut invocation
+        }) = &mut invocation.kind
         {
             *args = Some(Vec::new());
             match case {
@@ -874,20 +784,9 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
         if case == "register" {
             stmts.push(assign(3, 64, slot(offset)));
         } else if case == "global" {
-            stmts.push(Stmt::Store {
-                addr: Expr::Const(0x8000),
-                value: slot(offset),
-                width: 8,
-                at: None,
-            });
+            stmts.push(Stmt::store(Expr::Const(0x8000), slot(offset), 8));
         }
-        stmts.extend([
-            invocation,
-            Stmt::Ret {
-                value: load(offset, width, false),
-                at: None,
-            },
-        ]);
+        stmts.extend([invocation, Stmt::ret(load(offset, width, false))]);
         let mut ir = synthetic_ir("frame_call_slot", Vec::new(), CType::U64, stmts);
         vlk::passes::memory::promote_frame_slots(&mut ir);
         let code = printed(&ir);
@@ -905,10 +804,10 @@ fn printed_call_slots_execute_stack_arguments_and_address_writes() {
     let mut text = String::from(HEADER);
     text.push_str("static uint64_t frame_write(int64_t *p) { *p = 19; return 3; }\nstatic uint64_t frame_seven(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f, uint64_t g) { return a + b + c + d + e + f + g; }\n");
     for passes_address in [false, true] {
-        let mut invocation = call();
-        if let Stmt::Call {
+        let mut invocation = unknown_call();
+        if let StmtKind::Call(Call {
             args, floats_named, ..
-        } = &mut invocation
+        }) = &mut invocation.kind
         {
             *args = Some(if passes_address {
                 vec![slot(16)]
@@ -937,15 +836,12 @@ fn printed_call_slots_execute_stack_arguments_and_address_writes() {
                 store(0, Expr::Const(7), 8),
                 store(16, Expr::Const(11), 8),
                 invocation,
-                Stmt::Ret {
-                    value: Expr::bin(BinOp::Add, load(16, 8, false), Expr::reg(0, 64)),
-                    at: None,
-                },
+                Stmt::ret(Expr::bin(BinOp::Add, load(16, 8, false), Expr::reg(0, 64))),
             ],
         );
         vlk::passes::memory::promote_frame_slots(&mut ir);
         vlk::passes::frame_slots::settle(&mut ir);
-        vlk::passes::copies::copy_propagate_guarded(&mut ir);
+        vlk::passes::copies::copy_propagate(&mut ir);
         vlk::passes::dce::dce(&mut ir);
         let symbols = vlk::render::Symbols {
             functions: [(
@@ -985,31 +881,18 @@ fn printed_call_slots_execute_stack_arguments_and_address_writes() {
 
 #[test]
 fn printed_context_saving_calls_keep_frame_storage() {
-    let scratch = scratch_dir("context-frame-slots");
-    std::fs::create_dir_all(&scratch).expect("create source directory");
-    let source = scratch.join("context.c");
-    let object = scratch.join("context.o");
-    std::fs::write(&source, "__attribute__((noinline)) unsigned long setjmp(unsigned long n) { return n; }\nunsigned long context_value(unsigned long n) { unsigned long saved; if (n & 1) saved = 7; else saved = 11; setjmp(n); return saved; }\n").expect("write context source");
-    let output = Command::new(compiler())
-        .args([
-            "-target",
-            "x86_64-unknown-linux-gnu",
+    let Some(mut binary) = common::compiler::object(
+        "context-frame-slots",
+        &[
+            "--target=x86_64-unknown-linux-gnu",
             "-O0",
             "-g",
             "-fno-builtin",
-            "-c",
-        ])
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .output()
-        .expect("compile context source");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let mut binary = Binary::open(&object).expect("open context object");
+        ],
+        "__attribute__((noinline)) unsigned long setjmp(unsigned long n) { return n; }\nunsigned long context_value(unsigned long n) { unsigned long saved; if (n & 1) saved = 7; else saved = 11; setjmp(n); return saved; }\n",
+    ) else {
+        return;
+    };
     let address = binary
         .image()
         .functions
@@ -1024,7 +907,6 @@ fn printed_context_saving_calls_keep_frame_storage() {
     let name = &vlk::render::callee_names(binary.program()).functions[&callee];
     assert!(code.contains(&format!("{name}(")), "{code}");
     assert!(code.contains("saved; /* [sp"), "{code}");
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]

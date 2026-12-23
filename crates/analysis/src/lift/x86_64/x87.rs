@@ -8,21 +8,19 @@ mod control;
 mod depth;
 
 use super::{
-    Decoded, Expr, Instruction, Lifter, Mnemonic, OpKind, Register, Stmt, Write, memory_address,
+    Decoded, Expr, Instruction, Lifter, Mnemonic, OpKind, Register, Stmt, StmtKind, Write,
+    memory_address,
 };
 use control::Modes;
 pub(super) use control::SignificandBits;
 use depth::Depths;
 use iced_x86::{ConditionCode, CpuidFeature, FlowControl, MemorySize, OpAccess};
 use rustc_hash::FxHashSet;
-use vlk_arch::arch::x86::{RSP, X87_RESULT, X87_STATUS, st};
-use vlk_base::target::Isa;
+use vlk_arch::arch::x86::{X87_RESULT, X87_STATUS, st};
 use vlk_ir::ir::temporaries::X86_HELD;
-use vlk_ir::ir::{BinOp, Block, ExtendedArithmetic, ExtendedOp, Operation, RegRef, Rounding};
+use vlk_ir::ir::{BinOp, ExtendedArithmetic, ExtendedOp, Operation, RegRef, Rounding};
 use vlk_loader::loader::X87Precision;
 use vlk_types::types::Precision;
-
-use crate::passes::frame::reads_outside_frame;
 
 /// An extended value: its significand, then its sign and exponent.
 type Extended = (Expr, Expr);
@@ -97,11 +95,21 @@ fn loads_extended(instruction: &Instruction) -> bool {
         | Mnemonic::Fldl2e
         | Mnemonic::Fldlg2
         | Mnemonic::Fldln2
-        | Mnemonic::Fbld
-        | Mnemonic::Frstor
-        | Mnemonic::Fxrstor => true,
-        _ => false,
+        | Mnemonic::Fbld => true,
+        other => restores_registers(other),
     }
+}
+
+/// Whether the instruction loads all of the x87 state from memory.
+fn restores_registers(mnemonic: Mnemonic) -> bool {
+    matches!(
+        mnemonic,
+        Mnemonic::Frstor
+            | Mnemonic::Fxrstor
+            | Mnemonic::Fxrstor64
+            | Mnemonic::Xrstor
+            | Mnemonic::Xrstor64
+    )
 }
 
 fn is_x87(instruction: &Instruction) -> bool {
@@ -282,18 +290,10 @@ fn stored_integer(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> 
         Operation::Extended(ExtendedOp::ToInteger { bits, rounding }),
         vec![significand, top],
     );
-    store(lifter, memory_address(instruction)?, value, bits / 8);
+    lifter
+        .out
+        .store(memory_address(instruction)?, value, bits / 8);
     Some(())
-}
-
-fn store(lifter: &mut Lifter, addr: Expr, value: Expr, width: u8) {
-    lifter.out.preserve(Write::Memory);
-    lifter.out.stmts.push(Stmt::Store {
-        addr,
-        value,
-        width,
-        at: None,
-    });
 }
 
 /// What `mnemonic` computes, and whether of its operands in reverse.
@@ -422,15 +422,18 @@ fn compared(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Option
         Operation::Extended(ExtendedOp::Relation),
         vec![significand, top, other.0, other.1],
     );
-    lifter.out.preserve(Write::Register(X87_STATUS, None));
-    assign(&mut lifter.out.stmts, X87_STATUS, relation);
     if matches!(
         instruction.mnemonic(),
         Mnemonic::Fcomi | Mnemonic::Fcomip | Mnemonic::Fucomi | Mnemonic::Fucomip
     ) {
-        // C0, C2 and C3 lie over the carry, parity and zero flags.
-        let byte = Expr::bin(BinOp::Shr, Expr::reg(X87_STATUS, 64), Expr::constant(8));
+        // C0, C2 and C3 of the relation lie over the carry, parity and zero
+        // flags. The status word keeps those of the last other comparison.
+        let relation = lifter.out.hold(relation);
+        let byte = Expr::bin(BinOp::Shr, relation, Expr::constant(8));
         lifter.set_flags(super::Flags::stored(byte, Some(Expr::constant(0))));
+    } else {
+        lifter.out.preserve(Write::Register(X87_STATUS, None));
+        assign(&mut lifter.out.stmts, X87_STATUS, relation);
     }
     for popped in 0..u16::from(pops) {
         pop(&mut lifter.out.stmts, live.saturating_sub(popped));
@@ -442,7 +445,7 @@ fn compared(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Option
 fn stored_control(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
     let address = memory_address(instruction)?;
     let word = read_word(lifter, false);
-    store(lifter, address, word, 2);
+    lifter.out.store(address, word, 2);
     Some(())
 }
 
@@ -454,9 +457,9 @@ fn stored_status(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
     let value = Expr::bin(BinOp::Or, Expr::reg(X87_STATUS, 64), word);
     if instruction.op0_kind() == OpKind::Memory {
         let address = memory_address(instruction)?;
-        store(lifter, address, value, 2);
+        lifter.out.store(address, value, 2);
     } else {
-        super::write_destination(lifter, instruction, value);
+        super::write_destination(lifter, instruction, value)?;
     }
     Some(())
 }
@@ -466,15 +469,14 @@ fn read_word(lifter: &mut Lifter, status: bool) -> Expr {
     lifter
         .out
         .preserve(crate::lift::Write::Register(output, None));
-    lifter.out.stmts.push(Stmt::Machine {
-        at: None,
-        instruction: vlk_ir::ir::MachineInstruction::X87Word { status },
-        inputs: Vec::new(),
-        outputs: vec![vlk_ir::ir::RegRef {
+    lifter.out.stmts.push(Stmt::machine(
+        vlk_ir::ir::MachineInstruction::X87Word { status },
+        Vec::new(),
+        vec![vlk_ir::ir::RegRef {
             index: output,
             width: 64,
         }],
-    });
+    ));
     Expr::reg(output, 64)
 }
 
@@ -518,11 +520,7 @@ fn held(index: u16) -> Extended {
 }
 
 fn assign(out: &mut Vec<Stmt>, index: u16, value: Expr) {
-    out.push(Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    });
+    out.push(Stmt::assign(RegRef { index, width: 64 }, value));
 }
 
 fn set(out: &mut Vec<Stmt>, position: u16, (significand, top): Extended) {
@@ -645,18 +643,9 @@ fn stored(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
         }
         None => return None,
     };
-    lifter.out.preserve(Write::Memory);
     for (offset, value, width) in stores {
-        lifter.out.stmts.push(Stmt::Store {
-            addr: Expr::bin(
-                vlk_ir::ir::BinOp::Add,
-                address.clone(),
-                Expr::constant(offset),
-            ),
-            value,
-            width,
-            at: None,
-        });
+        let address = Expr::bin(BinOp::Add, address.clone(), Expr::constant(offset));
+        lifter.out.store(address, value, width);
     }
     Some(())
 }
@@ -692,10 +681,13 @@ fn unmodeled(lifter: &mut Lifter, instruction: &Instruction, live: u16) {
             .into_iter()
             .flat_map(|position| [st(position, false), st(position, true)]),
     );
-    lifter.out.stmts.push(Stmt::Unsupported {
+    lifter.out.stmts.push(Stmt {
         at: None,
-        text: format!("{:?} at 0x{:x}", instruction.mnemonic(), instruction.ip()),
-        writes: Some(writes),
+        kind: StmtKind::Unsupported {
+            wants_flags: false,
+            text: format!("{:?} at 0x{:x}", instruction.mnemonic(), instruction.ip()),
+            writes: Some(writes),
+        },
     });
 }
 
@@ -710,21 +702,24 @@ pub(super) fn call_leaving_results(lifter: &mut Lifter, instruction: &Instructio
         .and_then(|depths| depths.before(instruction.next_ip()))
         .unwrap_or(0);
     if results != 0 {
-        lifter.out.stmts.push(Stmt::Unsupported {
+        lifter.out.stmts.push(Stmt {
             at: None,
-            text: format!("x87 result of the call at 0x{:x}", instruction.ip()),
-            writes: Some(
-                (0..u16::from(results))
-                    .flat_map(|position| [st(position, false), st(position, true)])
-                    .collect(),
-            ),
+            kind: StmtKind::Unsupported {
+                wants_flags: false,
+                text: format!("x87 result of the call at 0x{:x}", instruction.ip()),
+                writes: Some(
+                    (0..u16::from(results))
+                        .flat_map(|position| [st(position, false), st(position, true)])
+                        .collect(),
+                ),
+            },
         });
     }
 }
 
 /// Whether `stmt` is the note of a call that left one value.
 pub(crate) fn unknown_result(stmt: &Stmt) -> bool {
-    matches!(stmt, Stmt::Unsupported { writes: Some(writes), .. }
+    matches!(&stmt.kind, StmtKind::Unsupported { writes: Some(writes), .. }
         if *writes == [st(0, false), st(0, true)])
 }
 
@@ -755,96 +750,4 @@ pub(crate) fn long_double_result(bits: u8) -> Expr {
         vec![significand, top]
     };
     Expr::apply(Operation::LongDouble(words.len() as u8), words)
-}
-
-/// Drops what is written on the register stack and never read. An unmodeled
-/// instruction is printed as a note that names no value, so what only one of
-/// those reads goes too; a load from memory other than the frame stays.
-pub(crate) fn drop_unread(blocks: &mut [Block]) {
-    let slot = |register: u16| {
-        (st(0, false)..X87_RESULT).contains(&register)
-            || (X86_HELD..X86_HELD + 4).contains(&register)
-    };
-    let mut live_in: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); blocks.len()];
-    let written = |stmt: &Stmt| matches!(stmt, Stmt::Assign { dest, .. } if slot(dest.index));
-    let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
-    if !stmts.clone().any(written)
-        || stmts.any(|stmt| {
-            matches!(
-                stmt,
-                Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
-            )
-        })
-    {
-        return;
-    }
-    let fp = vlk_arch::arch::frame_pointer(Isa::X86_64);
-    let mut set = blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, value, .. } if dest.index == fp => Some(value),
-            _ => None,
-        })
-        // The caller's value put back.
-        .filter(|value| !matches!(value, Expr::Load { .. }))
-        .peekable();
-    let frame_pointer = set.peek().is_some()
-        && set.all(|value| {
-            let mut reads = FxHashSet::default();
-            vlk_ir::ir::visit::expr_reads(value, &mut reads);
-            reads.contains(&RSP)
-        });
-    let outside = |value: &Expr| {
-        reads_outside_frame(value, RSP) && (!frame_pointer || reads_outside_frame(value, fp))
-    };
-    let step = |stmt: &Stmt, live: &mut FxHashSet<u16>| {
-        let mut read = true;
-        if let Stmt::Assign { dest, value, .. } = stmt {
-            read = !slot(dest.index) || live.contains(&dest.index) || outside(value);
-        }
-        if !read {
-            return false;
-        }
-        vlk_ir::ir::visit::for_each_write(stmt, |register| {
-            live.remove(&register);
-        });
-        for operand in stmt.operands() {
-            let mut reads = FxHashSet::default();
-            vlk_ir::ir::visit::expr_reads(operand, &mut reads);
-            live.extend(reads.into_iter().filter(|register| slot(*register)));
-        }
-        true
-    };
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
-    let after = |index: usize, live_in: &[FxHashSet<u16>]| -> FxHashSet<u16> {
-        successors[index]
-            .iter()
-            .flat_map(|next| live_in[*next].iter().copied())
-            .collect()
-    };
-    loop {
-        let mut changed = false;
-        for (index, block) in blocks.iter().enumerate().rev() {
-            let mut live = after(index, &live_in);
-            for stmt in block.stmts.iter().rev() {
-                step(stmt, &mut live);
-            }
-            changed |= live != live_in[index];
-            live_in[index] = live;
-        }
-        if !changed {
-            break;
-        }
-    }
-    for (index, block) in blocks.iter_mut().enumerate() {
-        let mut live = after(index, &live_in);
-        let mut kept: Vec<Stmt> = std::mem::take(&mut block.stmts)
-            .into_iter()
-            .rev()
-            .filter(|stmt| step(stmt, &mut live))
-            .collect();
-        kept.reverse();
-        block.stmts = kept;
-    }
 }

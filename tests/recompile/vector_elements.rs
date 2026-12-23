@@ -2,9 +2,6 @@ use super::*;
 
 #[test]
 fn printed_byte_insertions_preserve_other_lanes_and_read_one_memory_byte() {
-    let scratch = scratch_dir("byte-insertions");
-    let assembly = scratch.join("insert.s");
-    let object = scratch.join("insert.o");
     let mut source = String::from(".text\n");
     for memory in [false, true] {
         for lane in 0..16 {
@@ -13,16 +10,8 @@ fn printed_byte_insertions_preserve_other_lanes_and_read_one_memory_byte() {
             writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\nmovdqu (%rdi), %xmm0\npinsrb ${}, {operand}, %xmm0\nmovdqu %xmm0, (%rdx)\nmovl $7, %eax\nret\n.size {name}, .-{name}", lane + 16).unwrap();
         }
     }
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=x86_64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
-        &source,
-    );
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary =
+        common::compiler::assembled("byte-insertions", "x86_64-unknown-linux-gnu", &source);
     for memory in [false, true] {
         for lane in 0..16 {
             let name = format!("insert_{memory}_{lane}");
@@ -45,14 +34,10 @@ fn printed_byte_insertions_preserve_other_lanes_and_read_one_memory_byte() {
             );
         }
     }
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
 fn printed_word_extractions_store_two_bytes_and_preserve_saved_registers() {
-    let scratch = scratch_dir("word-extractions");
-    let assembly = scratch.join("extract.s");
-    let object = scratch.join("extract.o");
     let mut source = String::from(".text\n");
     for instruction in ["pextrw", "vpextrw"] {
         for lane in 0..8 {
@@ -61,16 +46,8 @@ fn printed_word_extractions_store_two_bytes_and_preserve_saved_registers() {
         }
     }
     source.push_str(".globl extraction_caller\n.type extraction_caller,@function\nextraction_caller:\npushq %rbp\nmovq %rsp,%rbp\nsubq $16,%rsp\nmovq $123,-8(%rbp)\ncall extract_pextrw_0\nmovq -8(%rbp),%rax\naddq $16,%rsp\npopq %rbp\nret\n.size extraction_caller,.-extraction_caller\n");
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=x86_64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
-        &source,
-    );
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary =
+        common::compiler::assembled("word-extractions", "x86_64-unknown-linux-gnu", &source);
     let mut combined_code = String::new();
     for instruction in ["pextrw", "vpextrw"] {
         for lane in 0..8 {
@@ -102,14 +79,10 @@ fn printed_word_extractions_store_two_bytes_and_preserve_saved_registers() {
         "",
         "uint16_t input[8]={9}; uint16_t out=0; if(extraction_caller((uintptr_t)input,(uintptr_t)&out)!=123 || out!=9) return 1;",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
 fn printed_dword_extractions_zero_extend_registers_and_store_four_bytes() {
-    let scratch = scratch_dir("dword-extractions");
-    let assembly = scratch.join("extract.s");
-    let object = scratch.join("extract.o");
     let mut source = String::from(".text\n");
     for instruction in ["pextrd", "vpextrd"] {
         for memory in [false, true] {
@@ -121,16 +94,8 @@ fn printed_dword_extractions_zero_extend_registers_and_store_four_bytes() {
             }
         }
     }
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=x86_64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
-        &source,
-    );
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary =
+        common::compiler::assembled("dword-extractions", "x86_64-unknown-linux-gnu", &source);
     for instruction in ["pextrd", "vpextrd"] {
         for memory in [false, true] {
             for lane in 0..4 {
@@ -158,5 +123,4 @@ fn printed_dword_extractions_zero_extend_registers_and_store_four_bytes() {
             }
         }
     }
-    std::fs::remove_dir_all(scratch).ok();
 }

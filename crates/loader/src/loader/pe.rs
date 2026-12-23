@@ -1,0 +1,411 @@
+//! The headers, imports and exports of a PE image, for everything that reads
+//! them: each field is within the file and each table within the image.
+
+use object::LittleEndian as LE;
+use object::pe::{ImageDosHeader, ImageNtHeaders32, ImageNtHeaders64};
+use object::read::ReadRef;
+use object::read::pe::{ImageNtHeaders, ImageOptionalHeader};
+use std::mem::size_of;
+
+pub const SECTION_HEADER: usize = 40;
+pub const EXPORTS: usize = 0;
+pub const IMPORTS: usize = 1;
+pub const SIGNATURES: usize = 4;
+pub const THREAD_STORAGE: usize = 9;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Headers {
+    /// File offsets of the signature, the optional header, its data
+    /// directories and the section table.
+    pub start: usize,
+    pub optional: usize,
+    pub directories: usize,
+    pub section_table: usize,
+    pub machine: u16,
+    /// Whether addresses have 64 bits.
+    pub wide: bool,
+    pub base: u64,
+    pub entry: u32,
+    pub section_alignment: u32,
+    pub file_alignment: u32,
+    /// The size of the image in memory, and that of the headers in the file.
+    pub size: u32,
+    pub headers_size: u32,
+    /// Relative address and size of each data directory.
+    pub tables: Vec<(u32, u32)>,
+    pub sections: Vec<Section>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Section {
+    pub address: u32,
+    pub virtual_size: u32,
+    pub offset: u32,
+    pub raw_size: u32,
+    pub characteristics: u32,
+}
+
+impl Section {
+    /// The bytes it takes in memory.
+    #[must_use]
+    pub fn size(&self) -> u32 {
+        if self.virtual_size == 0 {
+            self.raw_size
+        } else {
+            self.virtual_size
+        }
+    }
+
+    /// The bytes of the file it begins with.
+    #[must_use]
+    pub fn data<'data>(&self, file: &'data [u8]) -> Option<&'data [u8]> {
+        let length = self.raw_size.min(self.size()) as usize;
+        if length == 0 {
+            return Some(&[]);
+        }
+        file.get(self.offset as usize..)?.get(..length)
+    }
+}
+
+impl Headers {
+    /// Reads the headers at the start of `bytes`, a file or an image in
+    /// memory. A program may have wiped the first two characters of an image.
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let start = bytes
+            .read_at::<ImageDosHeader>(0)
+            .map_err(|()| "missing DOS header")?
+            .nt_headers_offset();
+        let headers = Self::read::<ImageNtHeaders64>(bytes, start.into());
+        let headers = match headers {
+            Err(_) => Self::read::<ImageNtHeaders32>(bytes, start.into()),
+            headers => headers,
+        };
+        headers.map_err(|error| format!("invalid PE headers at file offset 0x{start:x}: {error}"))
+    }
+
+    fn read<Nt: ImageNtHeaders>(bytes: &[u8], start: u64) -> object::Result<Self> {
+        let mut section_table = start;
+        let (headers, directories) = Nt::parse(bytes, &mut section_table)?;
+        let sections = headers.sections(bytes, section_table)?;
+        let optional = headers.optional_header();
+        let fields = start as usize + size_of::<Nt>();
+        Ok(Self {
+            start: start as usize,
+            optional: fields - size_of::<Nt::ImageOptionalHeader>(),
+            directories: fields,
+            section_table: section_table as usize,
+            machine: headers.file_header().machine.get(LE).0,
+            wide: headers.is_type_64(),
+            base: optional.image_base(),
+            entry: optional.address_of_entry_point(),
+            section_alignment: optional.section_alignment(),
+            file_alignment: optional.file_alignment(),
+            size: optional.size_of_image(),
+            headers_size: optional.size_of_headers(),
+            tables: directories
+                .iter()
+                .map(|directory| directory.address_range())
+                .collect(),
+            sections: sections
+                .iter()
+                .map(|section| Section {
+                    address: section.virtual_address.get(LE),
+                    virtual_size: section.virtual_size.get(LE),
+                    offset: section.pointer_to_raw_data.get(LE),
+                    raw_size: section.size_of_raw_data.get(LE),
+                    characteristics: section.characteristics.get(LE).0,
+                })
+                .collect(),
+        })
+    }
+
+    /// The bytes of an address.
+    #[must_use]
+    pub fn width(&self) -> usize {
+        if self.wide { 8 } else { 4 }
+    }
+
+    /// Relative address and size of a data directory, if the image has it.
+    #[must_use]
+    pub fn table(&self, index: usize) -> Option<(u32, u32)> {
+        self.tables
+            .get(index)
+            .copied()
+            .filter(|(address, _)| *address != 0)
+    }
+}
+
+/// Gives the bytes from a relative address to the end of what is mapped
+/// there.
+pub type Mapped<'data, 'reader> = &'reader dyn Fn(u32) -> Option<&'data [u8]>;
+
+fn number(bytes: &[u8], offset: usize, width: usize) -> Option<u64> {
+    let field = bytes.get(offset..)?.get(..width)?;
+    let mut value = [0; 8];
+    value[..width].copy_from_slice(field);
+    Some(u64::from_le_bytes(value))
+}
+
+fn word(bytes: &[u8], offset: usize) -> Option<u32> {
+    number(bytes, offset, 4).map(|value| value as u32)
+}
+
+/// Compilers write shorter names than this; a longer one is damage.
+const LONGEST_NAME: usize = 0x1000;
+
+fn text<'data>(mapped: Mapped<'data, '_>, address: u32) -> Option<&'data str> {
+    let bytes = mapped(address)?;
+    let bytes = &bytes[..bytes.len().min(LONGEST_NAME)];
+    let end = bytes.iter().position(|byte| *byte == 0)?;
+    std::str::from_utf8(&bytes[..end]).ok()
+}
+
+/// An import by name, or by its number among the exports of its library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Imported {
+    Name(String),
+    Ordinal(u16),
+}
+
+/// The functions an image takes from one library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    pub library: String,
+    /// The relative address of the slots that receive their addresses.
+    pub slots: u32,
+    pub functions: Vec<Imported>,
+}
+
+/// The imports that the import directory at `address` lists in an image of
+/// `size` bytes. A name that cannot be read ends its list, as in damaged
+/// images.
+pub fn imports(
+    mapped: Mapped<'_, '_>,
+    address: u32,
+    width: usize,
+    size: usize,
+) -> Result<Vec<Import>, String> {
+    let mut imports = Vec::new();
+    // Tables that overlap could list more than the image holds.
+    let mut left = size;
+    let mut take = |bytes: usize| {
+        left = left
+            .checked_sub(bytes)
+            .ok_or("PE import table lists more than the image holds")?;
+        Ok::<_, String>(())
+    };
+    let descriptors = mapped(address).unwrap_or_default().as_chunks::<20>().0;
+    for descriptor in descriptors {
+        if descriptor.iter().all(|byte| *byte == 0) {
+            break;
+        }
+        let field = |offset| word(descriptor, offset).unwrap_or_default();
+        let (names, slots) = (field(0), field(16));
+        let Some(library) = text(mapped, field(12)) else {
+            break;
+        };
+        take(library.len())?;
+        let thunks = mapped(if names == 0 { slots } else { names }).unwrap_or_default();
+        let by_number = 1 << (width * 8 - 1);
+        let mut functions = Vec::new();
+        for thunk in thunks.chunks_exact(width) {
+            let thunk = number(thunk, 0, width).unwrap_or_default();
+            if thunk == 0 {
+                break;
+            }
+            take(width)?;
+            if thunk & by_number != 0 {
+                functions.push(Imported::Ordinal(thunk as u16));
+                continue;
+            }
+            // The name follows a hint of two bytes.
+            let Some(name) = u32::try_from(thunk)
+                .ok()
+                .and_then(|hint| text(mapped, hint.checked_add(2)?))
+            else {
+                break;
+            };
+            take(name.len())?;
+            functions.push(Imported::Name(name.to_owned()));
+        }
+        if !functions.is_empty() {
+            imports.push(Import {
+                library: library.to_owned(),
+                slots,
+                functions,
+            });
+        }
+    }
+    Ok(imports)
+}
+
+/// A function that an image exports by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Export {
+    pub name: String,
+    pub address: u32,
+    pub ordinal: u32,
+}
+
+/// The named exports of the directory at `table`, without those that stand
+/// for a function of another library.
+pub fn exports(mapped: Mapped<'_, '_>, table: (u32, u32)) -> Result<Vec<Export>, String> {
+    let (start, size) = table;
+    let directory = mapped(start)
+        .filter(|_| size >= 40)
+        .and_then(|bytes| bytes.get(..40))
+        .ok_or("truncated PE export directory")?;
+    let field = |offset| word(directory, offset).unwrap_or_default();
+    let (first, functions, names) = (field(16), field(20), field(24));
+    let column = |offset: usize, count: u32, width: u32| {
+        if count == 0 {
+            return Ok(&[][..]);
+        }
+        let length = count as usize * width as usize;
+        mapped(field(offset))
+            .and_then(|bytes| bytes.get(..length))
+            .ok_or("PE export table exceeds the image")
+    };
+    let addresses = column(28, functions, 4)?;
+    let pointers = column(32, names, 4)?;
+    let ordinals = column(36, names, 2)?;
+    let mut exports = Vec::new();
+    for (pointer, index) in pointers
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(ordinals.as_chunks::<2>().0)
+    {
+        let name = word(pointer, 0)
+            .and_then(|pointer| text(mapped, pointer))
+            .ok_or("unreadable PE export name")?;
+        let index = u16::from_le_bytes(*index);
+        let address = word(addresses, usize::from(index) * 4)
+            .ok_or("PE export ordinal exceeds the function table")?;
+        if address == 0 || (start..start.saturating_add(size)).contains(&address) {
+            continue;
+        }
+        exports.push(Export {
+            name: name.to_owned(),
+            address,
+            ordinal: first
+                .checked_add(index.into())
+                .ok_or("PE export ordinal overflows")?,
+        });
+    }
+    Ok(exports)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(bytes: &mut [u8], offset: usize, value: &[u8]) {
+        bytes[offset..offset + value.len()].copy_from_slice(value);
+    }
+
+    /// An image mapped as its file is, with one section and both tables.
+    fn image(wide: bool) -> Vec<u8> {
+        let mut bytes = vec![0; 0x400];
+        put(&mut bytes, 0, b"MZ");
+        put(&mut bytes, 0x3c, &0x40u32.to_le_bytes());
+        put(&mut bytes, 0x40, b"PE\0\0");
+        put(&mut bytes, 0x44, &[0x64, 0x86, 1, 0]);
+        let (magic, size, tables) = if wide {
+            (0x20bu16, 240u16, 112)
+        } else {
+            (0x10b, 224, 96)
+        };
+        put(&mut bytes, 0x54, &size.to_le_bytes());
+        put(&mut bytes, 0x58, &magic.to_le_bytes());
+        put(&mut bytes, 0x58 + 56, &0x400u32.to_le_bytes());
+        put(&mut bytes, 0x58 + tables - 4, &16u32.to_le_bytes());
+        for (index, address, size) in [(EXPORTS, 0x200u32, 0x60u32), (IMPORTS, 0x300, 40)] {
+            put(
+                &mut bytes,
+                0x58 + tables + index * 8,
+                &address.to_le_bytes(),
+            );
+            put(&mut bytes, 0x5c + tables + index * 8, &size.to_le_bytes());
+        }
+        let section = 0x58 + usize::from(size);
+        for (offset, value) in [(8, 0x250u32), (12, 0x180), (16, 0x280), (20, 0x180)] {
+            put(&mut bytes, section + offset, &value.to_le_bytes());
+        }
+        for (offset, value) in [
+            (0x210, 7u32),
+            (0x214, 2),
+            (0x218, 2),
+            (0x21c, 0x228),
+            (0x220, 0x230),
+            (0x224, 0x238),
+            // One function here, one that another library has.
+            (0x228, 0x380),
+            (0x22c, 0x250),
+            (0x230, 0x240),
+            (0x234, 0x244),
+        ] {
+            put(&mut bytes, offset, &value.to_le_bytes());
+        }
+        put(&mut bytes, 0x238, &[0, 0, 1, 0]);
+        put(&mut bytes, 0x240, b"one\0two\0");
+        put(&mut bytes, 0x250, b"other.two\0");
+        put(&mut bytes, 0x300, &0x340u32.to_le_bytes());
+        put(&mut bytes, 0x30c, &0x330u32.to_le_bytes());
+        put(&mut bytes, 0x310, &0x360u32.to_le_bytes());
+        put(&mut bytes, 0x330, b"a.dll\0");
+        put(&mut bytes, 0x338, b"\0\0f\0");
+        let width = if wide { 8 } else { 4 };
+        put(&mut bytes, 0x340, &0x338u32.to_le_bytes());
+        put(&mut bytes, 0x340 + width, &[9]);
+        put(&mut bytes, 0x340 + 2 * width - 1, &[0x80]);
+        bytes
+    }
+
+    #[test]
+    fn headers_and_tables_are_read_in_both_widths() {
+        for wide in [false, true] {
+            let bytes = image(wide);
+            let headers = Headers::parse(&bytes).expect("headers");
+            assert_eq!((headers.wide, headers.size), (wide, 0x400));
+            assert_eq!(headers.optional, 0x58);
+            assert_eq!(headers.directories, if wide { 0xc8 } else { 0xb8 });
+            assert_eq!(headers.sections[0].size(), 0x250);
+            assert_eq!(
+                headers.sections[0].data(&bytes),
+                Some(&bytes[0x180..0x180 + 0x250])
+            );
+            let mapped = |address: u32| bytes.get(address as usize..);
+            let table = headers.table(EXPORTS).expect("exports");
+            assert_eq!(
+                exports(&mapped, table),
+                Ok(vec![Export {
+                    name: "one".to_owned(),
+                    address: 0x380,
+                    ordinal: 7,
+                }])
+            );
+            let (address, _) = headers.table(IMPORTS).expect("imports");
+            assert_eq!(
+                imports(&mapped, address, headers.width(), bytes.len()),
+                Ok(vec![Import {
+                    library: "a.dll".to_owned(),
+                    slots: 0x360,
+                    functions: vec![Imported::Name("f".to_owned()), Imported::Ordinal(9)],
+                }])
+            );
+        }
+    }
+
+    #[test]
+    fn a_table_outside_the_image_is_an_error() {
+        let mut bytes = image(true);
+        assert!(Headers::parse(&bytes[..0x100]).is_err());
+        let mapped = |address: u32| bytes.get(address as usize..);
+        assert!(imports(&mapped, 0x300, 8, 8).is_err());
+        put(&mut bytes, 0x218, &u32::MAX.to_le_bytes());
+        let mapped = |address: u32| bytes.get(address as usize..);
+        assert!(exports(&mapped, (0x200, 0x60)).is_err());
+        assert!(exports(&mapped, (0x200, 20)).is_err());
+    }
+}

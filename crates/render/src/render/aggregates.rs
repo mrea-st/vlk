@@ -1,5 +1,5 @@
 use super::locals::Local;
-use super::{BinOp, CType, Ctx, Expr, Node, Stmt};
+use super::{BinOp, CType, Ctx, Expr, Node, Stmt, StmtKind};
 use rustc_hash::FxHashMap;
 
 pub(super) struct Aggregate {
@@ -134,11 +134,14 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<(usize, String)> {
     if ctx.local_aggregates.is_empty() {
         return None;
     }
-    let Some(Node::Stmt(Stmt::Store { addr, .. })) = nodes.first() else {
+    let Some(Node::Stmt(Stmt {
+        kind: StmtKind::Store { addr, .. },
+        ..
+    })) = nodes.first()
+    else {
         return None;
     };
-    let key = super::render_expr(addr, ctx);
-    let Some(first) = ctx.slots.get(&key) else {
+    let Some(first) = ctx.named_at(addr) else {
         return None;
     };
     let Some((local, _)) = first.split_once('.') else {
@@ -150,15 +153,17 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<(usize, String)> {
     let mut values = vec![None; layout.fields.len()];
     for node in nodes.iter().take(layout.fields.len()) {
         let Node::Stmt(
-            stmt @ Stmt::Store {
-                addr, value, width, ..
+            stmt @ Stmt {
+                kind: StmtKind::Store {
+                    addr, value, width, ..
+                },
+                ..
             },
         ) = node
         else {
             return None;
         };
-        let key = super::render_expr(addr, ctx);
-        let Some(field) = ctx.slots.get(&key) else {
+        let Some(field) = ctx.named_at(addr) else {
             return None;
         };
         let Some(part) = layout

@@ -11,9 +11,8 @@ fn fixture(name: &str) -> vlk_loader::loader::Image {
 
 fn change(address: u64, bytes: &[u8]) -> crate::emulation::MemoryChange {
     crate::emulation::MemoryChange {
-        address: vlk_base::addr::format(address),
+        address,
         bytes: bytes.to_vec(),
-        hex: String::new(),
     }
 }
 

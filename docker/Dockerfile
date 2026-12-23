@@ -36,7 +36,7 @@ RUN apt-get update \
       clang-${CLANG_MAJOR} lld-${CLANG_MAJOR} llvm-${CLANG_MAJOR} \
       build-essential pkg-config ca-certificates curl xz-utils git python3 \
       mingw-w64 gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
-      gcc-arm-linux-gnueabihf libc6-dev-armhf-cross libc6-dev-i386 lib32gcc-13-dev \
+      gcc-arm-linux-gnueabihf libc6-dev-armhf-cross libc6-dev-i386 \
       unzip \
  && rm -rf /var/lib/apt/lists/*
 
@@ -54,7 +54,7 @@ RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
       && apt-get update \
       && apt-get install -y --no-install-recommends \
            $(for major in ${EXTRA_LLVM}; do echo "clang-$major lld-$major llvm-$major"; done) \
-           libclang-rt-${LLVM_MAJOR}-dev \
+           libclang-rt-${LLVM_MAJOR}-dev lib32gcc-13-dev \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
@@ -81,7 +81,7 @@ RUN if [ "$SIGNATURE_BUILD" != 1 ]; then \
 RUN if [ "$SIGNATURE_BUILD" = 1 ]; then \
       apt-get update \
       && apt-get install -y --no-install-recommends \
-           gcc-arm-linux-gnueabihf libc6-dev-i386 lib32gcc-15-dev cmake perl python3-venv \
+           lib32gcc-15-dev cmake perl python3-venv \
       && uv pip install --python /usr/bin/python3 --break-system-packages jinja2==3.1.6 \
       && rustup component add rust-src rust-docs \
       && rustup target add aarch64-unknown-linux-gnu i686-unknown-linux-gnu armv7-unknown-linux-gnueabihf \

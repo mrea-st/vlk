@@ -6,7 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::json;
 use vlk::service::Binary;
 
 fn directory(name: &str) -> PathBuf {
@@ -77,8 +76,7 @@ void start(void) { result = add3(data[0],data[1],data[2]); for (;;) {} }
 
 #[test]
 fn upx_methods_and_filters_preserve_printed_functions() {
-    if Command::new("upx").arg("--version").output().is_err() {
-        eprintln!("UPX fixture tests skipped: upx is not installed");
+    if !common::tool_available("upx", "packed input") {
         return;
     }
     for (name, target, pe) in [
@@ -156,38 +154,6 @@ fn upx_methods_and_filters_preserve_printed_functions() {
                         "{name}: 0x{address:x}"
                     );
                 }
-                let original_code = original
-                    .decompile(original_address, None, None)
-                    .unwrap()
-                    .replace("add3(", "original_add3(");
-                let recovered_code = recovered.decompile(recovered_address, None, None).unwrap();
-                let source = format!(
-                    r#"
-#include <stdint.h>
-{original_code}
-{recovered_code}
-int main(void) {{
-    uint32_t state = 1;
-    for (unsigned i=0; i<4096; ++i) {{
-        state = state * 1664525u + 1013904223u;
-        uint32_t a=state, b=state ^ UINT32_MAX, c=state >> 3, expected=a+b+c;
-        if ((uint32_t)add3(a,b,c) != expected || (uint32_t)original_add3(a,b,c) != expected) return 1;
-    }}
-    return 0;
-}}
-"#
-                );
-                let native = directory.join("native");
-                common::compiler::compile_file(
-                    Command::new("clang")
-                        .args(["-O2", "-Werror=implicit-function-declaration"])
-                        .arg(directory.join("check.c"))
-                        .arg("-o")
-                        .arg(&native),
-                    &directory.join("check.c"),
-                    &source,
-                );
-                run(&mut Command::new(native));
                 let saved = directory.join("saved");
                 recovered.image().save_unpacked(&saved).unwrap();
                 assert!(recovered.image().save_unpacked(&saved).is_err());
@@ -197,20 +163,6 @@ int main(void) {{
                     Binary::open(&saved).unwrap().image().entry,
                     original.image().entry
                 );
-                let script_saved = directory.join("script-saved");
-                let outcome = vlk::script::Engine::new().unwrap().run(&format!("const b=vlk.open({}); if(b.packing.packer !== 'UPX') throw Error('packer'); b.saveUnpacked({}); b.getFunction('add3').decompile()", json!(packed_path), json!(script_saved)), None);
-                assert!(outcome.error.is_none(), "{name}: {:?}", outcome.error);
-                assert!(script_saved.is_file(), "{name}");
-                let cli_saved = directory.join("cli-saved");
-                let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                    .args(["-D", "--save-unpacked"])
-                    .arg(&cli_saved)
-                    .arg(&packed_path)
-                    .arg("add3")
-                    .output()
-                    .unwrap();
-                assert!(output.status.success(), "{name}: {output:?}");
-                assert!(String::from_utf8_lossy(&output.stderr).contains("direct decoder"));
                 let truncated = directory.join("damaged");
                 fs::write(&truncated, &packed_bytes[..packed_bytes.len() / 2]).unwrap();
                 assert!(Binary::open(&truncated).is_err(), "{name}");
@@ -242,8 +194,7 @@ fn damaged_upx_and_unpacked_save_requests_fail_clearly() {
 
 #[test]
 fn an_unsupported_pe_overlay_uses_the_bounded_external_fallback() {
-    if Command::new("upx").arg("--version").output().is_err() {
-        eprintln!("UPX fallback test skipped: upx is not installed");
+    if !common::tool_available("upx", "packed input") {
         return;
     }
     let directory = directory("overlay");

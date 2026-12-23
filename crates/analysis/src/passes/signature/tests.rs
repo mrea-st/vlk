@@ -1,29 +1,28 @@
 use vlk_arch::arch::aarch64::V0;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
 
 /// `f(d0)` under a landing pad, which returns: the function reads its
 /// float parameter only as the double it passes on.
 fn passed_on_under_a_landing_pad(argument: Expr) -> FunctionIr {
-    let call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x2000),
-        through: None,
-        convention: vlk_types::types::Convention::Aapcs64,
-        args: Some(vec![argument]),
-        floats_named: true,
-        outputs: Vec::new(),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: Some(0x0),
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            args: Some(vec![argument]),
+            floats_named: true,
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
     };
-    let returned = |at: u64| Stmt::Ret {
-        value: Expr::Const(0),
+    let returned = |at: u64| Stmt {
         at: Some(at),
+        kind: StmtKind::Ret {
+            value: Expr::Const(0),
+        },
     };
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call, returned(0x4)]);
     ir.blocks.push(Block {
@@ -66,7 +65,7 @@ fn a_float_passed_on_whole_to_a_callee_taking_a_float_stays_one() {
     let kept = |parameters: Vec<CType>, position: usize| {
         let mut ir = passed_on_under_a_landing_pad(Expr::reg(V0, 64));
         ir.params[0].ty = float();
-        let Stmt::Call { args, .. } = &mut ir.blocks[0].stmts[0] else {
+        let StmtKind::Call(Call { args, .. }) = &mut ir.blocks[0].stmts[0].kind else {
             unreachable!("the function begins with its call");
         };
         *args = Some(

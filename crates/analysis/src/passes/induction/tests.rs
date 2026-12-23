@@ -28,25 +28,23 @@ fn constant(value: u64) -> Expr {
 }
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width }, value)
 }
 
 fn brif(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {
-    Stmt::Brif {
+    Stmt {
         at: None,
-        cond,
-        lhs,
-        rhs,
-        target,
+        kind: StmtKind::Brif {
+            cond,
+            lhs,
+            rhs,
+            target,
+        },
     }
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { value, at: None }
+    Stmt::ret(value)
 }
 
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
@@ -88,12 +86,7 @@ fn words32() -> FunctionIr {
             ),
         ],
         vec![
-            Stmt::Store {
-                at: None,
-                addr: reg(LIST, 64),
-                value: reg(POINTER, 32),
-                width: 4,
-            },
+            Stmt::store(reg(LIST, 64), reg(POINTER, 32), 4),
             assign(
                 VALUE,
                 32,
@@ -179,10 +172,7 @@ fn tested_first(step: u64, compared: Cond) -> FunctionIr {
                 ),
             ),
             assign(POINTER, 64, add(reg(POINTER, 64), constant(step))),
-            Stmt::Br {
-                target: Some(1),
-                at: None,
-            },
+            Stmt::branch(1),
         ],
         vec![ret(reg(SUM, 64))],
     ])
@@ -230,9 +220,13 @@ fn loop_test(ir: &FunctionIr) -> (Expr, Expr, u16, u8) {
     ir.blocks
         .iter()
         .filter_map(|block| match block.stmts.last() {
-            Some(Stmt::Brif {
-                lhs: lhs @ Expr::Reg { index, width },
-                rhs,
+            Some(Stmt {
+                kind:
+                    StmtKind::Brif {
+                        lhs: lhs @ Expr::Reg { index, width },
+                        rhs,
+                        ..
+                    },
                 ..
             }) if *index > SUM => Some((lhs.clone(), rhs.clone(), *index, *width)),
             _ => None,
@@ -328,7 +322,11 @@ fn loops_whose_pointer_form_carries_meaning_keep_it() {
     cases.push(tested_first(2, Cond::Cc));
     // The test stays in the loop when the values are equal.
     let mut stays = tested_first(2, Cond::Eq);
-    if let Some(Stmt::Brif { cond, target, .. }) = stays.blocks[1].stmts.last_mut() {
+    if let Some(Stmt {
+        kind: StmtKind::Brif { cond, target, .. },
+        ..
+    }) = stays.blocks[1].stmts.last_mut()
+    {
         *cond = Cond::Ne;
         *target = 3;
     }
@@ -498,9 +496,13 @@ fn smt_the_counted_test_matches_the_pointer_test() {
             .blocks
             .iter()
             .find_map(|block| match block.stmts.last() {
-                Some(Stmt::Brif {
-                    lhs: Expr::Reg { index, .. },
-                    cond,
+                Some(Stmt {
+                    kind:
+                        StmtKind::Brif {
+                            lhs: Expr::Reg { index, .. },
+                            cond,
+                            ..
+                        },
                     ..
                 }) if *index == POINTER => Some(*cond),
                 _ => None,
@@ -579,18 +581,33 @@ fn smt_the_indexed_reads_match_the_pointer() {
     for (old, new) in loop_body(&before).iter().zip(loop_body(&after).iter()) {
         let (old, new, bits) = match (old, new) {
             (
-                Stmt::Store {
-                    value: old, width, ..
-                },
-                Stmt::Store { value: new, .. },
-            ) => (old, new, u32::from(*width) * 8),
-            (
-                Stmt::Assign {
-                    value: Expr::Load { addr: old, .. },
+                Stmt {
+                    kind:
+                        StmtKind::Store {
+                            value: old, width, ..
+                        },
                     ..
                 },
-                Stmt::Assign {
-                    value: Expr::Load { addr: new, .. },
+                Stmt {
+                    kind: StmtKind::Store { value: new, .. },
+                    ..
+                },
+            ) => (old, new, u32::from(*width) * 8),
+            (
+                Stmt {
+                    kind:
+                        StmtKind::Assign {
+                            value: Expr::Load { addr: old, .. },
+                            ..
+                        },
+                    ..
+                },
+                Stmt {
+                    kind:
+                        StmtKind::Assign {
+                            value: Expr::Load { addr: new, .. },
+                            ..
+                        },
                     ..
                 },
             ) => (old.as_ref(), new.as_ref(), 64),
@@ -752,7 +769,7 @@ fn chained(mut first: FunctionIr, second: FunctionIr) -> FunctionIr {
         block.start += offset;
         for stmt in &mut block.stmts {
             crate::passes::coalesce::rename(stmt, &renamed);
-            if let Stmt::Brif { target, .. } = stmt {
+            if let StmtKind::Brif { target, .. } = &mut stmt.kind {
                 *target += offset;
             }
         }
@@ -766,21 +783,20 @@ fn a_loop_whose_rewrite_fails_leaves_the_next_one_counted() {
     // The first walk reads its pointer whole while it steps it at 64 bits from a 32-bit
     // start, which no count rewrites.
     let mut failing = words32();
-    failing.blocks[2].stmts[0] = Stmt::Store {
-        at: None,
-        addr: reg(LIST, 64),
-        value: reg(POINTER, 64),
-        width: 8,
-    };
+    failing.blocks[2].stmts[0] = Stmt::store(reg(LIST, 64), reg(POINTER, 64), 8);
     failing.blocks[2].stmts[2] = assign(POINTER, 64, add(reg(POINTER, 64), constant(4)));
     let ir = chained(failing, doubles64());
-    let first = find(&ir, &FxHashSet::default()).expect("the first walk is a candidate");
+    let first = candidates(&ir).swap_remove(0);
     assert_eq!(first.exit.0, 2);
     let mut unchanged = ir.clone();
     assert!(!first.apply(&mut unchanged));
     let after = rewritten(&ir);
     assert_eq!(stmts(&after)[..3], stmts(&ir)[..3]);
-    let Some(Stmt::Brif { lhs, .. }) = after.blocks[5].stmts.last() else {
+    let Some(Stmt {
+        kind: StmtKind::Brif { lhs, .. },
+        ..
+    }) = after.blocks[5].stmts.last()
+    else {
         panic!("{}", after.render());
     };
     assert!(

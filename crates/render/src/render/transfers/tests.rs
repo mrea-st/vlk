@@ -1,7 +1,7 @@
 use super::filled_range;
 use crate::render::{InlineFunction, Symbols, render_with_dependencies};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
 
 fn address(offset: u64) -> Expr {
@@ -48,22 +48,9 @@ fn fill_ir(isa: Isa, name: &str, first: u8, second: u8, offset: u64) -> Function
     let mut ir = FunctionIr::single_block(
         isa,
         vec![
-            Stmt::Store {
-                addr: address(0),
-                value: Expr::Const(0xabababababababab),
-                width: first,
-                at: None,
-            },
-            Stmt::Store {
-                addr: address(offset),
-                value: Expr::Const(0xabababababababab),
-                width: second,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::store(address(0), Expr::Const(0xabababababababab), first),
+            Stmt::store(address(offset), Expr::Const(0xabababababababab), second),
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     ir.name = Some(name.to_owned());
@@ -88,7 +75,8 @@ fn terminated_literal_stores_compile_and_preserve_all_bytes() {
             let mut ir = fill_ir(isa, &name, 4, 2, 4);
             ir.params[0].name = "__builtin_strcpy".to_owned();
             for (position, value) in [(0, 0x39225c3f), (1, 0x0061)] {
-                let Stmt::Store { value: stored, .. } = &mut ir.blocks[0].stmts[position] else {
+                let StmtKind::Store { value: stored, .. } = &mut ir.blocks[0].stmts[position].kind
+                else {
                     unreachable!()
                 };
                 *stored = Expr::Const(value);
@@ -117,7 +105,8 @@ fn terminated_literal_stores_compile_and_preserve_all_bytes() {
             let name = format!("byte_{index}_{byte}");
             let mut ir = fill_ir(isa, &name, 2, 2, 2);
             for (position, value) in [(0, 0x6261), (1, byte)] {
-                let Stmt::Store { value: stored, .. } = &mut ir.blocks[0].stmts[position] else {
+                let StmtKind::Store { value: stored, .. } = &mut ir.blocks[0].stmts[position].kind
+                else {
                     unreachable!()
                 };
                 *stored = Expr::Const(value);
@@ -198,12 +187,8 @@ fn stores_that_are_no_fill_or_string_stay_separate() {
         for isa in [Isa::X86_64, Isa::AArch64] {
             let mut ir = fill_ir(isa, "bytes", 1, 1, 0);
             for (position, (offset, value, width)) in stores.into_iter().enumerate() {
-                ir.blocks[0].stmts[position] = Stmt::Store {
-                    addr: address(offset),
-                    value: Expr::Const(value),
-                    width,
-                    at: None,
-                };
+                ir.blocks[0].stmts[position] =
+                    Stmt::store(address(offset), Expr::Const(value), width);
             }
             let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
             assert!(
@@ -268,31 +253,26 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
         });
         let mut statements = Vec::new();
         for offset in [0, 8] {
-            statements.push(Stmt::Assign {
-                dest: vlk_ir::ir::RegRef {
+            statements.push(Stmt::assign(
+                vlk_ir::ir::RegRef {
                     index: vlk_ir::ir::VARIABLE_BASE + offset as u16,
                     width: 64,
                 },
-                value: Expr::Load {
+                Expr::Load {
                     addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(offset))),
                     width: 8,
                     signed: false,
                 },
-                at: None,
-            });
+            ));
         }
         for offset in [0, 8] {
-            statements.push(Stmt::Store {
-                addr: address(offset),
-                value: Expr::reg(vlk_ir::ir::VARIABLE_BASE + offset as u16, 64),
-                width: 8,
-                at: None,
-            });
+            statements.push(Stmt::store(
+                address(offset),
+                Expr::reg(vlk_ir::ir::VARIABLE_BASE + offset as u16, 64),
+                8,
+            ));
         }
-        statements.push(Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        });
+        statements.push(Stmt::ret(Expr::Const(0)));
         ir.blocks[0].stmts = statements;
         let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
         assert!(

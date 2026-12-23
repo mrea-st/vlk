@@ -1,7 +1,7 @@
 use super::*;
 use crate::render::{FunctionSymbols, Symbols};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
 #[test]
 fn conditional_break_keeps_the_branch_origin() {
@@ -25,60 +25,72 @@ fn conditional_break_keeps_the_branch_origin() {
     ];
     let mut tail = Vec::new();
     for offset in 0..8 {
-        tail.push(Stmt::Store {
-            addr: Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(offset * 4)),
-            value: Expr::Const(offset),
-            width: 4,
+        tail.push(Stmt {
             at: Some(0x1040 + offset * 4),
+            kind: StmtKind::Store {
+                addr: Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(offset * 4)),
+                value: Expr::Const(offset),
+                width: 4,
+            },
         });
     }
-    tail.push(Stmt::Ret {
-        value: Expr::reg(7, 64),
+    tail.push(Stmt {
         at: Some(0x1060),
+        kind: StmtKind::Ret {
+            value: Expr::reg(7, 64),
+        },
     });
     ir.blocks = vec![
         Block {
             start: 0x1000,
-            stmts: vec![Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 0x1040,
+            stmts: vec![Stmt {
                 at: Some(0x1005),
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(7, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x1040,
+                },
             }],
         },
         Block {
             start: 0x1010,
             stmts: vec![
-                Stmt::Store {
-                    addr: Expr::reg(6, 64),
-                    value: Expr::Const(1),
-                    width: 4,
+                Stmt {
                     at: Some(0x1010),
+                    kind: StmtKind::Store {
+                        addr: Expr::reg(6, 64),
+                        value: Expr::Const(1),
+                        width: 4,
+                    },
                 },
-                Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(7, 64),
-                    rhs: Expr::Const(7),
-                    target: 0x1040,
+                Stmt {
                     at: Some(0x1015),
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(7, 64),
+                        rhs: Expr::Const(7),
+                        target: 0x1040,
+                    },
                 },
             ],
         },
         Block {
             start: 0x1020,
             stmts: vec![
-                Stmt::Assign {
-                    dest: RegRef {
-                        index: 7,
-                        width: 64,
-                    },
-                    value: Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::Const(1)),
+                Stmt {
                     at: Some(0x1020),
+                    kind: StmtKind::Assign {
+                        dest: RegRef {
+                            index: 7,
+                            width: 64,
+                        },
+                        value: Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::Const(1)),
+                    },
                 },
-                Stmt::Br {
-                    target: Some(0x1000),
+                Stmt {
                     at: Some(0x1025),
+                    kind: StmtKind::Br { target: 0x1000 },
                 },
             ],
         },
@@ -102,27 +114,6 @@ fn conditional_break_keeps_the_branch_origin() {
 }
 
 #[test]
-fn summaries_require_one_return_origin_on_every_path() {
-    let body = "    return strlen(text);\n";
-    for (other, expected) in [(Some(0x20), Some(0x20)), (Some(0x30), None), (None, None)] {
-        let ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: Some(0x20),
-                },
-                Stmt::Ret {
-                    value: Expr::Const(1),
-                    at: other,
-                },
-            ],
-        );
-        assert_eq!(line_origin(&summary_returns(body, &ir)).1, expected);
-    }
-}
-
-#[test]
 fn map_skips_literals_and_preserves_line_numbers_and_full_addresses() {
     let code = "puts(\" /* 0x42 */\"); /* 0x0 */ /* annotation */\n// /* 0x43 */\nreturn 7; /* 0xffffffffffffffff */\n/* 0x10000000000000000 */\n";
     assert_eq!(
@@ -135,26 +126,17 @@ fn map_skips_literals_and_preserves_line_numbers_and_full_addresses() {
 }
 
 #[test]
-fn text_rewrites_preserve_only_lines_found_unchanged() {
-    let plain = "x = 1;\nx = 1;\ny = 2;\nz = 3;\n";
-    let annotated = "x = 1; /* 0x1 */\nx = 1; /* 0x2 */\ny = 2; /* 0x3 */\n";
-    assert_eq!(
-        reconcile(plain, annotated),
-        "x = 1; /* 0x1 */\nx = 1; /* 0x2 */\ny = 2; /* 0x3 */\nz = 3;\n"
-    );
-    assert_eq!(reconcile("x = 1;\nx = 1;\ny = 2;\n", annotated), annotated);
-}
-
-#[test]
 fn zero_and_maximum_origins_survive_rendering_and_unknown_stays_absent() {
     let symbols = Symbols::default();
     let mut view = FunctionSymbols::new(&symbols);
     for at in [None, Some(0), Some(u64::MAX)] {
         let ir = FunctionIr::single_block(
             Isa::X86_64,
-            vec![Stmt::Ret {
-                value: Expr::Const(7),
+            vec![Stmt {
                 at,
+                kind: StmtKind::Ret {
+                    value: Expr::Const(7),
+                },
             }],
         );
         view.addresses = false;
@@ -173,38 +155,4 @@ fn zero_and_maximum_origins_survive_rendering_and_unknown_stays_absent() {
         }
         assert!(!plain.code.contains("/* 0x"));
     }
-}
-
-#[test]
-fn comments_align_when_they_fit_and_wide_statements_keep_one_space() {
-    let wide = "x".repeat(100);
-    let input =
-        format!("    return 0; /* 0x0 */\n    value = 7; /* 0xffff */\n{wide}; /* 0x8 */\n}}\n");
-    let output = align(&input);
-    let lines: Vec<_> = output.lines().collect();
-    assert_eq!(lines[0].find("/*"), lines[1].find("/*"));
-    assert_eq!(lines[2], format!("{wide}; /* 0x8 */"));
-    assert_eq!(lines[3], "}");
-}
-
-#[test]
-fn repeated_lines_keep_their_own_origins_when_a_render_differs() {
-    let plain = "int f(void) {\n    if (a)\n        return 0;\n    g();\n    return 0;\n}\n";
-    let annotated = "int f(void) {\n    if (a) /* 0x10 */\n        return 0; /* 0x14 */\n    h(); /* 0x18 */\n    return 0; /* 0x1c */\n}\n";
-    assert_eq!(
-        reconcile(plain, annotated),
-        "int f(void) {\n    if (a) /* 0x10 */\n        return 0; /* 0x14 */\n    g();\n    return 0; /* 0x1c */\n}\n"
-    );
-    // Where the renders hold different numbers of a line, which is which is
-    // not known; an origin they all share still holds.
-    let annotated = "int f(void) {\n    if (a) /* 0x10 */\n        return 0; /* 0x14 */\n    return 0; /* 0x18 */\n    return 0; /* 0x1c */\n}\n";
-    assert_eq!(
-        reconcile(plain, annotated),
-        "int f(void) {\n    if (a) /* 0x10 */\n        return 0;\n    g();\n    return 0;\n}\n"
-    );
-    let annotated = "int f(void) {\n    if (a) /* 0x10 */\n        return 0; /* 0x14 */\n}\n";
-    assert_eq!(
-        reconcile(plain, annotated),
-        "int f(void) {\n    if (a) /* 0x10 */\n        return 0; /* 0x14 */\n    g();\n    return 0; /* 0x14 */\n}\n"
-    );
 }

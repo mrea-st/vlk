@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{count_register, for_each_write, reads_memory};
-use vlk_ir::ir::{BinOp, Block, Expr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Expr, RegRef, Stmt, StmtKind};
 
 use super::Application;
 use super::run::observable;
@@ -69,7 +69,7 @@ fn joined(old: &Block, new: &Block, pointer_bits: u32) -> Vec<(usize, Vec<Part>)
     let mut next = 0;
     for at in rewritten {
         let mut taken = 1;
-        if let Stmt::Store { width, .. } = &new.stmts[at]
+        if let StmtKind::Store { width, .. } = &new.stmts[at].kind
             && let Some(place) = new_places.get(&at)
             && let Some(left) = originals.get(next..)
             && let Some(parts) = parts(old, left, &old_places, place, *width, pointer_bits)
@@ -99,7 +99,7 @@ fn parts(
     let mut parts = Vec::new();
     let mut left: BTreeSet<u64> = (0..u64::from(width)).collect();
     for at in positions {
-        let Stmt::Store { width: part, .. } = &old.stmts[*at] else {
+        let StmtKind::Store { width: part, .. } = &old.stmts[*at].kind else {
             return None;
         };
         let place = places.get(at).filter(|place| place.base == joined.base)?;
@@ -129,13 +129,13 @@ fn places(block: &Block, pointer_bits: u32) -> BTreeMap<usize, Place> {
     let mut held: BTreeMap<u16, Place> = BTreeMap::new();
     for (at, stmt) in block.stmts.iter().enumerate() {
         let mut assigned = None;
-        match stmt {
-            Stmt::Store { addr, .. } => {
+        match &stmt.kind {
+            StmtKind::Store { addr, .. } => {
                 if let Some(place) = place(addr, pointer_bits, &held) {
                     found.insert(at, place);
                 }
             }
-            Stmt::Assign { dest, value, .. } if u32::from(dest.width) >= pointer_bits => {
+            StmtKind::Assign { dest, value, .. } if u32::from(dest.width) >= pointer_bits => {
                 assigned = place(value, pointer_bits, &held)
                     .filter(|place| count_register(&place.base, dest.index) == 0)
                     .map(|place| (dest.index, place));
@@ -184,11 +184,9 @@ fn place(addr: &Expr, pointer_bits: u32, held: &BTreeMap<u16, Place>) -> Option<
 /// The store `stmt` as one of each of `parts`, with its address and value, which may read
 /// what it writes, first put in the registers `fresh` and the one after it.
 fn apart(stmt: &Stmt, parts: &[Part], big_endian: bool, fresh: u16) -> Option<Vec<Stmt>> {
-    let Stmt::Store {
+    let Stmt {
         at,
-        addr,
-        value,
-        width,
+        kind: StmtKind::Store { addr, value, width },
     } = stmt
     else {
         return None;
@@ -197,10 +195,12 @@ fn apart(stmt: &Stmt, parts: &[Part], big_endian: bool, fresh: u16) -> Option<Ve
     let mut stmts: Vec<Stmt> = held
         .into_iter()
         .zip([addr, value])
-        .map(|(index, value)| Stmt::Assign {
+        .map(|(index, value)| Stmt {
             at: *at,
-            dest: RegRef { index, width: 64 },
-            value: value.clone(),
+            kind: StmtKind::Assign {
+                dest: RegRef { index, width: 64 },
+                value: value.clone(),
+            },
         })
         .collect();
     let [addr, value] = held.map(|index| Expr::reg(index, 64));
@@ -210,11 +210,13 @@ fn apart(stmt: &Stmt, parts: &[Part], big_endian: bool, fresh: u16) -> Option<Ve
         } else {
             offset
         };
-        Stmt::Store {
+        Stmt {
             at: *at,
-            addr: Expr::bin(BinOp::Add, addr.clone(), Expr::constant(offset)),
-            value: Expr::bin(BinOp::Shr, value.clone(), Expr::constant(8 * below)),
-            width: part,
+            kind: StmtKind::Store {
+                addr: Expr::bin(BinOp::Add, addr.clone(), Expr::constant(offset)),
+                value: Expr::bin(BinOp::Shr, value.clone(), Expr::constant(8 * below)),
+                width: part,
+            },
         }
     }));
     Some(stmts)

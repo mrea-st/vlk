@@ -3,11 +3,9 @@ use vlk::ir::{CallOutput, RegRef, VARIABLE_BASE};
 
 #[test]
 fn ignored_calls_keep_explicit_results_before_a_shared_epilogue() {
-    let scratch = scratch_dir("shared-result-epilogue");
-    let source = scratch.join("result.s");
-    let object = scratch.join("result.o");
-    std::fs::write(
-        &source,
+    let mut binary = common::compiler::assembled(
+        "shared-result-epilogue",
+        "aarch64-unknown-linux-gnu",
         ".text
 .globl shared_result
 .type shared_result,@function
@@ -29,17 +27,7 @@ ldp x29, x30, [sp], #16
 ret
 .size ignored_result_caller, .-ignored_result_caller
 ",
-    )
-    .unwrap();
-    let compiled = Command::new(compiler())
-        .args(["--target=aarch64-unknown-linux-gnu", "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .output()
-        .unwrap();
-    assert!(compiled.status.success(), "{compiled:?}");
-    let mut binary = Binary::open(&object).unwrap();
+    );
     let address = binary.find("shared_result").unwrap().addr;
     let printed = binary.decompile(address, None, None).unwrap();
     assert!(!printed.contains("void shared_result"), "{printed}");
@@ -48,7 +36,6 @@ ret
         "",
         "if ((uint32_t)shared_result(0) != 42 || (uint32_t)shared_result(1) != UINT32_C(0xffffffc0)) __builtin_trap();",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
@@ -60,47 +47,39 @@ fn folded_calls_keep_the_temporary_integer_conversion() {
                 vec![],
                 CType::U64,
                 vec![
-                    Stmt::Call {
-                        kind: vlk::types::CallKind::Invoke,
-                        target: Some(0x1000),
-                        through: None,
-                        convention: Convention::SysV,
-                        args: Some(vec![]),
-                        floats_named: true,
-                        outputs: vec![CallOutput {
-                            register: 0,
-                            dest: RegRef {
-                                index: VARIABLE_BASE,
-                                width: 64,
-                            },
-                        }],
-                        clobbers: None,
-                        via: None,
-                        pushed_args: 0,
-                        stack_depth: 0,
-                        argument_bytes: None,
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Call(Call {
+                            target: Some(0x1000),
+                            args: Some(vec![]),
+                            floats_named: true,
+                            outputs: vec![CallOutput {
+                                register: 0,
+                                dest: RegRef {
+                                    index: VARIABLE_BASE,
+                                    width: 64,
+                                },
+                            }],
+                            ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
+                        }),
                     },
-                    Stmt::Ret {
-                        value: Expr::bin(
-                            op,
-                            if op == BinOp::Sar {
-                                Expr::reg(VARIABLE_BASE, 64)
-                            } else {
-                                Expr::bin(
-                                    BinOp::And,
-                                    Expr::reg(VARIABLE_BASE, 64),
-                                    Expr::Const(0xffff_ffff),
-                                )
-                            },
-                            Expr::Const(match op {
-                                BinOp::Xor => u64::MAX,
-                                BinOp::Sar => 63,
-                                _ => 166,
-                            }),
-                        ),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::bin(
+                        op,
+                        if op == BinOp::Sar {
+                            Expr::reg(VARIABLE_BASE, 64)
+                        } else {
+                            Expr::bin(
+                                BinOp::And,
+                                Expr::reg(VARIABLE_BASE, 64),
+                                Expr::Const(0xffff_ffff),
+                            )
+                        },
+                        Expr::Const(match op {
+                            BinOp::Xor => u64::MAX,
+                            BinOp::Sar => 63,
+                            _ => 166,
+                        }),
+                    )),
                 ],
             );
             ir.value_types.insert(VARIABLE_BASE, ty.clone());
@@ -113,7 +92,11 @@ fn folded_calls_keep_the_temporary_integer_conversion() {
             }
             let printed = vlk::render::render(&ir, &[], &symbols, &[]);
             if op != BinOp::Sar || ty == CType::I64 {
-                assert!(printed.contains("64_t)(small_result())"), "{printed}");
+                assert!(
+                    printed.contains("64_t)(small_result())")
+                        || printed.contains("64_t)small_result()"),
+                    "{printed}"
+                );
             }
             let function_definition = if op == BinOp::Sar {
                 "static uint64_t small_result(void) { return UINT64_MAX; }"
@@ -146,46 +129,35 @@ fn fused_memory_updates_keep_the_original_operand() {
         };
         let mut statements = Vec::new();
         if !inline {
-            statements.push(Stmt::Assign {
-                dest: RegRef {
+            statements.push(Stmt::assign(
+                RegRef {
                     index: 0,
                     width: 64,
                 },
-                value: load.clone(),
-                at: None,
-            });
+                load.clone(),
+            ));
         }
         statements.extend([
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: 0,
                     width: 64,
                 },
-                value: Expr::bin(
+                Expr::bin(
                     BinOp::And,
                     if inline { load } else { Expr::reg(0, 64) },
                     Expr::reg(6, 32),
                 ),
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+            ),
+            Stmt::assign(
+                RegRef {
                     index: 6,
                     width: 64,
                 },
-                value: Expr::reg(2, 32),
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::reg(7, 64),
-                value: Expr::reg(0, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(6, 32),
-                at: None,
-            },
+                Expr::reg(2, 32),
+            ),
+            Stmt::store(Expr::reg(7, 64), Expr::reg(0, 64), 8),
+            Stmt::ret(Expr::reg(6, 32)),
         ]);
         let mut ir = synthetic_ir(
             if inline {
@@ -237,21 +209,20 @@ fn fused_memory_updates_keep_truncation_and_memory_order() {
             };
             let mut statements = Vec::new();
             if !inline {
-                statements.push(Stmt::Assign {
-                    dest: RegRef {
+                statements.push(Stmt::assign(
+                    RegRef {
                         index: 0,
                         width: 64,
                     },
-                    value: load.clone(),
-                    at: None,
-                });
+                    load.clone(),
+                ));
             }
-            statements.push(Stmt::Assign {
-                dest: RegRef {
+            statements.push(Stmt::assign(
+                RegRef {
                     index: 0,
                     width: 64,
                 },
-                value: Expr::bin(
+                Expr::bin(
                     BinOp::And,
                     Expr::bin(
                         BinOp::Add,
@@ -264,27 +235,13 @@ fn fused_memory_updates_keep_truncation_and_memory_order() {
                     ),
                     Expr::Const(0xffff_ffff),
                 ),
-                at: None,
-            });
+            ));
             if intervening_store {
-                statements.push(Stmt::Store {
-                    addr: Expr::reg(7, 64),
-                    value: Expr::Const(0),
-                    width: 8,
-                    at: None,
-                });
+                statements.push(Stmt::store(Expr::reg(7, 64), Expr::Const(0), 8));
             }
             statements.extend([
-                Stmt::Store {
-                    addr: Expr::reg(7, 64),
-                    value: Expr::reg(0, 64),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: load,
-                    at: None,
-                },
+                Stmt::store(Expr::reg(7, 64), Expr::reg(0, 64), 8),
+                Stmt::ret(load),
             ]);
             let mut ir = synthetic_ir(
                 &format!(
@@ -315,12 +272,11 @@ fn indexed_stack_elements_share_storage_with_partial_reads() {
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64));
     let mut statements = Vec::new();
     for index in 0..10 {
-        statements.push(Stmt::Store {
-            addr: slot(-128 + index * 8),
-            value: Expr::Const(100 + index as u64),
-            width: 8,
-            at: None,
-        });
+        statements.push(Stmt::store(
+            slot(-128 + index * 8),
+            Expr::Const(100 + index as u64),
+            8,
+        ));
     }
     let mut value = Expr::Load {
         addr: Box::new(Expr::bin(
@@ -342,7 +298,7 @@ fn indexed_stack_elements_share_storage_with_partial_reads() {
             },
         );
     }
-    statements.push(Stmt::Ret { value, at: None });
+    statements.push(Stmt::ret(value));
     let ir = synthetic_ir(
         "partial_elements",
         vec![Param {
@@ -368,10 +324,7 @@ fn data_page_bases_use_the_data_address() {
         "data_page",
         vec![],
         CType::U64,
-        vec![Stmt::Ret {
-            value: Expr::Const(0x100001000),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Const(0x100001000))],
     );
     ir.isa = Isa::AArch64;
     ir.convention = Convention::Aapcs64;

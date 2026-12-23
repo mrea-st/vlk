@@ -1,8 +1,7 @@
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::fmt::Write as _;
+
 use vlk::service::Binary;
 
 const SOURCE: &str = r#"
@@ -18,37 +17,22 @@ int sum(int count, ...) {
 
 #[test]
 fn integer_lists_recompile_across_target_abis() {
-    integer_lists_recompile(
-        "variadic-tests",
-        Path::new("clang"),
-        &[
-            ("sysv", "x86_64-unknown-linux-gnu", "-O0"),
-            ("aapcs", "aarch64-unknown-linux-gnu", "-O0"),
-            ("apple", "arm64-apple-macos11", "-O0"),
-        ],
-    );
+    integer_lists_recompile(&[
+        ("sysv", "x86_64-unknown-linux-gnu", "-O0"),
+        ("aapcs", "aarch64-unknown-linux-gnu", "-O0"),
+        ("apple", "arm64-apple-macos11", "-O0"),
+    ]);
 }
 
-fn integer_lists_recompile(directory: &str, compiler: &Path, targets: &[(&str, &str, &str)]) {
-    let dir = common::root().join("target").join(directory);
-    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
-    let source = dir.join("input.c");
-    fs::write(&source, SOURCE).expect("the generated test files must be writable");
+fn integer_lists_recompile(targets: &[(&str, &str, &str)]) {
     for &(name, target, optimization) in targets {
-        let object = dir.join(format!("{name}.o"));
-        let output = Command::new(compiler)
-            .args(["-target", target, optimization, "-g", "-c"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .expect("the test compiler must be executable");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+        let Some(mut binary) = common::compiler::object(
+            "variadic-integers",
+            &[&format!("--target={target}"), optimization, "-g"],
+            SOURCE,
+        ) else {
+            continue;
+        };
         let address = binary
             .find("sum")
             .or_else(|_| binary.find("_sum"))
@@ -65,8 +49,6 @@ fn integer_lists_recompile(directory: &str, compiler: &Path, targets: &[(&str, &
         let code = binary
             .decompile(address, None, None)
             .expect("the compiled fixture must support decompilation");
-        fs::write(dir.join(format!("{name}.c")), &code)
-            .expect("the generated test files must be writable");
         assert!(code.contains("va_start("), "{name}: {code}");
         assert!(code.contains("va_arg("), "{name}: {code}");
         assert!(code.contains("va_end("), "{name}: {code}");
@@ -91,36 +73,7 @@ int main(void) {{
 }}
 "#
         );
-        let driver_path = dir.join(format!("{name}-driver.c"));
-        fs::write(&driver_path, driver).expect("the generated test files must be writable");
-        for level in ["-O0", "-O2"] {
-            let executable = dir.join(format!("{name}{level}"));
-            let output = Command::new("clang")
-                .args([
-                    level,
-                    "-fwrapv",
-                    "-fno-strict-aliasing",
-                    "-Werror=implicit-function-declaration",
-                ])
-                .arg(&driver_path)
-                .arg("-lm")
-                .arg("-o")
-                .arg(&executable)
-                .output()
-                .expect("the test compiler must be executable");
-            assert!(
-                output.status.success(),
-                "{name}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                Command::new(executable)
-                    .status()
-                    .expect("the compiled test program must be executable")
-                    .success(),
-                "{name} {level}"
-            );
-        }
+        common::compiler::run_c("integer-lists-recompile", &driver);
     }
 }
 
@@ -141,7 +94,7 @@ fn metrics_lists_use_stdarg() {
 
 #[test]
 fn uncertain_integer_layouts_keep_the_original_accesses() {
-    use vlk::ir::{BinOp, Expr, Stmt};
+    use vlk::ir::{BinOp, Expr, Stmt, StmtKind};
     use vlk::target::Format;
     let mut binary =
         Binary::open(&common::fixtures_dir().join("metrics/calls.x86_64.O0.debug.elf")).unwrap();
@@ -160,10 +113,10 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
             2 => {
                 let mut changed = false;
                 for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                    if let Stmt::Brif {
+                    if let StmtKind::Brif {
                         rhs: Expr::Const(limit),
                         ..
-                    } = stmt
+                    } = &mut stmt.kind
                         && *limit == 40
                     {
                         *limit = 48;
@@ -175,7 +128,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
             3 => {
                 let mut changed = false;
                 for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                    if let Stmt::Store {
+                    if let StmtKind::Store {
                         value:
                             Expr::Bin {
                                 op: BinOp::Add,
@@ -184,7 +137,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
                             },
                         width: 8,
                         ..
-                    } = stmt
+                    } = &mut stmt.kind
                         && matches!(rhs.as_ref(), Expr::Const(8))
                     {
                         **rhs = Expr::Const(16);
@@ -196,11 +149,11 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
             4 => {
                 let mut changed = false;
                 for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                    if let Stmt::Store {
+                    if let StmtKind::Store {
                         value: Expr::Const(offset),
                         width: 4,
                         ..
-                    } = stmt
+                    } = &mut stmt.kind
                         && *offset == 8
                     {
                         *offset = 16;
@@ -212,11 +165,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
             5 => {
                 let mut changed = false;
                 for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                    if let Stmt::Br {
-                        target: Some(target),
-                        ..
-                    } = stmt
-                    {
+                    if let StmtKind::Br { target, .. } = &mut stmt.kind {
                         *target = u64::MAX;
                         changed = true;
                         break;
@@ -227,11 +176,11 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
             6 => {
                 let mut changed = false;
                 for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                    if let Stmt::Brif {
+                    if let StmtKind::Brif {
                         lhs: Expr::Bin { lhs, .. },
                         rhs: Expr::Const(40),
                         ..
-                    } = stmt
+                    } = &mut stmt.kind
                         && let Expr::Reg { width, .. } = lhs.as_mut()
                     {
                         *width = 16;
@@ -244,7 +193,10 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
                 symbols.reserved_names.insert("va_arg".to_owned());
             }
             _ => {
-                let Some(Stmt::Ret { value, .. }) = ir
+                let Some(Stmt {
+                    kind: StmtKind::Ret { value, .. },
+                    ..
+                }) = ir
                     .blocks
                     .last_mut()
                     .and_then(|block| block.stmts.last_mut())
@@ -266,12 +218,7 @@ fn uncertain_integer_layouts_keep_the_original_accesses() {
 
 #[test]
 fn wider_and_aligned_arguments_do_not_trigger_partial_recovery() {
-    let dir = common::root().join("target/variadic-layout-tests");
-    fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("input.c");
-    fs::write(
-        &source,
-        r#"
+    let source = r#"
 long long aligned_values(int count, ...) {
     __builtin_va_list ap;
     __builtin_va_start(ap, count);
@@ -289,30 +236,20 @@ unsigned long long widened_values(int count, ...) {
     __builtin_va_end(ap);
     return total;
 }
-
-"#,
-    )
-    .unwrap();
+"#;
     for (name, target, optimization) in [
         ("sysv", "x86_64-unknown-linux-gnu", "-O0"),
         ("aapcs", "aarch64-unknown-linux-gnu", "-O0"),
         ("aapcs-o2", "aarch64-unknown-linux-gnu", "-O2"),
         ("apple", "arm64-apple-macos11", "-O0"),
     ] {
-        let object = dir.join(format!("{name}.o"));
-        let output = Command::new("clang")
-            .args(["-target", target, optimization, "-g", "-c"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut binary = Binary::open(&object).unwrap();
+        let Some(mut binary) = common::compiler::object(
+            "variadic-layouts",
+            &[&format!("--target={target}"), optimization, "-g"],
+            source,
+        ) else {
+            continue;
+        };
         if optimization == "-O2" {
             let widened = binary
                 .find("widened_values")
@@ -324,7 +261,7 @@ unsigned long long widened_values(int count, ...) {
                 code.contains("va_arg(varargs, unsigned int)"),
                 "{name}: {code}"
             );
-            widened_values_recompile(&dir, name, &code);
+            widened_values_recompile(&code);
         }
         let address = binary
             .find("aligned_values")
@@ -344,7 +281,7 @@ unsigned long long widened_values(int count, ...) {
 
 /// Compiles the printed `widened_values` for the host and compares its sums
 /// with the source's, for arguments with the high bit set.
-fn widened_values_recompile(dir: &Path, name: &str, code: &str) {
+fn widened_values_recompile(code: &str) {
     let driver = format!(
         r#"
 #include <stdint.h>
@@ -370,38 +307,14 @@ int main(void) {{
 }}
 "#
     );
-    let driver_path = dir.join(format!("{name}-widened-driver.c"));
-    fs::write(&driver_path, driver).expect("the generated test files must be writable");
-    let executable = dir.join(format!("{name}-widened"));
-    let output = Command::new("clang")
-        .args(["-O0", "-fwrapv", "-fno-strict-aliasing"])
-        .arg(&driver_path)
-        .arg("-lm")
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .expect("the test compiler must be executable");
-    assert!(
-        output.status.success(),
-        "{name}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        Command::new(&executable)
-            .status()
-            .expect("the compiled test program must be executable")
-            .success(),
-        "{name}: {code}"
-    );
+    common::compiler::run_c("variadic-widened", &driver);
 }
 
 #[test]
 fn apple_lists_start_after_all_named_parameters() {
-    let dir = common::root().join("target/variadic-named-tests");
-    fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("input.c");
-    fs::write(
-        &source,
+    let Some(mut binary) = common::compiler::object(
+        "apple-lists-start",
+        &["--target=arm64-apple-macos11", "-O2", "-g"],
         r#"
 int skipped(int count, int unused, ...) {
     __builtin_va_list ap;
@@ -412,22 +325,9 @@ int skipped(int count, int unused, ...) {
     return total;
 }
 "#,
-    )
-    .unwrap();
-    let object = dir.join("input.o");
-    let output = Command::new("clang")
-        .args(["-target", "arm64-apple-macos11", "-O2", "-g", "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let mut binary = Binary::open(&object).unwrap();
+    ) else {
+        return;
+    };
     let address = binary.find("_skipped").unwrap().addr;
     let ir = binary.analysis(address, None).unwrap().ir.clone();
     let symbols = vlk::render::callee_names(binary.program());
@@ -449,8 +349,6 @@ int skipped(int count, int unused, ...) {
 #[test]
 fn eight_byte_integer_arguments_keep_their_width_and_stack_alignment() {
     wide_lists_recompile(
-        "variadic-wide-tests",
-        Path::new("clang"),
         &[
             ("sysv", "x86_64-unknown-linux-gnu"),
             ("aapcs", "aarch64-unknown-linux-gnu"),
@@ -460,30 +358,19 @@ fn eight_byte_integer_arguments_keep_their_width_and_stack_alignment() {
     );
 }
 
-fn wide_lists_recompile(directory: &str, compiler: &Path, targets: &[(&str, &str)], level: &str) {
-    let dir = common::root().join("target").join(directory);
-    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
-    let source = dir.join("input.c");
+fn wide_lists_recompile(targets: &[(&str, &str)], level: &str) {
     let text = SOURCE
         .replace("int sum(", "long long sum(")
         .replace("int total =", "long long total =")
         .replace("va_arg(args, int)", "va_arg(args, long long)");
-    fs::write(&source, &text).expect("the generated test files must be writable");
     for &(name, target) in targets {
-        let object = dir.join(format!("{name}.o"));
-        let output = Command::new(compiler)
-            .args(["-target", target, level, "-g", "-c"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .expect("the test compiler must be executable");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+        let Some(mut binary) = common::compiler::object(
+            "variadic-wide",
+            &[&format!("--target={target}"), level, "-g"],
+            &text,
+        ) else {
+            continue;
+        };
         let address = binary
             .find("sum")
             .or_else(|_| binary.find("_sum"))
@@ -513,44 +400,13 @@ int main(void) {{
 }}
 "#
         );
-        let driver_path = dir.join(format!("{name}.c"));
-        fs::write(&driver_path, driver).expect("the generated test files must be writable");
-        for level in ["-O0", "-O2"] {
-            let executable = dir.join(format!("{name}{level}"));
-            let output = Command::new("clang")
-                .args([
-                    level,
-                    "-fwrapv",
-                    "-fno-strict-aliasing",
-                    "-Werror=implicit-function-declaration",
-                ])
-                .arg(&driver_path)
-                .arg("-lm")
-                .arg("-o")
-                .arg(&executable)
-                .output()
-                .expect("the test compiler must be executable");
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                Command::new(executable)
-                    .status()
-                    .expect("the compiled test program must be executable")
-                    .success(),
-                "{name} {level}"
-            );
-        }
+        common::compiler::run_c("wide-lists-recompile", &driver);
     }
 }
 
 #[test]
 fn promoted_floating_arguments_use_the_floating_register_state() {
     floating_lists_recompile(
-        "variadic-float-tests",
-        Path::new("clang"),
         "double",
         "0",
         &[
@@ -564,24 +420,12 @@ fn promoted_floating_arguments_use_the_floating_register_state() {
 
 /// Recompiles a sum of doubles that starts from `initial` and is returned
 /// as `result`.
-fn floating_lists_recompile(
-    directory: &str,
-    compiler: &Path,
-    result: &str,
-    initial: &str,
-    targets: &[(&str, &str)],
-    level: &str,
-) {
-    let dir = common::root().join("target").join(directory);
-    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
-    let source = dir.join("input.c");
+fn floating_lists_recompile(result: &str, initial: &str, targets: &[(&str, &str)], level: &str) {
     let text = SOURCE
         .replace("int sum(", &format!("{result} sum("))
         .replace("int total = 0", &format!("double total = {initial}"))
         .replace("va_arg(args, int)", "va_arg(args, double)");
-    fs::write(&source, &text).expect("the generated test files must be writable");
     for &(name, target) in targets {
-        let object = dir.join(format!("{name}.o"));
         // Compilers differ in whether code for the soft-float convention
         // uses float instructions; this case reads the doubles with them.
         let fpu: &[&str] = if target.ends_with("gnueabi") {
@@ -589,20 +433,12 @@ fn floating_lists_recompile(
         } else {
             &[]
         };
-        let output = Command::new(compiler)
-            .args(["-target", target, level, "-g", "-c"])
-            .args(fpu)
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .expect("the test compiler must be executable");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+        let target_flag = format!("--target={target}");
+        let mut flags = vec![target_flag.as_str(), level, "-g"];
+        flags.extend(fpu);
+        let Some(mut binary) = common::compiler::object("variadic-floats", &flags, &text) else {
+            continue;
+        };
         let address = binary
             .find("sum")
             .or_else(|_| binary.find("_sum"))
@@ -611,8 +447,6 @@ fn floating_lists_recompile(
         let code = binary
             .decompile(address, None, None)
             .expect("the compiled fixture must support decompilation");
-        fs::write(dir.join(format!("{name}-output.c")), &code)
-            .expect("the generated test files must be writable");
         assert!(code.contains("va_arg(varargs, double)"), "{name}: {code}");
         let driver = format!(
             r#"
@@ -631,42 +465,13 @@ int main(void) {{
 }}
 "#
         );
-        let driver_path = dir.join(format!("{name}-driver.c"));
-        fs::write(&driver_path, driver).expect("the generated test files must be writable");
-        for level in ["-O0", "-O2"] {
-            let executable = dir.join(format!("{name}{level}"));
-            let output = Command::new("clang")
-                .args([
-                    level,
-                    "-fwrapv",
-                    "-fno-strict-aliasing",
-                    "-Werror=implicit-function-declaration",
-                ])
-                .arg(&driver_path)
-                .arg("-lm")
-                .arg("-o")
-                .arg(&executable)
-                .output()
-                .expect("the test compiler must be executable");
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(
-                Command::new(executable)
-                    .status()
-                    .expect("the compiled test program must be executable")
-                    .success(),
-                "{name} {level}"
-            );
-        }
+        common::compiler::run_c("floating-lists-recompile", &driver);
     }
 }
 
 #[test]
 fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
-    use vlk::ir::{Cond, Expr, Stmt};
+    use vlk::ir::{Cond, Expr, StmtKind};
     let mut binary =
         Binary::open(&common::fixtures_dir().join("metrics/calls.aarch64.O2.debug.elf")).unwrap();
     let address = binary.find("sum_varargs").unwrap().addr;
@@ -678,67 +483,67 @@ fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
         let exit_target = ir.blocks[9].start;
         match mutation {
             0 => {
-                let Stmt::Assign {
+                let StmtKind::Assign {
                     value: Expr::Load { width, .. },
                     ..
-                } = &mut ir.blocks[1].stmts[3]
+                } = &mut ir.blocks[1].stmts[3].kind
                 else {
                     panic!("offset load")
                 };
                 *width = 8;
             }
             1 => {
-                let Stmt::Assign { value, .. } = &mut ir.blocks[2].stmts[0] else {
+                let StmtKind::Assign { value, .. } = &mut ir.blocks[2].stmts[0].kind else {
                     panic!("stack copy")
                 };
                 *value = Expr::Const(0);
             }
             2 => {
-                let Stmt::Brif { rhs, .. } = &mut ir.blocks[4].stmts[0] else {
+                let StmtKind::Brif { rhs, .. } = &mut ir.blocks[4].stmts[0].kind else {
                     panic!("sign test")
                 };
                 *rhs = Expr::Const(1);
             }
             3 => {
-                let Stmt::Assign { value, .. } = &mut ir.blocks[5].stmts[0] else {
+                let StmtKind::Assign { value, .. } = &mut ir.blocks[5].stmts[0].kind else {
                     panic!("exhausted offset")
                 };
                 *value = Expr::Const(8);
             }
             4 => {
-                let Stmt::Assign {
+                let StmtKind::Assign {
                     value: Expr::Bin { rhs, .. },
                     ..
-                } = &mut ir.blocks[6].stmts[0]
+                } = &mut ir.blocks[6].stmts[0].kind
                 else {
                     panic!("offset step")
                 };
                 **rhs = Expr::Const(16);
             }
             5 => {
-                let Stmt::Brif { rhs, .. } = &mut ir.blocks[6].stmts[2] else {
+                let StmtKind::Brif { rhs, .. } = &mut ir.blocks[6].stmts[2].kind else {
                     panic!("register limit")
                 };
                 *rhs = Expr::Const(0xffff_fff0);
             }
             6 => {
-                let Stmt::Assign {
+                let StmtKind::Assign {
                     value: Expr::Bin { rhs, .. },
                     ..
-                } = &mut ir.blocks[7].stmts[0]
+                } = &mut ir.blocks[7].stmts[0].kind
                 else {
                     panic!("stack step")
                 };
                 **rhs = Expr::Const(16);
             }
             7 => {
-                let Stmt::Br { target, .. } = &mut ir.blocks[7].stmts[2] else {
+                let StmtKind::Br { target, .. } = &mut ir.blocks[7].stmts[2].kind else {
                     panic!("stack edge")
                 };
-                *target = Some(exit_target);
+                *target = exit_target;
             }
             _ => {
-                let Stmt::Assign { value, .. } = &mut ir.blocks[3].stmts[2] else {
+                let StmtKind::Assign { value, .. } = &mut ir.blocks[3].stmts[2].kind else {
                     panic!("argument use")
                 };
                 *value = Expr::Select {
@@ -761,38 +566,7 @@ fn optimized_integer_loops_require_exact_offset_and_stack_updates() {
 }
 #[test]
 fn optimized_integer_lists_recompile() {
-    integer_lists_recompile(
-        "variadic-optimized-tests",
-        Path::new("clang"),
-        &[("aapcs-o2", "aarch64-unknown-linux-gnu", "-O2")],
-    );
-}
-
-/// A compiler that builds objects for `target`. One chosen by `VLK_TEST_CC`
-/// or installed for its targets has to; a test is reported as skipped where
-/// only the system's compiler is there and builds none.
-fn cross_compiler(directory: &str, target: &str) -> Option<PathBuf> {
-    let (compiler, promised) = common::compiler::cross();
-    let dir = common::root().join("target").join(directory);
-    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
-    let source = dir.join("probe.c");
-    fs::write(&source, SOURCE).expect("the generated test files must be writable");
-    let output = Command::new(&compiler)
-        .args(["-target", target, "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(dir.join("probe.o"))
-        .output();
-    if output.as_ref().is_ok_and(|output| output.status.success()) {
-        return Some(compiler);
-    }
-    let reason = format!(
-        "{directory}: {} builds no {target} objects",
-        compiler.display()
-    );
-    assert!(!promised, "{reason}: {output:?}");
-    vlk_base::skip_test(reason);
-    None
+    integer_lists_recompile(&[("aapcs-o2", "aarch64-unknown-linux-gnu", "-O2")]);
 }
 
 const POWERPC_TARGETS: [(&str, &str); 2] = [
@@ -802,60 +576,30 @@ const POWERPC_TARGETS: [(&str, &str); 2] = [
 
 #[test]
 fn powerpc_lists_recompile() {
-    let Some(compiler) = cross_compiler("variadic-powerpc-tests", POWERPC_TARGETS[0].1) else {
-        return;
-    };
     let integers: Vec<_> = POWERPC_TARGETS
         .iter()
         .map(|(name, target)| (*name, *target, "-O0"))
         .collect();
-    integer_lists_recompile("variadic-powerpc-tests", &compiler, &integers);
+    integer_lists_recompile(&integers);
     // An object leaves the 64-bit constant pool unrelocated; a zero computed
     // from the count needs none.
-    floating_lists_recompile(
-        "variadic-powerpc-float-tests",
-        &compiler,
-        "double",
-        "count - count",
-        &POWERPC_TARGETS,
-        "-O0",
-    );
-    wide_lists_recompile(
-        "variadic-powerpc-wide-tests",
-        &compiler,
-        &POWERPC_TARGETS[1..],
-        "-O0",
-    );
+    floating_lists_recompile("double", "count - count", &POWERPC_TARGETS, "-O0");
+    wide_lists_recompile(&POWERPC_TARGETS[1..], "-O0");
 }
 
 /// A 64-bit integer that a 32-bit machine passes in an aligned pair of
 /// registers or words is left to the original accesses.
-fn wide_pairs_keep_their_accesses(directory: &str, compiler: &Path, target: &str) {
-    let dir = common::root().join("target").join(directory);
-    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
-    let source = dir.join("input.c");
-    fs::write(
-        &source,
-        SOURCE
+fn wide_pairs_keep_their_accesses(target: &str) {
+    let Some(mut binary) = common::compiler::object(
+        "wide-pairs-keep",
+        &[&format!("--target={target}"), "-O0", "-g"],
+        &SOURCE
             .replace("int sum(", "long long sum(")
             .replace("int total =", "long long total =")
             .replace("va_arg(args, int)", "va_arg(args, long long)"),
-    )
-    .expect("the generated test files must be writable");
-    let object = dir.join(format!("{target}.o"));
-    let output = Command::new(compiler)
-        .args(["-target", target, "-O0", "-g", "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .output()
-        .expect("the test compiler must be executable");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+    ) else {
+        return;
+    };
     let address = binary
         .find("sum")
         .expect("the compiled fixture must contain the requested function")
@@ -891,7 +635,7 @@ fn powerpc_fixture_lists_use_stdarg() {
 /// scale, exhausted count or overflow step, keeps the original accesses.
 #[test]
 fn uncertain_powerpc_layouts_keep_the_original_accesses() {
-    use vlk::ir::{BinOp, Expr, Stmt};
+    use vlk::ir::{BinOp, Expr, Stmt, StmtKind};
     fn shifts(expr: &mut Expr, found: &mut bool) {
         match expr {
             Expr::Bin { op, lhs, rhs } => {
@@ -922,25 +666,37 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
             match (mutation, stmt) {
                 (
                     0,
-                    Stmt::Store {
-                        value: Expr::Const(count @ 1),
-                        width: 1,
+                    Stmt {
+                        kind:
+                            StmtKind::Store {
+                                value: Expr::Const(count @ 1),
+                                width: 1,
+                                ..
+                            },
                         ..
                     },
                 )
                 | (
                     1,
-                    Stmt::Store {
-                        value: Expr::Const(count @ 0),
-                        width: 1,
+                    Stmt {
+                        kind:
+                            StmtKind::Store {
+                                value: Expr::Const(count @ 0),
+                                width: 1,
+                                ..
+                            },
                         ..
                     },
                 )
                 | (
                     5,
-                    Stmt::Store {
-                        value: Expr::Const(count @ 8),
-                        width: 1,
+                    Stmt {
+                        kind:
+                            StmtKind::Store {
+                                value: Expr::Const(count @ 8),
+                                width: 1,
+                                ..
+                            },
                         ..
                     },
                 ) => {
@@ -949,8 +705,12 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
                 }
                 (
                     2,
-                    Stmt::Store {
-                        value, width: 4, ..
+                    Stmt {
+                        kind:
+                            StmtKind::Store {
+                                value, width: 4, ..
+                            },
+                        ..
                     },
                 ) if *value == frame(8) => {
                     *value = frame(12);
@@ -958,8 +718,12 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
                 }
                 (
                     3,
-                    Stmt::Brif {
-                        lhs: Expr::Select { rhs, .. },
+                    Stmt {
+                        kind:
+                            StmtKind::Brif {
+                                lhs: Expr::Select { rhs, .. },
+                                ..
+                            },
                         ..
                     },
                 ) if **rhs == Expr::Const(7) => {
@@ -973,14 +737,18 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
                 }
                 (
                     6,
-                    Stmt::Store {
-                        value:
-                            Expr::Bin {
-                                op: BinOp::Add,
-                                rhs,
+                    Stmt {
+                        kind:
+                            StmtKind::Store {
+                                value:
+                                    Expr::Bin {
+                                        op: BinOp::Add,
+                                        rhs,
+                                        ..
+                                    },
+                                width: 4,
                                 ..
                             },
-                        width: 4,
                         ..
                     },
                 ) if **rhs == Expr::Const(4) => {
@@ -989,8 +757,12 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
                 }
                 (
                     7,
-                    Stmt::Store {
-                        value, width: 4, ..
+                    Stmt {
+                        kind:
+                            StmtKind::Store {
+                                value, width: 4, ..
+                            },
+                        ..
                     },
                 ) if *value == frame(-0x80) => {
                     *value = frame(-0x7c);
@@ -1025,21 +797,12 @@ const POINTER_TARGETS: [(&str, &str); 8] = [
 
 #[test]
 fn pointer_lists_recompile() {
-    let targets: Vec<_> = POINTER_TARGETS
-        .into_iter()
-        .filter(|(_, target)| cross_compiler("variadic-pointer-probe", target).is_some())
-        .collect();
-    let Some(compiler) = targets
-        .first()
-        .and_then(|(_, target)| cross_compiler("variadic-pointer-probe", target))
-    else {
-        return;
-    };
+    let targets = POINTER_TARGETS;
     let integers: Vec<_> = targets
         .iter()
         .map(|(name, target)| (*name, *target, "-O0"))
         .collect();
-    integer_lists_recompile("variadic-pointer-tests", &compiler, &integers);
+    integer_lists_recompile(&integers);
     // A double returned on 32-bit Arm is not followed; one read and
     // converted is.
     let (arm, others): (Vec<_>, Vec<_>) = targets
@@ -1051,45 +814,19 @@ fn pointer_lists_recompile() {
         .iter()
         .map(|(name, target)| (*name, *target, "-O2"))
         .collect();
-    integer_lists_recompile("variadic-pointer-optimized-tests", &compiler, &optimized);
-    floating_lists_recompile(
-        "variadic-pointer-float-tests",
-        &compiler,
-        "double",
-        "count - count",
-        &others,
-        "-O0",
-    );
-    floating_lists_recompile(
-        "variadic-pointer-arm-float-tests",
-        &compiler,
-        "int",
-        "count - count",
-        &arm,
-        "-O0",
-    );
+    integer_lists_recompile(&optimized);
+    floating_lists_recompile("double", "count - count", &others, "-O0");
+    floating_lists_recompile("int", "count - count", &arm, "-O0");
     let (wide, narrow): (Vec<_>, Vec<_>) = targets
         .iter()
         .partition(|(_, target)| target.contains("64"));
-    wide_lists_recompile("variadic-pointer-wide-tests", &compiler, &wide, "-O0");
+    wide_lists_recompile(&wide, "-O0");
     // A 64-bit machine takes each double and long long from one slot, also
     // in an optimized loop.
-    floating_lists_recompile(
-        "variadic-pointer-optimized-float-tests",
-        &compiler,
-        "double",
-        "count - count",
-        &wide,
-        "-O2",
-    );
-    wide_lists_recompile(
-        "variadic-pointer-optimized-wide-tests",
-        &compiler,
-        &wide,
-        "-O2",
-    );
+    floating_lists_recompile("double", "count - count", &wide, "-O2");
+    wide_lists_recompile(&wide, "-O2");
     for (_, target) in narrow {
-        wide_pairs_keep_their_accesses("variadic-pointer-pair-tests", &compiler, target);
+        wide_pairs_keep_their_accesses(target);
     }
 }
 
@@ -1122,7 +859,7 @@ fn pointer_fixture_lists_use_stdarg() {
 /// the declaration, keeps the original accesses.
 #[test]
 fn uncertain_pointer_lists_keep_the_original_accesses() {
-    use vlk::ir::{BinOp, Expr, Stmt};
+    use vlk::ir::{BinOp, Expr, Stmt, StmtKind};
     /// Moves `expr`, a constant distance from the frame when `frame` holds or
     /// from another register otherwise, from `from` to `to`.
     fn moved(expr: &mut Expr, sp: u16, frame: bool, from: u64, to: u64) -> bool {
@@ -1183,17 +920,31 @@ fn uncertain_pointer_lists_keep_the_original_accesses() {
             let mut changed = false;
             for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
                 changed |= match (mutation, stmt) {
-                    (0, Stmt::Store { value, .. }) => {
-                        moved(value, sp, true, start, start.wrapping_add(word))
-                    }
-                    (1, Stmt::Store { value, .. }) => moved(value, sp, false, word, 2 * word),
+                    (
+                        0,
+                        Stmt {
+                            kind: StmtKind::Store { value, .. },
+                            ..
+                        },
+                    ) => moved(value, sp, true, start, start.wrapping_add(word)),
+                    (
+                        1,
+                        Stmt {
+                            kind: StmtKind::Store { value, .. },
+                            ..
+                        },
+                    ) => moved(value, sp, false, word, 2 * word),
                     (2, stmt) => stmt
                         .operands_mut()
                         .into_iter()
                         .fold(false, |found, operand| misread(operand, sp) | found),
-                    (3, Stmt::Store { addr, .. }) => {
-                        moved(addr, sp, true, last, last.wrapping_add(word))
-                    }
+                    (
+                        3,
+                        Stmt {
+                            kind: StmtKind::Store { addr, .. },
+                            ..
+                        },
+                    ) => moved(addr, sp, true, last, last.wrapping_add(word)),
                     _ => false,
                 };
             }
@@ -1380,29 +1131,19 @@ fn single_and_wide_reads_recompile() {
         ("riscv64", "riscv64-unknown-linux-gnu"),
         ("elfv2", "powerpc64le-unknown-linux-gnu"),
     ] {
-        let directory = format!("variadic-read-tests-{name}");
-        let Some(compiler) = cross_compiler(&directory, target) else {
-            continue;
-        };
-        let dir = common::root().join("target").join(&directory);
-        let source = dir.join("input.c");
         let functions: Vec<&str> = READS.iter().map(|case| case.1).collect();
-        fs::write(&source, functions.join("\n")).unwrap();
+        let source = functions.join("\n");
         for level in ["-O0", "-O2"] {
-            let object = dir.join(format!("{name}{level}.o"));
-            let output = Command::new(&compiler)
-                .args(["-target", target, level, "-g", "-fno-inline", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let mut binary = Binary::open(&object).unwrap();
+            let Some(mut binary) = common::compiler::object(
+                "variadic-reads",
+                &[&format!("--target={target}"), level, "-g", "-fno-inline"],
+                &source,
+            ) else {
+                continue;
+            };
+            let mut codes = String::new();
+            let mut sources = String::new();
+            let mut checks = String::new();
             for &(function_name, function, call) in READS {
                 let address = binary.find(function_name).unwrap().addr;
                 let code = binary.decompile(address, None, None).unwrap();
@@ -1421,54 +1162,34 @@ fn single_and_wide_reads_recompile() {
                 if name == "powerpc" && function.contains("int *kept") {
                     continue;
                 }
-                let driver = format!(
-                    r#"
-#include <stdint.h>
-#include <stdbool.h>
-{code}
-#define {function_name} expected
-{function}
-#undef {function_name}
-int main(void) {{
-    int kept[8] = {{0}};
-    for (int count = 0; count <= 6; ++count) {{
-        if ({call} != ({call_expected})) return 1;
-    }}
-    return 0;
-}}
-"#,
-                    call_expected = call.replacen(function_name, "expected", 1),
-                );
-                let driver_path = dir.join(format!("{tag}-driver.c"));
-                fs::write(&driver_path, driver).unwrap();
-                let executable = dir.join(&tag);
-                let output = Command::new("clang")
-                    .args(["-O0", "-fwrapv", "-fno-strict-aliasing"])
-                    .arg(&driver_path)
-                    .arg("-lm")
-                    .arg("-o")
-                    .arg(&executable)
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success(),
-                    "{tag}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                assert!(
-                    Command::new(&executable).status().unwrap().success(),
-                    "{tag}: {code}"
-                );
+                codes.push_str(&code);
+                writeln!(
+                    sources,
+                    "#define {function_name} expected_{function_name}\n{function}\n#undef {function_name}"
+                )
+                .unwrap();
+                writeln!(
+                    checks,
+                    "if ({call} != ({})) {{ puts(\"{tag}\"); failed = 1; }}",
+                    call.replacen(function_name, &format!("expected_{function_name}"), 1)
+                )
+                .unwrap();
             }
+            let code = vlk::render::combine(&codes);
+            common::compiler::run_c(
+                "variadic-reads",
+                &format!(
+                    "#include <stdint.h>\n#include <stdbool.h>\n#include <stdio.h>\n{code}\n{sources}\n\
+                     int main(void) {{\n int kept[8] = {{0}};\n int failed = 0;\n\
+                     for (int count = 0; count <= 6; ++count) {{\n{checks}}}\n return failed;\n}}\n"
+                ),
+            );
         }
     }
 }
 
 #[test]
 fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
-    let dir = common::root().join("target/variadic-long-double-tests");
-    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
-    let source = dir.join("input.c");
     let text = "int printf(const char *, ...);\n\
                 int constant(void) { return printf(\"%Lf %d\\n\", 1.5L, 7); }\n\
                 int passed(int a, long double x, const char *s) { return printf(\"%d %Lf %s\\n\", a, x, s); }\n";
@@ -1482,17 +1203,13 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
         ("x86_64-linux-gnu", None),
         ("i386-linux-gnu", None),
     ] {
-        let object = dir.join(format!("{target}.o"));
-        common::compiler::compile_file(
-            Command::new(common::compiler::cross().0)
-                .args([&format!("--target={target}"), "-O2", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object),
-            &source,
+        let Some(mut binary) = common::compiler::object(
+            "long-double-passed",
+            &[&format!("--target={target}"), "-O2"],
             text,
-        );
-        let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+        ) else {
+            continue;
+        };
         let union = if target.starts_with("i386") {
             "(union { uint32_t words[3]; long double value; }){ { "
         } else {
@@ -1558,42 +1275,23 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
     }
 }
 
+/// What `calls` print when `code` is compiled for this host.
+fn printed_text(code: &str, calls: &str) -> String {
+    common::compiler::run_c(
+        "variadic-printed-text",
+        &format!(
+            "#include <stdint.h>\n#include <stdio.h>\n{code}\nint main(void) {{ {calls} return 0; }}\n"
+        ),
+    )
+}
+
 #[test]
 fn doubles_passed_to_a_format_function_print_as_the_machine_code_prints_them() {
-    let dir = common::root().join("target/variadic-format-double-tests");
-    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
-    let source = dir.join("input.c");
     let text = "int printf(const char *, ...);\n\
                 int shown(int a, double x, const char *s) { return printf(\"%d %.3f %s\\n\", a, x, s); }\n\
                 int many(double a, double b, double c, double d, double e, double f, double g, double h, double i, int k) \
                 { return printf(\"%g %g %g %g %g %g %g %g %g %d\\n\", a, b, c, d, e, f, g, h, i, k); }\n";
-    let run = |name: &str, code: &str, calls: &str| {
-        let driver = dir.join(format!("{name}.c"));
-        fs::write(
-            &driver,
-            format!("#include <stdint.h>\n#include <stdio.h>\n{code}\nint main(void) {{ {calls} return 0; }}\n"),
-        )
-        .expect("the generated test files must be writable");
-        let executable = dir.join(name);
-        let built = Command::new("clang")
-            .args(["-O1", "-fwrapv", "-fno-strict-aliasing", "-w"])
-            .arg(&driver)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .expect("the test compiler must be executable");
-        assert!(
-            built.status.success(),
-            "{name}: {}",
-            String::from_utf8_lossy(&built.stderr)
-        );
-        let ran = Command::new(&executable)
-            .output()
-            .expect("the compiled test program must be executable");
-        String::from_utf8(ran.stdout).expect("printed text")
-    };
-    let expected = run(
-        "expected",
+    let expected = printed_text(
         text,
         "shown(7, 2.5, \"text\"); many(1, 2, 3, 4, 5, 6, 7, 8, 9.5, -3);",
     );
@@ -1602,17 +1300,13 @@ fn doubles_passed_to_a_format_function_print_as_the_machine_code_prints_them() {
         "aarch64-linux-gnu",
         "arm64-apple-macos11",
     ] {
-        let object = dir.join(format!("{target}.o"));
-        common::compiler::compile_file(
-            Command::new("clang")
-                .args([&format!("--target={target}"), "-O2", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object),
-            &source,
+        let Some(mut binary) = common::compiler::object(
+            "doubles-passed-format",
+            &[&format!("--target={target}"), "-O2"],
             text,
-        );
-        let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+        ) else {
+            continue;
+        };
         let mut code = String::new();
         for name in ["shown", "many"] {
             let address = binary.find(name).expect("the fixture's function").addr;
@@ -1630,15 +1324,12 @@ fn doubles_passed_to_a_format_function_print_as_the_machine_code_prints_them() {
             "{target}\n{code}"
         );
         let calls = "shown(7, \"text\", 2.5); many(-3, 1, 2, 3, 4, 5, 6, 7, 8, 9.5);";
-        assert_eq!(run(target, &code, calls), expected, "{target}\n{code}");
+        assert_eq!(printed_text(&code, calls), expected, "{target}\n{code}");
     }
 }
 
 #[test]
 fn an_x87_long_double_parameter_is_declared_and_passed_on_as_one() {
-    let dir = common::root().join("target/variadic-long-double-parameter-tests");
-    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
-    let source = dir.join("input.c");
     let text = "int printf(const char *, ...);\n\
                 int passed(int a, long double x, const char *s) { return printf(\"%d %Lf %s\\n\", a, x, s); }\n\
                 int last(int a, int b, int c, int d, int e, int f, long double x) \
@@ -1661,17 +1352,13 @@ fn an_x87_long_double_parameter_is_declared_and_passed_on_as_one() {
             ],
         ),
     ] {
-        let object = dir.join(format!("{target}.o"));
-        common::compiler::compile_file(
-            Command::new("clang")
-                .args([&format!("--target={target}"), "-O2", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object),
-            &source,
+        let Some(mut binary) = common::compiler::object(
+            "x87-long-double",
+            &[&format!("--target={target}"), "-O2"],
             text,
-        );
-        let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+        ) else {
+            continue;
+        };
         let mut code = String::new();
         for (name, declared) in ["passed", "last"].into_iter().zip(declared) {
             let address = binary.find(name).expect("the fixture's function").addr;
@@ -1685,41 +1372,11 @@ fn an_x87_long_double_parameter_is_declared_and_passed_on_as_one() {
             );
         }
         if cfg!(all(target_arch = "x86_64", target_os = "linux")) && target.starts_with("x86_64") {
-            let run = |name: &str, code: &str, calls: &str| {
-                let driver = dir.join(format!("{name}.c"));
-                fs::write(
-                    &driver,
-                    format!(
-                        "#include <stdint.h>\n#include <stdio.h>\n{code}\n\
-                         int main(void) {{ {calls} return 0; }}\n"
-                    ),
-                )
-                .expect("the generated test files must be writable");
-                let executable = dir.join(name);
-                let built = Command::new("clang")
-                    .args(["-O1", "-fwrapv", "-fno-strict-aliasing", "-w"])
-                    .arg(&driver)
-                    .arg("-o")
-                    .arg(&executable)
-                    .output()
-                    .expect("the test compiler must be executable");
-                assert!(
-                    built.status.success(),
-                    "{name}: {}",
-                    String::from_utf8_lossy(&built.stderr)
-                );
-                let ran = Command::new(&executable)
-                    .output()
-                    .expect("the compiled test program must be executable");
-                String::from_utf8(ran.stdout).expect("printed text")
-            };
-            let expected = run(
-                "expected",
+            let expected = printed_text(
                 text,
                 "passed(7, 2.25L, \"text\"); last(1, 2, 3, 4, 5, 6, -0.5L);",
             );
-            let decompiled = run(
-                "decompiled",
+            let decompiled = printed_text(
                 &code,
                 "passed(7, \"text\", 2.25L); last(1, 2, 3, 4, 5, 6, -0.5L);",
             );
@@ -1845,30 +1502,22 @@ char *strcpy(char *, const char *);
 size_t strlen(const char *);
 ";
     for (name, target) in WRAPPER_TARGETS {
-        let directory = format!("variadic-wrapper-tests-{name}");
-        let Some(compiler) = cross_compiler(&directory, target) else {
-            continue;
-        };
-        let dir = common::root().join("target").join(&directory);
         let functions: Vec<&str> = WRAPPERS.iter().map(|case| case.1).collect();
-        let source = dir.join("input.c");
-        fs::write(&source, format!("{prelude}{}", functions.join("\n"))).unwrap();
+        let source = format!("{prelude}{}", functions.join("\n"));
         for level in ["-O0", "-O2"] {
-            let object = dir.join(format!("{name}{level}.o"));
-            let output = Command::new(&compiler)
-                .args(["-target", target, level, "-g", "-fno-builtin"])
-                .args(["-fno-stack-protector", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let mut binary = Binary::open(&object).unwrap();
+            let Some(mut binary) = common::compiler::object(
+                "variadic-wrappers",
+                &[
+                    &format!("--target={target}"),
+                    level,
+                    "-g",
+                    "-fno-builtin",
+                    "-fno-stack-protector",
+                ],
+                &source,
+            ) else {
+                continue;
+            };
             for (function_name, function) in WRAPPERS {
                 let tag = format!("{name}{level}-{function_name}");
                 let address = binary.find(function_name).unwrap().addr;
@@ -1922,23 +1571,7 @@ int main(void) {{
 }}
 "#
                 );
-                let driver_path = dir.join(format!("{tag}-driver.c"));
-                fs::write(&driver_path, driver).unwrap();
-                let executable = dir.join(&tag);
-                let output = Command::new("clang")
-                    .args(["-O0", "-fwrapv", "-fno-strict-aliasing", "-w"])
-                    .arg(&driver_path)
-                    .arg("-o")
-                    .arg(&executable)
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success(),
-                    "{tag}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                let status = Command::new(&executable).status().unwrap();
-                assert!(status.success(), "{tag}: {status} {code}");
+                common::compiler::run_c("variadic-wrappers", &driver);
             }
         }
     }
@@ -1970,29 +1603,16 @@ int vsnprintf(char *, size_t, const char *, __builtin_va_list);
 char *strcpy(char *, const char *);
 ";
     for (name, target) in WRAPPER_TARGETS {
-        let directory = format!("variadic-receiver-tests-{name}");
-        let Some(compiler) = cross_compiler(&directory, target) else {
-            continue;
-        };
-        let dir = common::root().join("target").join(&directory);
         let functions: Vec<&str> = RECEIVERS.iter().map(|case| case.1).collect();
-        let source = dir.join("input.c");
-        fs::write(&source, format!("{prelude}{}", functions.join("\n"))).unwrap();
+        let source = format!("{prelude}{}", functions.join("\n"));
         for (level, debug) in [("-O0", "-g"), ("-O0", "-g0"), ("-O2", "-g"), ("-O2", "-g0")] {
-            let object = dir.join(format!("{name}{level}{debug}.o"));
-            let output = Command::new(&compiler)
-                .args(["-target", target, level, debug, "-fno-builtin", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let mut binary = Binary::open(&object).unwrap();
+            let Some(mut binary) = common::compiler::object(
+                "variadic-receivers",
+                &[&format!("--target={target}"), level, debug, "-fno-builtin"],
+                &source,
+            ) else {
+                continue;
+            };
             for (function_name, _) in RECEIVERS {
                 let tag = format!("{name}{level}{debug}-{function_name}");
                 let address = binary.find(function_name).unwrap().addr;
@@ -2004,18 +1624,7 @@ char *strcpy(char *, const char *);
                     assert!(!code.contains(" va_list "), "{tag}: {code}");
                     continue;
                 }
-                let printed = dir.join(format!("{tag}.c"));
-                fs::write(&printed, &code).unwrap();
-                let output = Command::new(&compiler)
-                    .arg("-fsyntax-only")
-                    .arg(&printed)
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success(),
-                    "{tag}: {}{code}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
+                common::compiler::compiles(&tag, &code);
             }
         }
     }
@@ -2045,56 +1654,35 @@ int hands_on_the_rest(int unused, ...) {
 }
 ";
     for (name, target) in WRAPPER_TARGETS {
-        let directory = format!("variadic-program-tests-{name}");
-        let Some(compiler) = cross_compiler(&directory, target) else {
-            continue;
-        };
-        let dir = common::root().join("target").join(&directory);
-        let source = dir.join("input.c");
-        fs::write(&source, text).unwrap();
         // Where a list is a structure, a caller that names one needs a
         // callee declared to take it.
         let structure = matches!(*name, "aapcs" | "arm" | "thumb");
         for (level, debug) in [("-O0", "-g"), ("-O0", "-g0"), ("-O2", "-g"), ("-O2", "-g0")] {
-            let object = dir.join(format!("{name}{level}{debug}.o"));
-            let output = Command::new(&compiler)
-                .args(["-target", target, level, debug, "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let mut binary = Binary::open(&object).unwrap();
+            let Some(mut binary) = common::compiler::object(
+                "variadic-program",
+                &[&format!("--target={target}"), level, debug],
+                text,
+            ) else {
+                continue;
+            };
             for function in ["hands_on", "hands_on_the_rest"] {
                 let address = binary.find(function).unwrap().addr;
                 let code = binary.decompile(address, None, None).unwrap();
                 let tag = format!("{name}{level}{debug}-{function}");
                 // Without debug information nothing says that a function whose
-                // arguments are all on the stack, or in slots that every
-                // function has, takes more than its named ones.
-                if debug == "-g" || matches!(*name, "sysv" | "sysv-macho" | "powerpc") {
+                // arguments are in slots that every function has takes more
+                // than its named ones.
+                let shows = ["sysv", "sysv-macho", "powerpc", "apple", "i386"].contains(name);
+                if debug == "-g" || shows {
                     assert_eq!(code.contains(")varargs)"), !structure, "{tag}: {code}");
+                }
+                if *name == "apple" {
+                    assert!(!code.contains("vlk_entry_stack_pointer"), "{tag}: {code}");
                 }
                 if !target.contains("64") {
                     continue;
                 }
-                let printed = dir.join(format!("{tag}.c"));
-                fs::write(&printed, &code).unwrap();
-                let output = Command::new(&compiler)
-                    .arg("-fsyntax-only")
-                    .arg(&printed)
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success(),
-                    "{tag}: {}{code}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
+                common::compiler::compiles(&tag, &code);
             }
         }
     }
@@ -2103,12 +1691,6 @@ int hands_on_the_rest(int unused, ...) {
 #[test]
 fn integers_read_from_the_stack_of_i386_print_as_va_arg() {
     let target = "i386-unknown-linux-gnu";
-    let directory = "variadic-i386-tests";
-    let Some(compiler) = cross_compiler(directory, target) else {
-        return;
-    };
-    let dir = common::root().join("target").join(directory);
-    let source = dir.join("input.c");
     let text = "int sum(int count, ...) {
     __builtin_va_list args;
     __builtin_va_start(args, count);
@@ -2118,22 +1700,14 @@ fn integers_read_from_the_stack_of_i386_print_as_va_arg() {
     return sum;
 }
 ";
-    fs::write(&source, text).unwrap();
     for level in ["-O0", "-O2"] {
-        let object = dir.join(format!("sum{level}.o"));
-        let output = Command::new(&compiler)
-            .args(["-target", target, level, "-g", "-fno-vectorize", "-c"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut binary = Binary::open(&object).unwrap();
+        let Some(mut binary) = common::compiler::object(
+            "variadic-i386",
+            &[&format!("--target={target}"), level, "-g", "-fno-vectorize"],
+            text,
+        ) else {
+            continue;
+        };
         let address = binary.find("sum").unwrap().addr;
         let code = binary.decompile(address, None, None).unwrap();
         for part in ["va_start(varargs, ", "va_arg(varargs, ", "va_end(varargs);"] {
@@ -2160,28 +1734,14 @@ int five(int x) { return plain(\"name\", x, x + 1, x + 2, x + 3); }
         if *name == "apple" {
             continue;
         }
-        let directory = format!("variadic-import-tests-{name}");
-        let Some(compiler) = cross_compiler(&directory, target) else {
-            continue;
-        };
-        let dir = common::root().join("target").join(&directory);
-        let source = dir.join("input.c");
-        fs::write(&source, text).unwrap();
         for level in ["-O0", "-O2"] {
-            let object = dir.join(format!("{name}{level}.o"));
-            let output = Command::new(&compiler)
-                .args(["-target", target, level, "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let mut binary = Binary::open(&object).unwrap();
+            let Some(mut binary) = common::compiler::object(
+                "variadic-imports",
+                &[&format!("--target={target}"), level],
+                text,
+            ) else {
+                continue;
+            };
             for (function, callee, count) in [("nine", "logger(", 11), ("five", "plain(", 5)] {
                 let address = binary.find(function).unwrap().addr;
                 let code = binary.decompile(address, None, None).unwrap();

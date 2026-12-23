@@ -105,21 +105,15 @@ model when [signature matching](LIBRARY_SIGNATURES.md) finds exactly one library
 confirmed call destinations; ambiguous and unconfirmed matches run lifted code. Diagnostics
 name the import symbol, or the address, name and signature set behind each static model.
 
-- Input: `getchar`, `read`, `fgets`, `gets`, `getline`, `scanf`, `fscanf` and `sscanf`, with
-  `%d`, `%u`, `%x`, `%s`, `%c`, decimal widths and assignment suppression. Scanning and
-  `getline` read only stdin; `read` also accepts `stdinDescriptors`. `fgets` branches on
-  symbolic newlines.
-- Strings and memory: `strlen`, `strnlen`, `strcmp`, `strncmp`, `strcasecmp`,
-  `strncasecmp`, `memcmp`, `memcpy`, `memmove`, `memset`, `strcpy`, `strncpy`, `strchr`,
-  `strrchr`, `strstr`, `memchr`, `memrchr`, `strdup` and `strndup`. Comparisons return the
-  byte difference.
-- `malloc`, `calloc`, `realloc` and `free` with concrete sizes.
-- `atoi`, `atol`, `strtol`, `strtoll`, `strtoul` and `strtoull` on bounded strings; `strto*`
-  supports bases 0 to 36, end pointers and symbolic `ERANGE`.
-- `puts` and `printf` with concrete or symbolic `%d`, `%i`, `%u`, `%x`, `%X`, `%o`, `%s`, `%c`
-  and `%%`, and the length modifiers `hh`, `h`, `l`, `ll`, `j`, `z` and `t` for an integer
-  that fits a register, without flags, field widths or precisions; the output is in
-  `inputs.stdout`.
+- Input and output, strings, character classes, integers and allocation use the same models as
+  [emulation](EMULATION.md#library-calls), with symbolic bytes, characters and numbers. A
+  model branches where its result depends on an unknown value, such as a newline for `fgets`.
+  Stream input comes from stdin and [files](#file-inputs), and `read` also accepts
+  `stdinDescriptors`. Sizes, field widths and format strings are concrete, or take each value
+  they can have.
+- Not modeled here: `sleep` and the clock functions, resource limits, `setlocale`, `getenv`,
+  sockets, `qsort`, `bsearch` and `mprotect`.
+- A heap that is exhausted stops the path.
 - C++ streams, as in [emulation](EMULATION.md#input-and-output): word and line input keep
   symbolic bytes, decimal input uses bounded accumulation, and output goes to `inputs.stdout`.
 - `rand`, `srand`, `time`, `signal` and `alarm` behave as in

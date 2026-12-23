@@ -107,14 +107,13 @@ impl Runner<'_> {
         let text = if args[1] == 0 {
             String::new()
         } else {
-            match self.windows_string(args[1], name.ends_with('W')) {
-                Ok(text) if text.is_ascii() => text.to_ascii_lowercase(),
-                Ok(_) => {
+            match self.windows_string(args[1], name.ends_with('W'))? {
+                text if text.is_ascii() => text.to_ascii_lowercase(),
+                _ => {
                     return Err(Stop::Error(
                         "registry key and value names require ASCII".to_owned(),
                     ));
                 }
-                Err(stop) => return Err(stop),
             }
         };
         if name.starts_with("RegOpenKeyEx") {
@@ -127,10 +126,10 @@ impl Runner<'_> {
                 )));
             }
             if text.is_empty() && predefined.is_some() {
-                let width = vlk_arch::arch::pointer_bytes(self.program.image.isa) as usize;
-                return match self.store_bytes(args[4], &args[0].to_le_bytes()[..width]) {
-                    Ok(()) => Ok(0),
-                    Err(stop) => Err(stop),
+                let width = vlk_arch::arch::pointer_bytes(self.program.image().isa) as usize;
+                return {
+                    self.store_bytes(args[4], &args[0].to_le_bytes()[..width])?;
+                    Ok(0)
                 };
             }
             let path = if text.is_empty() {
@@ -152,10 +151,8 @@ impl Runner<'_> {
             if handle == 0 {
                 return Ok(8);
             }
-            let width = vlk_arch::arch::pointer_bytes(self.program.image.isa) as usize;
-            if let Err(stop) = self.store_bytes(args[4], &handle.to_le_bytes()[..width]) {
-                return Err(stop);
-            }
+            let width = vlk_arch::arch::pointer_bytes(self.program.image().isa) as usize;
+            self.store_bytes(args[4], &handle.to_le_bytes()[..width])?;
             self.windows_state_mut().registry_handles.insert(
                 handle,
                 Key {
@@ -184,9 +181,9 @@ impl Runner<'_> {
             if args[3] == 0 {
                 return Ok(0);
             }
-            return match self.store_bytes(args[3], &value.value_type.to_le_bytes()) {
-                Ok(()) => Ok(0),
-                Err(stop) => Err(stop),
+            return {
+                self.store_bytes(args[3], &value.value_type.to_le_bytes())?;
+                Ok(0)
             };
         }
         let bytes = if name.ends_with('A') && matches!(value.value_type, 1 | 2 | 7) {
@@ -211,22 +208,16 @@ impl Runner<'_> {
         };
         let capacity = if args[4] != 0 {
             let capacity = self.machine.load(args[5], 4);
-            if let Err(stop) = self.memory_error() {
-                return Err(stop);
-            }
+            self.memory_error()?;
             capacity
         } else {
             0
         };
-        if args[3] != 0
-            && let Err(stop) = self.store_bytes(args[3], &value.value_type.to_le_bytes())
-        {
-            return Err(stop);
+        if args[3] != 0 {
+            self.store_bytes(args[3], &value.value_type.to_le_bytes())?;
         }
-        if args[5] != 0
-            && let Err(stop) = self.store_bytes(args[5], &(bytes.len() as u32).to_le_bytes())
-        {
-            return Err(stop);
+        if args[5] != 0 {
+            self.store_bytes(args[5], &(bytes.len() as u32).to_le_bytes())?;
         }
         if args[4] == 0 {
             return Ok(0);
@@ -234,9 +225,7 @@ impl Runner<'_> {
         if capacity < bytes.len() as u64 {
             return Ok(234);
         }
-        match self.store_bytes(args[4], &bytes) {
-            Ok(()) => Ok(0),
-            Err(stop) => Err(stop),
-        }
+        self.store_bytes(args[4], &bytes)?;
+        Ok(0)
     }
 }

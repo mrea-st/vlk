@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::render::Symbols;
 use crate::render::structure::Node;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -50,20 +50,28 @@ pub(in crate::render) fn counted(
     let Some((Node::Stmt(step), _)) = body.split_last() else {
         return None;
     };
-    let counter = match init {
-        Stmt::Assign { dest, .. } => NamedPlace::Register(dest.index),
-        Stmt::Store { addr, .. } => NamedPlace::Slot(addr.clone()),
+    let counter = match &init.kind {
+        StmtKind::Assign { dest, .. } => NamedPlace::Register(dest.index),
+        StmtKind::Store { addr, .. } => NamedPlace::Slot(addr.clone()),
         _ => return None,
     };
     let steps = match (&counter, step) {
-        (NamedPlace::Register(index), Stmt::Assign { dest, value, .. }) => {
-            dest.index == *index && reads(value, &counter)
-        }
+        (
+            NamedPlace::Register(index),
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            },
+        ) => dest.index == *index && reads(value, &counter),
         (
             NamedPlace::Slot(addr),
-            Stmt::Store {
-                addr: written,
-                value,
+            Stmt {
+                kind:
+                    StmtKind::Store {
+                        addr: written,
+                        value,
+                        ..
+                    },
                 ..
             },
         ) => written == addr && reads(value, &counter),
@@ -79,7 +87,7 @@ fn counted_name(init: &Stmt, lhs: &Expr, rhs: &Expr, body: &[Node]) -> Option<Na
     let Some(Node::Stmt(step)) = body.last() else {
         return None;
     };
-    let (Stmt::Assign { value, .. } | Stmt::Store { value, .. }) = step else {
+    let (StmtKind::Assign { value, .. } | StmtKind::Store { value, .. }) = &step.kind else {
         return None;
     };
     if non_counting_step(value, &counter) || reads(lhs, &counter) == reads(rhs, &counter) {
@@ -239,23 +247,14 @@ fn suggest_loop_names(
         {
             candidates.push((counter, ["i", "j", "k"][depth.min(2)]));
         }
-        match node {
-            Node::While { body, .. } | Node::DoWhile { body, .. } | Node::Forever { body } => {
-                suggest_loop_names(body, depth.saturating_add(1), candidates);
+        let depth = match node {
+            Node::While { .. } | Node::DoWhile { .. } | Node::Forever { .. } => {
+                depth.saturating_add(1)
             }
-            Node::If { then, els, .. } => {
-                suggest_loop_names(then, depth, candidates);
-                suggest_loop_names(els, depth, candidates);
-            }
-            Node::Switch { arms, default, .. } => {
-                for (_, body) in arms {
-                    suggest_loop_names(body, depth, candidates);
-                }
-                if let Some(body) = default {
-                    suggest_loop_names(body, depth, candidates);
-                }
-            }
-            _ => {}
+            _ => depth,
+        };
+        for body in node.bodies() {
+            suggest_loop_names(body, depth, candidates);
         }
     }
 }
@@ -273,20 +272,20 @@ pub(in crate::render) fn infer_with_nodes(
     let mut writes = BTreeMap::<u16, usize>::new();
     let mut returned = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, .. } = stmt {
+        if let StmtKind::Assign { dest, .. } = &stmt.kind {
             *writes.entry(dest.index).or_default() += 1;
         }
-        if let Stmt::Ret { value: expr, .. } = stmt {
+        if let StmtKind::Ret { value: expr, .. } = &stmt.kind {
             returned.push(named_place(expr));
         }
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             target,
             through,
             args,
             outputs,
             convention,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             continue;
         };
@@ -372,7 +371,7 @@ pub(in crate::render) fn infer_with_nodes(
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .filter(|stmt| matches!(stmt, Stmt::Store { addr: written, .. } if written == addr))
+                .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { addr: written, .. } if written == addr))
                 .count(),
         };
         if assigned > 1 {
@@ -478,7 +477,9 @@ pub(in crate::render) fn reserved<'symbols>(
     names
 }
 
-pub(in crate::render) fn name_parameters(ir: &mut FunctionIr, symbols: &Symbols) {
+/// Names the parameters that still have the name of their position after what `nodes`,
+/// the function's code, uses them for.
+pub(in crate::render) fn name_parameters(ir: &mut FunctionIr, symbols: &Symbols, nodes: &[Node]) {
     // A source declaration owns its parameter names, including names like a0.
     if ir.declared_signature.is_some()
         || !ir
@@ -489,28 +490,7 @@ pub(in crate::render) fn name_parameters(ir: &mut FunctionIr, symbols: &Symbols)
     {
         return;
     }
-    // A parameter written less than twice, or by no statement that reads it, cannot
-    // be a loop counter, so the loops need not be found.
-    let mut writes = BTreeMap::<u16, usize>::new();
-    let mut stepped = BTreeSet::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, value, .. } = stmt {
-            *writes.entry(dest.index).or_default() += 1;
-            if reads(value, &NamedPlace::Register(dest.index)) {
-                stepped.insert(dest.index);
-            }
-        }
-    }
-    let counted = ir.params.iter().enumerate().any(|(position, param)| {
-        param.name == format!("a{position}")
-            && writes.get(&param.index).is_some_and(|n| *n >= 2)
-            && stepped.contains(&param.index)
-    });
-    let roles = if counted {
-        infer(ir, symbols)
-    } else {
-        infer_with_nodes(ir, symbols, &[])
-    };
+    let roles = infer_with_nodes(ir, symbols, nodes);
     let mut reserved = reserved(ir, symbols);
     // A parameter's variable plays the parameter's role.
     let variables = vlk_analysis::passes::parameters::parameter_variables(ir);

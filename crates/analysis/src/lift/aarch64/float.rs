@@ -1,8 +1,9 @@
 use super::{
-    BinOp, Expr, Flags, Instruction, LaneParity, Lifter, Operand, Operation, Precision, RegRef,
-    Rounding, Stmt, a64, destination, immediate_lane, lane, lane_value, mask_bits, register_width,
-    replicated, shift_count, simd, source_halves, unzip, vector, write_narrow,
+    BinOp, Expr, Flags, Instruction, LaneParity, Lifter, Operand, Operation, Precision, Rounding,
+    Stmt, Vector, a64, immediate, register_width, simd, source_halves, unzip, vector, write_narrow,
 };
+use vlk_ir::ir::semantics::mask;
+use vlk_ir::ir::{Limit, Unrepresentable};
 
 fn unary_operation(opcode: a64::Opcode, precision: Precision) -> Option<Operation> {
     use a64::Opcode as O;
@@ -17,6 +18,26 @@ fn unary_operation(opcode: a64::Opcode, precision: Precision) -> Option<Operatio
         O::FRINTN | O::FRINTX | O::FRINTI => {
             Operation::FloatRound(precision, Rounding::NearestEven)
         }
+        _ => return None,
+    })
+}
+
+fn binary_operation(opcode: a64::Opcode, precision: Precision) -> Option<Operation> {
+    use a64::Opcode as O;
+    let extreme = |larger, numbers| Operation::FloatExtreme {
+        precision,
+        larger,
+        numbers,
+    };
+    Some(match opcode {
+        O::FADD => Operation::FloatAdd(precision),
+        O::FSUB => Operation::FloatSub(precision),
+        O::FMUL => Operation::FloatMul(precision),
+        O::FDIV => Operation::FloatDiv(precision),
+        O::FMAX => extreme(true, false),
+        O::FMIN => extreme(false, false),
+        O::FMAXNM => extreme(true, true),
+        O::FMINNM => extreme(false, true),
         _ => return None,
     })
 }
@@ -38,15 +59,18 @@ fn integer_conversion(opcode: a64::Opcode) -> Option<(bool, Rounding)> {
     })
 }
 
-fn power_of_two(exponent: u32, precision: Precision) -> Expr {
-    let value = 2f64.powi(exponent as i32);
-    Expr::constant(match precision {
-        Precision::Double => value.to_bits(),
-        Precision::Single => u64::from((value as f32).to_bits()),
-    })
+fn power_of_two(exponent: u64, precision: Precision) -> Expr {
+    Expr::constant(pattern(2f64.powi(exponent as i32), precision))
 }
 
-fn precision(bits: u16) -> Option<Precision> {
+pub(super) fn pattern(value: f64, precision: Precision) -> u64 {
+    match precision {
+        Precision::Double => value.to_bits(),
+        Precision::Single => u64::from((value as f32).to_bits()),
+    }
+}
+
+pub(super) fn precision(bits: u16) -> Option<Precision> {
     match bits {
         32 => Some(Precision::Single),
         64 => Some(Precision::Double),
@@ -54,15 +78,42 @@ fn precision(bits: u16) -> Option<Precision> {
     }
 }
 
-pub(super) fn half_immediate(value: f64) -> Option<u64> {
-    let bits = value.to_bits();
-    let Some(exponent) = ((bits >> 52) & 0x7ff).checked_sub(1008) else {
-        return None;
-    };
-    if !(12..=19).contains(&exponent) || bits & ((1 << 48) - 1) != 0 {
-        return None;
+/// An integer of `bits`, its last `fraction` bits below the point, as a float; dividing
+/// by a power of two adds no rounding.
+fn from_integer(value: Expr, signed: bool, bits: u8, fraction: u64, to: Precision) -> Expr {
+    let converted = Expr::apply(Operation::IntToFloat { signed, bits, to }, vec![value]);
+    if fraction == 0 {
+        return converted;
     }
-    Some(((bits >> 48) & 0x8000) | (exponent << 10) | ((bits >> 42) & 0x3ff))
+    Expr::apply(
+        Operation::FloatDiv(to),
+        vec![converted, power_of_two(fraction, to)],
+    )
+}
+
+fn to_integer(
+    value: Expr,
+    (signed, rounding): (bool, Rounding),
+    bits: u8,
+    fraction: u64,
+    from: Precision,
+) -> Expr {
+    let value = if fraction == 0 {
+        value
+    } else {
+        Expr::apply(
+            Operation::FloatMul(from),
+            vec![value, power_of_two(fraction, from)],
+        )
+    };
+    let op = Operation::FloatToInt {
+        signed,
+        bits,
+        from,
+        invalid: Unrepresentable::saturating(Limit::Zero),
+        rounding,
+    };
+    Expr::apply(op, vec![value])
 }
 
 /// `f` on each float lane of `bits` of `args`, taken lane by lane: a
@@ -103,718 +154,293 @@ fn float_lanes(
     (low, high)
 }
 
-pub(super) fn lift_vector_float(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
-    use a64::Opcode as O;
-    let ops = ins.operands;
-    let (dest, scalar) = match ops[0] {
-        Operand::SIMDRegister(a64::SIMDSizeCode::S, number) => {
-            ((vlk_arch::arch::aarch64::V0 + 2 * number, false, 32), true)
-        }
-        operand => {
-            let Some(vector_register) = vector(operand) else {
-                return None;
-            };
-            (vector_register, false)
-        }
-    };
-    let source = |operand: Operand| match operand {
+/// The float lanes an instruction writes.
+struct Shape {
+    dest: Vector,
+    /// Whether it writes one lane and clears the rest of the register.
+    scalar: bool,
+    precision: Precision,
+}
+
+fn shape(operand: Operand) -> Option<Shape> {
+    let (dest, scalar) = match operand {
         Operand::SIMDRegister(..) => {
-            let Some((slot, _)) = simd(operand) else {
-                return None;
-            };
-            Some((Expr::reg(slot, 64), Expr::constant(0)))
+            let (slot, bits) = simd(operand)?;
+            let bits = u8::try_from(bits).ok()?;
+            let full = false;
+            (Vector { slot, full, bits }, true)
         }
+        _ => (vector(operand)?, false),
+    };
+    Some(Shape {
+        dest,
+        scalar,
+        precision: precision(dest.bits.into())?,
+    })
+}
+
+fn source(operand: Operand) -> Option<(Expr, Expr)> {
+    match operand {
+        Operand::SIMDRegister(..) => Some((Expr::reg(simd(operand)?.0, 64), Expr::constant(0))),
         operand => source_halves(operand),
-    };
-    let shape = (dest.2, dest.1, scalar);
-    let p = precision(u16::from(dest.2));
-    let apply = |op: Operation, args: Vec<Expr>| Expr::apply(op, args);
-    let truth = |value: Expr| {
-        Expr::bin(
-            BinOp::Mul,
-            value,
-            Expr::constant(mask_bits(u64::from(dest.2))),
-        )
-    };
-    let (low, high) = match ins.opcode {
-        O::FADD | O::FSUB | O::FMUL | O::FDIV | O::FABD => {
-            let Some(p) = p else {
-                return None;
-            };
-            let Some(first_source) = source(ops[1]) else {
-                return None;
-            };
-            let Some(second_source) = source(ops[2]) else {
-                return None;
-            };
-            let args = [first_source, second_source];
-            float_lanes(shape, &args, |mut lane| {
-                let (a, b) = (lane.remove(0), lane.remove(0));
-                match ins.opcode {
-                    O::FADD => apply(Operation::FloatAdd(p), vec![a, b]),
-                    O::FSUB => apply(Operation::FloatSub(p), vec![a, b]),
-                    O::FMUL => apply(Operation::FloatMul(p), vec![a, b]),
-                    O::FDIV => apply(Operation::FloatDiv(p), vec![a, b]),
-                    _ => apply(
-                        Operation::FloatAbs(p),
-                        vec![apply(Operation::FloatSub(p), vec![a, b])],
-                    ),
-                }
-            })
-        }
-        // The product added to the destination, or for fmls the first
-        // source negated, rounded once.
-        O::FMLA | O::FMLS => {
-            let Some(p) = p else {
-                return None;
-            };
-            let accumulator = (Expr::reg(dest.0, 64), Expr::reg(dest.0 + 1, 64));
-            let Some(first_source) = source(ops[1]) else {
-                return None;
-            };
-            let Some(second_source) = source(ops[2]) else {
-                return None;
-            };
-            let args = [first_source, second_source, accumulator];
-            float_lanes(shape, &args, |mut lane| {
-                let (n, m, accumulator) = (lane.remove(0), lane.remove(0), lane.remove(0));
-                let n = if ins.opcode == O::FMLS {
-                    apply(Operation::FloatNegate(p), vec![n])
-                } else {
-                    n
-                };
-                apply(Operation::FloatMulAdd(p), vec![n, m, accumulator])
-            })
-        }
-        O::FABS
-        | O::FNEG
-        | O::FSQRT
-        | O::FRINTN
-        | O::FRINTA
-        | O::FRINTM
-        | O::FRINTP
-        | O::FRINTZ
-        | O::FRINTX
-        | O::FRINTI => {
-            let Some(p) = p else {
-                return None;
-            };
-            let Some(op) = unary_operation(ins.opcode, p) else {
-                return None;
-            };
-            let Some(first_source) = source(ops[1]) else {
-                return None;
-            };
-            float_lanes(shape, &[first_source], |lane| apply(op, lane))
-        }
-        // All ones where the comparison holds; against zero, or the
-        // absolute values for the facge and facgt.
-        O::FCMEQ | O::FCMGE | O::FCMGT | O::FCMLE | O::FCMLT | O::FACGE | O::FACGT => {
-            let Some(p) = p else {
-                return None;
-            };
-            let Some(first_source) = source(ops[1]) else {
-                return None;
-            };
-            let Some(second_source) = source(ops[2]) else {
-                return None;
-            };
-            let args = [first_source, second_source];
-            float_lanes(shape, &args, |mut lane| {
-                let (a, b) = (lane.remove(0), lane.remove(0));
-                let abs = |value| apply(Operation::FloatAbs(p), vec![value]);
-                truth(match ins.opcode {
-                    O::FCMEQ => apply(Operation::FloatEqual(p), vec![a, b]),
-                    O::FCMGE => apply(Operation::FloatLessEqual(p), vec![b, a]),
-                    O::FCMGT => apply(Operation::FloatLess(p), vec![b, a]),
-                    O::FCMLE => apply(Operation::FloatLessEqual(p), vec![a, b]),
-                    O::FCMLT => apply(Operation::FloatLess(p), vec![a, b]),
-                    O::FACGE => apply(Operation::FloatLessEqual(p), vec![abs(b), abs(a)]),
-                    _ => apply(Operation::FloatLess(p), vec![abs(b), abs(a)]),
-                })
-            })
-        }
-        // A fixed-point source has that many fraction bits; dividing by a
-        // power of two adds no rounding.
-        O::SCVTF | O::UCVTF => {
-            let Some(p) = p else {
-                return None;
-            };
-            let fraction = shift_count(ops[2]).unwrap_or(0) as u32;
-            let Some(first_source) = source(ops[1]) else {
-                return None;
-            };
-            float_lanes(shape, &[first_source], |lane| {
-                let converted = apply(
-                    Operation::IntToFloat {
-                        signed: ins.opcode == O::SCVTF,
-                        bits: dest.2,
-                        to: p,
-                    },
-                    lane,
-                );
-                if fraction > 0 {
-                    apply(
-                        Operation::FloatDiv(p),
-                        vec![converted, power_of_two(fraction, p)],
-                    )
-                } else {
-                    converted
-                }
-            })
-        }
-        O::FCVTZS
-        | O::FCVTZU
-        | O::FCVTNS
-        | O::FCVTNU
-        | O::FCVTAS
-        | O::FCVTAU
-        | O::FCVTMS
-        | O::FCVTMU
-        | O::FCVTPS
-        | O::FCVTPU => {
-            let Some(p) = p else {
-                return None;
-            };
-            let Some((signed, rounding)) = integer_conversion(ins.opcode) else {
-                return None;
-            };
-            let fraction = shift_count(ops[2]).unwrap_or(0) as u32;
-            let Some(first_source) = source(ops[1]) else {
-                return None;
-            };
-            float_lanes(shape, &[first_source], |mut lane| {
-                let value = lane.remove(0);
-                let value = if fraction > 0 {
-                    apply(
-                        Operation::FloatMul(p),
-                        vec![value, power_of_two(fraction, p)],
-                    )
-                } else {
-                    value
-                };
-                apply(
-                    Operation::FloatToInt {
-                        signed,
-                        bits: dest.2,
-                        from: p,
-                        invalid: vlk_ir::ir::Unrepresentable::saturating(vlk_ir::ir::Limit::Zero),
-                        rounding,
-                    },
-                    vec![value],
-                )
-            })
-        }
-        // Neighbouring lanes of the two sources taken as one added, or the
-        // two lanes of one source for the scalar form.
-        O::FADDP => {
-            let Some(p) = p else {
-                return None;
-            };
-            let add = |lane: Vec<Expr>| apply(Operation::FloatAdd(p), lane);
-            let Some(a) = source(ops[1]) else {
-                return None;
-            };
-            if matches!(ops[2], Operand::Nothing) {
-                let pair = if dest.2 == 64 {
-                    (a.0, a.1)
-                } else {
-                    (
-                        Expr::bin(BinOp::And, a.0.clone(), Expr::constant(0xffff_ffff)),
-                        Expr::bin(BinOp::Shr, a.0, Expr::constant(32)),
-                    )
-                };
-                (add(vec![pair.0, pair.1]), Expr::constant(0))
-            } else {
-                let Some(b) = source(ops[2]) else {
-                    return None;
-                };
-                let even = unzip(a.clone(), b.clone(), dest.2, dest.1, LaneParity::Even);
-                let odd = unzip(a, b, dest.2, dest.1, LaneParity::Odd);
-                float_lanes(shape, &[even, odd], add)
-            }
-        }
-        // Singles to doubles, from the low half or, for fcvtl2, the high one.
-        O::FCVTL | O::FCVTL2 if dest.2 == 64 => {
-            let Some((low, high)) = source(ops[1]) else {
-                return None;
-            };
-            let half = if ins.opcode == O::FCVTL2 { high } else { low };
-            let widen = |single: Expr| {
-                apply(
-                    Operation::FloatConvert {
-                        from: Precision::Single,
-                        to: Precision::Double,
-                    },
-                    vec![single],
-                )
-            };
-            (
-                widen(Expr::bin(
-                    BinOp::And,
-                    half.clone(),
-                    Expr::constant(0xffff_ffff),
-                )),
-                widen(Expr::bin(BinOp::Shr, half, Expr::constant(32))),
-            )
-        }
-        // Doubles to singles, into the low half or, for fcvtn2, the high one.
-        O::FCVTN | O::FCVTN2 if dest.2 == 32 => {
-            let Some((low, high)) = source(ops[1]) else {
-                return None;
-            };
-            let narrow = |double: Expr| {
-                apply(
-                    Operation::FloatConvert {
-                        from: Precision::Double,
-                        to: Precision::Single,
-                    },
-                    vec![double],
-                )
-            };
-            let value = Expr::bin(
-                BinOp::Or,
-                narrow(low),
-                Expr::bin(BinOp::Shl, narrow(high), Expr::constant(32)),
-            );
-            write_narrow(lifter, dest, ins.opcode == O::FCVTN2, value);
-            return Some(());
-        }
-        _ => return None,
-    };
-    lifter.write_vector(dest, low, high);
-    Some(())
+    }
 }
 
 pub(super) fn lift_float(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     use a64::Opcode as O;
     let ops = ins.operands;
-    let read = |lifter: &Lifter, operand: Operand| -> Option<(Expr, Precision)> {
-        let Some((slot, bits)) = simd(operand) else {
-            return None;
+    if let Some(form) = integer_conversion(ins.opcode)
+        && let Some(bits) = register_width(ops[0])
+    {
+        let (value, from) = scalar(lifter, ops[1])?;
+        let fraction = immediate(ops[2]).unwrap_or(0);
+        return lifter.put(ops[0], to_integer(value, form, bits, fraction, from));
+    }
+    let compare = |lifter: &Lifter| {
+        let (a, precision) = scalar(lifter, ops[0])?;
+        let b = match ops[1] {
+            Operand::ImmediateDouble(_) => Expr::constant(0),
+            operand => scalar(lifter, operand)?.0,
         };
-        let Some(precision) = precision(bits) else {
-            return None;
-        };
-        Some((lifter.read_simd(slot, bits), precision))
+        Some(Flags::float_compare(a, b, precision))
     };
-    let float = |op: Operation, args: Vec<Expr>| Expr::apply(op, args);
     match ins.opcode {
-        O::FADD | O::FSUB | O::FMUL | O::FDIV | O::FNMUL => {
-            let Some((slot, bits)) = simd(ops[0]) else {
-                return None;
-            };
-            let Some(first_operand) = read(lifter, ops[1]) else {
-                return None;
-            };
-            let Some(second_operand) = read(lifter, ops[2]) else {
-                return None;
-            };
-            let ((a, p), (b, _)) = (first_operand, second_operand);
-            let value = match ins.opcode {
-                O::FADD => float(Operation::FloatAdd(p), vec![a, b]),
-                O::FSUB => float(Operation::FloatSub(p), vec![a, b]),
-                O::FMUL => float(Operation::FloatMul(p), vec![a, b]),
-                O::FDIV => float(Operation::FloatDiv(p), vec![a, b]),
-                _ => float(
-                    Operation::FloatNegate(p),
-                    vec![float(Operation::FloatMul(p), vec![a, b])],
-                ),
-            };
-            lifter.write_simd(slot, bits, (value, Expr::constant(0)));
-        }
-        O::FSQRT
-        | O::FNEG
-        | O::FABS
-        | O::FRINTN
-        | O::FRINTA
-        | O::FRINTM
-        | O::FRINTP
-        | O::FRINTZ
-        | O::FRINTX
-        | O::FRINTI => {
-            let Some((slot, bits)) = simd(ops[0]) else {
-                return None;
-            };
-            let Some((a, p)) = read(lifter, ops[1]) else {
-                return None;
-            };
-            let Some(op) = unary_operation(ins.opcode, p) else {
-                return None;
-            };
-            lifter.write_simd(slot, bits, (float(op, vec![a]), Expr::constant(0)));
-        }
-        // fmadd d, n, m, a is a + n * m; fmsub negates the product, fnmadd
-        // both the product and the addend, and fnmsub the addend.
-        O::FMADD | O::FMSUB | O::FNMADD | O::FNMSUB => {
-            let Some((slot, bits)) = simd(ops[0]) else {
-                return None;
-            };
-            let Some(first_operand) = read(lifter, ops[1]) else {
-                return None;
-            };
-            let Some(second_operand) = read(lifter, ops[2]) else {
-                return None;
-            };
-            let Some(third_operand) = read(lifter, ops[3]) else {
-                return None;
-            };
-            let ((n, p), (m, _), (a, _)) = (first_operand, second_operand, third_operand);
-            let negate = |value| float(Operation::FloatNegate(p), vec![value]);
-            let fused = |n, a| float(Operation::FloatMulAdd(p), vec![n, m.clone(), a]);
-            let value = match ins.opcode {
-                O::FMADD => fused(n, a),
-                O::FMSUB => fused(negate(n), a),
-                O::FNMADD => fused(negate(n), negate(a)),
-                _ => fused(n, negate(a)),
-            };
-            lifter.write_simd(slot, bits, (value, Expr::constant(0)));
-        }
         O::FCMP | O::FCMPE => {
-            let Some((a, p)) = read(lifter, ops[0]) else {
-                return None;
-            };
-            let b = match ops[1] {
-                Operand::ImmediateDouble(_) => Expr::constant(0),
-                operand => {
-                    let Some(operand_register) = read(lifter, operand) else {
-                        return None;
-                    };
-                    operand_register.0
-                }
-            };
-            lifter.out.set_flags(Some(Flags::float_compare(a, b, p)));
+            let flags = compare(lifter)?;
+            lifter.out.set_flags(Some(flags));
+            return Some(());
         }
         // Compare when the condition holds, and otherwise set the flags to the
         // immediate, as ccmp does.
         O::FCCMP | O::FCCMPE => {
-            let earlier = match ops[3] {
-                Operand::ConditionCode(code) => lifter.test_code(code),
-                _ => return None,
-            };
-            let Some(destination_operand) = read(lifter, ops[0]) else {
-                return None;
-            };
-            let Some(first_operand) = read(lifter, ops[1]) else {
-                return None;
-            };
-            let ((a, p), (b, _), Operand::Immediate(nzcv)) =
-                (destination_operand, first_operand, ops[2])
-            else {
-                return None;
-            };
-            lifter
-                .out
-                .set_flags(Flags::float_compare(a, b, p).chosen_by(earlier, nzcv as u8));
+            let earlier = lifter.earlier_condition(ops[3]);
+            let otherwise = immediate(ops[2])? as u8;
+            let flags = compare(lifter)?.chosen_by(earlier, otherwise);
+            lifter.out.set_flags(flags);
+            return Some(());
         }
+        // Doubles to singles, into the low half or, for fcvtn2, the high one.
+        O::FCVTN | O::FCVTN2 => {
+            let dest = vector(ops[0]).filter(|dest| dest.bits == 32)?;
+            let (low, high) = source(ops[1])?;
+            let narrow = |double| convert(Precision::Double, Precision::Single, double);
+            let high = Expr::bin(BinOp::Shl, narrow(high), Expr::constant(32));
+            let value = Expr::bin(BinOp::Or, narrow(low), high);
+            write_narrow(lifter, dest, ins.opcode == O::FCVTN2, value);
+            return Some(());
+        }
+        _ => {}
+    }
+    let shape = shape(ops[0])?;
+    if shape.scalar
+        && let Some(value) = scalar_value(lifter, ins, shape.precision)
+    {
+        let Some(value) = value else {
+            lifter.out.stmts.push(Stmt::unsupported(
+                "conditional select on flags not modelled here",
+            ));
+            return Some(());
+        };
+        lifter.write_simd(shape.dest.slot, shape.dest.bits.into(), (value, zero()));
+        return Some(());
+    }
+    let (low, high) = lanes(ins, &shape)?;
+    if shape.scalar {
+        lifter.write_simd(shape.dest.slot, shape.dest.bits.into(), (low, high));
+    } else {
+        lifter.write_vector(shape.dest, low, high);
+    }
+    Some(())
+}
+
+fn zero() -> Expr {
+    Expr::constant(0)
+}
+
+fn convert(from: Precision, to: Precision, value: Expr) -> Expr {
+    Expr::apply(Operation::FloatConvert { from, to }, vec![value])
+}
+
+fn scalar(lifter: &Lifter, operand: Operand) -> Option<(Expr, Precision)> {
+    let (slot, bits) = simd(operand)?;
+    Some((lifter.read_simd(slot, bits), precision(bits)?))
+}
+
+/// The result of an instruction only scalars have, or none within where it depends on
+/// flags that are not known.
+fn scalar_value(lifter: &Lifter, ins: &Instruction, precision: Precision) -> Option<Option<Expr>> {
+    use a64::Opcode as O;
+    let ops = ins.operands;
+    let read = |operand| Some(scalar(lifter, operand)?.0);
+    let negate = |value| Expr::apply(Operation::FloatNegate(precision), vec![value]);
+    Some(Some(match ins.opcode {
+        // fmadd d, n, m, a is a + n * m; fmsub negates the product, fnmadd
+        // both the product and the addend, and fnmsub the addend.
+        O::FMADD | O::FMSUB | O::FNMADD | O::FNMSUB => {
+            let (mut n, m, mut a) = (read(ops[1])?, read(ops[2])?, read(ops[3])?);
+            if matches!(ins.opcode, O::FMSUB | O::FNMADD) {
+                n = negate(n);
+            }
+            if matches!(ins.opcode, O::FNMADD | O::FNMSUB) {
+                a = negate(a);
+            }
+            Expr::apply(Operation::FloatMulAdd(precision), vec![n, m, a])
+        }
+        O::FNMUL => negate(Expr::apply(
+            Operation::FloatMul(precision),
+            vec![read(ops[1])?, read(ops[2])?],
+        )),
         O::FCSEL => {
-            let Some((slot, bits)) = simd(ops[0]) else {
-                return None;
-            };
-            let Some(first_operand) = read(lifter, ops[1]) else {
-                return None;
-            };
-            let Some(second_operand) = read(lifter, ops[2]) else {
-                return None;
-            };
-            let ((a, _), (b, _)) = (first_operand, second_operand);
             let Operand::ConditionCode(code) = ops[3] else {
                 return None;
             };
-            match lifter.test_code(code).select(a, b) {
-                Some(value) => lifter.write_simd(slot, bits, (value, Expr::constant(0))),
-                None => lifter.out.stmts.push(Stmt::unsupported(
-                    "conditional select on flags not modelled here".to_owned(),
-                )),
-            }
+            let (then, els) = (read(ops[1])?, read(ops[2])?);
+            return Some(lifter.test_code(code).select(then, els));
         }
         O::FCVT => {
-            let Some((slot, bits)) = simd(ops[0]) else {
-                return None;
-            };
-            let Some((a, from)) = read(lifter, ops[1]) else {
-                return None;
-            };
-            let Some(to) = precision(bits) else {
-                return None;
-            };
-            let value = float(Operation::FloatConvert { from, to }, vec![a]);
-            lifter.write_simd(slot, bits, (value, Expr::constant(0)));
+            let (value, from) = scalar(lifter, ops[1])?;
+            convert(from, precision, value)
         }
         O::SCVTF | O::UCVTF => {
-            let Some((slot, bits)) = simd(ops[0]) else {
-                return None;
-            };
-            let Some(to) = precision(bits) else {
-                return None;
-            };
-            let Some(source) = register_width(ops[1]) else {
-                return None;
-            };
-            let Some(value) = lifter.operand(ops[1], source) else {
-                return None;
-            };
-            let converted = float(
-                Operation::IntToFloat {
-                    signed: ins.opcode == O::SCVTF,
-                    bits: source,
-                    to,
-                },
-                vec![value],
-            );
-            // A fixed-point source has that many fraction bits; dividing by
-            // a power of two adds no rounding.
-            let converted = match ops[2] {
-                Operand::Immediate(fraction) if fraction > 0 => float(
-                    Operation::FloatDiv(to),
-                    vec![converted, power_of_two(fraction, to)],
-                ),
-                _ => converted,
-            };
-            lifter.write_simd(slot, bits, (converted, Expr::constant(0)));
-        }
-        O::FCVTZS
-        | O::FCVTZU
-        | O::FCVTNS
-        | O::FCVTNU
-        | O::FCVTAS
-        | O::FCVTAU
-        | O::FCVTMS
-        | O::FCVTMU
-        | O::FCVTPS
-        | O::FCVTPU => {
-            let Some((a, from)) = read(lifter, ops[1]) else {
-                return None;
-            };
-            let Some((signed, rounding)) = integer_conversion(ins.opcode) else {
-                return None;
-            };
-            let a = match ops[2] {
-                Operand::Immediate(fraction) if fraction > 0 => float(
-                    Operation::FloatMul(from),
-                    vec![a, power_of_two(fraction, from)],
-                ),
-                _ => a,
-            };
-            let Some(width) = register_width(ops[0]) else {
-                return None;
-            };
-            let converted = float(
-                Operation::FloatToInt {
-                    signed,
-                    bits: width,
-                    from,
-                    invalid: vlk_ir::ir::Unrepresentable::saturating(vlk_ir::ir::Limit::Zero),
-                    rounding,
-                },
-                vec![a],
-            );
-            if let Some(dest) = destination(ops[0]) {
-                lifter.assign(dest, converted);
-            }
-        }
-        O::FMOV => match (ops[0], ops[1]) {
-            (Operand::SIMDRegister(..), Operand::SIMDRegister(..)) => {
-                let Some(destination) = simd(ops[0]) else {
-                    return None;
-                };
-                let Some(source) = simd(ops[1]) else {
-                    return None;
-                };
-                let ((slot, bits), (from, _)) = (destination, source);
-                let value = lifter.read_simd(from, bits);
-                lifter.write_simd(slot, bits, (value, Expr::constant(0)));
-            }
-            (Operand::SIMDRegister(..), Operand::Register(..)) => {
-                let Some((slot, bits)) = simd(ops[0]) else {
-                    return None;
-                };
-                let Some(value) = lifter.operand(ops[1], bits as u8) else {
-                    return None;
-                };
-                lifter.write_simd(slot, bits, (value, Expr::constant(0)));
-            }
-            (Operand::Register(..), Operand::SIMDRegister(..)) => {
-                let Some((from, bits)) = simd(ops[1]) else {
-                    return None;
-                };
-                let value = lifter.read_simd(from, bits);
-                if let Some(dest) = destination(ops[0]) {
-                    lifter.assign(dest, value);
-                }
-            }
-            (Operand::SIMDRegister(..), Operand::ImmediateDouble(value)) => {
-                let Some((slot, bits)) = simd(ops[0]) else {
-                    return None;
-                };
-                let pattern = if bits == 16 {
-                    match half_immediate(value) {
-                        Some(value) => value,
-                        None => return None,
-                    }
-                } else {
-                    let Some(precision) = precision(bits) else {
-                        return None;
-                    };
-                    match precision {
-                        Precision::Double => value.to_bits(),
-                        Precision::Single => u64::from((value as f32).to_bits()),
-                    }
-                };
-                lifter.write_simd(slot, bits, (Expr::constant(pattern), Expr::constant(0)));
-            }
-            (Operand::SIMDRegisterElements(..), Operand::ImmediateDouble(value)) => {
-                let Some(dest) = vector(ops[0]) else {
-                    return None;
-                };
-                let Some(precision) = precision(u16::from(dest.2)) else {
-                    return None;
-                };
-                let pattern = match precision {
-                    Precision::Double => value.to_bits(),
-                    Precision::Single => u64::from((value as f32).to_bits()),
-                };
-                let half = Expr::constant(replicated(pattern, dest.2));
-                lifter.write_vector(dest, half.clone(), half);
-            }
-            (Operand::SIMDRegisterElementsLane(_, number, a64::SIMDSizeCode::D, 1), source) => {
-                let Some(value) = lifter.operand(source, 64) else {
-                    return None;
-                };
-                let slot = vlk_arch::arch::aarch64::V0 + 2 * number + 1;
-                lifter.assign(
-                    RegRef {
-                        index: slot,
-                        width: 64,
-                    },
-                    value,
-                );
-            }
-            (dest, Operand::SIMDRegisterElementsLane(_, number, a64::SIMDSizeCode::D, 1)) => {
-                let value = Expr::reg(vlk_arch::arch::aarch64::V0 + 2 * number + 1, 64);
-                if let Some(dest) = destination(dest) {
-                    lifter.assign(dest, value);
-                }
-            }
-            _ => return None,
-        },
-        O::DUP | O::UMOV | O::SMOV if lane(ops[1]).is_some() && vector(ops[0]).is_none() => {
-            let Some(source) = lane(ops[1]) else {
-                return None;
-            };
-            let value = lane_value(source);
-            match simd(ops[0]) {
-                Some((slot, bits)) if u64::from(bits) == source.2 => {
-                    lifter.write_simd(slot, bits, (value, Expr::constant(0)))
-                }
-                Some(_) => return None,
-                None => {
-                    let value = if ins.opcode == O::SMOV {
-                        Expr::SignExtend {
-                            value: Box::new(value),
-                            width: (source.2 / 8) as u8,
-                        }
-                    } else {
-                        value
-                    };
-                    if let Some(dest) = destination(ops[0]) {
-                        lifter.assign(dest, value);
-                    }
-                }
-            }
-        }
-        // A lane written from a general register or another lane; the rest
-        // of the register stays.
-        O::INS => {
-            let Some((slot, shift, bits)) = lane(ops[0]) else {
-                return None;
-            };
-            let value = match lane(ops[1]) {
-                Some(source) => lane_value(source),
-                None => match lifter.operand(ops[1], bits as u8) {
-                    Some(value) => value,
-                    None => return None,
-                },
-            };
-            let ones = if bits == 64 {
-                u64::MAX
-            } else {
-                (1 << bits) - 1
-            };
-            let merged = if bits == 64 {
-                value
-            } else {
-                Expr::bin(
-                    BinOp::Or,
-                    Expr::bin(
-                        BinOp::And,
-                        Expr::reg(slot, 64),
-                        Expr::constant(!(ones << shift)),
-                    ),
-                    Expr::bin(
-                        BinOp::Shl,
-                        Expr::bin(BinOp::And, value, Expr::constant(ones)),
-                        Expr::constant(shift),
-                    ),
-                )
-            };
-            lifter.assign(
-                RegRef {
-                    index: slot,
-                    width: 64,
-                },
-                merged,
-            );
-        }
-        // A shifted immediate (or its complement) in every lane.
-        O::MOVI | O::MVNI if matches!(ops[1], Operand::ImmShift(..) | Operand::ImmShiftMSL(..)) => {
-            let Some(dest) = vector(ops[0]) else {
-                return None;
-            };
-            let Some(lane) = immediate_lane(ops[1], ins.opcode == O::MVNI, dest.2) else {
-                return None;
-            };
-            let half = Expr::constant(replicated(lane, dest.2));
-            lifter.write_vector(dest, half.clone(), half);
-        }
-        // Zero, or a 64-bit pattern in each half.
-        O::MOVI => {
-            let Operand::Imm64(value) = ops[1] else {
-                return None;
-            };
-            match ops[0] {
-                Operand::SIMDRegister(a64::SIMDSizeCode::D, number) => lifter.write_simd(
-                    vlk_arch::arch::aarch64::V0 + 2 * number,
-                    64,
-                    (Expr::constant(value), Expr::constant(0)),
-                ),
-                Operand::SIMDRegisterElements(size, number, a64::SIMDSizeCode::D)
-                    if value == 0 || size == a64::SIMDSizeCode::Q =>
-                {
-                    let high = if size == a64::SIMDSizeCode::Q {
-                        value
-                    } else {
-                        0
-                    };
-                    lifter.write_simd(
-                        vlk_arch::arch::aarch64::V0 + 2 * number,
-                        128,
-                        (Expr::constant(value), Expr::constant(high)),
-                    )
-                }
-                Operand::SIMDRegisterElements(size, number, _) if value == 0 => lifter.write_simd(
-                    vlk_arch::arch::aarch64::V0 + 2 * number,
-                    if size == a64::SIMDSizeCode::Q {
-                        128
-                    } else {
-                        64
-                    },
-                    (Expr::constant(0), Expr::constant(0)),
-                ),
-                _ => return None,
-            }
+            let bits = register_width(ops[1])?;
+            let value = lifter.operand(ops[1], bits)?;
+            let fraction = immediate(ops[2]).unwrap_or(0);
+            from_integer(value, ins.opcode == O::SCVTF, bits, fraction, precision)
         }
         _ => return None,
+    }))
+}
+
+/// The result of an instruction that treats each float lane alike.
+fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
+    use a64::Opcode as O;
+    let ops = ins.operands;
+    let &Shape {
+        dest,
+        scalar,
+        precision: p,
+    } = shape;
+    let shape = (dest.bits, dest.full, scalar);
+    let fraction = immediate(ops[2]).unwrap_or(0);
+    if let Some(op) = binary_operation(ins.opcode, p) {
+        let args = [source(ops[1])?, source(ops[2])?];
+        return Some(float_lanes(shape, &args, |lane| Expr::apply(op, lane)));
     }
-    Some(())
+    if let Some(op) = unary_operation(ins.opcode, p) {
+        return Some(float_lanes(shape, &[source(ops[1])?], |lane| {
+            Expr::apply(op, lane)
+        }));
+    }
+    if let Some(form) = integer_conversion(ins.opcode) {
+        return Some(float_lanes(shape, &[source(ops[1])?], |mut lane| {
+            to_integer(lane.remove(0), form, dest.bits, fraction, p)
+        }));
+    }
+    let abs = |value| Expr::apply(Operation::FloatAbs(p), vec![value]);
+    Some(match ins.opcode {
+        O::SCVTF | O::UCVTF => float_lanes(shape, &[source(ops[1])?], |mut lane| {
+            let signed = ins.opcode == O::SCVTF;
+            from_integer(lane.remove(0), signed, dest.bits, fraction, p)
+        }),
+        O::FABD => {
+            let args = [source(ops[1])?, source(ops[2])?];
+            float_lanes(shape, &args, |lane| {
+                abs(Expr::apply(Operation::FloatSub(p), lane))
+            })
+        }
+        // The product added to the destination, or for fmls the first
+        // source negated, rounded once.
+        O::FMLA | O::FMLS => {
+            let accumulator = (Expr::reg(dest.slot, 64), Expr::reg(dest.slot + 1, 64));
+            let args = [source(ops[1])?, source(ops[2])?, accumulator];
+            float_lanes(shape, &args, |mut lane| {
+                if ins.opcode == O::FMLS {
+                    let negated = lane.remove(0);
+                    lane.insert(0, Expr::apply(Operation::FloatNegate(p), vec![negated]));
+                }
+                Expr::apply(Operation::FloatMulAdd(p), lane)
+            })
+        }
+        // All ones where the comparison holds; against zero, or the
+        // absolute values for facge and facgt.
+        O::FCMEQ | O::FCMGE | O::FCMGT | O::FCMLE | O::FCMLT | O::FACGE | O::FACGT => {
+            let args = [source(ops[1])?, source(ops[2])?];
+            float_lanes(shape, &args, |mut lane| {
+                let (a, b) = (lane.remove(0), lane.remove(0));
+                let (op, args) = match ins.opcode {
+                    O::FCMEQ => (Operation::FloatEqual(p), vec![a, b]),
+                    O::FCMGE => (Operation::FloatLessEqual(p), vec![b, a]),
+                    O::FCMGT => (Operation::FloatLess(p), vec![b, a]),
+                    O::FCMLE => (Operation::FloatLessEqual(p), vec![a, b]),
+                    O::FCMLT => (Operation::FloatLess(p), vec![a, b]),
+                    O::FACGE => (Operation::FloatLessEqual(p), vec![abs(b), abs(a)]),
+                    _ => (Operation::FloatLess(p), vec![abs(b), abs(a)]),
+                };
+                let ones = Expr::constant(mask(dest.bits.into()));
+                Expr::bin(BinOp::Mul, Expr::apply(op, args), ones)
+            })
+        }
+        O::FRECPE | O::FRSQRTE if p == Precision::Single => {
+            let op = Operation::ReciprocalEstimate {
+                square_root: ins.opcode == O::FRSQRTE,
+                float: true,
+            };
+            float_lanes(shape, &[source(ops[1])?], |lane| Expr::apply(op, lane))
+        }
+        O::URECPE | O::URSQRTE if dest.bits == 32 => {
+            let op = Operation::ReciprocalEstimate {
+                square_root: ins.opcode == O::URSQRTE,
+                float: false,
+            };
+            float_lanes(shape, &[source(ops[1])?], |lane| Expr::apply(op, lane))
+        }
+        // Neighbouring lanes of the two sources taken as one added, or the
+        // two lanes of one source for the scalar form.
+        O::FADDP | O::FMAXP | O::FMINP | O::FMAXNMP | O::FMINNMP => {
+            let extreme = |larger, numbers| Operation::FloatExtreme {
+                precision: p,
+                larger,
+                numbers,
+            };
+            let op = match ins.opcode {
+                O::FADDP => Operation::FloatAdd(p),
+                O::FMAXP => extreme(true, false),
+                O::FMINP => extreme(false, false),
+                O::FMAXNMP => extreme(true, true),
+                _ => extreme(false, true),
+            };
+            let a = source(ops[1])?;
+            if ops[2] == Operand::Nothing {
+                let pair = if dest.bits == 64 {
+                    vec![a.0, a.1]
+                } else {
+                    vec![
+                        Expr::bin(BinOp::And, a.0.clone(), Expr::constant(mask(32))),
+                        Expr::bin(BinOp::Shr, a.0, Expr::constant(32)),
+                    ]
+                };
+                (Expr::apply(op, pair), zero())
+            } else {
+                let b = source(ops[2])?;
+                let even = unzip(a.clone(), b.clone(), dest.bits, dest.full, LaneParity::Even);
+                let odd = unzip(a, b, dest.bits, dest.full, LaneParity::Odd);
+                float_lanes(shape, &[even, odd], |lane| Expr::apply(op, lane))
+            }
+        }
+        // Singles to doubles, from the low half or, for fcvtl2, the high one.
+        O::FCVTL | O::FCVTL2 if p == Precision::Double => {
+            let (low, high) = source(ops[1])?;
+            let half = if ins.opcode == O::FCVTL2 { high } else { low };
+            let widen = |single| convert(Precision::Single, Precision::Double, single);
+            (
+                widen(Expr::bin(
+                    BinOp::And,
+                    half.clone(),
+                    Expr::constant(mask(32)),
+                )),
+                widen(Expr::bin(BinOp::Shr, half, Expr::constant(32))),
+            )
+        }
+        _ => return None,
+    })
 }

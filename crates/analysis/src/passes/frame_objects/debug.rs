@@ -13,25 +13,15 @@ fn supported(ir: &FunctionIr, var: &DebugLocal) -> bool {
             ir.definitions.iter().any(|def| {
                 def.name == *name
                     && !def.fields.is_empty()
-                    && def.alignment.is_none_or(|alignment| alignment <= 16)
                     && def.size == var.size
-                    && match ir.convention {
-                        vlk_types::types::Convention::SysV => def
-                            .compatible_profiles
-                            .contains(&vlk_types::types::AbiProfile::SysV),
-                        vlk_types::types::Convention::Win64 => def
-                            .compatible_profiles
-                            .contains(&vlk_types::types::AbiProfile::Win64),
-                        vlk_types::types::Convention::Aapcs64 => def
-                            .compatible_profiles
-                            .contains(&vlk_types::types::AbiProfile::Aapcs64),
-                        _ => false,
-                    }
+                    && ir.convention.stack_slot_bytes() == 8
+                    && def.laid_out_for(ir.convention)
             })
         }
         ty => {
             scalar_storage_size(ty, ir.isa).is_some_and(|size| u64::from(size) == var.size)
-                && !matches!(ty, CType::Named(name) if matches!(name.as_str(), "bool" | "_Bool" | "char"))
+                && !ty.is_bool()
+                && !ty.is_plain_char()
         }
     }
 }

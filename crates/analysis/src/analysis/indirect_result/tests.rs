@@ -16,48 +16,32 @@ fn at(base: Expr, offset: u64) -> Expr {
 }
 
 fn store(addr: Expr, value: Expr, width: u8) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width,
-    }
+    Stmt::store(addr, value, width)
 }
 
 fn assign(dest: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        at: None,
-        dest: RegRef {
+    Stmt::assign(
+        RegRef {
             index: dest,
             width: 64,
         },
         value,
-    }
+    )
 }
 
 fn call(target: u64, args: Vec<Expr>) -> Stmt {
-    Stmt::Call {
+    Stmt {
         at: None,
-        kind: CallKind::Invoke,
-        target: Some(target),
-        through: None,
-        convention: Convention::Aapcs64,
-        args: Some(args),
-        floats_named: false,
-        outputs: Vec::new(),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(args),
+            ..Call::new(CallKind::Invoke, Convention::Aapcs64)
+        }),
     }
 }
 
 fn ret() -> Stmt {
-    Stmt::Ret {
-        at: None,
-        value: Expr::Const(0),
-    }
+    Stmt::ret(Expr::Const(0))
 }
 
 /// A function taking a pointer in x0 and the result address in x8.
@@ -80,12 +64,12 @@ fn function(stmts: Vec<Stmt>) -> FunctionIr {
 }
 
 fn memory(ir: &FunctionIr) -> Option<ResultMemory> {
-    let memset = |stmt: &Stmt, position: usize| match stmt {
-        Stmt::Call {
+    let memset = |stmt: &Stmt, position: usize| match &stmt.kind {
+        StmtKind::Call(Call {
             target: Some(0x100),
             args: Some(args),
             ..
-        } if position == 0 => match args.get(2) {
+        }) if position == 0 => match args.get(2) {
             Some(Expr::Const(size)) => Some(*size),
             _ => None,
         },
@@ -116,13 +100,7 @@ fn an_address_stored_to_memory_outlives_the_call() {
 
 #[test]
 fn an_address_returned_outlives_the_call() {
-    let ir = function(vec![
-        store(reg(X8), Expr::Const(1), 8),
-        Stmt::Ret {
-            at: None,
-            value: reg(X8),
-        },
-    ]);
+    let ir = function(vec![store(reg(X8), Expr::Const(1), 8), Stmt::ret(reg(X8))]);
     assert_eq!(memory(&ir), None);
 }
 
@@ -140,7 +118,7 @@ fn an_address_passed_to_memset_spans_what_it_fills() {
 #[test]
 fn a_call_result_given_the_address_may_be_it() {
     let mut called = call(0x100, vec![reg(X8), Expr::Const(0), Expr::Const(9)]);
-    if let Stmt::Call { outputs, .. } = &mut called {
+    if let StmtKind::Call(Call { outputs, .. }) = &mut called.kind {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,
             dest: RegRef {
@@ -149,13 +127,7 @@ fn a_call_result_given_the_address_may_be_it() {
             },
         });
     }
-    let ir = function(vec![
-        called,
-        Stmt::Ret {
-            at: None,
-            value: reg(0),
-        },
-    ]);
+    let ir = function(vec![called, Stmt::ret(reg(0))]);
     assert_eq!(memory(&ir), None);
 }
 
@@ -163,7 +135,7 @@ fn a_call_result_given_the_address_may_be_it() {
 /// address has moved to `kept`.
 fn returned_from_a_call_of_unknown_arguments(kept: u16) -> FunctionIr {
     let mut called = call(0x200, Vec::new());
-    if let Stmt::Call { args, outputs, .. } = &mut called {
+    if let StmtKind::Call(Call { args, outputs, .. }) = &mut called.kind {
         *args = None;
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,
@@ -250,11 +222,11 @@ fn a_caller_reads_of_result_bytes_it_never_writes_count() {
     );
     let calls = |stmt: &Stmt| {
         matches!(
-            stmt,
-            Stmt::Call {
+            &stmt.kind,
+            StmtKind::Call(Call {
                 target: Some(0x300),
                 ..
-            }
+            })
         )
     };
     assert_eq!(result_reads(&ir, &calls, 8), 0x10);

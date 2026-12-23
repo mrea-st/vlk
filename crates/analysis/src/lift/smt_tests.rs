@@ -19,51 +19,46 @@ fn return_address_calls_preserve_registers_memory_and_flags() {
                 .expect("return-address call lifts");
             let mut after = blocks[0].stmts.clone();
             if register == 4 {
-                assert!(after.iter().any(|stmt| matches!(stmt, Stmt::Call { .. })));
+                assert!(
+                    after
+                        .iter()
+                        .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
+                );
                 continue;
             }
-            assert!(!after.iter().any(|stmt| matches!(stmt, Stmt::Call { .. })));
+            assert!(
+                !after
+                    .iter()
+                    .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
+            );
             after.pop();
-            after.push(Stmt::Ret {
-                value: Expr::reg(observed, 64),
-                at: None,
-            });
+            after.push(Stmt::ret(Expr::reg(observed, 64)));
             let address = Expr::bin(
                 BinOp::And,
                 Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(4)),
                 Expr::Const(0xffff_ffff),
             );
             let before = vec![
-                Stmt::Store {
-                    addr: address.clone(),
-                    value: Expr::Const(0x1005),
-                    width: 4,
-                    at: None,
-                },
-                Stmt::Assign {
-                    dest: vlk_ir::ir::RegRef {
+                Stmt::store(address.clone(), Expr::Const(0x1005), 4),
+                Stmt::assign(
+                    vlk_ir::ir::RegRef {
                         index: register,
                         width: 64,
                     },
-                    value: Expr::Load {
+                    Expr::Load {
                         addr: Box::new(address),
                         width: 4,
                         signed: false,
                     },
-                    at: None,
-                },
-                Stmt::Assign {
-                    dest: vlk_ir::ir::RegRef {
+                ),
+                Stmt::assign(
+                    vlk_ir::ir::RegRef {
                         index: 4,
                         width: 64,
                     },
-                    value: Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::Const(0xffff_ffff)),
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::reg(observed, 64),
-                    at: None,
-                },
+                    Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::Const(0xffff_ffff)),
+                ),
+                Stmt::ret(Expr::reg(observed, 64)),
             ];
             let before = FunctionIr::single_block(Isa::I386, before);
             let after = FunctionIr::single_block(Isa::I386, after);
@@ -89,22 +84,14 @@ fn return_address_calls_preserve_registers_memory_and_flags() {
             Expr::Const(0xffff_ffff),
         );
         let before = vec![
-            Stmt::Store {
-                addr: address,
-                value: Expr::Const(0x1008),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Select {
-                    cond: vlk_ir::ir::Cond::Lt,
-                    lhs: Box::new(Expr::reg(0, 32)),
-                    rhs: Box::new(Expr::Const(0)),
-                    then: Box::new(Expr::Const(1)),
-                    els: Box::new(Expr::Const(0)),
-                },
-                at: None,
-            },
+            Stmt::store(address, Expr::Const(0x1008), 4),
+            Stmt::ret(Expr::Select {
+                cond: vlk_ir::ir::Cond::Lt,
+                lhs: Box::new(Expr::reg(0, 32)),
+                rhs: Box::new(Expr::Const(0)),
+                then: Box::new(Expr::Const(1)),
+                els: Box::new(Expr::Const(0)),
+            }),
         ];
         let before = FunctionIr::single_block(Isa::I386, before);
         let after = FunctionIr::single_block(Isa::I386, after[0].stmts.clone());
@@ -131,45 +118,37 @@ fn word_result_splitting_and_joining_preserve_all_bits() {
             (_, true) => (1, 0),
             (_, false) => (0, 1),
         };
-        let before = [Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        }];
-        let mut after = vec![Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+        let before = [Stmt::ret(Expr::reg(0, 64))];
+        let mut after = vec![Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: pairs32::TEMPORARIES[3],
                 width: 64,
             },
-            value: Expr::reg(0, 64),
-            at: None,
-        }];
+            Expr::reg(0, 64),
+        )];
         after.extend(pairs32::split_result(isa, high_first));
-        after.push(Stmt::Ret {
-            value: pairs32::join(Expr::reg(low, 32), Expr::reg(high, 32)),
-            at: None,
-        });
+        after.push(Stmt::ret(pairs32::join(
+            Expr::reg(low, 32),
+            Expr::reg(high, 32),
+        )));
         proofs.program(format!("word result/{isa:?}/{high_first}"), &before, &after);
     }
     // The remainder of `__aeabi_ldivmod` takes r2 and r3 as the quotient
     // takes r0 and r1: the high word first on a big-endian target.
     for (high_first, (low, high)) in [(false, (2, 3)), (true, (3, 2))] {
-        let before = [Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        }];
-        let mut after = vec![Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+        let before = [Stmt::ret(Expr::reg(0, 64))];
+        let mut after = vec![Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: pairs32::TEMPORARIES[2],
                 width: 64,
             },
-            value: Expr::reg(0, 64),
-            at: None,
-        }];
+            Expr::reg(0, 64),
+        )];
         after.extend(pairs32::split_remainder(high_first));
-        after.push(Stmt::Ret {
-            value: pairs32::join(Expr::reg(low, 32), Expr::reg(high, 32)),
-            at: None,
-        });
+        after.push(Stmt::ret(pairs32::join(
+            Expr::reg(low, 32),
+            Expr::reg(high, 32),
+        )));
         proofs.program(format!("remainder pair/{high_first}"), &before, &after);
     }
     proofs.check();
@@ -282,32 +261,22 @@ fn recovered_operands_and_partial_register_writes_are_equivalent() {
         for op in [BinOp::Add, BinOp::Sub] {
             let written = Expr::bin(op, x.clone(), Expr::reg(1, bits));
             let recovered = recover_operand(&x, &written, 0, bits).expect("invertible operand");
-            let before = FunctionIr::single_block(
-                Isa::X86_64,
-                vec![Stmt::Ret {
-                    value: x.clone(),
-                    at: None,
-                }],
-            );
+            let before = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(x.clone())]);
             let after = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    Stmt::Assign {
-                        dest: RegRef {
+                    Stmt::assign(
+                        RegRef {
                             index: 0,
                             width: bits,
                         },
-                        value: written,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::bin(
-                            BinOp::And,
-                            recovered,
-                            Expr::Const(vlk_ir::ir::semantics::mask(u32::from(bits))),
-                        ),
-                        at: None,
-                    },
+                        written,
+                    ),
+                    Stmt::ret(Expr::bin(
+                        BinOp::And,
+                        recovered,
+                        Expr::Const(vlk_ir::ir::semantics::mask(u32::from(bits))),
+                    )),
                 ],
             );
             proofs.function(format!("recover operand/{bits}/{op:?}"), &before, &after);
@@ -352,7 +321,7 @@ fn recovered_operands_and_partial_register_writes_are_equivalent() {
                 placed,
             )
         };
-        let expected = FunctionIr::single_block(Isa::X86_64, vec![Stmt::Ret { value, at: None }]);
+        let expected = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
         proofs.function(format!("partial write/{code:?}"), &expected, &actual);
     }
     proofs.check();

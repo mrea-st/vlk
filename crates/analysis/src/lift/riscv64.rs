@@ -12,7 +12,8 @@ use super::calls::bare;
 use super::{Decoded, Machine};
 use vlk_arch::arch::riscv64::{F0, GP, RA, S0, SP, slot};
 use vlk_ir::ir::{
-    AtomicOp, BinOp, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef, Rounding, Stmt,
+    AtomicOp, BinOp, Call, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef,
+    RoundedOperation, Rounding, Stmt, StmtKind,
 };
 use vlk_types::types::{CallKind, Convention, Precision};
 
@@ -29,6 +30,7 @@ pub(super) struct Step {
 
 pub(super) struct Lifter<'a> {
     out: super::Emitter,
+    program: &'a vlk_program::program::Program,
     image: &'a vlk_loader::loader::Image,
     xlen: Xlen,
 }
@@ -232,9 +234,11 @@ fn rounds_to_nearest(mode: u8) -> bool {
 }
 
 impl<'a> Lifter<'a> {
-    pub(super) fn new(image: &'a vlk_loader::loader::Image) -> Self {
+    pub(super) fn new(program: &'a vlk_program::program::Program) -> Self {
+        let image = program.image();
         Self {
             out: super::Emitter::default(),
+            program,
             image,
             xlen: Xlen::of(image.isa),
         }
@@ -278,11 +282,9 @@ impl<'a> Lifter<'a> {
         } else {
             value
         };
-        self.out.stmts.push(Stmt::Assign {
-            dest: RegRef { index, width: 64 },
-            value,
-            at: None,
-        });
+        self.out
+            .stmts
+            .push(Stmt::assign(RegRef { index, width: 64 }, value));
     }
 
     fn address(&self, base: u8, offset: i64) -> Expr {
@@ -316,33 +318,34 @@ impl<'a> Lifter<'a> {
             Precision::Double => value,
             Precision::Single => Expr::bin(BinOp::Or, value, Expr::constant(BOXED)),
         };
-        self.out.stmts.push(Stmt::Assign {
-            dest: RegRef {
+        self.out.stmts.push(Stmt::assign(
+            RegRef {
                 index: F0 + u16::from(register & 31),
                 width: 64,
             },
             value,
-            at: None,
-        });
+        ));
     }
 
     fn unsupported(&mut self, instruction: &Instruction, pc: u64, writes: Vec<u16>) {
-        self.out.stmts.push(Stmt::Unsupported {
+        self.out.stmts.push(Stmt {
             at: None,
-            text: format!("{} at 0x{pc:x}", text::text(instruction, pc)),
-            writes: Some(writes),
+            kind: StmtKind::Unsupported {
+                wants_flags: false,
+                text: format!("{} at 0x{pc:x}", text::text(instruction, pc)),
+                writes: Some(writes),
+            },
         });
     }
 
     fn hold(&mut self, value: Expr) -> Expr {
-        self.out.stmts.push(Stmt::Assign {
-            dest: RegRef {
+        self.out.stmts.push(Stmt::assign(
+            RegRef {
                 index: vlk_ir::ir::EXCHANGE,
                 width: 64,
             },
             value,
-            at: None,
-        });
+        ));
         Expr::reg(vlk_ir::ir::EXCHANGE, 64)
     }
 
@@ -404,7 +407,7 @@ impl<'a> Lifter<'a> {
             (Some(target), _) => {
                 self.out
                     .stmts
-                    .push(bare(CallKind::Invoke, self.image, Some(target)));
+                    .push(bare(CallKind::Invoke, self.program, Some(target)));
             }
             (None, Some(through)) => {
                 self.out.stmts.push(super::call_through_as(
@@ -442,12 +445,11 @@ impl<'a> Lifter<'a> {
             }
             Op::FloatStore(p) => {
                 let p = precision(p);
-                self.out.stmts.push(Stmt::Store {
-                    addr: self.address(rs1, imm),
-                    value: Self::read_float(rs2, p),
-                    width: p.bits() / 8,
-                    at: None,
-                });
+                self.out.stmts.push(Stmt::store(
+                    self.address(rs1, imm),
+                    Self::read_float(rs2, p),
+                    p.bits() / 8,
+                ));
             }
             Op::Fused { op, precision: p } if rounds_to_nearest(mode) => {
                 let p = precision(p);
@@ -629,59 +631,51 @@ impl<'a> Lifter<'a> {
             rounding: mode,
             ..
         } = *instruction;
-        let suffixed = |single: &'static str, double: &'static str, p: decode::Precision| match p {
-            decode::Precision::Single => single,
-            decode::Precision::Double => double,
-        };
         let float = |register: u8, p: decode::Precision| Self::read_float(register, precision(p));
-        let (mnemonic, inputs, result) = match op {
+        let (operation, inputs) = match op {
             Op::FloatBinary { op, precision: p } => {
-                let mnemonic = match op {
-                    FloatBinary::Add => suffixed("fadd.s", "fadd.d", p),
-                    FloatBinary::Sub => suffixed("fsub.s", "fsub.d", p),
-                    FloatBinary::Multiply => suffixed("fmul.s", "fmul.d", p),
-                    FloatBinary::Divide => suffixed("fdiv.s", "fdiv.d", p),
+                let operation = match op {
+                    FloatBinary::Add => RoundedOperation::Add,
+                    FloatBinary::Sub => RoundedOperation::Subtract,
+                    FloatBinary::Multiply => RoundedOperation::Multiply,
+                    FloatBinary::Divide => RoundedOperation::Divide,
                     _ => {
                         self.unsupported(instruction, pc, vec![F0 + u16::from(rd)]);
                         return;
                     }
                 };
-                (mnemonic, vec![float(rs1, p), float(rs2, p)], p)
+                (operation(precision(p)), vec![float(rs1, p), float(rs2, p)])
             }
-            Op::FloatSqrt(p) => (suffixed("fsqrt.s", "fsqrt.d", p), vec![float(rs1, p)], p),
+            Op::FloatSqrt(p) => (
+                RoundedOperation::SquareRoot(precision(p)),
+                vec![float(rs1, p)],
+            ),
             Op::Fused { op, precision: p } => {
-                let mnemonic = match op {
-                    Fused::MultiplyAdd => suffixed("fmadd.s", "fmadd.d", p),
-                    Fused::MultiplySub => suffixed("fmsub.s", "fmsub.d", p),
-                    Fused::NegatedMultiplySub => suffixed("fnmsub.s", "fnmsub.d", p),
-                    Fused::NegatedMultiplyAdd => suffixed("fnmadd.s", "fnmadd.d", p),
+                let operation = match op {
+                    Fused::MultiplyAdd => RoundedOperation::MultiplyAdd,
+                    Fused::MultiplySub => RoundedOperation::MultiplySubtract,
+                    Fused::NegatedMultiplySub => RoundedOperation::NegatedMultiplySubtract,
+                    Fused::NegatedMultiplyAdd => RoundedOperation::NegatedMultiplyAdd,
                 };
                 (
-                    mnemonic,
+                    operation(precision(p)),
                     vec![float(rs1, p), float(rs2, p), float(rs3, p)],
-                    p,
                 )
             }
             Op::FloatConvert {
                 to: decode::Precision::Single,
             } => (
-                "fcvt.s.d",
+                RoundedOperation::Narrow,
                 vec![float(rs1, decode::Precision::Double)],
-                decode::Precision::Single,
             ),
-            Op::IntToFloat { to, word, signed } => {
-                let mnemonic = match (to, word, signed) {
-                    (decode::Precision::Single, true, true) => "fcvt.s.w",
-                    (decode::Precision::Single, true, false) => "fcvt.s.wu",
-                    (decode::Precision::Single, false, true) => "fcvt.s.l",
-                    (decode::Precision::Single, false, false) => "fcvt.s.lu",
-                    (decode::Precision::Double, true, true) => "fcvt.d.w",
-                    (decode::Precision::Double, true, false) => "fcvt.d.wu",
-                    (decode::Precision::Double, false, true) => "fcvt.d.l",
-                    (decode::Precision::Double, false, false) => "fcvt.d.lu",
-                };
-                (mnemonic, vec![self.operand(rs1)], to)
-            }
+            Op::IntToFloat { to, word, signed } => (
+                RoundedOperation::FromInteger {
+                    to: precision(to),
+                    word,
+                    signed,
+                },
+                vec![self.operand(rs1)],
+            ),
             _ => {
                 self.unsupported(instruction, pc, vec![F0 + u16::from(rd)]);
                 return;
@@ -691,13 +685,12 @@ impl<'a> Lifter<'a> {
             index: vlk_ir::ir::temporaries::RISCV_OUTPUT,
             width: 64,
         };
-        self.out.stmts.push(Stmt::Machine {
-            at: None,
-            instruction: MachineInstruction::RiscvRounded { mnemonic, mode },
+        self.out.stmts.push(Stmt::machine(
+            MachineInstruction::RiscvRounded { operation, mode },
             inputs,
-            outputs: vec![output],
-        });
-        let result = precision(result);
+            vec![output],
+        ));
+        let result = operation.result();
         let bits = match result {
             Precision::Double => Expr::reg(output.index, 64),
             Precision::Single => low_word(Expr::reg(output.index, 64)),
@@ -730,32 +723,30 @@ impl<'a> Lifter<'a> {
         };
         match op {
             Op::LoadReserved(width) => {
-                self.out.stmts.push(Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::ArmExclusive {
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::ArmExclusive {
                         load: true,
                         width: width.bytes(),
                         pair: false,
                         ordered: order != 0,
                     },
-                    inputs: vec![address],
-                    outputs: vec![output],
-                });
+                    vec![address],
+                    vec![output],
+                ));
                 self.write(rd, extend(width, Expr::reg(output.index, 64)));
             }
             Op::StoreConditional(width) => {
                 let value = operand(width, self.operand(rs2));
-                self.out.stmts.push(Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::ArmExclusive {
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::ArmExclusive {
                         load: false,
                         width: width.bytes(),
                         pair: false,
                         ordered: order != 0,
                     },
-                    inputs: vec![address, value],
-                    outputs: vec![output],
-                });
+                    vec![address, value],
+                    vec![output],
+                ));
                 self.write(rd, Expr::reg(output.index, 64));
             }
             Op::Atomic { op, width } => {
@@ -777,19 +768,18 @@ impl<'a> Lifter<'a> {
                     _ => Ordering::AcqRel,
                 };
                 let value = operand(width, self.operand(rs2));
-                self.out.stmts.push(Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::Atomic {
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::Atomic {
                         op,
                         width: width.bytes(),
                         ordering,
                     },
-                    inputs: vec![address, value],
-                    outputs: vec![RegRef {
+                    vec![address, value],
+                    vec![RegRef {
                         index: output.index,
                         width: width.bytes() * 8,
                     }],
-                });
+                ));
                 self.write(
                     rd,
                     extend(width, Expr::reg(output.index, width.bytes() * 8)),
@@ -829,21 +819,15 @@ impl<'a> Lifter<'a> {
                     // reference to another function.
                     if target == pc && self.image.relocatable {
                         self.out.stmts.extend([
-                            bare(CallKind::Tail, self.image, None),
-                            Stmt::Ret {
-                                value: Expr::reg(
-                                    vlk_arch::arch::RETURN,
-                                    if self.narrow() { 32 } else { 64 },
-                                ),
-                                at: None,
-                            },
+                            bare(CallKind::Tail, self.program, None),
+                            Stmt::ret(Expr::reg(
+                                vlk_arch::arch::RETURN,
+                                if self.narrow() { 32 } else { 64 },
+                            )),
                         ]);
                         return true;
                     }
-                    self.out.stmts.push(Stmt::Br {
-                        target: Some(target),
-                        at: None,
-                    });
+                    self.out.stmts.push(Stmt::branch(target));
                     return true;
                 }
                 self.link(rd, next);
@@ -862,23 +846,14 @@ impl<'a> Lifter<'a> {
                 let known = outside.or(step.far);
                 if rd == 0 {
                     if slot(rs1) == Some(RA) && imm == 0 {
-                        self.out.stmts.push(Stmt::Ret {
-                            value: Expr::reg(
-                                vlk_arch::arch::RETURN,
-                                if self.narrow() { 32 } else { 64 },
-                            ),
-                            at: None,
-                        });
+                        self.out.stmts.push(Stmt::ret(Expr::reg(
+                            vlk_arch::arch::RETURN,
+                            if self.narrow() { 32 } else { 64 },
+                        )));
                     } else if let Some(target) = known {
-                        self.out.stmts.push(Stmt::Br {
-                            target: Some(target),
-                            at: None,
-                        });
+                        self.out.stmts.push(Stmt::branch(target));
                     } else {
-                        self.out.stmts.push(Stmt::BrIndirect {
-                            target: self.address(rs1, imm),
-                            at: None,
-                        });
+                        self.out.stmts.push(Stmt::jump(self.address(rs1, imm)));
                     }
                     return true;
                 }
@@ -907,12 +882,14 @@ impl<'a> Lifter<'a> {
                     Branch::LessUnsigned => Cond::Cc,
                     Branch::GreaterEqualUnsigned => Cond::Cs,
                 };
-                self.out.stmts.push(Stmt::Brif {
-                    cond,
-                    lhs: self.operand(rs1),
-                    rhs: self.operand(rs2),
-                    target: self.destination(pc, imm),
+                self.out.stmts.push(Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond,
+                        lhs: self.operand(rs1),
+                        rhs: self.operand(rs2),
+                        target: self.destination(pc, imm),
+                    },
                 });
                 return true;
             }
@@ -932,12 +909,9 @@ impl<'a> Lifter<'a> {
                     _ if self.narrow() => self.operand(rs2),
                     _ => low_word(self.read(rs2)),
                 };
-                self.out.stmts.push(Stmt::Store {
-                    addr: self.address(rs1, imm),
-                    value,
-                    width: width.bytes(),
-                    at: None,
-                });
+                self.out
+                    .stmts
+                    .push(Stmt::store(self.address(rs1, imm), value, width.bytes()));
             }
             Op::Immediate { op, .. } if self.narrow() => {
                 let value = match op {
@@ -972,29 +946,22 @@ impl<'a> Lifter<'a> {
             }
             Op::Fence | Op::FenceInstructions => {}
             Op::Ecall => {
-                self.out.stmts.push(Stmt::Call {
-                    kind: CallKind::Syscall,
-                    target: None,
-                    through: None,
-                    convention: Convention::SyscallRiscv,
-                    args: None,
-                    // The kernel reads no floating-point register.
-                    floats_named: true,
-                    clobbers: None,
-                    outputs: vlk_ir::ir::fallback_call_outputs(
-                        Convention::SyscallRiscv,
-                        self.image.isa,
-                        None,
-                    ),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
+                self.out.stmts.push(Stmt {
                     at: None,
+                    kind: StmtKind::Call(Call {
+                        // The kernel reads no floating-point register.
+                        floats_named: true,
+                        outputs: vlk_ir::ir::fallback_call_outputs(
+                            Convention::SyscallRiscv,
+                            self.image.isa,
+                            None,
+                        ),
+                        ..Call::new(CallKind::Syscall, Convention::SyscallRiscv)
+                    }),
                 });
             }
             Op::Ebreak => {
-                self.out.stmts.push(Stmt::Trap { at: None });
+                self.out.stmts.push(Stmt::trap());
                 return true;
             }
             Op::Csr { op, immediate } => {
@@ -1023,15 +990,14 @@ impl<'a> Lifter<'a> {
                 } else {
                     Vec::new()
                 };
-                self.out.stmts.push(Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::RiscvCsr {
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::RiscvCsr {
                         register: imm as u16,
                         change,
                     },
                     inputs,
                     outputs,
-                });
+                ));
                 self.write(rd, Expr::reg(output.index, 64));
             }
             Op::LoadReserved(_) | Op::StoreConditional(_) | Op::Atomic { .. } => {

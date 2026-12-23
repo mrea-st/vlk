@@ -70,10 +70,6 @@ interface StructureLayout {
   minimumSize: number;
   /** Overlapping access views do not prove that the source used a union. */
   fields: StructureField[];
-  /** Original declared members; null when only access views are known. */
-  sourceFields: StructureField[] | null;
-  /** Original declared size; a stride alone does not establish it. */
-  sourceSize: number | null;
 }
 
 interface Reference {

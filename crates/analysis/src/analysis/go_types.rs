@@ -1,17 +1,18 @@
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::CType;
 
 pub fn runtime(
-    image: &Image,
+    program: &vlk_program::program::Program,
     address: u64,
 ) -> Option<&'static vlk_prototypes::prototypes::Prototype> {
+    let image = program.image();
     if !image.go
         || !matches!(
-            (image.isa, crate::lift::convention_of(image, address)),
+            (image.isa, crate::lift::convention_of(program, address)),
             (
                 vlk_base::target::Isa::X86_64,
                 vlk_types::types::Convention::GoAmd64
@@ -46,8 +47,11 @@ pub fn runtime(
     vlk_prototypes::prototypes::runtime(name)
 }
 
-pub(super) fn apply_runtime_signature(ir: &mut FunctionIr, image: &Image) {
-    let Some(prototype) = runtime(image, ir.addr) else {
+pub(super) fn apply_runtime_signature(
+    ir: &mut FunctionIr,
+    program: &vlk_program::program::Program,
+) {
+    let Some(prototype) = runtime(program, ir.addr) else {
         return;
     };
     let mut params = Vec::new();
@@ -94,11 +98,11 @@ pub(super) fn apply(ir: &mut FunctionIr, image: &Image) {
     }
     let mut layouts = BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             target: Some(target),
             args: Some(args),
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             continue;
         };
@@ -136,12 +140,12 @@ pub(super) fn apply(ir: &mut FunctionIr, image: &Image) {
             layout.definition.name.as_str(),
             "struct go_string" | "struct go_slice" | "struct go_iface"
         ) && ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            let Stmt::Store {
+            let StmtKind::Store {
                 addr,
                 value,
                 width: 8,
                 ..
-            } = stmt
+            } = &stmt.kind
             else {
                 return false;
             };
@@ -259,25 +263,11 @@ fn shape_access(stmt: &Stmt, register: u16, size: u64) -> bool {
             .into_iter()
             .any(|child| loads(child, register, size))
     }
-    match stmt {
-        Stmt::Store {
-            addr, value, width, ..
-        } => {
-            (*width == 8 && address(addr, register, size))
-                || loads(addr, register, size)
-                || loads(value, register, size)
-        }
-        Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => loads(value, register, size),
-        Stmt::Brif { lhs, rhs, .. } => loads(lhs, register, size) || loads(rhs, register, size),
-        Stmt::BrIndirect { target, .. } => loads(target, register, size),
-        Stmt::Switch { index, .. } => loads(index, register, size),
-        Stmt::Machine { inputs, .. } => inputs.iter().any(|expr| loads(expr, register, size)),
-        Stmt::Call { through, args, .. } => through
-            .iter()
-            .chain(args.iter().flatten())
-            .any(|expr| loads(expr, register, size)),
-        _ => false,
-    }
+    matches!(&stmt.kind, StmtKind::Store { addr, width: 8, .. } if address(addr, register, size))
+        || stmt
+            .operands()
+            .into_iter()
+            .any(|operand| loads(operand, register, size))
 }
 
 #[cfg(test)]

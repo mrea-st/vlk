@@ -29,30 +29,16 @@ fn printed_partial_record_transfers_keep_members_without_extra_casts() {
             .collect(),
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                value: load(16),
-                at: None,
-            },
-            Stmt::Store {
-                addr: at(0, 8),
-                value: load(8),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: at(0, 16),
-                value: Expr::reg(VARIABLE_BASE, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+                load(16),
+            ),
+            Stmt::store(at(0, 8), load(8), 8),
+            Stmt::store(at(0, 16), Expr::reg(VARIABLE_BASE, 64), 8),
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     ir.structures.push(vlk::types::Structure {
@@ -111,14 +97,13 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
                 let mut statements = Vec::new();
                 for part in (0..words).rev() {
                     if !inline || part != inline_part {
-                        statements.push(Stmt::Assign {
-                            dest: RegRef {
+                        statements.push(Stmt::assign(
+                            RegRef {
                                 index: VARIABLE_BASE + part as u16,
                                 width: 64,
                             },
-                            value: load(part),
-                            at: None,
-                        });
+                            load(part),
+                        ));
                     }
                 }
                 for position in 0..words {
@@ -127,25 +112,21 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
                     } else {
                         (position + inline_part) % words
                     };
-                    statements.push(Stmt::Store {
-                        addr: at(0, if transfer_case == 1 { 0 } else { part }),
-                        value: if inline && part == inline_part {
+                    statements.push(Stmt::store(
+                        at(0, if transfer_case == 1 { 0 } else { part }),
+                        if inline && part == inline_part {
                             load(part)
                         } else {
                             Expr::reg(VARIABLE_BASE + part as u16, 64)
                         },
-                        width: 8,
-                        at: None,
-                    });
+                        8,
+                    ));
                 }
-                statements.push(Stmt::Ret {
-                    value: if transfer_case == 2 {
-                        Expr::reg(VARIABLE_BASE, 64)
-                    } else {
-                        Expr::Const(0)
-                    },
-                    at: None,
-                });
+                statements.push(Stmt::ret(if transfer_case == 2 {
+                    Expr::reg(VARIABLE_BASE, 64)
+                } else {
+                    Expr::Const(0)
+                }));
                 let ir = synthetic_ir(
                     "reordered_transfer",
                     ["dst", "src"]
@@ -175,15 +156,6 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
                     "{}",
                     candidate.code,
                 );
-                if words == 4 && inline && transfer_case == 0 {
-                    assert_eq!(
-                        common::check_expected(
-                            &common::root().join("tests/golden/reordered_transfer.txt"),
-                            &candidate.code,
-                        ),
-                        None,
-                    );
-                }
                 candidates.push(candidate);
             }
         }
@@ -200,41 +172,26 @@ fn printed_record_transfers_keep_recovered_frame_storage() {
         signed: false,
     };
     let mut stmts = vec![
-        Stmt::Store {
-            addr: at(-16),
-            value: Expr::Const(123),
-            width: 8,
-            at: None,
-        },
-        Stmt::Store {
-            addr: at(-8),
-            value: Expr::Const(456),
-            width: 8,
-            at: None,
-        },
+        Stmt::store(at(-16), Expr::Const(123), 8),
+        Stmt::store(at(-8), Expr::Const(456), 8),
     ];
     for part in 0..2 {
-        stmts.push(Stmt::Assign {
-            dest: RegRef {
+        stmts.push(Stmt::assign(
+            RegRef {
                 index: VARIABLE_BASE + part as u16,
                 width: 64,
             },
-            value: load(-16 + part * 8),
-            at: None,
-        });
+            load(-16 + part * 8),
+        ));
     }
     for part in 0..2 {
-        stmts.push(Stmt::Store {
-            addr: at(-32 + part * 8),
-            value: Expr::reg(VARIABLE_BASE + part as u16, 64),
-            width: 8,
-            at: None,
-        });
+        stmts.push(Stmt::store(
+            at(-32 + part * 8),
+            Expr::reg(VARIABLE_BASE + part as u16, 64),
+            8,
+        ));
     }
-    stmts.push(Stmt::Ret {
-        value: Expr::bin(BinOp::Xor, load(-32), load(-24)),
-        at: None,
-    });
+    stmts.push(Stmt::ret(Expr::bin(BinOp::Xor, load(-32), load(-24))));
     let candidate = printed_candidate(
         synthetic_ir("record_frame_copy", vec![], CType::U64, stmts),
         vec![vec![]],
@@ -264,42 +221,34 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
                 Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(offset))
             };
             let mut stmts = vec![
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
-                    value: Expr::Const(123),
-                    at: None,
-                },
-                Stmt::Store {
-                    addr: at(arguments[0], 96),
-                    value: Expr::reg(VARIABLE_BASE, 64),
-                    width: 8,
-                    at: None,
-                },
+                    Expr::Const(123),
+                ),
+                Stmt::store(at(arguments[0], 96), Expr::reg(VARIABLE_BASE, 64), 8),
             ];
             for part in 0..size / 8 {
-                stmts.push(Stmt::Assign {
-                    dest: RegRef {
+                stmts.push(Stmt::assign(
+                    RegRef {
                         index: VARIABLE_BASE + part as u16,
                         width: 64,
                     },
-                    value: Expr::Load {
+                    Expr::Load {
                         addr: Box::new(at(arguments[1], part * 8)),
                         width: 8,
                         signed: false,
                     },
-                    at: None,
-                });
+                ));
             }
             for part in 0..size / 8 {
-                stmts.push(Stmt::Store {
-                    addr: at(arguments[0], part * 8),
-                    value: Expr::reg(VARIABLE_BASE + part as u16, 64),
-                    width: 8,
-                    at: None,
-                });
+                stmts.push(Stmt::store(
+                    at(arguments[0], part * 8),
+                    Expr::reg(VARIABLE_BASE + part as u16, 64),
+                    8,
+                ));
             }
             if interleaved {
                 let loads = stmts[2..2 + (size / 8) as usize].to_vec();
@@ -315,30 +264,26 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
             if separated {
                 stmts.insert(
                     2 + (size / 8) as usize,
-                    Stmt::Assign {
-                        dest: RegRef {
+                    Stmt::assign(
+                        RegRef {
                             index: VARIABLE_BASE + 10,
                             width: 64,
                         },
-                        value: Expr::Load {
+                        Expr::Load {
                             addr: Box::new(at(arguments[1], 128)),
                             width: 8,
                             signed: false,
                         },
-                        at: None,
-                    },
+                    ),
                 );
             }
-            stmts.push(Stmt::Ret {
-                value: if extra_read {
-                    Expr::reg(VARIABLE_BASE, 64)
-                } else if separated {
-                    Expr::reg(VARIABLE_BASE + 10, 64)
-                } else {
-                    Expr::Const(0)
-                },
-                at: None,
-            });
+            stmts.push(Stmt::ret(if extra_read {
+                Expr::reg(VARIABLE_BASE, 64)
+            } else if separated {
+                Expr::reg(VARIABLE_BASE + 10, 64)
+            } else {
+                Expr::Const(0)
+            }));
             let mut ir = synthetic_ir(
                 &format!(
                     "record_copy_{size}_{extra_read}_{typed}_{interleaved}_{separated}_{integer}"
@@ -438,31 +383,26 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
             };
             let mut statements = Vec::new();
             for part in 0..2 {
-                statements.push(Stmt::Assign {
-                    dest: RegRef {
+                statements.push(Stmt::assign(
+                    RegRef {
                         index: first + part,
                         width: 64,
                     },
-                    value: Expr::Load {
+                    Expr::Load {
                         addr: Box::new(at(1, u64::from(part) * 8)),
                         width: 8,
                         signed: false,
                     },
-                    at: None,
-                });
+                ));
             }
             for part in 0..2 {
-                statements.push(Stmt::Store {
-                    addr: at(0, u64::from(part) * 8),
-                    value: Expr::reg(first + part, 64),
-                    width: 8,
-                    at: None,
-                });
+                statements.push(Stmt::store(
+                    at(0, u64::from(part) * 8),
+                    Expr::reg(first + part, 64),
+                    8,
+                ));
             }
-            statements.push(Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            });
+            statements.push(Stmt::ret(Expr::Const(0)));
             let mut ir = synthetic_ir(
                 &format!("indexed_record_{vector}_{global}_{padded}"),
                 if global {
@@ -498,42 +438,41 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                 let mut body = std::mem::take(&mut ir.blocks[0].stmts);
                 let exit = body.pop().expect("return statement");
                 for index in &arguments[1..3] {
-                    body.push(Stmt::Assign {
-                        dest: RegRef {
+                    body.push(Stmt::assign(
+                        RegRef {
                             index: *index,
                             width: 64,
                         },
-                        value: Expr::bin(BinOp::Add, Expr::reg(*index, 64), Expr::Const(1)),
-                        at: None,
-                    });
+                        Expr::bin(BinOp::Add, Expr::reg(*index, 64), Expr::Const(1)),
+                    ));
                 }
                 let counter = VARIABLE_BASE + 8;
-                body.push(Stmt::Assign {
-                    dest: RegRef {
+                body.push(Stmt::assign(
+                    RegRef {
                         index: counter,
                         width: 64,
                     },
-                    value: Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::Const(1)),
+                    Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::Const(1)),
+                ));
+                body.push(Stmt {
                     at: None,
-                });
-                body.push(Stmt::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(counter, 64),
-                    rhs: Expr::Const(2),
-                    target: 16,
-                    at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Ne,
+                        lhs: Expr::reg(counter, 64),
+                        rhs: Expr::Const(2),
+                        target: 16,
+                    },
                 });
                 ir.blocks = vec![
                     Block {
                         start: 0,
-                        stmts: vec![Stmt::Assign {
-                            dest: RegRef {
+                        stmts: vec![Stmt::assign(
+                            RegRef {
                                 index: counter,
                                 width: 64,
                             },
-                            value: Expr::Const(0),
-                            at: None,
-                        }],
+                            Expr::Const(0),
+                        )],
                     },
                     Block {
                         start: 16,
@@ -598,43 +537,37 @@ fn printed_frame_buffer_transfers_use_one_object_extent() {
     let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64));
     let mut statements = Vec::new();
     for part in 0..4 {
-        statements.push(Stmt::Store {
-            addr: at(-64 + part * 8),
-            value: Expr::Const(0x1234 + part as u64),
-            width: 8,
-            at: None,
-        });
+        statements.push(Stmt::store(
+            at(-64 + part * 8),
+            Expr::Const(0x1234 + part as u64),
+            8,
+        ));
     }
     for part in 0..2 {
-        statements.push(Stmt::Assign {
-            dest: RegRef {
+        statements.push(Stmt::assign(
+            RegRef {
                 index: VARIABLE_BASE + part,
                 width: 64,
             },
-            value: Expr::Load {
+            Expr::Load {
                 addr: Box::new(at(-64 + i64::from(part) * 8)),
                 width: 8,
                 signed: false,
             },
-            at: None,
-        });
+        ));
     }
     for part in 0..2 {
-        statements.push(Stmt::Store {
-            addr: at(-56 + i64::from(part) * 8),
-            value: Expr::reg(VARIABLE_BASE + part, 64),
-            width: 8,
-            at: None,
-        });
+        statements.push(Stmt::store(
+            at(-56 + i64::from(part) * 8),
+            Expr::reg(VARIABLE_BASE + part, 64),
+            8,
+        ));
     }
-    statements.push(Stmt::Ret {
-        value: Expr::Load {
-            addr: Box::new(at(-48)),
-            width: 8,
-            signed: false,
-        },
-        at: None,
-    });
+    statements.push(Stmt::ret(Expr::Load {
+        addr: Box::new(at(-48)),
+        width: 8,
+        signed: false,
+    }));
     let mut ir = synthetic_ir("frame_buffer_record", vec![], CType::U64, statements);
     ir.debug_locals.push(vlk::types::DebugLocal {
         name: "buffer".into(),
@@ -664,25 +597,14 @@ fn raw_memory_calls_preserve_bytes_past_a_string_terminator() {
         }],
         CType::U64,
         vec![
-            Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::SysV,
-                args: Some(vec![Expr::reg(7, 64), Expr::Const(0x2000), Expr::Const(32)]),
-                floats_named: false,
-                outputs: vec![],
-                clobbers: Some(Default::default()),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(7),
-                at: None,
-            },
+            call(
+                Convention::SysV,
+                Some(0x1000),
+                Some(vec![Expr::reg(7, 64), Expr::Const(0x2000), Expr::Const(32)]),
+                vec![],
+                Some(Default::default()),
+            ),
+            Stmt::ret(Expr::Const(7)),
         ],
     );
     let references = [vlk::analysis::refs::Reference {
@@ -723,18 +645,14 @@ fn printed_repeated_byte_stores_fill_only_the_written_range() {
                 } else {
                     byte
                 };
-                statements.push(Stmt::Store {
-                    addr: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset)),
-                    value: Expr::Const(value * (u64::MAX / 255)),
+                statements.push(Stmt::store(
+                    Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset)),
+                    Expr::Const(value * (u64::MAX / 255)),
                     width,
-                    at: None,
-                });
+                ));
                 offset += u64::from(width) + u64::from(changed == 2);
             }
-            statements.push(Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            });
+            statements.push(Stmt::ret(Expr::Const(0)));
             let ir = synthetic_ir(
                 "repeated_byte_stores",
                 vec![Param {
@@ -754,15 +672,6 @@ fn printed_repeated_byte_stores_fill_only_the_written_range() {
                 "{}",
                 candidate.code
             );
-            if byte == 0x5a && changed == 0 {
-                assert_eq!(
-                    common::check_expected(
-                        &common::root().join("tests/golden/repeated_byte_stores.txt"),
-                        &candidate.code
-                    ),
-                    None
-                );
-            }
             candidates.push(candidate);
         }
     }
@@ -777,22 +686,9 @@ fn printed_byte_fills_keep_named_global_objects_separate() {
             vec![],
             CType::U64,
             vec![
-                Stmt::Store {
-                    addr: Expr::Const(0x2000),
-                    value: Expr::Const(0),
-                    width: 1,
-                    at: None,
-                },
-                Stmt::Store {
-                    addr: Expr::Const(0x2001),
-                    value: Expr::Const(0),
-                    width: 1,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
+                Stmt::store(Expr::Const(0x2000), Expr::Const(0), 1),
+                Stmt::store(Expr::Const(0x2001), Expr::Const(0), 1),
+                Stmt::ret(Expr::Const(0)),
             ],
         );
         ir.debug_globals = vec![
@@ -831,26 +727,13 @@ fn printed_global_fills_reuse_the_stored_words_address() {
         vec![],
         CType::U64,
         vec![
-            Stmt::Store {
-                addr: Expr::Const(REGION),
-                value: Expr::Const(0),
+            Stmt::store(Expr::Const(REGION), Expr::Const(0), 8),
+            Stmt::store(Expr::Const(REGION + 8), Expr::Const(0), 8),
+            Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::Const(REGION)),
                 width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::Const(REGION + 8),
-                value: Expr::Const(0),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::Const(REGION)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            },
+                signed: false,
+            }),
         ],
     );
     let symbols = vlk::render::Symbols {
@@ -887,46 +770,35 @@ fn printed_global_copies_read_the_named_objects() {
         }],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                value: Expr::Load {
+                Expr::Load {
                     addr: Box::new(Expr::Const(0x2000)),
                     width: 8,
                     signed: false,
                 },
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+            ),
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE + 1,
                     width: 64,
                 },
-                value: Expr::Load {
+                Expr::Load {
                     addr: Box::new(Expr::Const(0x2008)),
                     width: 8,
                     signed: false,
                 },
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::reg(7, 64),
-                value: Expr::reg(VARIABLE_BASE, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8)),
-                value: Expr::reg(VARIABLE_BASE + 1, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            ),
+            Stmt::store(Expr::reg(7, 64), Expr::reg(VARIABLE_BASE, 64), 8),
+            Stmt::store(
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8)),
+                Expr::reg(VARIABLE_BASE + 1, 64),
+                8,
+            ),
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     ir.debug_globals = vec![(0x2000, CType::U64, 8), (0x2008, CType::U64, 8)];

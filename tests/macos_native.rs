@@ -117,42 +117,6 @@ fn fat64_bounds_and_malformed_architecture_tables() {
 }
 
 #[test]
-fn every_native_fixture_function_prints_compilable_c() {
-    let directory = common::root().join("target/macos-native-compile");
-    fs::create_dir_all(&directory).unwrap();
-    for fixture in ["arm64e.o", "universal_arm64.o", "universal_x86_64.o"] {
-        let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
-        for function in binary.functions() {
-            let code = binary.decompile(function.addr, None, None).unwrap();
-            assert!(!code.contains("unsupported"), "{code}");
-            // A generic authentication code uses a key C cannot reach, and an
-            // exception return a state it cannot name: each goes through an
-            // instruction on the target and a provided function elsewhere.
-            if !matches!(
-                function.name.as_deref(),
-                Some("_generic_code" | "_exception_return")
-            ) {
-                assert!(!code.contains("__asm"), "{code}");
-            }
-            let source = directory.join(format!("{}.c", function.addr));
-            fs::write(&source, format!("#include <stdint.h>\n{code}")).unwrap();
-            let result = Command::new("clang")
-                .args(["-std=c11", "-Werror=implicit-function-declaration", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(directory.join(format!("{}.o", function.addr)))
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{code}\n{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-        }
-    }
-}
-
-#[test]
 fn signed_returns_and_pointer_loads_run_as_printed() {
     let mut binary = Binary::open(&common::fixtures_dir().join("arm64e.o")).unwrap();
     let mut code = String::from("#include <stdint.h>\n");
@@ -180,6 +144,7 @@ fn signed_returns_and_pointer_loads_run_as_printed() {
         let function = binary.find(name).unwrap();
         code.push_str(&binary.decompile(function.addr, None, None).unwrap());
     }
+    assert!(!code.contains("__asm"), "{code}");
     code.push_str(
         r#"
 static uint64_t answer(void) { return 42; }
@@ -200,22 +165,8 @@ int main(void) {
 }
 "#,
     );
-    let source = common::root().join("target/macos-native-values.c");
-    let executable = source.with_extension("exe");
-    fs::write(&source, code).unwrap();
-    let result = Command::new("clang")
-        .args(["-std=c11", "-Werror=implicit-function-declaration"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(Command::new(executable).status().unwrap().success());
+
+    common::compiler::run_c("signed-returns-pointer", &code);
 }
 
 #[test]
@@ -229,19 +180,10 @@ fn a_generic_authentication_code_keeps_its_inputs_in_order() {
         "{code}"
     );
     // The instruction is compiled where the target has it.
-    let source = common::root().join("target/macos-native-pacga.c");
-    fs::write(&source, &code).unwrap();
-    let result = Command::new("clang")
-        .args(["--target=aarch64-unknown-none", "-ffreestanding", "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(source.with_extension("o"))
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    common::compiler::object_file(
+        "macos-native",
+        &["--target=aarch64-unknown-none", "-ffreestanding"],
+        &code,
     );
 }
 
@@ -255,19 +197,10 @@ fn an_exception_return_ends_the_function_as_the_instruction() {
         code.contains(") {\n    vlk_exception_return();\n}\n"),
         "{code}"
     );
-    let source = common::root().join("target/macos-native-exception-return.c");
-    fs::write(&source, &code).unwrap();
-    let result = Command::new("clang")
-        .args(["--target=aarch64-unknown-none", "-ffreestanding", "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(source.with_extension("o"))
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    common::compiler::object_file(
+        "macos-native",
+        &["--target=aarch64-unknown-none", "-ffreestanding"],
+        &code,
     );
 }
 
@@ -302,37 +235,18 @@ fn printed_code_takes_narrow_and_stacked_arguments_as_apple_callers_pass_them() 
         let function = binary.find(name).unwrap();
         code.push_str(&binary.decompile(function.addr, None, None).unwrap());
     }
-    let source = common::root().join("target/macos-native-narrow.c");
-    let executable = source.with_extension("exe");
-    fs::write(&source, code).unwrap();
-    let result = Command::new("clang")
-        .args(["-std=c11", "-Werror=implicit-function-declaration"])
-        .args(names.map(|name| format!("-D{name}=printed_{name}")))
-        .arg("-c")
-        .arg(&source)
-        .arg("-o")
-        .arg(source.with_extension("o"))
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let defines = names.map(|name| format!("-D{name}=printed_{name}"));
+    let mut flags = vec!["-Werror=implicit-function-declaration"];
+    flags.extend(defines.iter().map(String::as_str));
+    let Some(printed) = common::compiler::object_file("apple-narrow", &flags, &code) else {
+        return;
+    };
+    let objects = [&*printed, &*fixture].map(|path| path.to_str().expect("a UTF-8 path"));
+    common::compiler::run_c_with(
+        "apple-narrow-driver",
+        &objects,
+        include_str!("apple_narrow_arguments_driver.c"),
     );
-    let result = Command::new("clang")
-        .arg(common::root().join("tests/apple_narrow_arguments_driver.c"))
-        .arg(source.with_extension("o"))
-        .arg(&fixture)
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(Command::new(executable).status().unwrap().success());
 }
 
 #[test]

@@ -1,7 +1,7 @@
-use super::{breaks_out, children, children_mut, ends};
 use crate::render::structure::Node;
-use rustc_hash::FxHashMap;
-use vlk_ir::ir::{Cond, Expr, Stmt};
+use crate::render::structure::node::{breaks_out, ends, jumps, leaves, merge_origins, read_counts};
+use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::{Call, Cond, Expr, Stmt, StmtKind};
 
 /// Places a continuation in the case that reaches it, letting the other
 /// cases break directly to the shared exit after the switch.
@@ -15,17 +15,17 @@ pub(crate) fn fold_switch_exits(nodes: &mut Vec<Node>) {
             .map(|(_, body)| body)
             .chain(default.iter())
             .collect();
-        if bodies.iter().any(|body| !ends(body, true)) {
+        if bodies.iter().any(|body| !ends(body)) {
             continue;
         }
         let exits: usize = bodies.iter().map(|body| switch_breaks(body)).sum();
         if exits == 0 {
             continue;
         }
-        let mut targets = rustc_hash::FxHashSet::default();
-        for body in &bodies {
-            super::collect_targets(body, &mut targets);
-        }
+        let targets: FxHashSet<u64> = bodies
+            .iter()
+            .flat_map(|body| jumps(body).into_keys())
+            .collect();
         let destination = nodes[position + 1..]
             .iter()
             .position(|node| matches!(node, Node::Label(label) if targets.contains(label)))
@@ -39,7 +39,18 @@ pub(crate) fn fold_switch_exits(nodes: &mut Vec<Node>) {
             || (exits != 1
                 && (skipped.len() > 3
                     || skipped.iter().any(|node| {
-                        !matches!(node, Node::Stmt(Stmt::Assign { .. } | Stmt::Store { .. }))
+                        !matches!(
+                            node,
+                            Node::Stmt(
+                                Stmt {
+                                    kind: StmtKind::Assign { .. },
+                                    ..
+                                } | Stmt {
+                                    kind: StmtKind::Store { .. },
+                                    ..
+                                }
+                            )
+                        )
                     })))
         {
             continue;
@@ -60,7 +71,7 @@ pub(crate) fn fold_switch_exits(nodes: &mut Vec<Node>) {
         }
     }
     for node in nodes {
-        for body in children_mut(node) {
+        for body in node.bodies_mut() {
             fold_switch_exits(body);
         }
     }
@@ -82,8 +93,10 @@ fn extend_switch_exits(nodes: &mut Vec<Node>, tail: &[Node], target: u64) {
     for mut node in nodes.drain(..) {
         match &mut node {
             Node::Break { .. } => out.extend_from_slice(tail),
-            Node::Stmt(Stmt::Br {
-                target: Some(address),
+            Node::Stmt(Stmt {
+                kind: StmtKind::Br {
+                    target: address, ..
+                },
                 ..
             }) if *address == target => {
                 node = Node::Break { at: None };
@@ -103,21 +116,21 @@ fn extend_switch_exits(nodes: &mut Vec<Node>, tail: &[Node], target: u64) {
 /// fall through. Bodies are moved once, without copying a shared suffix.
 pub(crate) fn order_switch_cases(nodes: &mut [Node]) {
     for node in nodes {
-        for body in children_mut(node) {
+        for body in node.bodies_mut() {
             order_switch_cases(body);
         }
         let Node::Switch { arms, default, .. } = node else {
             continue;
         };
         // Reordering an existing fallthrough would change its destination.
-        if arms.iter().any(|(_, body)| !ends(body, true)) {
+        if arms.iter().any(|(_, body)| !ends(body)) {
             continue;
         }
         let mut position = 0;
         while position < arms.len() {
             let [
-                Node::Stmt(Stmt::Br {
-                    target: Some(target),
+                Node::Stmt(Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 }),
             ] = arms[position].1.as_slice()
@@ -146,18 +159,14 @@ pub(crate) fn order_switch_cases(nodes: &mut [Node]) {
         let next: Vec<Option<usize>> = arms
             .iter()
             .map(|(_, body)| match body.last() {
-                Some(Node::Stmt(Stmt::Br {
-                    target: Some(target),
+                Some(Node::Stmt(Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 })) => first.get(target).copied(),
-                _ => {
-                    let mut targets = rustc_hash::FxHashSet::default();
-                    super::collect_targets(body, &mut targets);
-                    targets
-                        .iter()
-                        .filter_map(|target| first.get(target).copied())
-                        .min()
-                }
+                _ => jumps(body)
+                    .keys()
+                    .filter_map(|target| first.get(target).copied())
+                    .min(),
             })
             .collect();
         let mut incoming = vec![false; arms.len()];
@@ -210,28 +219,36 @@ fn starts_at(body: &[Node], target: u64) -> bool {
 fn same_call(left: &Stmt, right: &Stmt) -> bool {
     match (left, right) {
         (
-            Stmt::Call {
-                kind,
-                target,
-                through,
-                convention,
-                args,
-                floats_named,
-                outputs,
-                clobbers,
-                via,
+            Stmt {
+                kind:
+                    StmtKind::Call(Call {
+                        kind,
+                        target,
+                        through,
+                        convention,
+                        args,
+                        floats_named,
+                        outputs,
+                        clobbers,
+                        via,
+                        ..
+                    }),
                 ..
             },
-            Stmt::Call {
-                kind: other_kind,
-                target: other_target,
-                through: other_through,
-                convention: other_convention,
-                args: other_args,
-                floats_named: other_floats_named,
-                outputs: other_outputs,
-                clobbers: other_clobbers,
-                via: other_via,
+            Stmt {
+                kind:
+                    StmtKind::Call(Call {
+                        kind: other_kind,
+                        target: other_target,
+                        through: other_through,
+                        convention: other_convention,
+                        args: other_args,
+                        floats_named: other_floats_named,
+                        outputs: other_outputs,
+                        clobbers: other_clobbers,
+                        via: other_via,
+                        ..
+                    }),
                 ..
             },
         ) => {
@@ -269,11 +286,20 @@ fn same_body(left: &[Node], right: &[Node], merge_calls: bool) -> bool {
             .iter()
             .zip(right)
             .all(|(left, right)| match (left, right) {
-                (Node::Stmt(left @ Stmt::Call { .. }), Node::Stmt(right @ Stmt::Call { .. }))
-                    if merge_calls =>
-                {
-                    same_call(left, right)
-                }
+                (
+                    Node::Stmt(
+                        left @ Stmt {
+                            kind: StmtKind::Call(_),
+                            ..
+                        },
+                    ),
+                    Node::Stmt(
+                        right @ Stmt {
+                            kind: StmtKind::Call(_),
+                            ..
+                        },
+                    ),
+                ) if merge_calls => same_call(left, right),
                 (Node::Stmt(left), Node::Stmt(right)) => same_statement(left, right),
                 (Node::Break { .. }, Node::Break { .. }) => true,
                 (
@@ -339,13 +365,22 @@ fn body_digest(body: &[Node]) -> u64 {
     body.len().hash(&mut hasher);
     for node in body {
         match node {
-            Node::Stmt(Stmt::Assign { dest, value, .. }) => (0u8, dest, value).hash(&mut hasher),
-            Node::Stmt(Stmt::Store {
-                addr, value, width, ..
+            Node::Stmt(Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            }) => (0u8, dest, value).hash(&mut hasher),
+            Node::Stmt(Stmt {
+                kind: StmtKind::Store {
+                    addr, value, width, ..
+                },
+                ..
             }) => (1u8, addr, value, width).hash(&mut hasher),
-            Node::Stmt(Stmt::Ret { value, .. }) => (2u8, value).hash(&mut hasher),
-            Node::Stmt(Stmt::Br {
-                target: Some(target),
+            Node::Stmt(Stmt {
+                kind: StmtKind::Ret { value, .. },
+                ..
+            }) => (2u8, value).hash(&mut hasher),
+            Node::Stmt(Stmt {
+                kind: StmtKind::Br { target, .. },
                 ..
             }) => (3u8, target).hash(&mut hasher),
             Node::Stmt(_) => 4u8.hash(&mut hasher),
@@ -363,7 +398,7 @@ pub(crate) fn share_switch_tails(nodes: &mut [Node], merge_calls: bool) {
     use crate::render::structure::merge_exits::{Statement, comparable_statement};
 
     let key = |body: &[Node]| -> Option<Vec<Option<Statement>>> {
-        if !ends(body, true) {
+        if !ends(body) {
             return None;
         }
         let mut out = Vec::new();
@@ -387,7 +422,7 @@ pub(crate) fn share_switch_tails(nodes: &mut [Node], merge_calls: bool) {
         Some(out)
     };
     for node in nodes {
-        for body in children_mut(node) {
+        for body in node.bodies_mut() {
             share_switch_tails(body, merge_calls);
         }
         if let Some(shared) = share_case_prefixes(node) {
@@ -397,7 +432,7 @@ pub(crate) fn share_switch_tails(nodes: &mut [Node], merge_calls: bool) {
         let Node::Switch { arms, default, .. } = node else {
             continue;
         };
-        if arms.iter().any(|(_, body)| !ends(body, true)) {
+        if arms.iter().any(|(_, body)| !ends(body)) {
             continue;
         }
         let mut digests: Vec<u64> = arms.iter().map(|(_, body)| body_digest(body)).collect();
@@ -410,7 +445,7 @@ pub(crate) fn share_switch_tails(nodes: &mut [Node], merge_calls: bool) {
             if let Some(other) = duplicate {
                 digests.remove(position);
                 let (values, body) = arms.remove(position);
-                super::super::merge_origins(&mut arms[other].1, &body);
+                merge_origins(&mut arms[other].1, &body);
                 arms[other].0.extend(values);
             } else {
                 position += 1;
@@ -470,10 +505,10 @@ pub(crate) fn share_switch_tails(nodes: &mut [Node], merge_calls: bool) {
                     let shared = &body[body.len() - tail_len..];
                     if destination < pending.len() {
                         if let Some((_, other)) = &mut pending[destination] {
-                            super::super::merge_origins(other, shared);
+                            merge_origins(other, shared);
                         }
                     } else if let Some(other) = default {
-                        super::super::merge_origins(other, shared);
+                        merge_origins(other, shared);
                     }
                     body.truncate(body.len() - tail_len);
                 }
@@ -532,10 +567,20 @@ fn share_case_prefixes(node: &Node) -> Option<Node> {
         }
         let mut keys = Vec::new();
         for node in &body[..body.len() - 1] {
-            let Node::Stmt(stmt @ (Stmt::Assign { .. } | Stmt::Store { .. })) = node else {
+            let Node::Stmt(
+                stmt @ (Stmt {
+                    kind: StmtKind::Assign { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Store { .. },
+                    ..
+                }),
+            ) = node
+            else {
                 return None;
             };
-            if matches!(stmt, Stmt::Assign { dest, .. } if dest.index == *register) {
+            if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == *register) {
                 return None;
             }
             let Some(key) = comparable_statement(stmt) else {
@@ -549,7 +594,7 @@ fn share_case_prefixes(node: &Node) -> Option<Node> {
         let mut offset = 0;
         for (_, shared) in &mut bodies {
             let end = offset + shared.len();
-            super::super::merge_origins(shared, &body[offset..end]);
+            merge_origins(shared, &body[offset..end]);
             offset = end;
         }
         saved = saved.saturating_add(previous.len());
@@ -593,14 +638,13 @@ fn share_case_prefixes(node: &Node) -> Option<Node> {
 /// the default; `if (x == c) t` right before the switch is a case when `t` leaves. A `t`
 /// with a `break` for an enclosing loop is never taken.
 pub(crate) fn absorb_switch_tests(nodes: &mut Vec<Node>) {
-    let mut reads = FxHashMap::default();
-    count_reads(nodes, &mut reads);
+    let reads = read_counts(nodes);
     absorb_switch_tests_in_nodes(nodes, &reads);
 }
 
 fn absorb_switch_tests_in_nodes(nodes: &mut Vec<Node>, reads: &FxHashMap<u16, usize>) {
     for node in nodes.iter_mut() {
-        for body in children_mut(node) {
+        for body in node.bodies_mut() {
             absorb_switch_tests_in_nodes(body, reads);
         }
     }
@@ -620,7 +664,11 @@ fn absorb_switch_tests_in_nodes(nodes: &mut Vec<Node>, reads: &FxHashMap<u16, us
 /// `nodes[index]` sets `v = x - k` and `nodes[index + 1]` checks `v`'s
 /// bound around a switch on `x`.
 fn absorb_bounds_check(nodes: &mut Vec<Node>, index: usize, reads: &FxHashMap<u16, usize>) -> bool {
-    let Node::Stmt(Stmt::Assign { dest, value, .. }) = &nodes[index] else {
+    let Node::Stmt(Stmt {
+        kind: StmtKind::Assign { dest, value, .. },
+        ..
+    }) = &nodes[index]
+    else {
         return false;
     };
     let (base, offset) = match unmasked(value) {
@@ -675,14 +723,16 @@ fn absorb_bounds_check(nodes: &mut Vec<Node>, index: usize, reads: &FxHashMap<u1
     else {
         return false;
     };
-    if narrowed(switched) != narrowed(base) || last > 4096 || breaks_out(outside) {
+    if narrowed(switched) != narrowed(base) || breaks_out(outside) {
         return false;
     }
     let first = offset as i64;
-    let covered = (0..=last as i64).all(|step| {
-        arms.iter()
-            .any(|(values, _)| values.contains(&first.wrapping_add(step)))
-    });
+    let values: FxHashSet<i64> = arms
+        .iter()
+        .flat_map(|(values, _)| values)
+        .copied()
+        .collect();
+    let covered = (0..=last).all(|step| values.contains(&first.wrapping_add(step as i64)));
     if !covered {
         return false;
     }
@@ -736,37 +786,6 @@ fn narrowed(expr: &Expr) -> Expr {
     }
 }
 
-fn count_reads(nodes: &[Node], counts: &mut FxHashMap<u16, usize>) {
-    fn count_expr_reads(value: &Expr, counts: &mut FxHashMap<u16, usize>) {
-        if let Expr::Reg { index, .. } = value {
-            *counts.entry(*index).or_default() += 1;
-        }
-        for child in vlk_ir::ir::visit::children(value) {
-            count_expr_reads(child, counts);
-        }
-    }
-    for node in nodes {
-        match node {
-            Node::Stmt(stmt) => {
-                for operand in stmt.operands() {
-                    count_expr_reads(operand, counts);
-                }
-            }
-            Node::If { lhs, rhs, .. }
-            | Node::DoWhile { lhs, rhs, .. }
-            | Node::While { lhs, rhs, .. } => {
-                count_expr_reads(lhs, counts);
-                count_expr_reads(rhs, counts);
-            }
-            Node::Switch { index, .. } => count_expr_reads(index, counts),
-            Node::Label(_) | Node::Break { .. } | Node::Continue { .. } | Node::Forever { .. } => {}
-        }
-        for body in children(node) {
-            count_reads(body, counts);
-        }
-    }
-}
-
 /// `nodes[index]` is `if (x == c) t` with `t` leaving, and the switch on
 /// `x` follows it or is all of its `else`; or the same as
 /// `if (x != c) switch else t`.
@@ -812,7 +831,7 @@ fn absorb_equality(nodes: &mut Vec<Node>, index: usize) -> bool {
     let value = *value as i64;
     if narrowed(switched) != narrowed(lhs)
         || !(0..1 << 31).contains(&value)
-        || !ends(taken, false)
+        || !leaves(taken)
         || breaks_out(taken)
         || arms.iter().any(|(values, _)| values.contains(&value))
     {

@@ -1,11 +1,12 @@
 #!/bin/sh
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$(dirname "$0")/../.."
+ROOT=$PWD
+. tests/scripts/case_sources.sh
 OUT="$ROOT/tests/fixtures/arm32"
 mkdir -p "$OUT"
-for source in "$ROOT"/tests/cases/c/*.c; do
+for source in $(measured_cases); do
     name=$(basename "$source" .c)
-    case "$name" in pe64 | shared_pointers | crt_windows | frame_bounds | instruction_addresses | type_library*) continue ;; esac
     for mode in arm thumb; do
         # Debian's clang defaults to VFPv3-D16 without NEON; name the upstream default.
         target=armv7a-linux-gnueabihf fpu=-mfpu=neon
@@ -90,9 +91,8 @@ ld.lld --version | head -1 >> "$OUT/toolchain.txt"
 # arranges.
 BIG="$ROOT/tests/fixtures/arm32be"
 mkdir -p "$BIG"
-for source in "$ROOT"/tests/cases/c/*.c; do
+for source in $(measured_cases); do
     name=$(basename "$source" .c)
-    case "$name" in pe64 | shared_pointers | crt_windows | frame_bounds | instruction_addresses | type_library*) continue ;; esac
     for mode in arm thumb; do
         target=armebv7a-linux-gnueabihf fpu=-mfpu=neon
         [ "$mode" = arm ] || { target=thumbebv7m-none-eabi; fpu=; }

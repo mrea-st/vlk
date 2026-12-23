@@ -10,22 +10,13 @@ fn reg(index: u16) -> Expr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn push(index: u16) -> [Stmt; 2] {
     [
         assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(8))),
-        Stmt::Store {
-            addr: reg(RSP),
-            value: reg(index),
-            width: 8,
-            at: None,
-        },
+        Stmt::store(reg(RSP), reg(index), 8),
     ]
 }
 
@@ -44,32 +35,23 @@ fn pop(index: u16) -> [Stmt; 2] {
 }
 
 fn call() -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x2000),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            args: Some(Vec::new()),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     }
 }
 
 fn ret() -> Stmt {
-    Stmt::Ret {
-        value: reg(0),
-        at: None,
-    }
+    Stmt::ret(reg(0))
 }
 
 fn block(start: u64, stmts: Vec<Stmt>) -> Block {
@@ -83,37 +65,26 @@ fn a_float_register_saved_and_restored_as_two_words_is_kept() {
     const F20: u16 = vlk_arch::arch::mips32::F0 + 10;
     const WORD: u64 = 0xffff_ffff;
     let slot = |offset: u64| Expr::bin(BinOp::Add, reg(SP), Expr::Const(offset));
-    let store = |offset: u64, value: Expr| Stmt::Store {
-        addr: slot(offset),
-        value,
-        width: 4,
-        at: None,
-    };
+    let store = |offset: u64, value: Expr| Stmt::store(slot(offset), value, 4);
     let load = |offset: u64| Expr::Load {
         addr: Box::new(slot(offset)),
         width: 4,
         signed: false,
     };
-    let call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x2000),
-        through: None,
-        convention: Convention::O32,
-        // The address of a local goes to the callee, which may write
-        // the object there and what lies above it.
-        args: Some(vec![slot(0x8)]),
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::O32,
-            vlk_base::target::Isa::Mips32,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            // The address of a local goes to the callee, which may write
+            // the object there and what lies above it.
+            args: Some(vec![slot(0x8)]),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::O32,
+                vlk_base::target::Isa::Mips32,
+                None,
+            ),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::O32)
+        }),
     };
     // addiu $sp, $sp, -32; swc1 $f20, 16($sp); swc1 $f21, 20($sp);
     // $f20 = 1.0; call; lwc1 $f20, 16($sp); ...; lwc1 $f21, 20($sp);
@@ -163,16 +134,8 @@ fn joined_flag_operands_do_not_expose_saved_register_slots() {
     for temporary in temporaries {
         let mut entry = push(RBP).to_vec();
         entry.push(assign(temporary, reg(RSP)));
-        entry.push(Stmt::Br {
-            target: Some(0x1010),
-            at: None,
-        });
-        let mut exit = vec![Stmt::Store {
-            addr: reg(7),
-            value: Expr::Const(19),
-            width: 4,
-            at: None,
-        }];
+        entry.push(Stmt::branch(0x1010));
+        let mut exit = vec![Stmt::store(reg(7), Expr::Const(19), 4)];
         exit.extend(pop(RBP));
         exit.push(ret());
         let blocks = [
@@ -181,12 +144,14 @@ fn joined_flag_operands_do_not_expose_saved_register_slots() {
                 0x1010,
                 vec![
                     assign(temporary, Expr::Const(2)),
-                    Stmt::Brif {
-                        cond: vlk_ir::ir::Cond::Eq,
-                        lhs: reg(0),
-                        rhs: Expr::Const(0),
-                        target: 0x1010,
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Brif {
+                            cond: vlk_ir::ir::Cond::Eq,
+                            lhs: reg(0),
+                            rhs: Expr::Const(0),
+                            target: 0x1010,
+                        },
                     },
                 ],
             ),
@@ -236,12 +201,14 @@ fn a_block_taken_on_one_path_only_keeps_the_saves_where_the_paths_meet() {
     let mut entry: Vec<Stmt> = push(RBP).into();
     entry.push(assign(RBP, reg(RSP)));
     entry.extend(push(RBX));
-    entry.push(Stmt::Brif {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: reg(7),
-        rhs: Expr::Const(0),
-        target: 0x1020,
+    entry.push(Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: reg(7),
+            rhs: Expr::Const(0),
+            target: 0x1020,
+        },
     });
     let taken = vec![assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), reg(1)))];
     let mut rest = vec![call(), assign(RBX, Expr::Const(7))];
@@ -270,15 +237,16 @@ fn a_block_taken_page_by_page_keeps_the_saves_above_it() {
     // if (rsp != rsi) goto page; rsp = rsp - rdx;
     // [rsp + rdx - 8] = [rsp + rdx - 8]; rdi = (rsp + 15) & -16;
     // [rdi + by] = rax; f(); rbx = 7; rsp = rbp - 8; pop rbx; pop rbp; ret
-    let touch = |addr: Expr| Stmt::Store {
-        value: Expr::Load {
-            addr: Box::new(addr.clone()),
-            width: 8,
-            signed: false,
-        },
-        addr,
-        width: 8,
-        at: None,
+    let touch = |addr: Expr| {
+        Stmt::store(
+            addr.clone(),
+            Expr::Load {
+                addr: Box::new(addr),
+                width: 8,
+                signed: false,
+            },
+            8,
+        )
     };
     let add = |a, b| Expr::bin(BinOp::Add, a, b);
     let body = |by: u64| {
@@ -293,12 +261,14 @@ fn a_block_taken_page_by_page_keeps_the_saves_above_it() {
         let page = vec![
             assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(0x1000))),
             touch(add(reg(RSP), Expr::Const(0xff8))),
-            Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Ne,
-                lhs: reg(RSP),
-                rhs: reg(6),
-                target: 0x1020,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Ne,
+                    lhs: reg(RSP),
+                    rhs: reg(6),
+                    target: 0x1020,
+                },
             },
         ];
         let mut rest = vec![
@@ -312,12 +282,7 @@ fn a_block_taken_page_by_page_keeps_the_saves_above_it() {
                     Expr::Const((-16i64) as u64),
                 ),
             ),
-            Stmt::Store {
-                addr: add(reg(7), Expr::Const(by)),
-                value: reg(0),
-                width: 8,
-                at: None,
-            },
+            Stmt::store(add(reg(7), Expr::Const(by)), reg(0), 8),
             call(),
             assign(RBX, Expr::Const(7)),
             assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::Const(8))),
@@ -358,12 +323,14 @@ fn an_address_rising_through_a_loop_is_given_up_soon() {
             Expr::bin(BinOp::Add, reg(index), Expr::Const(by as u64)),
         )
     };
-    let again = |index: u16, target: u64| Stmt::Brif {
-        cond: vlk_ir::ir::Cond::Ne,
-        lhs: reg(index),
-        rhs: Expr::Const(0),
-        target,
+    let again = |index: u16, target: u64| Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: vlk_ir::ir::Cond::Ne,
+            lhs: reg(index),
+            rhs: Expr::Const(0),
+            target,
+        },
     };
     let mut entry: Vec<Stmt> = push(RBP).into();
     entry.push(assign(RBP, reg(RSP)));
@@ -372,12 +339,7 @@ fn an_address_rising_through_a_loop_is_given_up_soon() {
     entry.push(assign(7, reg(RSP)));
     let down = vec![step(7, -1), again(1, 0x1010)];
     let up = vec![
-        Stmt::Store {
-            addr: reg(7),
-            value: reg(0),
-            width: 8,
-            at: None,
-        },
+        Stmt::store(reg(7), reg(0), 8),
         step(7, 8),
         step(RSP, 8),
         again(2, 0x1020),
@@ -483,12 +445,11 @@ fn a_lowered_stack_pointer_given_back_a_saved_value_stays_bounded() {
 #[test]
 fn cache_zeroing_invalidates_saved_registers_in_the_same_block() {
     let mut stmts = Vec::from(push(RBX));
-    stmts.push(Stmt::Machine {
-        at: None,
-        instruction: vlk_ir::ir::MachineInstruction::ArmCacheZero,
-        inputs: vec![Expr::bin(BinOp::Add, reg(RSP), Expr::Const(8))],
-        outputs: vec![],
-    });
+    stmts.push(Stmt::machine(
+        vlk_ir::ir::MachineInstruction::ArmCacheZero,
+        vec![Expr::bin(BinOp::Add, reg(RSP), Expr::Const(8))],
+        vec![],
+    ));
     stmts.extend(pop(RBX));
     stmts.push(ret());
     let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
@@ -497,16 +458,15 @@ fn cache_zeroing_invalidates_saved_registers_in_the_same_block() {
 
 fn atomic_add(addr: Expr) -> Stmt {
     use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
-    Stmt::Machine {
-        at: None,
-        instruction: MachineInstruction::Atomic {
+    Stmt::machine(
+        MachineInstruction::Atomic {
             op: AtomicOp::Add,
             width: 8,
             ordering: Ordering::SeqCst,
         },
-        inputs: vec![addr, Expr::Const(1)],
-        outputs: Vec::new(),
-    }
+        vec![addr, Expr::Const(1)],
+        Vec::new(),
+    )
 }
 
 /// Whether rbx comes back changed from `push rbx; body; pop rbx; ret`,
@@ -515,19 +475,14 @@ fn atomic_add(addr: Expr) -> Stmt {
 fn writes_that_may_reach_a_save_slot_change_the_register() {
     let called = |args: Option<Vec<Expr>>| {
         let mut called = call();
-        if let Stmt::Call { args: values, .. } = &mut called {
+        if let StmtKind::Call(Call { args: values, .. }) = &mut called.kind {
             *values = args;
         }
         called
     };
     let seven = || assign(RBX, Expr::Const(7));
     let frame = |offset: u64, op: BinOp| assign(RSP, Expr::bin(op, reg(RSP), Expr::Const(offset)));
-    let store = |addr: Expr, value: Expr| Stmt::Store {
-        addr,
-        value,
-        width: 8,
-        at: None,
-    };
+    let store = |addr: Expr, value: Expr| Stmt::store(addr, value, 8);
     let load_rsi = assign(
         6,
         Expr::Load {
@@ -596,12 +551,7 @@ fn writes_that_may_reach_a_save_slot_change_the_register() {
             vec![
                 frame(0x20, BinOp::Sub),
                 assign(0, Expr::bin(BinOp::Add, reg(RSP), reg(1))),
-                Stmt::Store {
-                    addr: reg(0),
-                    value: Expr::Const(0),
-                    width: 1,
-                    at: None,
-                },
+                Stmt::store(reg(0), Expr::Const(0), 1),
                 seven(),
                 atomic_add(reg(7)),
                 frame(0x20, BinOp::Add),
@@ -635,43 +585,22 @@ fn writes_that_may_reach_a_save_slot_change_the_register() {
 #[test]
 fn a_save_slot_address_held_on_one_way_into_a_join_is_still_written_through() {
     let mut entry: Vec<_> = push(RBX).into();
-    entry.push(Stmt::Brif {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: reg(0),
-        rhs: Expr::Const(0),
-        target: 0x1020,
+    entry.push(Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: reg(0),
+            rhs: Expr::Const(0),
+            target: 0x1020,
+        },
     });
-    let mut exit = vec![Stmt::Store {
-        addr: reg(6),
-        value: Expr::Const(0),
-        width: 8,
-        at: None,
-    }];
+    let mut exit = vec![Stmt::store(reg(6), Expr::Const(0), 8)];
     exit.extend(pop(RBX));
     exit.push(ret());
     let blocks = vec![
         block(0x1000, entry),
-        block(
-            0x1010,
-            vec![
-                assign(6, reg(RSP)),
-                Stmt::Br {
-                    target: Some(0x1030),
-                    at: None,
-                },
-            ],
-        ),
-        block(
-            0x1020,
-            vec![
-                assign(6, reg(7)),
-                Stmt::Br {
-                    target: Some(0x1030),
-                    at: None,
-                },
-            ],
-        ),
+        block(0x1010, vec![assign(6, reg(RSP)), Stmt::branch(0x1030)]),
+        block(0x1020, vec![assign(6, reg(7)), Stmt::branch(0x1030)]),
         block(0x1030, exit),
     ];
     assert!(
@@ -688,22 +617,12 @@ fn an_exposed_address_reaches_the_rest_of_its_object() {
     // gets: it may change them all.
     let at = |offset: u64| Expr::bin(BinOp::Add, reg(RSP), Expr::Const(offset));
     let mut called = call();
-    if let Stmt::Call { args, .. } = &mut called {
+    if let StmtKind::Call(Call { args, .. }) = &mut called.kind {
         *args = Some(vec![at(8)]);
     }
     let stmts = vec![
-        Stmt::Store {
-            addr: at(8),
-            value: reg(0),
-            width: 8,
-            at: None,
-        },
-        Stmt::Store {
-            addr: at(16),
-            value: reg(RBX),
-            width: 8,
-            at: None,
-        },
+        Stmt::store(at(8), reg(0), 8),
+        Stmt::store(at(16), reg(RBX), 8),
         called,
         assign(
             RBX,
@@ -724,54 +643,35 @@ fn joined_frame_pointers_keep_atomic_aliasing_conservative() {
     use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
 
     let mut entry: Vec<_> = push(RBX).into();
-    entry.push(Stmt::Brif {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: reg(0),
-        rhs: Expr::Const(0),
-        target: 0x1020,
+    entry.push(Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: reg(0),
+            rhs: Expr::Const(0),
+            target: 0x1020,
+        },
     });
     let mut exit = vec![
-        Stmt::Store {
-            addr: reg(7),
-            value: reg(6),
-            width: 8,
-            at: None,
-        },
-        Stmt::Machine {
-            at: None,
-            instruction: MachineInstruction::Atomic {
+        Stmt::store(reg(7), reg(6), 8),
+        Stmt::machine(
+            MachineInstruction::Atomic {
                 op: AtomicOp::Add,
                 width: 8,
                 ordering: Ordering::SeqCst,
             },
-            inputs: vec![reg(7), Expr::Const(1)],
-            outputs: Vec::new(),
-        },
+            vec![reg(7), Expr::Const(1)],
+            Vec::new(),
+        ),
     ];
     exit.extend(pop(RBX));
     exit.push(ret());
     let blocks = vec![
         block(0x1000, entry),
-        block(
-            0x1010,
-            vec![
-                assign(6, reg(RSP)),
-                Stmt::Br {
-                    target: Some(0x1030),
-                    at: None,
-                },
-            ],
-        ),
+        block(0x1010, vec![assign(6, reg(RSP)), Stmt::branch(0x1030)]),
         block(
             0x1020,
-            vec![
-                assign(6, Expr::Const(0)),
-                Stmt::Br {
-                    target: Some(0x1030),
-                    at: None,
-                },
-            ],
+            vec![assign(6, Expr::Const(0)), Stmt::branch(0x1030)],
         ),
         block(0x1030, exit),
     ];
@@ -797,12 +697,14 @@ fn a_register_pushed_and_popped_back_is_kept() {
 fn a_register_restored_on_one_path_only_is_changed() {
     let mut first: Vec<Stmt> = push(RBX).into();
     first.push(assign(RBX, Expr::Const(7)));
-    first.push(Stmt::Brif {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: reg(7),
-        rhs: Expr::Const(0),
-        target: 0x1020,
+    first.push(Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: reg(7),
+            rhs: Expr::Const(0),
+            target: 0x1020,
+        },
     });
     let mut restoring: Vec<Stmt> = pop(RBX).into();
     restoring.push(ret());
@@ -828,24 +730,19 @@ fn a_call_changes_what_its_callee_does_and_a_save_survives_it() {
     let changed = clobbers(&[block(0x1000, stmts.clone())], Convention::SysV, RSP).unwrap();
     assert!(!changed.contains(RBP) && !changed.contains(RBX));
     assert!(changed.contains(0) && changed.contains(11));
-    stmts[2] = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x2000),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            Some([RBX].into_iter().collect()),
-        ),
-        clobbers: Some([RBX].into_iter().collect()),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    stmts[2] = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            args: Some(Vec::new()),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                Some([RBX].into_iter().collect()),
+            ),
+            clobbers: Some([RBX].into_iter().collect()),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     };
     let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
     assert_eq!(changed.iter().collect::<Vec<_>>(), vec![RBX]);
@@ -864,9 +761,9 @@ fn precise_callee_effects_override_stale_fallback_outputs() {
 #[test]
 fn named_outputs_do_not_hide_physical_callee_effects() {
     let mut called = call();
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         outputs, clobbers, ..
-    } = &mut called
+    }) = &mut called.kind
     else {
         unreachable!()
     };
@@ -886,9 +783,9 @@ fn named_outputs_do_not_hide_physical_callee_effects() {
 #[test]
 fn preserved_output_destinations_use_one_pre_call_snapshot() {
     let mut called = call();
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         outputs, clobbers, ..
-    } = &mut called
+    }) = &mut called.kind
     else {
         unreachable!()
     };
@@ -916,13 +813,7 @@ fn preserved_output_destinations_use_one_pre_call_snapshot() {
 
 #[test]
 fn an_unknown_way_out_leaves_the_registers_unknown() {
-    let blocks = [block(
-        0x1000,
-        vec![Stmt::BrIndirect {
-            target: reg(0),
-            at: None,
-        }],
-    )];
+    let blocks = [block(0x1000, vec![Stmt::jump(reg(0))])];
     assert_eq!(clobbers(&blocks, Convention::SysV, RSP), None);
     let blocks = [block(
         0x1000,
@@ -946,12 +837,7 @@ fn a_tagged_frame_address_handed_out_reaches_only_its_aligned_block() {
         stmts.push(assign(2, Expr::bin(BinOp::And, reg(7), Expr::Const(tag))));
         stmts.push(assign(0, Expr::bin(BinOp::Or, reg(RSP), reg(2))));
         stmts.push(assign(0, Expr::bin(BinOp::Add, reg(0), Expr::Const(delta))));
-        stmts.push(Stmt::Store {
-            addr: Expr::Const(0x5000),
-            value: reg(0),
-            width: 8,
-            at: None,
-        });
+        stmts.push(Stmt::store(Expr::Const(0x5000), reg(0), 8));
         stmts.push(call());
         stmts.push(assign(
             RSP,
@@ -986,23 +872,24 @@ fn an_address_stepping_down_from_below_a_save_never_reaches_it() {
             Expr::bin(BinOp::Add, reg(RBP), Expr::Const(start)),
         ));
         let step = vec![
-            Stmt::Store {
-                addr: Expr::bin(BinOp::Add, reg(8), Expr::Const(u64::MAX)),
-                value: Expr::Const(0),
-                width: 1,
-                at: None,
-            },
+            Stmt::store(
+                Expr::bin(BinOp::Add, reg(8), Expr::Const(u64::MAX)),
+                Expr::Const(0),
+                1,
+            ),
             assign(8, Expr::bin(BinOp::Sub, reg(8), Expr::Const(1))),
-            Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Ne,
-                lhs: reg(0),
-                rhs: Expr::Const(0),
-                target: 0x1010,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Ne,
+                    lhs: reg(0),
+                    rhs: Expr::Const(0),
+                    target: 0x1010,
+                },
             },
         ];
         let mut called = call();
-        if let Stmt::Call { args, .. } = &mut called {
+        if let StmtKind::Call(Call { args, .. }) = &mut called.kind {
             *args = Some(vec![reg(8)]);
         }
         let mut exit = vec![

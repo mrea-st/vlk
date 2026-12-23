@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Stmt};
+use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
@@ -10,26 +10,16 @@ use super::carry::{self, Carried, Exit, drop_unread_compare_operands, finish_blo
 use super::machine::{Decoded, Machine};
 use super::{Summaries, arm32, calls, constants, execution, exits};
 
-/// Fills in what an instruction's statements leave open: a note where an operand
-/// could not be expressed, the registers an unsupported instruction may write, and
-/// unknown flags where the lifter did not say.
-fn finish_instruction<M: Machine>(
-    machine: &mut M,
-    instruction: &M::Instruction,
-    from: usize,
-    address: u64,
-) {
-    if machine.out().incomplete.get() {
-        let note = format!("{} operands at 0x{address:x}", machine.name(instruction));
-        machine.out().stmts.push(Stmt::unsupported(note));
-    }
+/// Fills in what an instruction's statements leave open: the registers an unsupported
+/// instruction may write, and unknown flags where the lifter did not say.
+fn finish_instruction<M: Machine>(machine: &mut M, instruction: &M::Instruction, from: usize) {
     let from = from.min(machine.out().stmts.len());
-    let open = |stmt: &Stmt| matches!(stmt, Stmt::Unsupported { writes: None, .. });
+    let open = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Unsupported { writes: None, .. });
     if machine.out().stmts[from..].iter().any(open)
         && let Some(changed) = machine.written(instruction)
     {
         for stmt in &mut machine.out().stmts[from..] {
-            if let Stmt::Unsupported { writes, .. } = stmt
+            if let StmtKind::Unsupported { writes, .. } = &mut stmt.kind
                 && writes.is_none()
             {
                 *writes = Some(changed.clone());
@@ -38,7 +28,7 @@ fn finish_instruction<M: Machine>(
     }
     let unsupported = machine.out().stmts[from..]
         .iter()
-        .any(|stmt| matches!(stmt, Stmt::Unsupported { .. }));
+        .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }));
     let sets = machine.sets_flags(instruction);
     let reads = machine.reads_flags(instruction);
     let state = &mut machine.out().flags;
@@ -83,14 +73,12 @@ pub(super) fn lift_continuing<M: Machine>(
     decode: Decoder<'_, M::Instruction>,
     extra_targets: &FxHashSet<u64>,
 ) -> Result<Vec<Block>, LiftError> {
-    let image = &program.image;
+    let image = program.image();
     let mut pulled = exits::ContinuedCode::new();
-    let mut rounds = 0;
     loop {
-        rounds += 1;
         let (decoded, stop) =
             decode_with_fragments(image, &machine(), addr, bytes, decode, &pulled);
-        let (blocks, more) = match build_carrying(
+        let (mut blocks, more) = match build_carrying(
             program,
             summaries,
             &machine,
@@ -104,7 +92,8 @@ pub(super) fn lift_continuing<M: Machine>(
         };
         let known = pulled.len();
         pulled.extend(more);
-        if pulled.len() == known || rounds == 4 {
+        if pulled.len() == known {
+            machine().finish(&mut blocks);
             return Ok(blocks);
         }
     }
@@ -158,7 +147,7 @@ fn build_carrying<M: Machine>(
     stop: Option<String>,
     extra_targets: &FxHashSet<u64>,
 ) -> Result<(Vec<Block>, exits::ContinuedCode), LiftError> {
-    let image = &program.image;
+    let image = program.image();
     let none = Carried::default();
     let (blocks, exits, pulled) = match build(
         program,
@@ -178,12 +167,12 @@ fn build_carrying<M: Machine>(
     // register is left that they may resolve.
     let through = |stmt: &Stmt| {
         matches!(
-            stmt,
-            Stmt::Call {
+            &stmt.kind,
+            StmtKind::Call(Call {
                 target: None,
                 through: Some(_),
                 ..
-            }
+            })
         )
     };
     let rules = machine().rules();
@@ -225,7 +214,7 @@ fn build<M: Machine>(
     extra_targets: &FxHashSet<u64>,
     carried: &Carried,
 ) -> Result<BuiltBlocks, LiftError> {
-    let image = &program.image;
+    let image = program.image();
     let mut exits = FxHashMap::default();
     let mut ends = FxHashMap::default();
     let mut passed: FxHashMap<u64, u64> = FxHashMap::default();
@@ -254,10 +243,7 @@ fn build<M: Machine>(
         if d.pc != expected {
             pending.append(&mut machine.out().stmts);
             if block_start != expected || !pending.is_empty() {
-                pending.push(Stmt::Br {
-                    target: Some(expected),
-                    at: None,
-                });
+                pending.push(Stmt::branch(expected));
                 let stmts = std::mem::take(&mut pending);
                 blocks.push(end(
                     &mut machine,
@@ -297,17 +283,16 @@ fn build<M: Machine>(
         }
         let from = machine.out().stmts.len();
         machine.out().flags.written = false;
-        machine.out().incomplete.set(false);
         let mut ended = machine.step(&d.instruction, d.pc);
         let origin = machine.origin(&d.instruction, d.pc);
-        finish_instruction(&mut machine, &d.instruction, from, origin);
+        finish_instruction(&mut machine, &d.instruction, from);
         let stmts = &mut machine.out().stmts;
-        ended |= calls.settle(image, summaries, stmts, from);
+        ended |= calls.settle(program, summaries, stmts, from);
         // Each statement names its instruction; a temporary's assignment
         // and the mark of an instruction's address do not.
         let from = from.min(stmts.len());
         for stmt in &mut stmts[from..] {
-            if !matches!(stmt, Stmt::Assign { dest, .. }
+            if !matches!(&mut stmt.kind, StmtKind::Assign { dest, .. }
                 if vlk_ir::ir::is_temp(dest.index) || dest.index == execution::ADDRESS)
             {
                 stmt.set_origin(Some(origin));
@@ -352,17 +337,20 @@ fn build<M: Machine>(
     }
     // Code that ends in a call, with nothing after it, never returns from it.
     if let Some(last) = blocks.last_mut()
-        && matches!(last.stmts.last(), Some(Stmt::Call { .. }))
+        && matches!(
+            last.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Call(_),
+                ..
+            })
+        )
     {
-        last.stmts.push(Stmt::Trap { at: None });
+        last.stmts.push(Stmt::trap());
     }
     for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        if let Stmt::Br {
-            target: Some(target),
-            ..
-        }
-        | Stmt::Brif { target, .. }
-        | Stmt::BrifFlags { target, .. } = stmt
+        if let StmtKind::Br { target, .. }
+        | StmtKind::Brif { target, .. }
+        | StmtKind::BrifFlags { target, .. } = &mut stmt.kind
         {
             while let Some(next) = passed.get(target) {
                 *target = *next;
@@ -373,14 +361,14 @@ fn build<M: Machine>(
         let starts = blocks.iter().map(|block| block.start).collect();
         arm32::resolve_internal_pc_loads(program, &mut blocks, &starts);
     }
-    let pulled = exits::resolve_exits(image, summaries, start, &mut blocks, &ends);
+    let pulled = exits::resolve_exits(program, summaries, start, &mut blocks, &ends);
     if image.isa.mips() {
         super::mips32::split_shared_calls(summaries, extra_targets, &mut blocks);
     }
     calls::count_formats(
-        image,
+        program,
         summaries,
-        super::convention_of(image, start),
+        super::convention_of(program, start),
         &rules,
         extra_targets,
         &mut blocks,
@@ -388,7 +376,7 @@ fn build<M: Machine>(
     if image.isa == Isa::I386 {
         // What a pointer's type says of a call is not known here.
         let named = |target: Option<u64>| Some(usize::from(summaries(target?).further_from));
-        let own = super::convention_of(image, start);
+        let own = super::convention_of(program, start);
         calls::guess_stack_arguments(image.isa, own, named, &mut blocks);
     }
     drop_unread_compare_operands(&mut blocks);

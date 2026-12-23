@@ -5,11 +5,7 @@ fn reg(index: u16, width: u8) -> Expr {
 }
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: vlk::ir::RegRef { index, width },
-        value,
-        at: None,
-    }
+    Stmt::assign(vlk::ir::RegRef { index, width }, value)
 }
 
 fn op(op: BinOp, a: Expr, b: Expr) -> Expr {
@@ -409,10 +405,7 @@ fn remainder_cases(cases: &mut Vec<Case>) {
 
 fn live_result_cases(cases: &mut Vec<Case>) {
     let mut live_product = signed_32_bit_division(BinOp::Shr, 63, 42);
-    live_product.push(Stmt::Ret {
-        value: op(BinOp::Xor, reg(40, 64), reg(43, 32)),
-        at: None,
-    });
+    live_product.push(Stmt::ret(op(BinOp::Xor, reg(40, 64), reg(43, 32))));
     cases.push(Case {
         name: "division_preserves_another_live_result".into(),
         stmts: live_product,
@@ -473,10 +466,7 @@ fn successive_predicate_cases(cases: &mut Vec<Case>) {
         } else {
             stmts.push(assign(53, 64, op(BinOp::Sar, reg(51, 64), constant(3))));
         }
-        stmts.push(Stmt::Ret {
-            value: op(BinOp::Xor, reg(43, 64), reg(53, 64)),
-            at: None,
-        });
+        stmts.push(Stmt::ret(op(BinOp::Xor, reg(43, 64), reg(53, 64))));
         cases.push(Case {
             name: format!("valid_after_wrong_predicate_{remainder}"),
             stmts,
@@ -630,11 +620,14 @@ fn printed_division_requires_the_complete_arithmetic_identity() {
         expected,
     } in cases
     {
-        if !matches!(stmts.last(), Some(Stmt::Ret { .. })) {
-            stmts.push(Stmt::Ret {
-                value: reg(43, width),
-                at: None,
-            });
+        if !matches!(
+            stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        ) {
+            stmts.push(Stmt::ret(reg(43, width)));
         }
         let original = synthetic_ir(
             &name,
@@ -796,7 +789,7 @@ fn printed_wide_divisions_read_and_write_their_own_bits() {
                         &format!("wide_{bits}_{signed}_{ty}_{what}").replace(' ', "_"),
                         params.to_vec(),
                         CType::U64,
-                        vec![Stmt::Ret { value, at: None }],
+                        vec![Stmt::ret(value)],
                     );
                     let inputs = values
                         .iter()

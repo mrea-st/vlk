@@ -1,15 +1,11 @@
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Convention};
 
 const SP: u16 = 31;
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn byte_at(addr: Expr) -> Expr {
@@ -29,42 +25,43 @@ fn plus(register: u16, value: u64) -> Expr {
 }
 
 fn brif(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {
-    Stmt::Brif {
+    Stmt {
         at: None,
-        cond,
-        lhs,
-        rhs,
-        target,
+        kind: StmtKind::Brif {
+            cond,
+            lhs,
+            rhs,
+            target,
+        },
     }
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { at: None, value }
+    Stmt::ret(value)
 }
 
 fn store(addr: Expr, value: Expr, width: u8) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width,
-    }
+    Stmt::store(addr, value, width)
 }
 
 fn call(args: Vec<Expr>) -> Stmt {
-    let image = vlk_loader::loader::Image::from_code(Isa::AArch64, 0, Vec::new());
+    let program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
+        Isa::AArch64,
+        0,
+        Vec::new(),
+    ));
     let mut call = crate::lift::call(
         CallKind::Invoke,
-        &image,
+        &program,
         &|_| Default::default(),
         Some(0x1000),
         0,
     );
-    if let Stmt::Call {
+    if let StmtKind::Call(Call {
         args: arguments,
         floats_named,
         ..
-    } = &mut call
+    }) = &mut call.kind
     {
         *arguments = Some(args);
         *floats_named = true;
@@ -361,10 +358,7 @@ fn bytes_compared_with_or_copied_from_a_string_are_characters() {
                 store(at(2), Expr::reg(8, 64), 1),
                 store(at(3), Expr::Const(0x2a), 1),
                 assign(4, plus(4, 1)),
-                Stmt::Br {
-                    at: None,
-                    target: Some(0x10),
-                },
+                Stmt::branch(0x10),
             ],
         },
         Block {

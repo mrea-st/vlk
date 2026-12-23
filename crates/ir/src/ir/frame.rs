@@ -1,0 +1,663 @@
+//! Where the values of a function point: which registers and which slots of its
+//! frame hold an address in the frame, a register's value on entry, or a
+//! number, at each statement.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_types::types::{Convention, EntryAlignment};
+
+use super::cfg::{Cfg, Forward, Place, forward, visit};
+use super::memory::{NARROW_FRAME, call_reach};
+use super::semantics;
+use super::visit::{for_each_read, for_each_write};
+use super::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+
+/// What an address is counted from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Base {
+    /// The stack pointer as the function was entered.
+    Stack,
+    /// The stack pointer as the statement at `at` set it, by an amount not
+    /// known: an allocation of variable size, or a rounding finer than the
+    /// alignment on entry tells. Where it moved the stack pointer down,
+    /// `below` is a distance from its value on entry that it is not above.
+    Moved { at: Place, below: Option<i64> },
+    /// A register as the function was entered.
+    Entry(u16),
+    /// Nothing: the value is a number.
+    Zero,
+}
+
+/// `offset` bytes past `base`. Where addresses are 32 bits wide, this tells of
+/// the low 32 bits of a value, but for a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Address {
+    pub base: Base,
+    pub offset: i64,
+}
+
+impl Address {
+    pub fn stack(offset: i64) -> Self {
+        Self {
+            base: Base::Stack,
+            offset,
+        }
+    }
+
+    /// Whether it is counted from the stack pointer.
+    pub fn in_frame(self) -> bool {
+        matches!(self.base, Base::Stack | Base::Moved { .. })
+    }
+
+    /// Whether `bytes` from here and `other_bytes` from `other`, both counted
+    /// from the stack pointer, are known to share none.
+    pub fn apart(self, bytes: u8, other: Self, other_bytes: u8) -> bool {
+        // The bytes from `low` on lie past all of those from `high` on.
+        fn past(low: Address, high: Address, bytes: u8) -> bool {
+            let end = high.offset.checked_add(i64::from(bytes));
+            let end = match (low.base, high.base) {
+                (one, other) if one == other => end,
+                (
+                    Base::Stack,
+                    Base::Moved {
+                        below: Some(below), ..
+                    },
+                ) => end.and_then(|end| end.checked_add(below)),
+                _ => None,
+            };
+            end.is_some_and(|end| end <= low.offset)
+        }
+        past(self, other, other_bytes) || past(other, self, bytes)
+    }
+}
+
+/// What is known of a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value {
+    At(Address),
+    /// Not known, and it may hold an address in the frame or be computed from
+    /// one.
+    MayPoint,
+    /// Not known, and no address in the frame.
+    Outside,
+}
+
+impl Value {
+    /// The value's place, when that is known and in the frame.
+    pub fn in_frame(self) -> Option<Address> {
+        match self {
+            Self::At(address) if address.in_frame() => Some(address),
+            _ => None,
+        }
+    }
+
+    /// How far past the stack pointer's value on entry it points, when known.
+    pub fn stack(self) -> Option<i64> {
+        match self {
+            Self::At(Address {
+                base: Base::Stack,
+                offset,
+            }) => Some(offset),
+            _ => None,
+        }
+    }
+
+    pub fn number(self) -> Option<u64> {
+        match self {
+            Self::At(Address {
+                base: Base::Zero,
+                offset,
+            }) => Some(offset as u64),
+            _ => None,
+        }
+    }
+
+    /// Whether it may point into the frame.
+    pub fn may_point(self) -> bool {
+        self == Self::MayPoint || self.in_frame().is_some()
+    }
+
+    fn of_number(value: u64) -> Self {
+        Self::At(Address {
+            base: Base::Zero,
+            offset: value as i64,
+        })
+    }
+
+    fn unknown(may_point: bool) -> Self {
+        if may_point {
+            Self::MayPoint
+        } else {
+            Self::Outside
+        }
+    }
+
+    /// What is known of a value that is one or the other.
+    fn or(self, other: Self) -> Self {
+        if self == other {
+            self
+        } else {
+            Self::unknown(self.may_point() || other.may_point())
+        }
+    }
+}
+
+/// What a function's frame is followed with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    pub sp: u16,
+    pub convention: Convention,
+    pub alignment: Option<EntryAlignment>,
+    /// Whether addresses are 32 bits wide.
+    pub narrow: bool,
+}
+
+impl Rules {
+    pub fn of(ir: &FunctionIr) -> Self {
+        Self {
+            sp: vlk_arch::arch::stack_pointer(ir.isa),
+            convention: ir.convention,
+            alignment: ir.entry_alignment,
+            narrow: vlk_arch::arch::pointer_bytes(ir.isa) == 4,
+        }
+    }
+
+    fn pointer_bytes(self) -> u8 {
+        if self.narrow { 4 } else { 8 }
+    }
+
+    /// `offset` past `base`, counted as an address of the target is. An
+    /// offset out of range names no place in the frame.
+    fn at(self, base: Base, offset: Option<i64>) -> Value {
+        let in_frame = matches!(base, Base::Stack | Base::Moved { .. });
+        let offset = match offset {
+            Some(offset) if self.narrow && base != Base::Zero => i64::from(offset as i32),
+            Some(offset) => offset,
+            None => return Value::unknown(in_frame),
+        };
+        if self.narrow && in_frame && offset.unsigned_abs() >= NARROW_FRAME.unsigned_abs() {
+            return Value::MayPoint;
+        }
+        Value::At(Address { base, offset })
+    }
+
+    /// `address & mask`, or `address | mask`, where that is known: the low bits
+    /// of the stack pointer on entry are, as far as its alignment tells.
+    fn with_bits(self, op: BinOp, address: Address, mask: u64) -> Option<Value> {
+        // The mask that keeps a 32-bit address to its width.
+        if self.narrow && op == BinOp::And && mask as u32 == u32::MAX {
+            return Some(Value::At(address));
+        }
+        let mask = if self.narrow && op == BinOp::And {
+            mask | !0xffff_ffff
+        } else {
+            mask
+        };
+        let (Base::Stack, Some(EntryAlignment { residue, modulus })) =
+            (address.base, self.alignment)
+        else {
+            return None;
+        };
+        let bits = residue.wrapping_add(address.offset as u64) & modulus.wrapping_sub(1);
+        let changed = match op {
+            BinOp::And if !mask < modulus => bits & mask,
+            BinOp::Or if mask < modulus => bits | mask,
+            _ => return None,
+        };
+        let by = changed.wrapping_sub(bits) as i64;
+        Some(self.at(address.base, address.offset.checked_add(by)))
+    }
+}
+
+/// A word of the frame, by what was stored there whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Slot {
+    bytes: u8,
+    value: Value,
+}
+
+/// What is known at a point of a function.
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
+    rules: Rules,
+    /// A register not held here is not known, and outside the frame.
+    registers: FxHashMap<u16, Value>,
+    slots: FxHashMap<Address, Slot>,
+    /// Whether memory may hold an address in the frame besides the slots known
+    /// to.
+    stored: bool,
+    /// Whether code outside the function may hold one.
+    escaped: bool,
+}
+
+impl State {
+    /// What is known on entry of a function that reads `registers`.
+    fn on_entry(rules: Rules, registers: impl IntoIterator<Item = u16>) -> Self {
+        let mut registers: FxHashMap<u16, Value> = registers
+            .into_iter()
+            .map(|register| {
+                let base = Base::Entry(register);
+                (register, Value::At(Address { base, offset: 0 }))
+            })
+            .collect();
+        registers.insert(rules.sp, Value::At(Address::stack(0)));
+        Self {
+            rules,
+            registers,
+            slots: FxHashMap::default(),
+            stored: false,
+            escaped: false,
+        }
+    }
+
+    pub fn register(&self, register: u16) -> Value {
+        self.registers
+            .get(&register)
+            .copied()
+            .unwrap_or(Value::Outside)
+    }
+
+    /// How far the stack pointer is from its value on entry, when known.
+    pub fn displacement(&self) -> Option<i64> {
+        self.register(self.rules.sp).stack()
+    }
+
+    /// Whether code outside the function may hold an address in its frame.
+    pub fn escaped(&self) -> bool {
+        self.escaped
+    }
+
+    /// How far past the stack pointer's value on entry `expr` points, when it
+    /// is known to.
+    pub fn stack(&self, expr: &Expr) -> Option<i64> {
+        self.value(expr).stack()
+    }
+
+    /// What `bytes` at `address` hold, where that was stored whole.
+    pub fn slot(&self, address: Address, bytes: u8) -> Option<Value> {
+        self.slots
+            .get(&address)
+            .filter(|slot| slot.bytes == bytes)
+            .map(|slot| slot.value)
+    }
+
+    pub fn value(&self, expr: &Expr) -> Value {
+        match expr {
+            Expr::Reg { index, width } => self.narrowed(self.register(*index), *width),
+            Expr::Const(value) => Value::of_number(*value),
+            Expr::Load {
+                addr,
+                width,
+                signed,
+                ..
+            } => {
+                let held = self
+                    .value(addr)
+                    .in_frame()
+                    .and_then(|address| self.slot(address, *width))
+                    .unwrap_or(Value::unknown(self.stored));
+                match held.number() {
+                    Some(value) if *signed => {
+                        Value::of_number(semantics::sign_extend(value, u32::from(*width) * 8) as u64)
+                    }
+                    _ => held,
+                }
+            }
+            Expr::SignExtend { value, width } => {
+                let held = self.value(value);
+                match held.number() {
+                    Some(value) => {
+                        Value::of_number(semantics::sign_extend(value, u32::from(*width) * 8) as u64)
+                    }
+                    None if *width == self.rules.pointer_bytes() => held,
+                    None => Value::unknown(held.may_point()),
+                }
+            }
+            Expr::Select { then, els, .. } => self.value(then).or(self.value(els)),
+            Expr::Bin { op, lhs, rhs } => {
+                let (left, right) = (self.value(lhs), self.value(rhs));
+                self.binary(*op, left, right, semantics::operand_width(lhs, rhs))
+                    .unwrap_or(Value::unknown(left.may_point() || right.may_point()))
+            }
+            Expr::Apply { op, args } => {
+                let held: Vec<Value> = args.iter().map(|arg| self.value(arg)).collect();
+                held.iter()
+                    .map(|value| value.number())
+                    .collect::<Option<Vec<u64>>>()
+                    .and_then(|numbers| semantics::fold(*op, &numbers))
+                    .map_or_else(
+                        || Value::unknown(held.iter().any(|value| value.may_point())),
+                        Value::of_number,
+                    )
+            }
+        }
+    }
+
+    fn binary(&self, op: BinOp, left: Value, right: Value, bits: u32) -> Option<Value> {
+        match (left, right, op) {
+            (left, right, _) if let (Some(a), Some(b)) = (left.number(), right.number()) => {
+                semantics::scalar(op, a, b, bits).map(Value::of_number)
+            }
+            (Value::At(address), number, _) | (number, Value::At(address), BinOp::Add)
+                if let Some(number) = number.number() =>
+            {
+                let by = number as i64;
+                match op {
+                    BinOp::Add => Some(self.rules.at(address.base, address.offset.checked_add(by))),
+                    BinOp::Sub => Some(self.rules.at(address.base, address.offset.checked_sub(by))),
+                    BinOp::And | BinOp::Or => self.rules.with_bits(op, address, number),
+                    _ => None,
+                }
+            }
+            (Value::At(one), Value::At(other), BinOp::Sub)
+                if one.base == other.base && !self.rules.narrow =>
+            {
+                one.offset
+                    .checked_sub(other.offset)
+                    .map(|by| Value::of_number(by as u64))
+            }
+            _ => None,
+        }
+    }
+
+    /// `value` as `width` bits of a register read it.
+    fn narrowed(&self, value: Value, width: u8) -> Value {
+        if width >= 64 {
+            return value;
+        }
+        match value.number() {
+            Some(number) => Value::of_number(number & semantics::mask(u32::from(width))),
+            None if width >= self.rules.pointer_bytes() * 8 => value,
+            None => Value::unknown(value.may_point()),
+        }
+    }
+
+    fn set(&mut self, register: u16, value: Value) {
+        if value == Value::Outside {
+            self.registers.remove(&register);
+        } else {
+            self.registers.insert(register, value);
+        }
+    }
+
+    /// Goes from before `stmt`, the statement at `at`, to after it.
+    pub fn step(&mut self, at: Place, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
+                let known = self.value(value);
+                let whole = dest.width == 64 || self.rules.narrow && dest.width == 32;
+                let known = if whole {
+                    known
+                } else {
+                    Value::unknown(known.may_point())
+                };
+                if dest.index == self.rules.sp {
+                    self.move_stack_pointer(at, known, value);
+                } else {
+                    self.set(dest.index, known);
+                }
+            }
+            StmtKind::Store {
+                addr, value, width, ..
+            } => self.store(self.value(addr), *width, self.value(value)),
+            StmtKind::Call(_) | StmtKind::Machine { .. } | StmtKind::Unsupported { .. } => {
+                self.leave(stmt);
+                let mut moved = false;
+                for_each_write(stmt, |register| {
+                    moved |= register == self.rules.sp;
+                    self.set(register, Value::unknown(self.escaped));
+                });
+                if moved {
+                    self.move_stack_pointer(at, Value::Outside, &Expr::Const(0));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn move_stack_pointer(&mut self, at: Place, known: Value, value: &Expr) {
+        let sp = self.rules.sp;
+        if known.in_frame().is_some() {
+            self.set(sp, known);
+            return;
+        }
+        // Setting it lower by an unknown amount allocates.
+        let below = match value {
+            Expr::Bin {
+                op: BinOp::Sub | BinOp::And,
+                lhs,
+                ..
+            } => match self.value(lhs).in_frame() {
+                Some(Address {
+                    base: Base::Stack,
+                    offset,
+                }) => Some(offset),
+                Some(Address {
+                    base:
+                        Base::Moved {
+                            below: Some(below), ..
+                        },
+                    offset,
+                }) => below.checked_add(offset),
+                _ => None,
+            },
+            _ => None,
+        };
+        // An address counted from where this statement set it before, in a loop,
+        // is counted from elsewhere now.
+        let stale = |value: &Value| matches!(value, Value::At(Address { base: Base::Moved { at: other, .. }, .. }) if *other == at);
+        for value in self.registers.values_mut().filter(|value| stale(value)) {
+            *value = Value::MayPoint;
+        }
+        self.slots
+            .retain(|address, slot| !stale(&Value::At(*address)) && !stale(&slot.value));
+        self.set(
+            sp,
+            Value::At(Address {
+                base: Base::Moved { at, below },
+                offset: 0,
+            }),
+        );
+    }
+
+    fn store(&mut self, addr: Value, bytes: u8, value: Value) {
+        self.stored |= value.may_point();
+        let Some(address) = addr.in_frame() else {
+            // The caller's part of the stack may be written through any pointer,
+            // the function's own only through one into it.
+            let reaches = addr == Value::MayPoint || self.escaped;
+            self.slots
+                .retain(|slot, held| !reaches && below_entry(*slot, held.bytes));
+            self.escaped |= value.may_point();
+            return;
+        };
+        self.slots
+            .retain(|slot, held| slot.apart(held.bytes, address, bytes));
+        let value = match value.number() {
+            Some(number) => Value::of_number(number & semantics::mask(u32::from(bytes) * 8)),
+            None if bytes == self.rules.pointer_bytes() => value,
+            None => return,
+        };
+        if matches!(value, Value::At(_)) {
+            self.slots.insert(address, Slot { bytes, value });
+        }
+    }
+
+    /// Applies what code this function does not show may do to its frame while
+    /// `stmt`, a call or a machine instruction, runs.
+    fn leave(&mut self, stmt: &Stmt) {
+        // A callee reads the registers its convention names besides the arguments.
+        let handed = stmt
+            .operands()
+            .into_iter()
+            .any(|operand| self.value(operand).may_point())
+            || stmt
+                .unnamed_call_reads()
+                .into_iter()
+                .chain(
+                    stmt.preserved_output_sources()
+                        .into_iter()
+                        .map(|(_, register)| register),
+                )
+                .any(|register| register != self.rules.sp && self.register(register).may_point());
+        self.escaped |= handed || self.stored || matches!(&stmt.kind, StmtKind::Unsupported { .. });
+        if self.escaped {
+            self.stored = true;
+            self.slots.clear();
+            return;
+        }
+        let StmtKind::Call(_) = &stmt.kind else {
+            return;
+        };
+        let sp = self.register(self.rules.sp).in_frame();
+        let reach = sp.and_then(|sp| {
+            call_reach(stmt, self.rules.convention, |addr| {
+                let addr = self.value(addr).in_frame()?;
+                (addr.base == sp.base).then(|| addr.offset.checked_sub(sp.offset))?
+            })
+        });
+        self.slots.retain(|slot, held| {
+            let (Some(sp), Some(reach)) = (sp, reach) else {
+                return false;
+            };
+            // How far past the stack pointer at the call the slot is at least.
+            let start = match (slot.base, sp.base) {
+                (one, other) if one == other => slot.offset.checked_sub(sp.offset),
+                (
+                    Base::Stack,
+                    Base::Moved {
+                        below: Some(below), ..
+                    },
+                ) => below
+                    .checked_add(sp.offset)
+                    .and_then(|sp| slot.offset.checked_sub(sp)),
+                _ => None,
+            };
+            below_entry(*slot, held.bytes)
+                && start.is_some_and(|start| {
+                    start
+                        .checked_add(i64::from(held.bytes))
+                        .is_some_and(|end| reach.keeps(start, end) == Some(true))
+                })
+        });
+    }
+
+    /// Goes from before `call` to the entry of a landing pad it unwinds into:
+    /// the stack pointer is where it was, less the arguments pushed for the
+    /// call, and the registers the convention keeps are restored.
+    fn unwind(&mut self, call: &Stmt) {
+        self.leave(call);
+        let StmtKind::Call(Call {
+            pushed_args,
+            convention,
+            ..
+        }) = &call.kind
+        else {
+            return;
+        };
+        for register in convention.clobbered() {
+            if *register != self.rules.sp {
+                self.set(*register, Value::unknown(self.escaped));
+            }
+        }
+        if let Some(sp) = self.register(self.rules.sp).in_frame() {
+            let offset = sp.offset.checked_add_unsigned(*pushed_args);
+            self.set(self.rules.sp, self.rules.at(sp.base, offset));
+        }
+    }
+
+    fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        self.registers.retain(|register, value| {
+            let joined = value.or(other.register(*register));
+            changed |= joined != *value;
+            *value = joined;
+            joined != Value::Outside
+        });
+        for (register, value) in &other.registers {
+            if value.may_point() && !self.registers.contains_key(register) {
+                self.registers.insert(*register, Value::MayPoint);
+                changed = true;
+            }
+        }
+        let slots = self.slots.len();
+        self.slots
+            .retain(|address, slot| other.slots.get(address) == Some(slot));
+        changed |= self.slots.len() != slots
+            || other.stored && !self.stored
+            || other.escaped && !self.escaped;
+        self.stored |= other.stored;
+        self.escaped |= other.escaped;
+        changed
+    }
+}
+
+/// Whether `bytes` at `address` lie below where the stack pointer was on entry.
+fn below_entry(address: Address, bytes: u8) -> bool {
+    let end = address.offset.checked_add(i64::from(bytes));
+    match address.base {
+        Base::Stack => end.is_some_and(|end| end <= 0),
+        Base::Moved {
+            below: Some(below), ..
+        } => end
+            .and_then(|end| end.checked_add(below))
+            .is_some_and(|end| end <= 0),
+        _ => false,
+    }
+}
+
+struct Follow;
+
+impl Forward for Follow {
+    type State = State;
+
+    fn step(&mut self, state: &mut State, at: Place, stmt: &Stmt) {
+        state.step(at, stmt);
+    }
+
+    fn join(&self, known: &mut State, other: &State, _: usize) -> bool {
+        known.join(other)
+    }
+
+    fn unwind(&mut self, state: &mut State, _: Place, call: &Stmt) {
+        state.unwind(call);
+    }
+}
+
+/// What is known as each block of a function is entered.
+pub struct Frame {
+    entries: Vec<Option<State>>,
+}
+
+impl Frame {
+    pub fn of(ir: &FunctionIr) -> Self {
+        Self::new(&ir.blocks, &Cfg::of(ir), Rules::of(ir))
+    }
+
+    pub fn new(blocks: &[Block], cfg: &Cfg, rules: Rules) -> Self {
+        let mut read = FxHashSet::default();
+        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+            for_each_read(stmt, |register| {
+                read.insert(register);
+            });
+        }
+        let start = (!blocks.is_empty()).then(|| (0, State::on_entry(rules, read)));
+        Self {
+            entries: forward(&mut Follow, blocks, cfg, start),
+        }
+    }
+
+    /// What is known as `block` is entered, none when no path from the
+    /// function's entry leads there.
+    pub fn entry(&self, block: usize) -> Option<&State> {
+        self.entries[block].as_ref()
+    }
+
+    /// Gives `see` each statement a path from the entry leads to and what is
+    /// known before it.
+    pub fn visit(&self, blocks: &[Block], see: impl FnMut(&State, Place, &Stmt)) {
+        visit(&mut Follow, blocks, &self.entries, see);
+    }
+}
+
+#[cfg(test)]
+mod tests;

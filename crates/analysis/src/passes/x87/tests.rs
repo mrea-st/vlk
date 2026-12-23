@@ -1,15 +1,11 @@
 use super::{float, read_floats};
 use vlk_arch::arch::x86::st;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, FunctionIr, Operation, RegRef, Stmt};
+use vlk_ir::ir::{Block, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 use vlk_types::types::Precision::{self, Double, Single};
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn pair(position: u16, significand: Expr, top: Expr) -> [Stmt; 2] {
@@ -35,13 +31,10 @@ fn moved(to: u16, from: u16) -> [Stmt; 2] {
 
 fn rounded(position: u16, precision: Precision) -> Stmt {
     let of = |high| Expr::reg(st(position, high), 64);
-    Stmt::Ret {
-        value: Expr::apply(
-            Operation::RoundExtended(precision),
-            vec![of(false), of(true)],
-        ),
-        at: None,
-    }
+    Stmt::ret(Expr::apply(
+        Operation::RoundExtended(precision),
+        vec![of(false), of(true)],
+    ))
 }
 
 fn block(start: u64, stmts: impl IntoIterator<Item = Stmt>) -> Block {
@@ -57,7 +50,10 @@ fn returned(blocks: Vec<Block>) -> Expr {
     ir.blocks = blocks;
     read_floats(&mut ir);
     match ir.blocks.last().and_then(|block| block.stmts.last()) {
-        Some(Stmt::Ret { value, .. }) => value.clone(),
+        Some(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) => value.clone(),
         other => panic!("{other:?}"),
     }
 }
@@ -74,12 +70,14 @@ fn read(place: usize, of: Precision, to: Precision) -> Expr {
 }
 
 fn branch(target: u64) -> Stmt {
-    Stmt::Brif {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: Expr::reg(0, 64),
-        rhs: Expr::constant(0),
-        target,
+    Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: Expr::reg(0, 64),
+            rhs: Expr::constant(0),
+            target,
+        },
     }
 }
 
@@ -123,9 +121,9 @@ fn a_place_every_way_gives_a_float_of_one_precision_is_read_as_it() {
         read(0, Single, Double)
     );
     // A tenth is of neither, and one precision is not the other.
-    let Stmt::Ret {
+    let StmtKind::Ret {
         value: pair_read, ..
-    } = rounded(0, Double)
+    } = rounded(0, Double).kind
     else {
         unreachable!()
     };
@@ -144,16 +142,19 @@ fn a_place_every_way_gives_a_float_of_one_precision_is_read_as_it() {
 #[test]
 fn a_place_written_otherwise_is_no_float_known() {
     let a = Expr::reg(1, 64);
-    let Stmt::Ret {
+    let StmtKind::Ret {
         value: pair_read, ..
-    } = rounded(0, Double)
+    } = rounded(0, Double).kind
     else {
         unreachable!()
     };
-    let unmodeled = Stmt::Unsupported {
+    let unmodeled = Stmt {
         at: None,
-        text: String::new(),
-        writes: Some(vec![st(0, false), st(0, true)]),
+        kind: StmtKind::Unsupported {
+            wants_flags: false,
+            text: String::new(),
+            writes: Some(vec![st(0, false), st(0, true)]),
+        },
     };
     let top = assign(st(0, true), Expr::constant(0x3fff));
     for written in [unmodeled, top] {

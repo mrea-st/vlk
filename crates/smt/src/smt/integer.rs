@@ -268,6 +268,33 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
                 );
             }
         }
+        Operation::Lookup { tables } => {
+            let width = 64 * u32::from(tables);
+            let table = args[2..]
+                .iter()
+                .rev()
+                .map(|value| value.term.clone())
+                .reduce(|high, low| format!("(concat {high} {low})"))
+                .unwrap_or_else(|| constant(0));
+            for lane in 0..8u32 {
+                let byte =
+                    |value: &str| format!("((_ extract {} {}) {value})", 8 * lane + 7, 8 * lane);
+                let (index, outside) = (byte(a), byte(&args[1].term));
+                let offset = format!(
+                    "(bvmul ((_ zero_extend {}) {index}) (_ bv8 {width}))",
+                    width - 8
+                );
+                let value = format!(
+                    "((_ zero_extend 56) (ite (bvult {index} (_ bv{} 8)) ((_ extract 7 0) (bvlshr {table} {offset})) {outside}))",
+                    8 * tables
+                );
+                result = binary(
+                    "bvor",
+                    &result,
+                    &binary("bvshl", &value, &constant(u64::from(8 * lane))),
+                );
+            }
+        }
         Operation::Gf2Affine(transform_constant) => {
             let matrix = &args[1].term;
             let mut bits = Vec::new();

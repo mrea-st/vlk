@@ -3,7 +3,7 @@ use vlk_arch::arch::stack_pointer;
 
 use vlk_ir::ir::def_use::{Definitions, Reads};
 use vlk_ir::ir::visit::{statement_reads, statement_reads_register, statement_registers};
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 
 /// Removes stores to frame slots that nothing reads. Does nothing when any
 /// frame address escapes.
@@ -32,8 +32,8 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
     let mut stores: Vec<(usize, usize, u64, u8)> = Vec::new();
     for (position, block) in ir.blocks.iter().enumerate() {
         for (index, stmt) in block.stmts.iter().enumerate() {
-            match stmt {
-                Stmt::Store {
+            match &stmt.kind {
+                StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     if let Some(slot) = frame_slot_of(addr, sp) {
@@ -54,12 +54,12 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
                         escaped = true;
                     }
                 }
-                Stmt::Assign { dest, value, .. } => {
+                StmtKind::Assign { dest, value, .. } => {
+                    collect_frame_reads(value, sp, &mut read);
                     // Adjusting the stack pointer does not make a frame address escape.
                     if dest.index == sp {
                         continue;
                     }
-                    collect_frame_reads(value, sp, &mut read);
                     if let Expr::Load { addr, .. } = value {
                         if frame_slot_of(addr, sp).is_none() && address_uses_frame(addr, sp) {
                             escaped = true;
@@ -68,13 +68,13 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
                         escaped = true;
                     }
                 }
-                Stmt::Ret {
+                StmtKind::Ret {
                     value: read_value, ..
                 }
-                | Stmt::Switch {
+                | StmtKind::Switch {
                     index: read_value, ..
                 }
-                | Stmt::BrIndirect {
+                | StmtKind::BrIndirect {
                     target: read_value, ..
                 } => {
                     collect_frame_reads(read_value, sp, &mut read);
@@ -82,7 +82,7 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
                         escaped = true;
                     }
                 }
-                Stmt::Brif { lhs, rhs, .. } => {
+                StmtKind::Brif { lhs, rhs, .. } => {
                     collect_frame_reads(lhs, sp, &mut read);
                     collect_frame_reads(rhs, sp, &mut read);
                     if address_uses_frame(lhs, sp) || address_uses_frame(rhs, sp) {
@@ -92,11 +92,11 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
                 // A callee whose arguments are known reads its stack ones
                 // through the loads among them; any other may read the
                 // frame anywhere.
-                Stmt::Call {
+                StmtKind::Call(Call {
                     through,
                     args: Some(args),
                     ..
-                } => {
+                }) => {
                     for value in through.iter().chain(args) {
                         collect_frame_reads(value, sp, &mut read);
                         if address_uses_frame(value, sp) {
@@ -104,7 +104,7 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
                         }
                     }
                 }
-                Stmt::Machine { inputs, .. } => {
+                StmtKind::Machine { inputs, .. } => {
                     for value in inputs {
                         collect_frame_reads(value, sp, &mut read);
                         if address_uses_frame(value, sp) {
@@ -112,7 +112,7 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
                         }
                     }
                 }
-                Stmt::Call { .. } => escaped = true,
+                StmtKind::Call(_) => escaped = true,
                 _ => {}
             }
         }
@@ -171,8 +171,8 @@ fn overwritten(stmts: &[Stmt], index: usize, slot: u64, width: u8, sp: u16, esca
             return false;
         }
         let mut read = Vec::new();
-        match stmt {
-            Stmt::Store {
+        match &stmt.kind {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
                 collect_frame_reads(addr, sp, &mut read);
@@ -193,7 +193,7 @@ fn overwritten(stmts: &[Stmt], index: usize, slot: u64, width: u8, sp: u16, esca
                     }
                 }
             }
-            Stmt::Assign { dest, value, .. } => {
+            StmtKind::Assign { dest, value, .. } => {
                 if dest.index == sp {
                     return false;
                 }
@@ -339,8 +339,8 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
             // A load of a slot within an expression, as one a branch
             // compares, reads the slot for more than a restore.
             let mut nested = Vec::new();
-            let whole = match stmt {
-                Stmt::Assign {
+            let whole = match &stmt.kind {
+                StmtKind::Assign {
                     dest,
                     value: Expr::Load { addr, .. },
                     ..
@@ -348,7 +348,7 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
                     stack_loads(addr, &mut nested);
                     Some((addr.as_ref(), false, Some(dest.index)))
                 }
-                Stmt::Store { addr, value, .. } => {
+                StmtKind::Store { addr, value, .. } => {
                     stack_loads(addr, &mut nested);
                     stack_loads(value, &mut nested);
                     let register = match value {
@@ -374,7 +374,7 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
                     access(slot, false, None);
                 }
             }
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.index == sp
                 && let Some(delta) = stack_delta(value, sp)
             {
@@ -487,20 +487,20 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
             // A callee is entered with the stack pointer.
             let touched = reads.contains(&sp)
                 || writes.contains(&sp)
-                || matches!(stmt, Stmt::Call { .. });
+                || matches!(&stmt.kind, StmtKind::Call(_));
             if !touched {
                 return false;
             }
             !matches!(
-                stmt,
-                Stmt::Assign { dest, value, .. } if dest.index == sp && stack_delta(value, sp).is_some()
+                &stmt.kind,
+                StmtKind::Assign { dest, value, .. } if dest.index == sp && stack_delta(value, sp).is_some()
             )
         })
     });
     if !stack_still_used {
         for (block_index, block) in ir.blocks.iter().enumerate() {
             for (position, stmt) in block.stmts.iter().enumerate() {
-                if let Stmt::Assign { dest, value, .. } = stmt
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                     && dest.index == sp
                     && stack_delta(value, sp).is_some()
                 {
@@ -557,6 +557,8 @@ fn drop_alignment_pushes_unchecked(ir: &mut FunctionIr) {
     }
     let sp = stack_pointer(ir.isa);
     let arguments = ir.convention.arguments();
+    // A load may read what a register no convention names was given, as the
+    // address of the frame around a nested function.
     let loads_from_frame = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         let mut read = Vec::new();
         for operand in stmt.operands() {
@@ -573,7 +575,7 @@ fn drop_alignment_pushes_unchecked(ir: &mut FunctionIr) {
     let mut written = rustc_hash::FxHashSet::default();
     let mut keep = Vec::with_capacity(entry.stmts.len());
     for stmt in entry.stmts.drain(..) {
-        let pushed = matches!(&stmt, Stmt::Store {
+        let pushed = matches!(&stmt.kind, StmtKind::Store {
                 addr,
                 value: Expr::Reg { index, width: 64 },
                 width: 8,
@@ -616,7 +618,7 @@ fn saves_entry_value(ir: &FunctionIr, save: &Access) -> bool {
     if save.block == 0 {
         return true;
     }
-    let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
+    let successors = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors;
     let mut before = rustc_hash::FxHashSet::default();
     let mut work = vec![save.block];
     while let Some(block) = work.pop() {
@@ -638,28 +640,33 @@ fn restores_on_return(ir: &FunctionIr, restore: &Access) -> bool {
     };
     let stmts = &ir.blocks[restore.block].stmts;
     let link = vlk_arch::arch::link_register(ir.isa) == Some(register);
-    matches!(stmts.last(), Some(Stmt::Ret { .. }))
-        && stmts[restore.position + 1..].iter().all(|stmt| {
-            // A tail call returns to the caller through the link register
-            // as the function would.
-            if link
-                && matches!(
-                    stmt,
-                    Stmt::Call {
-                        kind: vlk_types::types::CallKind::Tail,
-                        ..
-                    }
-                )
-            {
-                return true;
-            }
-            let (writes, reads) = statement_registers(stmt);
-            !writes.contains(&register) && !reads.contains(&register)
+    matches!(
+        stmts.last(),
+        Some(Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
         })
+    ) && stmts[restore.position + 1..].iter().all(|stmt| {
+        // A tail call returns to the caller through the link register
+        // as the function would.
+        if link
+            && matches!(
+                &stmt.kind,
+                StmtKind::Call(Call {
+                    kind: vlk_types::types::CallKind::Tail,
+                    ..
+                })
+            )
+        {
+            return true;
+        }
+        let (writes, reads) = statement_registers(stmt);
+        !writes.contains(&register) && !reads.contains(&register)
+    })
 }
 
 fn is_frame_setup(stmt: &Stmt, sp: u16) -> bool {
-    let Stmt::Assign { value, .. } = stmt else {
+    let StmtKind::Assign { value, .. } = &stmt.kind else {
         return false;
     };
     match value {
@@ -731,14 +738,14 @@ fn fold_frame_address_registers_unchecked(ir: &mut FunctionIr) {
         }
         _ => false,
     };
-    let mut held: FxHashMap<u16, Option<Expr>> = FxHashMap::default();
+    let mut held: std::collections::BTreeMap<u16, Option<Expr>> = Default::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             if register == sp {
                 return;
             }
-            let value = match stmt {
-                Stmt::Assign { dest, value, .. }
+            let value = match &stmt.kind {
+                StmtKind::Assign { dest, value, .. }
                     if dest.index == register && dest.width == 64 && frame_address(value) =>
                 {
                     Some(value.clone())
@@ -772,7 +779,7 @@ fn fold_frame_address_registers_unchecked(ir: &mut FunctionIr) {
         let mut substituted = true;
         for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if vlk_ir::ir::visit::statement_reads_register(stmt, register) {
-                substituted &= crate::passes::read_once::substitute(stmt, dest, &value)
+                substituted &= crate::passes::copies::substitute(stmt, dest, &value)
                     && !vlk_ir::ir::visit::statement_reads_register(stmt, register);
             }
         }
@@ -781,7 +788,7 @@ fn fold_frame_address_registers_unchecked(ir: &mut FunctionIr) {
         }
         for block in &mut blocks {
             block.stmts.retain(
-                |stmt| !matches!(stmt, Stmt::Assign { dest, .. } if dest.index == register),
+                |stmt| !matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == register),
             );
         }
         ir.blocks = blocks;
@@ -843,7 +850,7 @@ fn rebase_frame_accesses_unchecked(ir: &mut FunctionIr) {
             if state.step(stmt, sp).is_none() {
                 break;
             }
-            if let Stmt::Store { addr, .. } = stmt {
+            if let StmtKind::Store { addr, .. } = &mut stmt.kind {
                 rebase_address(addr, &bases, sp);
             }
             for operand in stmt.operands_mut() {
@@ -907,9 +914,9 @@ fn frame_prologue(
     let Some(first) = stmts.first() else {
         return None;
     };
-    let Stmt::Assign {
+    let StmtKind::Assign {
         dest: sp, value, ..
-    } = first
+    } = &first.kind
     else {
         return None;
     };
@@ -925,12 +932,12 @@ fn frame_prologue(
     let Some(second) = stmts.get(1) else {
         return None;
     };
-    let Stmt::Store {
+    let StmtKind::Store {
         addr,
         value: saved,
         width,
         ..
-    } = second
+    } = &second.kind
     else {
         return None;
     };
@@ -943,11 +950,11 @@ fn frame_prologue(
     let Some(third) = stmts.get(2) else {
         return None;
     };
-    let Stmt::Assign {
+    let StmtKind::Assign {
         dest: next,
         value: source,
         ..
-    } = third
+    } = &third.kind
     else {
         return None;
     };
@@ -967,15 +974,21 @@ fn frame_epilogue(
 ) -> Option<std::ops::Range<usize>> {
     // The pair may sit just before a trailing `Ret`.
     let mut len = stmts.len();
-    if matches!(stmts.get(len.saturating_sub(1)), Some(Stmt::Ret { .. })) {
+    if matches!(
+        stmts.get(len.saturating_sub(1)),
+        Some(Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
+        })
+    ) {
         len -= 1;
     }
     if len < 2 {
         return None;
     }
-    let Stmt::Assign {
+    let StmtKind::Assign {
         dest: sp, value, ..
-    } = &stmts[len - 1]
+    } = &stmts[len - 1].kind
     else {
         return None;
     };
@@ -988,11 +1001,11 @@ fn frame_epilogue(
     if delta != i64::from(word) {
         return None;
     }
-    let Stmt::Assign {
+    let StmtKind::Assign {
         dest: restored,
         value,
         ..
-    } = &stmts[len - 2]
+    } = &stmts[len - 2].kind
     else {
         return None;
     };
@@ -1050,8 +1063,10 @@ fn reads_through_stack_pointer_copy(ir: &FunctionIr, sp: u16) -> bool {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, value, .. } if dest.index != sp && *value == Expr::reg(sp, 64) => {
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value, .. }
+                if dest.index != sp && *value == Expr::reg(sp, 64) =>
+            {
                 Some(dest.index)
             }
             _ => None,
@@ -1070,12 +1085,14 @@ fn reads_through_stack_pointer_copy(ir: &FunctionIr, sp: u16) -> bool {
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| match stmt {
-            Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => loads_at(value, &pointers),
-            Stmt::Store { addr, value, .. } => {
+        .any(|stmt| match &stmt.kind {
+            StmtKind::Assign { value, .. } | StmtKind::Ret { value, .. } => {
+                loads_at(value, &pointers)
+            }
+            StmtKind::Store { addr, value, .. } => {
                 loads_at(addr, &pointers) || loads_at(value, &pointers)
             }
-            Stmt::Brif { lhs, rhs, .. } => loads_at(lhs, &pointers) || loads_at(rhs, &pointers),
+            StmtKind::Brif { lhs, rhs, .. } => loads_at(lhs, &pointers) || loads_at(rhs, &pointers),
             _ => false,
         })
 }

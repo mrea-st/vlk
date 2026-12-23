@@ -1,14 +1,18 @@
 use rustc_hash::FxHashSet;
 
 use super::Summaries;
-use vlk_ir::ir::{Block, Expr, Stmt};
-use vlk_loader::loader::Image;
+use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 
 /// What a call to `target` under Go's assembly ABI leaves past its stack
 /// arguments: its results, stored from the registers the convention moves
 /// them through, so the caller's loads of them read the call's results.
-pub(crate) fn stack_results(image: &Image, summaries: Summaries<'_>, target: u64) -> Vec<Stmt> {
-    let convention = crate::lift::convention_of(image, target);
+pub(crate) fn stack_results(
+    program: &vlk_program::program::Program,
+    summaries: Summaries<'_>,
+    target: u64,
+) -> Vec<Stmt> {
+    let image = program.image();
+    let convention = crate::lift::convention_of(program, target);
     if !convention.go_assembly() {
         return Vec::new();
     }
@@ -21,19 +25,20 @@ pub(crate) fn stack_results(image: &Image, summaries: Summaries<'_>, target: u64
         .iter()
         .take_while(|(_, width)| *width != 0)
         .zip(convention.results())
-        .map(|((offset, width), register)| Stmt::Store {
-            // Addressed as the caller's own loads of it are.
-            addr: match u64::from(*offset).wrapping_add(first as u64) {
-                0 => Expr::reg(sp, 64),
-                offset => Expr::bin(
-                    vlk_ir::ir::BinOp::Add,
-                    Expr::reg(sp, 64),
-                    Expr::Const(offset),
-                ),
-            },
-            value: Expr::reg(*register, 64),
-            width: *width,
-            at: None,
+        .map(|((offset, width), register)| {
+            Stmt::store(
+                // Addressed as the caller's own loads of it are.
+                match u64::from(*offset).wrapping_add(first as u64) {
+                    0 => Expr::reg(sp, 64),
+                    offset => Expr::bin(
+                        vlk_ir::ir::BinOp::Add,
+                        Expr::reg(sp, 64),
+                        Expr::Const(offset),
+                    ),
+                },
+                Expr::reg(*register, 64),
+                *width,
+            )
         })
         .collect()
 }
@@ -55,7 +60,12 @@ fn stack_offset(addr: &Expr, sp: u16) -> Option<u64> {
 
 /// A caller of Go's assembly ABI reads results right after the call; each such read
 /// takes the register `stack_results` stored it from, while that still holds it.
-pub(super) fn take_stack_results(blocks: &mut [Block], image: &Image, summaries: Summaries<'_>) {
+pub(super) fn take_stack_results(
+    blocks: &mut [Block],
+    program: &vlk_program::program::Program,
+    summaries: Summaries<'_>,
+) {
+    let image = program.image();
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     // Taking results keeps every block's terminator and so its successors.
     let mut successors = None;
@@ -63,11 +73,11 @@ pub(super) fn take_stack_results(blocks: &mut [Block], image: &Image, summaries:
         let mut at = 0;
         while at < blocks[index].stmts.len() {
             let stmts = &mut blocks[index].stmts;
-            let Stmt::Call {
+            let StmtKind::Call(Call {
                 target: Some(target),
                 convention,
                 ..
-            } = stmts[at]
+            }) = &stmts[at].kind
             else {
                 at += 1;
                 continue;
@@ -76,13 +86,13 @@ pub(super) fn take_stack_results(blocks: &mut [Block], image: &Image, summaries:
                 at += 1;
                 continue;
             }
-            let stored = stack_results(image, summaries, target).len();
+            let stored = stack_results(program, summaries, *target).len();
             let fields: Vec<(u64, u8, u16)> = stmts
                 .get(at + 1..at + 1 + stored)
                 .unwrap_or_default()
                 .iter()
-                .filter_map(|stmt| match stmt {
-                    Stmt::Store {
+                .filter_map(|stmt| match &stmt.kind {
+                    StmtKind::Store {
                         addr,
                         value: Expr::Reg { index, .. },
                         width,
@@ -135,8 +145,9 @@ pub(super) fn take_stack_results(blocks: &mut [Block], image: &Image, summaries:
                     needed[position] = match moved {
                         None => true,
                         Some(delta) => {
-                            let successors = successors
-                                .get_or_insert_with(|| vlk_ir::ir::cfg::block_successors(blocks));
+                            let successors = successors.get_or_insert_with(|| {
+                                vlk_ir::ir::cfg::Cfg::normal(blocks).successors
+                            });
                             ends_unknown(blocks, index)
                                 || read_later(blocks, successors, index, sp, delta, *field)
                         }
@@ -200,7 +211,7 @@ fn overlaps((offset, width): (u64, u8), field: (u64, u8, u16)) -> bool {
 }
 
 fn stored_over(stmt: &Stmt, sp: u16, delta: u64, field: (u64, u8, u16)) -> Option<bool> {
-    let Stmt::Store { addr, width, .. } = stmt else {
+    let StmtKind::Store { addr, width, .. } = &stmt.kind else {
         return None;
     };
     let Some(base_offset) = stack_offset(addr, sp) else {
@@ -212,7 +223,7 @@ fn stored_over(stmt: &Stmt, sp: u16, delta: u64, field: (u64, u8, u16)) -> Optio
 }
 
 fn stack_moved(stmt: &Stmt, sp: u16, delta: u64) -> Option<u64> {
-    if let Stmt::Assign { dest, value, .. } = stmt
+    if let StmtKind::Assign { dest, value, .. } = &stmt.kind
         && dest.index == sp
     {
         return match value {
@@ -232,19 +243,41 @@ fn stack_moved(stmt: &Stmt, sp: u16, delta: u64) -> Option<u64> {
 fn ends_unknown(blocks: &[Block], index: usize) -> bool {
     let known = |target: &u64| blocks.iter().any(|block| block.start == *target);
     match blocks[index].stmts.last() {
-        Some(Stmt::Br { target: None, .. } | Stmt::BrIndirect { .. }) => true,
-        Some(Stmt::Br {
-            target: Some(target),
+        Some(Stmt {
+            kind: StmtKind::BrIndirect { .. },
+            ..
+        }) => true,
+        Some(Stmt {
+            kind: StmtKind::Br { target, .. },
             ..
         }) => !known(target),
-        Some(Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. }) => {
-            !known(target) || index + 1 == blocks.len()
-        }
         Some(
-            Stmt::Ret { .. }
-            | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. }
-            | Stmt::Switch { .. },
+            Stmt {
+                kind: StmtKind::Brif { target, .. },
+                ..
+            }
+            | Stmt {
+                kind: StmtKind::BrifFlags { target, .. },
+                ..
+            },
+        ) => !known(target) || index + 1 == blocks.len(),
+        Some(
+            Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            }
+            | Stmt {
+                kind: StmtKind::Trap,
+                ..
+            }
+            | Stmt {
+                kind: StmtKind::ExceptionReturn,
+                ..
+            }
+            | Stmt {
+                kind: StmtKind::Switch { .. },
+                ..
+            },
         ) => false,
         _ => index + 1 == blocks.len(),
     }

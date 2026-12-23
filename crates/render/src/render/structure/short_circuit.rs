@@ -6,32 +6,13 @@ use rustc_hash::FxHashMap;
 
 use super::Node;
 use vlk_ir::ir::cfg::predecessor_counts;
-use vlk_ir::ir::{Cond, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 const MAX_TESTS: usize = 4;
 
 pub(super) fn fold_conditions(nodes: &mut Vec<Node>) {
-    for node in nodes.iter_mut() {
-        match node {
-            Node::If { then, els, .. } => {
-                fold_conditions(then);
-                fold_conditions(els);
-            }
-            Node::While { prefix, body, .. } => {
-                fold_conditions(prefix);
-                fold_conditions(body);
-            }
-            Node::DoWhile { body, .. } | Node::Forever { body } => fold_conditions(body),
-            Node::Switch { arms, default, .. } => {
-                for (_, body) in arms {
-                    fold_conditions(body);
-                }
-                if let Some(body) = default {
-                    fold_conditions(body);
-                }
-            }
-            _ => {}
-        }
+    for body in nodes.iter_mut().flat_map(Node::bodies_mut) {
+        fold_conditions(body);
     }
     let mut at = 0;
     while at < nodes.len() {
@@ -132,15 +113,37 @@ fn terminal_guards(first: &Node, second: &Node) -> Option<Node> {
     let same = match (last, other_last) {
         (
             Node::Stmt(
-                one @ (Stmt::Ret { .. }
-                | Stmt::Br {
-                    target: Some(_), ..
+                one @ (Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Br { .. },
+                    ..
                 }),
             ),
             Node::Stmt(two),
         ) => same_statement(one, two),
-        (Node::Stmt(Stmt::Trap { .. }), Node::Stmt(Stmt::Trap { .. }))
-        | (Node::Stmt(Stmt::ExceptionReturn { .. }), Node::Stmt(Stmt::ExceptionReturn { .. }))
+        (
+            Node::Stmt(Stmt {
+                kind: StmtKind::Trap,
+                ..
+            }),
+            Node::Stmt(Stmt {
+                kind: StmtKind::Trap,
+                ..
+            }),
+        )
+        | (
+            Node::Stmt(Stmt {
+                kind: StmtKind::ExceptionReturn,
+                ..
+            }),
+            Node::Stmt(Stmt {
+                kind: StmtKind::ExceptionReturn,
+                ..
+            }),
+        )
         | (Node::Break { .. }, Node::Break { .. })
         | (Node::Continue { .. }, Node::Continue { .. }) => true,
         _ => false,
@@ -149,8 +152,19 @@ fn terminal_guards(first: &Node, second: &Node) -> Option<Node> {
         return None;
     }
     for (one, two) in prefix.iter().zip(other_prefix) {
-        let (Node::Stmt(one @ (Stmt::Assign { .. } | Stmt::Store { .. })), Node::Stmt(two)) =
-            (one, two)
+        let (
+            Node::Stmt(
+                one @ (Stmt {
+                    kind: StmtKind::Assign { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Store { .. },
+                    ..
+                }),
+            ),
+            Node::Stmt(two),
+        ) = (one, two)
         else {
             return None;
         };
@@ -159,18 +173,22 @@ fn terminal_guards(first: &Node, second: &Node) -> Option<Node> {
         }
     }
     let mut shared = body.to_vec();
-    super::merge_origins(&mut shared, other);
+    super::node::merge_origins(&mut shared, other);
     combined_guard(guard(first)?, guard(second)?, &shared, true)
 }
 
 /// The function with each block that only tests, entered from one test
 /// alone and going where that test goes on one side, joined into it.
 pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
-    if ir
-        .blocks
-        .iter()
-        .any(|block| matches!(block.stmts.last(), Some(Stmt::BrIndirect { .. })))
-    {
+    if ir.blocks.iter().any(|block| {
+        matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            })
+        )
+    }) {
         return None;
     }
     let mut ir = ir.clone();
@@ -206,11 +224,15 @@ fn value_comparison(cond: Cond) -> bool {
 
 fn test(stmt: Option<&Stmt>) -> Option<(Cond, &Expr, &Expr, u64)> {
     match stmt {
-        Some(Stmt::Brif {
-            cond,
-            lhs,
-            rhs,
-            target,
+        Some(Stmt {
+            kind:
+                StmtKind::Brif {
+                    cond,
+                    lhs,
+                    rhs,
+                    target,
+                    ..
+                },
             ..
         }) if value_comparison(*cond) => Some((*cond, lhs, rhs, *target)),
         _ => None,
@@ -291,12 +313,14 @@ fn join(
         if comparison_count(&joined) > MAX_TESTS {
             continue;
         }
-        let stmt = Stmt::Brif {
-            cond: Cond::Ne,
-            lhs: joined,
-            rhs: Expr::Const(0),
-            target,
+        let stmt = Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Ne,
+                lhs: joined,
+                rhs: Expr::Const(0),
+                target,
+            },
         };
         return Some((stmt, second));
     }
@@ -319,9 +343,60 @@ fn same_place(ir: &FunctionIr, index: &FxHashMap<u64, usize>, one: u64, other: u
             .map(|position| ir.blocks[*position].stmts.as_slice())
     };
     match (stmts(one), stmts(other)) {
-        (Some([Stmt::Ret { value: a, .. }]), Some([Stmt::Ret { value: b, .. }])) => a == b,
-        (Some([Stmt::Trap { .. }]), Some([Stmt::Trap { .. }]))
-        | (Some([Stmt::ExceptionReturn { .. }]), Some([Stmt::ExceptionReturn { .. }])) => true,
+        (
+            Some(
+                [
+                    Stmt {
+                        kind: StmtKind::Ret { value: a, .. },
+                        ..
+                    },
+                ],
+            ),
+            Some(
+                [
+                    Stmt {
+                        kind: StmtKind::Ret { value: b, .. },
+                        ..
+                    },
+                ],
+            ),
+        ) => a == b,
+        (
+            Some(
+                [
+                    Stmt {
+                        kind: StmtKind::Trap,
+                        ..
+                    },
+                ],
+            ),
+            Some(
+                [
+                    Stmt {
+                        kind: StmtKind::Trap,
+                        ..
+                    },
+                ],
+            ),
+        )
+        | (
+            Some(
+                [
+                    Stmt {
+                        kind: StmtKind::ExceptionReturn,
+                        ..
+                    },
+                ],
+            ),
+            Some(
+                [
+                    Stmt {
+                        kind: StmtKind::ExceptionReturn,
+                        ..
+                    },
+                ],
+            ),
+        ) => true,
         _ => false,
     }
 }
@@ -338,8 +413,9 @@ pub(super) fn follow_branches(
         };
         match ir.blocks[position].stmts.as_slice() {
             [
-                Stmt::Br {
-                    target: Some(next), ..
+                Stmt {
+                    kind: StmtKind::Br { target: next, .. },
+                    ..
                 },
             ] if *next != target => target = *next,
             [] if let Some(next) = ir.blocks.get(position + 1) => target = next.start,

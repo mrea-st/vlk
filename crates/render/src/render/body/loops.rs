@@ -1,6 +1,8 @@
-use super::{indent, render_nodes};
+use super::render_nodes;
+use crate::render::lines::Body;
+use crate::render::structure::continues_out;
 use crate::render::{Ctx, Node, condition, expr, render_expr, render_stmt};
-use vlk_ir::ir::{BinOp, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, Stmt, StmtKind};
 
 /// `init; while (cond) { body; step; }` as `for (init; cond; step) { body }` when `init`
 /// and `step` write the one variable the condition reads, `step` updates it from
@@ -11,7 +13,7 @@ pub(super) fn for_loop(
     preceding: &[Node],
     depth: usize,
     ctx: &Ctx<'_>,
-) -> Option<String> {
+) -> Option<Body> {
     let (cond, lhs, rhs, body) = match looped {
         Node::While {
             prefix,
@@ -41,11 +43,11 @@ pub(super) fn for_loop(
             else {
                 return None;
             };
-            let Stmt::Assign {
+            let StmtKind::Assign {
                 dest,
                 value: initial,
                 ..
-            } = init
+            } = &init.kind
             else {
                 return None;
             };
@@ -90,7 +92,7 @@ pub(super) fn for_loop(
         return None;
     };
     let mut continued;
-    let rest = if continues(rest) {
+    let rest = if continues_out(rest) {
         continued = rest.to_vec();
         if !move_continue_steps(&mut continued, step) {
             return None;
@@ -100,43 +102,27 @@ pub(super) fn for_loop(
         rest
     };
     if let crate::render::naming::roles::NamedPlace::Slot(addr) = counter
-        && !ctx.slots.contains_key(&render_expr(&addr, ctx))
+        && ctx.named_at(&addr).is_none()
     {
         return None;
     }
     let clause = |stmt: &Stmt| {
-        let text = render_stmt(stmt, ctx);
-        text.strip_suffix(';').unwrap_or(&text).to_owned()
+        crate::render::stmt::assignment(stmt, ctx).map(|assignment| assignment.clause())
     };
-    // A step of one reads as `i++` or `i += 1`'s shorter form.
-    let step_text = {
-        let text = clause(step);
-        if let Some(name) = text.strip_prefix("++") {
-            format!("{name}++")
-        } else if let Some(name) = text.strip_prefix("--") {
-            format!("{name}--")
-        } else {
-            match text.split_once(" = ") {
-                Some((name, value)) if value == format!("{name} + 1") => format!("{name}++"),
-                Some((name, value)) if value == format!("{name} - 1") => format!("{name}--"),
-                _ => match text.strip_suffix(" += 1") {
-                    Some(name) => format!("{name}++"),
-                    None => text,
-                },
-            }
-        }
+    let init = match clause(init) {
+        Some(init) => init,
+        None if render_stmt(init, ctx).is_empty() => String::new(),
+        None => return None,
     };
-    let mut output = String::new();
-    indent(depth, &mut output);
-    output.push_str(&format!(
-        "for ({}; {}; {}) {{\n",
-        clause(init),
+    let step = clause(step)?;
+    let mut output = Body::default();
+    let heading = format!(
+        "for ({init}; {}; {step}) {{\n",
         condition(*cond, lhs, rhs, ctx),
-        step_text
-    ));
+    );
+    output.line(depth, heading, None);
     render_nodes(rest, depth + 1, &mut output, ctx);
-    indent(depth, &mut output);
-    output.push_str("}\n");
+    output.line(depth, "}", None);
     Some(output)
 }
 
@@ -150,11 +136,11 @@ fn first_test(
     preceding: &[Node],
     ctx: &Ctx<'_>,
 ) -> bool {
-    let Stmt::Assign {
+    let StmtKind::Assign {
         dest,
         value: initial,
         ..
-    } = init
+    } = &init.kind
     else {
         return false;
     };
@@ -175,7 +161,12 @@ fn first_test(
     let mut assignments = Vec::new();
     for node in preceding.iter().rev() {
         match node {
-            Node::Stmt(stmt @ Stmt::Assign { .. }) => assignments.push(stmt),
+            Node::Stmt(
+                stmt @ Stmt {
+                    kind: StmtKind::Assign { .. },
+                    ..
+                },
+            ) => assignments.push(stmt),
             Node::If {
                 cond: guard,
                 lhs: a,
@@ -183,9 +174,17 @@ fn first_test(
                 then,
                 els,
                 ..
-            } if els.is_empty() && matches!(then.last(), Some(Node::Stmt(Stmt::Ret { .. }))) => {
+            } if els.is_empty()
+                && matches!(
+                    then.last(),
+                    Some(Node::Stmt(Stmt {
+                        kind: StmtKind::Ret { .. },
+                        ..
+                    }))
+                ) =>
+            {
                 for stmt in &assignments {
-                    let Stmt::Assign { dest, value, .. } = stmt else {
+                    let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                         return false;
                     };
                     if dest.width != 64 || !test_operand(value) {
@@ -297,20 +296,33 @@ fn test_operand(expr: &Expr) -> bool {
 // A continue may share the for-step only when it has the identical
 // register update immediately before it. Nested loops keep their own steps.
 fn move_continue_steps(nodes: &mut Vec<Node>, step: &Stmt) -> bool {
-    let Stmt::Assign { dest, value, .. } = step else {
+    let StmtKind::Assign { dest, value, .. } = &step.kind else {
         return false;
     };
     let mut index = 0;
     while index < nodes.len() {
         match &mut nodes[index] {
             Node::Label(_) => return false,
-            Node::Stmt(Stmt::Br { .. } | Stmt::Brif { .. } | Stmt::BrIndirect { .. }) => {
+            Node::Stmt(
+                Stmt {
+                    kind: StmtKind::Br { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Brif { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                },
+            ) => {
                 return false;
             }
             Node::Continue { .. } => {
                 if index == 0
                     || !matches!(&nodes[index - 1],
-                    Node::Stmt(Stmt::Assign { dest: other, value: updated, .. })
+                    Node::Stmt(Stmt { kind: StmtKind::Assign { dest: other, value: updated, .. }, .. })
                     if other.index == dest.index && other.width == dest.width && updated == value)
                 {
                     return false;
@@ -318,19 +330,10 @@ fn move_continue_steps(nodes: &mut Vec<Node>, step: &Stmt) -> bool {
                 nodes.remove(index - 1);
                 index -= 1;
             }
-            Node::If { then, els, .. } => {
-                if !move_continue_steps(then, step) || !move_continue_steps(els, step) {
-                    return false;
-                }
-            }
-            Node::Switch { arms, default, .. } => {
-                for (_, body) in arms {
-                    if !move_continue_steps(body, step) {
-                        return false;
-                    }
-                }
-                if let Some(body) = default
-                    && !move_continue_steps(body, step)
+            node @ (Node::If { .. } | Node::Switch { .. }) => {
+                if !node
+                    .bodies_mut()
+                    .all(|body| move_continue_steps(body, step))
                 {
                     return false;
                 }
@@ -340,18 +343,4 @@ fn move_continue_steps(nodes: &mut Vec<Node>, step: &Stmt) -> bool {
         index += 1;
     }
     true
-}
-
-/// Whether a `continue` in `nodes` goes to the loop they are the body of,
-/// rather than to one nested in it.
-fn continues(nodes: &[Node]) -> bool {
-    nodes.iter().any(|node| match node {
-        Node::Continue { .. } => true,
-        Node::If { then, els, .. } => continues(then) || continues(els),
-        Node::Switch { arms, default, .. } => {
-            arms.iter().any(|(_, body)| continues(body))
-                || default.as_ref().is_some_and(|body| continues(body))
-        }
-        _ => false,
-    })
 }

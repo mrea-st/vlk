@@ -1,13 +1,13 @@
 use super::Symbols;
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_loader::loader::{Function, Image, NameSource};
+use vlk_loader::loader::{Function, Image};
 use vlk_program::program::Program;
 use vlk_types::types::sanitize;
 
 /// A function goes by its name without the parameter list a demangled name ends in,
 /// when no other function has that name too.
 pub fn callee_names(program: &Program) -> Symbols {
-    let image = &program.image;
+    let image = program.image();
     let import_wrappers = image.isa == vlk_base::target::Isa::I386
         && matches!(
             image.format,
@@ -20,7 +20,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             .functions
             .iter()
             .filter_map(|(address, function)| {
-                (!import_wrappers && is_import_stub(function)).then_some(*address)
+                (!import_wrappers && function.is_import_stub()).then_some(*address)
             })
             .collect(),
         objc_selectors: image
@@ -29,6 +29,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             .map(|(address, name)| (*address, name.clone()))
             .collect(),
         target_format: image.byte_order().is_some().then_some(image.format),
+        library_records: vlk_prototypes::prototypes::LibraryRecords::of(image),
         library_prototypes: image
             .imports
             .values()
@@ -42,7 +43,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             .functions
             .keys()
             .filter_map(|address| {
-                vlk_analysis::analysis::go_types::runtime(image, *address)
+                vlk_analysis::analysis::go_types::runtime(program, *address)
                     .map(|prototype| (*address, prototype.params.clone()))
             })
             .collect(),
@@ -154,16 +155,12 @@ pub fn callee_names(program: &Program) -> Symbols {
 /// from its name, and the name without its parameter list.
 type Named<'image> = (u64, &'image Function, String, String);
 
-fn is_import_stub(function: &Function) -> bool {
-    function.sources.contains(&NameSource::Plt)
-}
-
 fn named_functions(image: &Image, import_wrappers: bool) -> Vec<Named<'_>> {
     let base_name = |function: &Function, name: &str, short: &str| {
         let base = sanitize(short);
-        if import_wrappers && is_import_stub(function) {
+        if import_wrappers && function.is_import_stub() {
             format!("{base}_plt")
-        } else if !is_import_stub(function)
+        } else if !function.is_import_stub()
             && vlk_prototypes::prototypes::runtime(name).is_none()
             && vlk_prototypes::prototypes::for_image(name, image).is_some()
         {
@@ -196,7 +193,7 @@ fn named_functions(image: &Image, import_wrappers: bool) -> Vec<Named<'_>> {
 fn distinct_names(named: &[Named<'_>], import_wrappers: bool) -> FxHashMap<u64, String> {
     let mut bases: FxHashMap<&str, usize> = FxHashMap::default();
     for (_, function, base, _) in named {
-        if !import_wrappers && is_import_stub(function) {
+        if !import_wrappers && function.is_import_stub() {
             continue;
         }
         *bases.entry(base.as_str()).or_default() += 1;
@@ -205,7 +202,7 @@ fn distinct_names(named: &[Named<'_>], import_wrappers: bool) -> FxHashMap<u64, 
     named
         .iter()
         .map(|(address, function, base, _)| {
-            if !import_wrappers && is_import_stub(function) {
+            if !import_wrappers && function.is_import_stub() {
                 return (*address, base.clone());
             }
             let mut name = base.clone();
@@ -259,7 +256,7 @@ fn function_returns(image: &Image) -> FxHashMap<u64, vlk_types::types::CType> {
             let Some(name) = function.name.as_deref() else {
                 return None;
             };
-            let prototype = if is_import_stub(function) {
+            let prototype = if function.is_import_stub() {
                 vlk_prototypes::prototypes::for_image(name, image)
             } else {
                 vlk_prototypes::prototypes::runtime(name)

@@ -3,7 +3,7 @@
 //! whole registers, and values used only as pointers a callee takes.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, StmtKind};
 use vlk_types::types::{CType, Precision};
 
 /// The parameter and result types the program's symbols give the functions
@@ -145,12 +145,12 @@ fn narrow_single_arguments(ir: &mut FunctionIr, prototypes: &Prototypes) {
         .filter(|index| vlk_arch::arch::vector_half(isa, *index).is_some())
         .collect();
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             target: Some(target),
             through: None,
             args: Some(args),
             ..
-        } = stmt
+        }) = &mut stmt.kind
         else {
             continue;
         };
@@ -213,16 +213,16 @@ pub fn call_pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
 }
 
 fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
-    let mut types = FxHashMap::<u16, CType>::default();
+    let mut types = std::collections::BTreeMap::<u16, CType>::new();
     let mut rejected = FxHashSet::default();
     let mut copies = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let mut accepted = FxHashSet::default();
-        if let Stmt::Assign {
+        if let StmtKind::Assign {
             dest,
             value: Expr::Reg { index, width: 64 },
             ..
-        } = stmt
+        } = &stmt.kind
             && dest.width == 64
             && vlk_ir::ir::is_temp(dest.index)
             && vlk_ir::ir::is_temp(*index)
@@ -230,12 +230,12 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
             copies.push((dest.index, *index));
             accepted.insert(*index);
         }
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             target: Some(target),
             through: None,
             args: Some(args),
             ..
-        } = stmt
+        }) = &stmt.kind
         {
             let parameters: Option<Vec<&CType>> = match ir.callee_signatures.get(target) {
                 Some(signature) => Some(signature.params.iter().map(|(_, ty)| ty).collect()),
@@ -255,16 +255,16 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
                         accepted.insert(*index);
                         pointer_constraint(&mut types, &mut rejected, *index, ty);
                     } else {
-                        vlk_ir::ir::visit::expr_reads(arg, &mut rejected);
+                        vlk_ir::ir::visit::collect_reads(arg, &mut rejected);
                     }
                 }
             }
         }
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             target: Some(target),
             through: None,
             ..
-        } = stmt
+        }) = &stmt.kind
             && let Some(output) = stmt.primary_call_output()
             && output.dest.width == 64
             && let Some(ty) = ir
@@ -276,21 +276,21 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
         {
             pointer_constraint(&mut types, &mut rejected, output.dest.index, ty);
         }
-        if let Stmt::Ret {
+        if let StmtKind::Ret {
             value: Expr::Reg { index, width: 64 },
             ..
-        } = stmt
+        } = &stmt.kind
             && ir.ret_type.is_pointer()
         {
             accepted.insert(*index);
             pointer_constraint(&mut types, &mut rejected, *index, &ir.ret_type);
         }
-        if let Stmt::Brif {
+        if let StmtKind::Brif {
             cond: vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne,
             lhs,
             rhs,
             ..
-        } = stmt
+        } = &stmt.kind
         {
             for (value, other) in [(lhs, rhs), (rhs, lhs)] {
                 // A test against null reads a pointer as well as an integer.
@@ -307,20 +307,20 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
             {
                 continue;
             }
-            vlk_ir::ir::visit::expr_reads(value, &mut rejected);
+            vlk_ir::ir::visit::collect_reads(value, &mut rejected);
         }
-        if let Stmt::Assign { dest, .. } = stmt
+        if let StmtKind::Assign { dest, .. } = &stmt.kind
             && dest.width != 64
         {
             rejected.insert(dest.index);
         }
-        if let Stmt::Assign { dest, value, .. } = stmt
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && crate::analysis::variables::base(value)
                 == Some(vlk_arch::arch::stack_pointer(ir.isa))
         {
             rejected.insert(dest.index);
         }
-        if let Stmt::Machine { outputs, .. } = stmt {
+        if let StmtKind::Machine { outputs, .. } = &stmt.kind {
             rejected.extend(outputs.iter().map(|output| output.index));
         }
         for output in stmt.call_outputs() {
@@ -362,7 +362,7 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
 }
 
 fn pointer_constraint(
-    types: &mut FxHashMap<u16, CType>,
+    types: &mut std::collections::BTreeMap<u16, CType>,
     rejected: &mut FxHashSet<u16>,
     index: u16,
     ty: &CType,

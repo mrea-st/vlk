@@ -14,7 +14,7 @@ mod tests;
 pub use accesses::{
     FrameAccess, frame_accesses, frame_after, frame_operands, offset_local, stack_arguments,
 };
-use buffers::{buffer_extents, indexed_end, indexed_start, lowest_frame};
+use buffers::{Slots, buffer_extents, lowest_frame};
 pub use debug::candidates;
 
 use std::collections::BTreeMap;
@@ -23,10 +23,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::stack_pointer;
 use vlk_ir::ir::{ArgumentReach, Expr, FrameObjects, FunctionIr, Stmt};
 use vlk_types::types::CType;
-
-/// How far above a buffer's start another indexed place still counts as
-/// inside it.
-pub const BUFFER_REACH: i64 = 16;
 
 /// A frame object: its first slot, the widest access there, the bytes it
 /// spans when more than one access's, and whether a load reads it signed.
@@ -105,6 +101,8 @@ pub fn layout(
     let sp = stack_pointer(ir.isa);
     let frames_ref = &frames;
     let (accesses, elements) = frame_accesses(ir, sp, frames_ref);
+    let slots = Slots::of(&accesses, &ir.saved_slots);
+    let spills = crate::passes::memory::spill_range(ir);
     let mut slot_names: FxHashMap<i64, Object> = FxHashMap::default();
     // The slots some load extends with zeros below 32 bits, or takes as a
     // buffer, and those some load extends with its sign.
@@ -114,11 +112,7 @@ pub fn layout(
         let Some(slot) = slot else {
             continue;
         };
-        if !crate::passes::memory::private_slot(
-            *slot,
-            *width,
-            crate::passes::memory::spill_range(ir),
-        ) {
+        if !crate::passes::memory::private_slot(*slot, *width, spills) {
             continue;
         }
         slot_names.entry(*slot).or_insert(Object {
@@ -148,7 +142,7 @@ pub fn layout(
     };
     let (extents, reaches) = origins
         .as_deref()
-        .map(|entries| buffer_extents(ir, entries, call_names, &accesses))
+        .map(|entries| buffer_extents(ir, entries, call_names, &slots))
         .unwrap_or_default();
     let indexed_extents = indexed::extents(ir, sp);
     let buffers: rustc_hash::FxHashSet<i64> = accesses
@@ -164,22 +158,12 @@ pub fn layout(
         .filter_map(|(slot, ..)| *slot)
         .collect();
     // A leaf function may use the bytes below the stack pointer, too.
-    let bottom = accesses.iter().filter_map(|(slot, ..)| *slot).fold(
-        lowest_frame(ir, frames_ref, sp).min(ir.frame_bottom),
-        i64::min,
-    );
+    let bottom = lowest_frame(ir, frames_ref, sp)
+        .min(ir.frame_bottom)
+        .min(slots.lowest().unwrap_or(0));
     let mut merged_ranges: Vec<(i64, i64)> = objects.to_vec();
     if let Some(entries) = &origins {
-        let end_of = |slot| {
-            indexed_end(
-                slot,
-                None,
-                &accesses,
-                &buffers,
-                &Default::default(),
-                &ir.saved_slots,
-            )
-        };
+        let end_of = |slot| slots.end(slot, None, false);
         merged_ranges.extend(kept::ranges(ir, entries, &end_of).into_iter().filter(
             |(start, end)| {
                 // A slot reached only as it is accessed by name is no wider for it.
@@ -223,7 +207,7 @@ pub fn layout(
     }
     // Where the function's own storage ends: on MIPS it takes in the
     // bytes the caller keeps for the arguments in registers.
-    let top = match crate::passes::memory::spill_range(ir) {
+    let top = match spills {
         Some((0, end)) if ir.isa == vlk_base::target::Isa::Mips32 => end,
         _ => 0,
     };
@@ -236,22 +220,8 @@ pub fn layout(
         // top of the frame; in a variadic function it may be the end of the register
         // save area, which reaches below it instead.
         let next = match signed {
-            Some(false) => indexed_end(
-                *slot,
-                elements.get(slot).copied().flatten(),
-                &accesses,
-                &buffers,
-                &indexed,
-                &ir.saved_slots,
-            ),
-            _ if !ir.variadic => indexed_end(
-                *slot,
-                None,
-                &accesses,
-                &buffers,
-                &Default::default(),
-                &ir.saved_slots,
-            ),
+            Some(false) => slots.end(*slot, elements.get(slot).copied().flatten(), true),
+            _ if !ir.variadic => slots.end(*slot, None, false),
             _ => slot_names
                 .keys()
                 .copied()
@@ -264,14 +234,7 @@ pub fn layout(
             .filter(|(start, _)| **start >= *slot && (**start < next || **start == *slot))
             .map(|(_, end)| *end)
             .max();
-        let end =
-            if vlk_arch::arch::pointer_bytes(ir.isa) == 4 && proven.is_none() && signed.is_none() {
-                // An escaping pointer can advance across other local objects.
-                merged_ranges.push((bottom, top));
-                top
-            } else {
-                proven.unwrap_or(next)
-            };
+        let end = proven.unwrap_or(next);
         let end = end.max(indexed_extents.get(slot).copied().unwrap_or(end));
         if let Some(size) = end.checked_sub(*slot)
             && size >= i64::from(slot_names[slot].width)
@@ -284,16 +247,7 @@ pub fn layout(
         // An index may be negative too: it reaches down to the bytes below
         // as far as it reaches up.
         if *signed == Some(false)
-            && let Some(start) = indexed_start(
-                *slot,
-                elements.get(slot).copied().flatten(),
-                &accesses,
-                &buffers,
-                &indexed,
-                &ir.saved_slots,
-                bottom,
-            )
-            && start < *slot
+            && let Some(start) = slots.start(*slot, elements.get(slot).copied().flatten(), bottom)
         {
             merged_ranges.push((start, end.max(slot.saturating_add(1))));
         }
@@ -326,12 +280,8 @@ pub fn layout(
 pub fn scalar_storage_size(ty: &CType, isa: vlk_base::target::Isa) -> Option<u8> {
     if ty.is_pointer() {
         Some(vlk_arch::arch::pointer_bytes(isa))
-    } else if ty.is_sse_float() {
-        Some(if ty.to_string().contains("double") {
-            8
-        } else {
-            4
-        })
+    } else if let Some(precision) = ty.precision() {
+        Some(precision.bits() / 8)
     } else {
         ty.integer()
             .and_then(|(bits, _)| matches!(bits, 8 | 16 | 32 | 64).then_some((bits / 8) as u8))
@@ -359,53 +309,25 @@ fn merge_overlapping_slots(
     }
     let mut ordered: Vec<_> = slot_names.keys().copied().collect();
     ordered.sort_unstable();
-    let mut outer: Option<i64> = None;
-    for slot in ordered {
-        if let Some(start) = outer {
-            let end = start.saturating_add(
-                slot_names[&start]
-                    .size
-                    .max(i64::from(slot_names[&start].width)),
-            );
-            if slot < end {
-                let next_end = slot.saturating_add(
-                    slot_names[&slot]
-                        .size
-                        .max(i64::from(slot_names[&slot].width)),
-                );
-                if (next_end > end || slot_names[&start].size > 0 || slot_names[&slot].size > 0)
-                    && let Some(local) = slot_names.get_mut(&start)
-                {
-                    local.size = end.max(next_end).saturating_sub(start);
-                }
-                continue;
-            }
-        }
-        outer = Some(slot);
-    }
     // A slot that lies within a wider local is part of it: as a local of its
     // own, the wider one would not see what is written there.
-    let within: FxHashMap<i64, i64> = slot_names
-        .keys()
-        .filter_map(|inner| {
-            let end = inner.saturating_add(
-                slot_names[inner]
-                    .size
-                    .max(i64::from(slot_names[inner].width)),
-            );
-            slot_names
-                .values()
-                .filter(|outer| {
-                    outer.slot < *inner
-                        && end
-                            <= outer
-                                .slot
-                                .saturating_add(outer.size.max(i64::from(outer.width)))
-                })
-                .map(|outer| outer.slot)
-                .min()
-                .map(|outer| (*inner, outer))
-        })
-        .collect();
+    let mut within = FxHashMap::default();
+    let mut outer: Option<(i64, i64)> = None;
+    for slot in ordered {
+        let object = &slot_names[&slot];
+        let size = object.size;
+        let end = slot.saturating_add(size.max(i64::from(object.width)));
+        match &mut outer {
+            Some((start, outer_end)) if slot < *outer_end => {
+                let local = slot_names.get_mut(start).expect("an object");
+                if end > *outer_end || local.size > 0 || size > 0 {
+                    *outer_end = end.max(*outer_end);
+                    local.size = outer_end.saturating_sub(*start);
+                }
+                within.insert(slot, *start);
+            }
+            _ => outer = Some((slot, end)),
+        }
+    }
     within
 }

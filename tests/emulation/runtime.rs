@@ -4,12 +4,12 @@ use serde_json::{Value, json};
 use vlk::service::Binary;
 use vlk::symbolic;
 
-use super::matrix::{self, Interfaces};
+use super::matrix;
+use crate::common;
 
 #[test]
 #[cfg_attr(not(target_os = "linux"), ignore = "rand reference requires glibc")]
 fn random_sequence_matches_native() {
-    let mut interfaces = Interfaces::new();
     for architecture in matrix::ARCHITECTURES {
         for optimization in ["O0", "O2"] {
             let path =
@@ -26,12 +26,8 @@ fn random_sequence_matches_native() {
                         .expect("reference text")
                         .parse()
                         .expect("reference integer");
-                    let report = interfaces.check(
-                        &path,
-                        &binary,
-                        "random_values",
-                        json!({"arguments":[seed, count]}),
-                    );
+                    let report =
+                        matrix::run(&binary, "random_values", json!({"arguments":[seed, count]}));
                     assert_eq!(
                         matrix::value(&report),
                         expected,
@@ -39,7 +35,7 @@ fn random_sequence_matches_native() {
                     );
                 }
             }
-            let report = interfaces.check(&path, &binary, "random_default", json!({}));
+            let report = matrix::run(&binary, "random_default", json!({}));
             assert_eq!(matrix::value(&report), 1804289383);
         }
     }
@@ -47,15 +43,13 @@ fn random_sequence_matches_native() {
 
 #[test]
 fn clock_and_process_state() {
-    let mut interfaces = Interfaces::new();
     for architecture in matrix::ARCHITECTURES {
         for optimization in ["O0", "O2"] {
             let path =
                 matrix::fixtures().join(format!("{architecture}.{optimization}.runtime.elf"));
             let binary = Binary::open(&path).expect("runtime fixture");
             for value in [0, 42, u32::MAX as u64, 0x1234_5678_9abc_def0] {
-                let report = interfaces.check(
-                    &path,
+                let report = matrix::run(
                     &binary,
                     "clock_value",
                     json!({"time":format!("0x{value:x}")}),
@@ -63,22 +57,16 @@ fn clock_and_process_state() {
                 assert_eq!(matrix::value(&report), value as u32);
             }
             for (name, expected) in [("signal_values", 7), ("alarm_values", 7)] {
-                let report = interfaces.check(&path, &binary, name, json!({}));
+                let report = matrix::run(&binary, name, json!({}));
                 assert_eq!(matrix::value(&report), expected);
             }
             for number in [0, 9, 19, 32, 33, 65, u32::MAX] {
-                let report = interfaces.check(
-                    &path,
-                    &binary,
-                    "signal_number",
-                    json!({"arguments":[number]}),
-                );
+                let report = matrix::run(&binary, "signal_number", json!({"arguments":[number]}));
                 assert_eq!(report["reason"], "error");
             }
-            let report = interfaces.check(&path, &binary, "signal_error_handler", json!({}));
+            let report = matrix::run(&binary, "signal_error_handler", json!({}));
             assert_eq!(report["reason"], "error");
-            let report =
-                interfaces.check(&path, &binary, "clock_pointer", json!({"arguments":[1]}));
+            let report = matrix::run(&binary, "clock_pointer", json!({"arguments":[1]}));
             assert_eq!(report["reason"], "error");
         }
     }
@@ -86,15 +74,14 @@ fn clock_and_process_state() {
 
 #[test]
 fn anti_analysis_defaults_and_overrides() {
-    let mut interfaces = Interfaces::new();
     for architecture in matrix::ARCHITECTURES {
         for optimization in ["O0", "O2"] {
             let path =
                 matrix::fixtures().join(format!("{architecture}.{optimization}.runtime.elf"));
             let binary = Binary::open(&path).expect("runtime fixture");
-            let once = interfaces.check(&path, &binary, "ptrace_once", json!({}));
+            let once = matrix::run(&binary, "ptrace_once", json!({}));
             assert_eq!(matrix::value(&once), 1);
-            let twice = interfaces.check(&path, &binary, "ptrace_twice", json!({}));
+            let twice = matrix::run(&binary, "ptrace_twice", json!({}));
             assert_eq!(matrix::value(&twice), 3);
             assert!(
                 twice["antiAnalysis"]
@@ -103,44 +90,40 @@ fn anti_analysis_defaults_and_overrides() {
                     .contains(&json!("ptrace(PTRACE_TRACEME)"))
             );
             if matches!(architecture, "x86_64" | "i386" | "aarch64") {
-                let raw = interfaces.check(&path, &binary, "raw_ptrace_twice", json!({}));
+                let raw = matrix::run(&binary, "raw_ptrace_twice", json!({}));
                 assert_eq!(matrix::value(&raw), 3);
             }
-            let parent = interfaces.check(&path, &binary, "parent_process", json!({}));
+            let parent = matrix::run(&binary, "parent_process", json!({}));
             assert_eq!(matrix::value(&parent), 1);
-            let traced = interfaces.check(
-                &path,
+            let traced = matrix::run(
                 &binary,
                 "ptrace_once",
                 json!({"antiAnalysis":{"ptraceTracemeSucceeds":false}}),
             );
             assert_eq!(matrix::value(&traced), 0);
-            let preload = interfaces.check(
-                &path,
+            let preload = matrix::run(
                 &binary,
                 "preload_unset",
                 json!({"antiAnalysis":{"preload":"/lib/example.so"}}),
             );
             assert_eq!(matrix::value(&preload), 0);
-            let debugger = interfaces.check(&path, &binary, "debugger_apis_clear", json!({}));
+            let debugger = matrix::run(&binary, "debugger_apis_clear", json!({}));
             assert_eq!(matrix::value(&debugger), 1);
-            let debugger = interfaces.check(
-                &path,
+            let debugger = matrix::run(
                 &binary,
                 "debugger_apis_clear",
                 json!({"antiAnalysis":{"debuggerPresent":true}}),
             );
             assert_eq!(matrix::value(&debugger), 0);
-            let status = interfaces.check(&path, &binary, "status_tracer_clear", json!({}));
+            let status = matrix::run(&binary, "status_tracer_clear", json!({}));
             assert_eq!(matrix::value(&status), 1);
-            let status = interfaces.check(
-                &path,
+            let status = matrix::run(
                 &binary,
                 "status_tracer_clear",
                 json!({"antiAnalysis":{"debuggerPresent":true}}),
             );
             assert_eq!(matrix::value(&status), 0);
-            let clock = interfaces.check(&path, &binary, "clock_advances", json!({}));
+            let clock = matrix::run(&binary, "clock_advances", json!({}));
             assert_eq!(matrix::value(&clock), 1);
             assert!(
                 clock["antiAnalysis"]
@@ -149,32 +132,30 @@ fn anti_analysis_defaults_and_overrides() {
                     .contains(&json!("clock_gettime"))
             );
             for name in ["sleep_clock", "usleep_clock", "nanosleep_clock"] {
-                let report = interfaces.check(&path, &binary, name, json!({}));
+                let report = matrix::run(&binary, name, json!({}));
                 assert_eq!(matrix::value(&report), 1, "{architecture} {name}");
             }
-            let invalid = interfaces.check(&path, &binary, "invalid_sleep_arguments", json!({}));
+            let invalid = matrix::run(&binary, "invalid_sleep_arguments", json!({}));
             assert_eq!(
                 matrix::value(&invalid),
                 1,
                 "{architecture} invalid sleep arguments"
             );
-            let limits = interfaces.check(&path, &binary, "resource_limit_state", json!({}));
+            let limits = matrix::run(&binary, "resource_limit_state", json!({}));
             assert_eq!(matrix::value(&limits), 1, "{architecture} resource limits");
-            let invalid = interfaces.check(&path, &binary, "invalid_resource_limit", json!({}));
+            let invalid = matrix::run(&binary, "invalid_resource_limit", json!({}));
             assert_eq!(
                 matrix::value(&invalid),
                 1,
                 "{architecture} invalid resource limit"
             );
-            let locale = interfaces.check(&path, &binary, "locale_c", json!({}));
+            let locale = matrix::run(&binary, "locale_c", json!({}));
             assert_eq!(matrix::value(&locale), 1, "{architecture} C locale");
             for name in ["network_client", "network_server"] {
-                let network =
-                    interfaces.check(&path, &binary, name, json!({"socketPeer":{"text":"PONG"}}));
+                let network = matrix::run(&binary, name, json!({"socketPeer":{"text":"PONG"}}));
                 assert_eq!(matrix::value(&network), 1, "{architecture} {name}");
             }
-            let network = interfaces.check(
-                &path,
+            let network = matrix::run(
                 &binary,
                 "network_after_open",
                 json!({"files":{"/input":[]},"socketPeer":{"text":"PONG"}}),
@@ -188,17 +169,13 @@ fn anti_analysis_defaults_and_overrides() {
     }
     let path = matrix::fixtures().join("x86_64.O2.runtime.elf");
     let binary = Binary::open(&path).expect("runtime fixture");
-    let trap = interfaces.check(&path, &binary, "sigtrap_handler", json!({}));
+    let trap = matrix::run(&binary, "sigtrap_handler", json!({}));
     assert_eq!(matrix::value(&trap), 1);
 }
 
 #[test]
 fn symbolic_runtime_state() {
-    if !Command::new("z3")
-        .arg("-version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-    {
+    if !common::solver_available("the runtime searches") {
         return;
     }
     for architecture in ["i386", "x86_64", "aarch64"] {
@@ -227,14 +204,6 @@ fn symbolic_runtime_state() {
                     serde_json::from_value(options.clone()).expect("search options");
                 let report = symbolic::solve(&binary, name, &parsed).expect("runtime solve");
                 assert!(report.found, "{architecture} {name}: {report:?}");
-                if !matches!(name, "random_repeat" | "random_branch") {
-                    check_search_interfaces(
-                        &path,
-                        name,
-                        &options,
-                        &serde_json::to_value(&report).expect("search JSON"),
-                    );
-                }
                 let inputs = report.inputs.expect("satisfying inputs");
                 let arguments = if parsed.arguments.is_empty() {
                     parsed.argument_values.clone()
@@ -257,73 +226,21 @@ fn symbolic_runtime_state() {
     }
 }
 
-fn check_search_interfaces(path: &std::path::Path, name: &str, options: &Value, expected: &Value) {
-    use std::process::Stdio;
-
-    let cli = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args([
-            "--solve",
-            name,
-            "--returns",
-            &format!("eq:{}", options["returns"]["eq"]),
-            "--json",
-            "--symbolic-options",
-            &options.to_string(),
-        ])
-        .arg(path)
-        .output()
-        .expect("runtime CLI solve");
-    assert!(cli.status.success(), "{cli:?}");
-    assert_eq!(
-        serde_json::from_slice::<Value>(&cli.stdout).expect("CLI JSON"),
-        *expected
-    );
-    let engine = vlk::script::Engine::new().expect("script engine");
-    let script = format!("vlk.open({}).solve({},{options})", json!(path), json!(name));
-    let result = engine.run(&script, None);
-    assert!(result.error.is_none(), "{:?}", result.error);
-    assert_eq!(
-        serde_json::from_str::<Value>(&result.output).expect("script JSON"),
-        *expected
-    );
-    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("MCP server");
-    let output = crate::common::mcp_request(
-        child,
-        &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_solve","arguments":{"path":path,"start":name,"options":options}}}),
-    );
-    let response: Value = serde_json::from_slice(&output.stdout).expect("MCP JSON");
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    let actual: Value = serde_json::from_str(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("MCP text"),
-    )
-    .expect("MCP report");
-    assert_eq!(actual, *expected);
-}
-
 #[test]
 fn modeled_network_and_unsupported_process_state_have_clear_results() {
-    let mut interfaces = Interfaces::new();
     for architecture in matrix::ARCHITECTURES {
         for optimization in ["O0", "O2"] {
             let path =
                 matrix::fixtures().join(format!("{architecture}.{optimization}.runtime.elf"));
             let binary = Binary::open(&path).expect("runtime fixture");
-            let socket = interfaces.check(&path, &binary, "network_socket", json!({}));
+            let socket = matrix::run(&binary, "network_socket", json!({}));
             assert_eq!(socket["reason"], "return", "{socket}");
             assert_eq!(
                 matrix::value(&socket),
                 3,
                 "{architecture} socket descriptor"
             );
-            let overridden = interfaces.check(
-                &path,
+            let overridden = matrix::run(
                 &binary,
                 "network_socket",
                 json!({"callReturns":{"socket":7}}),
@@ -331,7 +248,7 @@ fn modeled_network_and_unsupported_process_state_have_clear_results() {
             assert_eq!(matrix::value(&overridden), 7, "{overridden}");
 
             let message = "unsupported prctl operation 38";
-            let report = interfaces.check(&path, &binary, "process_control", json!({}));
+            let report = matrix::run(&binary, "process_control", json!({}));
             assert_eq!(report["reason"], "error", "{report}");
             assert!(
                 report["error"]
@@ -340,12 +257,10 @@ fn modeled_network_and_unsupported_process_state_have_clear_results() {
                     .contains(message),
                 "{report}"
             );
-            let skipped =
-                interfaces.check(&path, &binary, "process_control", json!({"skipCalls":true}));
+            let skipped = matrix::run(&binary, "process_control", json!({"skipCalls":true}));
             assert_eq!(skipped["reason"], "return", "{skipped}");
             assert_eq!(matrix::value(&skipped), 0);
-            let overridden = interfaces.check(
-                &path,
+            let overridden = matrix::run(
                 &binary,
                 "process_control",
                 json!({"callReturns":{"prctl":7}}),

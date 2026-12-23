@@ -3,7 +3,7 @@ use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, SectionId, Unit};
 use crate::loader::Image;
 use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::calls::{FunctionSource, TypeSource};
-use vlk_types::types::{AbiIssue, AbiProfile, CType, Definition, Member};
+use vlk_types::types::{Abi, AbiIssue, CType, Definition, Member};
 
 mod aggregates;
 mod globals;
@@ -50,7 +50,8 @@ pub struct FunctionTypes {
     pub definitions: Vec<Definition>,
     pub param_layouts: Vec<Result<TypeLayout, AbiIssue>>,
     pub ret_layout: Result<Option<TypeLayout>, AbiIssue>,
-    pub abi_profile: Result<AbiProfile, AbiIssue>,
+    /// The convention the function follows, where its values have places.
+    pub abi: Result<Abi, AbiIssue>,
     #[cfg_attr(
         not(test),
         allow(
@@ -546,8 +547,9 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             Some(AttributeValue::UnitRef(offset)) => layout::read(&unit, offset, 16).map(Some),
             _ => Err(AbiIssue::UnknownLayout),
         };
-        let abi_profile = vlk_types::types::abi::profile(image.isa, image.format)
-            .and_then(|profile| layout::function_profile(&unit, entry).map(|()| profile));
+        let abi = image
+            .platform_abi()
+            .and_then(|abi| layout::plain_function(&unit, entry).map(|()| abi));
         // A subprogram without a type returns nothing.
         let ret = match ty {
             None if ret_unknown => None,
@@ -649,7 +651,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             continue;
         }
         let definitions = if details == TypeDetails::Complete {
-            definitions(&dwarf, &unit, abi_profile.ok())
+            definitions(&dwarf, &unit, abi.ok())
         } else {
             Vec::new()
         };
@@ -678,7 +680,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             definitions,
             param_layouts,
             ret_layout,
-            abi_profile,
+            abi,
             source: FunctionSource {
                 function,
                 parameters,

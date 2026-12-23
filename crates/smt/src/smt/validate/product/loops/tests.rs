@@ -29,11 +29,7 @@ fn steps_are_constant_additions_kept_to_the_width() {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: vlk_ir::ir::RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value)
 }
 
 fn plus(index: u16, constant: u64) -> Expr {
@@ -57,24 +53,20 @@ fn counted(entry: Vec<Stmt>) -> Vec<Block> {
             stmts: vec![
                 assign(1, plus(1, 1)),
                 assign(2, plus(2, 4)),
-                Stmt::Brif {
+                Stmt {
                     at: None,
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(1, 64),
-                    rhs: Expr::reg(6, 64),
-                    target: 0x10,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Ne,
+                        lhs: Expr::reg(1, 64),
+                        rhs: Expr::reg(6, 64),
+                        target: 0x10,
+                    },
                 },
             ],
         },
         Block {
             start: 0x20,
-            stmts: vec![
-                assign(1, Expr::Const(7)),
-                Stmt::Ret {
-                    at: None,
-                    value: Expr::reg(1, 64),
-                },
-            ],
+            stmts: vec![assign(1, Expr::Const(7)), Stmt::ret(Expr::reg(1, 64))],
         },
     ]
 }
@@ -102,12 +94,14 @@ fn a_stepped_value_starts_with_what_the_path_into_the_loop_assigns() {
 #[test]
 fn a_loop_entered_from_two_places_has_no_one_start() {
     let mut blocks = counted(vec![assign(1, Expr::Const(0))]);
-    blocks[0].stmts.push(Stmt::Brif {
+    blocks[0].stmts.push(Stmt {
         at: None,
-        cond: Cond::Eq,
-        lhs: Expr::reg(5, 64),
-        rhs: Expr::Const(0),
-        target: 0x30,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: Expr::reg(5, 64),
+            rhs: Expr::Const(0),
+            target: 0x30,
+        },
     });
     blocks.insert(
         1,
@@ -118,10 +112,7 @@ fn a_loop_entered_from_two_places_has_no_one_start() {
     );
     blocks.push(Block {
         start: 0x30,
-        stmts: vec![Stmt::Br {
-            at: None,
-            target: Some(0x10),
-        }],
+        stmts: vec![Stmt::branch(0x10)],
     });
     let body = BTreeSet::from([2]);
     assert_eq!(
@@ -148,12 +139,14 @@ fn stepped_values_are_related_from_their_starts() {
 fn a_loop_inside_another_is_its_own() {
     // An outer loop at 0 whose pass runs the inner loop at 0x10 and goes back from
     // 0x20; past it, a return at 0x30.
-    let branch = |target: u64| Stmt::Brif {
+    let branch = |target: u64| Stmt {
         at: None,
-        cond: Cond::Ne,
-        lhs: Expr::reg(1, 64),
-        rhs: Expr::Const(0),
-        target,
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            lhs: Expr::reg(1, 64),
+            rhs: Expr::Const(0),
+            target,
+        },
     };
     let blocks = vec![
         Block {
@@ -170,10 +163,7 @@ fn a_loop_inside_another_is_its_own() {
         },
         Block {
             start: 0x30,
-            stmts: vec![Stmt::Ret {
-                at: None,
-                value: Expr::reg(2, 64),
-            }],
+            stmts: vec![Stmt::ret(Expr::reg(2, 64))],
         },
     ];
     assert_eq!(

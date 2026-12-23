@@ -1,0 +1,123 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
+
+use super::memo::{Memo, whole};
+use super::{Lifts, ParameterKinds, Summary, pairs32};
+
+/// What is derived from an image, each part on first use. The parts that are not saved
+/// are cheap to find again, or are needed only while a whole image is analyzed.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Facts {
+    pub summaries: Memo<u64, Summary>,
+    pub parameter_kinds: Memo<u64, Kinds>,
+    /// The direct calls and jumps the code makes, by target: the address of
+    /// each instruction.
+    #[serde(with = "whole")]
+    pub branches_to: OnceLock<FxHashMap<u64, Vec<u64>>>,
+    /// The functions `branches_to` lies in for each target.
+    #[serde(skip)]
+    pub callers: Memo<u64, Arc<[u64]>>,
+    /// The addresses the code computes relative to the program counter, as
+    /// where a table begins.
+    #[serde(with = "whole")]
+    pub addressed: OnceLock<FxHashSet<u64>>,
+    /// The functions some caller reads the float return register after,
+    /// before anything else writes it.
+    #[serde(skip)]
+    pub float_readers: OnceLock<FxHashSet<u64>>,
+    /// Whether some caller reads what the function returns.
+    pub result_reads: Memo<u64, bool>,
+    /// How many integer results past the first the callers of each Go
+    /// function read, for each number of callers in a row that may pass
+    /// the results on by returning them.
+    pub further_results: Memo<(u64, u8), usize>,
+    /// How many result registers each function sets on every path to its
+    /// returns, by its own code and what its callees return; none where its
+    /// code does not tell.
+    #[serde(skip)]
+    pub results_set: Memo<u64, Option<usize>>,
+    /// The declaration of each function called that is declared to return a
+    /// value of several words, with where its convention places each word.
+    #[serde(skip)]
+    pub composite_results: Memo<u64, Option<Arc<vlk_types::types::DeclaredSignature>>>,
+    #[serde(skip)]
+    pub lifts: Lifts,
+    pub word_pairs: pairs32::Cache,
+    /// The table each function leaves at the start of the object its first
+    /// argument points to, as a constructor does.
+    #[serde(skip)]
+    pub installs: Memo<u64, Option<u64>>,
+    #[serde(with = "whole")]
+    pub import_arguments: OnceLock<ImportArguments>,
+    /// Go functions called through the assembly ABI.
+    #[serde(with = "whole")]
+    pub go_assembly: OnceLock<FxHashSet<u64>>,
+    #[serde(skip)]
+    pub i386: I386,
+    pub virtual_tables: VirtualTables,
+}
+
+/// What tells the conventions of i386 functions.
+#[derive(Debug, Default)]
+pub struct I386 {
+    /// By address and size; none where the code cannot be read.
+    pub scans: Memo<(u64, u64), Option<I386Scan>>,
+    /// The functions that take their first argument in eax.
+    pub register_callees: OnceLock<FxHashSet<u64>>,
+    /// The registers debug information has the parameters in on entry.
+    pub declared_registers: OnceLock<FxHashMap<u64, u32>>,
+}
+
+/// What the code of an i386 function shows of its convention.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct I386Scan {
+    /// The bytes of ecx, in the low four bits, and of edx it reads before
+    /// writing them.
+    pub inputs: u8,
+    /// The bytes its returns pop, when they all agree.
+    pub cleanup: Option<u16>,
+}
+
+/// The C++ virtual tables.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct VirtualTables {
+    /// The address points of the tables.
+    #[serde(with = "whole")]
+    pub points: OnceLock<BTreeSet<u64>>,
+    /// The functions each slot holds in the tables, the smallest first.
+    #[serde(skip)]
+    pub slots: Memo<u64, Arc<[u64]>>,
+}
+
+/// The parameter kinds of a function, found with its summary where that takes no more
+/// work.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Kinds {
+    Known(ParameterKinds),
+    /// Left until something asks: the call targets the summary was computed without a
+    /// summary of.
+    Unknown(Vec<u64>),
+}
+
+/// What the calls of the imports that nothing declares show, by the address of the
+/// import's linkage stub or else of the slot that holds its address.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ImportArguments {
+    /// The arguments each import takes, and its result.
+    pub shown: BTreeMap<u64, Summary>,
+    /// The calls, by address, whose next argument register may be one more argument.
+    pub undecided: BTreeMap<u64, Undecided>,
+}
+
+/// A call that may pass more than it is known to.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undecided {
+    pub known: usize,
+    /// The argument registers after the known ones that still hold parameters of the
+    /// calling function.
+    pub handed: Vec<u16>,
+}

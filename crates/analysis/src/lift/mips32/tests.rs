@@ -4,7 +4,7 @@ use super::{decode, function_starts, text};
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::CallKind;
 
@@ -123,7 +123,7 @@ fn the_halves_of_an_unaligned_word_are_one_access_unless_something_comes_between
             !ir.blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
+                .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })),
             "{name}\n{}",
             ir.render()
         );
@@ -166,8 +166,8 @@ fn constant_assigned(ir: &FunctionIr, register: u16) -> Option<u64> {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, value, .. } if dest.index == register => Some(value),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if dest.index == register => Some(value),
             _ => None,
         })
         .next_back();
@@ -242,12 +242,12 @@ fn a_jump_through_t9_is_a_call_that_does_not_return() {
         ir.blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .find_map(|stmt| match stmt {
-                Stmt::Call {
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Call(Call {
                     kind: CallKind::Tail,
                     target,
                     ..
-                } => Some(*target),
+                }) => Some(*target),
                 _ => None,
             })
     };
@@ -266,7 +266,7 @@ fn a_jump_through_t9_is_a_call_that_does_not_return() {
         ir.blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::BrIndirect { .. })),
+            .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. })),
         "{}",
         ir.render()
     );
@@ -530,7 +530,7 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
     let arguments = |floats: usize| {
         let mut program =
             vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, code(&words)));
-        program.image.functions.insert(
+        program.image_mut().functions.insert(
             0x1010,
             vlk_loader::loader::Function {
                 addr: 0x1010,
@@ -544,7 +544,7 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
         );
         // The callee reads a0 and a3 of its four registers.
         let blocks =
-            crate::lift::lift_shared(&program, 0x1000, 0x10, &|_| vlk_loader::loader::Summary {
+            crate::lift::lift_shared(&program, 0x1000, 0x10, &|_| vlk_program::program::Summary {
                 arity: Some(4),
                 floats: Some(floats),
                 inputs: Some([2u16, 5].into_iter().collect()),
@@ -554,12 +554,12 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
         blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .find_map(|stmt| match stmt {
-                Stmt::Call {
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Call(Call {
                     target: Some(0x1010),
                     args: Some(args),
                     ..
-                } => Some(args.clone()),
+                }) => Some(args.clone()),
                 _ => None,
             })
             .unwrap()
@@ -586,7 +586,7 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
 fn format_call(words: &[u32], size: u64) -> Option<(CallKind, usize)> {
     let mut program =
         vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, code(words)));
-    program.image.functions.insert(
+    program.image_mut().functions.insert(
         0x1040,
         vlk_loader::loader::Function {
             addr: 0x1040,
@@ -599,7 +599,7 @@ fn format_call(words: &[u32], size: u64) -> Option<(CallKind, usize)> {
         },
     );
     let blocks =
-        crate::lift::lift_shared(&program, 0x1000, size, &|_| vlk_loader::loader::Summary {
+        crate::lift::lift_shared(&program, 0x1000, size, &|_| vlk_program::program::Summary {
             arity: Some(4),
             further_from: 1,
             ..Default::default()
@@ -608,13 +608,13 @@ fn format_call(words: &[u32], size: u64) -> Option<(CallKind, usize)> {
     blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .find_map(|stmt| match stmt {
-            Stmt::Call {
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call {
                 kind,
                 target: Some(0x1040),
                 args: Some(args),
                 ..
-            } => Some((*kind, args.len())),
+            }) => Some((*kind, args.len())),
             _ => None,
         })
 }
@@ -658,7 +658,7 @@ fn a_call_whose_address_is_set_across_a_block_start_names_its_callee() {
         let size = bytes.len() as u64;
         let mut program =
             vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, bytes));
-        program.image.functions.insert(
+        program.image_mut().functions.insert(
             0x1028,
             vlk_loader::loader::Function {
                 addr: 0x1028,
@@ -671,7 +671,7 @@ fn a_call_whose_address_is_set_across_a_block_start_names_its_callee() {
             },
         );
         let blocks =
-            crate::lift::lift_shared(&program, 0x1000, size, &|_| vlk_loader::loader::Summary {
+            crate::lift::lift_shared(&program, 0x1000, size, &|_| vlk_program::program::Summary {
                 noreturn,
                 ..Default::default()
             })
@@ -684,11 +684,11 @@ fn a_call_whose_address_is_set_across_a_block_start_names_its_callee() {
     let direct = |stmts: &[Stmt]| {
         stmts.iter().any(|stmt| {
             matches!(
-                stmt,
-                Stmt::Call {
+                &stmt.kind,
+                StmtKind::Call(Call {
                     target: Some(0x1028),
                     ..
-                }
+                })
             )
         })
     };
@@ -697,15 +697,21 @@ fn a_call_whose_address_is_set_across_a_block_start_names_its_callee() {
     assert!(
         returning
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Ret { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Ret { .. }))
     );
     let ending = lift(&words, true);
     assert!(direct(&ending), "{ending:?}");
     let call = ending
         .iter()
-        .position(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .expect("call");
-    assert!(matches!(ending.get(call + 1), Some(Stmt::Trap { .. })));
+    assert!(matches!(
+        ending.get(call + 1),
+        Some(Stmt {
+            kind: StmtKind::Trap,
+            ..
+        })
+    ));
     // The branch's slot gives t9 another value: lui $t9, 1
     let mut other = words;
     other[1] = 0x3c19_0001;
@@ -721,14 +727,13 @@ fn slot(offset: u64) -> Expr {
 }
 
 fn set(register: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef {
+    Stmt::assign(
+        RegRef {
             index: register,
             width: 64,
         },
         value,
-        at: None,
-    }
+    )
 }
 
 /// sp moved down by 0x40 (`Sub`) or back up (`Add`).
@@ -737,12 +742,7 @@ fn frame(op: BinOp) -> Stmt {
 }
 
 fn store(offset: u64, value: Expr, width: u8) -> Stmt {
-    Stmt::Store {
-        addr: slot(offset),
-        value,
-        width,
-        at: None,
-    }
+    Stmt::store(slot(offset), value, width)
 }
 
 /// The word in the slot at sp + 0x20, where the table address is kept.
@@ -756,21 +756,20 @@ fn kept() -> Expr {
 
 /// if (a0 == 0) goto `target`
 fn when_zero(target: u64) -> Stmt {
-    Stmt::Brif {
-        cond: Cond::Eq,
-        lhs: Expr::reg(2, 32),
-        rhs: Expr::Const(0),
-        target,
+    Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: Expr::reg(2, 32),
+            rhs: Expr::Const(0),
+            target,
+        },
     }
 }
 
 /// A jump through the table at `table`, indexed by a1.
 fn jump(table: Expr) -> Stmt {
-    Stmt::BrIndirect {
-        target: Expr::bin(BinOp::Add, table, Expr::reg(3, 32)),
-        at: None,
-    }
+    Stmt::jump(Expr::bin(BinOp::Add, table, Expr::reg(3, 32)))
 }
 
 /// Every expression in `blocks`, subexpressions included.
@@ -778,11 +777,11 @@ fn expressions(blocks: &[Block]) -> Vec<&Expr> {
     let mut pending: Vec<&Expr> = blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .flat_map(|stmt| match stmt {
-            Stmt::Assign { value, .. } => vec![value],
-            Stmt::Store { addr, value, .. } => vec![addr, value],
-            Stmt::Brif { lhs, rhs, .. } => vec![lhs, rhs],
-            Stmt::BrIndirect { target, .. } => vec![target],
+        .flat_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { value, .. } => vec![value],
+            StmtKind::Store { addr, value, .. } => vec![addr, value],
+            StmtKind::Brif { lhs, rhs, .. } => vec![lhs, rhs],
+            StmtKind::BrIndirect { target, .. } => vec![target],
             _ => Vec::new(),
         })
         .collect();
@@ -796,10 +795,7 @@ fn expressions(blocks: &[Block]) -> Vec<&Expr> {
 
 #[test]
 fn a_table_address_kept_in_a_frame_slot_is_folded_only_where_every_path_stores_it() {
-    let ret = Stmt::Ret {
-        value: Expr::reg(0, 32),
-        at: None,
-    };
+    let ret = Stmt::ret(Expr::reg(0, 32));
     // open; v0 = `table`; [sp + 0x20] = v0; if (a0 == 0) goto third;
     // second: `second`; third: v1 = [sp + 0x20]; jump through [v1 + a1]
     let kept_on_entry = |table: u64, second: Stmt| {
@@ -813,14 +809,11 @@ fn a_table_address_kept_in_a_frame_slot_is_folded_only_where_every_path_stores_i
             vec![second],
             vec![
                 set(1, kept()),
-                Stmt::BrIndirect {
-                    target: Expr::Load {
-                        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::reg(3, 32))),
-                        width: 4,
-                        signed: false,
-                    },
-                    at: None,
-                },
+                Stmt::jump(Expr::Load {
+                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::reg(3, 32))),
+                    width: 4,
+                    signed: false,
+                }),
             ],
         ]
     };
@@ -856,20 +849,11 @@ fn a_table_address_kept_in_a_frame_slot_is_folded_only_where_every_path_stores_i
             vec![frame(BinOp::Sub), first],
             vec![store(0x20, Expr::Const(0x2000), 4)],
             vec![jump(kept())],
-            vec![Stmt::Br {
-                target: Some(0x1020),
-                at: None,
-            }],
+            vec![Stmt::branch(0x1020)],
         ]
     };
-    let to_the_store = Stmt::Br {
-        target: Some(0x1010),
-        at: None,
-    };
-    let through_a1 = Stmt::BrIndirect {
-        target: Expr::reg(3, 32),
-        at: None,
-    };
+    let to_the_store = Stmt::branch(0x1010);
+    let through_a1 = Stmt::jump(Expr::reg(3, 32));
     // open; [sp + 0x20] = 0x2000; jump through [sp + 0x20];
     // case: close; last: `last`
     let closed_before = |last: Vec<Stmt>| {
@@ -1368,8 +1352,8 @@ fn a_copy_of_the_stack_pointer_addresses_the_stack_as_it_does() {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Store { addr, .. } => Some(addr),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Store { addr, .. } => Some(addr),
             _ => None,
         })
         .collect();
@@ -1409,13 +1393,8 @@ fn a_global_pointer_kept_in_the_frame_goes_only_where_nothing_else_names_the_slo
     const TABLE: u64 = 0x1_0110;
     let mut image = Image::from_code(Isa::Mips32, 0x1000, vec![0; 8]);
     image.global_pointer = Some(TABLE);
-    let value = |value| Stmt::Ret { value, at: None };
-    let passed = |offset| Stmt::Store {
-        addr: Expr::reg(4, 64),
-        value: slot(offset),
-        width: 4,
-        at: None,
-    };
+    let value = |value| Stmt::ret(value);
+    let passed = |offset| Stmt::store(Expr::reg(4, 64), slot(offset), 4);
     for (name, stored, last, gone) in [
         ("another slot passed on", TABLE, passed(0x24), true),
         ("the slot passed on", TABLE, passed(0x20), false),

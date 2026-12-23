@@ -5,7 +5,6 @@ pub(super) mod extended;
 mod memo;
 mod memory;
 pub(super) mod operation;
-pub(super) use context::ParameterRead;
 pub(crate) use context::{Ctx, Declared};
 
 use crate::render::globals::View;
@@ -30,10 +29,10 @@ use vlk_types::types::type_of;
 use rustc_hash::FxHashMap;
 
 use crate::render::int::{
-    ALL, Int, Printed, Range, ValueKind, converted, fit, value_width, wrapped,
+    ALL, Form, Int, Printed, Range, ValueKind, converted, fit, value_width, wrapped,
 };
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Cond, Expr, Operation, reg_name};
+use vlk_ir::ir::{BinOp, Cond, Expr, reg_name};
 use vlk_types::types::sanitize;
 use vlk_types::types::{CType, Member, Precision};
 
@@ -74,36 +73,6 @@ fn binding(op: BinOp) -> u8 {
     }
 }
 
-/// C binding strength; higher binds tighter.
-fn precedence(expr: &Expr) -> u8 {
-    match expr {
-        Expr::Select { .. } => 1,
-        Expr::Bin { op, .. } => binding(*op),
-        Expr::SignExtend { .. } => 12,
-        Expr::Apply { op, args } => match op {
-            Operation::FloatAdd(_) | Operation::FloatSub(_) => 10,
-            Operation::FloatMul(_) | Operation::FloatDiv(_) => 11,
-            Operation::FloatLess(_) | Operation::FloatLessEqual(_) => 8,
-            Operation::FloatEqual(_) => 7,
-            Operation::IntToFloat { .. }
-            | Operation::FloatToInt { .. }
-            | Operation::FloatConvert { .. }
-            | Operation::FloatNegate(_) => 12,
-            Operation::RoundExtended(to) => extended::rounded_precedence(*to, args),
-            Operation::Extended(op) => extended::precedence(*op),
-            Operation::FloatQuiet(_) => precedence(&args[0]),
-            _ => 13,
-        },
-        _ => 13,
-    }
-}
-
-/// Renders a child of an operator with binding strength `parent`, adding
-/// parentheses only when needed; `right` marks the right operand.
-pub(crate) fn operand(expr: &Expr, ctx: &Ctx<'_>, parent: u8, right: bool) -> String {
-    print(expr, ctx, 64).within(parent, right).text
-}
-
 pub(crate) fn render_value(value: &Expr, ctx: &Ctx<'_>) -> String {
     render_value_at(value, ctx, 64, false)
 }
@@ -118,7 +87,9 @@ pub(crate) fn render_value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: b
 /// of the recovered expression kept alongside its text.
 pub(crate) fn print_value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
     let printed = value_at(value, ctx, bits, integer);
-    if integer {
+    // Integer registers carry the floats a convention passes as bits.
+    let bits_of_float = matches!(printed.kind, ValueKind::Float(_)) && ctx.bit_values();
+    if integer || bits_of_float {
         printed.address_integer()
     } else {
         printed
@@ -126,24 +97,13 @@ pub(crate) fn print_value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bo
 }
 
 fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
-    if integer
-        && bits == 64
-        && let Some(text) = local_offset_integer(value, ctx)
-    {
-        return Printed::new(text, Int::U64, ALL, 10);
-    }
-    if let Some(text) = local_plus_offset(value, ctx) {
-        return Printed::pointer(text, 10);
-    }
-    if matches!(value, Expr::Bin { .. })
-        && let Some(name) = ctx.slots.get(&render_expr(value, ctx))
-    {
-        return Printed::pointer(format!("&{name}"), 12);
+    if let Some(address) = local_address(value, ctx, bits, integer) {
+        return address;
     }
     if matches!(value, Expr::Bin { op: BinOp::Add, .. })
         && let Some(text) = crate::render::naming::field_address(value, ctx)
     {
-        return Printed::pointer(text, 12);
+        return pointer(value, text, 12, ctx);
     }
     match value {
         Expr::Const(address) if let Some(text) = ctx.strings.get(address) => Printed::pointer(
@@ -154,6 +114,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
                     .collect::<String>()
             ),
             13,
+            Some(CType::Named("char".to_owned())),
         ),
         Expr::Const(address)
             if (ctx.symbols.data.contains_key(address)
@@ -161,7 +122,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
                 || ctx.globals.target(*address).is_some())
                 && let Some(name) = global_pointer(value, View::Unsigned(1), ctx) =>
         {
-            Printed::pointer(name, 13)
+            pointer(value, name, 13, ctx)
         }
         // Only a top-level constant becomes a function name: an immediate inside
         // arithmetic can coincidentally equal a function address.
@@ -183,7 +144,7 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         {
             let name = sanitize(name);
             ctx.taken.borrow_mut().insert(name.clone());
-            Printed::pointer(name, 13)
+            Printed::pointer(name, 13, Some(function_type(address, ctx)))
         }
         // Each arm of a choice between addresses is a value of its own.
         Expr::Select {
@@ -208,22 +169,37 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
     }
 }
 
+/// The address `value`, printed as `text`.
+pub(super) fn pointer(value: &Expr, text: String, precedence: u8, ctx: &Ctx<'_>) -> Printed {
+    Printed::pointer(
+        text,
+        precedence,
+        crate::render::naming::pointer_target(value, ctx),
+    )
+}
+
+/// The type the function at `address` is declared with. One of an unknown type
+/// is that of a function declared without parameters.
+fn function_type(address: u64, ctx: &Ctx<'_>) -> CType {
+    let signature = ctx.callee_signatures.get(&address);
+    CType::Function {
+        params: signature.map_or_else(Vec::new, |signature| {
+            signature.params.iter().map(|(_, ty)| ty.clone()).collect()
+        }),
+        ret: Box::new(signature.map_or(CType::Void, |signature| signature.ret.clone())),
+        variadic: signature.is_none_or(|signature| signature.variadic),
+        convention: vlk_types::types::Convention::Cdecl,
+    }
+}
+
 /// An operand of an operation C applies to integers only: a pointer is
 /// taken as its address, an integer.
 fn integral(expr: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed {
     integral_in(expr, ctx, bits, ConstantUse::Number)
 }
 
-/// The result of a floating-point operation is taken as its bits.
 fn integral_in(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Printed {
-    let printed = print_in(expr, ctx, bits, usage);
-    match expr {
-        Expr::Apply { op, .. } if !ctx.bit_values() => match op.result_precision() {
-            Some(precision) => float_bits(printed.text, precision),
-            None => printed.address_integer(),
-        },
-        _ => printed.address_integer(),
-    }
+    print_in(expr, ctx, bits, usage).address_integer()
 }
 
 fn shift_count(expr: &Expr, ctx: &Ctx<'_>) -> (Printed, u32) {
@@ -261,16 +237,8 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
         let width = vlk_ir::ir::semantics::operand_width(lhs, rhs);
         let mut value = integral(lhs, ctx, width);
         if !value.ty.signed && value.ty.bits == width && either_sign(&value) {
-            return Printed::new(
-                format!(
-                    "{} >> {}",
-                    value.within(9, false).text,
-                    count.within(9, true).text
-                ),
-                value.ty,
-                bits,
-                9,
-            );
+            let ty = value.ty;
+            return Printed::binary(">>", (value, count), ty, bits, 9);
         }
         if !value.ty.signed || value.ty.bits > width || value.exact < width {
             value = value.cast(width, true, width);
@@ -278,21 +246,16 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
         if maximum >= value.ty.bits {
             value = value.cast(64, true, width);
         }
-        return Printed::new(
-            if maximum == 0 {
-                value.text
-            } else {
-                format!(
-                    "{} >> {}",
-                    value.within(9, false).text,
-                    count.within(9, true).text
-                )
-            },
-            value.ty,
-            width,
-            if maximum == 0 { value.precedence } else { 9 },
-        )
-        .ranging(Range::Signed(width));
+        let ty = value.ty;
+        let shifted = if maximum == 0 {
+            Printed {
+                exact: width,
+                ..value
+            }
+        } else {
+            Printed::binary(">>", (value, count), ty, width, 9)
+        };
+        return shifted.ranging(Range::Signed(width));
     }
 
     let amount = match rhs {
@@ -315,16 +278,8 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
     {
         let value = integral_in(lhs, ctx, read, ConstantUse::Hex);
         if value.ty.signed && either_sign(&value) {
-            return Printed::new(
-                format!(
-                    "{} >> {}",
-                    value.within(9, false).text,
-                    count.within(9, true).text
-                ),
-                value.ty,
-                bits,
-                9,
-            );
+            let ty = value.ty;
+            return Printed::binary(">>", (value, count), ty, bits, 9);
         }
     }
     let mut value = integral_in(lhs, ctx, read, ConstantUse::Hex);
@@ -355,17 +310,8 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
     } else {
         wrapped(value.exact.saturating_add(amount), value.ty)
     };
-    Printed::new(
-        format!(
-            "{} {} {}",
-            value.within(9, false).text,
-            operator(op),
-            count.within(9, true).text
-        ),
-        value.ty,
-        exact,
-        9,
-    )
+    let ty = value.ty;
+    Printed::binary(operator(op), (value, count), ty, exact, 9)
 }
 
 pub(super) fn print_address(value: &Expr, ctx: &Ctx<'_>) -> Printed {
@@ -383,12 +329,13 @@ pub(crate) fn pointer_operand(value: &Expr, ctx: &Ctx<'_>) -> Printed {
 /// the cast would bind tighter than it. An access that is not the member's
 /// own at a member's address stays bytes from the structure's pointer.
 pub(crate) fn pointer_cast(ty: impl std::fmt::Display, value: &Expr, ctx: &Ctx<'_>) -> String {
+    format!("({ty} *){}", cast_operand(value, ctx))
+}
+
+fn cast_operand(value: &Expr, ctx: &Ctx<'_>) -> String {
     match member_bytes(value, ctx) {
-        Some(address) => format!("({ty} *)({address})"),
-        None => format!(
-            "({ty} *){}",
-            pointer_operand(value, ctx).within(12, false).text
-        ),
+        Some(address) => format!("({address})"),
+        None => pointer_operand(value, ctx).within(12, false).text,
     }
 }
 
@@ -417,23 +364,13 @@ pub(crate) fn member_bytes(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     Some(format!("{} + 0x{offset:x}", byte_pointer(pointer, ctx)?))
 }
 
-/// `printed`, the C of `value`, as the operand of a cast to a pointer. C converts
-/// between pointers and integers as wide as them, and the code may be compiled where
-/// pointers are wider than the target's, so an integer narrower than 64 bits converts
-/// through `uintptr_t`, which extends it as its type says. A constant converts as is.
+/// `printed`, the C of `value`, as the operand of a cast to a pointer. A constant
+/// converts as is.
 pub(crate) fn pointer_source(value: &Expr, printed: Printed) -> Printed {
-    if printed.kind == ValueKind::Integer
-        && printed.ty.bits < 64
-        && !matches!(value, Expr::Const(_))
-    {
-        Printed::new(
-            format!("(uintptr_t){}", printed.within(12, false).text),
-            Int::U64,
-            printed.exact,
-            12,
-        )
-    } else {
+    if matches!(value, Expr::Const(_)) {
         printed
+    } else {
+        printed.address_sized()
     }
 }
 
@@ -449,10 +386,6 @@ pub(crate) fn render_word(value: &Expr, ctx: &Ctx<'_>) -> String {
     } else {
         format!("(uint64_t)({})", printed.text)
     }
-}
-
-pub(crate) fn render_at(value: &Expr, ctx: &Ctx<'_>, bits: u32) -> String {
-    print(value, ctx, bits).text
 }
 
 pub(super) fn integer_sum(expr: &Expr, ctx: &Ctx<'_>) -> Printed {
@@ -502,7 +435,7 @@ fn print_anew(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Prin
         .find(|(address, _)| address == expr)
     {
         return fit(
-            Printed::pointer(text.clone(), 13).address_integer(),
+            Printed::pointer(text.clone(), 13, None).address_integer(),
             expr,
             bits,
             ctx,
@@ -513,7 +446,7 @@ fn print_anew(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Prin
 
 fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Printed {
     match value {
-        Expr::Apply { op, args } => operation(*op, args, value, ctx),
+        Expr::Apply { op, args } => operation(*op, args, ctx),
         Expr::Reg { index, width } => register(*index, *width, ctx),
         // An address page may start in code even when it addresses data
         // later in the page. Express the base through that data object.
@@ -672,17 +605,9 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             };
             let (dividend, divisor) = (side(lhs), side(rhs));
             if !narrower && width < 32 && *op == BinOp::DivS {
-                return Printed::new(
-                    format!(
-                        "{} / {}",
-                        dividend.within(11, false).text,
-                        divisor.within(11, true).text
-                    ),
-                    dividend.ty.common(divisor.ty),
-                    width,
-                    11,
-                )
-                .cast(width, true, width);
+                let ty = dividend.ty.common(divisor.ty);
+                return Printed::binary("/", (dividend, divisor), ty, width, 11)
+                    .cast(width, true, width);
             }
             if !narrower && width >= 32 && dividend.signed_bits() >= width {
                 // The IR wraps MIN / -1; C needs a wider operation even
@@ -705,18 +630,9 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                 .cast(width, true, width)
                 .ranging(Range::Signed(width));
             }
-            Printed::new(
-                format!(
-                    "{} {} {}",
-                    dividend.within(11, false).text,
-                    operator(*op),
-                    divisor.within(11, true).text
-                ),
-                dividend.ty.common(divisor.ty),
-                width,
-                11,
-            )
-            .ranging(Range::Signed(width))
+            let ty = dividend.ty.common(divisor.ty);
+            Printed::binary(operator(*op), (dividend, divisor), ty, width, 11)
+                .ranging(Range::Signed(width))
         }
         // C divides without a sign only when the type it converts both
         // operands to has none and holds both whole.
@@ -739,21 +655,12 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             }
             let ty = dividend.ty.common(divisor.ty);
             let exact = whole(&dividend, &divisor);
-            Printed::new(
-                format!(
-                    "{} {} {}",
-                    dividend.within(11, false).text,
-                    operator(*op),
-                    divisor.within(11, true).text
-                ),
-                ty,
-                if exact == ALL {
-                    ALL
-                } else {
-                    exact.min(ty.bits)
-                },
-                11,
-            )
+            let exact = if exact == ALL {
+                ALL
+            } else {
+                exact.min(ty.bits)
+            };
+            Printed::binary(operator(*op), (dividend, divisor), ty, exact, 11)
         }
         Expr::Bin {
             op: op @ (BinOp::Shl | BinOp::Shr | BinOp::Sar),
@@ -827,14 +734,44 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             rhs,
             then,
             els,
-        } => selected(
-            (*cond, lhs, rhs),
-            (then, print_in(then, ctx, bits, usage)),
-            (els, print_in(els, ctx, bits, usage)),
-            ctx,
-            bits,
-        ),
+        } => {
+            // An arm is no part of an address a local is looked up by.
+            let arm = |arm: &Expr| {
+                if !matches!(arm, Expr::Bin { .. }) {
+                    return print_in(arm, ctx, bits, usage);
+                }
+                match local_address(arm, ctx, bits, true) {
+                    Some(address) => address.address_integer(),
+                    None => print_in(arm, ctx, bits, usage),
+                }
+            };
+            selected(
+                (*cond, lhs, rhs),
+                (then, arm(then)),
+                (els, arm(els)),
+                ctx,
+                bits,
+            )
+        }
     }
+}
+
+/// The address of a local, or of a place in one.
+fn local_address(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Option<Printed> {
+    if integer
+        && bits == 64
+        && let Some(text) = local_offset_integer(value, ctx)
+    {
+        return Some(Printed::new(text, Int::U64, ALL, 10));
+    }
+    if let Some(text) = local_plus_offset(value, ctx) {
+        return Some(pointer(value, text, 10, ctx));
+    }
+    if !matches!(value, Expr::Bin { .. }) {
+        return None;
+    }
+    let name = ctx.named_at(value)?;
+    Some(pointer(value, format!("&{name}"), 12, ctx))
 }
 
 fn arithmetic(
@@ -845,10 +782,15 @@ fn arithmetic(
     bits: u32,
     usage: ConstantUse,
 ) -> Printed {
-    let (left, right) = (
-        print_in(lhs, ctx, bits, usage),
-        print_in(rhs, ctx, bits, usage),
-    );
+    let side = |expr: &Expr| {
+        let printed = print_in(expr, ctx, bits, usage);
+        if printed.is_pointer() {
+            printed
+        } else {
+            printed.address_integer()
+        }
+    };
+    let (left, right) = (side(lhs), side(rhs));
     // The IR subtracts addresses as bytes modulo the machine width. C's
     // pointer difference also requires a shared allocation and ptrdiff_t fit.
     if right.is_pointer() && (op == BinOp::Sub || left.is_pointer()) {
@@ -862,41 +804,29 @@ fn arithmetic(
     }
     if left.is_pointer() || right.is_pointer() {
         if let Some((name, _, index)) = crate::render::naming::element_index(value, ctx) {
+            let target = crate::render::naming::pointer_target(value, ctx);
+            let base = Printed::pointer(name, 13, target.clone());
+            let moved = |operator, index: &Expr| {
+                let index = print_in(index, ctx, 64, ConstantUse::Hex).address_integer();
+                Printed::moved(operator, (base.clone(), index), target.clone())
+            };
             return match index {
-                Expr::Const(0) => Printed::pointer(name, 13),
+                Expr::Const(0) => base,
                 Expr::Bin {
                     op: BinOp::Sub,
                     lhs,
                     rhs,
-                } if matches!(lhs.as_ref(), Expr::Const(0)) => Printed::pointer(
-                    format!(
-                        "{name} - {}",
-                        print_in(&rhs, ctx, 64, ConstantUse::Hex)
-                            .address_integer()
-                            .within(10, true)
-                            .text
-                    ),
-                    10,
-                ),
-                index => Printed::pointer(
-                    format!(
-                        "{name} + {}",
-                        print_in(&index, ctx, 64, ConstantUse::Hex)
-                            .address_integer()
-                            .within(10, true)
-                            .text
-                    ),
-                    10,
-                ),
+                } if matches!(lhs.as_ref(), Expr::Const(0)) => moved("-", &rhs),
+                index => moved("+", &index),
             };
         }
         if op == BinOp::Add
             && let Some((member, _)) = crate::render::naming::member_pointer(value, ctx)
         {
-            return Printed::pointer(member.text, 12);
+            return Printed::pointer(member.text, 12, Some(member.ty));
         }
         if let Some(text) = byte_sum(value, ctx) {
-            return Printed::pointer(text, 10);
+            return Printed::pointer(text, 10, Some(CType::int(1, false)));
         }
     }
     let pointer = left.is_pointer() || right.is_pointer();
@@ -904,7 +834,7 @@ fn arithmetic(
         if printed.is_pointer()
             && let Some(text) = byte_pointer(expr, ctx)
         {
-            Printed::pointer(text, 12)
+            Printed::pointer(text, 12, Some(CType::int(1, false)))
         } else if printed.is_pointer() && matches!(expr, Expr::Reg { width, .. } if *width < 64) {
             // The element facts of a pointer register describe its full
             // read, so a sum through a narrower one is a sum of addresses.
@@ -955,19 +885,29 @@ fn selected(
     ctx: &Ctx<'_>,
     bits: u32,
 ) -> Printed {
+    let choice = |chosen: Printed, other: Printed| {
+        format!(
+            "({} ? {} : {})",
+            condition(cond, lhs, rhs, ctx),
+            chosen.within(1, false).text,
+            other.within(1, true).text
+        )
+    };
     let pointer = (chosen.is_pointer() || matches!(then, Expr::Const(0)))
         && (other.is_pointer() || matches!(els, Expr::Const(0)))
         && (chosen.is_pointer() || other.is_pointer());
     if pointer {
-        return Printed::pointer(
-            format!(
-                "({} ? {} : {})",
-                condition(cond, lhs, rhs, ctx),
-                chosen.within(1, false).text,
-                other.within(1, true).text
-            ),
-            13,
-        );
+        let target = match (&chosen.kind, &other.kind) {
+            (ValueKind::Pointer(target), ValueKind::Integer)
+            | (ValueKind::Integer, ValueKind::Pointer(target)) => target.clone(),
+            (ValueKind::Pointer(one), ValueKind::Pointer(other)) if one == other => one.clone(),
+            _ => None,
+        };
+        return Printed::pointer(choice(chosen, other), 13, target);
+    }
+    if let (ValueKind::Float(precision), true) = (&chosen.kind, chosen.kind == other.kind) {
+        let precision = *precision;
+        return Printed::float(choice(chosen, other), precision, 13);
     }
     chosen = chosen.address_integer();
     other = other.address_integer();
@@ -991,17 +931,7 @@ fn selected(
     };
     Printed {
         kind,
-        ..Printed::new(
-            format!(
-                "({} ? {} : {})",
-                condition(cond, lhs, rhs, ctx),
-                chosen.within(1, false).text,
-                other.within(1, true).text
-            ),
-            ty,
-            exact,
-            13,
-        )
+        ..Printed::new(choice(chosen, other), ty, exact, 13)
     }
 }
 
@@ -1016,16 +946,11 @@ fn binary(
     ctx: &Ctx<'_>,
 ) -> Printed {
     let strength = binding(op);
-    if lhs.is_pointer() || rhs.is_pointer() {
-        return Printed::pointer(
-            format!(
-                "{} {} {}",
-                lhs.within(strength, false).text,
-                operator(op),
-                rhs.within(strength, true).text
-            ),
-            strength,
-        );
+    if let (ValueKind::Pointer(target), _) | (_, ValueKind::Pointer(target)) =
+        (&lhs.kind, &rhs.kind)
+    {
+        let target = target.clone();
+        return Printed::moved(operator(op), (lhs, rhs), target);
     }
     let (zero_left, zero_right) = (value_width(left, ctx), value_width(right, ctx));
     let keeps = |lhs: &Printed, rhs: &Printed| {
@@ -1074,9 +999,7 @@ fn binary(
     let ty = lhs.ty.common(rhs.ty);
     if ty.signed && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
         let signed_bits = |value: &Printed, zero: u32| {
-            let bits = value
-                .signed_bits()
-                .min(value.unsigned_bits().saturating_add(1));
+            let bits = value.with_sign_bits();
             if value.exact == ALL {
                 bits.min(zero.saturating_add(1))
             } else {
@@ -1084,12 +1007,7 @@ fn binary(
             }
         };
         let (a, b) = (signed_bits(&lhs, zero_left), signed_bits(&rhs, zero_right));
-        let safe = if op == BinOp::Mul {
-            a.saturating_add(b) <= ty.bits
-        } else {
-            a.max(b) < ty.bits
-        };
-        if !safe {
+        if super::int::overflows(operator(op), a, b, ty) {
             // A mask on the result does not make signed overflow defined in C.
             let unsigned = Int {
                 bits: ty.bits,
@@ -1108,17 +1026,7 @@ fn binary(
     }
     let exact = keeps(&lhs, &rhs);
     let ty = lhs.ty.common(rhs.ty);
-    let printed = Printed::new(
-        format!(
-            "{} {} {}",
-            lhs.within(strength, false).text,
-            operator(op),
-            rhs.within(strength, true).text
-        ),
-        ty,
-        exact,
-        strength,
-    );
+    let printed = Printed::binary(operator(op), (lhs, rhs), ty, exact, strength);
     match wrapping_type {
         Some(ty) => printed.cast(ty.bits, true, exact.min(ty.bits)),
         None => printed,
@@ -1170,18 +1078,14 @@ fn widen(printed: Printed, constant: bool, unsigned: WidenSign) -> Printed {
 }
 
 /// A register read `width` bits wide, as the variable or parameter that
-/// holds it is declared.
+/// holds it is declared, or as the call read in its place.
 fn register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
-    let printed = named_register(index, width, ctx);
-    match &*ctx.fused.borrow() {
-        Some((fused, call)) if *fused == index => {
-            call.read_as(printed, &ctx.register(index, width))
-        }
-        _ => printed,
-    }
-}
-
-fn named_register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
+    let call = ctx
+        .fused
+        .borrow()
+        .as_ref()
+        .filter(|(fused, _)| *fused == index)
+        .map(|(_, call)| call.clone());
     let text = ctx.register(index, width);
     let read = u32::from(width);
     if let Some(precision) = ctx.floats.get(&index) {
@@ -1192,8 +1096,9 @@ fn named_register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
             bits
         };
     }
-    if ctx.pointer_types.contains_key(&index) {
-        let pointer = Printed::pointer(text, 13);
+    if let Some(CType::Pointer(target)) = ctx.pointer_types.get(&index) {
+        let pointer =
+            call.unwrap_or_else(|| Printed::pointer(text, 13, Some(target.as_ref().clone())));
         // A pointer holds no more bits than the target's addresses have; the
         // printed one, on a 64-bit host, agrees with them only in those bits.
         return if read < u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8 {
@@ -1209,7 +1114,7 @@ fn named_register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
     }
     let Some(declared) = ctx.declared.get(&index) else {
         let ty = if read <= 32 { Int::U32 } else { Int::U64 };
-        return Printed::new(text, ty, ALL, 13);
+        return call.unwrap_or_else(|| Printed::new(text, ty, ALL, 13));
     };
     // A parameter arrives extended to 64 bits as its type says; a variable
     // holds no more than its own bits, which are all of a value that fits.
@@ -1228,12 +1133,15 @@ fn named_register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
     } else {
         declared.bits
     };
-    Printed::new(
-        text,
-        Int::promoted(declared.bits, declared.signed),
-        exact,
-        13,
-    )
+    match call {
+        Some(call) => call.cast(declared.bits, declared.signed, exact),
+        None => Printed::new(
+            text,
+            Int::promoted(declared.bits, declared.signed),
+            exact,
+            13,
+        ),
+    }
     .ranging(if fits {
         Range::Unsigned(ctx.value_bits[&index])
     } else if declared.signed {
@@ -1292,7 +1200,10 @@ fn constant(value: u64, usage: ConstantUse) -> Printed {
         )
         .ranging(Range::Signed(32))
     } else {
-        Printed::new(literal(value, usage), Int::literal(value), ALL, 13)
+        Printed {
+            form: Form::Number,
+            ..Printed::new(literal(value, usage), Int::literal(value), ALL, 13)
+        }
     }
 }
 
@@ -1412,7 +1323,14 @@ fn signed_constant(value: u64, width: u32) -> Printed {
     } else {
         ("(-9223372036854775807LL - 1)".to_owned(), long)
     };
-    Printed::new(text, ty, width, 13).ranging(Range::Signed(width))
+    Printed {
+        form: if number >= 0 {
+            Form::Number
+        } else {
+            Form::Plain
+        },
+        ..Printed::new(text, ty, width, 13).ranging(Range::Signed(width))
+    }
 }
 
 /// `lhs & mask` for a mask of the low bits. The mask is left out when the

@@ -1,20 +1,18 @@
 use super::structure;
 use crate::render::structure::Node;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 fn cleanup_joins() -> FunctionIr {
-    let branch = |target| Stmt::Br {
-        target: Some(target),
-        at: None,
-    };
+    let branch = |target| Stmt::branch(target);
     let cleanup = |value| {
         let mut statements: Vec<Stmt> = (0..8)
-            .map(|offset| Stmt::Store {
-                addr: Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(offset * 8)),
-                value: Expr::Const(value + offset),
-                width: 8,
-                at: None,
+            .map(|offset| {
+                Stmt::store(
+                    Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(offset * 8)),
+                    Expr::Const(value + offset),
+                    8,
+                )
             })
             .collect();
         statements.push(branch(60));
@@ -56,10 +54,7 @@ fn cleanup_layout_preserves_each_entry_and_memory() {
     for entry in [0, 20, 30, 40, 60] {
         let start = Block {
             start: 1000,
-            stmts: vec![Stmt::Br {
-                target: Some(entry),
-                at: None,
-            }],
+            stmts: vec![Stmt::branch(entry)],
         };
         let mut before = ir.clone();
         before.blocks.insert(0, start.clone());
@@ -80,46 +75,22 @@ fn structure_variants_reset_options_when_reusing_the_graph() {
         (0, vec![brif(40)]),
         (
             8,
-            vec![Stmt::Switch {
-                index: Expr::reg(0, 64),
-                cases: vec![(0, 16), (1, 24)],
-                default: Some(32),
+            vec![Stmt {
                 at: None,
+                kind: StmtKind::Switch {
+                    index: Expr::reg(0, 64),
+                    cases: vec![(0, 16), (1, 24)],
+                    default: Some(32),
+                    open: false,
+                },
             }],
         ),
-        (
-            16,
-            vec![
-                assign(0, Expr::Const(1)),
-                Stmt::Br {
-                    target: Some(0),
-                    at: None,
-                },
-            ],
-        ),
-        (
-            24,
-            vec![
-                assign(0, Expr::Const(2)),
-                Stmt::Br {
-                    target: Some(48),
-                    at: None,
-                },
-            ],
-        ),
+        (16, vec![assign(0, Expr::Const(1)), Stmt::branch(0)]),
+        (24, vec![assign(0, Expr::Const(2)), Stmt::branch(48)]),
         (32, vec![ret()]),
-        (
-            40,
-            vec![
-                assign(0, Expr::Const(3)),
-                Stmt::Br {
-                    target: Some(48),
-                    at: None,
-                },
-            ],
-        ),
+        (40, vec![assign(0, Expr::Const(3)), Stmt::branch(48)]),
         (48, vec![ret()]),
-        (56, vec![Stmt::Trap { at: None }]),
+        (56, vec![Stmt::trap()]),
         (64, vec![ret()]),
     ]);
     let mut reused = super::Graph::new(&ir);
@@ -181,30 +152,30 @@ fn indexed_edges_preserve_duplicates_and_stop_unknown_branches() {
     let ir = function(vec![
         (
             0,
-            vec![Stmt::Switch {
-                index: Expr::reg(0, 64),
-                cases: vec![(0, 16), (1, 8), (2, 16), (3, 99)],
-                default: Some(8),
+            vec![Stmt {
                 at: None,
+                kind: StmtKind::Switch {
+                    index: Expr::reg(0, 64),
+                    cases: vec![(0, 16), (1, 8), (2, 16), (3, 99)],
+                    default: Some(8),
+                    open: false,
+                },
             }],
         ),
-        (
-            8,
-            vec![Stmt::Br {
-                target: None,
-                at: None,
-            }],
-        ),
+        (8, vec![Stmt::jump(Expr::reg(0, 64))]),
         (16, vec![ret()]),
     ]);
-    let known = vlk_ir::ir::cfg::known_successors(&ir.blocks);
+    let known = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors;
     assert_eq!(known[0], vec![2, 1, 2, 1]);
     assert!(known[1].is_empty());
     assert_eq!(
-        vlk_ir::ir::cfg::block_successors(&ir.blocks)[0],
+        vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors[0],
         vec![2, 1, 2, 1]
     );
-    assert_eq!(vlk_ir::ir::cfg::block_successors(&ir.blocks)[1], vec![2]);
+    assert_eq!(
+        vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors[1],
+        vec![2]
+    );
 }
 
 fn function(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
@@ -217,28 +188,23 @@ fn function(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn brif(target: u64) -> Stmt {
-    Stmt::Brif {
-        cond: Cond::Ne,
-        lhs: Expr::reg(1, 64),
-        rhs: Expr::reg(6, 64),
-        target,
+    Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            lhs: Expr::reg(1, 64),
+            rhs: Expr::reg(6, 64),
+            target,
+        },
     }
 }
 
 fn ret() -> Stmt {
-    Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    }
+    Stmt::ret(Expr::reg(0, 64))
 }
 
 fn count(nodes: &[Node], matches: &dyn Fn(&Node) -> bool) -> usize {
@@ -265,23 +231,22 @@ fn count(nodes: &[Node], matches: &dyn Fn(&Node) -> bool) -> usize {
 }
 
 fn gotos(nodes: &[Node]) -> usize {
-    count(nodes, &|node| matches!(node, Node::Stmt(Stmt::Br { .. })))
+    count(nodes, &|node| {
+        matches!(
+            node,
+            Node::Stmt(Stmt {
+                kind: StmtKind::Br { .. },
+                ..
+            })
+        )
+    })
 }
 
 #[test]
 fn a_loop_entered_at_its_test_is_a_while() {
     // rcx = 0; goto test; body: rcx += 1; test: if (rcx != rsi) goto body; return
     let ir = function(vec![
-        (
-            0x0,
-            vec![
-                assign(1, Expr::Const(0)),
-                Stmt::Br {
-                    target: Some(0x20),
-                    at: None,
-                },
-            ],
-        ),
+        (0x0, vec![assign(1, Expr::Const(0)), Stmt::branch(0x20)]),
         (
             0x10,
             vec![assign(
@@ -308,30 +273,21 @@ fn a_block_entered_past_its_dominator_keeps_its_code() {
     // dominate it, so no branch inlines it.
     let ir = function(vec![
         (0x0, vec![brif(0x40)]),
-        (
-            0x20,
-            vec![Stmt::Br {
-                target: Some(0x60),
-                at: None,
-            }],
-        ),
-        (
-            0x40,
-            vec![
-                assign(0, Expr::Const(2)),
-                Stmt::Br {
-                    target: Some(0x70),
-                    at: None,
-                },
-            ],
-        ),
+        (0x20, vec![Stmt::branch(0x60)]),
+        (0x40, vec![assign(0, Expr::Const(2)), Stmt::branch(0x70)]),
         (0x60, vec![assign(0, Expr::Const(1))]),
         (0x70, vec![brif(0x60)]),
         (0x80, vec![ret()]),
     ]);
     let nodes = structure(&ir).expect("structures");
     assert_eq!(
-        count(&nodes, &|node| matches!(node, Node::Stmt(Stmt::Ret { .. }))),
+        count(&nodes, &|node| matches!(
+            node,
+            Node::Stmt(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        )),
         1,
         "the return stays:\n{nodes:#?}"
     );
@@ -355,23 +311,17 @@ fn switch_values_sharing_a_case_enter_it_once() {
     let ir = function(vec![
         (
             0x0,
-            vec![Stmt::Switch {
-                index: Expr::reg(1, 64),
-                cases: vec![(0, 0x10), (1, 0x10)],
-                default: Some(0x20),
+            vec![Stmt {
                 at: None,
+                kind: StmtKind::Switch {
+                    index: Expr::reg(1, 64),
+                    cases: vec![(0, 0x10), (1, 0x10)],
+                    default: Some(0x20),
+                    open: false,
+                },
             }],
         ),
-        (
-            0x10,
-            vec![
-                assign(0, Expr::Const(1)),
-                Stmt::Br {
-                    target: Some(0x20),
-                    at: None,
-                },
-            ],
-        ),
+        (0x10, vec![assign(0, Expr::Const(1)), Stmt::branch(0x20)]),
         (0x20, vec![ret()]),
     ]);
     let nodes = structure(&ir).expect("structures");
@@ -386,34 +336,32 @@ fn an_inner_loop_ending_its_outer_body_leaves_to_it_by_break() {
         (0x0, vec![assign(1, Expr::Const(0))]),
         (
             0x10,
-            vec![Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(1, 64),
-                rhs: Expr::reg(6, 64),
-                target: 0x60,
+            vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(1, 64),
+                    rhs: Expr::reg(6, 64),
+                    target: 0x60,
+                },
             }],
         ),
         (
             0x20,
             vec![
                 assign(2, Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::Const(1))),
-                Stmt::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(2, 64),
-                    rhs: Expr::reg(6, 64),
-                    target: 0x40,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Ne,
+                        lhs: Expr::reg(2, 64),
+                        rhs: Expr::reg(6, 64),
+                        target: 0x40,
+                    },
                 },
             ],
         ),
-        (
-            0x30,
-            vec![Stmt::Br {
-                target: Some(0x10),
-                at: None,
-            }],
-        ),
+        (0x30, vec![Stmt::branch(0x10)]),
         (0x40, vec![brif(0x20)]),
         (0x50, vec![ret()]),
         (0x60, vec![ret()]),
@@ -429,11 +377,12 @@ fn a_switch_whose_arms_all_leave_its_loop_breaks_twice() {
     //   case 2: continue; default: return; } }
     // out: a tail too long to copy.
     let tail: Vec<Stmt> = (0..8)
-        .map(|offset| Stmt::Store {
-            addr: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
-            value: Expr::reg(0, 64),
-            width: 8,
-            at: None,
+        .map(|offset| {
+            Stmt::store(
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
+                Expr::reg(0, 64),
+                8,
+            )
         })
         .chain(std::iter::once(ret()))
         .collect();
@@ -443,44 +392,31 @@ fn a_switch_whose_arms_all_leave_its_loop_breaks_twice() {
             0x10,
             vec![
                 assign(2, Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::Const(1))),
-                Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(2, 64),
-                    rhs: Expr::reg(6, 64),
-                    target: 0x10,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(2, 64),
+                        rhs: Expr::reg(6, 64),
+                        target: 0x10,
+                    },
                 },
             ],
         ),
         (
             0x20,
-            vec![Stmt::Switch {
-                index: Expr::reg(1, 64),
-                cases: vec![(0, 0x30), (1, 0x40), (2, 0x10)],
-                default: Some(0x50),
+            vec![Stmt {
                 at: None,
+                kind: StmtKind::Switch {
+                    index: Expr::reg(1, 64),
+                    cases: vec![(0, 0x30), (1, 0x40), (2, 0x10)],
+                    default: Some(0x50),
+                    open: false,
+                },
             }],
         ),
-        (
-            0x30,
-            vec![
-                assign(0, Expr::Const(1)),
-                Stmt::Br {
-                    target: Some(0x60),
-                    at: None,
-                },
-            ],
-        ),
-        (
-            0x40,
-            vec![
-                assign(0, Expr::Const(2)),
-                Stmt::Br {
-                    target: Some(0x60),
-                    at: None,
-                },
-            ],
-        ),
+        (0x30, vec![assign(0, Expr::Const(1)), Stmt::branch(0x60)]),
+        (0x40, vec![assign(0, Expr::Const(2)), Stmt::branch(0x60)]),
         (0x50, vec![ret()]),
         (0x60, tail),
     ]);
@@ -495,21 +431,24 @@ fn a_loop_exit_sent_past_a_test_it_decided_meets_the_others_there() {
     // the loop's end jumps to straight, knowing r4 == r1.
     let tail = |count: u64| -> Vec<Stmt> {
         (0..count)
-            .map(|offset| Stmt::Store {
-                addr: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
-                value: Expr::reg(0, 64),
-                width: 8,
-                at: None,
+            .map(|offset| {
+                Stmt::store(
+                    Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
+                    Expr::reg(0, 64),
+                    8,
+                )
             })
             .chain(std::iter::once(ret()))
             .collect()
     };
-    let test = |cond: Cond, lhs: u16, rhs: u16, target: u64| Stmt::Brif {
-        cond,
-        lhs: Expr::reg(lhs, 64),
-        rhs: Expr::reg(rhs, 64),
-        target,
+    let test = |cond: Cond, lhs: u16, rhs: u16, target: u64| Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond,
+            lhs: Expr::reg(lhs, 64),
+            rhs: Expr::reg(rhs, 64),
+            target,
+        },
     };
     let ir = function(vec![
         (
@@ -527,13 +466,7 @@ fn a_loop_exit_sent_past_a_test_it_decided_meets_the_others_there() {
             0x18,
             vec![assign(8, Expr::reg(4, 64)), test(Cond::Ne, 1, 4, 0x10)],
         ),
-        (
-            0x20,
-            vec![Stmt::Br {
-                target: Some(0x60),
-                at: None,
-            }],
-        ),
+        (0x20, vec![Stmt::branch(0x60)]),
         (0x50, vec![test(Cond::Eq, 4, 1, 0x60)]),
         (0x58, tail(7)),
         (0x60, tail(8)),
@@ -547,34 +480,28 @@ fn a_test_that_completes_another_joins_it() {
     // if (r1 != r6 && r2 != r6) r0 = 1; else { r2 = ... = r6 = 2; }
     // then a tail too long to copy.
     let stores: Vec<Stmt> = (0..8)
-        .map(|offset| Stmt::Store {
-            addr: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
-            value: Expr::reg(0, 64),
-            width: 8,
-            at: None,
+        .map(|offset| {
+            Stmt::store(
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
+                Expr::reg(0, 64),
+                8,
+            )
         })
         .chain(std::iter::once(ret()))
         .collect();
-    let fails = |lhs: u16| Stmt::Brif {
-        cond: Cond::Eq,
-        lhs: Expr::reg(lhs, 64),
-        rhs: Expr::reg(6, 64),
-        target: 0x30,
+    let fails = |lhs: u16| Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: Expr::reg(lhs, 64),
+            rhs: Expr::reg(6, 64),
+            target: 0x30,
+        },
     };
     let ir = function(vec![
         (0x0, vec![fails(1)]),
         (0x10, vec![fails(2)]),
-        (
-            0x20,
-            vec![
-                assign(0, Expr::Const(1)),
-                Stmt::Br {
-                    target: Some(0x40),
-                    at: None,
-                },
-            ],
-        ),
+        (0x20, vec![assign(0, Expr::Const(1)), Stmt::branch(0x40)]),
         (
             0x30,
             (2..7).map(|index| assign(index, Expr::Const(2))).collect(),
@@ -588,19 +515,22 @@ fn a_test_that_completes_another_joins_it() {
 /// `if (r5 != r6) do { r4 += 1; if (r7 == r6) goto out; } while (r1 != r4); r8 = r4;`
 /// then `out:` and a tail too long to copy; `exit` is the code the latch's test leaves to.
 fn loop_leaving_to_its_dominator_join(exit: Vec<Stmt>) -> FunctionIr {
-    let test = |cond: Cond, lhs: u16, rhs: u16, target: u64| Stmt::Brif {
-        cond,
-        lhs: Expr::reg(lhs, 64),
-        rhs: Expr::reg(rhs, 64),
-        target,
+    let test = |cond: Cond, lhs: u16, rhs: u16, target: u64| Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond,
+            lhs: Expr::reg(lhs, 64),
+            rhs: Expr::reg(rhs, 64),
+            target,
+        },
     };
     let tail: Vec<Stmt> = (0..8)
-        .map(|offset| Stmt::Store {
-            addr: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
-            value: Expr::reg(8, 64),
-            width: 8,
-            at: None,
+        .map(|offset| {
+            Stmt::store(
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset * 8)),
+                Expr::reg(8, 64),
+                8,
+            )
         })
         .chain(std::iter::once(ret()))
         .collect();
@@ -642,19 +572,16 @@ fn a_loop_leaving_to_one_place_keeps_its_exit_after_it() {
     let graph = super::Graph::new(&ir);
     assert!(graph.absorbed_exits(super::Absorb::Every).is_empty());
     // An exit that is itself a join stays where its paths meet.
-    let mut joined = loop_leaving_to_its_dominator_join(vec![
-        assign(8, Expr::reg(4, 64)),
-        Stmt::Br {
-            target: Some(0x50),
-            at: None,
-        },
-    ]);
-    joined.blocks[0].stmts[0] = Stmt::Brif {
-        cond: Cond::Eq,
-        lhs: Expr::reg(5, 64),
-        rhs: Expr::reg(6, 64),
-        target: 0x20,
+    let mut joined =
+        loop_leaving_to_its_dominator_join(vec![assign(8, Expr::reg(4, 64)), Stmt::branch(0x50)]);
+    joined.blocks[0].stmts[0] = Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: Expr::reg(5, 64),
+            rhs: Expr::reg(6, 64),
+            target: 0x20,
+        },
     };
     let graph = super::Graph::new(&joined);
     assert!(graph.absorbed_exits(super::Absorb::Every).is_empty());

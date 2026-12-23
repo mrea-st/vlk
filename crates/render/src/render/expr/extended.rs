@@ -3,6 +3,7 @@
 
 use super::operation::{extended_parameter, float_operand, whole_load, widened};
 use super::{Ctx, integral, print};
+use crate::render::int::{ALL, Int, Printed};
 use std::borrow::Cow;
 use vlk_ir::ir::semantics::apply;
 use vlk_ir::ir::{BinOp, Expr, ExtendedArithmetic, ExtendedOp, Operation};
@@ -37,48 +38,27 @@ pub(in crate::render) const HELPERS: [(&str, &str); 3] = [
     ),
 ];
 
-struct Text {
-    text: String,
-    precedence: u8,
-}
-
-impl Text {
-    fn within(self, parent: u8, right: bool) -> String {
-        if self.precedence < parent || right && self.precedence == parent {
-            format!("({})", self.text)
-        } else {
-            self.text
-        }
-    }
-}
-
 /// The value of `significand` and `top` where they are one: nothing tells what
 /// other pairs mean, and [`any`] puts them together.
-fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Text> {
+pub(super) fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
     let pair = [significand.clone(), top.clone()];
     if let Some((precision, value)) = widened(&pair) {
-        return Some(Text {
-            text: format!(
+        return Some(Printed::opaque(
+            format!(
                 "(long double){}",
                 float_operand(value, precision, ctx, 12, false)
             ),
-            precedence: 12,
-        });
+            12,
+        ));
     }
     if let Some(name) = extended_parameter(&pair, ctx) {
-        return Some(Text {
-            text: name,
-            precedence: 13,
-        });
+        return Some(Printed::opaque(name, 13));
     }
     match (significand, top) {
         (Expr::Reg { index: low, .. }, Expr::Reg { index: high, .. })
             if ctx.extended_values.get(low) == Some(high) =>
         {
-            Some(Text {
-                text: ctx.register(*high, 64),
-                precedence: 13,
-            })
+            Some(Printed::opaque(ctx.register(*high, 64), 13))
         }
         (
             Expr::Select {
@@ -95,15 +75,15 @@ fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Text> {
                 then: top_then,
                 els: top_els,
             },
-        ) if cond == other && lhs == same_lhs && rhs == same_rhs => Some(Text {
-            text: format!(
+        ) if cond == other && lhs == same_lhs && rhs == same_rhs => Some(Printed::opaque(
+            format!(
                 "{} ? {} : {}",
                 super::condition(*cond, lhs, rhs, ctx),
                 any(then, top_then, ctx).text,
-                any(els, top_els, ctx).within(1, false)
+                any(els, top_els, ctx).within(1, false).text
             ),
-            precedence: 1,
-        }),
+            1,
+        )),
         (Expr::Const(significand), Expr::Const(top)) => literal(*significand, *top),
         (
             Expr::Apply {
@@ -115,16 +95,9 @@ fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Text> {
                 args: same,
             },
         ) if args == same => match (low, high) {
-            (ExtendedOp::IntegerSignificand, ExtendedOp::IntegerTop) => Some(Text {
-                text: format!(
-                    "(long double){}",
-                    integral(&args[0], ctx, 64)
-                        .cast(64, true, 64)
-                        .within(12, false)
-                        .text
-                ),
-                precedence: 12,
-            }),
+            (ExtendedOp::IntegerSignificand, ExtendedOp::IntegerTop) => {
+                Some(from_integer(&args[0], ctx))
+            }
             (ExtendedOp::Significand(op), ExtendedOp::Top(other)) if op == other => {
                 Some(arithmetic(*op, args, ctx))
             }
@@ -133,14 +106,14 @@ fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Text> {
         (_, Expr::Bin { op, lhs, rhs }) => {
             let value = || any(significand, lhs, ctx);
             match (op, rhs.as_ref()) {
-                (BinOp::Xor, Expr::Const(0x8000)) => Some(Text {
-                    text: format!("-{}", value().within(12, true)),
-                    precedence: 12,
-                }),
-                (BinOp::And, Expr::Const(0x7fff)) => Some(Text {
-                    text: format!("__builtin_fabsl({})", value().text),
-                    precedence: 13,
-                }),
+                (BinOp::Xor, Expr::Const(0x8000)) => Some(Printed::opaque(
+                    format!("-{}", value().within(12, true).text),
+                    12,
+                )),
+                (BinOp::And, Expr::Const(0x7fff)) => Some(Printed::opaque(
+                    format!("__builtin_fabsl({})", value().text),
+                    13,
+                )),
                 _ => None,
             }
         }
@@ -148,7 +121,7 @@ fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Text> {
     }
 }
 
-fn loaded(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Text> {
+fn loaded(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
     let ((low, 8), (high, 2)) = (whole_load(significand)?, whole_load(top)?) else {
         return None;
     };
@@ -157,10 +130,10 @@ fn loaded(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Text> {
         return None;
     }
     let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
-    Some(Text {
-        text: format!("*(long double *)({})", print(low, ctx, bits).text),
-        precedence: 12,
-    })
+    Some(Printed::opaque(
+        format!("*(long double *)({})", print(low, ctx, bits).text),
+        12,
+    ))
 }
 
 /// The float that converts to the value of `pair`: the one it was widened from, or
@@ -183,7 +156,7 @@ fn narrowed(pair: &[Expr]) -> Option<(Precision, Cow<'_, Expr>)> {
 }
 
 /// A finite number as a literal of its exact value: in decimal where that is short.
-fn literal(significand: u64, top: u64) -> Option<Text> {
+fn literal(significand: u64, top: u64) -> Option<Printed> {
     let exponent = (top & 0x7fff) as i32 - 16383 - 63;
     let sign = if top >> 15 & 1 == 1 { "-" } else { "" };
     let text = if significand == 0 && top & 0x7fff == 0 {
@@ -203,17 +176,19 @@ fn literal(significand: u64, top: u64) -> Option<Text> {
         }
     };
     let precedence = if sign.is_empty() { 13 } else { 12 };
-    Some(Text { text, precedence })
+    Some(Printed::opaque(text, precedence))
 }
 
-fn any(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Text {
-    known(significand, top, ctx).unwrap_or_else(|| Text {
-        text: format!(
-            "vlk_extended({}, {})",
-            integral(significand, ctx, 64).text,
-            integral(top, ctx, 64).text
-        ),
-        precedence: 13,
+fn any(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Printed {
+    known(significand, top, ctx).unwrap_or_else(|| {
+        Printed::opaque(
+            format!(
+                "vlk_extended({}, {})",
+                integral(significand, ctx, 64).text,
+                integral(top, ctx, 64).text
+            ),
+            13,
+        )
     })
 }
 
@@ -225,7 +200,7 @@ fn operands(args: &[Expr], ctx: &Ctx<'_>, precedence: u8) -> [String; 2] {
         narrowed(pair)
             .map(|(precision, value)| float_operand(&value, precision, ctx, precedence, right))
     };
-    let whole = |pair: &[Expr], right| any(&pair[0], &pair[1], ctx).within(precedence, right);
+    let whole = |pair: &[Expr], right| any(&pair[0], &pair[1], ctx).within(precedence, right).text;
     let constant = |pair: &[Expr]| matches!(pair[0], Expr::Const(_));
     match (plain(first, false), plain(second, true)) {
         (Some(first), None) => [first, whole(second, true)],
@@ -236,24 +211,13 @@ fn operands(args: &[Expr], ctx: &Ctx<'_>, precedence: u8) -> [String; 2] {
     }
 }
 
-fn arithmetic(op: ExtendedArithmetic, args: &[Expr], ctx: &Ctx<'_>) -> Text {
-    let (sign, precedence) = match op {
-        ExtendedArithmetic::Add => ("+", 10),
-        ExtendedArithmetic::Sub => ("-", 10),
-        ExtendedArithmetic::Mul => ("*", 11),
-        ExtendedArithmetic::Div => ("/", 11),
-        ExtendedArithmetic::Sqrt => {
-            return Text {
-                text: format!("__builtin_sqrtl({})", any(&args[0], &args[1], ctx).text),
-                precedence: 13,
-            };
-        }
+fn arithmetic(op: ExtendedArithmetic, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
+    let Some((sign, precedence)) = operator(op) else {
+        let text = format!("__builtin_sqrtl({})", any(&args[0], &args[1], ctx).text);
+        return Printed::opaque(text, 13);
     };
     let [first, second] = operands(args, ctx, precedence);
-    Text {
-        text: format!("{first} {sign} {second}"),
-        precedence,
-    }
+    Printed::opaque(format!("{first} {sign} {second}"), precedence)
 }
 
 /// The assignment of `value`, a `long double`, to the variable `low` names.
@@ -281,13 +245,7 @@ pub(in crate::render) fn assignment(low: u16, value: &Expr, ctx: &Ctx<'_>) -> St
         ] = from.as_slice()
         && ctx.extended_values.get(first) == Some(second)
         && ctx.extended_values.get(&low) == Some(second)
-        && let Some(sign) = match op {
-            ExtendedArithmetic::Add => Some('+'),
-            ExtendedArithmetic::Sub => Some('-'),
-            ExtendedArithmetic::Mul => Some('*'),
-            ExtendedArithmetic::Div => Some('/'),
-            ExtendedArithmetic::Sqrt => None,
-        }
+        && let Some((sign, _)) = operator(*op)
     {
         let by = match narrowed(&from[2..]) {
             Some((precision, value)) => float_operand(&value, precision, ctx, 1, false),
@@ -334,107 +292,90 @@ fn single(to: Precision, args: &[Expr]) -> Option<(ExtendedArithmetic, Vec<Cow<'
 }
 
 /// The value `args` rounded to `to`, or nothing where only its halves are known.
-pub(super) fn rounded(to: Precision, args: &[Expr], ctx: &Ctx<'_>) -> Option<String> {
+pub(super) fn rounded(to: Precision, args: &[Expr], ctx: &Ctx<'_>) -> Option<Printed> {
+    let cast = |operand: String| Some(Printed::float(format!("({}){operand}", to.name()), to, 12));
+    if let Some((from, value)) = widened(args) {
+        return cast(float_operand(value, from, ctx, 12, false));
+    }
     if let Some((op, values)) = single(to, args) {
         let operand = |at: usize, parent, right| {
             float_operand(&values[at], Precision::Single, ctx, parent, right)
         };
-        let (sign, precedence) = match op {
-            ExtendedArithmetic::Add => ("+", 10),
-            ExtendedArithmetic::Sub => ("-", 10),
-            ExtendedArithmetic::Mul => ("*", 11),
-            ExtendedArithmetic::Div => ("/", 11),
-            ExtendedArithmetic::Sqrt => {
-                return Some(format!("__builtin_sqrtf({})", operand(0, 0, false)));
-            }
+        let Some((sign, precedence)) = operator(op) else {
+            let text = format!("__builtin_sqrtf({})", operand(0, 0, false));
+            return Some(Printed::float(text, to, 13));
         };
-        return Some(format!(
+        let text = format!(
             "{} {sign} {}",
             operand(0, precedence, false),
             operand(1, precedence, true)
-        ));
+        );
+        return Some(Printed::float(text, to, precedence));
     }
-    let value = known(&args[0], &args[1], ctx)?;
-    Some(format!("({}){}", type_name(to), value.within(12, false)))
+    cast(known(&args[0], &args[1], ctx)?.within(12, false).text)
 }
 
-fn type_name(precision: Precision) -> &'static str {
-    match precision {
-        Precision::Single => "float",
-        Precision::Double => "double",
-    }
-}
-
-/// How tightly what [`rounded`] or the helper for it gives binds.
-pub(super) fn rounded_precedence(to: Precision, args: &[Expr]) -> u8 {
-    match single(to, args) {
-        Some((ExtendedArithmetic::Add | ExtendedArithmetic::Sub, _)) => 10,
-        Some((ExtendedArithmetic::Mul | ExtendedArithmetic::Div, _)) => 11,
-        Some((ExtendedArithmetic::Sqrt, _)) => 13,
-        None => 12,
-    }
-}
-
-/// The `long double` whose significand and top `args` are.
-pub(super) fn long_double(args: &[Expr], ctx: &Ctx<'_>) -> Option<String> {
-    let [significand, top] = args else {
-        return None;
-    };
-    known(significand, top, ctx).map(|value| value.text)
-}
-
-pub(super) fn operation(op: ExtendedOp, args: &[Expr], ctx: &Ctx<'_>) -> String {
+pub(super) fn operation(op: ExtendedOp, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
     let compare = |sign: &str, precedence: u8| {
         let [first, second] = operands(args, ctx, precedence);
-        format!("{first} {sign} {second}")
+        Printed::new(
+            format!("{first} {sign} {second}"),
+            Int::INT,
+            ALL,
+            precedence,
+        )
     };
+    let helper = || super::super::vector_helpers::name(Operation::Extended(op));
+    let value = |at: usize| any(&args[at], &args[at + 1], ctx).text;
     match op {
         ExtendedOp::Equal => compare("==", 7),
         ExtendedOp::Less => compare("<", 8),
         ExtendedOp::LessEqual => compare("<=", 8),
-        ExtendedOp::Unordered => format!(
-            "__builtin_isunordered({}, {})",
-            any(&args[0], &args[1], ctx).text,
-            any(&args[2], &args[3], ctx).text
+        ExtendedOp::Unordered => Printed::new(
+            format!("__builtin_isunordered({}, {})", value(0), value(2)),
+            Int::INT,
+            ALL,
+            13,
         ),
-        ExtendedOp::Relation => format!(
-            "{}({}, {})",
-            super::super::vector_helpers::name(Operation::Extended(op)),
-            any(&args[0], &args[1], ctx).text,
-            any(&args[2], &args[3], ctx).text
-        ),
-        ExtendedOp::ToInteger { .. } => format!(
-            "{}({})",
-            super::super::vector_helpers::name(Operation::Extended(op)),
-            any(&args[0], &args[1], ctx).text
-        ),
-        ExtendedOp::Significand(arithmetic_op) => format!(
+        ExtendedOp::Relation => {
+            Printed::opaque(format!("{}({}, {})", helper(), value(0), value(2)), 13)
+        }
+        ExtendedOp::ToInteger { .. } => Printed::opaque(format!("{}({})", helper(), value(0)), 13),
+        ExtendedOp::Significand(of) => Printed::word(format!(
             "vlk_extended_significand({})",
-            arithmetic(arithmetic_op, args, ctx).text
-        ),
-        ExtendedOp::Top(arithmetic_op) => format!(
+            arithmetic(of, args, ctx).text
+        )),
+        ExtendedOp::Top(of) => Printed::word(format!(
             "vlk_extended_top({})",
-            arithmetic(arithmetic_op, args, ctx).text
-        ),
-        ExtendedOp::IntegerSignificand | ExtendedOp::IntegerTop => format!(
-            "{}((long double){})",
-            if op == ExtendedOp::IntegerTop {
-                "vlk_extended_top"
-            } else {
-                "vlk_extended_significand"
-            },
-            integral(&args[0], ctx, 64)
-                .cast(64, true, 64)
-                .within(12, false)
-                .text
-        ),
+            arithmetic(of, args, ctx).text
+        )),
+        ExtendedOp::IntegerSignificand => Printed::word(format!(
+            "vlk_extended_significand({})",
+            from_integer(&args[0], ctx).text
+        )),
+        ExtendedOp::IntegerTop => Printed::word(format!(
+            "vlk_extended_top({})",
+            from_integer(&args[0], ctx).text
+        )),
     }
 }
 
-pub(super) fn precedence(op: ExtendedOp) -> u8 {
+/// The signed 64-bit integer `value` as a `long double`.
+fn from_integer(value: &Expr, ctx: &Ctx<'_>) -> Printed {
+    let integer = integral(value, ctx, 64).cast(64, true, 64);
+    Printed::opaque(
+        format!("(long double){}", integer.within(12, false).text),
+        12,
+    )
+}
+
+/// The operator of an operation that has one, and how tightly it binds.
+fn operator(op: ExtendedArithmetic) -> Option<(&'static str, u8)> {
     match op {
-        ExtendedOp::Equal => 7,
-        ExtendedOp::Less | ExtendedOp::LessEqual => 8,
-        _ => 13,
+        ExtendedArithmetic::Add => Some(("+", 10)),
+        ExtendedArithmetic::Sub => Some(("-", 10)),
+        ExtendedArithmetic::Mul => Some(("*", 11)),
+        ExtendedArithmetic::Div => Some(("/", 11)),
+        ExtendedArithmetic::Sqrt => None,
     }
 }

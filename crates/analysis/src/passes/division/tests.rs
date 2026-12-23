@@ -1,0 +1,802 @@
+use super::recover_divisions;
+use crate::analysis::analyze;
+use vlk_base::target::Isa;
+use vlk_ir::ir::semantics::{evaluate, mask, sign_extend};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_loader::loader::{Function, Image};
+
+fn analyzed(isa: Isa, code: Vec<u8>) -> String {
+    let function = Function {
+        addr: 0,
+        size: Some(code.len() as u64),
+        size_estimated: false,
+        name: None,
+        aliases: Vec::new(),
+        library: None,
+        sources: Vec::new(),
+    };
+    let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
+    analyze(&program, &function, None)
+        .expect("the code lifts")
+        .ir
+        .render()
+}
+
+fn words(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+#[test]
+fn a_remainder_of_another_value_stays_a_subtraction() {
+    // y = edi >> 1; edx = y - ((y + 2) / 3) * 3: the quotient divides y + 2.
+    let code = vec![
+        0x89, 0xfa, // mov edx, edi
+        0xd1, 0xea, // shr edx, 1
+        0x44, 0x8d, 0x4a, 0x02, // lea r9d, [rdx + 2]
+        0x41, 0xba, 0xab, 0xaa, 0xaa, 0xaa, // mov r10d, 0xaaaaaaab
+        0x4d, 0x0f, 0xaf, 0xd1, // imul r10, r9
+        0x49, 0xc1, 0xea, 0x21, // shr r10, 0x21
+        0x47, 0x8d, 0x0c, 0x52, // lea r9d, [r10 + r10 * 2]
+        0x44, 0x29, 0xca, // sub edx, r9d
+        0x89, 0xd0, // mov eax, edx
+        0xc3, // ret
+    ];
+    let ir = analyzed(Isa::X86_64, code);
+    assert!(!ir.contains("% #0x3"), "{ir}");
+}
+
+/// `AArch64` `x % 3` for signed `x`, multiplying the quotient back by `1 + 2^shift`.
+fn signed_mod_three(shift: u32) -> String {
+    let code: [u32; 9] = [
+        0x528a_aac8,                 // mov  w8, #0x5556
+        0x72aa_aaa8,                 // movk w8, #0x5555, lsl #16
+        0x9b28_7c08,                 // smull x8, w0, w8
+        0xd37f_fd09,                 // lsr  x9, x8, #63
+        0xd360_fd08,                 // lsr  x8, x8, #32
+        0x0b09_0108,                 // add  w8, w8, w9
+        0x0b08_0108 | (shift << 10), // add  w8, w8, w8, lsl #shift
+        0x4b08_0000,                 // sub  w0, w0, w8
+        0xd65f_03c0,                 // ret
+    ];
+    analyzed(Isa::AArch64, words(&code))
+}
+
+#[test]
+fn a_remainder_is_rewritten_only_when_its_multiplier_matches_the_magic() {
+    for (name, shift, rewritten) in [
+        ("the quotient times 3", 1, true),
+        ("the quotient times 5", 2, false),
+    ] {
+        let ir = signed_mod_three(shift);
+        assert_eq!(ir.contains("% #0x3"), rewritten, "{name}: {ir}");
+        assert_eq!(ir.contains('%'), rewritten, "{name}: {ir}");
+    }
+}
+
+pub(super) fn assign(index: u16, width: u8, value: Expr) -> Stmt {
+    Stmt::assign(RegRef { index, width }, value)
+}
+
+pub(super) fn returned(mut stmts: Vec<Stmt>, value: Expr) -> FunctionIr {
+    stmts.push(Stmt::ret(value));
+    FunctionIr::single_block(Isa::AArch64, stmts)
+}
+
+pub(super) fn op(op: BinOp, a: Expr, b: Expr) -> Expr {
+    Expr::bin(op, a, b)
+}
+
+pub(super) fn by(operation: BinOp, a: Expr, b: u64) -> Expr {
+    op(operation, a, Expr::Const(b))
+}
+
+fn extended(value: Expr, bits: u8) -> Expr {
+    Expr::SignExtend {
+        value: Box::new(value),
+        width: bits / 8,
+    }
+}
+
+/// What a function of assignments returns for the value in register 0.
+fn run(ir: &FunctionIr, x: u64) -> u64 {
+    let mut registers = std::collections::HashMap::from([(0u16, x)]);
+    for stmt in &ir.blocks[0].stmts {
+        let read = |register: u16| registers.get(&register).copied();
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
+                let value = evaluate(value, &read).expect("the operands are known");
+                registers.insert(dest.index, value & mask(u32::from(dest.width)));
+            }
+            StmtKind::Ret { value, .. } => return evaluate(value, &read).expect("known"),
+            _ => unreachable!("only assignments are built here"),
+        }
+    }
+    unreachable!("the function returns")
+}
+
+/// The function after the pass, checked against itself before for each dividend.
+fn recovered(ir: &FunctionIr, dividends: impl IntoIterator<Item = u64>) -> FunctionIr {
+    let mut after = ir.clone();
+    recover_divisions(&mut after);
+    if after.render() != ir.render() {
+        for x in dividends {
+            assert_eq!(
+                run(&after, x),
+                run(ir, x),
+                "x={x:#x}\n{}\n{}",
+                ir.render(),
+                after.render()
+            );
+        }
+    }
+    after
+}
+
+/// The divisor of the only division in the returned value or in what it is computed from.
+fn divisors(ir: &FunctionIr) -> Vec<(BinOp, u64)> {
+    fn collect(expr: &Expr, found: &mut Vec<(BinOp, u64)>) {
+        if let Expr::Bin {
+            op: op @ (BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU),
+            rhs,
+            ..
+        } = expr
+            && let Expr::Const(divisor) = rhs.as_ref()
+        {
+            found.push((*op, *divisor));
+        }
+        for child in vlk_ir::ir::visit::children(expr) {
+            collect(child, found);
+        }
+    }
+    let mut found = Vec::new();
+    for stmt in &ir.blocks[0].stmts {
+        for operand in stmt.operands() {
+            collect(operand, &mut found);
+        }
+    }
+    found
+}
+
+/// The dividends near the ends of the ranges and near multiples of the divisor.
+fn dividends(bits: u32, divisor: u64) -> Vec<u64> {
+    let mut dividends = Vec::new();
+    let ends = [0, 1 << (bits - 1), mask(bits)];
+    let multiples = [1, 2, 3, mask(bits) / divisor, (mask(bits) >> 1) / divisor]
+        .map(|quotient| divisor.wrapping_mul(quotient));
+    for near in ends.into_iter().chain(multiples) {
+        for apart in 0..=2u64 {
+            dividends.push(near.wrapping_add(apart) & mask(bits));
+            dividends.push(near.wrapping_sub(apart) & mask(bits));
+            dividends.push(near.wrapping_neg().wrapping_add(apart) & mask(bits));
+        }
+    }
+    dividends
+}
+
+/// The least multiplier and shift past `bits` that divide every unsigned value below two
+/// to the power `bits`; the multiplier may have one bit more.
+fn unsigned_multiplier(divisor: u64, bits: u32) -> (u128, u32) {
+    let extra = 64 - (divisor - 1).leading_zeros();
+    for extra in 0..=extra {
+        let power = 1u128 << (bits + extra).min(127);
+        let multiplier = power.div_ceil(u128::from(divisor));
+        // The multiplier's excess over the reciprocal may not reach one in the range.
+        let excess = multiplier * u128::from(divisor) - power;
+        if excess <= 1 << extra && bits + extra < 128 {
+            return (multiplier, extra);
+        }
+    }
+    unreachable!("a multiplier of one more bit always does")
+}
+
+/// `x / divisor` for unsigned `x` in the ways compilers compute it.
+pub(super) fn unsigned_quotients(divisor: u64, bits: u8) -> Vec<(Vec<Stmt>, Expr)> {
+    let x = Expr::reg(0, bits);
+    let (multiplier, shift) = unsigned_multiplier(divisor, u32::from(bits));
+    let mut ways = Vec::new();
+    let high = |value: Expr, multiplier: u64, width: u32| {
+        if width == 64 {
+            by(BinOp::MulHigh, value, multiplier)
+        } else {
+            by(
+                BinOp::Shr,
+                by(BinOp::Mul, value, multiplier),
+                u64::from(width),
+            )
+        }
+    };
+    let width = u32::from(bits);
+    if multiplier >> bits == 0 {
+        ways.push((
+            vec![
+                assign(1, 64, high(x.clone(), multiplier as u64, width)),
+                assign(2, 64, by(BinOp::Shr, Expr::reg(1, 64), u64::from(shift))),
+            ],
+            Expr::reg(2, 64),
+        ));
+        // The quotient in the register of the product.
+        ways.push((
+            vec![
+                assign(1, 64, high(x.clone(), multiplier as u64, width)),
+                assign(1, 64, by(BinOp::Shr, Expr::reg(1, 64), u64::from(shift))),
+            ],
+            Expr::reg(1, 64),
+        ));
+    } else {
+        // The multiplier less its top bit, which is added back.
+        ways.push((
+            vec![
+                assign(
+                    1,
+                    64,
+                    high(x.clone(), multiplier as u64 & mask(width), width),
+                ),
+                assign(2, bits, op(BinOp::Sub, x.clone(), Expr::reg(1, bits))),
+                assign(2, bits, by(BinOp::Shr, Expr::reg(2, bits), 1)),
+                assign(
+                    2,
+                    bits,
+                    op(BinOp::Add, Expr::reg(2, bits), Expr::reg(1, bits)),
+                ),
+                assign(
+                    3,
+                    bits,
+                    by(BinOp::Shr, Expr::reg(2, bits), u64::from(shift - 1)),
+                ),
+            ],
+            Expr::reg(3, bits),
+        ));
+    }
+    if bits < 64 {
+        ways.push((
+            vec![assign(
+                1,
+                64,
+                by(
+                    BinOp::Mul,
+                    x.clone(),
+                    (1u128 << (width + shift)).div_ceil(u128::from(divisor)) as u64,
+                ),
+            )],
+            by(BinOp::Shr, Expr::reg(1, 64), u64::from(width + shift)),
+        ));
+    }
+    let even = divisor.trailing_zeros();
+    if even > 0 && !divisor.is_power_of_two() {
+        let odd = divisor >> even;
+        let power = 1u128 << width;
+        for shift in 0..=width {
+            let multiplier = (power << shift).div_ceil(u128::from(odd));
+            let excess = multiplier * u128::from(odd) - (power << shift);
+            if multiplier < power && excess <= 1 << (shift + even) {
+                ways.push((
+                    vec![
+                        assign(1, bits, by(BinOp::Shr, x.clone(), u64::from(even))),
+                        assign(1, 64, high(Expr::reg(1, bits), multiplier as u64, width)),
+                    ],
+                    by(BinOp::Shr, Expr::reg(1, 64), u64::from(shift)),
+                ));
+                break;
+            }
+        }
+    }
+    ways
+}
+
+/// `x / divisor` for signed `x` in the ways compilers compute it.
+pub(super) fn signed_quotients(divisor: i64, bits: u8) -> Vec<(Vec<Stmt>, Expr)> {
+    let width = u32::from(bits);
+    let x = Expr::reg(0, bits);
+    let magnitude = divisor.unsigned_abs();
+    let register = if bits == 64 { 64 } else { 32 };
+    let sign = |value: Expr, from: u32| by(BinOp::Shr, value, u64::from(from - 1));
+    let mut ways = Vec::new();
+    if magnitude.is_power_of_two() {
+        let shift = u64::from(magnitude.trailing_zeros());
+        let x = if bits < 32 { extended(x, bits) } else { x };
+        let start = assign(1, register, x);
+        let x = Expr::reg(1, register);
+        let finish = |biased: Expr| {
+            let quotient = by(BinOp::Sar, biased, shift);
+            if divisor < 0 {
+                op(BinOp::Sub, Expr::Const(0), quotient)
+            } else {
+                quotient
+            }
+        };
+        ways.push((
+            vec![
+                start.clone(),
+                assign(2, register, by(BinOp::Add, x.clone(), magnitude - 1)),
+                assign(
+                    3,
+                    register,
+                    Expr::Select {
+                        cond: Cond::Lt,
+                        lhs: Box::new(x.clone()),
+                        rhs: Box::new(Expr::Const(0)),
+                        then: Box::new(Expr::reg(2, register)),
+                        els: Box::new(x.clone()),
+                    },
+                ),
+                assign(4, register, finish(Expr::reg(3, register))),
+            ],
+            Expr::reg(4, register),
+        ));
+        let bias = by(
+            BinOp::Shr,
+            by(
+                BinOp::And,
+                by(BinOp::Sar, x.clone(), u64::from(register) - 1),
+                mask(u32::from(register)),
+            ),
+            u64::from(register) - shift,
+        );
+        ways.push((
+            vec![
+                start,
+                assign(2, register, bias),
+                assign(2, register, op(BinOp::Add, Expr::reg(2, register), x)),
+                assign(4, register, finish(Expr::reg(2, register))),
+            ],
+            Expr::reg(4, register),
+        ));
+        return ways;
+    }
+    // The least shift whose multiplier's excess stays below one in the range.
+    let half = 1u128 << (width - 1);
+    let (multiplier, shift) = (0..width)
+        .find_map(|shift| {
+            let power = 1u128 << (width + shift);
+            let multiplier = power / u128::from(magnitude) + 1;
+            let excess = multiplier * u128::from(magnitude) - power;
+            (excess * half <= power && multiplier < 1 << width).then_some((multiplier, shift))
+        })
+        .expect("a multiplier of the dividend's width always does");
+    let negated = |multiplier: u128| {
+        if divisor < 0 {
+            multiplier.wrapping_neg() & u128::from(mask(width))
+        } else {
+            multiplier
+        }
+    };
+    let multiplier = negated(multiplier) as u64;
+    let signed_multiplier = sign_extend(multiplier, width);
+    let product = if bits == 64 {
+        by(BinOp::MulHighS, x.clone(), multiplier)
+    } else {
+        by(
+            BinOp::Sar,
+            by(
+                BinOp::Mul,
+                extended(x.clone(), bits),
+                signed_multiplier as u64,
+            ),
+            u64::from(width),
+        )
+    };
+    let wide = if bits < 32 { extended(x, bits) } else { x };
+    let mut stmts = vec![assign(1, register, product)];
+    // A multiplier whose sign is not the divisor's had it changed by the width it has.
+    if (signed_multiplier < 0) != (divisor < 0) {
+        let correction = if divisor > 0 { BinOp::Add } else { BinOp::Sub };
+        stmts.push(assign(
+            1,
+            register,
+            op(correction, Expr::reg(1, register), wide),
+        ));
+    }
+    let high = Expr::reg(1, register);
+    let main = by(BinOp::Sar, high.clone(), u64::from(shift));
+    for sign in [
+        sign(high, u32::from(register)),
+        sign(Expr::reg(2, register), u32::from(register)),
+    ] {
+        let mut stmts = stmts.clone();
+        stmts.push(assign(2, register, main.clone()));
+        stmts.push(assign(3, register, sign));
+        ways.push((
+            [
+                stmts,
+                vec![assign(
+                    3,
+                    register,
+                    op(BinOp::Add, Expr::reg(2, register), Expr::reg(3, register)),
+                )],
+            ]
+            .concat(),
+            Expr::reg(3, register),
+        ));
+    }
+    ways
+}
+
+fn divisors_of(bits: u8) -> Vec<u64> {
+    let top = mask(u32::from(bits) - 1);
+    if bits == 8 {
+        return (2..=top).collect();
+    }
+    let mut divisors: Vec<u64> = (2..=130).collect();
+    for power in 7..u32::from(bits) - 1 {
+        divisors.extend([(1 << power) - 1, 1 << power, (1 << power) + 1]);
+    }
+    let mut ten = 1000u64;
+    while ten <= top {
+        divisors.push(ten);
+        ten = ten.saturating_mul(10);
+    }
+    // Divisors with no pattern.
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..200 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        divisors.push((seed & top).max(2));
+    }
+    divisors.extend([top - 1, top]);
+    divisors
+}
+
+pub(super) fn with_remainder(
+    (mut stmts, quotient): (Vec<Stmt>, Expr),
+    divisor: u64,
+    signed: bool,
+    bits: u8,
+) -> FunctionIr {
+    let register = if bits == 64 { 64 } else { 32 };
+    let x = Expr::reg(0, bits);
+    let x = if signed && bits < 32 {
+        extended(x, bits)
+    } else {
+        x
+    };
+    stmts.push(assign(8, register, quotient));
+    stmts.push(assign(
+        9,
+        register,
+        by(BinOp::Mul, Expr::reg(8, register), divisor),
+    ));
+    stmts.push(assign(
+        9,
+        register,
+        op(BinOp::Sub, x, Expr::reg(9, register)),
+    ));
+    returned(stmts, Expr::reg(9, register))
+}
+
+#[test]
+fn unsigned_quotients_and_remainders_are_found_for_every_divisor() {
+    for bits in [8u8, 16, 32, 64] {
+        for divisor in divisors_of(bits) {
+            if divisor.is_power_of_two() {
+                continue;
+            }
+            let inputs = || {
+                if bits == 8 {
+                    (0..256).collect()
+                } else {
+                    dividends(u32::from(bits), divisor)
+                }
+            };
+            for (way, (stmts, value)) in unsigned_quotients(divisor, bits).into_iter().enumerate() {
+                let whole = with_remainder((stmts.clone(), value.clone()), divisor, false, bits);
+                let after = recovered(&returned(stmts, value), inputs());
+                assert!(
+                    divisors(&after).contains(&(BinOp::DivU, divisor)),
+                    "{bits} bits, way {way}, {divisor}: {}",
+                    after.render()
+                );
+                let after = recovered(&whole, inputs());
+                assert!(
+                    divisors(&after).contains(&(BinOp::ModU, divisor)),
+                    "{bits} bits, way {way}, % {divisor}: {}",
+                    after.render()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn signed_quotients_and_remainders_are_found_for_every_divisor() {
+    for bits in [8u8, 16, 32, 64] {
+        for magnitude in divisors_of(bits) {
+            for divisor in [magnitude as i64, -(magnitude as i64)] {
+                let inputs = || {
+                    if bits == 8 {
+                        (0..256).collect()
+                    } else {
+                        dividends(u32::from(bits), magnitude)
+                    }
+                };
+                let ways = signed_quotients(divisor, bits);
+                for (way, (stmts, value)) in ways.into_iter().enumerate() {
+                    let whole =
+                        with_remainder((stmts.clone(), value.clone()), divisor as u64, true, bits);
+                    let after = recovered(&returned(stmts, value), inputs());
+                    // The negative of a quotient by a power of two is one by its negative.
+                    let expected = |found: &(BinOp, u64), op: BinOp, divisor: i64| {
+                        let width = if bits == 64 { 64 } else { 32 };
+                        found.0 == op && (found.1 ^ divisor as u64) & mask(width) == 0
+                    };
+                    assert!(
+                        divisors(&after)
+                            .iter()
+                            .any(|found| expected(found, BinOp::DivS, divisor)
+                                || (magnitude.is_power_of_two()
+                                    && expected(found, BinOp::DivS, -divisor))),
+                        "{bits} bits, way {way}, {divisor}: {}",
+                        after.render()
+                    );
+                    let after = recovered(&whole, inputs());
+                    assert!(
+                        divisors(&after).iter().any(|found| expected(
+                            found,
+                            BinOp::ModS,
+                            magnitude as i64
+                        )),
+                        "{bits} bits, way {way}, % {divisor}: {}",
+                        after.render()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Every multiplier and shift for a dividend of seven or eight bits, with every correction:
+/// what is taken for a quotient is one for every dividend.
+#[test]
+fn nothing_but_quotients_becomes_a_division() {
+    let mut taken = 0;
+    for signed in [false, true] {
+        let x = Expr::reg(0, 8);
+        let x = if signed { extended(x, 8) } else { x };
+        for multiplier in 1..=300u64 {
+            for shift in 7..=12u64 {
+                let main = by(BinOp::Sar, by(BinOp::Mul, x.clone(), multiplier), shift);
+                for correction in [
+                    None,
+                    Some(by(BinOp::Shr, x.clone(), 63)),
+                    Some(by(BinOp::Shr, Expr::reg(1, 64), 63)),
+                    Some(Expr::Const(1)),
+                    Some(x.clone()),
+                ] {
+                    let mut stmts = vec![assign(1, 64, main.clone())];
+                    if let Some(correction) = correction {
+                        stmts.push(assign(1, 64, op(BinOp::Add, Expr::reg(1, 64), correction)));
+                    }
+                    let ir = returned(stmts, Expr::reg(1, 64));
+                    let after = recovered(&ir, 0..256);
+                    taken += usize::from(!divisors(&after).is_empty());
+                }
+            }
+        }
+    }
+    assert!(taken > 100, "{taken} quotients");
+}
+
+#[test]
+fn a_quotient_read_again_or_in_its_products_register_is_found() {
+    // x % 10 + x, and q in the register of the product.
+    let ir = returned(
+        vec![
+            assign(
+                1,
+                64,
+                by(BinOp::MulHigh, Expr::reg(0, 64), 0xcccc_cccc_cccc_cccd),
+            ),
+            assign(1, 64, by(BinOp::Shr, Expr::reg(1, 64), 3)),
+            assign(2, 64, by(BinOp::Mul, Expr::reg(1, 64), 10)),
+            assign(2, 64, op(BinOp::Sub, Expr::reg(0, 64), Expr::reg(2, 64))),
+            assign(3, 64, op(BinOp::Add, Expr::reg(2, 64), Expr::reg(1, 64))),
+        ],
+        op(BinOp::Add, Expr::reg(3, 64), Expr::reg(0, 64)),
+    );
+    let after = recovered(&ir, dividends(64, 10));
+    assert_eq!(
+        divisors(&after),
+        [(BinOp::DivU, 10), (BinOp::ModU, 10)],
+        "{}",
+        after.render()
+    );
+}
+
+#[test]
+fn a_scaled_quotient_leaves_its_remainder() {
+    // shr rdx, 2; and rdx, -2; lea rdx, [rdx + rdx * 4]; sub rax, rdx
+    let ir = returned(
+        vec![
+            assign(
+                1,
+                64,
+                by(BinOp::MulHigh, Expr::reg(0, 64), 0xcccc_cccc_cccc_cccd),
+            ),
+            assign(
+                1,
+                64,
+                by(BinOp::And, by(BinOp::Shr, Expr::reg(1, 64), 2), !1),
+            ),
+            assign(
+                1,
+                64,
+                op(
+                    BinOp::Add,
+                    Expr::reg(1, 64),
+                    by(BinOp::Mul, Expr::reg(1, 64), 4),
+                ),
+            ),
+        ],
+        op(BinOp::Sub, Expr::reg(0, 64), Expr::reg(1, 64)),
+    );
+    let after = recovered(&ir, dividends(64, 10));
+    assert_eq!(divisors(&after), [(BinOp::ModU, 10)], "{}", after.render());
+}
+
+#[test]
+fn a_dividend_written_over_is_kept() {
+    let ir = returned(
+        vec![
+            assign(1, 64, by(BinOp::Mul, Expr::reg(0, 32), 0xaaaa_aaab)),
+            assign(0, 64, by(BinOp::Mul, Expr::reg(0, 64), 5)),
+            assign(1, 64, by(BinOp::Shr, Expr::reg(1, 64), 33)),
+        ],
+        op(BinOp::Add, Expr::reg(1, 64), Expr::reg(0, 64)),
+    );
+    let after = recovered(&ir, dividends(32, 3));
+    assert_eq!(divisors(&after), [(BinOp::DivU, 3)], "{}", after.render());
+}
+
+#[test]
+fn a_multiplier_set_before_a_loop_is_known_in_it() {
+    let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+    let mut ir = returned(Vec::new(), Expr::reg(1, 64));
+    let exit = std::mem::take(&mut ir.blocks[0].stmts);
+    ir.blocks = vec![
+        block(0, vec![assign(5, 64, Expr::Const(0xcccc_cccc_cccc_cccd))]),
+        block(
+            4,
+            vec![
+                assign(
+                    1,
+                    64,
+                    op(BinOp::MulHigh, Expr::reg(0, 64), Expr::reg(5, 64)),
+                ),
+                assign(0, 64, by(BinOp::Shr, Expr::reg(1, 64), 3)),
+                Stmt {
+                    at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Ne,
+                        lhs: Expr::reg(0, 64),
+                        rhs: Expr::Const(0),
+                        target: 4,
+                    },
+                },
+            ],
+        ),
+        block(8, exit),
+    ];
+    recover_divisions(&mut ir);
+    assert!(ir.render().contains("/ #0xa"), "{}", ir.render());
+}
+
+#[test]
+fn a_quotient_of_a_32_bit_dividend_summed_at_64_bits_is_a_division() {
+    // smull x8, w0, w8; asr x9, x8, #34; add x0, x9, x8, lsr #63; ret
+    let tail = [0x9b28_7c08, 0x9362_fd09, 0x8b48_fd20, 0xd65f_03c0];
+    for (name, constant, divisor) in [
+        ("x / -10", vec![0x3201_e7e8], "#0xfffffff6"),
+        ("x / 10", vec![0x528c_cce8, 0x72ac_ccc8], "#0xa"),
+    ] {
+        let mut code = constant;
+        code.extend(tail);
+        let ir = analyzed(Isa::AArch64, words(&code));
+        assert!(ir.contains(&format!("/ {divisor}")), "{name}: {ir}");
+        assert!(!ir.contains('*'), "{name}: {ir}");
+    }
+}
+
+#[test]
+fn a_quotient_computed_in_the_return_is_a_division() {
+    // movw r1, #m; movt r1, #m; smmul r0, r0, r1; asr r1, r0, #2;
+    // add r0, r1, r0, lsr #31; bx lr
+    let ir = analyzed(
+        Isa::Arm32,
+        words(&[
+            0xe309_1999,
+            0xe349_1999,
+            0xe750_f110,
+            0xe1a0_1140,
+            0xe081_0fa0,
+            0xe12f_ff1e,
+        ]),
+    );
+    assert!(ir.contains("/ #0xfffffff6"), "{ir}");
+    // The same less the dividend: smmul r1, r0, r1; sub r0, r1, r0;
+    // asr r1, r0, #1; add r0, r1, r0, lsr #31.
+    let ir = analyzed(
+        Isa::Arm32,
+        words(&[
+            0xe305_1555,
+            0xe345_1555,
+            0xe751_f110,
+            0xe041_0000,
+            0xe1a0_10c0,
+            0xe081_0fa0,
+            0xe12f_ff1e,
+        ]),
+    );
+    assert!(ir.contains("/ #0xfffffffd"), "{ir}");
+}
+
+#[test]
+fn a_quotient_of_a_dividend_read_from_the_stack_is_a_division() {
+    let negative = vec![
+        0xb8, 0x99, 0x99, 0x99, 0x99, // mov eax, 0x99999999
+        0xf7, 0x6c, 0x24, 0x04, // imul dword [esp + 4]
+        0x89, 0xd0, // mov eax, edx
+        0xc1, 0xe8, 0x1f, // shr eax, 31
+        0xc1, 0xfa, 0x02, // sar edx, 2
+        0x01, 0xd0, // add eax, edx
+        0xc3, // ret
+    ];
+    let ir = analyzed(Isa::I386, negative);
+    assert!(ir.contains("/ #0xfffffff6"), "{ir}");
+    let positive = vec![
+        0x8b, 0x4c, 0x24, 0x04, // mov ecx, [esp + 4]
+        0xba, 0x93, 0x24, 0x49, 0x92, // mov edx, 0x92492493
+        0x89, 0xc8, // mov eax, ecx
+        0xf7, 0xea, // imul edx
+        0x01, 0xd1, // add ecx, edx
+        0x89, 0xc8, // mov eax, ecx
+        0xc1, 0xe8, 0x1f, // shr eax, 31
+        0xc1, 0xf9, 0x02, // sar ecx, 2
+        0x01, 0xc1, // add ecx, eax
+        0x89, 0xc8, // mov eax, ecx
+        0xc3, // ret
+    ];
+    let ir = analyzed(Isa::I386, positive);
+    assert!(ir.contains("/ #0x7"), "{ir}");
+}
+
+#[test]
+fn a_loaded_dividend_is_kept_from_a_store_over_it() {
+    let address = || by(BinOp::Add, Expr::reg(6, 64), 8);
+    let loaded = || Expr::Load {
+        addr: Box::new(address()),
+        width: 4,
+        signed: true,
+    };
+    // smmul by the reciprocal of ten, then the sign added.
+    let first = assign(
+        1,
+        32,
+        by(BinOp::Sar, by(BinOp::Mul, loaded(), 0x6666_6667), 32),
+    );
+    let quotient = op(
+        BinOp::Add,
+        by(BinOp::Shr, Expr::reg(1, 32), 31),
+        by(BinOp::Sar, Expr::reg(1, 32), 2),
+    );
+    let after = recovered(&returned(vec![first.clone()], quotient.clone()), []);
+    assert_eq!(divisors(&after), [(BinOp::DivS, 10)], "{}", after.render());
+    let store = Stmt::store(address(), Expr::reg(7, 32), 4);
+    let ir = returned(vec![first, store], quotient);
+    let after = recovered(&ir, []);
+    fn reads(expr: &Expr) -> bool {
+        matches!(expr, Expr::Load { .. })
+            || vlk_ir::ir::visit::children(expr).into_iter().any(reads)
+    }
+    let stmts = &after.blocks[0].stmts;
+    let stored = stmts
+        .iter()
+        .position(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
+        .expect("the store stays");
+    assert!(
+        !stmts[stored + 1..]
+            .iter()
+            .any(|stmt| stmt.operands().into_iter().any(reads)),
+        "{}",
+        after.render()
+    );
+}

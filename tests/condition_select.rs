@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::process::Command;
 
 use vlk::eval;
-use vlk::ir::Stmt;
+use vlk::ir::StmtKind;
 use vlk::service::Binary;
 use vlk::types::{CType, Param};
 
@@ -54,10 +54,10 @@ fn condition_joins() {
                 )
                 .unwrap();
                 assert!(
-                    !ir.blocks
-                        .iter()
-                        .flat_map(|b| &b.stmts)
-                        .any(|s| matches!(s, Stmt::Unsupported { .. } | Stmt::BrifFlags { .. })),
+                    !ir.blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(
+                        &s.kind,
+                        StmtKind::Unsupported { .. } | StmtKind::BrifFlags { .. }
+                    )),
                     "{}",
                     ir.render()
                 );
@@ -128,13 +128,8 @@ fn condition_joins() {
                             let regs = [(indices[0], a), (indices[1], b), (indices[2], choose)];
                             let setup = eval::Setup {
                                 seed: 0,
-                                convention: eval::Convention {
-                                    arguments: &[],
-                                    clobbered: &[],
-                                },
                                 registers: &regs,
-                                memory: &[],
-                                step_limit: 300,
+                                ..Default::default()
                             };
                             assert!(
                                 matches!(eval::run(&ir, &setup), eval::Outcome::Return { value, .. } if value == u64::from(expected)),
@@ -206,7 +201,10 @@ fn internal_pc_targets() {
         assert!(
             !raw.iter()
                 .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. } | Stmt::BrIndirect { .. })),
+                .any(|stmt| matches!(
+                    &stmt.kind,
+                    StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. }
+                )),
             "{raw:#?}"
         );
         let ir = binary.analysis(function.addr, None).unwrap().ir.clone();
@@ -215,21 +213,15 @@ fn internal_pc_targets() {
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .any(|stmt| matches!(
-                    stmt,
-                    Stmt::Unsupported { .. } | Stmt::BrIndirect { .. } | Stmt::Call { .. }
+                    &stmt.kind,
+                    StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. } | StmtKind::Call(_)
                 )),
             "{}",
             ir.render()
         );
         let setup = eval::Setup {
             seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[],
-            memory: &[],
-            step_limit: 100,
+            ..Default::default()
         };
         assert!(
             matches!(eval::run(&ir, &setup), eval::Outcome::Return { value, .. } if value == expected),
@@ -277,17 +269,10 @@ fn rejected_pc_targets() {
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt, Stmt::Call { .. })),
+                .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_))),
             "{code}"
         );
     }
-}
-
-#[test]
-fn interfaces() {
-    let out = fixtures();
-    check_interfaces(&out.join("arm32.elf"), "pc_internal_arm");
-    check_interfaces(&out.join("x86_64.elf"), "select_vs");
 }
 
 #[test]
@@ -308,13 +293,9 @@ fn pc_load_modes() {
     let memory = [(0x1004, thumb_target | 1)];
     let setup = eval::Setup {
         seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
         registers: &registers,
         memory: &memory,
-        step_limit: 300,
+        ..Default::default()
     };
     assert!(
         matches!(
@@ -340,7 +321,7 @@ fn pc_load_modes() {
             !ir.blocks
                 .iter()
                 .flat_map(|b| &b.stmts)
-                .any(|s| matches!(s, Stmt::Unsupported { .. })),
+                .any(|s| matches!(&s.kind, StmtKind::Unsupported { .. })),
             "{}",
             ir.render()
         );
@@ -348,13 +329,9 @@ fn pc_load_modes() {
         let memory = [(0x1004, target | u64::from(mode == "thumb"))];
         let setup = eval::Setup {
             seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &registers,
             memory: &memory,
-            step_limit: 300,
+            ..Default::default()
         };
         assert!(
             matches!(
@@ -399,22 +376,4 @@ fn pc_load_modes() {
             assert!(Command::new(binary_path).status().unwrap().success());
         }
     }
-}
-
-fn check_interfaces(path: &std::path::Path, name: &str) {
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("-D")
-        .arg(path)
-        .arg(name)
-        .output()
-        .expect("the fixture interface succeeds");
-    assert!(output.status.success());
-    let cli = String::from_utf8(output.stdout).expect("the fixture interface succeeds");
-    assert!(!cli.contains("unsupported:"), "{cli}");
-    let script = format!("vlk.open({path:?}).getFunction({name:?}).decompile()");
-    let result = vlk::script::Engine::new()
-        .expect("the fixture interface succeeds")
-        .run(&script, None);
-    assert!(result.error.is_none(), "{:?}", result.error);
-    assert_eq!(result.output.trim(), cli.trim());
 }

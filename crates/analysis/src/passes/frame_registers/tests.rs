@@ -1,6 +1,6 @@
 use super::rebase;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 
 const SP: u16 = 4;
 const V1: u16 = VARIABLE_BASE;
@@ -11,11 +11,7 @@ fn frame(offset: i64) -> Expr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn load(addr: Expr) -> Expr {
@@ -27,16 +23,11 @@ fn load(addr: Expr) -> Expr {
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
-    Stmt::Store {
-        addr,
-        value,
-        width: 8,
-        at: None,
-    }
+    Stmt::store(addr, value, 8)
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { value, at: None }
+    Stmt::ret(value)
 }
 
 #[test]
@@ -113,20 +104,13 @@ fn variadic_functions_and_other_conventions_are_left_alone() {
 
 fn call(args: Vec<Expr>) -> Stmt {
     let convention = vlk_types::types::Convention::SysV;
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention,
-        args: Some(args),
-        floats_named: false,
-        outputs: Vec::new(),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(args),
+            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+        }),
     }
 }
 

@@ -185,12 +185,12 @@ fn integer_instructions_match_arm_linux() {
         for (index, instruction) in indexed {
             let name = format!("case_{index}");
             let function = program
-                .image
+                .image()
                 .functions
                 .values()
                 .find(|function| function.name.as_deref() == Some(&name))
                 .unwrap();
-            let mut ir = FunctionIr::single_block(program.image.isa, Vec::new());
+            let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
             ir.blocks = match super::lift(
                 &program,
                 function.addr,
@@ -286,12 +286,12 @@ fn vector_loads_match_arm_linux() {
         for (index, (_, vector)) in cases.iter().enumerate() {
             let name = format!("case_{index}");
             let function = program
-                .image
+                .image()
                 .functions
                 .values()
                 .find(|f| f.name.as_deref() == Some(&name))
                 .unwrap();
-            let mut ir = FunctionIr::single_block(program.image.isa, Vec::new());
+            let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
             ir.blocks = super::lift(
                 &program,
                 function.addr,

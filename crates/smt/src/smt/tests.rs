@@ -1,6 +1,6 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{FunctionIr, RegRef, Stmt, StmtKind};
 
 fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
     Expr::Select {
@@ -25,30 +25,18 @@ pub(super) fn check_rewrite(proofs: &mut Proofs, name: &str, before: &Expr, afte
             Expr::Const(1),
             Expr::Const(0),
         );
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![Stmt::Ret {
-                value: original.clone(),
-                at: None,
-            }],
-        );
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(original.clone())]);
         vlk_analysis::passes::simplify::simplify(&mut ir);
-        let Stmt::Ret { value: actual, .. } = &ir.blocks[0].stmts[0] else {
+        let StmtKind::Ret { value: actual, .. } = &ir.blocks[0].stmts[0].kind else {
             panic!("return remains");
         };
         proofs.expression(format!("{name}/context/{cond:?}"), &original, actual, 64);
     }
     for amount in [0, 1] {
         let original = raw_bin(BinOp::Sar, before.clone(), Expr::Const(amount));
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![Stmt::Ret {
-                value: original.clone(),
-                at: None,
-            }],
-        );
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(original.clone())]);
         vlk_analysis::passes::simplify::simplify(&mut ir);
-        let Stmt::Ret { value: actual, .. } = &ir.blocks[0].stmts[0] else {
+        let StmtKind::Ret { value: actual, .. } = &ir.blocks[0].stmts[0].kind else {
             panic!("return remains");
         };
         proofs.expression(format!("{name}/sar/{amount}"), &original, actual, 64);
@@ -260,15 +248,9 @@ fn constructors_and_simplification_are_equivalent() {
             }
         }
         for (index, before) in cases.into_iter().enumerate() {
-            let mut ir = FunctionIr::single_block(
-                Isa::X86_64,
-                vec![Stmt::Ret {
-                    value: before.clone(),
-                    at: None,
-                }],
-            );
+            let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(before.clone())]);
             vlk_analysis::passes::simplify::simplify(&mut ir);
-            let Stmt::Ret { value: after, .. } = &ir.blocks[0].stmts[0] else {
+            let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {
                 panic!("return remains");
             };
             check_rewrite(
@@ -301,15 +283,9 @@ fn lane_identities_and_bit_counts_are_equivalent() {
                 Operation::Lanes(lane, bits),
                 vec![Expr::reg(0, 64), Expr::reg(0, 64)],
             );
-            let mut ir = FunctionIr::single_block(
-                Isa::AArch64,
-                vec![Stmt::Ret {
-                    value: before.clone(),
-                    at: None,
-                }],
-            );
+            let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(before.clone())]);
             vlk_analysis::passes::simplify::simplify(&mut ir);
-            let Stmt::Ret { value: after, .. } = &ir.blocks[0].stmts[0] else {
+            let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {
                 panic!("return remains");
             };
             proofs.expression(format!("lanes/{bits}/{lane:?}"), &before, after, 64);
@@ -318,15 +294,9 @@ fn lane_identities_and_bit_counts_are_equivalent() {
     for lane in [LaneOp::Sub, LaneOp::Equal] {
         let divided = raw_bin(BinOp::DivU, Expr::reg(0, 64), Expr::reg(1, 64));
         let before = Expr::apply(Operation::Lanes(lane, 8), vec![divided.clone(), divided]);
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![Stmt::Ret {
-                value: before.clone(),
-                at: None,
-            }],
-        );
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(before.clone())]);
         vlk_analysis::passes::simplify::simplify(&mut ir);
-        let Stmt::Ret { value: after, .. } = &ir.blocks[0].stmts[0] else {
+        let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {
             panic!("return remains");
         };
         Proofs::kept(
@@ -359,15 +329,9 @@ fn lane_identities_and_bit_counts_are_equivalent() {
             },
             counts,
         );
-        let mut ir = FunctionIr::single_block(
-            Isa::AArch64,
-            vec![Stmt::Ret {
-                value: before.clone(),
-                at: None,
-            }],
-        );
+        let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(before.clone())]);
         vlk_analysis::passes::simplify::simplify(&mut ir);
-        let Stmt::Ret { value: after, .. } = &ir.blocks[0].stmts[0] else {
+        let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {
             panic!("return remains");
         };
         if !two_halves {
@@ -403,10 +367,6 @@ fn assignment_rewrites_preserve_truncation() {
             vlk_analysis::passes::simplify::simplify as fn(&mut FunctionIr),
         ),
         ("copies", vlk_analysis::passes::copies::copy_propagate),
-        (
-            "guarded copies",
-            vlk_analysis::passes::copies::copy_propagate_guarded,
-        ),
         (
             "local copies",
             vlk_analysis::passes::copies::inline_local_copies,
@@ -467,15 +427,14 @@ fn assignment_rewrites_preserve_truncation() {
                         let before = FunctionIr::single_block(
                             Isa::X86_64,
                             vec![
-                                Stmt::Assign {
-                                    dest: RegRef {
+                                Stmt::assign(
+                                    RegRef {
                                         index: register,
                                         width: bits,
                                     },
-                                    value: assigned.clone(),
-                                    at: None,
-                                },
-                                Stmt::Ret { value, at: None },
+                                    assigned.clone(),
+                                ),
+                                Stmt::ret(value),
                             ],
                         );
                         let mut after = before.clone();
@@ -519,26 +478,21 @@ fn nested_frame_offsets_and_alias_differences_are_equivalent() {
                 let before = FunctionIr::single_block(
                     isa,
                     vec![
-                        Stmt::Assign {
-                            dest: RegRef {
+                        Stmt::assign(
+                            RegRef {
                                 index: 0,
                                 width: 64,
                             },
-                            value: nested,
-                            at: None,
-                        },
-                        Stmt::Assign {
-                            dest: RegRef {
+                            nested,
+                        ),
+                        Stmt::assign(
+                            RegRef {
                                 index: 1,
                                 width: 64,
                             },
-                            value: raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(7)),
-                            at: None,
-                        },
-                        Stmt::Ret {
-                            value: raw_bin(BinOp::Sub, Expr::reg(0, 64), Expr::reg(1, 64)),
-                            at: None,
-                        },
+                            raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(7)),
+                        ),
+                        Stmt::ret(raw_bin(BinOp::Sub, Expr::reg(0, 64), Expr::reg(1, 64))),
                     ],
                 );
                 let mut after = before.clone();
@@ -750,21 +704,17 @@ fn every_kind_of_obligation_refutes_a_wrong_rewrite() {
         return;
     }
     let (x, y) = (Expr::reg(0, 64), Expr::reg(1, 64));
-    let ret = |value| Stmt::Ret { value, at: None };
-    let assign = |value| Stmt::Assign {
-        dest: RegRef {
-            index: 3,
-            width: 64,
-        },
-        value,
-        at: None,
+    let ret = |value| Stmt::ret(value);
+    let assign = |value| {
+        Stmt::assign(
+            RegRef {
+                index: 3,
+                width: 64,
+            },
+            value,
+        )
     };
-    let store = |value| Stmt::Store {
-        addr: y.clone(),
-        value,
-        width: 8,
-        at: None,
-    };
+    let store = |value| Stmt::store(y.clone(), value, 8);
     let function = |stmts| FunctionIr::single_block(Isa::X86_64, stmts);
     let sum = raw_bin(BinOp::Add, x.clone(), y.clone());
     let difference = raw_bin(BinOp::Sub, x.clone(), y.clone());
@@ -833,12 +783,7 @@ fn word_stores_join_where_addresses_wrap() {
     if !Proofs::available() {
         return;
     }
-    let store = |addr, value, width| Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width,
-    };
+    let store = |addr, value, width| Stmt::store(addr, value, width);
     let word = |register| Expr::reg(register, 32);
     let next = raw_bin(
         BinOp::And,
@@ -855,10 +800,7 @@ fn word_stores_join_where_addresses_wrap() {
     let proofs = |isa| {
         let function = |stmts: &[Stmt]| {
             let mut stmts = stmts.to_vec();
-            stmts.push(Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            });
+            stmts.push(Stmt::ret(Expr::Const(0)));
             FunctionIr::single_block(isa, stmts)
         };
         let mut proofs = Proofs::default();

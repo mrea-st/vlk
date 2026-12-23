@@ -77,7 +77,7 @@ const BINARY: [BinOp; 15] = [
     BinOp::ModU,
 ];
 
-const LANES: [LaneOp; 24] = [
+const LANES: [LaneOp; 25] = [
     LaneOp::Add,
     LaneOp::Sub,
     LaneOp::Mul,
@@ -94,6 +94,7 @@ const LANES: [LaneOp; 24] = [
     LaneOp::ShiftRight,
     LaneOp::ShiftRightSigned,
     LaneOp::ShiftVariableUnsigned,
+    LaneOp::ShiftVariableSigned,
     LaneOp::AddSaturatingSigned,
     LaneOp::AddSaturatingUnsigned,
     LaneOp::SubSaturatingSigned,
@@ -140,16 +141,24 @@ fn operation(random: &mut Random) -> Operation {
         11 => Operation::CountTrailingZeros(bits),
         12 => Operation::PopCount(bits),
         13 => Operation::ReverseBits(bits),
-        14 => random.pick(&[
-            Operation::FloatAdd(precision),
-            Operation::FloatSub(precision),
-            Operation::FloatMul(precision),
-            Operation::FloatDiv(precision),
-            Operation::FloatEqual(precision),
-            Operation::FloatLess(precision),
-            Operation::FloatLessEqual(precision),
-            Operation::FloatUnordered(precision),
-        ]),
+        14 => {
+            let (larger, numbers) = (random.below(2) == 0, random.below(2) == 0);
+            random.pick(&[
+                Operation::FloatAdd(precision),
+                Operation::FloatSub(precision),
+                Operation::FloatMul(precision),
+                Operation::FloatDiv(precision),
+                Operation::FloatEqual(precision),
+                Operation::FloatLess(precision),
+                Operation::FloatLessEqual(precision),
+                Operation::FloatUnordered(precision),
+                Operation::FloatExtreme {
+                    precision,
+                    larger,
+                    numbers,
+                },
+            ])
+        }
         15 => random.pick(&[
             Operation::FloatSqrt(precision),
             Operation::FloatNegate(precision),
@@ -529,6 +538,13 @@ fn constant_operations_agree_with_the_interpreter() {
         ] {
             operations.push(Operation::FloatRound(precision, mode));
         }
+        for (larger, numbers) in [(false, false), (false, true), (true, false), (true, true)] {
+            operations.push(Operation::FloatExtreme {
+                precision,
+                larger,
+                numbers,
+            });
+        }
         for op in operations {
             for number in [
                 0.0,
@@ -620,6 +636,7 @@ fn constant_operations_agree_with_the_interpreter() {
         }
         operations.push(Operation::LaneMask(bits));
     }
+    operations.extend([1, 2, 3, 4, 6, 8].map(|tables| Operation::Lookup { tables }));
     for constant in [0, 1, 0x63, 0x80, 0xff] {
         operations.push(Operation::Gf2Affine(constant));
     }

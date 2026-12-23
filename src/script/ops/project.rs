@@ -12,23 +12,16 @@ pub(super) fn execute_action(
     value: Value,
     deadline: Option<Instant>,
 ) -> Result<Value> {
-    let binary = match bin.open(session) {
-        Ok(binary) => binary,
-        Err(error) => return Err(error),
-    };
+    let binary = bin.open(session)?;
     let destination = binary.project_path().to_owned();
     let raw = binary.input_options().raw.clone();
     let cache = binary.input_options().cache.clone();
     let command = match action.as_str() {
         "origins" => {
-            let address = match binary.find(value.as_str().unwrap_or_default()) {
-                Ok(function) => function.addr,
-                Err(cause) => return Err(cause),
-            };
-            return match binary.analysis(address, deadline) {
-                Ok(analysis) => Ok(json!(crate::project::origins(&analysis.ir))),
-                Err(cause) => Err(cause),
-            };
+            let address = binary.find(value.as_str().unwrap_or_default())?.addr;
+            return Ok(json!(crate::project::origins(
+                &binary.analysis(address, deadline)?.ir
+            )));
         }
         "set" => crate::project::cli::Command::Set {
             json: value.to_string(),
@@ -47,13 +40,10 @@ pub(super) fn execute_action(
                 &destination,
                 &mut binary.project_digest,
                 |project| {
-                    let mut imported: crate::project::Project = match serde_json::from_value(value)
-                    {
-                        Ok(imported) => imported,
-                        Err(cause) => {
-                            return Err(crate::project::error("project_json", cause.to_string()));
-                        }
-                    };
+                    let mut imported: crate::project::Project = serde_json::from_value(value)
+                        .map_err(|cause| {
+                            crate::project::error("project_json", cause.to_string())
+                        })?;
                     if imported
                         .raw
                         .as_ref()
@@ -64,9 +54,7 @@ pub(super) fn execute_action(
                             "imported project uses a different raw mapping",
                         ));
                     }
-                    if let Err(error) = project.set_raw_mapping(raw.as_ref()) {
-                        return Err(error);
-                    }
+                    project.set_raw_mapping(raw.as_ref())?;
                     imported.raw = raw;
                     *project = imported;
                     Ok(json!({"ok": true}))

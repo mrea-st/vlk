@@ -1,6 +1,6 @@
 //! Variadic import thunks preserve all arguments through a library counterpart.
 
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind};
 
 use super::{Symbols, declaration};
@@ -11,13 +11,20 @@ pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<String> {
         return None;
     };
     let [
-        Stmt::Call {
-            kind: CallKind::Tail,
-            through: Some(Expr::Load { addr, .. }),
-            args: None,
+        Stmt {
+            kind:
+                StmtKind::Call(Call {
+                    kind: CallKind::Tail,
+                    through: Some(Expr::Load { addr, .. }),
+                    args: None,
+                    ..
+                }),
             ..
         },
-        Stmt::Ret { .. },
+        Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
+        },
     ] = block.stmts.as_slice()
     else {
         return None;
@@ -108,9 +115,9 @@ mod tests {
             };
             let mut program =
                 vlk_program::program::Program::new(Image::from_code(isa, function.addr, bytes));
-            program.image.imports.insert(0x2000, "printf".into());
+            program.image_mut().imports.insert(0x2000, "printf".into());
             program
-                .image
+                .image_mut()
                 .functions
                 .insert(function.addr, function.clone());
             let analysis = vlk_analysis::analysis::analyze(&program, &function, None)
@@ -126,7 +133,7 @@ mod tests {
                 "{isa}: {code}"
             );
             assert!(code.contains("vprintf(format, args)"), "{isa}: {code}");
-            program.image.imports.insert(0x2000, "open".into());
+            program.image_mut().imports.insert(0x2000, "open".into());
             let analysis = vlk_analysis::analysis::analyze(&program, &function, None)
                 .expect("an import thunk without a counterpart must be available");
             let code = super::super::render(

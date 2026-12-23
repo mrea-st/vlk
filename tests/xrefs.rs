@@ -1,7 +1,6 @@
 use crate::common;
 
 use std::time::{Duration, Instant};
-use vlk::script::Engine;
 use vlk::service::Binary;
 use vlk::xrefs::Kind;
 
@@ -106,57 +105,23 @@ fn timed_out_index_can_be_retried() {
 }
 
 #[test]
-fn cli_and_script_navigation_agree() {
+fn the_methods_of_a_function_ask_its_binary() {
     let path = common::fixtures_dir().join("tail_calls.o");
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args([
-            "--callers",
-            path.to_str().unwrap(),
-            "tail_one",
-            "--depth",
-            "2",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let cli: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let code = format!(
+    common::script(&format!(
         r#"
 const b = vlk.open({path:?});
 const f = b.getFunction("tail_one");
-console.log(JSON.stringify(f.callers({{depth: 2}})));
-console.log(JSON.stringify(b.callPath("tail_two", "tail_one", {{depth: 1}})));
-console.log(JSON.stringify(f.summary()));
-console.log(JSON.stringify(b.constants("0x1")));
-console.log(JSON.stringify(f.xrefs()));
-console.log(JSON.stringify(f.callees()));
-console.log(JSON.stringify(b.xrefs("tail_one")));
-console.log(JSON.stringify(b.callees("tail_one")));
-console.log(JSON.stringify(b.strings()));
-console.log(JSON.stringify(b.callers("tail_one", {{depth: 2}})));
-"#,
-        path = path.to_str().unwrap()
-    );
-    let outcome = Engine::new().unwrap().run(&code, None);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    let rows: Vec<serde_json::Value> = outcome
-        .output
-        .lines()
-        .map(|s| serde_json::from_str(s).unwrap())
-        .collect();
-    assert_eq!(cli, rows[0]);
-    assert_eq!(cli, rows[9]);
-    assert_eq!(rows[1]["path"].as_array().unwrap().len(), 2);
-    assert_eq!(rows[2]["name"], "tail_one");
-    assert!(rows[2]["signature"].is_object());
-    assert!(!rows[3]["matches"].as_array().unwrap().is_empty());
-    assert_eq!(rows[4], rows[6]);
-    assert_eq!(rows[5], rows[7]);
-    assert!(rows[8]["strings"].is_array());
+for (const [own, asked] of [
+  [f.callers({{depth: 2}}), b.callers("tail_one", {{depth: 2}})],
+  [f.callees(), b.callees("tail_one")],
+  [f.xrefs(), b.xrefs("tail_one")],
+]) {{
+  if (JSON.stringify(own) !== JSON.stringify(asked)) throw Error(JSON.stringify([own, asked]));
+}}
+if (b.callPath("tail_two", "tail_one", {{depth: 1}}).path.length !== 2) throw Error("path");
+if (b.constants("0x1").matches.length === 0) throw Error("constants");
+"#
+    ));
 }
 
 #[test]

@@ -16,11 +16,6 @@ pub(in crate::eval::emulation) struct Exception {
     pub(in crate::eval::emulation) message: String,
 }
 
-pub(super) struct State {
-    registers: FxHashMap<u16, u64>,
-    facts: FxHashMap<u16, Fact>,
-}
-
 struct Context {
     address: u64,
     bytes: Vec<u8>,
@@ -63,15 +58,6 @@ impl Runner<'_> {
         self.assign_fact(RegRef { index, width }, fact);
     }
 
-    pub(in crate::eval::emulation) fn windows_instruction_state(&mut self) {
-        if let Some(state) = &mut self.windows {
-            state.instruction_state = Some(State {
-                registers: self.machine.registers.clone(),
-                facts: self.facts.clone(),
-            });
-        }
-    }
-
     pub(in crate::eval::emulation) fn windows_divide_fault(&self) -> Stop {
         Stop::Exception(Exception {
             code: 0xc0000094,
@@ -81,7 +67,7 @@ impl Runner<'_> {
     }
 
     fn exception_context(&mut self) -> Result<Context, Stop> {
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         let mut bytes = vec![0; if width == 8 { 1232 } else { 716 }];
         let mut supported = vec![false; bytes.len()];
         let flags_offset = if width == 8 { 48 } else { 0 };
@@ -111,9 +97,7 @@ impl Runner<'_> {
         if context == 0 {
             return Err(Stop::Error("SEH context allocation failed".to_owned()));
         }
-        if let Err(stop) = self.store_bytes(context, &bytes) {
-            return Err(stop);
-        }
+        self.store_bytes(context, &bytes)?;
         let memory = self.machine.strict_memory.as_mut().expect("strict memory");
         memory.restrict_write(context + flags_offset as u64, 4);
         for (&index, fact) in &self.facts {
@@ -171,7 +155,7 @@ impl Runner<'_> {
                 ));
             }
         }
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         for index in 0..if width == 8 { 16 } else { 8 } {
             let value = context_word(
                 &self.machine.memory,
@@ -195,12 +179,10 @@ impl Runner<'_> {
             context + if width == 8 { 248 } else { 184 },
             width,
         );
-        if let Err(stop) = self.memory_error() {
-            return Err(stop);
-        }
+        self.memory_error()?;
         if !self
             .program
-            .image
+            .image()
             .section_at(target)
             .is_some_and(|section| section.executable)
         {
@@ -215,13 +197,11 @@ impl Runner<'_> {
         &mut self,
         exception: Exception,
     ) -> Result<u64, Stop> {
-        if let Err(stop) = self.windows_check_teb() {
-            return Err(stop);
-        }
+        self.windows_check_teb()?;
         if self.x86_instruction().is_ok_and(|instruction| {
             instruction.has_rep_prefix()
                 || instruction.has_repne_prefix()
-                || (self.program.image.isa == Isa::X86_64
+                || (self.program.image().isa == Isa::X86_64
                     && matches!(
                         instruction.mnemonic(),
                         iced_x86::Mnemonic::Ret | iced_x86::Mnemonic::Pop
@@ -238,15 +218,19 @@ impl Runner<'_> {
             )));
         }
         self.windows_state_mut().exception_active = true;
-        if let Some(state) = self.windows_state_mut().instruction_state.take() {
-            self.machine.registers = state.registers;
-            self.facts = state.facts;
+        let overwritten = std::mem::take(&mut self.windows_state_mut().overwritten);
+        for (register, value, fact) in overwritten.into_iter().rev() {
+            match value {
+                Some(value) => self.machine.registers.insert(register, value),
+                None => self.machine.registers.remove(&register),
+            };
+            match fact {
+                Some(fact) => self.facts.insert(register, fact),
+                None => self.facts.remove(&register),
+            };
         }
-        let context = match self.exception_context() {
-            Ok(context) => context,
-            Err(stop) => return Err(stop),
-        };
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
+        let context = self.exception_context()?;
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         let mut record_bytes = vec![0; if width == 8 { 152 } else { 80 }];
         put(&mut record_bytes, 0, u64::from(exception.code), 4);
         put(
@@ -274,10 +258,8 @@ impl Runner<'_> {
         if record == 0 {
             return Err(Stop::Error("SEH record allocation failed".to_owned()));
         }
-        if let Err(stop) = self.store_bytes(record, &record_bytes) {
-            return Err(stop);
-        }
-        let handled = if self.program.image.isa == Isa::I386 {
+        self.store_bytes(record, &record_bytes)?;
+        let handled = if self.program.image().isa == Isa::I386 {
             self.windows_exception_chain(record, context.address)
         } else {
             self.windows_exception_table(record, context.address)
@@ -300,9 +282,7 @@ impl Runner<'_> {
     fn windows_exception_chain(&mut self, record: u64, context: u64) -> Result<bool, Stop> {
         let teb = self.machine.register(vlk_arch::arch::x86::FS_BASE);
         let mut frame = self.machine.load(teb, 4);
-        if let Err(stop) = self.memory_error() {
-            return Err(stop);
-        }
+        self.memory_error()?;
         let mut visited = FxHashSet::default();
         let stack_end = self.machine.load(teb + 4, 4);
         let stack_start = self.machine.load(teb + 8, 4);
@@ -317,23 +297,15 @@ impl Runner<'_> {
                     "invalid SEH registration chain at 0x{frame:x}"
                 )));
             }
-            if let Err(stop) = self.check_memory_range(frame, 8, /* write */ false) {
-                return Err(stop);
-            }
+            self.check_memory_range(frame, 8, /* write */ false)?;
             let handler = self.machine.load(frame + 4, 4);
             let result =
-                match self.windows_invoke(handler, &[record, frame, context, 0], Convention::Cdecl)
-                {
-                    Ok(result) => result,
-                    Err(stop) => return Err(stop),
-                };
+                self.windows_invoke(handler, &[record, frame, context, 0], Convention::Cdecl)?;
             match result as u32 {
                 0 => return Ok(true),
                 1 => {
                     frame = self.machine.load(frame, 4);
-                    if let Err(stop) = self.memory_error() {
-                        return Err(stop);
-                    }
+                    self.memory_error()?;
                 }
                 value => return Err(Stop::Error(format!("unsupported SEH disposition {value}"))),
             }

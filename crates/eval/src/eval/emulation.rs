@@ -1,4 +1,4 @@
-mod cxx;
+mod domain;
 pub(crate) mod hooks;
 mod imports;
 pub(crate) mod io;
@@ -11,18 +11,20 @@ mod windows;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::emulation::{HEAP_SIZE, Memory, Options, Report, invalid};
 use vlk_analysis::ssa::ranges::Fact;
 use vlk_base::error::Result;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, CallOutput, Expr, RegRef, Stmt};
+use vlk_ir::ir::{Block, Call, CallOutput, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::{CallKind, Convention};
 
 use super::Machine;
+use super::code::Code;
 
 const MAX_CODE_SIZE: u64 = 1 << 16;
 
@@ -46,28 +48,32 @@ struct Runner<'a> {
     trace: Vec<String>,
     heap_base: u64,
     heap_next: u64,
-    signal_handlers: BTreeMap<u32, u64>,
-    ptrace_traceme_count: u8,
+    process: super::library::process::Process<u64>,
     anti_analysis: Vec<String>,
-    alarm: u64,
     random: super::random::Random,
-    cxx_locale: Option<super::cxx::Locale>,
+    cxx: Rc<super::cxx::Library>,
     return_cleanup: u64,
-    allocations: FxHashMap<u64, u64>,
+    allocations: BTreeMap<u64, u64>,
     errno_address: u64,
     resource_limits: FxHashMap<u32, (u64, u64)>,
     locale: Option<u64>,
     socket_peer: Vec<u8>,
     socket_position: usize,
     sockets: FxHashMap<u64, SocketState>,
-    code: FxHashMap<u64, Vec<Block>>,
-    written_code: FxHashMap<u64, (Vec<u8>, Vec<Block>)>,
+    code: FxHashMap<u64, Rc<Code>>,
+    written_code: FxHashMap<u64, (Vec<u8>, Rc<Code>)>,
     recovery: Option<strings::Recovery>,
     windows: Option<windows::Process>,
     api_calls: Vec<crate::emulation::ApiCall>,
-    stop_address: Option<u64>,
-    stop_on_write: bool,
+    unpacking: Option<UnpackEnd>,
     executed_addresses: BTreeSet<u64>,
+}
+
+/// What ends a run that recovers a packed program.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnpackEnd {
+    Address(u64),
+    WrittenCode,
 }
 
 #[derive(Debug)]
@@ -117,14 +123,9 @@ pub(crate) fn run(
     options: &Options,
     deadline: Option<Instant>,
 ) -> Result<Report> {
-    let limit = match time_limit(options.time_limit_ms, deadline) {
-        Ok(limit) => limit,
-        Err(error) => return Err(error),
-    };
+    let limit = time_limit(options.time_limit_ms, deadline)?;
     let report = run_with_recovery(program, start, options, limit, None, None);
-    if let Err(error) = vlk_base::deadline::passed(deadline) {
-        return Err(error);
-    }
+    vlk_base::deadline::passed(deadline)?;
     report.map(|(report, _)| report)
 }
 
@@ -143,10 +144,7 @@ pub(crate) fn run_for_unpack(
     options: &Options,
     unpack: &crate::unpack::Options,
 ) -> Result<Report> {
-    let limit = match time_limit(unpack.time_limit_ms, None) {
-        Ok(limit) => limit,
-        Err(error) => return Err(error),
-    };
+    let limit = time_limit(unpack.time_limit_ms, None)?;
     run_with_recovery(program, start, options, limit, None, Some(unpack)).map(|(report, _)| report)
 }
 
@@ -169,17 +167,14 @@ fn run_with_recovery(
     recovery: Option<strings::Recovery>,
     unpack: Option<&crate::unpack::Options>,
 ) -> Result<(Report, Option<strings::Recovery>)> {
-    let image = &program.image;
+    let image = program.image();
     if image.isa == Isa::Unsupported || image.byte_order() == Some(object::Endianness::Big) {
         return Err(invalid(
             "execution requires a supported little-endian architecture",
         ));
     }
     let tls_base = match &options.tls_base {
-        Some(word) => match word.value() {
-            Ok(value) => Some(value),
-            Err(error) => return Err(error),
-        },
+        Some(word) => Some(word.value()?),
         None => None,
     };
     let strict_memory = match unpack {
@@ -217,41 +212,22 @@ fn run_with_recovery(
         touched: std::cell::RefCell::default(),
     };
     let physical = physical_registers(image.isa);
-    let stack = match initialize_registers(&mut machine, image, options, &physical) {
-        Ok(stack) => stack,
-        Err(error) => return Err(error),
-    };
+    let stack = initialize_registers(&mut machine, image, options, &physical)?;
     let width = vlk_arch::arch::pointer_bytes(image.isa);
-    if let Err(error) = initialize_arguments(&mut machine, image, start, options, stack, width) {
-        return Err(error);
-    }
+    initialize_arguments(&mut machine, program, start, options, stack, width)?;
     let mut ends = FxHashSet::default();
     for end in &options.end {
-        match end.value() {
-            Ok(value) => {
-                ends.insert(image.code_address(value));
-            }
-            Err(error) => return Err(error),
-        }
+        ends.insert(image.code_address(end.value()?));
     }
     let input = match &options.stdin {
-        Some(input) => match input.bytes() {
-            Ok(bytes) => bytes,
-            Err(error) => return Err(error),
-        },
+        Some(input) => input.bytes()?,
         None => Vec::new(),
     };
     let socket_peer = match &options.socket_peer {
-        Some(peer) => match peer.bytes() {
-            Ok(bytes) => bytes,
-            Err(error) => return Err(error),
-        },
+        Some(peer) => peer.bytes()?,
         None => Vec::new(),
     };
-    let heap_next = match reserved_heap_end(&machine, options, heap_base) {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
+    let heap_next = reserved_heap_end(&machine, options, heap_base)?;
     let files = process_files(image, options);
     let mut runner = Runner {
         files: match super::stdio::Files::new(files) {
@@ -276,14 +252,12 @@ fn run_with_recovery(
         trace: Vec::new(),
         heap_base,
         heap_next,
-        signal_handlers: BTreeMap::new(),
-        ptrace_traceme_count: 0,
+        process: super::library::process::Process::new(0),
         anti_analysis: Vec::new(),
-        alarm: 0,
         random: super::random::Random::default(),
-        cxx_locale: None,
+        cxx: Rc::default(),
         return_cleanup: 0,
-        allocations: FxHashMap::default(),
+        allocations: BTreeMap::new(),
         errno_address,
         resource_limits: FxHashMap::default(),
         locale: None,
@@ -295,21 +269,19 @@ fn run_with_recovery(
         recovery,
         windows: None,
         api_calls: Vec::new(),
-        stop_address: unpack.and_then(|unpack| {
+        unpacking: unpack.map(|unpack| {
             unpack
                 .stop_address
                 .as_deref()
                 .and_then(vlk_base::addr::parse)
+                .map_or(UnpackEnd::WrittenCode, UnpackEnd::Address)
         }),
-        stop_on_write: unpack.is_some_and(|unpack| unpack.stop_address.is_none()),
         executed_addresses: BTreeSet::new(),
     };
     if let Err(error) = runner.initialize_windows() {
         return Err(invalid(error));
     }
-    if let Err(error) = initialize_memory(&mut runner.machine, options) {
-        return Err(error);
-    }
+    initialize_memory(&mut runner.machine, options)?;
     if let Err(error) = runner.initialize_io(start, stack) {
         return Err(invalid(error));
     }
@@ -356,10 +328,7 @@ fn reserved_heap_end(machine: &Machine<'_>, options: &Options, heap_base: u64) -
         }
     }
     for write in &options.memory {
-        let address = match write.address.value() {
-            Ok(address) => address,
-            Err(error) => return Err(error),
-        };
+        let address = write.address.value()?;
         let size = write
             .bytes
             .as_ref()
@@ -438,10 +407,7 @@ fn initialize_registers(
         let Some(&index) = found else {
             return Err(invalid(format!("unknown full register name: {name}")));
         };
-        let value = match word.value() {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let value = word.value()?;
         machine.assign(
             RegRef {
                 index,
@@ -455,23 +421,21 @@ fn initialize_registers(
 
 fn initialize_arguments(
     machine: &mut Machine<'_>,
-    image: &Image,
+    program: &Program,
     start: u64,
     options: &Options,
     stack: u64,
     width: u8,
 ) -> Result<()> {
-    let abi = vlk_analysis::lift::convention_of(image, start);
+    let image = program.image();
+    let abi = vlk_analysis::lift::convention_of(program, start);
     if image.go && !options.arguments.is_empty() {
         return Err(invalid(
             "Go arguments require explicit registers and memory",
         ));
     }
     for (index, word) in options.arguments.iter().enumerate() {
-        let value = match word.value() {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let value = word.value()?;
         if let Some(&register) = abi.arguments().get(index) {
             machine.assign(
                 RegRef {
@@ -504,17 +468,11 @@ pub(super) fn stack_argument_address(base: Option<u64>, position: u64, width: u8
 fn initialize_memory(machine: &mut Machine<'_>, options: &Options) -> Result<()> {
     let mut total = 0usize;
     for write in &options.memory {
-        let address = match write.address.value() {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let address = write.address.value()?;
         let bytes = match (&write.bytes, &write.value, write.width) {
             (Some(bytes), None, None) => bytes.clone(),
             (None, Some(value), Some(width @ (1 | 2 | 4 | 8))) => {
-                let value = match value.value() {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let value = value.value()?;
                 value.to_le_bytes()[..usize::from(width)].to_vec()
             }
             _ => {
@@ -554,17 +512,16 @@ fn initialize_memory(machine: &mut Machine<'_>, options: &Options) -> Result<()>
 
 impl Runner<'_> {
     fn unpack_stop(&mut self, address: u64) -> Option<Stop> {
-        let address = self.program.image.code_address(address);
+        let address = self.program.image().code_address(address);
         self.address = address;
-        if self.stop_address == Some(address) {
-            return Some(Stop::UnpackAddress);
+        match self.unpacking? {
+            UnpackEnd::Address(end) if end == address => return Some(Stop::UnpackAddress),
+            UnpackEnd::WrittenCode if self.written(address) && !self.passing_code(address) => {
+                return Some(Stop::WrittenCode);
+            }
+            _ => {}
         }
-        if self.stop_on_write && self.written(address) && !self.passing_code(address) {
-            return Some(Stop::WrittenCode);
-        }
-        if self.stop_on_write || self.stop_address.is_some() {
-            self.executed_addresses.insert(address);
-        }
+        self.executed_addresses.insert(address);
         None
     }
 
@@ -579,8 +536,8 @@ impl Runner<'_> {
     /// it wrote there runs on the way to the code it restores, which is in
     /// the image, the heap or a program it mapped.
     fn passing_code(&self, address: u64) -> bool {
-        (self.stop_on_write || self.stop_address.is_some())
-            && !crate::unpack::mapped(&self.program.image)
+        self.unpacking.is_some()
+            && !crate::unpack::mapped(self.program.image())
                 .iter()
                 .any(|section| section.vaddr <= address && address - section.vaddr < section.size)
             && self
@@ -604,20 +561,21 @@ impl Runner<'_> {
         bytes
     }
 
-    fn lift_written(&mut self, address: u64) -> std::result::Result<Vec<Block>, Stop> {
+    fn lift_written(&mut self, address: u64) -> std::result::Result<Rc<Code>, Stop> {
         let bytes = self.written_bytes(address, MAX_CODE_SIZE);
-        if let Some((known, blocks)) = self.written_code.get(&address)
+        if let Some((known, code)) = self.written_code.get(&address)
             && *known == bytes
         {
-            return Ok(blocks.clone());
+            return Ok(Rc::clone(code));
         }
         let blocks =
             match vlk_analysis::lift::lift_written_for_execution(self.program, address, &bytes) {
                 Ok(blocks) => blocks,
                 Err(error) => return Err(Stop::Error(error.to_string())),
             };
-        self.written_code.insert(address, (bytes, blocks.clone()));
-        Ok(blocks)
+        let code = Rc::new(Code::new(blocks));
+        self.written_code.insert(address, (bytes, Rc::clone(&code)));
+        Ok(code)
     }
 
     fn report(
@@ -666,7 +624,7 @@ impl Runner<'_> {
                 Some(format!("unhandled Windows thread exit {code}")),
             ),
         };
-        if self.program.image.isa == Isa::Arm32 {
+        if self.program.image().isa == Isa::Arm32 {
             let pc = if reason == "return" {
                 self.register_fact(14, 32)
                     .ok()
@@ -699,7 +657,7 @@ impl Runner<'_> {
                 .ok()
                 .and_then(Fact::singleton);
             registers.insert(
-                vlk_ir::ir::reg_name(self.program.image.isa, register, 64),
+                vlk_ir::ir::reg_name(self.program.image().isa, register, 64),
                 value.map_or_else(|| "unknown".to_owned(), vlk_base::addr::format),
             );
         }
@@ -728,7 +686,7 @@ impl Runner<'_> {
             }
         };
         let mut files = self.files.committed.clone();
-        if self.program.image.format != vlk_base::target::Format::Pe {
+        if self.program.image().format != vlk_base::target::Format::Pe {
             for path in ["/proc/self/status", "/proc/self/maps"] {
                 if !self.options.files.contains_key(path) {
                     files.remove(path);
@@ -767,12 +725,16 @@ impl Runner<'_> {
         (report, self.recovery)
     }
 
+    fn check_deadline(&self) -> std::result::Result<(), Stop> {
+        match self.deadline {
+            Some(deadline) if Instant::now() >= deadline => Err(Stop::Time),
+            _ => Ok(()),
+        }
+    }
+
     fn tick(&mut self) -> std::result::Result<(), Stop> {
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            return Err(Stop::Time);
+        if self.steps.is_multiple_of(1024) {
+            self.check_deadline()?;
         }
         if self.steps >= self.options.step_limit {
             return Err(Stop::Steps);
@@ -801,20 +763,14 @@ impl Runner<'_> {
         if self.facts.is_empty() && self.recovery.is_none() {
             return self.evaluate_concrete(expression);
         }
-        match self.value_fact(expression) {
-            Ok(fact) => match fact.singleton() {
-                Some(value) => Ok(value),
-                None => Err(Stop::Error("read of an undefined register".to_owned())),
-            },
-            Err(stop) => Err(stop),
-        }
+        self.value_fact(expression)?
+            .singleton()
+            .ok_or_else(|| Stop::Error("read of an undefined register".to_owned()))
     }
 
     fn evaluate_concrete(&self, expression: &Expr) -> std::result::Result<u64, Stop> {
         let result = self.machine.eval(expression);
-        if let Err(stop) = self.memory_error() {
-            return Err(stop);
-        }
+        self.memory_error()?;
         match result {
             Ok(value) => Ok(value),
             Err("division by zero") if self.windows.is_some() => Err(self.windows_divide_fault()),
@@ -822,14 +778,14 @@ impl Runner<'_> {
         }
     }
 
-    fn lift(&mut self, address: u64) -> std::result::Result<Vec<Block>, Stop> {
-        if let Some(blocks) = self.code.get(&address) {
-            return Ok(blocks.clone());
+    fn lift(&mut self, address: u64) -> std::result::Result<Rc<Code>, Stop> {
+        if let Some(code) = self.code.get(&address) {
+            return Ok(Rc::clone(code));
         }
         if self.written(address) && self.passing_code(address) {
             return self.lift_written(address);
         }
-        let size = match code_range(&self.program.image, address, &self.ends) {
+        let size = match code_range(self.program.image(), address, &self.ends) {
             Ok(size) => size,
             Err(message) => return Err(Stop::Error(message)),
         };
@@ -846,20 +802,16 @@ impl Runner<'_> {
                 stmts: Vec::new(),
             });
         }
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            return Err(Stop::Time);
-        }
-        self.code.insert(address, blocks.clone());
-        Ok(blocks)
+        self.check_deadline()?;
+        let code = Rc::new(Code::new(blocks));
+        self.code.insert(address, Rc::clone(&code));
+        Ok(code)
     }
 
     fn execute(&mut self, address: u64, depth: usize) -> Stop {
         let stack = self
             .machine
-            .register(vlk_arch::arch::stack_pointer(self.program.image.isa));
+            .register(vlk_arch::arch::stack_pointer(self.program.image().isa));
         let mut target = address;
         loop {
             let stopped = self.execute_code(target, depth);
@@ -874,7 +826,7 @@ impl Runner<'_> {
                 Stop::Resume(address)
                     if self
                         .machine
-                        .register(vlk_arch::arch::stack_pointer(self.program.image.isa))
+                        .register(vlk_arch::arch::stack_pointer(self.program.image().isa))
                         <= stack =>
                 {
                     target = address;
@@ -896,15 +848,12 @@ impl Runner<'_> {
         }
         if self
             .ends
-            .contains(&self.program.image.code_address(address))
+            .contains(&self.program.image().code_address(address))
         {
             return Stop::End;
         }
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            return Stop::Time;
+        if let Err(stop) = self.check_deadline() {
+            return stop;
         }
         if self.steps >= self.options.step_limit {
             return Stop::Steps;
@@ -912,16 +861,12 @@ impl Runner<'_> {
         if let Err(stop) = self.recovery_entry(depth) {
             return stop;
         }
-        let blocks = match self.lift(self.program.image.code_address(address)) {
-            Ok(blocks) => blocks,
+        let code = match self.lift(self.program.image().code_address(address)) {
+            Ok(code) => code,
             Err(stop) => return stop,
         };
-        let mut starts = FxHashMap::default();
-        for (index, block) in blocks.iter().enumerate() {
-            starts.insert(block.start, index);
-        }
         let mut index = 0;
-        while let Some(block) = blocks.get(index) {
+        while let Some(block) = code.blocks.get(index) {
             if let Some(stop) = self.unpack_stop(block.start) {
                 return stop;
             }
@@ -931,11 +876,11 @@ impl Runner<'_> {
             }
             let mut next = index + 1;
             for statement in &block.stmts {
-                if let Stmt::Assign {
+                if let StmtKind::Assign {
                     dest,
                     value: Expr::Const(address),
                     ..
-                } = statement
+                } = &statement.kind
                     && dest.index == vlk_analysis::lift::execution::ADDRESS
                 {
                     self.instructions = self.instructions.saturating_add(1);
@@ -943,15 +888,11 @@ impl Runner<'_> {
                     if let Some(stop) = self.unpack_stop(*address) {
                         return stop;
                     }
-                    self.windows_instruction_state();
+                    if let Some(windows) = &mut self.windows {
+                        windows.overwritten.clear();
+                    }
                     if self.ends.contains(address) {
                         return Stop::End;
-                    }
-                    if self
-                        .deadline
-                        .is_some_and(|deadline| Instant::now() >= deadline)
-                    {
-                        return Stop::Time;
                     }
                     if self.steps >= self.options.step_limit {
                         return Stop::Steps;
@@ -966,7 +907,7 @@ impl Runner<'_> {
                 }
                 match self.statement(statement, depth) {
                     Ok(Some(target)) => {
-                        let target = self.program.image.code_address(target);
+                        let target = self.program.image().code_address(target);
                         if self.ends.contains(&target) {
                             self.address = target;
                             return Stop::End;
@@ -979,24 +920,24 @@ impl Runner<'_> {
                             }
                             let value = Expr::reg(
                                 vlk_arch::arch::RETURN,
-                                vlk_arch::arch::pointer_bytes(self.program.image.isa) * 8,
+                                vlk_arch::arch::pointer_bytes(self.program.image().isa) * 8,
                             );
                             return match self.return_statement(&value, depth) {
                                 Err(stop) => stop,
                                 Ok(_) => unreachable!("a return statement stops execution"),
                             };
                         }
-                        if self.program.image.isa == Isa::Arm32 {
+                        if self.program.image().isa == Isa::Arm32 {
                             let imported = match self.imported_target(target) {
                                 Ok(target) => target,
                                 Err(stop) => return stop,
                             };
                             if imported != target
-                                || self.program.image.imports.contains_key(&target)
+                                || self.program.image().imports.contains_key(&target)
                             {
                                 return match self.call(
                                     imported,
-                                    vlk_analysis::lift::convention_of(&self.program.image, target),
+                                    vlk_analysis::lift::convention_of(&self.program, target),
                                     CallKind::Tail,
                                     depth,
                                 ) {
@@ -1005,7 +946,7 @@ impl Runner<'_> {
                                 };
                             }
                         }
-                        if let Some(&index) = starts.get(&target) {
+                        if let Some(index) = code.block_at(target) {
                             next = index;
                             break;
                         }
@@ -1026,7 +967,7 @@ impl Runner<'_> {
     fn x86_instruction(&self) -> std::result::Result<iced_x86::Instruction, Stop> {
         if self.written(self.address) && self.passing_code(self.address) {
             let bytes = self.written_bytes(self.address, 15);
-            let bits = vlk_arch::arch::x86::bits(self.program.image.isa);
+            let bits = vlk_arch::arch::x86::bits(self.program.image().isa);
             let instruction = iced_x86::Decoder::with_ip(
                 bits,
                 &bytes,
@@ -1039,7 +980,7 @@ impl Runner<'_> {
             }
             return Ok(instruction);
         }
-        x86_instruction_at(&self.program.image, self.address).map_err(Stop::Error)
+        x86_instruction_at(self.program.image(), self.address).map_err(Stop::Error)
     }
 
     fn statement(
@@ -1047,20 +988,14 @@ impl Runner<'_> {
         statement: &Stmt,
         depth: usize,
     ) -> std::result::Result<Option<u64>, Stop> {
-        match statement {
-            Stmt::Assign { dest, value, .. } => {
+        match &statement.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 let origin = self.origin(value);
                 if self.facts.is_empty() && self.recovery.is_none() {
-                    let value = match self.evaluate_concrete(value) {
-                        Ok(value) => value,
-                        Err(stop) => return Err(stop),
-                    };
-                    self.machine.assign(*dest, value);
+                    let value = self.evaluate_concrete(value)?;
+                    self.assign_register(*dest, value);
                 } else {
-                    let fact = match self.value_fact(value) {
-                        Ok(fact) => fact,
-                        Err(stop) => return Err(stop),
-                    };
+                    let fact = self.value_fact(value)?;
                     if self.recovery.is_none()
                         && (fact.zeros | fact.ones) & super::mask(u32::from(dest.width)) == 0
                     {
@@ -1072,22 +1007,14 @@ impl Runner<'_> {
                     recovery.registers.insert(dest.index, origin);
                 }
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
-                let address = match self.eval(addr) {
-                    Ok(value) => value,
-                    Err(stop) => return Err(stop),
-                };
-                let fact = match self.value_fact(value) {
-                    Ok(value) => value,
-                    Err(stop) => return Err(stop),
-                };
+                let address = self.eval(addr)?;
+                let fact = self.value_fact(value)?;
                 if self.recovery.is_some() {
                     let origin = self.origin(value);
-                    if let Err(stop) = self.recovery_store(address, *width, fact, origin) {
-                        return Err(stop);
-                    }
+                    self.recovery_store(address, *width, fact, origin)?;
                 } else {
                     let Some(value) = fact.singleton() else {
                         return Err(Stop::Error("read of an undefined register".to_owned()));
@@ -1095,7 +1022,7 @@ impl Runner<'_> {
                     self.machine.store(address, value, *width);
                 }
             }
-            Stmt::Brif {
+            StmtKind::Brif {
                 cond,
                 lhs,
                 rhs,
@@ -1103,41 +1030,21 @@ impl Runner<'_> {
                 ..
             } => {
                 let bits = super::operand_width(lhs, rhs);
-                if super::holds(
-                    *cond,
-                    match self.eval(lhs) {
-                        Ok(value) => value,
-                        Err(stop) => return Err(stop),
-                    },
-                    match self.eval(rhs) {
-                        Ok(value) => value,
-                        Err(stop) => return Err(stop),
-                    },
-                    bits,
-                ) {
+                if super::holds(*cond, self.eval(lhs)?, self.eval(rhs)?, bits) {
                     return Ok(Some(*target));
                 }
             }
-            Stmt::Br {
-                target: Some(target),
-                ..
-            } => return Ok(Some(*target)),
-            Stmt::BrIndirect { target, .. } => {
-                return Ok(Some(match self.eval(target) {
-                    Ok(value) => value,
-                    Err(stop) => return Err(stop),
-                }));
+            StmtKind::Br { target, .. } => return Ok(Some(*target)),
+            StmtKind::BrIndirect { target, .. } => {
+                return Ok(Some(self.eval(target)?));
             }
-            Stmt::Switch {
+            StmtKind::Switch {
                 index,
                 cases,
                 default,
                 ..
             } => {
-                let value = match self.eval(index) {
-                    Ok(value) => value,
-                    Err(stop) => return Err(stop),
-                } as i64;
+                let value = self.eval(index)? as i64;
                 match cases
                     .iter()
                     .find(|(case, _)| *case == value)
@@ -1148,32 +1055,30 @@ impl Runner<'_> {
                     None => return Err(Stop::Error("switch has no matching case".to_owned())),
                 }
             }
-            Stmt::Ret { value, .. } => return self.return_statement(value, depth),
-            Stmt::Call {
+            StmtKind::Ret { value, .. } => return self.return_statement(value, depth),
+            StmtKind::Call(Call {
                 kind,
                 target,
                 through,
                 convention,
                 outputs,
                 ..
-            } => {
-                if let Err(stop) = self.call_statement(
+            }) => {
+                self.call_statement(
                     *kind,
                     *target,
                     through.as_ref(),
                     *convention,
                     outputs,
                     depth,
-                ) {
-                    return Err(stop);
-                }
+                )?;
             }
-            Stmt::ExceptionReturn { .. } => {
+            StmtKind::ExceptionReturn => {
                 return Err(Stop::Error(
                     "an exception return, which a process cannot run".to_owned(),
                 ));
             }
-            Stmt::Trap { .. } => {
+            StmtKind::Trap => {
                 if self.windows.is_some()
                     && self
                         .x86_instruction()
@@ -1185,15 +1090,14 @@ impl Runner<'_> {
                         message: "breakpoint".to_owned(),
                     }));
                 }
-                let handler = self.signal_handlers.get(&5).copied();
-                let breakpoint = self.program.image.format == vlk_base::target::Format::Elf
-                    && self.program.image.isa == Isa::X86_64
+                let handler = self.process.handler(5).copied();
+                let breakpoint = self.program.image().format == vlk_base::target::Format::Elf
+                    && self.program.image().isa == Isa::X86_64
                     && self.x86_instruction().is_ok_and(|instruction| {
                         instruction.mnemonic() == iced_x86::Mnemonic::Int3
                     });
                 if let Some(handler) = handler.filter(|_| breakpoint) {
-                    let convention =
-                        vlk_analysis::lift::convention_of(&self.program.image, handler);
+                    let convention = vlk_analysis::lift::convention_of(&self.program, handler);
                     let Some(&argument) = convention.arguments().first() else {
                         return Err(Stop::Error(
                             "SIGTRAP handler has no argument register".to_owned(),
@@ -1206,14 +1110,12 @@ impl Runner<'_> {
                         },
                         Fact::constant(5),
                     );
-                    if let Err(stop) = self.call(handler, convention, CallKind::Invoke, depth) {
-                        return Err(stop);
-                    }
+                    self.call(handler, convention, CallKind::Invoke, depth)?;
                 } else {
                     return Err(Stop::Trap);
                 }
             }
-            Stmt::Unsupported { text, .. } => {
+            StmtKind::Unsupported { text, .. } => {
                 if text.starts_with("undecodable") {
                     for word in text.split_whitespace() {
                         if word.starts_with("0x")
@@ -1226,46 +1128,26 @@ impl Runner<'_> {
                 }
                 return Err(Stop::Error(format!("unsupported instruction: {text}")));
             }
-            Stmt::BrifFlags { .. } => {
+            StmtKind::BrifFlags { .. } => {
                 return Err(Stop::Error(
                     "branch depends on unavailable flags".to_owned(),
                 ));
             }
-            Stmt::Br { target: None, .. } => {
-                return Err(Stop::Error("branch target is unknown".to_owned()));
-            }
-            Stmt::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::ArmLoadAcquire { width },
-                inputs,
-                outputs,
+            StmtKind::Machine {
+                instruction:
+                    vlk_ir::ir::MachineInstruction::Fence(_)
+                    | vlk_ir::ir::MachineInstruction::X86Fence { .. },
                 ..
-            } => {
-                let Some(input) = inputs.first() else {
-                    return Err(Stop::Error("missing acquire-load address".to_owned()));
-                };
-                let address = match self.eval(input) {
-                    Ok(address) => address,
-                    Err(stop) => return Err(stop),
-                };
-                let value = self.machine.load(address, *width);
-                if let Err(stop) = self.memory_error() {
-                    return Err(stop);
-                }
-                if let Some(&output) = outputs.first() {
-                    self.assign_fact(output, Fact::constant(value));
-                }
-            }
-            Stmt::Machine {
+            } => {}
+            StmtKind::Machine {
                 instruction: vlk_ir::ir::MachineInstruction::Atomic { op, width, .. },
                 inputs,
                 outputs,
                 ..
             } => {
-                if let Err(error) = self.atomic(*op, *width, inputs, outputs) {
-                    return Err(error);
-                }
+                self.atomic(*op, *width, inputs, outputs)?;
             }
-            Stmt::Machine {
+            StmtKind::Machine {
                 instruction:
                     vlk_ir::ir::MachineInstruction::ArmSystem {
                         register: 0x5e82,
@@ -1274,13 +1156,10 @@ impl Runner<'_> {
                 inputs,
                 outputs,
                 ..
-            } if self.program.image.isa == Isa::AArch64 => {
+            } if self.program.image().isa == Isa::AArch64 => {
                 let register = vlk_arch::arch::aarch64::TPIDR_EL0;
                 if *write {
-                    let value = match self.eval(&inputs[0]) {
-                        Ok(value) => value,
-                        Err(stop) => return Err(stop),
-                    };
+                    let value = self.eval(&inputs[0])?;
                     self.assign_fact(
                         RegRef {
                             index: register,
@@ -1289,14 +1168,11 @@ impl Runner<'_> {
                         Fact::constant(value),
                     );
                 } else {
-                    let value = match self.register_fact(register, 64) {
-                        Ok(value) => value,
-                        Err(stop) => return Err(stop),
-                    };
+                    let value = self.register_fact(register, 64)?;
                     self.assign_fact(outputs[0], value);
                 }
             }
-            Stmt::Machine {
+            StmtKind::Machine {
                 instruction:
                     vlk_ir::ir::MachineInstruction::ArmSystem {
                         register: 0xdf02,
@@ -1304,21 +1180,23 @@ impl Runner<'_> {
                     },
                 outputs,
                 ..
-            } if self.program.image.isa == Isa::AArch64 => {
+            } if self.program.image().isa == Isa::AArch64 => {
                 let value = self.clock_ticks();
                 self.assign_fact(outputs[0], Fact::constant(value));
                 self.anti_analysis.push("cntvct_el0".to_owned());
             }
-            Stmt::Machine {
+            StmtKind::Machine {
                 instruction: vlk_ir::ir::MachineInstruction::Rdtsc,
                 outputs,
                 ..
             }
-            | Stmt::Machine {
+            | StmtKind::Machine {
                 instruction: vlk_ir::ir::MachineInstruction::Rdtscp,
                 outputs,
                 ..
-            } if self.program.image.isa == Isa::X86_64 || self.program.image.isa == Isa::I386 => {
+            } if self.program.image().isa == Isa::X86_64
+                || self.program.image().isa == Isa::I386 =>
+            {
                 let value = self.clock_ticks();
                 self.assign_fact(outputs[0], Fact::constant(value));
                 if outputs.len() > 1 {
@@ -1330,7 +1208,7 @@ impl Runner<'_> {
                     "rdtsc".to_owned()
                 });
             }
-            Stmt::Machine { .. } => {
+            StmtKind::Machine { .. } => {
                 return Err(Stop::Error(
                     "instruction requires external machine state".to_owned(),
                 ));
@@ -1348,10 +1226,7 @@ impl Runner<'_> {
     ) -> std::result::Result<(), Stop> {
         let mut args = Vec::with_capacity(inputs.len());
         for input in inputs {
-            let evaluated = match self.eval(input) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let evaluated = self.eval(input)?;
             args.push(evaluated);
         }
         if outputs.len() == 2 {
@@ -1359,16 +1234,12 @@ impl Runner<'_> {
             let upper = args[0].wrapping_add(u64::from(half));
             let low = self.machine.load(args[0], half);
             let high = self.machine.load(upper, half);
-            if let Err(error) = self.memory_error() {
-                return Err(error);
-            }
+            self.memory_error()?;
             let bits = u32::from(half) * 8;
             if low == args[2] & super::mask(bits) && high == args[4] & super::mask(bits) {
                 self.machine.store(args[0], args[1], half);
                 self.machine.store(upper, args[3], half);
-                if let Err(error) = self.memory_error() {
-                    return Err(error);
-                }
+                self.memory_error()?;
             }
             self.assign_fact(outputs[0], Fact::constant(low));
             self.assign_fact(outputs[1], Fact::constant(high));
@@ -1377,18 +1248,14 @@ impl Runner<'_> {
                 return Err(Stop::Error("missing atomic memory address".to_owned()));
             };
             let old = self.machine.load(address, width);
-            if let Err(error) = self.memory_error() {
-                return Err(error);
-            }
+            self.memory_error()?;
             let operand = args.get(1).copied().unwrap_or(0);
             let expected = args.get(2).copied();
             let bits = u32::from(width) * 8;
             if op.writes(old, expected, bits) {
                 let value = op.stored(old, operand, expected, bits);
                 self.machine.store(address, value, width);
-                if let Err(error) = self.memory_error() {
-                    return Err(error);
-                }
+                self.memory_error()?;
             }
             if let Some(&dest) = outputs.first() {
                 self.assign_fact(dest, Fact::constant(old));
@@ -1407,16 +1274,14 @@ impl Runner<'_> {
         depth: usize,
     ) -> std::result::Result<(), Stop> {
         if kind == CallKind::Syscall {
-            if self.program.image.format != vlk_base::target::Format::Elf || self.recovery.is_some()
+            if self.program.image().format != vlk_base::target::Format::Elf
+                || self.recovery.is_some()
             {
                 return Err(Stop::Error(
                     "Linux syscalls require explicit ELF emulation".into(),
                 ));
             }
-            let evaluated = match self.eval(&Expr::reg(convention.arguments()[0], 64)) {
-                Ok(evaluated) => evaluated,
-                Err(stop) => return Err(stop),
-            };
+            let evaluated = self.eval(&Expr::reg(convention.arguments()[0], 64))?;
             let Some(operation) = super::syscalls::operation(convention, evaluated) else {
                 return Err(Stop::Error(format!(
                     "unsupported Linux syscall {evaluated}"
@@ -1424,40 +1289,17 @@ impl Runner<'_> {
             };
             let value = match operation {
                 super::syscalls::Operation::Read => {
-                    match self.io_hook(io::Operation::Read, convention, kind) {
-                        Ok(value) => value,
-                        Err(stop) => return Err(stop),
-                    }
+                    self.system_io(super::library::streams::Operation::Read, convention, kind)?
                 }
                 super::syscalls::Operation::Write => {
-                    match self.io_hook(io::Operation::Write, convention, kind) {
-                        Ok(value) => value,
-                        Err(stop) => return Err(stop),
-                    }
+                    self.system_io(super::library::streams::Operation::Write, convention, kind)?
                 }
                 super::syscalls::Operation::Exit => return Err(Stop::Exit),
                 super::syscalls::Operation::Protect => {
-                    if !self.stop_on_write && self.stop_address.is_none() {
-                        return Err(Stop::Error(format!(
-                            "unsupported Linux syscall {evaluated}"
-                        )));
-                    }
-                    let address = match self.argument(1, convention, kind) {
-                        Ok(value) => value,
-                        Err(stop) => return Err(stop),
-                    };
-                    let length = match self.argument(2, convention, kind) {
-                        Ok(value) => value,
-                        Err(stop) => return Err(stop),
-                    };
-                    if let Err(stop) = self.check_memory_range(address, length, false) {
-                        return Err(stop);
-                    }
-                    match self.argument(3, convention, kind) {
-                        Ok(_protection) => {}
-                        Err(stop) => return Err(stop),
-                    }
-                    0
+                    let address = self.argument(1, convention, kind)?;
+                    let length = self.argument(2, convention, kind)?;
+                    let access = self.argument(3, convention, kind)?;
+                    u64::from(self.protect(address, length, access)).wrapping_neg()
                 }
             };
             for &register in convention.clobbered() {
@@ -1509,37 +1351,25 @@ impl Runner<'_> {
                 };
                 if let Expr::Load { addr, .. } = through
                     && let Expr::Const(slot) = addr.as_ref()
-                    && self.program.image.imports.contains_key(slot)
+                    && self.program.image().imports.contains_key(slot)
                 {
                     *slot
                 } else {
-                    match self.eval(through) {
-                        Ok(value) => value,
-                        Err(stop) => return Err(stop),
-                    }
+                    self.eval(through)?
                 }
             }
         };
-        let target = match self.imported_target(target) {
-            Ok(target) => target,
-            Err(stop) => return Err(stop),
-        };
+        let target = self.imported_target(target)?;
         if depth == 0 {
             self.recover_inline(target, convention, kind);
         }
-        let result = match self.windows_call(target, original, through, kind, depth) {
-            Some(result) => result,
-            None => self.call(target, convention, kind, depth),
-        };
-        if let Err(stop) = result {
-            return Err(stop);
+        match self.windows_call(target, original, through, kind, depth) {
+            Some(result) => result?,
+            None => self.call(target, convention, kind, depth)?,
         }
         let mut values = Vec::new();
         for output in outputs {
-            let value = match self.register_fact(output.register, 64) {
-                Ok(value) => value,
-                Err(stop) => return Err(stop),
-            };
+            let value = self.register_fact(output.register, 64)?;
             values.push((
                 output.dest,
                 value,
@@ -1564,29 +1394,15 @@ impl Runner<'_> {
         value: &Expr,
         depth: usize,
     ) -> std::result::Result<Option<u64>, Stop> {
-        if let Err(stop) = self.check_recovery_return(depth) {
-            return Err(stop);
-        }
-        let value = match self.value_fact(value) {
-            Ok(value) => value,
-            Err(stop) => return Err(stop),
-        };
-        if matches!(self.program.image.isa, Isa::X86_64 | Isa::I386) {
-            let instruction = match self.x86_instruction() {
-                Ok(instruction) => instruction,
-                Err(stop) => return Err(stop),
-            };
-            let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
-            let sp = vlk_arch::arch::stack_pointer(self.program.image.isa);
-            let address = match self.eval(&Expr::reg(sp, width * 8)) {
-                Ok(value) => value,
-                Err(stop) => return Err(stop),
-            };
+        self.check_recovery_return(depth)?;
+        let value = self.value_fact(value)?;
+        if matches!(self.program.image().isa, Isa::X86_64 | Isa::I386) {
+            let instruction = self.x86_instruction()?;
+            let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
+            let sp = vlk_arch::arch::stack_pointer(self.program.image().isa);
+            let address = self.eval(&Expr::reg(sp, width * 8))?;
             self.machine.load(address, width);
-            match self.memory_error() {
-                Ok(value) => value,
-                Err(stop) => return Err(stop),
-            };
+            self.memory_error()?;
             let cleanup = if instruction.mnemonic() == iced_x86::Mnemonic::Ret {
                 if instruction.op_count() == 0 {
                     0
@@ -1603,7 +1419,7 @@ impl Runner<'_> {
             else {
                 return Err(Stop::Error("return stack address overflows".to_owned()));
             };
-            self.machine.assign(
+            self.assign_register(
                 RegRef {
                     index: sp,
                     width: width * 8,
@@ -1624,20 +1440,18 @@ impl Runner<'_> {
     fn imported_target(&self, target: u64) -> std::result::Result<u64, Stop> {
         let mut slot = self
             .program
-            .image
+            .image()
             .imports
             .contains_key(&target)
             .then_some(target)
-            .or_else(|| imports::arm32_slot(&self.program.image, target));
+            .or_else(|| imports::arm32_slot(self.program.image(), target));
         if slot.is_none()
-            && let Some(function) = self.program.image.functions.get(&target)
-            && function
-                .sources
-                .contains(&vlk_loader::loader::NameSource::Plt)
+            && let Some(function) = self.program.image().functions.get(&target)
+            && function.is_import_stub()
             && let Some(name) = &function.name
         {
-            let name = super::cxx::imported_name(&self.program.image, name).unwrap_or(name);
-            for (&address, imported) in &self.program.image.imports {
+            let name = self.cxx.imported(name).unwrap_or(name);
+            for (&address, imported) in &self.program.image().imports {
                 if imported != name {
                     continue;
                 }
@@ -1652,25 +1466,18 @@ impl Runner<'_> {
         let Some(slot) = slot else {
             return Ok(target);
         };
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         let value = if self.recovery.is_some() {
-            match self.recovery_load(slot, width, false) {
-                Ok(fact) => match fact.singleton() {
-                    Some(value) => value,
-                    None => {
-                        return Err(Stop::Error(
-                            "import target depends on unknown input".to_owned(),
-                        ));
-                    }
-                },
-                Err(stop) => return Err(stop),
-            }
+            let Some(value) = self.recovery_load(slot, width, false)?.singleton() else {
+                return Err(Stop::Error(
+                    "import target depends on unknown input".to_owned(),
+                ));
+            };
+            value
         } else {
             self.machine.load(slot, width)
         };
-        if let Err(stop) = self.memory_error() {
-            return Err(stop);
-        }
+        self.memory_error()?;
         if (0..u64::from(width)).any(|offset| {
             let address = self.machine.byte_address(slot, offset);
             self.machine.memory.contains_key(&address)
@@ -1678,6 +1485,27 @@ impl Runner<'_> {
             return Ok(value);
         }
         Ok(slot)
+    }
+
+    /// Leaves the value that the library function `name` returned where
+    /// `convention` puts one of its declared type.
+    fn library_result(&mut self, name: &str, convention: Convention, value: u64) {
+        let place = super::results::place(name, self.program.image(), convention);
+        self.external_result(convention, None);
+        let Some(place) = place else {
+            return;
+        };
+        let value = place.held(value);
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa) * 8;
+        for (index, &register) in place.registers.iter().enumerate() {
+            self.assign_fact(
+                RegRef {
+                    index: register,
+                    width,
+                },
+                Fact::constant(value >> (index * usize::from(width))),
+            );
+        }
     }
 
     fn external_result(&mut self, convention: Convention, value: Option<u64>) {
@@ -1721,25 +1549,6 @@ impl Runner<'_> {
         true
     }
 
-    pub(super) fn errno_location(&self) -> u64 {
-        self.errno_address
-    }
-
-    pub(super) fn set_errno(&mut self, value: u32) -> std::result::Result<(), Stop> {
-        if let Err(stop) = self.check_memory_range(self.errno_address, 4, true) {
-            return Err(stop);
-        }
-        for (offset, byte) in value.to_le_bytes().into_iter().enumerate() {
-            let Some(address) = self.errno_address.checked_add(offset as u64) else {
-                return Err(Stop::Error("errno address overflows".to_owned()));
-            };
-            if let Err(stop) = self.write_byte(address, byte) {
-                return Err(stop);
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn call_callback(
         &mut self,
         target: u64,
@@ -1751,23 +1560,16 @@ impl Runner<'_> {
                 "callbacks are unavailable during string recovery".to_owned(),
             ));
         }
-        let convention = vlk_analysis::lift::convention_of(&self.program.image, target);
+        let convention = vlk_analysis::lift::convention_of(&self.program, target);
         let registers = convention.arguments();
         let stack_count = arguments.len().saturating_sub(registers.len());
-        let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
-        let stack_size = match (stack_count as u64)
+        let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
+        let stack_size = (stack_count as u64)
             .checked_mul(u64::from(width))
             .and_then(|size| size.checked_add(256))
-            .ok_or_else(|| Stop::Error("callback stack size overflows".to_owned()))
-        {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let stack_register = vlk_arch::arch::stack_pointer(self.program.image.isa);
-        let old_stack = match self.eval(&Expr::reg(stack_register, width * 8)) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+            .ok_or_else(|| Stop::Error("callback stack size overflows".to_owned()))?;
+        let stack_register = vlk_arch::arch::stack_pointer(self.program.image().isa);
+        let old_stack = self.eval(&Expr::reg(stack_register, width * 8))?;
         let Some(mut call_stack) = old_stack.checked_sub(stack_size) else {
             return Err(Stop::Error("callback stack underflows".to_owned()));
         };
@@ -1787,16 +1589,10 @@ impl Runner<'_> {
                     "callback argument address overflows".to_owned(),
                 ));
             };
-            let size = match (stack_count as u64)
+            let size = (stack_count as u64)
                 .checked_mul(u64::from(width))
-                .ok_or_else(|| Stop::Error("callback argument size overflows".to_owned()))
-            {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if let Err(error) = self.check_memory_range(address, size, true) {
-                return Err(error);
-            }
+                .ok_or_else(|| Stop::Error("callback argument size overflows".to_owned()))?;
+            self.check_memory_range(address, size, true)?;
             let overflow_arguments = arguments.iter().skip(registers.len()).enumerate();
             for (index, value) in overflow_arguments {
                 let Some(at) = address.checked_add((index as u64) * u64::from(width)) else {
@@ -1806,9 +1602,7 @@ impl Runner<'_> {
                 };
                 self.machine.store(at, *value, width);
             }
-            if let Err(error) = self.memory_error() {
-                return Err(error);
-            }
+            self.memory_error()?;
         }
         for (register, value) in registers.iter().zip(arguments) {
             self.assign_fact(
@@ -1834,9 +1628,7 @@ impl Runner<'_> {
             },
             Fact::constant(old_stack),
         );
-        if let Err(error) = result {
-            return Err(error);
-        }
+        result?;
         self.eval(&Expr::reg(vlk_arch::arch::RETURN, 32))
     }
 
@@ -1850,12 +1642,12 @@ impl Runner<'_> {
         self.return_cleanup = 0;
         let name = self
             .program
-            .image
+            .image()
             .imports
             .get(&target)
             .map(String::as_str)
-            .or_else(|| self.cxx_locale.and_then(|locale| locale.method(target)))
-            .or_else(|| super::cxx::local_name(&self.program.image, target));
+            .or_else(|| self.cxx.method(target))
+            .or_else(|| self.cxx.local_name(self.program.image(), target));
         let key = vlk_base::addr::format(target);
         if let Some(value) = name
             .and_then(|name| self.options.call_returns.get(name))
@@ -1870,7 +1662,7 @@ impl Runner<'_> {
             };
         }
         if let Some(name) = name {
-            if let Some(call) = super::cxx::find(name)
+            if let Some(call) = self.cxx.find(name)
                 && (!matches!(call, super::cxx::Call::Unsupported) || !self.options.skip_calls)
             {
                 return match self.cxx(call, convention, kind) {
@@ -1882,44 +1674,10 @@ impl Runner<'_> {
                     Err(stop) => Err(stop),
                 };
             }
-            if let Some(hook) = hooks::find(name) {
-                return match self.hook(hook, convention, kind, depth) {
-                    Ok(value) => {
-                        self.external_result(
-                            convention,
-                            if matches!(hook, hooks::Hook::Free) {
-                                None
-                            } else {
-                                Some(value)
-                            },
-                        );
-                        if matches!(
-                            hook,
-                            hooks::Hook::LongLongIntegerEnd
-                                | hooks::Hook::UnsignedLongLongIntegerEnd
-                        ) {
-                            match self.program.image.isa {
-                                Isa::I386 => self.assign_fact(
-                                    RegRef {
-                                        index: vlk_arch::arch::x86::RDX,
-                                        width: 32,
-                                    },
-                                    Fact::constant(value >> 32),
-                                ),
-                                Isa::Arm32 => self.assign_fact(
-                                    RegRef {
-                                        index: 1,
-                                        width: 32,
-                                    },
-                                    Fact::constant(value >> 32),
-                                ),
-                                _ => {}
-                            }
-                        }
-                        Ok(())
-                    }
-                    Err(stop) => Err(stop),
-                };
+            if let Some(hook) = super::library::find(name) {
+                let value = self.hook(hook, convention, kind, depth)?;
+                self.library_result(name, convention, value);
+                return Ok(());
             }
             if self.options.skip_calls {
                 self.external_result(convention, Some(0));
@@ -1932,7 +1690,7 @@ impl Runner<'_> {
         if self.options.skip_calls
             && !self
                 .program
-                .image
+                .image()
                 .section_at(target)
                 .is_some_and(|section| section.executable)
         {
@@ -1946,14 +1704,11 @@ impl Runner<'_> {
                 return Ok(());
             }
         }
-        let sp = vlk_arch::arch::stack_pointer(self.program.image.isa);
-        let old_sp = match self.eval(&Expr::reg(
+        let sp = vlk_arch::arch::stack_pointer(self.program.image().isa);
+        let old_sp = self.eval(&Expr::reg(
             sp,
-            vlk_arch::arch::pointer_bytes(self.program.image.isa) * 8,
-        )) {
-            Ok(value) => value,
-            Err(stop) => return Err(stop),
-        };
+            vlk_arch::arch::pointer_bytes(self.program.image().isa) * 8,
+        ))?;
         let candidate = if depth == 0 {
             self.recovery_candidate(convention, kind, old_sp)
         } else {
@@ -1967,20 +1722,20 @@ impl Runner<'_> {
         let Some(callee_sp) = old_sp.checked_sub(pushed) else {
             return Err(Stop::Error("call stack underflows".to_owned()));
         };
-        self.machine.registers.insert(sp, callee_sp);
+        self.assign_register(
+            RegRef {
+                index: sp,
+                width: 64,
+            },
+            callee_sp,
+        );
         if pushed != 0 {
-            let instruction = match self.x86_instruction() {
-                Ok(instruction) => instruction,
-                Err(stop) => return Err(stop),
-            };
+            let instruction = self.x86_instruction()?;
             let next = instruction.next_ip();
             self.machine.store(callee_sp, next, pushed as u8);
             self.recovery_control_store(callee_sp, pushed as u8);
         }
-        match self.memory_error() {
-            Ok(value) => value,
-            Err(stop) => return Err(stop),
-        };
+        self.memory_error()?;
         let temporaries: FxHashMap<u16, u64> = self
             .machine
             .registers
@@ -2042,7 +1797,13 @@ impl Runner<'_> {
                 .retain(|index, _| *index < vlk_ir::ir::TEMP_BASE);
             recovery.registers.extend(temporary_origins);
         }
-        self.machine.registers.insert(sp, old_sp);
+        self.assign_register(
+            RegRef {
+                index: sp,
+                width: 64,
+            },
+            old_sp,
+        );
         Ok(())
     }
 }

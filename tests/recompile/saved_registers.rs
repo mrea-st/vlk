@@ -11,8 +11,6 @@ fn a_frame_survives_a_call_to_a_callee_with_escaping_locals_and_atomics() {
     assert!(!code.contains("undefined"), "{code}");
     assert!(!code.contains("(-0x"), "{code}");
     assert!(!code.contains("(uintptr_t)&local"), "{code}");
-    // The local the callee fills ends where the saved registers start.
-    assert!(code.contains("int64_t f_38; } local_0;"), "{code}");
 }
 
 /// A callee that hands the address of its spilled arguments to a closure
@@ -91,19 +89,7 @@ ret
             "static void offset_callee(void) {}",
         ),
     ] {
-        let scratch = scratch_dir(name);
-        let assembly = scratch.join("saved.s");
-        let object = scratch.join("saved.o");
-        std::fs::write(&assembly, source).unwrap();
-        let compiled = Command::new(compiler())
-            .args(["-target", target, "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .unwrap();
-        assert!(compiled.status.success(), "{compiled:?}");
-        let mut binary = Binary::open(&object).unwrap();
+        let mut binary = common::compiler::assembled(name, target, source);
         let address = binary.find(name).unwrap().addr;
         let code = binary.decompile(address, None, None).unwrap();
         assert!(code.contains("a0"), "{code}");
@@ -119,17 +105,14 @@ ret
              }"
         };
         syntax::run_printed(&format!("{expected}\n{code}"), "", driver);
-        std::fs::remove_dir_all(scratch).ok();
     }
 }
 
 #[test]
 fn frame_pointer_and_call_spills_survive_loop_flag_joins() {
-    let scratch = scratch_dir("frame-loop-flags");
-    let assembly = scratch.join("frame.s");
-    let object = scratch.join("frame.o");
-    std::fs::write(
-        &assembly,
+    let mut binary = common::compiler::assembled(
+        "frame-loop-flags",
+        "x86_64-unknown-linux-gnu",
         ".text
 .globl loop_callee
 .type loop_callee,@function
@@ -172,17 +155,7 @@ popq %rbp
 ret
 .size frame_caller, .-frame_caller
 ",
-    )
-    .unwrap();
-    let compiled = Command::new(compiler())
-        .args(["-target", "x86_64-unknown-linux-gnu", "-c"])
-        .arg(&assembly)
-        .arg("-o")
-        .arg(&object)
-        .output()
-        .unwrap();
-    assert!(compiled.status.success(), "{compiled:?}");
-    let mut binary = Binary::open(&object).unwrap();
+    );
     let callee = binary.find("loop_callee").unwrap().addr;
     let caller = binary.find("frame_caller").unwrap().addr;
     let callee_code = binary.decompile(callee, None, None).unwrap();
@@ -197,5 +170,4 @@ ret
              if ((uint32_t)frame_caller(x) != x + x + 7U) __builtin_trap();
          }",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }

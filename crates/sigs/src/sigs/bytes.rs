@@ -1,4 +1,4 @@
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
 use std::time::Instant;
 
@@ -8,7 +8,7 @@ use super::{Database, Entry};
 use vlk_base::deadline::passed;
 use vlk_base::error::{Error, Result};
 use vlk_base::target::Isa;
-use vlk_loader::loader::{ArmMode, Function, Image, NameSource, isa_of};
+use vlk_loader::loader::{ArmMode, Image, NameSource, isa_of};
 
 mod constants;
 mod discover;
@@ -56,8 +56,6 @@ fn make_entry(
         name,
         isa,
         size: body.bytes.len() as u64,
-        hash: String::new(),
-        tokens: Vec::new(),
         bytes: body.bytes,
         calls,
         set: None,
@@ -68,8 +66,9 @@ fn make_entry(
 pub fn has_unnamed_candidates(image: &Image) -> bool {
     // Normalization cannot lengthen a body, so shorter functions cannot produce naming evidence.
     // ARM discovery can find functions outside the current function extents.
+    let inside_named = calls_inside_named_functions(image);
     for function in image.functions.values() {
-        if function.name.is_some() || call_inside_named_function(image, function) {
+        if function.name.is_some() || inside_named.contains(&function.addr) {
             continue;
         }
         if image.isa == Isa::Arm32 {
@@ -96,21 +95,23 @@ pub fn has_unnamed_candidates(image: &Image) -> bool {
     false
 }
 
-fn call_inside_named_function(image: &Image, function: &Function) -> bool {
-    function.sources == [NameSource::Call]
-        && image
-            .functions
-            .range(..function.addr)
-            .rev()
-            .any(|(_, enclosing)| {
-                enclosing.name.is_some()
-                    && enclosing.size.is_some_and(|size| {
-                        enclosing
-                            .addr
-                            .checked_add(size)
-                            .is_some_and(|end| function.addr < end)
-                    })
-            })
+/// The functions known only as the destination of a call that lie inside a named function.
+fn calls_inside_named_functions(image: &Image) -> FxHashSet<u64> {
+    let mut named_end = 0;
+    let mut inside = FxHashSet::default();
+    for function in image.functions.values() {
+        if function.sources == [NameSource::Call] && function.addr < named_end {
+            inside.insert(function.addr);
+        }
+        if function.name.is_some()
+            && let Some(end) = function
+                .size
+                .and_then(|size| function.addr.checked_add(size))
+        {
+            named_end = named_end.max(end);
+        }
+    }
+    inside
 }
 
 /// Whether signatures cover code of that instruction set in that byte order:
@@ -131,9 +132,7 @@ pub fn image_entries(image: &Image, deadline: Option<Instant>) -> Result<Vec<Ent
     }
     let functions: Vec<_> = image.functions.values().collect();
     let found = vlk_base::parallel::map(&functions, |function| {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         let (Some(name), Some(size)) = (&function.name, function.size) else {
             return Ok(None);
         };
@@ -185,9 +184,7 @@ pub fn image_entries(image: &Image, deadline: Option<Instant>) -> Result<Vec<Ent
 
 /// Builds signatures directly from an object or archive without lifting its functions.
 pub fn build(path: &Path, deadline: Option<Instant>) -> Result<Database> {
-    if let Err(error) = passed(deadline) {
-        return Err(error);
-    }
+    passed(deadline)?;
     let file_bytes = match std::fs::read(path) {
         Ok(file_bytes) => file_bytes,
         Err(source) => {
@@ -205,32 +202,22 @@ pub fn build(path: &Path, deadline: Option<Instant>) -> Result<Database> {
         .to_string_lossy()
         .into_owned();
     if file_bytes.starts_with(b"!<arch>\n") {
-        if let Err(error) = archive_entries(
+        archive_entries(
             path,
             &file_bytes,
             &source,
             &mut entries,
             &mut sources,
             deadline,
-        ) {
-            return Err(error);
-        }
+        )?;
     } else if let Ok(file) = object::File::parse(file_bytes.as_slice())
         && file.kind() == object::ObjectKind::Relocatable
     {
-        if let Err(error) = object_entries(&file, &mut entries, deadline) {
-            return Err(error);
-        }
+        object_entries(&file, &mut entries, deadline)?;
         sources.push(source);
     } else {
-        let image = match vlk_analysis::lift::load(path) {
-            Ok(image) => image,
-            Err(error) => return Err(error),
-        };
-        entries = match image_entries(&image, deadline) {
-            Ok(entries) => entries,
-            Err(error) => return Err(error),
-        };
+        let image = vlk_analysis::lift::load(path)?;
+        entries = image_entries(&image, deadline)?;
         sources.push(source);
     }
     let mut database = Database::new(entries);
@@ -259,9 +246,7 @@ fn archive_entries(
         }
     };
     for member in archive.members() {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         let member = match member {
             Ok(member) => member,
             Err(source) => {
@@ -281,9 +266,7 @@ fn archive_entries(
             }
         };
         if let Ok(file) = object::File::parse(bytes) {
-            if let Err(error) = object_entries(&file, entries, deadline) {
-                return Err(error);
-            }
+            object_entries(&file, entries, deadline)?;
             sources.push(format!(
                 "{}:{}",
                 source,
@@ -321,11 +304,16 @@ fn object_entries(
             })
             .collect();
         symbols.sort_by_key(|symbol| symbol.address());
-        let relocations: Vec<_> = section.relocations().collect();
-        for (index, symbol) in symbols.iter().enumerate() {
-            if let Err(error) = passed(deadline) {
-                return Err(error);
+        let mut relocations: Vec<_> = section.relocations().collect();
+        relocations.sort_by_key(|(at, _)| *at);
+        let mut names = FxHashMap::default();
+        for symbol in &symbols {
+            if let Ok(name) = symbol.name() {
+                names.entry(symbol.address()).or_insert(name);
             }
+        }
+        for (index, symbol) in symbols.iter().enumerate() {
+            passed(deadline)?;
             if isa == Isa::Arm32 && symbol.address() & 1 != 0 {
                 continue;
             }
@@ -341,7 +329,7 @@ fn object_entries(
                 bytes,
                 offset: range.start,
             };
-            if let Some(entry) = symbol_entry(file, isa, &code, &relocations) {
+            if let Some(entry) = symbol_entry(file, isa, &code, &relocations, &names) {
                 entries.push(entry);
             }
         }
@@ -365,13 +353,10 @@ fn symbol_range(
     index: usize,
 ) -> Option<std::ops::Range<usize>> {
     let symbol = &symbols[index];
-    let Some(offset) = symbol
+    let offset = symbol
         .address()
         .checked_sub(section_address)
-        .and_then(|v| usize::try_from(v).ok())
-    else {
-        return None;
-    };
+        .and_then(|v| usize::try_from(v).ok())?;
     let end = if symbol.size() != 0 {
         symbol.address().checked_add(symbol.size())
     } else {
@@ -393,32 +378,26 @@ fn symbol_entry(
     isa: Isa,
     code: &SymbolCode,
     section_relocations: &[(u64, object::Relocation)],
+    section_names: &FxHashMap<u64, &str>,
 ) -> Option<Entry> {
     let SymbolCode {
         symbol,
         bytes,
         offset,
     } = *code;
-    let Ok(name) = symbol.name() else {
-        return None;
-    };
+    let name = symbol.name().ok()?;
     let end = offset + bytes.len();
-    let relocations: Vec<_> = section_relocations
-        .iter()
-        .filter(|(at, _)| (*at as u128) >= offset as u128 && (*at as u128) < end as u128)
-        .collect();
+    let first = section_relocations.partition_point(|(at, _)| *at < offset as u64);
+    let past = section_relocations.partition_point(|(at, _)| *at < end as u64);
+    let relocations = &section_relocations[first..past];
     let relocation_offsets: FxHashSet<usize> = relocations
         .iter()
         .map(|(at, _)| (*at as usize).saturating_sub(offset))
         .collect();
-    let Some(body) = normalize::normalize(isa, bytes, symbol.address(), &relocation_offsets) else {
-        return None;
-    };
-    let Some(constants) = constants::object_constants(file, &body, &relocations, offset) else {
-        return None;
-    };
+    let body = normalize::normalize(isa, bytes, symbol.address(), &relocation_offsets)?;
+    let constants = constants::object_constants(file, &body, relocations, offset)?;
     // Constant loads were checked above; remaining relocations must be direct branches.
-    for (at, relocation) in &relocations {
+    for (at, relocation) in relocations {
         let relative = (*at as usize).saturating_sub(offset);
         if body
             .references
@@ -436,9 +415,7 @@ fn symbol_entry(
             return None;
         }
     }
-    let Some(calls) = callee_names(file, symbol, &body.calls, &relocations, offset) else {
-        return None;
-    };
+    let calls = callee_names(file, section_names, &body.calls, relocations, offset)?;
     Some(make_entry(
         vlk_loader::loader::demangle_name(name),
         isa,
@@ -476,9 +453,14 @@ fn fills_call(isa: Isa, bytes: &[u8], call: &DirectCall, relocation: &object::Re
                 && relocation.size() == 26
                 && relative
                 && match relocation.flags() {
-                    object::RelocationFlags::MachO { r_type, .. } => r_type.0 == 2,
+                    object::RelocationFlags::MachO { r_type, .. } => {
+                        r_type == object::macho::ARM64_RELOC_BRANCH26
+                    }
                     object::RelocationFlags::Elf { r_type } => {
-                        matches!(r_type.0, 282 | 283)
+                        matches!(
+                            r_type,
+                            object::elf::R_AARCH64_JUMP26 | object::elf::R_AARCH64_CALL26
+                        )
                     }
                     _ => false,
                 }
@@ -487,7 +469,7 @@ fn fills_call(isa: Isa, bytes: &[u8], call: &DirectCall, relocation: &object::Re
         Isa::Arm32 => {
             encoded.len() == 4
                 && word(encoded) & 0x00ff_ffff == 0x00ff_fffe
-                && matches!(relocation.flags(), object::RelocationFlags::Elf { r_type } if matches!(r_type.0, 28 | 29))
+                && matches!(relocation.flags(), object::RelocationFlags::Elf { r_type } if matches!(r_type, object::elf::R_ARM_CALL | object::elf::R_ARM_JUMP24))
                 && relocation.has_implicit_addend()
                 && relocation.addend() == 0
         }
@@ -507,9 +489,9 @@ fn fills_call(isa: Isa, bytes: &[u8], call: &DirectCall, relocation: &object::Re
 /// in the caller's section. `None` when one has no name.
 fn callee_names(
     file: &object::File<'_>,
-    caller: &object::Symbol,
+    section_names: &FxHashMap<u64, &str>,
     calls: &[DirectCall],
-    relocations: &[&(u64, object::Relocation)],
+    relocations: &[(u64, object::Relocation)],
     offset: usize,
 ) -> Option<Vec<String>> {
     let mut names = Vec::new();
@@ -532,18 +514,11 @@ fn callee_names(
                     })
                     .and_then(|symbol| symbol.name().ok().map(str::to_owned))
             }
-            None => file
-                .symbols()
-                .find(|symbol| {
-                    symbol.kind() == object::SymbolKind::Text
-                        && symbol.section_index() == caller.section_index()
-                        && symbol.address() == call.target
-                })
-                .and_then(|symbol| symbol.name().ok().map(str::to_owned)),
+            None => section_names
+                .get(&call.target)
+                .map(|name| (*name).to_owned()),
         };
-        let Some(name) = name else {
-            return None;
-        };
+        let name = name?;
         names.push(vlk_loader::loader::demangle_name(&name));
     }
     Some(names)

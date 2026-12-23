@@ -1,8 +1,5 @@
 mod build;
-#[doc(hidden)]
-pub mod classify;
 mod cleanup;
-pub(in crate::render) use cleanup::children_mut;
 pub mod compare_chain;
 mod dominance;
 mod duplicate;
@@ -11,112 +8,22 @@ mod equivalence;
 pub mod lower;
 pub(super) mod merge_exits;
 mod motion;
+pub mod node;
 mod short_circuit;
 
 use std::borrow::Cow;
 
 use crate::render::structure::build::{Structurer, branch_targets};
-use crate::render::structure::cleanup::collect_targets;
 use crate::render::structure::cleanup::flatten_early_returns;
 use crate::render::structure::cleanup::prune_labels;
 use crate::render::structure::cleanup::prune_unreachable;
-use vlk_ir::ir::{Cond, Expr, FunctionIr, Stmt};
+pub use node::Node;
+use node::has_label;
+pub(in crate::render) use node::{breaks_out, continues_out, ends};
+use vlk_ir::ir::{FunctionIr, Stmt, StmtKind};
 
-#[derive(Debug, Clone, PartialEq, Hash)]
-pub enum Node {
-    Stmt(Stmt),
-    Label(u64),
-    If {
-        at: Option<u64>,
-        cond: Cond,
-        lhs: Expr,
-        rhs: Expr,
-        then: Vec<Node>,
-        els: Vec<Node>,
-    },
-    DoWhile {
-        at: Option<u64>,
-        cond: Cond,
-        lhs: Expr,
-        rhs: Expr,
-        body: Vec<Node>,
-    },
-    /// `for (;;)`: a loop whose only exits are `break`, `return` or `goto`.
-    Forever {
-        body: Vec<Node>,
-    },
-    Break {
-        at: Option<u64>,
-    },
-    Continue {
-        at: Option<u64>,
-    },
-    /// A dispatch with the case bodies inlined.
-    Switch {
-        at: Option<u64>,
-        index: Expr,
-        arms: Vec<(Vec<i64>, Vec<Node>)>,
-        default: Option<Vec<Node>>,
-    },
-    While {
-        at: Option<u64>,
-        prefix: Vec<Node>,
-        cond: Cond,
-        lhs: Expr,
-        rhs: Expr,
-        body: Vec<Node>,
-    },
-}
-
-impl Node {
-    pub(crate) fn origin(&self) -> Option<u64> {
-        match self {
-            Self::Stmt(stmt) => stmt.origin(),
-            Self::If { at, .. }
-            | Self::While { at, .. }
-            | Self::DoWhile { at, .. }
-            | Self::Switch { at, .. }
-            | Self::Break { at }
-            | Self::Continue { at } => *at,
-            Self::Label(_) | Self::Forever { .. } => None,
-        }
-    }
-
-    fn set_origin(&mut self, address: Option<u64>) {
-        match self {
-            Self::Stmt(stmt) => stmt.set_origin(address),
-            Self::If { at, .. }
-            | Self::While { at, .. }
-            | Self::DoWhile { at, .. }
-            | Self::Switch { at, .. }
-            | Self::Break { at }
-            | Self::Continue { at } => *at = address,
-            Self::Label(_) | Self::Forever { .. } => {}
-        }
-    }
-}
-
-fn merge_origins(nodes: &mut [Node], other: &[Node]) {
-    for (node, other) in nodes.iter_mut().zip(other) {
-        if node.origin() != other.origin() {
-            node.set_origin(None);
-        }
-        let bodies = cleanup::children_mut(node);
-        let others = cleanup::children(other);
-        for (body, other) in bodies.into_iter().zip(others) {
-            merge_origins(body, other);
-        }
-    }
-}
-
-/// Whether a break leaves the enclosing loop or switch, rather than a nested one.
-pub(super) fn breaks_out(nodes: &[Node]) -> bool {
-    nodes.iter().any(|node| match node {
-        Node::Break { .. } => true,
-        Node::If { then, els, .. } => breaks_out(then) || breaks_out(els),
-        _ => false,
-    })
-}
+/// How deep statements nest at most: code nested deeper keeps its jumps.
+const MAX_DEPTH: usize = 1500;
 
 /// Keeps the dominator-tree structuring, also with compare chains as switches, with the
 /// fewest labels, then gotos. One with code only an indirect jump reaches is structured
@@ -131,7 +38,7 @@ pub fn structure_best(ir: &FunctionIr) -> Vec<Node> {
 pub(crate) fn best_structure(ir: &FunctionIr) -> (Vec<Node>, Cow<'_, FunctionIr>) {
     vlk_base::timing::scope!("render/structure/mod::best_structure");
     let mut best = structure_variants(Cow::Borrowed(ir));
-    if label_count(&best.0) == 0 {
+    if !has_label(&best.0) {
         return best;
     }
     // A branch to a block that only jumps on can go where the jump does.
@@ -141,7 +48,7 @@ pub(crate) fn best_structure(ir: &FunctionIr) -> (Vec<Node>, Cow<'_, FunctionIr>
             best = candidate;
         }
     }
-    if label_count(&best.0) == 0 {
+    if !has_label(&best.0) {
         return best;
     }
     // A test copied into several branches can be made once where they meet.
@@ -152,7 +59,7 @@ pub(crate) fn best_structure(ir: &FunctionIr) -> (Vec<Node>, Cow<'_, FunctionIr>
             best = candidate;
         }
     }
-    if label_count(&best.0) == 0 {
+    if !has_label(&best.0) {
         return best;
     }
     // A branch sent past a test it decided can go through the test again.
@@ -162,7 +69,7 @@ pub(crate) fn best_structure(ir: &FunctionIr) -> (Vec<Node>, Cow<'_, FunctionIr>
             best = candidate;
         }
     }
-    if label_count(&best.0) == 0 {
+    if !has_label(&best.0) {
         return best;
     }
     // Tests that only complete another one can join it as `&&` or `||`.
@@ -177,7 +84,7 @@ pub(crate) fn best_structure(ir: &FunctionIr) -> (Vec<Node>, Cow<'_, FunctionIr>
 
 fn structure_variants(ir: Cow<'_, FunctionIr>) -> (Vec<Node>, Cow<'_, FunctionIr>) {
     let best = structure_chosen(ir.clone());
-    if label_count(&best.0) == 0 {
+    if !has_label(&best.0) {
         return best;
     }
     // Copying short shared blocks into the branches that enter them can
@@ -217,7 +124,7 @@ fn structure_chosen(ir: Cow<'_, FunctionIr>) -> (Vec<Node>, Cow<'_, FunctionIr>)
 fn cleanup_structure(nodes: &mut Vec<Node>, kept: rustc_hash::FxHashSet<u64>, ir: &FunctionIr) {
     let prune = |nodes: &mut Vec<Node>| {
         let mut used = kept.clone();
-        collect_targets(nodes, &mut used);
+        used.extend(node::jumps(nodes).into_keys());
         prune_labels(nodes, &used);
     };
     cleanup::drop_jumps_to_next(nodes, None);
@@ -234,7 +141,7 @@ fn cleanup_structure(nodes: &mut Vec<Node>, kept: rustc_hash::FxHashSet<u64>, ir
     cleanup::undo_loop_inversion(nodes);
     cleanup::return_known_constants(nodes);
     short_circuit::fold_conditions(nodes);
-    if contains_switch(nodes) {
+    if node::any(nodes, &|node| matches!(node, Node::Switch { .. })) {
         cleanup::fold_switch_exits(nodes);
         prune_unreachable(nodes);
         cleanup::order_switch_cases(nodes);
@@ -246,19 +153,6 @@ fn cleanup_structure(nodes: &mut Vec<Node>, kept: rustc_hash::FxHashSet<u64>, ir
     prune(nodes);
     cleanup::hoist_shared_tails(nodes);
     short_circuit::fold_conditions(nodes);
-}
-
-fn contains_switch(nodes: &[Node]) -> bool {
-    nodes.iter().any(|node| {
-        matches!(node, Node::Switch { .. })
-            || cleanup::children(node)
-                .into_iter()
-                .any(|body| contains_switch(body))
-    })
-}
-
-pub(super) fn case_falls_through(nodes: &[Node]) -> bool {
-    !cleanup::ends(nodes, true)
 }
 
 fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
@@ -306,16 +200,21 @@ fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
         Some(candidate)
     };
     cleanup_structure(&mut nodes, entries.clone(), ir);
-    if label_count(&nodes) == 0 {
+    if !has_label(&nodes) {
         return Some(nodes);
     }
     // A loop's exits that one branch alone enters can sit where it leaves
     // to them, when that leaves fewer labels.
     let mut best = nodes;
-    let switches = ir
-        .blocks
-        .iter()
-        .any(|block| matches!(block.stmts.last(), Some(Stmt::Switch { .. })));
+    let switches = ir.blocks.iter().any(|block| {
+        matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Switch { .. },
+                ..
+            })
+        )
+    });
     for order in [dominance::RootOrder::Address, dominance::RootOrder::Flow] {
         if order == dominance::RootOrder::Flow && entries.is_empty() {
             continue;
@@ -335,7 +234,7 @@ fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
                 }
             }
             if switches
-                && label_count(&best) != 0
+                && has_label(&best)
                 && let Some(mut candidate) =
                     untried(&mut graph, absorb, /* switch_cases */ true, order)
             {
@@ -344,7 +243,7 @@ fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
                     best = candidate;
                 }
             }
-            if label_count(&best) == 0 {
+            if !has_label(&best) {
                 return Some(best);
             }
         }
@@ -354,7 +253,7 @@ fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
 
 fn by_layout(ir: &FunctionIr) -> Vec<Node> {
     let primary = structure(ir);
-    if label_count(&primary) == 0 {
+    if !has_label(&primary) {
         return primary;
     }
     let mut candidates = Vec::new();
@@ -379,39 +278,17 @@ fn by_layout(ir: &FunctionIr) -> Vec<Node> {
 }
 
 fn labels_resolve(ir: &FunctionIr, nodes: &[Node]) -> bool {
-    fn labels(nodes: &[Node], found: &mut Vec<u64>) {
-        for node in nodes {
-            match node {
-                Node::Label(address) => found.push(*address),
-                Node::If { then, els, .. } => {
-                    labels(then, found);
-                    labels(els, found);
-                }
-                Node::DoWhile { body, .. } | Node::Forever { body } => labels(body, found),
-                Node::While { prefix, body, .. } => {
-                    labels(prefix, found);
-                    labels(body, found);
-                }
-                Node::Switch { arms, default, .. } => {
-                    for (_, body) in arms {
-                        labels(body, found);
-                    }
-                    if let Some(body) = default {
-                        labels(body, found);
-                    }
-                }
-                Node::Stmt(_) | Node::Break { .. } | Node::Continue { .. } => {}
-            }
+    let mut labels: rustc_hash::FxHashMap<u64, usize> = rustc_hash::FxHashMap::default();
+    node::for_each(nodes, &mut |node| {
+        if let Node::Label(address) = node {
+            *labels.entry(*address).or_default() += 1;
         }
-    }
-    let mut found = Vec::new();
-    labels(nodes, &mut found);
-    let mut targets = rustc_hash::FxHashSet::default();
-    collect_targets(nodes, &mut targets);
-    targets
-        .iter()
-        .filter(|target| ir.blocks.iter().any(|block| block.start == **target))
-        .all(|target| found.iter().filter(|label| *label == target).count() == 1)
+    });
+    let blocks = vlk_ir::ir::cfg::index(&ir.blocks);
+    node::jumps(nodes)
+        .keys()
+        .filter(|target| blocks.contains_key(target))
+        .all(|target| labels.get(target) == Some(&1))
 }
 
 /// Whether `candidate` leaves fewer jumps than `best` without growing by more code
@@ -421,49 +298,21 @@ fn fewer_jumps(candidate: &[Node], best: &[Node]) -> bool {
     let (best_labels, best_gotos) = cost(best);
     let removed = (best_labels + best_gotos).saturating_sub(labels + gotos);
     (labels, gotos) < (best_labels, best_gotos)
-        && dominance::size(candidate) <= dominance::size(best) + removed
+        && node::size(candidate) <= node::size(best) + removed
 }
 
 /// What a structure leaves to read as jumps: its labels, then its gotos.
 fn cost(nodes: &[Node]) -> (usize, usize) {
-    fn gotos(nodes: &[Node]) -> usize {
-        nodes
-            .iter()
-            .map(|node| match node {
-                Node::Stmt(Stmt::Br {
-                    target: Some(_), ..
-                }) => 1,
-                Node::If { then, els, .. } => gotos(then) + gotos(els),
-                Node::DoWhile { body, .. } | Node::Forever { body } => gotos(body),
-                Node::While { prefix, body, .. } => gotos(prefix) + gotos(body),
-                Node::Switch { arms, default, .. } => {
-                    arms.iter().map(|(_, body)| gotos(body)).sum::<usize>()
-                        + default.as_ref().map_or(0, |body| gotos(body))
-                }
-                _ => 0,
-            })
-            .sum()
-    }
-    (label_count(nodes), gotos(nodes))
-}
-
-fn label_count(nodes: &[Node]) -> usize {
-    nodes
-        .iter()
-        .map(|node| match node {
-            Node::Label(_) => 1,
-            Node::If { then, els, .. } => label_count(then) + label_count(els),
-            Node::DoWhile { body, .. } | Node::Forever { body } => label_count(body),
-            Node::While { prefix, body, .. } => label_count(prefix) + label_count(body),
-            Node::Switch { arms, default, .. } => {
-                arms.iter()
-                    .map(|(_, body)| label_count(body))
-                    .sum::<usize>()
-                    + default.as_ref().map_or(0, |body| label_count(body))
-            }
-            _ => 0,
-        })
-        .sum()
+    let (mut labels, mut gotos) = (0, 0);
+    node::for_each(nodes, &mut |node| match node {
+        Node::Label(_) => labels += 1,
+        Node::Stmt(Stmt {
+            kind: StmtKind::Br { .. },
+            ..
+        }) => gotos += 1,
+        _ => {}
+    });
+    (labels, gotos)
 }
 
 #[must_use]
@@ -475,14 +324,19 @@ pub fn structure(ir: &FunctionIr) -> Vec<Node> {
 /// through into them, so they keep a label instead of being pruned. Padding
 /// that only traps is left out.
 fn indirect_entries(ir: &FunctionIr) -> rustc_hash::FxHashSet<u64> {
-    let indirect = ir
-        .blocks
-        .iter()
-        .any(|block| matches!(block.stmts.last(), Some(Stmt::BrIndirect { .. })));
+    let indirect = ir.blocks.iter().any(|block| {
+        matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            })
+        )
+    });
     if !indirect {
         return rustc_hash::FxHashSet::default();
     }
-    let seen = vlk_ir::ir::cfg::reach(&vlk_ir::ir::cfg::block_successors(&ir.blocks));
+    let seen = vlk_ir::ir::cfg::reach(&vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors);
     ir.blocks
         .iter()
         .zip(seen)
@@ -491,7 +345,7 @@ fn indirect_entries(ir: &FunctionIr) -> rustc_hash::FxHashSet<u64> {
                 && !block
                     .stmts
                     .iter()
-                    .all(|stmt| matches!(stmt, Stmt::Trap { .. }))
+                    .all(|stmt| matches!(&stmt.kind, StmtKind::Trap))
         })
         .map(|(block, _)| block.start)
         .collect()
@@ -510,6 +364,7 @@ fn structure_with(ir: &FunctionIr, reordered: bool) -> Vec<Node> {
             .chain(entries.iter().copied())
             .collect(),
         reordered,
+        depth: 0,
     };
     let mut nodes = structurer.emit(0, ir.blocks.len());
     cleanup_structure(&mut nodes, entries, ir);
@@ -518,7 +373,9 @@ fn structure_with(ir: &FunctionIr, reordered: bool) -> Vec<Node> {
 
 #[cfg(test)]
 mod tests {
+    use super::node::merge_origins;
     use super::*;
+    use vlk_ir::ir::{Cond, Expr};
 
     #[test]
     fn shared_nested_effects_keep_only_matching_origins() {
@@ -528,9 +385,11 @@ mod tests {
                 cond: Cond::Eq,
                 lhs: Expr::reg(0, 64),
                 rhs: Expr::Const(0),
-                then: vec![Node::Stmt(Stmt::Ret {
-                    value: Expr::Const(7),
+                then: vec![Node::Stmt(Stmt {
                     at,
+                    kind: StmtKind::Ret {
+                        value: Expr::Const(7),
+                    },
                 })],
                 els: vec![Node::Break { at: Some(0x30) }],
             }]
@@ -598,18 +457,8 @@ mod tests {
 
     #[test]
     fn fewer_jumps_never_cost_more_code_than_the_jumps_they_remove() {
-        let statement = |value| {
-            Node::Stmt(Stmt::Ret {
-                value: Expr::Const(value),
-                at: None,
-            })
-        };
-        let jump = || {
-            Node::Stmt(Stmt::Br {
-                target: Some(0x10),
-                at: None,
-            })
-        };
+        let statement = |value| Node::Stmt(Stmt::ret(Expr::Const(value)));
+        let jump = || Node::Stmt(Stmt::branch(0x10));
         let best = vec![
             jump(),
             jump(),

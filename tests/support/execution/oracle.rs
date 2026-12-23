@@ -17,12 +17,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use vlk::eval::{self, Data, DataRange, Outcome, trials};
-use vlk::ir::{Expr, FunctionIr, Stmt};
+use vlk::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk::service::Binary;
 use vlk::target::Isa;
-use vlk::types::{AbiLocation, CType, Convention, Passing};
+use vlk::types::abi::{LayoutKind, TypeLayout};
+use vlk::types::{AbiLocation, AbiPiece, CType, Convention, Passing, RegisterClass, ValueAbi};
+
+mod interface;
 
 use crate::support::execution::{bound_globals, cache, compiler, replace_c_identifier};
+use interface::{Declaration, Program, Returned, places};
 
 /// The bounds every integer parameter takes once, beside the hashed trials.
 pub const BOUNDARIES: u64 = 5;
@@ -33,6 +37,13 @@ pub const IMPORTS: u64 = 0x4000_0000_0000;
 pub const STRING: usize = 256;
 /// Where pointer parameters point, each to its own part.
 pub const REGION: u64 = crate::support::execution::REGION;
+/// Where the structures passed by address lie, each on its own pages.
+const OBJECTS: Range<u64> = REGION + 0x10_0000..REGION + 0x20_0000;
+const OBJECT_SPAN: u64 = 0x1_0000;
+/// Where a structure the function returns ends up on both sides.
+const RESULT: u64 = REGION + 0x20_0000;
+/// The most words of arguments the driver takes.
+const WORDS: usize = 256;
 pub const LEVEL: &str = "-O1";
 pub const BATCH: usize = 24;
 
@@ -155,6 +166,47 @@ fn mask(bits: u32) -> u64 {
     }
 }
 
+/// What an argument register holds at a call where the printed code passes
+/// nothing in it: an address the driver can map, as one read as a string is.
+const UNPASSED: u64 = 0x5ead_beef_5a58;
+
+/// Sets every argument register of the host to `UNPASSED` and gives the
+/// address of a callee, which the compiler needs before it places the
+/// arguments: the registers the call does not fill keep it.
+fn unpassed_registers() -> String {
+    let (integers, floats): (&[&str], &str) = if cfg!(target_arch = "x86_64") {
+        (&["rdi", "rsi", "rdx", "rcx", "r8", "r9"], "xmm")
+    } else {
+        (&["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"], "d")
+    };
+    let mut code = String::new();
+    let mut clobbered = Vec::new();
+    for register in integers {
+        code.push_str(&if cfg!(target_arch = "x86_64") {
+            format!("movq %1, %%{register}\\n")
+        } else {
+            format!("mov {register}, %1\\n")
+        });
+        clobbered.push(format!("\"{register}\""));
+    }
+    for index in 0..8 {
+        code.push_str(&if cfg!(target_arch = "x86_64") {
+            format!("movq %1, %%{floats}{index}\\n")
+        } else {
+            format!("fmov {floats}{index}, %1\\n")
+        });
+        clobbered.push(if cfg!(target_arch = "x86_64") {
+            format!("\"{floats}{index}\"")
+        } else {
+            format!("\"v{index}\"")
+        });
+    }
+    format!(
+        "__asm__ volatile(\"{code}\" : \"+r\"(address) : \"r\"(0x{UNPASSED:x}ULL) : {});",
+        clobbered.join(", ")
+    )
+}
+
 /// The shape of a call as the printed code makes it: the widths of its
 /// integer arguments, and of its float ones when the IR names them.
 #[derive(Debug, Clone, Default)]
@@ -259,6 +311,58 @@ pub fn mangled_widths(name: &str) -> Vec<u32> {
         .unwrap_or_default()
 }
 
+/// A structure or union passed or returned by value.
+#[derive(Debug, Clone)]
+pub struct Object {
+    /// Its type as the printed code names it.
+    pub ty: String,
+    pub layout: Option<TypeLayout>,
+    pub abi: ValueAbi,
+}
+
+impl Object {
+    fn words(&self) -> usize {
+        self.abi.size.div_ceil(8) as usize
+    }
+
+    /// The bits of the byte at `offset` that are no padding.
+    fn defined(&self, offset: u64) -> u8 {
+        (0..8)
+            .filter(|bit| {
+                let at = offset * 8 + bit;
+                self.abi
+                    .defined_bits
+                    .iter()
+                    .any(|(start, count)| (*start..start + count).contains(&at))
+            })
+            .fold(0, |mask, bit| mask | 1 << bit)
+    }
+}
+
+/// How the program passes each argument, in the order of the printed
+/// parameters.
+#[derive(Debug, Clone)]
+pub enum Argument {
+    /// The next of the case's register parameters.
+    Register,
+    /// A scalar at this offset from the stack pointer on entry.
+    Stack {
+        offset: i64,
+        kind: Kind,
+        ty: String,
+    },
+    Object(Object),
+}
+
+impl Argument {
+    fn words(&self) -> usize {
+        match self {
+            Self::Register | Self::Stack { .. } => 1,
+            Self::Object(object) => object.words(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Case {
     pub label: String,
@@ -272,7 +376,16 @@ pub struct Case {
     /// Which parameters a declaration outside the printed code makes as
     /// narrow as the printed one.
     pub proved: Vec<bool>,
+    pub arguments: Vec<Argument>,
+    /// How many further arguments the printed definition takes, which the
+    /// machine code does not know of.
+    pub unknown: usize,
     pub ret: Option<Kind>,
+    /// How many bits of its result its declaration or a caller of it
+    /// says count, where one does.
+    pub ret_bits: Option<u32>,
+    /// The structure it returns, which both sides leave at `RESULT`.
+    pub result: Option<Object>,
     /// The printed code with its definition named `vlk_function`.
     pub code: String,
     /// The callees it names, by the address their calls go to.
@@ -314,6 +427,9 @@ pub struct Unit {
     pub others: Vec<u16>,
     pub group: &'static str,
     pub convention: Convention,
+    /// Whether the binary passes the further arguments of a variadic call
+    /// on the stack whatever registers remain.
+    pub further_on_stack: bool,
     pub data: Data,
     /// The data with the frame below the entry stack pointer filled, to
     /// tell a run that reads frame memory nothing wrote.
@@ -327,6 +443,25 @@ pub struct Unit {
     /// The functions settled before running, by label.
     pub settled: Vec<(String, u64, Verdict)>,
     pub cases: Vec<Case>,
+    /// What its functions take and return, by sources outside the analysis.
+    pub program: Program,
+}
+
+impl Unit {
+    /// How much of the integer argument at `position` the printed definition
+    /// of `target` takes. Whether the machine code reads no more is for the
+    /// comparison of that function to tell.
+    pub fn printed_bits(&self, target: Option<u64>, position: usize) -> Option<u32> {
+        let register = self.convention.arguments().get(position)?;
+        let case = self
+            .cases
+            .iter()
+            .find(|case| Some(case.address) == target)?;
+        case.params
+            .iter()
+            .find(|(index, _)| index == register)
+            .map(|(_, kind)| kind.bits().max(32))
+    }
 }
 
 pub fn label(path: &Path, function: &vlk::loader::Function) -> String {
@@ -434,6 +569,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
     let image = binary.image();
     let isa = image.isa;
     let convention = Convention::of(isa, image.format, image.go);
+    let further_on_stack = convention == Convention::AppleArm64;
     let group = crate::common::fixture_group(label_path, image);
     let functions: Vec<vlk::loader::Function> = image.functions.values().cloned().collect();
     let attempted: Vec<&vlk::loader::Function> = functions
@@ -466,6 +602,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             others: Vec::new(),
             group,
             convention,
+            further_on_stack,
             data: Data::default(),
             framed: Data::default(),
             constants: Vec::new(),
@@ -484,6 +621,13 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
                 })
                 .collect(),
             cases: Vec::new(),
+            program: Program::new(
+                convention,
+                BTreeMap::new(),
+                BTreeMap::new(),
+                Vec::new(),
+                Vec::new(),
+            ),
         };
     }
 
@@ -554,6 +698,14 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
         .map(|(address, named)| (*address, *named))
         .collect();
     let function_addresses: BTreeSet<u64> = functions.iter().map(|f| f.addr).collect();
+    let mut declarations: BTreeMap<u64, Declaration> = functions
+        .iter()
+        .map(|function| {
+            let name = function.name.as_deref().unwrap_or("");
+            let declared = Declaration::of_function(binary.image(), function.addr, name);
+            (function.addr, declared)
+        })
+        .collect();
     for (name, callee) in &mut callees {
         let known = function_addresses
             .contains(&callee.address)
@@ -579,16 +731,41 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
         );
         callee.widths = widths.params;
         callee.ret = widths.ret;
+        let declared = declarations.entry(callee.address).or_default();
+        if *declared == Declaration::default()
+            && let Some(prototype) = symbols
+                .library_prototypes
+                .iter()
+                .find(|(library, _)| vlk::types::sanitize(library) == *name)
+                .map(|(_, prototype)| prototype)
+                .or_else(|| vlk::prototypes::for_image(name, binary.image()))
+        {
+            *declared = Declaration::of_prototype(prototype);
+        }
     }
     let data = image_data(&binary, &bound);
     let image = binary.image();
     let constants = image.constant_sections.clone();
     let sizes = image.data_sizes.clone();
     let eval_convention = trials::convention(image);
-    let rows = (0..trials::TRIALS)
+    let rows: Vec<_> = (0..trials::TRIALS)
         .map(|trial| trials::registers(image, trial))
         .collect();
     let entry = trials::entry_state(image);
+    let mut all_lifted: BTreeMap<u64, FunctionIr> = functions
+        .iter()
+        .filter_map(|function| {
+            let lifted = vlk::analysis::lifted_ir(binary.program(), function).ok()?;
+            Some((function.addr, lifted))
+        })
+        .collect();
+    let program = Program::new(
+        convention,
+        all_lifted.clone(),
+        declarations,
+        rows.clone(),
+        entry.clone(),
+    );
     let others = (0..vlk::ir::TEMP_BASE)
         .filter(|index| {
             *index != vlk::arch::stack_pointer(isa)
@@ -601,19 +778,27 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
     let mut unsupported = BTreeMap::new();
     for function in attempted {
         let label = label(label_path, function);
-        let lifted = vlk::analysis::lifted_ir(binary.program(), function).ok();
+        let lifted = all_lifted.remove(&function.addr);
         if let Some(lifted) = &lifted {
             let count = lifted
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .filter(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
+                .filter(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
                 .count();
             unsupported.insert(function.addr, count);
         }
-        match case(&mut binary, function, lifted, &label, &callees) {
+        match case(
+            &mut binary,
+            function,
+            lifted,
+            &label,
+            &callees,
+            &program,
+            &data,
+        ) {
             Ok(case) => cases.push(case),
-            Err(reason) => settled.push((label, function.addr, Verdict::NotComparable(reason))),
+            Err(verdict) => settled.push((label, function.addr, verdict)),
         }
     }
     Unit {
@@ -624,6 +809,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
         others,
         group,
         convention,
+        further_on_stack,
         framed: framed(&data, isa),
         data,
         constants,
@@ -633,6 +819,13 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
         unsupported,
         settled,
         cases,
+        program,
+    }
+}
+
+impl From<String> for Verdict {
+    fn from(reason: String) -> Self {
+        Self::NotComparable(reason)
     }
 }
 
@@ -642,57 +835,231 @@ fn case(
     lifted: Option<FunctionIr>,
     label: &str,
     callees: &BTreeMap<String, Callee>,
-) -> Result<Case, String> {
+    program: &Program,
+    data: &Data,
+) -> Result<Case, Verdict> {
     const UNPRINTED: &str = "does not lift or print";
     let Some(lifted) = lifted else {
-        return Err(UNPRINTED.to_owned());
+        return Err(UNPRINTED.to_owned().into());
     };
     let Ok(analysis) = binary.analysis(function.addr, None) else {
-        return Err(UNPRINTED.to_owned());
+        return Err(UNPRINTED.to_owned().into());
     };
     let optimized = analysis.ir.clone();
     let Ok(rendered) = binary.decompile_with_dependencies(function.addr, None, None) else {
-        return Err(UNPRINTED.to_owned());
+        return Err(UNPRINTED.to_owned().into());
     };
     // An import stub prints no definition; its callers print the import.
     if !rendered.code.contains("/* vlk pseudo-C: ") {
-        return Err("prints no definition".to_owned());
+        return Err("prints no definition".to_owned().into());
     }
     if !rendered.segment_bases.is_empty() {
-        return Err("reads a segment base".to_owned());
+        return Err("reads a segment base".to_owned().into());
     }
     if optimized.variadic {
-        return Err("takes further arguments (first version)".to_owned());
+        return Err("takes further arguments (first version)".to_owned().into());
     }
-    if !optimized.stack_params.is_empty() {
-        return Err("takes stack arguments (first version)".to_owned());
-    }
-    if crate::support::execution::returns_several(&rendered.code) {
-        return Err("returns a structure (first version)".to_owned());
-    }
-    let ret = match &optimized.ret_type {
-        CType::Void => None,
-        ty => match Kind::of(ty) {
-            Some(kind) => Some(kind),
-            None => return Err("returns a structure (first version)".to_owned()),
-        },
-    };
-    let mut params = Vec::new();
-    for param in &optimized.params {
-        match Kind::of(&param.ty) {
-            Some(kind) => params.push((param.index, kind)),
-            None => return Err("takes an argument the harness cannot pass".to_owned()),
-        }
-    }
-    if params.len() > 16 {
-        return Err("takes more than 16 arguments".to_owned());
-    }
-
     let own = function_name(&rendered.code, function.addr)
         .ok_or_else(|| "the printed definition is not found".to_owned())?;
     let code = rename_definition(&rendered.code, &own)
         .ok_or_else(|| "the printed definition is not found".to_owned())?;
+    // The types the printed definition gives its parameters.
+    let printed = definition_parameters(&code).unwrap_or_default();
+    let signature = optimized
+        .declared_signature
+        .as_ref()
+        .filter(|signature| {
+            signature.abi.as_ref().is_ok_and(|abi| {
+                abi.arguments
+                    .iter()
+                    .chain(&abi.result)
+                    .any(|value| value.aggregate)
+            })
+        })
+        // One the printed definition does not take its parameters from
+        // passes their registers.
+        .filter(|signature| {
+            !returns_several(&rendered.code)
+                && printed.len() == signature.params.len()
+                && signature.abi.as_ref().is_ok_and(|abi| {
+                    abi.arguments
+                        .iter()
+                        .zip(&signature.params)
+                        .zip(&printed)
+                        .all(|((value, (_, ty)), printed)| {
+                            !value.aggregate || *printed == ty.to_string()
+                        })
+                })
+        });
+    let result = match signature {
+        Some(signature) => declared_result(signature),
+        None => several_results(&rendered.code, &optimized),
+    };
+    let ret = match signature.map_or(&optimized.ret_type, |signature| &signature.ret) {
+        _ if result.is_some() => None,
+        CType::Void => None,
+        // The C standard has `main` return an `int`, whatever the machine
+        // code leaves above it.
+        _ if own == "main"
+            && code
+                .lines()
+                .any(|line| line.starts_with("int vlk_function(")) =>
+        {
+            Kind::of(&CType::I32)
+        }
+        ty => match Kind::of(ty) {
+            Some(kind) => Some(kind),
+            None => return Err("returns a type the harness cannot read".to_owned().into()),
+        },
+    };
+    let declared = program.declared.get(&function.addr);
+    let ret_bits = returned_as_used(program, data, function.addr, ret, result.is_some())
+        .map_err(|detail| Verdict::Disagree { detail })?;
+    let types = vlk::loader::dwarf::function_types(binary.image(), function.addr);
+    let (mut params, mut param_types, mut arguments) = (Vec::new(), Vec::new(), Vec::new());
+    const UNPASSABLE: &str = "takes an argument the harness cannot pass";
+    if let Some(signature) = signature {
+        let Ok(abi) = &signature.abi else {
+            unreachable!("filtered above");
+        };
+        for (position, ((_, ty), value)) in signature.params.iter().zip(&abi.arguments).enumerate()
+        {
+            if value.aggregate {
+                let layout = types
+                    .as_ref()
+                    .and_then(|types| types.param_layouts.get(position)?.as_ref().ok())
+                    .cloned();
+                arguments.push(Argument::Object(Object {
+                    ty: ty.to_string(),
+                    layout,
+                    abi: value.clone(),
+                }));
+                continue;
+            }
+            let (Some(kind), Passing::Direct(pieces)) = (Kind::of(ty), &value.passing) else {
+                return Err(UNPASSABLE.to_owned().into());
+            };
+            match pieces.as_slice() {
+                [
+                    AbiPiece {
+                        location: AbiLocation::Register(register),
+                        ..
+                    },
+                ] => {
+                    params.push((*register, kind));
+                    param_types.push(ty.to_string());
+                    arguments.push(Argument::Register);
+                }
+                [
+                    AbiPiece {
+                        location: AbiLocation::Stack(offset),
+                        ..
+                    },
+                ] => {
+                    arguments.push(Argument::Stack {
+                        offset: *offset,
+                        kind,
+                        ty: ty.to_string(),
+                    });
+                }
+                _ => return Err(UNPASSABLE.to_owned().into()),
+            }
+        }
+    } else if let Some(kinds) = declared.and_then(|declared| declared.params.as_ref()) {
+        if printed.len() != kinds.len() {
+            return Err(Verdict::Disagree {
+                detail: format!(
+                    "takes {} parameters where its declaration has {}",
+                    printed.len(),
+                    kinds.len()
+                ),
+            });
+        }
+        let convention = Convention::of(lifted.isa, binary.image().format, false);
+        let packed = convention == Convention::AppleArm64;
+        let places = places(convention, packed, kinds);
+        for ((place, kind), printed) in places.into_iter().zip(kinds).zip(&printed) {
+            // A pointer the declaration calls an integer of its size points
+            // where the harness has memory.
+            let kind = match kind {
+                Kind::Integer { bits: 64, .. } if printed.ends_with('*') => Kind::Pointer,
+                kind => *kind,
+            };
+            let ty = match kind {
+                Kind::Float { bits: 32 } => "float".to_owned(),
+                Kind::Float { .. } => "double".to_owned(),
+                _ if printed.is_empty() => "void *".to_owned(),
+                _ => printed.clone(),
+            };
+            match place {
+                AbiLocation::Register(register) => {
+                    params.push((register, kind));
+                    param_types.push(ty);
+                    arguments.push(Argument::Register);
+                }
+                AbiLocation::Stack(offset) => {
+                    arguments.push(Argument::Stack { offset, kind, ty });
+                }
+            }
+        }
+    } else {
+        for param in &optimized.params {
+            let kind = Kind::of(&param.ty).ok_or_else(|| UNPASSABLE.to_owned())?;
+            params.push((param.index, kind));
+            param_types.push(param.ty.to_string());
+        }
+        // Those on the stack have their places among the register ones.
+        let mut registers = 0;
+        for position in 0..params.len() + optimized.stack_params.len() {
+            let stacked = optimized
+                .stack_params
+                .iter()
+                .find(|param| param.position == position);
+            match stacked {
+                Some(param) => arguments.push(Argument::Stack {
+                    offset: param.offset,
+                    kind: Kind::of(&param.ty)
+                        .filter(|kind| kind.bits() <= 64)
+                        .ok_or_else(|| UNPASSABLE.to_owned())?,
+                    ty: param.ty.to_string(),
+                }),
+                None if registers < params.len() => {
+                    registers += 1;
+                    arguments.push(Argument::Register);
+                }
+                None => return Err(UNPASSABLE.to_owned().into()),
+            }
+        }
+    }
+    let objects = arguments
+        .iter()
+        .rposition(|argument| matches!(argument, Argument::Object(_)))
+        .map_or(0, |last| last + 1);
+    if arguments.iter().map(Argument::words).sum::<usize>() >= WORDS
+        || objects as u64 * OBJECT_SPAN > OBJECTS.end - OBJECTS.start
+        || arguments.iter().any(|argument| {
+            matches!(argument, Argument::Object(object) if object.abi.size > OBJECT_SPAN)
+        })
+    {
+        return Err("takes more arguments than the harness passes".to_owned().into());
+    }
+
     let code = bound_globals(&code);
+    let unknown = printed.len().saturating_sub(arguments.len());
+    if printed.len() >= arguments.len() {
+        let mut registers = param_types.iter_mut();
+        for (argument, printed) in arguments.iter_mut().zip(&printed) {
+            let ty = match argument {
+                Argument::Register => registers.next().expect("a type for each parameter"),
+                Argument::Stack { ty, .. } => ty,
+                Argument::Object(_) => continue,
+            };
+            // One declared as a float is converted, not read as other bits.
+            if !printed.is_empty() && !matches!(ty.as_str(), "float" | "double") {
+                ty.clone_from(printed);
+            }
+        }
+    }
     let inline: BTreeSet<&str> = rendered
         .inline_functions
         .iter()
@@ -711,7 +1078,9 @@ fn case(
         .any(|keyword| names.contains(*keyword))
         && host != Some(binary.image().isa)
     {
-        return Err("prints inline assembly of an ISA the host does not run".to_owned());
+        return Err("prints inline assembly of an ISA the host does not run"
+            .to_owned()
+            .into());
     }
     let used: BTreeMap<String, u64> = names
         .iter()
@@ -728,25 +1097,47 @@ fn case(
         })
         .collect();
     if used.keys().any(|name| inline.contains(name.as_str())) {
-        return Err("a substituted library function and a real call share a name".to_owned());
+        return Err(
+            "a substituted library function and a real call share a name"
+                .to_owned()
+                .into(),
+        );
     }
 
     let mut sites = BTreeMap::new();
     for stmt in optimized.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Call {
+        if let Stmt {
             at: Some(at),
-            args: Some(args),
-            floats_named,
-            convention,
-            ..
+            kind:
+                StmtKind::Call(Call {
+                    target,
+                    args: Some(args),
+                    floats_named,
+                    convention,
+                    ..
+                }),
         } = stmt
         {
+            let addressed = target.is_some_and(|target| {
+                optimized.callee_result_addresses.contains(&target)
+                    && !optimized.callee_composites.contains_key(&target)
+            });
+            // The address of the result, printed last, is in a register no
+            // argument takes.
+            let args = &args[..args.len() - usize::from(addressed && !args.is_empty())];
+            let library = target
+                .and_then(|target| binary.image().functions.get(&target)?.name.as_deref())
+                .and_then(|name| vlk::prototypes::for_image(name, binary.image()))
+                .filter(|prototype| !prototype.variadic);
             let floats = convention.float_arguments();
             let is_float =
                 |arg: &Expr| matches!(arg, Expr::Reg { index, .. } if floats.contains(index));
             let width = |arg: &Expr| vlk::ir::semantics::width(arg).min(64);
             let (integers, float_args): (Vec<&Expr>, Vec<&Expr>) = if *floats_named {
-                let named = args.iter().take_while(|arg| !is_float(arg)).count();
+                let named = match library {
+                    Some(prototype) => args.len().saturating_sub(prototype.floats()),
+                    None => args.iter().take_while(|arg| !is_float(arg)).count(),
+                };
                 (
                     args[..named].iter().collect(),
                     args[named..].iter().collect(),
@@ -794,10 +1185,20 @@ fn case(
                 .ok_or_else(|| "returns a value in no register the convention names".to_owned())?,
         };
         for stmt in lifted.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt::Ret { value, .. } = stmt {
+            if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 *value = Expr::reg(register, 64);
             }
         }
+    }
+    if let Some(Object {
+        abi: ValueAbi {
+            passing: Passing::Direct(pieces),
+            ..
+        },
+        ..
+    }) = &result
+    {
+        store_result(&mut lifted, pieces)?;
     }
     let outside = declared_widths(
         binary.image(),
@@ -808,7 +1209,8 @@ fn case(
     let proved = params
         .iter()
         .map(|(_, kind)| {
-            !matches!(kind, Kind::Float { .. }) && integers.next() == Some(&kind.bits())
+            !matches!(kind, Kind::Float { .. })
+                && (signature.is_some() || integers.next() == Some(&kind.bits()))
         })
         .collect();
     // The lifter ends a call that does not return with a trap.
@@ -817,7 +1219,16 @@ fn case(
         .iter()
         .flat_map(|block| block.stmts.windows(2))
         .filter_map(|pair| match pair {
-            [Stmt::Call { at: Some(at), .. }, Stmt::Trap { .. }] => Some(*at),
+            [
+                Stmt {
+                    at: Some(at),
+                    kind: StmtKind::Call(_),
+                },
+                Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                },
+            ] => Some(*at),
             _ => None,
         })
         .collect();
@@ -829,7 +1240,11 @@ fn case(
         ends,
         proved,
         params,
+        arguments,
+        unknown,
         ret,
+        ret_bits,
+        result,
         narrow_returns: used
             .iter()
             .filter_map(|(name, address)| {
@@ -850,13 +1265,196 @@ fn case(
         code,
         callees: used,
         objects,
-        param_types: optimized
-            .params
-            .iter()
-            .map(|param| param.ty.to_string())
-            .collect(),
+        param_types,
         ret_type: optimized.ret_type.to_string(),
     })
+}
+
+/// How many bits of the result of the function at `address`, printed as
+/// returning `ret` or a structure, its declaration has or its callers use;
+/// or why the printed result cannot be right.
+pub fn returned_as_used(
+    program: &Program,
+    data: &Data,
+    address: u64,
+    ret: Option<Kind>,
+    structure: bool,
+) -> Result<Option<u32>, String> {
+    let shown = |kind: Kind| match kind {
+        Kind::Float { bits } => format!("a {bits}-bit float"),
+        Kind::Integer { bits, .. } => format!("a {bits}-bit integer"),
+        Kind::Pointer => "a pointer".to_owned(),
+    };
+    let float = |kind: Kind| matches!(kind, Kind::Float { .. });
+    match program.declared.get(&address).and_then(|known| known.ret) {
+        Some(Returned::Scalar(declared)) => match ret {
+            Some(printed) if float(printed) == float(declared) => Ok(Some(declared.bits())),
+            Some(printed) => Err(format!(
+                "returns {} where its declaration returns {}",
+                shown(printed),
+                shown(declared)
+            )),
+            None => Err(format!(
+                "returns {} where its declaration returns {}",
+                if structure { "a structure" } else { "nothing" },
+                shown(declared)
+            )),
+        },
+        Some(Returned::Nothing) => match ret {
+            Some(printed) => Err(format!(
+                "returns {} where its declaration returns nothing",
+                shown(printed)
+            )),
+            None => Ok(None),
+        },
+        Some(Returned::Other) => Ok(None),
+        None if structure => Ok(None),
+        None => {
+            let mut bits = None;
+            for as_float in [false, true] {
+                let Some(used) = program.result_use(address, data, as_float) else {
+                    continue;
+                };
+                if ret.is_none_or(|printed| float(printed) != as_float) {
+                    return Err(format!(
+                        "returns {} where the function at {} uses {}",
+                        ret.map_or_else(|| "nothing".to_owned(), shown),
+                        vlk::addr::format(used.caller),
+                        if as_float {
+                            "a float result"
+                        } else {
+                            "an integer result"
+                        },
+                    ));
+                }
+                bits = ret.map(|printed| printed.bits().max(used.bits));
+            }
+            Ok(bits)
+        }
+    }
+}
+
+fn returns_several(code: &str) -> bool {
+    crate::support::execution::returns_several(code)
+}
+
+/// The structure or union a declaration has the function return.
+fn declared_result(signature: &vlk::types::DeclaredSignature) -> Option<Object> {
+    let value = signature.abi.as_ref().ok()?.result.as_ref()?;
+    value.aggregate.then(|| Object {
+        ty: signature.ret.to_string(),
+        layout: None,
+        abi: value.clone(),
+    })
+}
+
+/// The structure the printed code makes of the registers the function
+/// returns several values in: a member of a register for each.
+fn several_results(code: &str, ir: &FunctionIr) -> Option<Object> {
+    let count = crate::support::execution::returned_members(code);
+    let registers = ir.convention.results().get(..count)?;
+    returns_several(code).then(|| Object {
+        ty: format!("struct vlk_results{count}"),
+        layout: None,
+        abi: ValueAbi {
+            aggregate: true,
+            size: 8 * count as u64,
+            alignment: 8,
+            defined_bits: vec![(0, 64 * count as u64)],
+            passing: Passing::Direct(
+                registers
+                    .iter()
+                    .enumerate()
+                    .map(|(position, register)| AbiPiece {
+                        low: 0,
+                        copy: None,
+                        location: AbiLocation::Register(*register),
+                        object_offset: 8 * position as u64,
+                        bytes: 8,
+                        class: Some(RegisterClass::Integer),
+                    })
+                    .collect(),
+            ),
+        },
+    })
+}
+
+/// Has every return leave the registers of a returned structure at
+/// `RESULT`, where the program leaves the structure.
+fn store_result(lifted: &mut FunctionIr, pieces: &[AbiPiece]) -> Result<(), String> {
+    let mut stores = Vec::new();
+    for piece in pieces {
+        let AbiLocation::Register(register) = piece.location else {
+            return Err("returns a structure on the stack".to_owned());
+        };
+        for at in 0..piece.bytes {
+            stores.push(Stmt::store(
+                Expr::constant(RESULT + piece.object_offset + at),
+                Expr::bin(
+                    vlk::ir::BinOp::Shr,
+                    Expr::reg(register + (at / 8) as u16, 64),
+                    Expr::constant(8 * (at % 8)),
+                ),
+                1,
+            ));
+        }
+    }
+    for block in &mut lifted.blocks {
+        if let Some(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) = block.stmts.last_mut()
+        {
+            *value = Expr::constant(0);
+            let at = block.stmts.len() - 1;
+            block.stmts.splice(at..at, stores.iter().cloned());
+        }
+    }
+    Ok(())
+}
+
+/// The type of each parameter of the printed definition, empty where the
+/// name stands within it.
+fn definition_parameters(code: &str) -> Option<Vec<String>> {
+    let line = code
+        .lines()
+        .find(|line| line.ends_with(") {") && line.contains("vlk_function("))?;
+    let (_, inner) = line.strip_suffix(") {")?.split_once("vlk_function(")?;
+    if inner.is_empty() || inner == "void" {
+        return Some(Vec::new());
+    }
+    Some(
+        split_parameters(inner)
+            .into_iter()
+            .map(|param| {
+                let ty = param.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+                if param.contains(['(', '[']) {
+                    String::new()
+                } else {
+                    ty.trim_end().to_owned()
+                }
+            })
+            .collect(),
+    )
+}
+
+/// The parameters of a list, split at the commas outside parentheses.
+fn split_parameters(list: &str) -> Vec<&str> {
+    let mut params = Vec::new();
+    let (mut depth, mut start) = (0, 0);
+    for (at, ch) in list.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                params.push(list[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    params.push(list[start..].trim());
+    params
 }
 
 /// The parameters a printed declaration gives a callee.
@@ -872,6 +1470,8 @@ pub struct Declared {
     /// The width of the integer it returns, where narrower than a register,
     /// and 0 where it returns nothing: it defines only those bits.
     pub ret: Option<u32>,
+    /// All of them in order, as the host places them.
+    pub kinds: Vec<Kind>,
 }
 
 /// The parameters the printed code's declaration of `name` gives.
@@ -898,20 +1498,7 @@ pub fn declaration(code: &str, name: &str) -> Option<Declared> {
             .filter(|width| *width < 64),
         ..Declared::default()
     };
-    let mut params = Vec::new();
-    let (mut depth, mut start) = (0, 0);
-    for (at, ch) in inner.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => {
-                params.push(inner[start..at].trim());
-                start = at + 1;
-            }
-            _ => {}
-        }
-    }
-    params.push(inner[start..].trim());
+    let params = split_parameters(inner);
     match params.as_slice() {
         [""] => {
             declared.further = true;
@@ -927,14 +1514,28 @@ pub fn declaration(code: &str, name: &str) -> Option<Declared> {
         }
         if param.contains('*') {
             declared.integers.push(64);
+            declared.kinds.push(Kind::Pointer);
             continue;
         }
         let words: Vec<&str> = param.split_whitespace().collect();
         let ty = words[..words.len().saturating_sub(1).max(1)].join(" ");
-        match ty.trim_start_matches("const ") {
-            "float" => declared.floats.push(32),
-            "double" => declared.floats.push(64),
-            ty => declared.integers.push(integer_width(ty)),
+        let bits = match ty.trim_start_matches("const ") {
+            "float" => Err(32),
+            "double" => Err(64),
+            ty => Ok(integer_width(ty)),
+        };
+        match bits {
+            Ok(bits) => {
+                declared.integers.push(bits);
+                declared.kinds.push(Kind::Integer {
+                    bits,
+                    signed: false,
+                });
+            }
+            Err(bits) => {
+                declared.floats.push(bits);
+                declared.kinds.push(Kind::Float { bits });
+            }
         }
     }
     Some(declared)
@@ -995,10 +1596,12 @@ fn rename_definition(code: &str, name: &str) -> Option<String> {
 }
 
 /// The identifiers of the code outside comments and literals.
-fn identifiers(code: &str) -> BTreeSet<String> {
+pub fn identifiers(code: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let bytes = code.as_bytes();
     let mut index = 0;
+    // The word after `struct` names a type, not what a callee is called.
+    let mut tag = false;
     while index < bytes.len() {
         let rest = &code[index..];
         if rest.starts_with("/*") {
@@ -1019,9 +1622,10 @@ fn identifiers(code: &str) -> BTreeSet<String> {
             // A member's name is no callee.
             let member =
                 code[..index].trim_end().ends_with('.') || code[..index].trim_end().ends_with("->");
-            if !member {
+            if !member && !tag {
                 found.insert(rest[..end].to_owned());
             }
+            tag = matches!(&rest[..end], "struct" | "union" | "enum");
             index += end;
         } else {
             index += 1;
@@ -1046,6 +1650,7 @@ pub fn translation_unit(case: &Case, index: usize) -> String {
     // position-independent executable could not reach at a fixed address,
     // and the empty assembly hides the address from the compiler, which
     // would otherwise take a call to address zero for one that never runs.
+    let unpassed = unpassed_registers();
     for (name, address) in &case.callees {
         // A function that calls itself is a callee its own definition declares.
         let declared = if *address == case.address {
@@ -1064,7 +1669,7 @@ pub fn translation_unit(case: &Case, index: usize) -> String {
         writeln!(
             text,
             "typedef __typeof__({declared}) vlk_callee_{name};\n\
-             static inline vlk_callee_{name} *vlk_address_{name}(void) {{ uintptr_t address = 0x{address:x}ULL; __asm__(\"\" : \"+r\"(address)); return (vlk_callee_{name} *)address; }}\n\
+             static inline vlk_callee_{name} *vlk_address_{name}(void) {{ uintptr_t address = 0x{address:x}ULL; {unpassed} return (vlk_callee_{name} *)address; }}\n\
              #undef {name}\n#define {bound}"
         )
         .expect("writing to a String");
@@ -1078,30 +1683,51 @@ pub fn translation_unit(case: &Case, index: usize) -> String {
         .expect("writing to a String");
     }
     text.push_str(body);
-    let arguments: Vec<String> = case
-        .params
-        .iter()
-        .zip(&case.param_types)
-        .enumerate()
-        .map(|(position, ((_, kind), ty))| match kind {
-            Kind::Integer { .. } => format!("({ty})vlk_a[{position}]"),
-            Kind::Pointer => format!("({ty})(uintptr_t)vlk_a[{position}]"),
-            Kind::Float { .. } => format!(
-                "({{ {ty} vlk_f; __builtin_memcpy(&vlk_f, &vlk_a[{position}], sizeof vlk_f); vlk_f; }})"
+    let scalar = |word: usize, kind: Kind, ty: &str| match kind {
+        Kind::Integer { .. } => format!("({ty})vlk_a[{word}]"),
+        Kind::Pointer => format!("({ty})(uintptr_t)vlk_a[{word}]"),
+        Kind::Float { .. } => format!(
+            "({{ {ty} vlk_f; __builtin_memcpy(&vlk_f, &vlk_a[{word}], sizeof vlk_f); vlk_f; }})"
+        ),
+    };
+    // The words of the arguments in registers come first, then the others'.
+    let mut registers = case.params.iter().zip(&case.param_types).enumerate();
+    let mut word = case.params.len();
+    let mut arguments = Vec::new();
+    for argument in &case.arguments {
+        arguments.push(match argument {
+            Argument::Register => {
+                let (position, ((_, kind), ty)) = registers.next().expect("a parameter for each");
+                scalar(position, *kind, ty)
+            }
+            Argument::Stack { kind, ty, .. } => scalar(word, *kind, ty),
+            Argument::Object(object) => format!(
+                "({{ {} vlk_s; __builtin_memcpy(&vlk_s, &vlk_a[{word}], sizeof vlk_s); vlk_s; }})",
+                object.ty
             ),
-        })
-        .collect();
+        });
+        if !matches!(argument, Argument::Register) {
+            word += argument.words();
+        }
+    }
+    arguments.extend(std::iter::repeat_n("0".to_owned(), case.unknown));
     let call = format!("{function}({})", arguments.join(", "));
     writeln!(
         text,
         "\nunsigned long long vlk_entry_{index}(const unsigned long long *vlk_a) {{"
     )
     .expect("writing to a String");
-    if case.ret.is_some() {
+    if let Some(result) = &case.result {
         writeln!(
             text,
-            "    {} vlk_r = {call};\n    unsigned long long vlk_bits = 0;\n    __builtin_memcpy(&vlk_bits, &vlk_r, sizeof vlk_r < 8 ? sizeof vlk_r : 8);\n    return vlk_bits;\n}}",
-            case.ret_type
+            "    {ty} vlk_r = {call};\n    __builtin_memcpy((void *)(uintptr_t)0x{RESULT:x}ULL, &vlk_r, sizeof vlk_r);\n    return 0;\n}}",
+            ty = result.ty
+        )
+        .expect("writing to a String");
+    } else if case.ret.is_some() {
+        writeln!(
+            text,
+            "    __typeof__({call}) vlk_r = {call};\n    unsigned long long vlk_bits = 0;\n    __builtin_memcpy(&vlk_bits, &vlk_r, sizeof vlk_r < 8 ? sizeof vlk_r : 8);\n    return vlk_bits;\n}}"
         )
         .expect("writing to a String");
     } else {
@@ -1205,9 +1831,12 @@ pub struct Trial {
     pub seed: u64,
     pub arguments: Vec<u64>,
     pub registers: Vec<(u16, u64)>,
+    /// The words of memory it starts with: the arguments on the stack, and
+    /// the structures passed by address.
+    pub memory: Vec<(u64, u64)>,
 }
 
-const FLOATS: [f64; 12] = [
+pub const FLOATS: [f64; 12] = [
     0.0, 1.0, -1.0, 0.5, 2.0, 3.25, -7.5, 100.0, 1e-3, 1e10, -0.0, 12345.678,
 ];
 
@@ -1220,66 +1849,213 @@ fn extend(value: u64, bits: u32, signed: bool) -> u64 {
     }
 }
 
-pub fn trials(case: &Case, rows: &[Vec<(u16, u64)>], entry: &[(u16, u64)]) -> Vec<Trial> {
-    let count = trials::TRIALS + BOUNDARIES;
-    (0..count)
-        .map(|seed| {
-            let mut arguments = Vec::new();
-            let mut registers = Vec::new();
-            for (position, (register, kind)) in case.params.iter().enumerate() {
-                let garbage = eval::hash(seed, 0x3000 + position as u64) & !0xffff_ffff;
-                let (argument, value) = match *kind {
-                    Kind::Pointer => {
-                        let pointer = REGION + 0x2000 + 0x2000 * (position as u64 % 6);
-                        (pointer, pointer)
-                    }
-                    Kind::Float { bits } => {
-                        let pick =
-                            FLOATS[eval::hash(seed, position as u64) as usize % FLOATS.len()];
-                        let value = if bits == 32 {
-                            u64::from((pick as f32).to_bits())
-                        } else {
-                            pick.to_bits()
-                        };
-                        (value, value)
-                    }
-                    Kind::Integer { bits, signed } => {
-                        let raw = if seed < trials::TRIALS {
-                            rows[seed as usize]
-                                .iter()
-                                .find(|(index, _)| index == register)
-                                .map_or_else(|| eval::hash(seed, u64::from(*register)), |row| row.1)
-                        } else {
-                            let bits = bits.min(64);
-                            let bound = match seed - trials::TRIALS {
-                                0 => 0,
-                                1 => 1,
-                                2 => mask(bits),
-                                3 => 1 << (bits - 1),
-                                _ => mask(bits - 1),
-                            };
-                            if bits <= 32 { bound | garbage } else { bound }
-                        };
-                        // The caller extends an integer narrower than 32
-                        // bits to 32; the bits above a 32-bit one are left
-                        // as they come.
-                        let value = if bits < 32 {
-                            extend(raw, bits, signed) & 0xffff_ffff | raw & !0xffff_ffff
-                        } else {
-                            raw
-                        };
-                        (raw, value)
-                    }
+/// The argument at `position` of a trial as the program takes it, and as
+/// the caller leaves it in its place; `hashed` is the value a trial past
+/// the bounds takes.
+fn scalar(seed: u64, position: usize, kind: Kind, hashed: impl Fn() -> u64) -> (u64, u64) {
+    match kind {
+        Kind::Pointer => {
+            let pointer = REGION + 0x2000 + 0x2000 * (position as u64 % 6);
+            (pointer, pointer)
+        }
+        Kind::Float { bits } => {
+            let pick = FLOATS[eval::hash(seed, position as u64) as usize % FLOATS.len()];
+            let value = if bits == 32 {
+                u64::from((pick as f32).to_bits())
+            } else {
+                pick.to_bits()
+            };
+            (value, value)
+        }
+        Kind::Integer { bits, signed } => {
+            let garbage = eval::hash(seed, 0x3000 + position as u64) & !0xffff_ffff;
+            let raw = if seed < trials::TRIALS {
+                hashed()
+            } else {
+                let bits = bits.min(64);
+                let bound = match seed - trials::TRIALS {
+                    0 => 0,
+                    1 => 1,
+                    2 => mask(bits),
+                    3 => 1 << (bits - 1),
+                    _ => mask(bits - 1),
                 };
-                arguments.push(argument);
-                registers.push((*register, value));
+                if bits <= 32 { bound | garbage } else { bound }
+            };
+            // The caller extends an integer narrower than 32 bits to 32;
+            // the bits above a 32-bit one are left as they come.
+            let value = if bits < 32 {
+                extend(raw, bits, signed) & 0xffff_ffff | raw & !0xffff_ffff
+            } else {
+                raw
+            };
+            (raw, value)
+        }
+    }
+}
+
+/// Writes the scalars a value of `layout` holds from the byte `at` on; of
+/// a union, those of its first member. `position` counts them.
+fn fill(layout: &TypeLayout, seed: u64, at: u64, position: &mut usize, bytes: &mut [u8]) {
+    let kind = match &layout.kind {
+        LayoutKind::Array { element, count } => {
+            for index in 0..*count {
+                fill(element, seed, at + index * element.size, position, bytes);
             }
-            registers.extend_from_slice(entry);
-            Trial {
+            return;
+        }
+        LayoutKind::Struct(fields) => {
+            for field in fields.iter().filter(|field| field.bit_size.is_none()) {
+                fill(
+                    &field.layout,
+                    seed,
+                    at + field.bit_offset / 8,
+                    position,
+                    bytes,
+                );
+            }
+            return;
+        }
+        LayoutKind::Union(fields) => {
+            if let Some(field) = fields.first() {
+                fill(
+                    &field.layout,
+                    seed,
+                    at + field.bit_offset / 8,
+                    position,
+                    bytes,
+                );
+            }
+            return;
+        }
+        LayoutKind::Boolean => Kind::Integer {
+            bits: 1,
+            signed: false,
+        },
+        LayoutKind::Pointer => Kind::Pointer,
+        LayoutKind::Float(precision) if layout.size <= 8 => Kind::Float {
+            bits: u32::from(precision.bits()),
+        },
+        LayoutKind::Integer if layout.size <= 8 => Kind::Integer {
+            bits: 8 * layout.size as u32,
+            signed: false,
+        },
+        LayoutKind::Float(_) | LayoutKind::LongDouble | LayoutKind::Integer => return,
+    };
+    let key = 0x4000 + *position as u64;
+    let (value, _) = scalar(seed, *position, kind, || eval::hash(seed, key));
+    *position += 1;
+    let (start, value) = (at as usize, value & mask(kind.bits()));
+    if let Some(place) = bytes.get_mut(start..start + layout.size as usize) {
+        place.copy_from_slice(&value.to_le_bytes()[..layout.size as usize]);
+    }
+}
+
+fn word(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .take(8)
+        .rev()
+        .fold(0, |word, byte| word << 8 | u64::from(*byte))
+}
+
+impl Trial {
+    fn place(&mut self, isa: Isa, location: AbiLocation, bytes: &[u8]) {
+        for (index, part) in bytes.chunks(8).enumerate() {
+            match location {
+                AbiLocation::Register(register) => {
+                    self.registers.push((register + index as u16, word(part)));
+                }
+                AbiLocation::Stack(offset) => {
+                    let start = eval::stack_top(isa).wrapping_add(offset as u64);
+                    self.memory.push((start + 8 * index as u64, word(part)));
+                }
+            }
+        }
+    }
+
+    /// Passes the structure `object`, the argument at `position`.
+    fn pass(&mut self, isa: Isa, position: usize, object: &Object) {
+        let size = object.abi.size as usize;
+        let mut bytes: Vec<u8> = (0..object.abi.size)
+            .map(|at| eval::hash(self.seed, 0x5000 + 0x1000 * position as u64 + at) as u8)
+            .collect();
+        if let Some(layout) = &object.layout {
+            fill(layout, self.seed, 0, &mut (8 * position), &mut bytes);
+        }
+        self.arguments.extend(bytes.chunks(8).map(word));
+        match &object.abi.passing {
+            Passing::Direct(pieces) => {
+                for piece in pieces {
+                    let start = (piece.object_offset as usize).min(size);
+                    let end = (start + piece.bytes as usize).min(size);
+                    self.place(isa, piece.location, &bytes[start..end]);
+                }
+            }
+            Passing::Indirect { pointer, .. } => {
+                let address = OBJECTS.start + OBJECT_SPAN * position as u64;
+                for (index, part) in bytes.chunks(8).enumerate() {
+                    self.memory.push((address + 8 * index as u64, word(part)));
+                }
+                self.place(isa, *pointer, &address.to_le_bytes());
+            }
+        }
+    }
+}
+
+pub fn trials(case: &Case, rows: &[Vec<(u16, u64)>], entry: &[(u16, u64)]) -> Vec<Trial> {
+    let isa = case.lifted.isa;
+    (0..trials::TRIALS + BOUNDARIES)
+        .map(|seed| {
+            let mut trial = Trial {
                 seed,
-                arguments,
-                registers,
+                arguments: Vec::new(),
+                registers: Vec::new(),
+                memory: Vec::new(),
+            };
+            for (position, (register, kind)) in case.params.iter().enumerate() {
+                let (argument, value) = scalar(seed, position, *kind, || {
+                    rows[seed as usize]
+                        .iter()
+                        .find(|(index, _)| index == register)
+                        .map_or_else(|| eval::hash(seed, u64::from(*register)), |row| row.1)
+                });
+                trial.arguments.push(argument);
+                trial.registers.push((*register, value));
             }
+            for (index, argument) in case.arguments.iter().enumerate() {
+                match argument {
+                    Argument::Register => {}
+                    Argument::Stack { offset, kind, .. } => {
+                        let position = case.params.len() + index;
+                        let (argument, _) = scalar(seed, position, *kind, || {
+                            eval::hash(seed, 0x6000 + position as u64)
+                        });
+                        let value = match *kind {
+                            Kind::Integer { bits, signed } => extend(argument, bits, signed),
+                            _ => argument,
+                        };
+                        trial.arguments.push(argument);
+                        trial.place(isa, AbiLocation::Stack(*offset), &value.to_le_bytes());
+                    }
+                    Argument::Object(object) => trial.pass(isa, index, object),
+                }
+            }
+            if let Some(Object {
+                abi:
+                    ValueAbi {
+                        passing: Passing::Indirect { pointer, .. },
+                        ..
+                    },
+                ..
+            }) = &case.result
+            {
+                trial.place(isa, *pointer, &RESULT.to_le_bytes());
+            }
+            trial.registers.extend_from_slice(entry);
+            // The words on the stack may overlap where they are packed.
+            trial.memory.sort_by_key(|(address, _)| *address);
+            trial
         })
         .collect()
 }
@@ -1374,10 +2150,10 @@ pub fn interpret(
         seed: trial.seed,
         convention: eval::Convention {
             arguments: unit.eval_convention.arguments,
-            clobbered: unit.eval_convention.clobbered,
+            clobbered: unit.program.clobbered,
         },
         registers: &registers,
-        memory: &[],
+        memory: &trial.memory,
         step_limit: trials::STEP_LIMIT,
     };
     let mut calls = Vec::new();
@@ -1507,6 +2283,9 @@ pub struct CRun {
     pub end: (String, u64),
     pub returned_pointee: Option<Vec<u8>>,
     pub written: BTreeMap<u64, u8>,
+    /// The bytes the pointers written there point to in the program's own
+    /// data.
+    pub written_pointees: BTreeMap<u64, Vec<u8>>,
     /// The addresses of the binary that something else holds in the
     /// program's process.
     pub occupied: Vec<Range<u64>>,
@@ -1606,7 +2385,11 @@ fn parse_run(frame: &str) -> Result<CRun, String> {
                     call.pointees.insert(position, text);
                 }
             }
-            "q" => run.returned_pointee = Some(bytes(words.first().copied().unwrap_or_default())?),
+            "q" => run.returned_pointee = Some(bytes(words.get(1).copied().unwrap_or_default())?),
+            "m" => {
+                let text = bytes(words.get(1).copied().unwrap_or_default())?;
+                run.written_pointees.insert(hex(word(0)?)?, text);
+            }
             "w" => {
                 let start = hex(word(0)?)?;
                 for (offset, byte) in bytes(words.get(1).copied().unwrap_or_default())?
@@ -1644,6 +2427,8 @@ pub enum Compared {
 
 /// What makes values equal that differ in undefined bits alone.
 const NARROW: &str = "bits above a narrow type";
+
+const UNMAPPED: &str = "reaches memory no page can map";
 
 struct Context<'a> {
     unit: &'a Unit,
@@ -1815,11 +2600,15 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
     if ir.reaches(&c.occupied) {
         return Compared::Skip("touches image data the host cannot map there".to_owned());
     }
+    // The host's processor may ignore the top byte of an address.
+    if ir.reaches(std::slice::from_ref(&(1 << 56..u64::MAX))) {
+        return Compared::Skip(UNMAPPED.to_owned());
+    }
     match c.end.0.as_str() {
         "conflict" => {
             return Compared::Skip("touches image data the host cannot map there".to_owned());
         }
-        "unreachable" => return Compared::Skip("reaches memory no page can map".to_owned()),
+        "unreachable" => return Compared::Skip(UNMAPPED.to_owned()),
         "timeout" => return Compared::Skip("ran past its limit".to_owned()),
         "calls" if ir.calls.len() > 1000 => {
             return Compared::Skip("makes more than 1000 calls".to_owned());
@@ -1854,9 +2643,11 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
         return difference;
     }
     if let (Some(value), Some(kind)) = (value, case.ret) {
-        let bits = match kind {
-            Kind::Float { bits } => bits,
-            _ => kind.bits(),
+        let bits = case.ret_bits.unwrap_or(kind.bits());
+        // The caller of the printed function converts what it returns.
+        let returned = match kind {
+            Kind::Integer { bits, signed } => extend(c.end.1, bits, signed),
+            _ => c.end.1,
         };
         let same = match kind {
             Kind::Float { bits } => {
@@ -1864,14 +2655,14 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
                     32 => f32::from_bits(bits_of as u32).is_nan(),
                     _ => f64::from_bits(bits_of).is_nan(),
                 };
-                (value ^ c.end.1) & mask(bits) == 0 || nan(value) && nan(c.end.1)
+                (value ^ returned) & mask(bits) == 0 || nan(value) && nan(returned)
             }
-            _ => context.same_value(value, c.end.1, bits, c.returned_pointee.as_deref()),
+            _ => context.same_value(value, returned, bits, c.returned_pointee.as_deref()),
         };
         if !same {
             let detail = format!(
                 "returns {} where the interpreter returns {}",
-                shown(c.end.1 & mask(bits)),
+                shown(returned & mask(bits)),
                 shown(value & mask(bits))
             );
             let seen = |run: &IrRun| match run.outcome {
@@ -1880,7 +2671,7 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
             };
             let above = match kind {
                 Kind::Float { .. } => Above::Differ,
-                _ => context.above((value ^ c.end.1) & mask(bits), seen, value),
+                _ => context.above((value ^ returned) & mask(bits), seen, value),
             };
             match above {
                 Above::Undefined => context.canonical.push(NARROW),
@@ -1904,7 +2695,15 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
     };
     let mut words: BTreeMap<u64, bool> = BTreeMap::new();
     for address in addresses {
-        if final_ir(&context, address) == final_c(&context, address) {
+        let defined = match &case.result {
+            // The callee's own copy of a structure passed by address.
+            _ if OBJECTS.contains(&address) => continue,
+            Some(object) if (RESULT..RESULT + object.abi.size).contains(&address) => {
+                object.defined(address - RESULT)
+            }
+            _ => u8::MAX,
+        };
+        if (final_ir(&context, address) ^ final_c(&context, address)) & defined == 0 {
             continue;
         }
         let word = address & !7;
@@ -1917,7 +2716,10 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
                     })
                 };
                 let (a, b) = (read(&final_ir), read(&final_c));
-                let equal = a != b && context.same_pointer(a, b, None);
+                let equal = a != b && {
+                    let pointee = c.written_pointees.get(&word).map(Vec::as_slice);
+                    context.same_pointer(a, b, pointee)
+                };
                 if equal {
                     context.canonical.push("pointer in memory");
                 }
@@ -1952,9 +2754,63 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                     .map_or_else(|| "an unknown place".to_owned(), shown)
             )));
         }
-        let Some(site) = a.at.and_then(|at| context.case.sites.get(&at)) else {
-            continue;
-        };
+        let site = a.at.and_then(|at| context.case.sites.get(&at));
+        let mut covered = (0, 0);
+        for want in wanted(context.unit, context.case, a.target, site) {
+            let covers = if want.float {
+                &mut covered.1
+            } else {
+                &mut covered.0
+            };
+            *covers = (*covers).max(want.position + 1);
+            let Some(binary) = want.of(a) else { continue };
+            let named = format!(
+                "{}argument {}",
+                if want.float { "float " } else { "" },
+                want.position + 1
+            );
+            let host = match want.host(context.case, b) {
+                Some(host) if (host ^ UNPASSED) & mask(want.bits) != 0 => host,
+                _ if (binary ^ UNPASSED) & mask(want.bits) == 0 => continue,
+                _ => {
+                    return Some(Compared::Differ(format!(
+                        "call {ordinal} passes no {named} where the interpreter passes {}",
+                        shown(binary & mask(want.bits))
+                    )));
+                }
+            };
+            let same = if want.float {
+                (binary ^ host) & mask(want.bits) == 0
+            } else {
+                let pointee = b.pointees.get(&want.position).map(Vec::as_slice);
+                context.same_value(binary, host, want.bits, pointee)
+            };
+            if same {
+                continue;
+            }
+            let detail = format!(
+                "call {ordinal} passes {} as {named} where the interpreter passes {}",
+                shown(host & mask(want.bits)),
+                shown(binary & mask(want.bits))
+            );
+            let seen = |run: &IrRun| {
+                run.calls
+                    .get(ordinal - 1)
+                    .filter(|call| call.target == a.target)
+                    .and_then(|call| want.of(call))
+            };
+            let above = if want.float {
+                Above::Differ
+            } else {
+                context.above((binary ^ host) & mask(want.bits), seen, binary)
+            };
+            match above {
+                Above::Undefined => context.canonical.push(NARROW),
+                Above::Unknown => return Some(Compared::Unknown(detail)),
+                Above::Differ => return Some(Compared::Differ(detail)),
+            }
+        }
+        let Some(site) = site else { continue };
         let callee = context
             .unit
             .names
@@ -1977,15 +2833,21 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                 },
                 None => None,
             };
-            let binary = if position < a.integers.len() {
-                a.integers[position]
-            } else {
-                match a.stack.get(position - a.integers.len()) {
+            let further = named.is_some_and(|named| position >= named);
+            if position < covered.0 && !further {
+                continue;
+            }
+            let stacked = match named {
+                Some(named) if further && context.unit.further_on_stack => Some(position - named),
+                _ => position.checked_sub(a.integers.len()),
+            };
+            let binary = match stacked {
+                None => a.integers[position],
+                Some(word) => match a.stack.get(word) {
                     Some(value) => *value,
                     None => continue,
-                }
+                },
             };
-            let further = named.is_some_and(|named| position >= named);
             let host = if (further && variadic_on_stack())
                 || first + position >= host_integer_registers()
             {
@@ -2029,6 +2891,14 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                 match context.above((binary ^ host) & mask(bits), seen, binary) {
                     Above::Undefined => context.canonical.push(NARROW),
                     Above::Unknown => return Some(Compared::Unknown(detail)),
+                    Above::Differ
+                        if context
+                            .unit
+                            .printed_bits(a.target, position)
+                            .is_some_and(|bits| (binary ^ host) & mask(bits) == 0) =>
+                    {
+                        return Some(Compared::Unknown(detail));
+                    }
                     Above::Differ => return Some(Compared::Differ(detail)),
                 }
             }
@@ -2036,7 +2906,7 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
         if let Some(floats) = &site.floats
             && !(named.is_some() && variadic_on_stack())
         {
-            for (position, bits) in floats.iter().enumerate() {
+            for (position, bits) in floats.iter().enumerate().skip(covered.1) {
                 let (Some(binary), Some(host)) = (a.floats.get(position), b.floats.get(position))
                 else {
                     continue;
@@ -2091,9 +2961,178 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
     None
 }
 
+/// An argument a call must pass, whatever the analysis finds it passing.
+struct Want {
+    /// Among the integer or the float arguments.
+    position: usize,
+    float: bool,
+    bits: u32,
+    /// Where the binary's caller leaves it, a stack place as the callee
+    /// finds it.
+    place: AbiLocation,
+    /// The kinds of the arguments up to and with it, by which the host
+    /// places it.
+    before: Vec<Kind>,
+    convention: Convention,
+}
+
+fn read_place(
+    convention: Convention,
+    place: AbiLocation,
+    integers: &[u64],
+    floats: &[u64],
+    stack: &[u64],
+) -> Option<u64> {
+    match place {
+        AbiLocation::Register(register) => {
+            let at = |registers: &[u16]| registers.iter().position(|each| *each == register);
+            match at(convention.arguments()) {
+                Some(at) => integers.get(at).copied(),
+                None => floats.get(at(convention.float_arguments())?).copied(),
+            }
+        }
+        AbiLocation::Stack(offset) => {
+            let offset = usize::try_from(offset - convention.stack_arguments()?).ok()?;
+            Some(stack.get(offset / 8)? >> (8 * (offset % 8)))
+        }
+    }
+}
+
+impl Want {
+    fn of(&self, call: &IrCall) -> Option<u64> {
+        read_place(
+            self.convention,
+            self.place,
+            &call.integers,
+            &call.floats,
+            &call.stack,
+        )
+    }
+
+    /// What the program's call passes, none where the printed declaration
+    /// has no such parameter.
+    fn host(&self, case: &Case, call: &CCall) -> Option<u64> {
+        let host = if cfg!(target_arch = "x86_64") {
+            Convention::SysV
+        } else {
+            Convention::Aapcs64
+        };
+        let printed = case.declared.get(&call.target);
+        let kinds = match printed {
+            Some(printed) if !printed.kinds.is_empty() || !printed.further => &printed.kinds,
+            _ => &self.before,
+        };
+        let float = |kind: &Kind| matches!(kind, Kind::Float { .. });
+        let at = kinds
+            .iter()
+            .enumerate()
+            .filter(|(_, kind)| float(kind) == self.float)
+            .nth(self.position)?
+            .0;
+        let place = places(host, variadic_on_stack(), &kinds[..=at])[at];
+        read_place(host, place, &call.integers, &call.floats, &call.stack)
+    }
+}
+
+/// The arguments a call to `target` must pass: those its declaration has,
+/// or where it has none, those its machine code was seen to read. One the
+/// binary's call leaves undefined and the callee is not seen to read is
+/// none of them.
+fn wanted(unit: &Unit, case: &Case, target: Option<u64>, site: Option<&Site>) -> Vec<Want> {
+    let Some(target) = target else {
+        return Vec::new();
+    };
+    if case.result_addresses.contains(&target) {
+        return Vec::new();
+    }
+    let program = &unit.program;
+    let convention = unit.convention;
+    let declared = program.declared.get(&target);
+    let declared = declared.filter(|declared| declared.ret != Some(Returned::Other));
+    let read = |register: u16| {
+        program
+            .reads(target, &unit.data)
+            .registers
+            .get(&register)
+            .copied()
+    };
+    let word = |bits| Kind::Integer {
+        bits,
+        signed: false,
+    };
+    let (kinds, observed) = match declared.and_then(|declared| declared.params.clone()) {
+        Some(kinds) => (kinds, false),
+        None if convention == Convention::Win64 => {
+            // A position is an integer's or a float's.
+            let registers = convention.arguments().iter();
+            let kinds: Vec<Option<Kind>> = registers
+                .zip(convention.float_arguments())
+                .map(|(integer, float)| {
+                    read(*integer)
+                        .map(word)
+                        .or_else(|| read(*float).map(|bits| Kind::Float { bits: bits.max(32) }))
+                })
+                .collect();
+            let count = kinds
+                .iter()
+                .rposition(Option::is_some)
+                .map_or(0, |last| last + 1);
+            let kinds = kinds[..count].iter().map(|kind| kind.unwrap_or(word(0)));
+            (kinds.collect(), true)
+        }
+        None => {
+            let count = |registers: &[u16]| {
+                registers
+                    .iter()
+                    .rposition(|register| read(*register).is_some())
+                    .map_or(0, |last| last + 1)
+            };
+            let integers = convention.arguments();
+            let floats = convention.float_arguments();
+            let kinds = integers[..count(integers)]
+                .iter()
+                .map(|register| word(read(*register).unwrap_or(0)))
+                .chain(floats[..count(floats)].iter().map(|register| Kind::Float {
+                    bits: read(*register).map_or(0, |bits| bits.max(32)),
+                }));
+            (kinds.collect(), true)
+        }
+    };
+    let packed = unit.further_on_stack;
+    let mut counts = (0, 0);
+    places(convention, packed, &kinds)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, place)| {
+            let kind = kinds[index];
+            let float = matches!(kind, Kind::Float { .. });
+            let count = if float { &mut counts.1 } else { &mut counts.0 };
+            let position = *count;
+            *count += 1;
+            let undefined = !observed
+                && !float
+                && site.is_some_and(|site| site.undefined.get(position) == Some(&true));
+            let seen = || match place {
+                AbiLocation::Register(register) => read(register).is_some(),
+                AbiLocation::Stack(_) => false,
+            };
+            (kind.bits() > 0 && (!undefined || seen())).then(|| Want {
+                position,
+                float,
+                bits: kind.bits(),
+                place,
+                before: kinds[..=index].to_vec(),
+                convention,
+            })
+        })
+        .collect()
+}
+
 /// Whether two runs of the interpreter agree on what the comparison reads.
-fn same_run(case: &Case, a: &IrRun, b: &IrRun) -> bool {
-    let bits = case.ret.map_or(0, Kind::bits);
+fn same_run(unit: &Unit, case: &Case, a: &IrRun, b: &IrRun) -> bool {
+    let bits = case
+        .ret_bits
+        .unwrap_or_else(|| case.ret.map_or(0, Kind::bits));
     let outcome = match (&a.outcome, &b.outcome) {
         (
             Outcome::Return {
@@ -2117,12 +3156,19 @@ fn same_run(case: &Case, a: &IrRun, b: &IrRun) -> bool {
             let site = x.at.and_then(|at| case.sites.get(&at));
             x.target == y.target
                 && x.strings == y.strings
+                && wanted(unit, case, x.target, site).iter().all(|want| {
+                    want.of(x).is_none_or(|value| {
+                        want.of(y)
+                            .is_none_or(|other| (value ^ other) & mask(want.bits) == 0)
+                    })
+                })
                 && site.is_none_or(|site| {
                     site.integers.iter().enumerate().all(|(position, bits)| {
-                        x.integers
-                            .get(position)
-                            .zip(y.integers.get(position))
-                            .is_none_or(|(p, q)| (p ^ q) & mask(*bits) == 0)
+                        site.undefined[position]
+                            || x.integers
+                                .get(position)
+                                .zip(y.integers.get(position))
+                                .is_none_or(|(p, q)| (p ^ q) & mask(*bits) == 0)
                     })
                 })
         })
@@ -2503,6 +3549,7 @@ fn check_batch(
             continue;
         }
         let trials = trials(case, &unit.rows, &unit.entry);
+        let mut difference = None;
         let mut runs = Vec::new();
         let mut requests = String::new();
         for trial in &trials {
@@ -2511,6 +3558,32 @@ fn check_batch(
             // the program does not run it.
             if matches!(run.outcome, Outcome::Unknown(_)) {
                 runs.push((run, false, false, false));
+                continue;
+            }
+            let unread =
+                |register: u16| !trial.registers.iter().any(|(index, _)| *index == register);
+            let hidden = unit
+                .convention
+                .arguments()
+                .iter()
+                .chain(unit.convention.float_arguments())
+                .copied()
+                .chain(unit.convention.indirect_result())
+                .filter(|register| unread(*register))
+                .find(|register| {
+                    let mut registers = trial.registers.clone();
+                    let key = 0x1_0000 + u64::from(*register);
+                    registers.push((*register, !eval::hash(trial.seed, key)));
+                    let other = interpret(unit, &unit.data, case, trial, &registers, Flip::None);
+                    !same_run(unit, case, &run, &other)
+                });
+            if let Some(register) = hidden {
+                difference.get_or_insert(format!(
+                    "trial {}: reads {}, which is no parameter",
+                    trial.seed,
+                    vlk::ir::reg_name(case.lifted.isa, register, 64)
+                ));
+                runs.push((run, true, false, false));
                 continue;
             }
             let mut others = trial.registers.clone();
@@ -2526,11 +3599,13 @@ fn check_batch(
                 }
             }
             let foreign = !same_run(
+                unit,
                 case,
                 &run,
                 &interpret(unit, &unit.data, case, trial, &others, Flip::None),
             );
             let unwritten = !same_run(
+                unit,
                 case,
                 &run,
                 &interpret(
@@ -2611,7 +3686,6 @@ fn check_batch(
                 continue;
             }
         };
-        let mut difference = None;
         let mut unknown = None;
         let mut covered: BTreeSet<u64> = BTreeSet::new();
         let unrun = CRun::default();
@@ -2710,8 +3784,10 @@ impl Counts {
 
     pub fn headline(&self) -> String {
         format!(
-            "execution: {} of {} functions agree ({} comparable of {} discovered)",
-            self.agree, self.comparable, self.comparable, self.discovered
+            "execution: {} of {} functions compared, {} differ",
+            self.comparable,
+            self.discovered,
+            self.comparable - self.agree
         )
     }
 }
@@ -2743,7 +3819,17 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
     let mut unknown = Vec::new();
     let mut trials = 0;
     let (mut entered, mut blocks) = (0, 0);
+    let (mut cases, mut undeclared) = (0, 0);
     for (unit, settled, checked) in results {
+        cases += unit.cases.len();
+        undeclared += unit
+            .cases
+            .iter()
+            .filter(|case| {
+                let known = unit.program.declared.get(&case.address);
+                known.is_none_or(|known| *known == Declaration::default())
+            })
+            .count();
         let group = groups.entry(unit.group).or_default();
         let verdicts = settled
             .iter()
@@ -2788,6 +3874,11 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
     writeln!(
         text,
         "blocks the compared trials entered: {entered} of {blocks} in the functions compared"
+    )
+    .expect("writing to a String");
+    writeln!(
+        text,
+        "functions run whose interface nothing declares: {undeclared} of {cases}"
     )
     .expect("writing to a String");
     text.push_str("\nby fixture group:\n");

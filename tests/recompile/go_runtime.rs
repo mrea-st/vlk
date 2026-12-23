@@ -4,30 +4,24 @@ use vlk::ir::{CallOutput, RegRef, VARIABLE_BASE};
 #[test]
 fn integer_runtime_results_used_as_pointers_are_typed_once() {
     let result = VARIABLE_BASE;
-    let call = |target: u64, args: Vec<Expr>, output: Option<u16>| Stmt::Call {
-        kind: vlk::types::CallKind::Invoke,
-        target: Some(target),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(args),
-        floats_named: false,
-        outputs: output
-            .map(|dest| {
-                vec![CallOutput {
-                    register: 0,
-                    dest: RegRef {
-                        index: dest,
-                        width: 64,
-                    },
-                }]
-            })
-            .unwrap_or_default(),
-        clobbers: Some(vlk::types::Registers::from_low(1)),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
-        at: None,
+    let call = |target: u64, args: Vec<Expr>, output: Option<u16>| {
+        call(
+            Convention::SysV,
+            Some(target),
+            Some(args),
+            output
+                .map(|dest| {
+                    vec![CallOutput {
+                        register: 0,
+                        dest: RegRef {
+                            index: dest,
+                            width: 64,
+                        },
+                    }]
+                })
+                .unwrap_or_default(),
+            Some(vlk::types::Registers::from_low(1)),
+        )
     };
     let ir = synthetic_ir(
         "split_runtime_results",
@@ -36,10 +30,7 @@ fn integer_runtime_results_used_as_pointers_are_typed_once() {
         vec![
             call(0x1000, vec![], Some(result)),
             call(0x2000, vec![Expr::reg(result, 64)], None),
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     let symbols = vlk::render::Symbols {
@@ -60,7 +51,10 @@ fn integer_runtime_results_used_as_pointers_are_typed_once() {
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(code.contains("runtime_consume_pointer(v"), "{code}");
     assert!(!code.contains("runtime_consume_pointer((void *)"), "{code}");
-    assert!(code.contains("(void *)(runtime_word())"), "{code}");
+    assert!(
+        code.contains("(void *)(runtime_word())") || code.contains("(void *)runtime_word()"),
+        "{code}"
+    );
     syntax::run_printed(
         &code,
         "uint8_t storage; const void *seen; \
@@ -81,47 +75,35 @@ fn runtime_pointer_return_variables_keep_their_pointer_type() {
             "returned_runtime_pointer",
             vec![],
             CType::pointer_to(CType::int(1, false)),
-            vec![Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
+            vec![call(
                 convention,
-                args: Some(vec![]),
-                floats_named: false,
-                outputs: vec![CallOutput {
+                Some(0x1000),
+                Some(vec![]),
+                vec![CallOutput {
                     register: 0,
                     dest: RegRef {
                         index: result,
                         width: 64,
                     },
                 }],
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            }],
+                None,
+            )],
         );
         ir.isa = isa;
         ir.convention = convention;
-        ir.blocks[0].stmts.push(Stmt::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(result, 64),
-            rhs: Expr::Const(0),
-            target: 1,
+        ir.blocks[0].stmts.push(Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Eq,
+                lhs: Expr::reg(result, 64),
+                rhs: Expr::Const(0),
+                target: 1,
+            },
         });
-        ir.blocks[0].stmts.push(Stmt::Ret {
-            value: Expr::reg(result, 64),
-            at: None,
-        });
+        ir.blocks[0].stmts.push(Stmt::ret(Expr::reg(result, 64)));
         ir.blocks.push(Block {
             start: 1,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(0))],
         });
         let symbols = vlk::render::Symbols {
             functions: [(0x1000, "runtime_allocate".into())].into_iter().collect(),
@@ -155,45 +137,24 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
                 width: 8,
                 signed: false,
             };
-            let mut stmts = vec![Stmt::Store {
-                addr: slot.clone(),
-                value: Expr::reg(0, 64),
-                width: 8,
-                at: None,
-            }];
+            let mut stmts = vec![Stmt::store(slot.clone(), Expr::reg(0, 64), 8)];
             if partial {
-                stmts.push(Stmt::Store {
-                    addr: slot,
-                    value: Expr::Const(0x5a),
-                    width: 1,
-                    at: None,
-                });
+                stmts.push(Stmt::store(slot, Expr::Const(0x5a), 1));
             }
             for count in [1, 2] {
-                stmts.push(Stmt::Call {
-                    kind: vlk::types::CallKind::Invoke,
-                    target: Some(0x1000),
-                    through: None,
-                    convention: if isa == Isa::X86_64 {
+                stmts.push(call(
+                    if isa == Isa::X86_64 {
                         Convention::GoAmd64
                     } else {
                         Convention::Aapcs64
                     },
-                    args: Some(vec![load.clone(), Expr::Const(count)]),
-                    floats_named: false,
-                    outputs: Vec::new(),
-                    clobbers: Some(Default::default()),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
-                    at: None,
-                });
+                    Some(0x1000),
+                    Some(vec![load.clone(), Expr::Const(count)]),
+                    Vec::new(),
+                    Some(Default::default()),
+                ));
             }
-            stmts.push(Stmt::Ret {
-                value: load,
-                at: None,
-            });
+            stmts.push(Stmt::ret(load));
             let mut ir = synthetic_ir(
                 "spilled_pointer",
                 vec![Param {

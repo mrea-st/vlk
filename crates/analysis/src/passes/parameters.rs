@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::copies::left_by_call;
 use vlk_arch::arch::stack_pointer;
 use vlk_ir::ir::semantics::{operand_width, width};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 
 pub fn fold_saved_parameters(ir: &mut FunctionIr) {
     super::checked(
@@ -53,7 +53,7 @@ fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
             let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
             // An unused result in an argument register does not overwrite the
             // C parameter.
-            if let Stmt::Call { outputs, .. } = stmt {
+            if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
                 outputs.retain(|output| {
                     output.dest.width != 64
                         || output.dest.index != output.register
@@ -77,10 +77,7 @@ enum IntegerTypes {
 
 /// Try copies with a different integer sign; the renderer checks conversion costs.
 pub fn integer_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
-    if ir.params.iter().any(|param| {
-        matches!(&param.ty, vlk_types::types::CType::Named(name)
-            if name.split_whitespace().any(|word| word == "volatile"))
-    }) {
+    if ir.params.iter().any(|param| param.ty.is_volatile()) {
         return None;
     }
     let params: Vec<u16> = ir
@@ -122,14 +119,15 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Call { .. } | Stmt::Machine { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Machine { .. }))
     {
         return None;
     }
     let Some(entry) = ir.blocks.first() else {
         return None;
     };
-    if vlk_ir::ir::cfg::all_successors(ir)
+    if vlk_ir::ir::cfg::Cfg::of(ir)
+        .successors
         .iter()
         .any(|next| next.contains(&0))
     {
@@ -137,14 +135,14 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let types = crate::analysis::variables::types(ir);
     for (position, stmt) in entry.stmts.iter().enumerate() {
-        let Stmt::Assign {
+        let StmtKind::Assign {
             dest,
             value: Expr::Reg {
                 index: source,
                 width,
             },
             ..
-        } = stmt
+        } = &stmt.kind
         else {
             continue;
         };
@@ -163,10 +161,11 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
                 .and_then(|ty| ty.integer())
                 .map(|(bits, _)| bits)
                 != Some(bits)
-            || matches!(types.get(&dest.index), Some(vlk_types::types::CType::Named(name))
-                if name.split_whitespace().any(|word| word == "volatile"))
-            || matches!(&param.ty, vlk_types::types::CType::Named(name)
-                if name.split_whitespace().any(|word| matches!(word, "volatile" | "bool" | "_Bool")))
+            || types
+                .get(&dest.index)
+                .is_some_and(vlk_types::types::CType::is_volatile)
+            || param.ty.is_volatile()
+            || param.ty.is_bool()
         {
             continue;
         }
@@ -185,7 +184,7 @@ pub fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
                         && at < position
                         && (writes.contains(&dest.index) || reads.contains(&dest.index)))
                     || (writes.contains(&dest.index)
-                        && !matches!(stmt, Stmt::Assign { dest: other, .. } if other.width == dest.width))
+                        && !matches!(&stmt.kind, StmtKind::Assign { dest: other, .. } if other.width == dest.width))
                 {
                     valid = false;
                 }
@@ -234,7 +233,7 @@ fn slot_accesses(ir: &FunctionIr, slot_of: &impl Fn(&Expr) -> Option<u64>) -> Ve
     }
     let mut accesses: Vec<(u64, u8, bool)> = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Store { addr, width, .. } = stmt
+        if let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(slot) = slot_of(addr)
         {
             accesses.push((slot, *width, true));
@@ -262,7 +261,7 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Call { args: None, .. }));
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })));
     let spill_range = crate::passes::memory::spill_range(ir);
     let slot_of = |addr: &Expr| match addr {
         _ if !slots
@@ -334,8 +333,8 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
     for block in &ir.blocks {
         for (position, stmt) in block.stmts.iter().enumerate() {
             let earlier = &block.stmts[..position];
-            match stmt {
-                Stmt::Assign { dest, value, .. } => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } => {
                     let zero_extended = dest.width == 32
                         || matches!(
                             value,
@@ -359,7 +358,7 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
                                 .filter(|_| dest.width == 64 || (narrow && dest.width == 32)),
                         ))
                 }
-                Stmt::Store {
+                StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     if let Some(slot) = slot_of(addr) {
@@ -395,7 +394,7 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
                         }
                     }
                 }
-                Stmt::Machine { outputs, .. } => {
+                StmtKind::Machine { outputs, .. } => {
                     for output in outputs {
                         defined
                             .entry(Source::Register(output.index))
@@ -403,7 +402,7 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
                             .push(None);
                     }
                 }
-                Stmt::Call { .. } => {
+                StmtKind::Call(_) => {
                     for output in stmt.call_outputs() {
                         defined
                             .entry(Source::Register(output.dest.index))
@@ -498,8 +497,8 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
                                 || (matches!(integer_types, IntegerTypes::SameWidth)
                                     && integer.map(|(bits, _)| bits)
                                         == parameter_integer.map(|(bits, _)| bits)
-                                    && !matches!(ty, vlk_types::types::CType::Named(name)
-                                        if name.split_whitespace().any(|word| matches!(word, "volatile" | "bool" | "_Bool"))))
+                                    && !ty.is_volatile()
+                                    && !ty.is_bool())
                         })
                 }
                 Source::Slot(slot) => !mixed(*slot) && separate_input(*slot),
@@ -611,8 +610,16 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
         for expr in renamed.operands_mut() {
             read_as(expr, &renames, holder);
         }
-        if let (Stmt::Brif { cond, lhs, rhs, .. }, Stmt::Brif { lhs: l, rhs: r, .. }) =
-            (stmt, &renamed)
+        if let (
+            Stmt {
+                kind: StmtKind::Brif { cond, lhs, rhs, .. },
+                ..
+            },
+            Stmt {
+                kind: StmtKind::Brif { lhs: l, rhs: r, .. },
+                ..
+            },
+        ) = (stmt, &renamed)
             && compares_otherwise(*cond, [lhs, rhs], [l, r])
         {
             return true;
@@ -621,9 +628,9 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
             .into_iter()
             .zip(renamed.operands())
             .any(|(old, new)| {
-                let low = match stmt {
-                    Stmt::Assign { dest, .. } => dest.width <= 32,
-                    Stmt::Store { value, width, .. } => *width <= 4 && std::ptr::eq(value, old),
+                let low = match &stmt.kind {
+                    StmtKind::Assign { dest, .. } => dest.width <= 32,
+                    StmtKind::Store { value, width, .. } => *width <= 4 && std::ptr::eq(value, old),
                     _ => false,
                 };
                 narrows(old, new, low)
@@ -643,7 +650,7 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
         let mut changed = entry;
         for stmt in &mut block.stmts {
             // The entry variable's own assignment keeps reading the register.
-            let defines_holder = matches!(stmt, Stmt::Assign { dest, .. } if dest.index == holder && holder != param);
+            let defines_holder = matches!(&mut stmt.kind, StmtKind::Assign { dest, .. } if dest.index == holder && holder != param);
             if !changed && holder != param && !defines_holder {
                 for expr in stmt.operands_mut() {
                     vlk_ir::ir::visit::rename_registers(expr, &entry_value);
@@ -655,11 +662,11 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
             }
             replace_loads(stmt, &held, &narrow_slot, holder);
         }
-        block.stmts.retain(|stmt| match stmt {
-            Stmt::Assign { dest, .. } => {
+        block.stmts.retain(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, .. } => {
                 dest.index != param && !aliases.contains(&Source::Register(dest.index))
             }
-            Stmt::Store { addr, .. } => {
+            StmtKind::Store { addr, .. } => {
                 !slot_of(addr).is_some_and(|slot| aliases.contains(&Source::Slot(slot)))
             }
             _ => true,
@@ -690,7 +697,7 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
     for (block, entry) in ir.blocks.iter().zip(&changed_on_entry) {
         let mut changed = *entry;
         for stmt in &block.stmts {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && !changed
                 && dest.index >= VARIABLE_BASE
                 && holds(
@@ -751,14 +758,13 @@ fn set_on_entry(ir: &mut FunctionIr, holder: u16, param: u16) {
     }
     ir.blocks[0].stmts.insert(
         0,
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: holder,
                 width: 64,
             },
-            value: Expr::reg(param, 64),
-            at: None,
-        },
+            Expr::reg(param, 64),
+        ),
     );
 }
 
@@ -775,11 +781,11 @@ pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
     // A register read before the variable is set is read as itself there.
     let mut read: FxHashSet<u16> = FxHashSet::default();
     for stmt in &entry.stmts {
-        if let Stmt::Assign {
+        if let StmtKind::Assign {
             dest,
             value: Expr::Reg { index, width: 64 },
             ..
-        } = stmt
+        } = &stmt.kind
             && dest.width == 64
             && !read.contains(index)
             && ir.variable_registers.get(&dest.index) == Some(index)
@@ -794,7 +800,7 @@ pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
                 == 1
         {
             variables.insert(dest.index, *index);
-        } else if matches!(stmt, Stmt::Call { .. })
+        } else if matches!(&stmt.kind, StmtKind::Call(_))
             || ir
                 .params
                 .iter()
@@ -813,10 +819,10 @@ fn assigned(ir: &FunctionIr, register: u16) -> bool {
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| match stmt {
-            Stmt::Assign { dest, .. } => dest.index == register,
-            Stmt::Machine { outputs, .. } => outputs.iter().any(|dest| dest.index == register),
-            Stmt::Call { outputs, .. } => {
+        .any(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, .. } => dest.index == register,
+            StmtKind::Machine { outputs, .. } => outputs.iter().any(|dest| dest.index == register),
+            StmtKind::Call(Call { outputs, .. }) => {
                 outputs.iter().any(|output| output.dest.index == register)
             }
             _ => false,
@@ -841,8 +847,8 @@ enum Restores {
 /// Whether `register` may hold something other than its entry value after
 /// `stmt`, given whether it may before.
 fn changed_after(stmt: &Stmt, register: u16, restores: Restores, changed: bool) -> bool {
-    match stmt {
-        Stmt::Assign { dest, .. } if dest.index == register => {
+    match &stmt.kind {
+        StmtKind::Assign { dest, .. } if dest.index == register => {
             matches!(restores, Restores::Other)
         }
         _ => changed || vlk_ir::ir::visit::statement_writes_register(stmt, register),
@@ -852,7 +858,7 @@ fn changed_after(stmt: &Stmt, register: u16, restores: Restores, changed: bool) 
 /// For each block, whether `register` may hold something other than its
 /// entry value on some path into it.
 fn changed_on_entry(ir: &FunctionIr, register: u16, restores: Restores) -> Vec<bool> {
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     // What each block leaves, whatever it was given; `None` when it passes
     // on what it was given.
     let leaves: Vec<Option<bool>> = ir
@@ -860,7 +866,7 @@ fn changed_on_entry(ir: &FunctionIr, register: u16, restores: Restores) -> Vec<b
         .iter()
         .map(|block| {
             block.stmts.iter().fold(None, |state, stmt| {
-                let written = matches!(stmt, Stmt::Assign { dest, .. } if dest.index == register)
+                let written = matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == register)
                     || vlk_ir::ir::visit::statement_writes_register(stmt, register);
                 if written {
                     Some(changed_after(stmt, register, restores, false))
@@ -895,33 +901,8 @@ fn entry_variable(ir: &FunctionIr, param: u16) -> Option<u16> {
     let entered_once = ir
         .blocks
         .first()
-        .is_some_and(|entry| !vlk_ir::ir::cfg::predecessor_counts(ir).contains_key(&entry.start));
-    unused_variable(ir).filter(|_| scalar && entered_once)
-}
-
-/// A variable register above every register the function uses, or `None`
-/// when no index is left below the value registers.
-fn unused_variable(ir: &FunctionIr) -> Option<u16> {
-    let below_values = |register: &u16| *register < vlk_ir::ir::VALUE_BASE;
-    let mut used = ir
-        .params
-        .iter()
-        .map(|param| param.index)
-        .chain(ir.variable_registers.keys().copied())
-        .chain(ir.value_types.keys().copied())
-        .filter(below_values)
-        .max()
-        .unwrap_or(0);
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        used = writes
-            .into_iter()
-            .chain(reads)
-            .filter(below_values)
-            .fold(used, u16::max);
-    }
-    let register = used.max(VARIABLE_BASE).checked_add(1)?;
-    (register < vlk_ir::ir::VALUE_BASE).then_some(register)
+        .is_some_and(|entry| vlk_ir::ir::cfg::Cfg::of(ir).entries(entry.start) == 0);
+    ir.unused_variable().filter(|_| scalar && entered_once)
 }
 
 /// Whether comparing `new` by `cond` may decide otherwise than comparing
@@ -1059,13 +1040,17 @@ fn stack_only_as_slots(ir: &FunctionIr, sp: u16) -> bool {
         .iter()
         .flat_map(|block| &block.stmts)
         .all(|stmt| match stmt {
-            Stmt::Store { addr, value, .. } => {
+            Stmt {
+                kind: StmtKind::Store { addr, value, .. },
+                ..
+            } => {
                 stack_pointer_use_is_safe(addr, sp, true)
                     && stack_pointer_use_is_safe(value, sp, false)
             }
-            Stmt::Assign { dest, value, .. } => {
-                dest.index != sp && stack_pointer_use_is_safe(value, sp, false)
-            }
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            } => dest.index != sp && stack_pointer_use_is_safe(value, sp, false),
             _ if vlk_ir::ir::va_list::is_list_access(stmt) => true,
             other => other
                 .operands()

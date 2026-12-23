@@ -76,27 +76,7 @@ fn compare(
         ),
     )
     .expect("the generated test files must be writable");
-    for level in LEVELS {
-        let executable = scratch.join(format!("{name}{level}"));
-        let output = Command::new(compiler())
-            .args(FLAGS)
-            .arg(level)
-            .arg(&source)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .expect("the test compiler must be executable");
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
-        }
-        let status = Command::new(&executable)
-            .status()
-            .expect("the compiled test program must be executable");
-        if !status.success() {
-            return Err(format!("at {level}: {status}"));
-        }
-    }
-    Ok(())
+    common::compiler::compile_and_run(&source)
 }
 
 fn check(label: &str) {

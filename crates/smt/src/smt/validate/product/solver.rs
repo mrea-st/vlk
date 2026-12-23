@@ -52,6 +52,8 @@ pub(crate) struct Solver {
     kept: Option<std::sync::Arc<dyn Replies>>,
     /// The equations that proved the model last checked, as `hints` writes them.
     pub(super) proof: Option<String>,
+    /// What the model last checked takes on trust.
+    pub(super) assumed: std::collections::BTreeSet<super::Assumption>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -155,6 +157,7 @@ impl Solver {
             counted: 0,
             kept: None,
             proof: None,
+            assumed: std::collections::BTreeSet::new(),
         })
     }
 

@@ -1,7 +1,7 @@
 use super::{Changes, Fact, Ranges, decide, expression, refine, simplify};
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{evaluate, holds, mask};
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 /// A small deterministic generator, so a failure reproduces.
 struct Random(u64);
@@ -171,6 +171,30 @@ fn a_comparison_is_decided_and_narrowed_only_as_its_values_allow() {
 }
 
 #[test]
+fn a_fact_asks_for_each_value_it_allows_in_order() {
+    let fact = Fact {
+        zeros: !0b1_0110,
+        ones: 0b10,
+        lo: 3,
+        hi: 0b1_0101,
+    };
+    let mut asked = Vec::new();
+    assert!(fact.all(|value| {
+        asked.push(value);
+        true
+    }));
+    assert_eq!(asked, [0b110, 0b1_0010]);
+    assert!(!fact.all(|value| value != 0b1_0010));
+    // An early answer, and the largest value of all.
+    assert!(!Fact::TOP.all(|value| value < 5_000));
+    let last = Fact {
+        lo: u64::MAX - 1,
+        ..Fact::TOP
+    };
+    assert!(last.all(|value| value >= u64::MAX - 1));
+}
+
+#[test]
 fn a_fact_keeps_both_views_consistent() {
     // Bounds within one aligned block of 16 fix the bits above it.
     let fact = Fact::range(0x120, 0x12f).expect("not empty");
@@ -213,11 +237,7 @@ fn join_and_meet_bound_the_values_of_both_facts() {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
@@ -234,17 +254,19 @@ fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
 }
 
 fn brif(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {
-    Stmt::Brif {
-        cond,
-        lhs,
-        rhs,
-        target,
+    Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond,
+            lhs,
+            rhs,
+            target,
+        },
     }
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { value, at: None }
+    Stmt::ret(value)
 }
 
 const RDI: u16 = 7;
@@ -411,11 +433,14 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
                     ),
                     brif(Cond::Hi, Expr::reg(0, 32), Expr::Const(2), 0x50),
                 ],
-                vec![Stmt::Switch {
-                    index,
-                    cases: vec![(10, 0x20), (11, 0x30), (12, 0x40), (13, 0x40)],
-                    default: Some(0x50),
+                vec![Stmt {
                     at: None,
+                    kind: StmtKind::Switch {
+                        index,
+                        cases: vec![(10, 0x20), (11, 0x30), (12, 0x40), (13, 0x40)],
+                        default: Some(0x50),
+                        open: false,
+                    },
                 }],
                 vec![ret(Expr::Const(1))],
                 vec![ret(Expr::Const(2))],
@@ -571,7 +596,7 @@ fn a_bound_on_the_low_half_of_a_register_bounds_that_half_only() {
     ]);
     let ssa = crate::ssa::build(&ir).expect("ssa");
     let ranges = Ranges::solve(&ssa).expect("ranges");
-    let Stmt::Ret { value, .. } = &ssa.ir.blocks[1].stmts[0] else {
+    let StmtKind::Ret { value, .. } = &ssa.ir.blocks[1].stmts[0].kind else {
         panic!("{}", ssa.ir.render());
     };
     let fact = ranges.eval(value, 1, 2).expect("a value");
@@ -582,7 +607,7 @@ fn a_bound_on_the_low_half_of_a_register_bounds_that_half_only() {
     let fact = ranges.eval(whole, 1, 2).expect("a value");
     assert_eq!(fact.hi >> 32, 0xffff_ffff, "the high half is not bounded");
     // The same read where the branch is not taken into account.
-    let Stmt::Brif { lhs, .. } = &ssa.ir.blocks[0].stmts[0] else {
+    let StmtKind::Brif { lhs, .. } = &ssa.ir.blocks[0].stmts[0].kind else {
         panic!("{}", ssa.ir.render());
     };
     let fact = ranges.eval(lhs, 0, 2).expect("a value");
@@ -677,7 +702,7 @@ fn a_guarded_extended_argument_needs_no_mask() {
     ir.entry_extensions = [(N, WORD)].into();
     let changes = simplify(&mut ir);
     assert_eq!(changes.masks, 1, "{}", ir.render());
-    let Stmt::Brif { rhs, .. } = &ir.blocks[1].stmts[0] else {
+    let StmtKind::Brif { rhs, .. } = &ir.blocks[1].stmts[0].kind else {
         panic!("{}", ir.render());
     };
     assert_eq!(
@@ -722,7 +747,7 @@ fn a_mask_in_a_compared_sum_goes_only_where_it_keeps_every_bit() {
     };
     let mut ir = make(0x100);
     assert_eq!(simplify(&mut ir).masks, 1, "{}", ir.render());
-    let Stmt::Brif { rhs, .. } = &ir.blocks[2].stmts[0] else {
+    let StmtKind::Brif { rhs, .. } = &ir.blocks[2].stmts[0].kind else {
         panic!("{}", ir.render());
     };
     assert_eq!(*rhs, sum(Expr::reg(RCX, 64)), "{}", ir.render());

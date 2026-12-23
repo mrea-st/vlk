@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use vlk::ir::{Expr, FunctionIr, Stmt, VALUE_BASE, VARIABLE_BASE};
+use vlk::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE};
 
 /// The variables of `function` that join unrelated webs once its structured nodes are
 /// lowered and split as the printer does, one line each with the statements writing it.
@@ -90,7 +90,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
     }
     let mut reads_by_definition = FxHashMap::default();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, .. } = stmt {
+        if let StmtKind::Assign { dest, .. } = &stmt.kind {
             let mut reads = FxHashSet::default();
             for operand in stmt.operands() {
                 vlk::ir::visit::collect_reads(operand, &mut reads);
@@ -121,11 +121,11 @@ pub fn webs(ir: &FunctionIr) -> Webs {
         }
     }
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign {
+        if let StmtKind::Assign {
             dest,
             value: Expr::Bin { .. },
             ..
-        } = stmt
+        } = &stmt.kind
             && dest.width >= vlk::arch::pointer_bytes(ir.isa) * 8
         {
             let origin = ssa.register_of(dest.index);
@@ -146,17 +146,17 @@ pub fn webs(ir: &FunctionIr) -> Webs {
                 }
             }
         }
-        if let Stmt::Assign {
+        if let StmtKind::Assign {
             dest,
             value: Expr::Reg { index, width },
             ..
-        } = stmt
+        } = &stmt.kind
             && *width >= vlk::arch::pointer_bytes(ir.isa) * 8
             && dest.width >= vlk::arch::pointer_bytes(ir.isa) * 8
         {
             join(&mut parent, dest.index, *index);
         }
-        if let Stmt::Assign {
+        if let StmtKind::Assign {
             dest,
             value:
                 Expr::Bin {
@@ -164,7 +164,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
                     ..
                 },
             ..
-        } = stmt
+        } = &stmt.kind
             && dest.width >= vlk::arch::pointer_bytes(ir.isa) * 8
         {
             let origin = ssa.register_of(dest.index);
@@ -191,7 +191,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
                 }
             }
         }
-        if let Stmt::Assign {
+        if let StmtKind::Assign {
             dest,
             value:
                 Expr::Bin {
@@ -200,7 +200,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
                     rhs,
                 },
             ..
-        } = stmt
+        } = &stmt.kind
             && dest.width >= vlk::arch::pointer_bytes(ir.isa) * 8
             && let (
                 Expr::Reg {
@@ -272,12 +272,11 @@ pub fn webs(ir: &FunctionIr) -> Webs {
             .or_default()
             .insert(root(&mut parent, usize::from(value - VALUE_BASE)));
     }
-    let unknown_successors = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(
-            stmt,
-            Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
-        )
-    });
+    let unknown_successors = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }));
     let mut unrelated = BTreeMap::new();
     let fixed: FxHashSet<u16> = ir
         .blocks
@@ -317,24 +316,15 @@ pub fn webs(ir: &FunctionIr) -> Webs {
 }
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: vlk::ir::RegRef { index, width },
-        value,
-        at: None,
-    }
+    Stmt::assign(vlk::ir::RegRef { index, width }, value)
 }
 
 fn store(address: u16, value: u16) -> Stmt {
-    Stmt::Store {
-        addr: Expr::reg(address, 64),
-        value: Expr::reg(value, 64),
-        width: 8,
-        at: None,
-    }
+    Stmt::store(Expr::reg(address, 64), Expr::reg(value, 64), 8)
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { value, at: None }
+    Stmt::ret(value)
 }
 
 fn block(start: u64, stmts: Vec<Stmt>) -> vlk::ir::Block {
@@ -391,23 +381,19 @@ fn phis_join_the_values_that_meet_in_one_variable() {
     let branches = function(vec![
         block(
             0,
-            vec![Stmt::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(6, 64),
-                rhs: Expr::Const(0),
-                target: 0x20,
+            vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Ne,
+                    lhs: Expr::reg(6, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                },
             }],
         ),
         block(
             0x10,
-            vec![
-                assign(variable, 64, Expr::Const(7)),
-                Stmt::Br {
-                    target: Some(0x30),
-                    at: None,
-                },
-            ],
+            vec![assign(variable, 64, Expr::Const(7)), Stmt::branch(0x30)],
         ),
         block(0x20, vec![assign(variable, 64, Expr::Const(9))]),
         block(0x30, vec![ret(Expr::reg(variable, 64))]),
@@ -422,12 +408,14 @@ fn phis_join_the_values_that_meet_in_one_variable() {
                     64,
                     Expr::bin(BinOp::Add, Expr::reg(variable, 64), Expr::Const(1)),
                 ),
-                Stmt::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(variable, 64),
-                    rhs: Expr::reg(6, 64),
-                    target: 0x10,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Ne,
+                        lhs: Expr::reg(variable, 64),
+                        rhs: Expr::reg(6, 64),
+                        target: 0x10,
+                    },
                 },
             ],
         ),
@@ -444,24 +432,17 @@ fn phis_join_the_values_that_meet_in_one_variable() {
 fn implicit_call_operands_keep_their_register_binding() {
     use vlk::types::{CallKind, Convention};
 
-    let call = Stmt::Call {
-        kind: CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::Aapcs64,
-        args: None,
-        floats_named: false,
-        clobbers: None,
-        outputs: vlk::ir::fallback_call_outputs(
-            Convention::Aapcs64,
-            vlk::target::Isa::AArch64,
-            None,
-        ),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            outputs: vlk::ir::fallback_call_outputs(
+                Convention::Aapcs64,
+                vlk::target::Isa::AArch64,
+                None,
+            ),
+            ..Call::new(CallKind::Invoke, Convention::Aapcs64)
+        }),
     };
     let found = webs(&function(vec![block(
         0,
@@ -484,10 +465,7 @@ fn implicit_call_operands_keep_their_register_binding() {
     let found = webs(&function(vec![block(0, stmts.clone())]));
     assert_eq!(found.unrelated.get(&8), Some(&2));
     assert_eq!(found.bindings, 0);
-    stmts[3] = Stmt::BrIndirect {
-        target: Expr::reg(8, 64),
-        at: None,
-    };
+    stmts[3] = Stmt::jump(Expr::reg(8, 64));
     let found = webs(&function(vec![block(0, stmts)]));
     assert!(found.unrelated.is_empty());
     assert_eq!(found.unknown_successor_variables, 1);

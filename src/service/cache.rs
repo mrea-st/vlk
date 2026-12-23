@@ -1,6 +1,6 @@
 //! Disposable whole-image analysis results, validated before use.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -11,11 +11,10 @@ use sha2::{Digest, Sha256};
 
 use super::OpenOptions;
 use crate::analysis::shared_structures::Sharing;
-use crate::loader::{ArmMode, Function, Image, ParameterKinds, Summary};
-use crate::program::pairs32::{CallEvidence, FloatReads};
-use crate::program::{ImportArguments, Program, Undecided};
+use crate::loader::{ArmMode, Function, Image};
+use crate::program::{Facts, Program};
 
-const FORMAT: u32 = 8;
+const FORMAT: u32 = 9;
 const MAX_SIZE: u64 = 256 << 20;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -53,61 +52,12 @@ struct Placed {
     offset: u64,
 }
 
-/// `ImportArguments`: the summaries, then the calls with what each is known to pass and
-/// the registers it hands on.
-#[derive(Serialize, Deserialize)]
-struct SavedImports {
-    shown: BTreeMap<u64, Summary>,
-    undecided: BTreeMap<u64, (usize, Vec<u16>)>,
-}
-
-/// `CallEvidence`.
-#[derive(Serialize, Deserialize)]
-struct SavedCalls {
-    pairs: u64,
-    high_result: bool,
-    sources: Vec<Vec<u64>>,
-    singles: u8,
-    doubles: u8,
-    passed: Vec<(u64, u8)>,
-    returned: Vec<(u64, u8)>,
-}
-
-impl SavedCalls {
-    fn of(calls: &CallEvidence) -> Self {
-        Self {
-            pairs: calls.pairs,
-            high_result: calls.high_result,
-            sources: calls.sources.to_vec(),
-            singles: calls.floats.singles,
-            doubles: calls.floats.doubles,
-            passed: calls.floats.passed.clone(),
-            returned: calls.floats.returned.clone(),
-        }
-    }
-
-    fn restored(self) -> CallEvidence {
-        let mut sources = self.sources.into_iter();
-        CallEvidence {
-            pairs: self.pairs,
-            high_result: self.high_result,
-            sources: std::array::from_fn(|_| sources.next().unwrap_or_default()),
-            floats: FloatReads {
-                singles: self.singles,
-                doubles: self.doubles,
-                passed: self.passed,
-                returned: self.returned,
-            },
-        }
-    }
-}
-
+/// What loading found in the file and later steps changed.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Saved {
     needs_defaults: bool,
     entry: Option<u64>,
     classes: Option<Vec<crate::loader::classes::Class>>,
-    vtables: Option<BTreeSet<u64>>,
     functions: BTreeMap<u64, Function>,
     arm_modes: BTreeMap<u64, ArmMode>,
     fragments: BTreeMap<u64, u64>,
@@ -119,27 +69,15 @@ pub(crate) struct Saved {
     exception_regions: Vec<crate::loader::unwind::Region>,
     exception_handlers: Vec<crate::loader::seh::Handler>,
     go: bool,
-    summaries: BTreeMap<u64, Summary>,
-    parameter_kinds: BTreeMap<u64, ParameterKinds>,
-    unkinded: BTreeMap<u64, Vec<u64>>,
-    result_reads: BTreeMap<u64, bool>,
-    further_results: Vec<(u64, u8, usize)>,
-    branches_to: Option<BTreeMap<u64, Vec<u64>>>,
-    addressed: Option<BTreeSet<u64>>,
-    go_abi0: Option<BTreeSet<u64>>,
     go_argument_sizes: Option<BTreeMap<u64, u32>>,
-    import_arguments: Option<SavedImports>,
-    calls: BTreeMap<u64, Option<SavedCalls>>,
 }
 
 impl Saved {
-    fn capture(program: &Program, needs_defaults: bool) -> Self {
-        let image = &program.image;
+    fn capture(image: &Image, needs_defaults: bool) -> Self {
         Self {
             needs_defaults,
             entry: image.entry,
             classes: image.classes.get().cloned(),
-            vtables: image.functions.virtual_tables().points.get().cloned(),
             functions: image.functions.clone(),
             arm_modes: image.arm_modes.clone(),
             fragments: image.fragments.clone(),
@@ -155,175 +93,34 @@ impl Saved {
             exception_regions: image.exception_regions.clone(),
             exception_handlers: image.exception_handlers.clone(),
             go: image.go,
-            summaries: program
-                .summaries
-                .read()
-                .expect("summaries lock")
-                .iter()
-                .map(|(key, value)| (*key, *value))
-                .collect(),
-            parameter_kinds: program
-                .parameter_kinds
-                .read()
-                .expect("parameter kinds lock")
-                .iter()
-                .map(|(key, value)| (*key, *value))
-                .collect(),
-            unkinded: program
-                .unkinded
-                .lock()
-                .expect("parameter kinds lock")
-                .iter()
-                .map(|(key, value)| (*key, value.clone()))
-                .collect(),
-            result_reads: program
-                .result_reads
-                .lock()
-                .expect("result reads lock")
-                .iter()
-                .map(|(key, value)| (*key, *value))
-                .collect(),
-            further_results: {
-                let mut results: Vec<(u64, u8, usize)> = program
-                    .further_results
-                    .lock()
-                    .expect("further results lock")
-                    .iter()
-                    .map(|(&(addr, passes), &found)| (addr, passes, found))
-                    .collect();
-                results.sort_unstable();
-                results
-            },
-            branches_to: program.branches_to.get().map(|branches| {
-                branches
-                    .iter()
-                    .map(|(key, value)| (*key, value.clone()))
-                    .collect()
-            }),
-            addressed: program
-                .addressed
-                .get()
-                .map(|set| set.iter().copied().collect()),
-            go_abi0: image.go_abi0.get().map(|set| set.iter().copied().collect()),
             go_argument_sizes: image
                 .go_argument_sizes
                 .get()
                 .map(|sizes| sizes.iter().map(|(key, value)| (*key, *value)).collect()),
-            import_arguments: program
-                .import_arguments
-                .get()
-                .map(|arguments| SavedImports {
-                    shown: arguments
-                        .shown
-                        .iter()
-                        .map(|(key, value)| (*key, *value))
-                        .collect(),
-                    undecided: arguments
-                        .undecided
-                        .iter()
-                        .map(|(key, call)| (*key, (call.known, call.handed.clone())))
-                        .collect(),
-                }),
-            calls: program
-                .word_pairs
-                .callers
-                .lock()
-                .expect("caller evidence")
-                .iter()
-                .map(|(key, calls)| (*key, calls.as_deref().map(SavedCalls::of)))
-                .collect(),
         }
     }
 
-    /// Gives the image what loading would have found in the file. What
-    /// the analysis had found stays here for `restore_analysis`.
-    pub(crate) fn restore_image(&mut self, image: &mut Image) {
+    /// Gives the image what loading would have found in the file.
+    pub(crate) fn restore_image(self, image: &mut Image) {
         image.entry = self.entry;
-        if let Some(classes) = self.classes.take() {
+        if let Some(classes) = self.classes {
             let _ = image.classes.set(classes);
         }
-        image.functions = std::mem::take(&mut self.functions).into();
-        if let Some(vtables) = self.vtables.take() {
-            let _ = image.functions.virtual_tables().points.set(vtables);
-        }
-        image.arm_modes = std::mem::take(&mut self.arm_modes);
-        image.fragments = std::mem::take(&mut self.fragments);
-        image.objc_selectors = std::mem::take(&mut self.objc_selectors);
-        image.imports = std::mem::take(&mut self.imports);
-        image.import_addends = std::mem::take(&mut self.import_addends);
-        image.qualified_imports = std::mem::take(&mut self.qualified_imports)
-            .into_iter()
-            .collect();
-        image.landing_pads = std::mem::take(&mut self.landing_pads);
-        image.exception_regions = std::mem::take(&mut self.exception_regions);
-        image.exception_handlers = std::mem::take(&mut self.exception_handlers);
+        image.functions = self.functions;
+        image.arm_modes = self.arm_modes;
+        image.fragments = self.fragments;
+        image.objc_selectors = self.objc_selectors;
+        image.imports = self.imports;
+        image.import_addends = self.import_addends;
+        image.qualified_imports = self.qualified_imports.into_iter().collect();
+        image.landing_pads = self.landing_pads;
+        image.exception_regions = self.exception_regions;
+        image.exception_handlers = self.exception_handlers;
         image.go = self.go;
-        if let Some(abi0) = self.go_abi0.take() {
-            let _ = image.go_abi0.set(abi0.into_iter().collect());
-        }
         // Loading reads these from Go's function table while it finds the
         // functions, which a restored image does not do again.
-        if let Some(sizes) = self.go_argument_sizes.take() {
+        if let Some(sizes) = self.go_argument_sizes {
             let _ = image.go_argument_sizes.set(sizes.into_iter().collect());
-        }
-    }
-
-    pub(crate) fn restore_analysis(self, program: &Program) {
-        program
-            .summaries
-            .write()
-            .expect("summaries lock")
-            .extend(self.summaries);
-        program
-            .parameter_kinds
-            .write()
-            .expect("parameter kinds lock")
-            .extend(self.parameter_kinds);
-        program
-            .unkinded
-            .lock()
-            .expect("parameter kinds lock")
-            .extend(self.unkinded);
-        program
-            .result_reads
-            .lock()
-            .expect("result reads lock")
-            .extend(self.result_reads);
-        program
-            .further_results
-            .lock()
-            .expect("further results lock")
-            .extend(
-                self.further_results
-                    .into_iter()
-                    .map(|(addr, passes, found)| ((addr, passes), found)),
-            );
-        if let Some(saved) = self.import_arguments {
-            let _ = program.import_arguments.set(ImportArguments {
-                shown: saved.shown.into_iter().collect(),
-                undecided: saved
-                    .undecided
-                    .into_iter()
-                    .map(|(at, (known, handed))| (at, Undecided { known, handed }))
-                    .collect(),
-            });
-        }
-        program
-            .word_pairs
-            .callers
-            .lock()
-            .expect("caller evidence")
-            .extend(self.calls.into_iter().map(|(key, calls)| {
-                (
-                    key,
-                    calls.map(|calls| std::sync::Arc::new(calls.restored())),
-                )
-            }));
-        if let Some(branches) = self.branches_to {
-            let _ = program.branches_to.set(branches.into_iter().collect());
-        }
-        if let Some(addressed) = self.addressed {
-            let _ = program.addressed.set(addressed.into_iter().collect());
         }
     }
 }
@@ -374,9 +171,7 @@ impl Cache {
         signatures: &super::SignatureOptions,
         project: Option<&crate::project::Project>,
     ) -> Option<Self> {
-        let Some(source_digest) = source_digest else {
-            return None;
-        };
+        let source_digest = source_digest?;
         let selection = options.cache.clone().or_else(|| {
             std::env::var_os("VLK_CACHE").map(|value| {
                 if value == "off" {
@@ -411,9 +206,7 @@ impl Cache {
             eprintln!("analysis cache: destination is a debug file; saving disabled");
             return None;
         }
-        let Some(key) = analysis_key(source_digest, options, signatures, project) else {
-            return None;
-        };
+        let key = analysis_key(source_digest, options, signatures, project)?;
         Some(Self {
             path,
             key,
@@ -425,16 +218,12 @@ impl Cache {
         })
     }
 
-    pub(super) fn read(&mut self) -> Option<Saved> {
-        let Ok(metadata) = fs::metadata(&self.path) else {
-            return None;
-        };
+    pub(super) fn read(&mut self) -> Option<(Saved, Facts)> {
+        let metadata = fs::metadata(&self.path).ok()?;
         if metadata.len() > MAX_SIZE {
             return None;
         }
-        let Ok(file) = fs::File::open(&self.path) else {
-            return None;
-        };
+        let file = fs::File::open(&self.path).ok()?;
         let mut bytes = Vec::new();
         if BufReader::new(file.take(MAX_SIZE + 1))
             .read_until(b'\n', &mut bytes)
@@ -443,9 +232,7 @@ impl Cache {
         {
             return None;
         }
-        let Ok(envelope) = serde_json::from_slice::<Envelope>(&bytes) else {
-            return None;
-        };
+        let envelope = serde_json::from_slice::<Envelope>(&bytes).ok()?;
         if envelope.format != FORMAT
             || envelope.version != env!("CARGO_PKG_VERSION")
             || envelope.build != env!("VLK_ANALYSIS_BUILD")
@@ -454,9 +241,7 @@ impl Cache {
         {
             return None;
         }
-        let Ok(saved) = serde_json::from_str::<Saved>(&envelope.payload) else {
-            return None;
-        };
+        let (saved, facts) = serde_json::from_str::<(Saved, Facts)>(&envelope.payload).ok()?;
         self.needs_defaults = saved.needs_defaults;
         let checksums = Checksums {
             analysis: envelope.checksum,
@@ -465,7 +250,7 @@ impl Cache {
         };
         self.place(&checksums, bytes.len() as u64);
         self.written = Some(checksums);
-        Some(saved)
+        Some((saved, facts))
     }
 
     fn place(&mut self, checksums: &Checksums, offset: u64) {
@@ -485,12 +270,8 @@ impl Cache {
     }
 
     fn section_bytes(&self, placed: Option<&Placed>) -> Option<Vec<u8>> {
-        let Some(Placed { section, offset }) = placed else {
-            return None;
-        };
-        let Ok(mut file) = fs::File::open(&self.path) else {
-            return None;
-        };
+        let Placed { section, offset } = placed?;
+        let mut file = fs::File::open(&self.path).ok()?;
         if section.length > MAX_SIZE || file.seek(SeekFrom::Start(*offset)).is_err() {
             return None;
         }
@@ -539,8 +320,8 @@ impl Cache {
         if self.warned {
             return;
         }
-        let saved = Saved::capture(program, self.needs_defaults);
-        let Ok(payload) = serde_json::to_string(&saved) else {
+        let saved = Saved::capture(program.image(), self.needs_defaults);
+        let Ok(payload) = serde_json::to_string(&(saved, program.facts())) else {
             return;
         };
         let checksum = digest(payload.as_bytes());
@@ -670,12 +451,8 @@ impl Stamp {
     }
 
     fn look(path: &Path) -> Option<(std::time::SystemTime, u64)> {
-        let Ok(metadata) = fs::metadata(path) else {
-            return None;
-        };
-        let Ok(modified) = metadata.modified() else {
-            return None;
-        };
+        let metadata = fs::metadata(path).ok()?;
+        let modified = metadata.modified().ok()?;
         metadata.is_file().then_some((modified, metadata.len()))
     }
 
@@ -708,9 +485,7 @@ pub(super) fn analysis_key(
         std::env::consts::ARCH,
         std::env::consts::OS,
     );
-    let Ok(settings) = serde_json::to_vec(&settings) else {
-        return None;
-    };
+    let settings = serde_json::to_vec(&settings).ok()?;
     hash.update(settings);
     if let Some(member) = &options.member {
         hash.update(b"member\0");
@@ -721,9 +496,7 @@ pub(super) fn analysis_key(
 }
 
 pub(super) fn source_digest(binary: &Path, signatures: &super::SignatureOptions) -> Option<String> {
-    let Ok(bytes) = fs::read(binary) else {
-        return None;
-    };
+    let bytes = fs::read(binary).ok()?;
     let input_digest: [u8; 32] = Sha256::digest(&bytes).into();
     dependency_digest(
         input_digest,

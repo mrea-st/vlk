@@ -20,14 +20,15 @@ fn returning(value: Expr) -> FunctionIr {
     let sp = vlk_arch::arch::stack_pointer(isa);
     let arguments = Convention::Lp64.arguments();
     let mut stmts: Vec<Stmt> = (1..8)
-        .map(|position| Stmt::Store {
-            addr: address(sp, AREA + 8 * position as i64),
-            value: Expr::reg(arguments[position], 64),
-            width: 8,
-            at: None,
+        .map(|position| {
+            Stmt::store(
+                address(sp, AREA + 8 * position as i64),
+                Expr::reg(arguments[position], 64),
+                8,
+            )
         })
         .collect();
-    stmts.push(Stmt::Ret { value, at: None });
+    stmts.push(Stmt::ret(value));
     let mut ir = FunctionIr::single_block(isa, stmts);
     ir.convention = Convention::Lp64;
     ir.variadic = true;
@@ -57,7 +58,7 @@ fn an_indexed_argument_counts_from_the_list() {
     let after = recovered(&ir).expect("the list");
     let stmts = &after.blocks[0].stmts;
     assert!(vlk_ir::ir::va_list::is_list_access(&stmts[0]));
-    let Stmt::Assign { dest, value, .. } = &stmts[1] else {
+    let StmtKind::Assign { dest, value, .. } = &stmts[1].kind else {
         panic!("{}", after.render());
     };
     assert!(dest.index >= VARIABLE_BASE && vlk_ir::ir::va_list::is_list(value));
@@ -95,13 +96,13 @@ fn a_saved_register_is_read_through_the_list() {
     let mut ir = returning(sum(indexed(address(sp, AREA + 8)), first));
     let after = recovered(&ir).expect("the list");
     let stmts = &after.blocks[0].stmts;
-    let Stmt::Assign { dest, value, .. } = &stmts[1] else {
+    let StmtKind::Assign { dest, value, .. } = &stmts[1].kind else {
         panic!("{}", after.render());
     };
     assert!(vlk_ir::ir::va_list::is_list(value));
     let list = || Expr::reg(dest.index, 64);
     // Taken before anything may write the argument.
-    let Stmt::Assign { dest, value, .. } = &stmts[2] else {
+    let StmtKind::Assign { dest, value, .. } = &stmts[2].kind else {
         panic!("{}", after.render());
     };
     assert_eq!(*value, load(list()), "{}", after.render());
@@ -112,14 +113,13 @@ fn a_saved_register_is_read_through_the_list() {
         after.render()
     );
 
-    let write = Stmt::Assign {
-        dest: RegRef {
+    let write = Stmt::assign(
+        RegRef {
             index: arguments[1],
             width: 64,
         },
-        value: Expr::Const(1),
-        at: None,
-    };
+        Expr::Const(1),
+    );
     let end = ir.blocks[0].stmts.len() - 1;
     ir.blocks[0].stmts.insert(end, write);
     assert!(recovered(&ir).is_none(), "{}", ir.render());

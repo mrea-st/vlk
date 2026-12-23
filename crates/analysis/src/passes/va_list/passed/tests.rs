@@ -14,24 +14,23 @@ fn at(isa: Isa, offset: i64) -> Expr {
 }
 
 fn put(isa: Isa, offset: i64, value: Expr) -> Stmt {
-    Stmt::Store {
-        addr: at(isa, offset),
-        value,
-        width: 8,
-        at: None,
-    }
+    Stmt::store(at(isa, offset), value, 8)
 }
 
 fn call(isa: Isa, target: u64, args: Vec<Expr>) -> Stmt {
-    let image = vlk_loader::loader::Image::from_code(isa, 0, Vec::new());
+    let program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
+        isa,
+        0,
+        Vec::new(),
+    ));
     let mut call = crate::lift::call(
         vlk_types::types::CallKind::Invoke,
-        &image,
+        &program,
         &|_| Default::default(),
         Some(target),
         0,
     );
-    if let Stmt::Call { args: passed, .. } = &mut call {
+    if let StmtKind::Call(Call { args: passed, .. }) = &mut call.kind {
         *passed = Some(args);
     }
     call
@@ -62,10 +61,7 @@ fn variadic(isa: Isa, convention: Convention, body: Vec<Stmt>) -> FunctionIr {
         }
     }
     stmts.extend(body);
-    stmts.push(Stmt::Ret {
-        value: Expr::Const(0),
-        at: None,
-    });
+    stmts.push(Stmt::ret(Expr::Const(0)));
     let mut ir = FunctionIr::single_block(isa, stmts);
     ir.convention = convention;
     ir.variadic = true;
@@ -83,7 +79,7 @@ fn recovered(ir: &FunctionIr) -> bool {
         format: Some(Format::Elf),
         declared_variadic: false,
         takes_list: &|stmt| {
-            matches!(stmt, Stmt::Call { target: Some(target), .. } if *target == PRINT).then_some(1)
+            matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == PRINT).then_some(1)
         },
     };
     let mut after = ir.clone();
@@ -91,7 +87,7 @@ fn recovered(ir: &FunctionIr) -> bool {
     let stmts = || after.blocks.iter().flat_map(|block| &block.stmts);
     let started = stmts().any(vlk_ir::ir::va_list::is_list_access);
     let passed = stmts()
-        .filter(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .flat_map(Stmt::operands)
         .any(vlk_ir::ir::va_list::is_list);
     assert!(started || !passed, "{}", after.render());
@@ -112,13 +108,14 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
     let set = put(isa, LIST, at(isa, first));
     let print = |list: Expr| call(isa, PRINT, vec![format.clone(), list]);
     let other = |value: Expr| call(isa, OTHER, vec![value]);
-    let keep = |value: Expr| Stmt::Assign {
-        dest: RegRef {
-            index: vlk_ir::ir::VARIABLE_BASE,
-            width: 64,
-        },
-        value,
-        at: None,
+    let keep = |value: Expr| {
+        Stmt::assign(
+            RegRef {
+                index: vlk_ir::ir::VARIABLE_BASE,
+                width: 64,
+            },
+            value,
+        )
     };
     for (name, body, expected) in [
         ("directly", vec![set.clone(), print(at(isa, first))], true),
@@ -190,12 +187,14 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
         start,
         stmts: vec![
             print(load(LIST)),
-            Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Ne,
-                lhs: format.clone(),
-                rhs: Expr::Const(0),
-                target: start,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Ne,
+                    lhs: format.clone(),
+                    rhs: Expr::Const(0),
+                    target: start,
+                },
             },
         ],
     });
@@ -279,12 +278,7 @@ fn a_list_passed_as_a_copy_needs_every_field_copied() {
 #[test]
 fn a_list_on_the_stack_starts_past_the_named_parameters() {
     let isa = Isa::I386;
-    let word = |offset: i64, value: Expr| Stmt::Store {
-        addr: at(isa, offset),
-        value,
-        width: 4,
-        at: None,
-    };
+    let word = |offset: i64, value: Expr| Stmt::store(at(isa, offset), value, 4);
     for (what, first, second, passed, expected) in [
         ("past two words", (4, 4), (8, 4), 12, true),
         ("past a double", (4, 4), (8, 8), 16, true),
@@ -302,10 +296,7 @@ fn a_list_on_the_stack_starts_past_the_named_parameters() {
             vec![
                 word(-8, at(isa, passed)),
                 call(isa, PRINT, vec![format, at(isa, passed)]),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(0)),
             ],
         );
         ir.convention = Convention::Cdecl;

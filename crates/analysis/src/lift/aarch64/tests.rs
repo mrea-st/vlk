@@ -40,7 +40,7 @@ fn the_undefined_word_of_go_decodes_as_a_trap_and_other_unknown_words_do_not() {
 use vlk_arch::arch::aarch64::V0;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Convention, Outcome, Setup};
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 const RET: u32 = 0xd65f_03c0;
@@ -67,7 +67,7 @@ fn calling_from(caller: [u32; 3], name: Option<&str>, words: &[u32]) -> Function
         .flat_map(|word| word.to_le_bytes())
         .collect();
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::AArch64, 0, code));
-    program.image.functions.insert(
+    program.image_mut().functions.insert(
         12,
         vlk_loader::loader::Function {
             addr: 12,
@@ -88,7 +88,7 @@ fn calls(ir: &FunctionIr) -> usize {
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .count()
 }
 
@@ -121,7 +121,7 @@ fn a_sequence_that_moves_the_stack_pointer_moves_its_callers() {
         ir.blocks[0]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp)),
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp)),
         "{}",
         ir.render()
     );
@@ -291,7 +291,7 @@ fn sqdmulh_vectors_match_signed_saturating_products() {
                 !ir.blocks
                     .iter()
                     .flat_map(|block| &block.stmts)
-                    .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
+                    .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })),
                 "{}",
                 ir.render()
             );
@@ -354,8 +354,8 @@ fn a_system_register_write_reads_the_register_its_word_names() {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match stmt {
-                Stmt::Machine {
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Machine {
                     instruction: vlk_ir::ir::MachineInstruction::ArmSystem { write: true, .. },
                     inputs,
                     ..
@@ -384,18 +384,18 @@ fn sqdmulh_status_accesses_stay_unsupported_after_optimization() {
             }
             let statements: Vec<_> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
             assert!(
-                statements.iter().any(|stmt| matches!(stmt,
-                Stmt::Unsupported { text, writes: Some(writes) , .. }
+                statements.iter().any(|stmt| matches!(&stmt.kind,
+                StmtKind::Unsupported { text, writes: Some(writes) , .. }
                 if text.starts_with("MRS") && writes.contains(&0))),
                 "{}",
                 ir.render()
             );
             if words.contains(&MSR) {
-                assert!(statements.iter().any(|stmt| matches!(stmt,
-                    Stmt::Unsupported { text, .. } if text.starts_with("MSR"))));
+                assert!(statements.iter().any(|stmt| matches!(&stmt.kind,
+                    StmtKind::Unsupported { text, .. } if text.starts_with("MSR"))));
             }
-            assert!(statements.iter().any(|stmt| matches!(stmt,
-                Stmt::Assign { dest, .. } if dest.index == V0)));
+            assert!(statements.iter().any(|stmt| matches!(&stmt.kind,
+                StmtKind::Assign { dest, .. } if dest.index == V0)));
             assert_eq!(
                 eval::run(&ir, &setup(&[(0, 0x55)])),
                 Outcome::Unknown("unsupported instruction")
@@ -411,19 +411,11 @@ fn sqdmulh_status_accesses_stay_unsupported_after_optimization() {
 #[test]
 fn forms_the_lifter_does_not_model_stay_unsupported() {
     for (name, word, unsupported) in [
-        // sqdmulh scalar and by element
+        // sqdmulh scalar
         ("sqdmulh h0, h1, h2", 0x5e62_b420, Some("SQDMULH")),
         ("sqdmulh s0, s1, s2", 0x5ea2_b420, Some("SQDMULH")),
-        (
-            "sqdmulh v0.4h, v1.4h, v2.h[0]",
-            0x0f42_c020,
-            Some("SQDMULH"),
-        ),
-        (
-            "sqdmulh v0.4s, v1.4s, v2.s[1]",
-            0x4fa2_c820,
-            Some("SQDMULH"),
-        ),
+        ("sqdmulh v0.4h, v1.4h, v2.h[0]", 0x0f42_c020, None),
+        ("sqdmulh v0.4s, v1.4s, v2.s[3]", 0x4fa2_c820, None),
         // urhadd, uhadd, mul and smax on .2d lanes, which have no 64-bit
         // form, and on .4s lanes, which do.
         ("urhadd .2d", 0x6ee2_1420, Some("URHADD")),
@@ -440,8 +432,8 @@ fn forms_the_lifter_does_not_model_stay_unsupported() {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match stmt {
-                Stmt::Unsupported { text, .. } => Some(text.as_str()),
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Unsupported { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -480,7 +472,10 @@ fn sqdmulh_preserves_a_retained_integer_comparison() {
             !ir.blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. } | Stmt::BrifFlags { .. }))
+                .any(|stmt| matches!(
+                    &stmt.kind,
+                    StmtKind::Unsupported { .. } | StmtKind::BrifFlags { .. }
+                ))
         );
         let Outcome::Return {
             value: returned, ..
@@ -516,8 +511,8 @@ fn scalar_half_immediates_preserve_exact_bits_and_other_registers() {
             assert!(
                 !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
                     matches!(
-                        stmt,
-                        Stmt::Unsupported { .. } | Stmt::Call { .. } | Stmt::Store { .. }
+                        &stmt.kind,
+                        StmtKind::Unsupported { .. } | StmtKind::Call(_) | StmtKind::Store { .. }
                     )
                 }),
                 "{word:#010x}: {}",
@@ -569,7 +564,7 @@ fn scalar_half_immediate_does_not_enable_other_half_operations() {
                 ir.blocks
                     .iter()
                     .flat_map(|block| &block.stmts)
-                    .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
+                    .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })),
                 "{word:#010x}, optimized={optimized}: {}",
                 ir.render()
             );
@@ -584,7 +579,7 @@ fn precise_calls(ir: &mut FunctionIr, changed: &[u16]) {
         registers.insert(*register);
     }
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        if let Stmt::Call { clobbers, .. } = stmt {
+        if let StmtKind::Call(Call { clobbers, .. }) = &mut stmt.kind {
             *clobbers = Some(registers);
         }
     }
@@ -637,7 +632,7 @@ fn calls_set_the_link_after_reading_their_target() {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .find(|stmt| matches!(stmt, Stmt::Call { .. }))
+            .find(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
             .unwrap()
             .call_clobbers()
             .contains(&30);
@@ -657,10 +652,9 @@ fn branches_and_system_calls_write_no_link_value() {
     for words in [&[0xd61f_03c0][..], &[0xd400_0001, RET][..]] {
         let ir = lifted(words);
         assert!(
-            !ir.blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == 30))
+            !ir.blocks.iter().flat_map(|block| &block.stmts).any(
+                |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == 30)
+            )
         );
     }
 }
@@ -824,13 +818,55 @@ fn an_exception_return_ends_its_block_with_nothing_after_it() {
         let ir = lifted(&[word, RET]);
         let first = &ir.blocks[0];
         assert!(
-            matches!(first.stmts.as_slice(), [Stmt::ExceptionReturn { .. }]),
+            matches!(
+                first.stmts.as_slice(),
+                [Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                }]
+            ),
             "{word:#x}: {:?}",
             first.stmts
         );
         assert!(
-            vlk_ir::ir::cfg::all_successors(&ir)[0].is_empty(),
+            vlk_ir::ir::cfg::Cfg::of(&ir).successors[0].is_empty(),
             "{word:#x}"
+        );
+    }
+}
+
+#[test]
+fn a_float_conditional_compare_keeps_the_earlier_condition() {
+    // cmp w0, w1; mov w0, w5; fccmp s0, s1, #0, ne; fmov s0, s2;
+    // cset w0, gt; ret: gt holds where w0 != w1 and s0 > s1.
+    let ir = lifted(&[
+        0x6b01_001f,
+        0x2a05_03e0,
+        0x1e21_1400,
+        0x1e20_4040,
+        0x1a9f_d7e0,
+        RET,
+    ]);
+    let single = |value: f32| u64::from(value.to_bits());
+    for (w0, w1, s0, s1, expected) in [
+        (1, 2, 3.0, 2.0, 1),
+        (1, 2, 2.0, 3.0, 0),
+        // The immediate gives n == v and z clear, so gt holds.
+        (2, 2, 2.0, 3.0, 1),
+    ] {
+        let registers = [
+            (0, w0),
+            (1, w1),
+            (5, 9),
+            (V0, single(s0)),
+            (V0 + 2, single(s1)),
+            (V0 + 4, single(1.0)),
+        ];
+        let outcome = eval::run(&ir, &setup(&registers));
+        assert!(
+            matches!(outcome, Outcome::Return { value, .. } if value == expected),
+            "{w0} {w1} {s0} {s1}: {outcome:?}\n{}",
+            ir.render()
         );
     }
 }

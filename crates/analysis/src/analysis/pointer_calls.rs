@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use crate::lift::pairs32;
 use crate::passes::frame_slots::{Stack, Step};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_loader::loader::dwarf::FunctionTypes;
 use vlk_types::types::{CType, CallKind, Convention};
@@ -119,7 +119,7 @@ impl Pointers<'_> {
                 }
                 pairs32::Location::Split(..)
                 | pairs32::Location::Float(_)
-                | pairs32::Location::Leading(_) => {}
+                | pairs32::Location::Whole(_) => {}
             }
         }
         state
@@ -250,13 +250,13 @@ impl Pointers<'_> {
     /// The declared function `call` reaches, with the convention it is
     /// called under and the bytes it removes from the stack.
     fn declared(&self, call: &Stmt, state: &State) -> Option<(CType, Convention, u16)> {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             target: None,
             through: Some(through),
             args: None,
             kind,
             ..
-        } = call
+        }) = &call.kind
         else {
             return None;
         };
@@ -300,15 +300,15 @@ impl Pointers<'_> {
                 pairs32::Location::Split(_, offset) => stored(*offset, false),
                 pairs32::Location::Register(_)
                 | pairs32::Location::Float(_)
-                | pairs32::Location::Leading(_) => true,
+                | pairs32::Location::Whole(_) => true,
             })
             .then(|| (*function.clone(), self.unnamed, removed))
     }
 
     /// Follows `stmt`, and returns the declared function it calls.
     fn step(&self, stmt: &Stmt, state: &mut State) -> Option<(CType, Convention)> {
-        match stmt {
-            Stmt::Assign { dest, value, .. } if dest.index == self.stack.sp => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if dest.index == self.stack.sp => {
                 state.frame = match state.frame.map(|frame| self.stack.step(frame, value)) {
                     Some(Step::Moves(frame)) => Some(frame),
                     Some(Step::Unknown) => None,
@@ -318,19 +318,19 @@ impl Pointers<'_> {
                     },
                 };
             }
-            Stmt::Assign { dest, value, .. } => {
+            StmtKind::Assign { dest, value, .. } => {
                 match self.eval(value, state).filter(|_| dest.width >= 32) {
                     Some(held) => state.registers.insert(dest.index, held),
                     None => state.registers.remove(&dest.index),
                 };
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
                 let (address, value) = (self.eval(addr, state), self.eval(value, state));
                 state.store(address, *width, value);
             }
-            Stmt::Call { convention, .. } => {
+            StmtKind::Call(Call { convention, .. }) => {
                 let declared = self.declared(stmt, state);
                 if let (Some((_, _, removed)), Some(frame)) = (&declared, &mut state.frame) {
                     *frame += i64::from(*removed);
@@ -354,7 +354,7 @@ impl Pointers<'_> {
     /// The calls through declared pointers, and whether the stack pointer is
     /// back at its value on entry at every return.
     fn sites(&self) -> (Vec<Site>, bool) {
-        let successors = vlk_ir::ir::cfg::block_successors(&self.ir.blocks);
+        let successors = vlk_ir::ir::cfg::Cfg::normal(&self.ir.blocks).successors;
         let mut entries: Vec<Option<State>> = vec![None; self.ir.blocks.len()];
         entries[0] = Some(self.entry());
         let mut pending = BTreeSet::from([0]);
@@ -385,7 +385,7 @@ impl Pointers<'_> {
         for (block, entry) in entries.into_iter().enumerate() {
             let Some(mut state) = entry else { continue };
             for (position, stmt) in self.ir.blocks[block].stmts.iter().enumerate() {
-                if matches!(stmt, Stmt::Ret { .. }) {
+                if matches!(&stmt.kind, StmtKind::Ret { .. }) {
                     balanced &= state.frame == Some(0);
                 }
                 if let Some((function, convention)) = self.step(stmt, &mut state) {
@@ -412,12 +412,12 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, types: Option<
     };
     let through_pointer = |stmt: &Stmt| {
         matches!(
-            stmt,
-            Stmt::Call {
+            &stmt.kind,
+            StmtKind::Call(Call {
                 through: Some(_),
                 args: None,
                 ..
-            }
+            })
         )
     };
     if !ir
@@ -467,7 +467,11 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, types: Option<
         else {
             continue;
         };
-        if let Stmt::Call { at: Some(at), .. } = stmt {
+        if let Stmt {
+            at: Some(at),
+            kind: StmtKind::Call(_),
+        } = stmt
+        {
             ir.pointer_calls.insert(*at, site.function);
         }
         added.push((site.block, site.position + 1, after));

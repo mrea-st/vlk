@@ -1,8 +1,9 @@
 use rustc_hash::FxHashMap;
 
+use crate::render::lines::Body;
 use vlk_analysis::analysis::refs::Reference;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Convention, Param};
 
 #[test]
@@ -11,9 +12,9 @@ fn void_call_outputs_keep_identity_values_and_define_other_destinations() {
         for width in [32, 64] {
             for preserved in [false, true] {
                 let mut call = call(0x1000, vec![]);
-                if let Stmt::Call {
+                if let StmtKind::Call(Call {
                     outputs, clobbers, ..
-                } = &mut call
+                }) = &mut call.kind
                 {
                     *outputs = vec![output(0, dest, width)];
                     if preserved {
@@ -22,13 +23,7 @@ fn void_call_outputs_keep_identity_values_and_define_other_destinations() {
                 }
                 let ir = FunctionIr::single_block(
                     Isa::X86_64,
-                    vec![
-                        call,
-                        Stmt::Ret {
-                            value: Expr::reg(dest, width),
-                            at: None,
-                        },
-                    ],
+                    vec![call, Stmt::ret(Expr::reg(dest, width))],
                 );
                 let symbols = crate::render::Symbols {
                     function_returns: FxHashMap::from_iter([(0x1000, CType::Void)]),
@@ -58,41 +53,36 @@ fn shared_snapshot_declaration_uses_only_final_blocks() {
         ..Default::default()
     };
     let single = "    {\n        uint64_t call_values[2];\n        call_values[0] = left;\n    }\n";
-    let mut body = single.to_owned();
+    let mut body = Body::parsed(single);
     assert_eq!(outputs.shared_declaration(&mut body), None);
-    assert_eq!(body, single);
-    body.push_str(
+    assert_eq!(body.text(), single);
+    body.append(Body::parsed(
         "    {\n        uint64_t call_values[3];\n        right = call_values[2];\n    }\n",
-    );
+    ));
     assert_eq!(
         outputs.shared_declaration(&mut body).as_deref(),
         Some("uint64_t call_values[3];\n")
     );
     assert_eq!(
-        body,
+        body.text(),
         "    {\n        call_values[0] = left;\n    }\n    {\n        right = call_values[2];\n    }\n"
     );
 }
 
 fn call(target: u64, args: Vec<Expr>) -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(target),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(args),
-        floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(args),
+            floats_named: true,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     }
 }
 
@@ -100,21 +90,17 @@ fn call(target: u64, args: Vec<Expr>) -> Stmt {
 fn read_once_by(reader: Stmt, ret: CType) -> String {
     let mut stmts = vec![
         call(0x1000, vec![Expr::reg(7, 64)]),
-        Stmt::Assign {
-            dest: RegRef {
+        Stmt::assign(
+            RegRef {
                 index: VARIABLE_BASE,
                 width: 64,
             },
-            value: Expr::reg(0, 64),
-            at: None,
-        },
+            Expr::reg(0, 64),
+        ),
         reader,
     ];
-    if !matches!(stmts[2], Stmt::Ret { .. }) {
-        stmts.push(Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        });
+    if !matches!(&stmts[2].kind, StmtKind::Ret { .. }) {
+        stmts.push(Stmt::ret(Expr::Const(0)));
     }
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
     ir.ret_type = ret;
@@ -160,32 +146,29 @@ fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
         ),
         (
             "a narrower store, which converts it",
-            Stmt::Store {
-                addr: Expr::reg(6, 64),
-                value: variable(),
-                width: 4,
-                at: None,
-            },
+            Stmt::store(Expr::reg(6, 64), variable(), 4),
             CType::I64,
             " = sub_1000(a0);",
             None,
         ),
         (
             "a return of the low half, which converts it",
-            Stmt::Ret {
-                value: Expr::bin(vlk_ir::ir::BinOp::And, variable(), Expr::Const(0xffff_ffff)),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(
+                vlk_ir::ir::BinOp::And,
+                variable(),
+                Expr::Const(0xffff_ffff),
+            )),
             CType::I32,
             "return sub_1000(a0);",
             None,
         ),
         (
             "a shift, which computes at the type of its operand",
-            Stmt::Ret {
-                value: Expr::bin(vlk_ir::ir::BinOp::Sar, variable(), Expr::Const(3)),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(
+                vlk_ir::ir::BinOp::Sar,
+                variable(),
+                Expr::Const(3),
+            )),
             CType::I64,
             "(int64_t)(sub_1000(a0))",
             None,
@@ -210,21 +193,18 @@ fn output(register: u16, dest: u16, width: u8) -> vlk_ir::ir::CallOutput {
 fn reordered_outputs_keep_the_primary_and_narrow_secondary_destinations() {
     let (first, second) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let mut call = call(0x1000, vec![]);
-    if let Stmt::Call { outputs, .. } = &mut call {
+    if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
         *outputs = vec![output(2, second, 32), output(0, first, 64)];
     }
     let ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
             call,
-            Stmt::Ret {
-                value: Expr::bin(
-                    vlk_ir::ir::BinOp::Add,
-                    Expr::reg(first, 64),
-                    Expr::reg(second, 64),
-                ),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(
+                vlk_ir::ir::BinOp::Add,
+                Expr::reg(first, 64),
+                Expr::reg(second, 64),
+            )),
         ],
     );
     let text = crate::render::render(&ir, &[], &Default::default(), &[]);
@@ -261,9 +241,9 @@ fn reordered_outputs_keep_the_primary_and_narrow_secondary_destinations() {
 #[test]
 fn preserved_output_swaps_snapshot_every_source_before_destination_writes() {
     let mut call = call(0x1000, vec![Expr::reg(7, 64), Expr::reg(6, 64)]);
-    if let Stmt::Call {
+    if let StmtKind::Call(Call {
         outputs, clobbers, ..
-    } = &mut call
+    }) = &mut call.kind
     {
         *outputs = vec![output(7, 6, 64), output(6, 7, 64)];
         *clobbers = Some(vlk_types::types::Registers::default());
@@ -272,10 +252,11 @@ fn preserved_output_swaps_snapshot_every_source_before_destination_writes() {
         Isa::X86_64,
         vec![
             call,
-            Stmt::Ret {
-                value: Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(7, 64), Expr::reg(6, 64)),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(
+                vlk_ir::ir::BinOp::Sub,
+                Expr::reg(7, 64),
+                Expr::reg(6, 64),
+            )),
         ],
     );
     ir.params = [(7, "left"), (6, "right")]
@@ -374,22 +355,14 @@ fn a_float_register_holds_the_call_value_only_when_the_callee_is_known_to_return
     ] {
         let float = VARIABLE_BASE + u16::from(integer_output);
         let mut call = call(0x1000, vec![]);
-        if let Stmt::Call { outputs, .. } = &mut call {
+        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
             *outputs = vec![output(vlk_arch::arch::x86::XMM0, float, 64)];
             if integer_output {
                 outputs.insert(0, output(0, VARIABLE_BASE, 64));
             }
         }
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                call,
-                Stmt::Ret {
-                    value: Expr::reg(float, 64),
-                    at: None,
-                },
-            ],
-        );
+        let mut ir =
+            FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::reg(float, 64))]);
         ir.ret_type = double();
         if analysed {
             ir.callee_float_returns.insert(0x1000, double());
@@ -420,13 +393,7 @@ fn trailing_arguments_the_caller_left_unset_are_not_passed() {
     let render = |args: Vec<Expr>| {
         let ir = FunctionIr::single_block(
             Isa::X86_64,
-            vec![
-                call(0x1000, args),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
-            ],
+            vec![call(0x1000, args), Stmt::ret(Expr::Const(0))],
         );
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };
@@ -442,13 +409,7 @@ fn an_argument_nothing_declares_keeps_the_sign_the_machine_code_extends() {
     let render = |arg: Expr| {
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
-            vec![
-                call(0x1000, vec![arg]),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
-            ],
+            vec![call(0x1000, vec![arg]), Stmt::ret(Expr::Const(0))],
         );
         ir.params = vec![Param {
             index: 7,
@@ -512,11 +473,11 @@ fn a_parameter_named_after_a_register_the_call_writes_keeps_its_own_value() {
             vec![]
         };
         let mut call = call(0x1000, args);
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             outputs: written,
             clobbers,
             ..
-        } = &mut call
+        }) = &mut call.kind
         {
             if let Some(outputs) = outputs {
                 *written = outputs;
@@ -531,16 +492,8 @@ fn a_parameter_named_after_a_register_the_call_writes_keeps_its_own_value() {
                 .any(|output| output.register == register),
             "{name}"
         );
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                call,
-                Stmt::Ret {
-                    value: Expr::reg(returned, 64),
-                    at: None,
-                },
-            ],
-        );
+        let mut ir =
+            FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::reg(returned, 64))]);
         ir.params = vec![Param {
             index: 7,
             name: parameter.to_owned(),
@@ -560,18 +513,12 @@ fn a_parameter_named_after_a_register_the_call_writes_keeps_its_own_value() {
 fn narrow_call_outputs_keep_truncation_when_returned_as_u64() {
     let make = |width| {
         let mut call = call(0x1000, vec![]);
-        if let Stmt::Call { outputs, .. } = &mut call {
+        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
             *outputs = vec![output(0, VARIABLE_BASE, width)];
         }
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
-            vec![
-                call,
-                Stmt::Ret {
-                    value: Expr::reg(VARIABLE_BASE, width),
-                    at: None,
-                },
-            ],
+            vec![call, Stmt::ret(Expr::reg(VARIABLE_BASE, width))],
         );
         ir.ret_type = CType::U64;
         ir
@@ -617,34 +564,28 @@ fn full_width_self_copies_disappear_but_narrow_copies_keep_their_effect() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                value: Expr::reg(7, 64),
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+                Expr::reg(7, 64),
+            ),
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                value: Expr::reg(VARIABLE_BASE, 64),
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+                Expr::reg(VARIABLE_BASE, 64),
+            ),
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 32,
                 },
-                value: Expr::reg(VARIABLE_BASE, 32),
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(VARIABLE_BASE, 64),
-                at: None,
-            },
+                Expr::reg(VARIABLE_BASE, 32),
+            ),
+            Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
         ],
     );
     ir.params = vec![Param {
@@ -683,15 +624,15 @@ fn full_width_self_copies_disappear_but_narrow_copies_keep_their_effect() {
 fn distinct_call_contents_do_not_share_live_outputs() {
     for (target, argument, shared) in [(0x2000, 1, false), (0x1000, 2, false), (0x1000, 1, true)] {
         let mut first = call(0x1000, vec![Expr::Const(1)]);
-        if let Stmt::Call { outputs, .. } = &mut first {
+        if let StmtKind::Call(Call { outputs, .. }) = &mut first.kind {
             *outputs = vec![output(2, 2, 64)];
         }
         let mut second = first.clone();
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             target: called,
             args,
             ..
-        } = &mut second
+        }) = &mut second.kind
         {
             *called = Some(target);
             *args = Some(vec![Expr::Const(argument)]);
@@ -700,17 +641,9 @@ fn distinct_call_contents_do_not_share_live_outputs() {
             Isa::X86_64,
             vec![
                 first,
-                Stmt::Store {
-                    addr: Expr::Const(0x10000),
-                    value: Expr::reg(2, 64),
-                    width: 8,
-                    at: None,
-                },
+                Stmt::store(Expr::Const(0x10000), Expr::reg(2, 64), 8),
                 second,
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(0)),
             ],
         );
         let outputs = super::Outputs::new(&ir, &[], &mut crate::render::names::Names::default());
@@ -727,19 +660,10 @@ fn distinct_call_contents_do_not_share_live_outputs() {
 fn canonical_physical_outputs_keep_definitions_without_identity_moves() {
     for width in [32, 64] {
         let mut call = call(0x1000, vec![]);
-        if let Stmt::Call { outputs, .. } = &mut call {
+        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
             *outputs = vec![output(2, 2, width)];
         }
-        let ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                call,
-                Stmt::Ret {
-                    value: Expr::reg(2, 64),
-                    at: None,
-                },
-            ],
-        );
+        let ir = FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::reg(2, 64))]);
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
         let body = crate::render::Prelude::default().extract(&text);
         assert_eq!(body.matches("sub_1000()").count(), 1, "{text}");
@@ -755,18 +679,12 @@ fn canonical_physical_outputs_keep_definitions_without_identity_moves() {
 fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
     for ty in [CType::I32, CType::U32, CType::I64, CType::U64] {
         let mut call = call(0x1000, vec![]);
-        if let Stmt::Call { outputs, .. } = &mut call {
+        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
             *outputs = vec![output(0, VARIABLE_BASE, 32)];
         }
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
-            vec![
-                call,
-                Stmt::Ret {
-                    value: Expr::reg(VARIABLE_BASE, 32),
-                    at: None,
-                },
-            ],
+            vec![call, Stmt::ret(Expr::reg(VARIABLE_BASE, 32))],
         );
         ir.ret_type = ty.clone();
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
@@ -781,10 +699,7 @@ fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
         );
         let mut wide = ir.clone();
         wide.blocks[0].stmts[0].call_outputs_mut()[0].dest.width = 64;
-        wide.blocks[0].stmts[1] = Stmt::Ret {
-            value: Expr::reg(VARIABLE_BASE, 64),
-            at: None,
-        };
+        wide.blocks[0].stmts[1] = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
         let mut signs = [false; 2];
         for seed in 0..64 {
             let setup = vlk_eval::eval::Setup {
@@ -810,10 +725,7 @@ fn projected_call_returns_keep_low_bits_and_natural_signed_return_widths() {
             assert_eq!(value, u64::from(raw as u32));
         }
         assert_eq!(signs, [true, true]);
-        ir.blocks[0].stmts[1] = Stmt::Ret {
-            value: Expr::reg(VARIABLE_BASE, 64),
-            at: None,
-        };
+        ir.blocks[0].stmts[1] = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
         ir.ret_type = CType::U64;
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
         assert!(text.contains("return ((uint32_t)(sub_1000()));"), "{text}");
@@ -828,10 +740,7 @@ fn a_callee_an_analysis_knows_returns_nothing_gives_no_result() {
         Isa::X86_64,
         vec![
             call(0x1000, vec![Expr::reg(7, 64)]),
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(0, 64)),
         ],
     );
     let analysis = vlk_analysis::analysis::Analysis {
@@ -864,22 +773,21 @@ fn a_narrow_call_result_returned_from_several_sites_is_returned_directly() {
         let mut first = call(0x1000, vec![]);
         let mut second = call(0x2000, vec![]);
         for call in [&mut first, &mut second] {
-            if let Stmt::Call { outputs, .. } = call {
+            if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
                 *outputs = vec![output(0, VARIABLE_BASE, 64)];
             }
         }
-        let ret = || Stmt::Ret {
-            value: Expr::reg(VARIABLE_BASE, 64),
-            at: None,
-        };
+        let ret = || Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
-            vec![Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Ne,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 0x20,
+            vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Ne,
+                    lhs: Expr::reg(7, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                },
             }],
         );
         ir.blocks.push(vlk_ir::ir::Block {
@@ -901,30 +809,29 @@ fn a_narrow_call_result_returned_from_several_sites_is_returned_directly() {
 /// byte and tested only against zero.
 fn byte_result_tested_against_zero(symbols: &crate::render::Symbols) -> String {
     let mut first = call(0x1000, vec![]);
-    if let Stmt::Call { outputs, .. } = &mut first {
+    if let StmtKind::Call(Call { outputs, .. }) = &mut first.kind {
         *outputs = vec![output(0, VARIABLE_BASE, 64)];
     }
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
             first,
-            Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::bin(
-                    vlk_ir::ir::BinOp::And,
-                    Expr::reg(VARIABLE_BASE, 64),
-                    Expr::Const(0xff),
-                ),
-                rhs: Expr::Const(0),
-                target: 0x20,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Eq,
+                    lhs: Expr::bin(
+                        vlk_ir::ir::BinOp::And,
+                        Expr::reg(VARIABLE_BASE, 64),
+                        Expr::Const(0xff),
+                    ),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                },
             },
         ],
     );
-    let ret = |value| Stmt::Ret {
-        value: Expr::Const(value),
-        at: None,
-    };
+    let ret = |value| Stmt::ret(Expr::Const(value));
     ir.blocks.push(vlk_ir::ir::Block {
         start: 0x10,
         stmts: vec![ret(0)],
@@ -973,10 +880,7 @@ fn a_value_a_format_reads_is_passed_as_the_type_of_its_conversion() {
             Isa::X86_64,
             vec![
                 call(0x1000, vec![Expr::Const(FORMAT), arg]),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(0)),
             ],
         );
         let param = |index: u16, name: &str, ty: CType| Param {
@@ -1013,13 +917,7 @@ fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
     let render = |wide: bool, arg: Expr| {
         let mut ir = FunctionIr::single_block(
             Isa::AArch64,
-            vec![
-                call(0x1000, vec![arg]),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
-            ],
+            vec![call(0x1000, vec![arg]), Stmt::ret(Expr::Const(0))],
         );
         ir.params = vec![Param {
             index: 0,

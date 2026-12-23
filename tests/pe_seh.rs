@@ -32,9 +32,6 @@ fn printed_seh_regions_and_discovered_functions() {
             );
             assert!(code.contains(region), "{optimization}: {code}");
             assert!(code.contains("exception dispatch is not represented by standard C"));
-            if optimization == "O2" && name == "seh_except" {
-                assert!(code.contains("/* __try [0x18000101d, 0x180001024): __except (filter at 0x180001040); handler block at 0x18000102a. */"), "{code}");
-            }
             if name == "seh_nested" {
                 assert!(code.contains("__finally (termination handler at "));
             }

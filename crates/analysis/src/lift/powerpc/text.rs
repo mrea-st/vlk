@@ -564,6 +564,7 @@ fn vector_text(instruction: &Instruction) -> String {
             FloatUnary::Negate => "xsnegdp",
             _ => "xsrsp",
         }),
+        Op::VectorScalarWord { to_word } => two(if to_word { "xscvdpspn" } else { "xscvspdpn" }),
         Op::VectorScalarRound(rounding) => two(match rounding {
             Rounding::NearestAway => "xsrdpi",
             Rounding::TowardZero => "xsrdpiz",
@@ -615,6 +616,7 @@ fn vector_text(instruction: &Instruction) -> String {
                 (false, _) => three(&format!("xxl{name}")),
             }
         }
+        Op::VectorShiftWords => format!("xxsldwi {xt}, {xa}, {xb}, {}", instruction.element()),
         Op::VectorPermuteDoublewords => match (instruction.element(), xa == xb) {
             (2, true) => format!("xxswapd {xt}, {xa}"),
             (0, true) => format!("xxspltd {xt}, {xa}, 0"),

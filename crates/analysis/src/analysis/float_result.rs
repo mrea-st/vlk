@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::{Block, Expr, Stmt};
+use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_prototypes::prototypes;
@@ -50,9 +50,10 @@ pub(super) fn float_result_of(
     addr: u64,
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<Precision> {
-    let image = &program.image;
+    let image = program.image();
     let read = image.isa.mips()
         && program
+            .facts()
             .float_readers
             .get_or_init(|| float_readers(program))
             .contains(&addr);
@@ -64,7 +65,7 @@ pub(super) fn float_result_of(
 }
 
 pub(super) fn float_readers(program: &Program) -> FxHashSet<u64> {
-    let image = &program.image;
+    let image = program.image();
     let Some(slot) = float_return_slot(image.isa) else {
         return FxHashSet::default();
     };
@@ -76,7 +77,7 @@ pub(super) fn float_readers(program: &Program) -> FxHashSet<u64> {
         };
         let Ok(blocks) =
             lift::lift_with(program, function.addr, size, &FxHashSet::default(), &|_| {
-                vlk_loader::loader::Summary::default()
+                vlk_program::program::Summary::default()
             })
         else {
             continue;
@@ -84,12 +85,12 @@ pub(super) fn float_readers(program: &Program) -> FxHashSet<u64> {
         for block in &blocks {
             let mut called = None;
             for stmt in &block.stmts {
-                if let Stmt::Call {
+                if let StmtKind::Call(Call {
                     kind,
                     target,
                     through: None,
                     ..
-                } = stmt
+                }) = &stmt.kind
                 {
                     match (kind, target) {
                         (vlk_types::types::CallKind::Invoke, Some(target)) => {
@@ -185,12 +186,12 @@ fn returned_precision(
 ) -> Option<Precision> {
     match prototypes::called(image, stmt) {
         Some(prototype) => prototype.ret.precision(),
-        None => match stmt {
-            Stmt::Call {
+        None => match &stmt.kind {
+            StmtKind::Call(Call {
                 target: Some(target),
                 through: None,
                 ..
-            } => match callee_float(*target) {
+            }) => match callee_float(*target) {
                 4 => Some(Precision::Single),
                 8 => Some(Precision::Double),
                 _ => None,
@@ -206,8 +207,7 @@ fn written_at_returns(
     slot: u16,
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Vec<Written> {
-    let mut entry: Vec<Option<Written>> = vec![None; blocks.len()];
-    entry[0] = Some(Written::default());
+    use vlk_ir::ir::cfg;
     // A push of the integer return register on entry, which only aligns
     // the stack: the pop that undoes it gives the register what it had.
     let sp = vlk_arch::arch::stack_pointer(image.isa);
@@ -215,70 +215,66 @@ fn written_at_returns(
     let pushed = blocks[0]
         .stmts
         .iter()
-        .take_while(|stmt| !matches!(stmt, Stmt::Call { .. }))
+        .take_while(|stmt| !matches!(&stmt.kind, StmtKind::Call(_)))
         .any(|stmt| {
-            matches!(stmt, Stmt::Store { addr, value: Expr::Reg { index, .. }, width: 8, .. }
+            matches!(&stmt.kind, StmtKind::Store { addr, value: Expr::Reg { index, .. }, width: 8, .. }
                 if *index == vlk_arch::arch::RETURN && at_stack(addr))
         });
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
-    let mut work = vec![0];
-    let mut returns = Vec::new();
-    while let Some(index) = work.pop() {
-        let mut state = entry[index].expect("visited");
-        for stmt in &blocks[index].stmts {
-            match stmt {
-                Stmt::Assign {
-                    dest,
-                    value: Expr::Load { addr, width: 8, .. },
-                    ..
-                } if pushed && dest.index == vlk_arch::arch::RETURN && at_stack(addr) => {}
-                Stmt::Assign { dest, .. } if dest.index == vlk_arch::arch::RETURN => {
+    let mut analysis = cfg::analysis(
+        |state: &mut Written, _, stmt| match &stmt.kind {
+            StmtKind::Assign {
+                dest,
+                value: Expr::Load { addr, width: 8, .. },
+                ..
+            } if pushed && dest.index == vlk_arch::arch::RETURN && at_stack(addr) => {}
+            StmtKind::Assign { dest, .. } if dest.index == vlk_arch::arch::RETURN => {
+                state.int = true;
+                state.float_last = false;
+            }
+            StmtKind::Assign { dest, value, .. } if dest.index == slot => {
+                state.float = true;
+                state.float_last = true;
+                state.held = match value {
+                    Expr::Const(0) => Held::Zero,
+                    _ => Held::of(written_precision(value, slot)),
+                };
+            }
+            StmtKind::Call(_) => {
+                let written = vlk_ir::ir::visit::statement_writes(stmt);
+                if written.contains(&slot) {
+                    state.float = false;
+                    state.float_last = false;
+                    state.held = Held::Unknown;
+                }
+                if written.contains(&vlk_arch::arch::RETURN) {
                     state.int = true;
                     state.float_last = false;
                 }
-                Stmt::Assign { dest, value, .. } if dest.index == slot => {
+                let returned = returned_precision(image, stmt, callee_float);
+                if written.contains(&slot)
+                    && let Some(precision) = returned
+                {
                     state.float = true;
                     state.float_last = true;
-                    state.held = match value {
-                        Expr::Const(0) => Held::Zero,
-                        _ => Held::of(written_precision(value, slot)),
-                    };
+                    state.held = Held::Float(precision);
                 }
-                Stmt::Call { .. } => {
-                    let written = vlk_ir::ir::visit::statement_writes(stmt);
-                    if written.contains(&slot) {
-                        state.float = false;
-                        state.float_last = false;
-                        state.held = Held::Unknown;
-                    }
-                    if written.contains(&vlk_arch::arch::RETURN) {
-                        state.int = true;
-                        state.float_last = false;
-                    }
-                    let returned = returned_precision(image, stmt, callee_float);
-                    if written.contains(&slot)
-                        && let Some(precision) = returned
-                    {
-                        state.float = true;
-                        state.float_last = true;
-                        state.held = Held::Float(precision);
-                    }
-                }
-                Stmt::Ret { .. } => returns.push(state),
-                _ => {}
             }
+            _ => {}
+        },
+        |known, other| cfg::replace(known, known.join(*other)),
+    );
+    let entries = cfg::forward(
+        &mut analysis,
+        blocks,
+        &cfg::Cfg::normal(blocks),
+        [(0, Written::default())],
+    );
+    let mut returns = Vec::new();
+    cfg::visit(&mut analysis, blocks, &entries, |state, _, stmt| {
+        if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+            returns.push(*state);
         }
-        for &next in &successors[index] {
-            let merged = match entry[next] {
-                Some(old) => old.join(state),
-                None => state,
-            };
-            if entry[next] != Some(merged) {
-                entry[next] = Some(merged);
-                work.push(next);
-            }
-        }
-    }
+    });
     returns
 }
 
@@ -309,8 +305,8 @@ fn float_result_read(
     let left_by_function = read_by_callers
         && !returns.is_empty()
         && blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            matches!(stmt, Stmt::Call { .. })
-                || matches!(stmt, Stmt::Assign { dest, .. } if dest.index == slot)
+            matches!(&stmt.kind, StmtKind::Call(_))
+                || matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == slot)
         });
     ((floats && integer_unwritten_or_float_last) || left_by_function).then_some(if single {
         Precision::Single

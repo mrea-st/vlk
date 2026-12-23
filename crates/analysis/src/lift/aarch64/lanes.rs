@@ -2,6 +2,7 @@ use super::{
     BinOp, Expr, LaneOp, LaneParity, Lifter, Operand, Operation, RegRef, VectorHalf, a64,
     lane_shift, lanewise, narrowed, replicated,
 };
+use vlk_ir::ir::semantics::mask;
 
 /// A vector register used whole or as a scalar: its low slot and its width
 /// in bits.
@@ -19,19 +20,24 @@ pub(super) fn simd(operand: Operand) -> Option<(u16, u16)> {
     Some((vlk_arch::arch::aarch64::V0 + 2 * number, bits))
 }
 
+/// The width of a lane; a whole register is none.
+pub(super) fn element_bits(size: a64::SIMDSizeCode) -> Option<u8> {
+    match size {
+        a64::SIMDSizeCode::B => Some(8),
+        a64::SIMDSizeCode::H => Some(16),
+        a64::SIMDSizeCode::S => Some(32),
+        a64::SIMDSizeCode::D => Some(64),
+        a64::SIMDSizeCode::Q => None,
+    }
+}
+
 /// A lane of a vector register: its slot, the bit it starts at there, and
 /// its width.
 pub(super) fn lane(operand: Operand) -> Option<(u16, u64, u64)> {
     let Operand::SIMDRegisterElementsLane(_, number, size, index) = operand else {
         return None;
     };
-    let bits: u64 = match size {
-        a64::SIMDSizeCode::B => 8,
-        a64::SIMDSizeCode::H => 16,
-        a64::SIMDSizeCode::S => 32,
-        a64::SIMDSizeCode::D => 64,
-        a64::SIMDSizeCode::Q => return None,
-    };
+    let bits = u64::from(element_bits(size)?);
     let start = u64::from(index) * bits;
     let slot = vlk_arch::arch::aarch64::V0 + 2 * number + (start / 64) as u16;
     Some((slot, start % 64, bits))
@@ -42,13 +48,34 @@ pub(super) fn lane_value((slot, shift, bits): (u16, u64, u64)) -> Expr {
     if bits == 64 {
         value
     } else {
-        Expr::bin(BinOp::And, value, Expr::constant((1 << bits) - 1))
+        Expr::bin(BinOp::And, value, Expr::constant(mask(bits as u32)))
     }
 }
 
-/// A vector register with an arrangement: its low slot, whether it fills
-/// all 128 bits, and its lane width. A 64-bit scalar is one 64-bit lane.
-pub(super) fn vector(operand: Operand) -> Option<(u16, bool, u8)> {
+/// A vector register with an arrangement.
+#[derive(Clone, Copy)]
+pub(super) struct Vector {
+    /// The slot of the low half.
+    pub(super) slot: u16,
+    /// Whether it fills all 128 bits.
+    pub(super) full: bool,
+    /// The width of a lane.
+    pub(super) bits: u8,
+}
+
+impl Vector {
+    pub(super) fn halves(self) -> (Expr, Expr) {
+        let high = if self.full {
+            Expr::reg(self.slot + 1, 64)
+        } else {
+            Expr::constant(0)
+        };
+        (Expr::reg(self.slot, 64), high)
+    }
+}
+
+/// A 64-bit scalar is one 64-bit lane.
+pub(super) fn vector(operand: Operand) -> Option<Vector> {
     let (size, number, element) = match operand {
         Operand::SIMDRegisterElements(size, number, element) => (size, number, element),
         Operand::SIMDRegister(a64::SIMDSizeCode::D, number) => {
@@ -56,27 +83,11 @@ pub(super) fn vector(operand: Operand) -> Option<(u16, bool, u8)> {
         }
         _ => return None,
     };
-    let bits = match element {
-        a64::SIMDSizeCode::B => 8,
-        a64::SIMDSizeCode::H => 16,
-        a64::SIMDSizeCode::S => 32,
-        a64::SIMDSizeCode::D => 64,
-        a64::SIMDSizeCode::Q => return None,
-    };
-    Some((
-        vlk_arch::arch::aarch64::V0 + 2 * number,
-        size == a64::SIMDSizeCode::Q,
-        bits,
-    ))
-}
-
-pub(super) fn halves((slot, full, _): (u16, bool, u8)) -> (Expr, Expr) {
-    let high = if full {
-        Expr::reg(slot + 1, 64)
-    } else {
-        Expr::constant(0)
-    };
-    (Expr::reg(slot, 64), high)
+    Some(Vector {
+        slot: vlk_arch::arch::aarch64::V0 + 2 * number,
+        full: size == a64::SIMDSizeCode::Q,
+        bits: element_bits(element)?,
+    })
 }
 
 /// The lane a vector immediate gives: shifted left, filling with zeros or,
@@ -88,19 +99,7 @@ pub(super) fn immediate_lane(operand: Operand, complement: bool, bits: u8) -> Op
         _ => return None,
     };
     let lane = if complement { !lane } else { lane };
-    Some(if bits == 64 {
-        lane
-    } else {
-        lane & ((1u64 << bits) - 1)
-    })
-}
-
-pub(super) fn shift_count(operand: Operand) -> Option<u64> {
-    match operand {
-        Operand::Immediate(count) => Some(u64::from(count)),
-        Operand::Imm16(count) => Some(u64::from(count)),
-        _ => None,
-    }
+    Some(lane & mask(bits.into()))
 }
 
 /// A vector source's halves: a register, zero for a compare with zero, or
@@ -111,37 +110,16 @@ pub(super) fn source_halves(operand: Operand) -> Option<(Expr, Expr)> {
         Operand::Immediate(0) | Operand::Imm64(0) | Operand::ImmediateDouble(0.0) => {
             Some((Expr::constant(0), Expr::constant(0)))
         }
-        Operand::SIMDRegisterElementsLane(_, number, element, lane) => {
-            let bits = match element {
-                a64::SIMDSizeCode::H => 16u64,
-                a64::SIMDSizeCode::S => 32,
-                a64::SIMDSizeCode::D => 64,
-                _ => return None,
-            };
-            let bit_offset = u64::from(lane) * bits;
-            let half = Expr::reg(
-                vlk_arch::arch::aarch64::V0 + 2 * number + (bit_offset / 64) as u16,
-                64,
+        Operand::SIMDRegisterElementsLane(..) => {
+            let source = lane(operand)?;
+            let copied = Expr::bin(
+                BinOp::Mul,
+                lane_value(source),
+                Expr::constant(replicated(1, source.2 as u8)),
             );
-            let within = bit_offset % 64;
-            let value = if bits == 64 {
-                half
-            } else {
-                Expr::bin(
-                    BinOp::And,
-                    Expr::bin(BinOp::Shr, half, Expr::constant(within)),
-                    Expr::constant((1u64 << bits) - 1),
-                )
-            };
-            let copied = Expr::bin(BinOp::Mul, value, Expr::constant(replicated(1, bits as u8)));
             Some((copied.clone(), copied))
         }
-        operand => {
-            let Some(vector_register) = vector(operand) else {
-                return None;
-            };
-            Some(halves(vector_register))
-        }
+        operand => Some(vector(operand)?.halves()),
     }
 }
 
@@ -167,7 +145,7 @@ pub(super) fn widened(
     (widen(false), widen(true))
 }
 
-pub(super) fn doubling_mul_high(a: Expr, b: Expr, bits: u8) -> Expr {
+pub(super) fn doubling_mul_high(a: Expr, b: Expr, bits: u8, rounded: bool) -> Expr {
     let wide = bits * 2;
     let a = widened(
         (a, Expr::constant(0)),
@@ -183,7 +161,11 @@ pub(super) fn doubling_mul_high(a: Expr, b: Expr, bits: u8) -> Expr {
     );
     let limit = Expr::constant(replicated((1u64 << (bits - 1)) - 1, wide));
     let product = |a, b| {
-        let multiplied = lanewise(LaneOp::Mul, wide, a, b);
+        let mut multiplied = lanewise(LaneOp::Mul, wide, a, b);
+        if rounded {
+            let half = Expr::constant(replicated(1 << (bits - 2), wide));
+            multiplied = lanewise(LaneOp::Add, wide, multiplied, half);
+        }
         // Shifting the undoubled product avoids a 64-bit overflow at MIN * MIN.
         let high = lane_shift(
             LaneOp::ShiftRightSigned,
@@ -229,7 +211,7 @@ pub(super) fn unzip(
 /// one, or for the second-half forms to the high half, keeping the low one.
 pub(super) fn write_narrow(
     lifter: &mut Lifter,
-    (slot, _, _): (u16, bool, u8),
+    Vector { slot, .. }: Vector,
     upper: bool,
     value: Expr,
 ) {

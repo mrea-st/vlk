@@ -2,8 +2,7 @@ use super::*;
 
 #[test]
 fn stack_parameters_require_the_same_object_at_every_caller() {
-    if Command::new("ld.lld").arg("--version").output().is_err() {
-        eprintln!("ld.lld unavailable; i386 processor comparison skipped");
+    if !common::tool_available("ld.lld", "i386 processor comparison") {
         return;
     }
     for scalar_caller in [false, true] {
@@ -79,8 +78,7 @@ fn stack_parameters_require_the_same_object_at_every_caller() {
 
 #[test]
 fn stack_words_and_call_results_match_original_c() {
-    if Command::new("ld.lld").arg("--version").output().is_err() {
-        eprintln!("ld.lld unavailable; i386 processor comparison skipped");
+    if !common::tool_available("ld.lld", "i386 processor comparison") {
         return;
     }
     let original = include_str!("word_pairs.c");
@@ -122,8 +120,7 @@ fn stack_words_and_call_results_match_original_c() {
         ("armv7a-linux-gnueabihf", "-mthumb", false, false),
     ] {
         if gcc {
-            if Command::new("gcc").arg("--version").output().is_err() {
-                eprintln!("GCC is unavailable; Clang still checks i386 word pairs.");
+            if !common::tool_available("gcc", "i386 word pairs") {
                 continue;
             }
             let scratch = scratch_dir("word-pairs-gcc-probe");
@@ -139,7 +136,7 @@ fn stack_words_and_call_results_match_original_c() {
                     bytes.starts_with(b"\x7fELF\x01\x01") && bytes.get(18..20) == Some(&[3, 0])
                 })
             {
-                eprintln!("GCC is unavailable; Clang still checks i386 word pairs.");
+                vlk_base::skip_test("i386 word pairs: the gcc on PATH builds no i386 code");
                 continue;
             }
         }

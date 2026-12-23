@@ -6,24 +6,12 @@ use flate2::read::GzDecoder;
 use super::{Database, Entry};
 use vlk_base::target::Isa;
 
+/// The signatures built into the program for one instruction set.
+///
 /// # Panics
 ///
 /// Panics if a database embedded at build time is invalid.
-#[must_use]
-pub fn bundled() -> &'static Database {
-    static DATABASE: OnceLock<Database> = OnceLock::new();
-    DATABASE.get_or_init(|| {
-        let mut database = Database::new(Vec::new());
-        for isa in [Isa::X86_64, Isa::AArch64, Isa::I386, Isa::Arm32] {
-            let part = for_isa(isa);
-            database.entries.extend_from_slice(&part.entries);
-            database.sources.extend_from_slice(&part.sources);
-        }
-        database
-    })
-}
-
-pub fn for_isa(isa: Isa) -> &'static Database {
+pub fn bundled(isa: Isa) -> &'static Database {
     static X86_64: OnceLock<Database> = OnceLock::new();
     static AARCH64: OnceLock<Database> = OnceLock::new();
     static I386: OnceLock<Database> = OnceLock::new();
@@ -115,8 +103,6 @@ fn decode(compressed_bytes: &[u8], isa: Isa) -> Database {
             calls,
             set,
             constants,
-            hash: String::new(),
-            tokens: Vec::new(),
         });
     }
     assert_eq!(
@@ -152,7 +138,12 @@ mod tests {
             entries.sort();
             entries
         };
-        assert_eq!(entries(bundled()), entries(&expected));
+        let mut compact: Vec<String> = [Isa::X86_64, Isa::AArch64, Isa::I386, Isa::Arm32]
+            .into_iter()
+            .flat_map(|isa| entries(bundled(isa)))
+            .collect();
+        compact.sort();
+        assert_eq!(compact, entries(&expected));
     }
 
     #[test]
@@ -160,7 +151,7 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(include_str!("../../../../tools/signatures/sets.json")).unwrap();
         for isa in [Isa::X86_64, Isa::AArch64, Isa::I386, Isa::Arm32] {
-            let database = for_isa(isa);
+            let database = bundled(isa);
             let arch = match isa {
                 Isa::X86_64 => "x86_64",
                 Isa::AArch64 => "aarch64",
@@ -195,7 +186,7 @@ mod tests {
                 }
             }
         }
-        assert!(for_isa(Isa::Unsupported).entries.is_empty());
+        assert!(bundled(Isa::Unsupported).entries.is_empty());
         assert!(
             include_bytes!("../../signatures/x86_64.bin.gz").len()
                 + include_bytes!("../../signatures/aarch64.bin.gz").len()

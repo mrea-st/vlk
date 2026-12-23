@@ -1,75 +1,36 @@
 use crate::common;
 
-use std::path::Path;
-use std::process::Command;
-
 use serde_json::{Value, json};
-use vlk::script::Engine;
 use vlk::service::Binary;
 
 const ARCHITECTURES: &[&str] = &["x86_64", "i386", "aarch64", "arm", "thumb", "aarch64_be"];
 
-fn cli(path: &Path, args: &[&str]) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg(args[0])
-        .arg(path)
-        .args(&args[1..])
-        .output()
-        .expect("the CLI runs");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("a JSON response")
-}
-
 fn script(code: &str) -> Value {
-    let result = Engine::new()
-        .expect("the script engine starts")
-        .run(code, None);
-    assert!(result.error.is_none(), "{:?}", result.error);
-    serde_json::from_str(&result.output).expect("a JSON script result")
+    serde_json::from_str(&common::script(code)).expect("a JSON script result")
 }
 
 #[test]
-fn cli_and_scripts_search_read_and_detect_on_each_architecture() {
+fn bytes_values_and_constants_are_found_on_each_architecture() {
     for arch in ARCHITECTURES {
         let path = common::root().join(format!("tests/data/byte_search/{arch}.elf"));
-        let prefix = format!("const b=vlk.open({path:?}); ");
-        let query = "b.search('48 8b ?? 24')";
-        let expected = cli(&path, &["--search", "48 8b ?? 24"]);
-        assert_eq!(expected["matches"].as_array().unwrap().len(), 1, "{arch}");
-        assert_eq!(script(&format!("{prefix}{query}")), expected, "{arch}");
-        let zeros = cli(
-            &path,
-            &[
-                "--read-memory",
-                "zero_values",
-                "--type",
-                "u32",
-                "--count",
-                "4",
-            ],
-        );
-        assert_eq!(zeros["values"], json!([0, 0, 0, 0]));
-        assert_eq!(
-            cli(&path, &["--search", "00 00", "--section", ".bss"])["matches"]
+        let open = format!("const b=vlk.open({path:?});");
+        let count = |search: &str| {
+            script(&format!("{open} b.search({search}).matches"))
                 .as_array()
                 .unwrap()
-                .len(),
-            15
+                .len()
+        };
+        assert_eq!(count("'48 8b ?? 24'"), 1, "{arch}");
+        assert_eq!(count("'00 00', {section: '.bss'}"), 15, "{arch}");
+        assert_eq!(
+            script(&format!(
+                "{open} [b.readMemory('zero_values','u32',{{count:4}}).values, \
+                 b.readMemory('large_integer','u64').values]"
+            )),
+            json!([[0, 0, 0, 0], ["0xfedcba9876543210"]]),
+            "{arch}"
         );
-        let binary = Binary::open(&path).unwrap();
-        let address = binary.find_address("large_integer").unwrap();
-        let address_text = vlk::addr::format(address);
-        let expected = cli(&path, &["--read-memory", &address_text, "--type", "u64"]);
-        assert_eq!(expected["values"], json!(["0xfedcba9876543210"]), "{arch}");
-        let query = "b.readMemory('large_integer','u64')";
-        assert_eq!(script(&format!("{prefix}{query}")), expected, "{arch}");
-        let expected = cli(&path, &["--detect-constants"]);
-        let query = "b.detectConstants()";
-        assert_eq!(script(&format!("{prefix}{query}")), expected, "{arch}");
+        let expected = script(&format!("{open} b.detectConstants()"));
         let matches = expected["matches"].as_array().unwrap();
         for name in [
             "aes_sbox",
@@ -92,12 +53,10 @@ fn cli_and_scripts_search_read_and_detect_on_each_architecture() {
                     "little"
                 }
             );
-            if *arch != "aarch64_be" {
-                assert!(
-                    !matched["functions"].as_array().unwrap().is_empty(),
-                    "{arch}: {matched}"
-                );
-            }
+            assert!(
+                !matched["functions"].as_array().unwrap().is_empty(),
+                "{arch}: {matched}"
+            );
         }
         if matches!(*arch, "x86_64" | "i386") {
             assert!(
@@ -136,9 +95,6 @@ fn text_integers_structs_arrays_and_global_names_are_visible() {
                 8
             }
         );
-        if *arch == "aarch64_be" {
-            continue;
-        } // Debug type loading currently supports little-endian images.
         let result = script(&format!("{prefix} b.readMemory('record','struct sample')"));
         assert_eq!(
             result["values"],
@@ -154,53 +110,27 @@ fn text_integers_structs_arrays_and_global_names_are_visible() {
 }
 
 #[test]
-fn ranges_and_failures_are_consistent_in_scripts_and_the_cli() {
+fn a_search_keeps_to_its_range_and_failures_leave_the_binary_usable() {
     let path = common::root().join("tests/data/byte_search/x86_64.elf");
     let binary = Binary::open(&path).unwrap();
     let address = binary.find_address("wildcard_bytes").unwrap();
     let start = vlk::addr::format(address);
     let end = vlk::addr::format(address + 4);
+    let short = vlk::addr::format(address + 3);
     let section = binary.image().section_at(address).unwrap().name.clone();
-    let expected = cli(
-        &path,
-        &[
-            "--search",
-            "48 8b ?? 24",
-            "--start",
-            &start,
-            "--end",
-            &end,
-            "--section",
-            &section,
-        ],
-    );
-    assert_eq!(expected["matches"].as_array().unwrap().len(), 1);
-    let prefix = format!("const b=vlk.open({path:?}); ");
+    let open = format!("const b=vlk.open({path:?});");
     assert_eq!(
         script(&format!(
-            "{prefix} b.search('48 8b ?? 24',{{start:{start:?},end:{end:?},section:{section:?}}})"
+            "{open} [{end:?}, {short:?}].map(end => \
+             b.search('48 8b ?? 24',{{start:{start:?},end,section:{section:?}}}).matches.length)"
         )),
-        expected
+        json!([1, 0])
     );
-    let code = format!(
-        "{prefix} const errors=[]; for(const run of [()=>b.search('xx'),()=>b.search('256',{{encoding:'integer',width:1}}),()=>b.readMemory('0xffffffffffffffff','u64'),()=>b.readMemory('record','missing'),()=>b.readMemory('record','u64',{{count:100000}})]) {{try{{run()}}catch(e){{errors.push(e.message)}}}} ({{errors,ok:b.readMemory('large_integer','u64').values}})"
-    );
-    let result = script(&code);
+    let result = script(&format!(
+        "{open} const errors=[]; for(const run of [()=>b.search('xx'),()=>b.search('256',{{encoding:'integer',width:1}}),()=>b.readMemory('0xffffffffffffffff','u64'),()=>b.readMemory('record','missing'),()=>b.readMemory('record','u64',{{count:100000}})]) {{try{{run()}}catch(e){{errors.push(e.message)}}}} ({{errors,ok:b.readMemory('large_integer','u64').values}})"
+    ));
     assert_eq!(result["errors"].as_array().unwrap().len(), 5);
     assert_eq!(result["ok"], json!(["0xfedcba9876543210"]));
-    for args in [
-        vec!["--search", "xx"],
-        vec!["--read-memory", "0xffffffffffffffff", "--type", "u64"],
-    ] {
-        let result = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg(args[0])
-            .arg(&path)
-            .args(&args[1..])
-            .output()
-            .unwrap();
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("memory query:"));
-    }
 }
 
 #[test]
@@ -214,81 +144,37 @@ fn detected_names_compile_and_preserve_every_table_element() {
         code.contains("static const uint8_t aes_sbox[256] = {"),
         "{code}"
     );
-    let directory = common::root().join("target/memory-recompile");
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = common::scratch("memory");
     let original = directory.join("original.o");
     let compiled = common::compiler::run(
-        Command::new("clang")
+        common::compiler::native()
             .args(["-O1", "-Dtable_byte=original_table_byte", "-c"])
             .arg(common::root().join("tests/cases/memory/values.c"))
             .arg("-o")
             .arg(&original),
         None,
     );
-    assert!(
-        compiled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&compiled.stderr)
+    assert!(compiled.status.success(), "{compiled:?}");
+    common::compiler::run_c_with(
+        "memory-table",
+        &[original.to_str().unwrap()],
+        &format!(
+            "{code}\nunsigned original_table_byte(unsigned);\nint main(void) {{ for(unsigned i=0;i<1024;i++) if(table_byte(i)!=original_table_byte(i)) return 1; return 0; }}\n"
+        ),
     );
-    let source = format!(
-        "{code}\nunsigned original_table_byte(unsigned);\nint main(void) {{ for(unsigned i=0;i<1024;i++) if(table_byte(i)!=original_table_byte(i)) return 1; return 0; }}\n"
-    );
-    let executable = directory.join("check");
-    let mut command = Command::new("clang");
-    command
-        .args([
-            "-std=c11",
-            "-Werror=implicit-function-declaration",
-            "-x",
-            "c",
-            "-",
-        ])
-        .arg("-x")
-        .arg("none")
-        .arg(&original)
-        .arg("-o")
-        .arg(&executable);
-    let compiled = common::compiler::run(&mut command, Some(&source));
-    assert!(
-        compiled.status.success(),
-        "{}\n{source}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
-    assert!(Command::new(executable).status().unwrap().success());
-}
-
-#[test]
-fn architecture_selection_is_available_to_memory_queries() {
-    let path = common::root().join("tests/universal/universal.o");
-    for arch in ["arm64", "x86_64"] {
-        let expected = cli(&path, &["--search", "??", "--arch", arch]);
-        assert!(!expected["matches"].as_array().unwrap().is_empty());
-        let code = format!("vlk.open({path:?},{{arch:{arch:?}}}).search('??')");
-        assert_eq!(script(&code), expected);
-    }
 }
 
 #[test]
 fn global_annotations_override_detected_table_names() {
     let path = common::root().join("tests/data/byte_search/aarch64.elf");
-    let project = common::root()
-        .join("target")
-        .join(format!("memory-project-{}.json", std::process::id()));
-    if project.exists() {
-        std::fs::remove_file(&project).unwrap();
-    }
+    let directory = common::scratch("memory-project");
+    let project = directory.join("project.json");
     let code = format!(
         "const b=vlk.open({path:?},{{project:{project:?}}}); const address=b.search('63 7c 77 7b').matches[0].addr; b.projectSet({{target:{{kind:'global',address}},name:'lookup_bytes'}}); b.getFunction('table_byte').decompile()"
     );
-    let outcome = Engine::new().unwrap().run(&code, None);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    assert!(
-        outcome.output.contains("lookup_bytes"),
-        "{}",
-        outcome.output
-    );
-    assert!(!outcome.output.contains("aes_sbox"), "{}", outcome.output);
-    std::fs::remove_file(project).unwrap();
+    let printed = common::script(&code);
+    assert!(printed.contains("lookup_bytes"), "{printed}");
+    assert!(!printed.contains("aes_sbox"), "{printed}");
 }
 
 #[test]
@@ -308,18 +194,11 @@ fn pe_virtual_tails_are_zero_without_reading_the_next_file_region() {
     let start = vlk::addr::format(section.address() + file_size - 2);
     let end = vlk::addr::format(section.address() + file_size + 2);
     let tail = vlk::addr::format(section.address() + file_size);
-    let read = cli(
-        &path,
-        &["--read-memory", &tail, "--type", "u32", "--count", "4"],
+    assert_eq!(
+        script(&format!(
+            "const b=vlk.open({path:?}); [b.readMemory({tail:?},'u32',{{count:4}}).values, \
+             b.search('00 00 00 00',{{start:{start:?},end:{end:?}}}).matches.length]"
+        )),
+        json!([[0, 0, 0, 0], 1])
     );
-    assert_eq!(read["values"], json!([0, 0, 0, 0]));
-    let pattern = cli(
-        &path,
-        &["--search", "00 00 00 00", "--start", &start, "--end", &end],
-    );
-    assert_eq!(pattern["matches"].as_array().unwrap().len(), 1);
-    let code = format!(
-        "const b=vlk.open({path:?}); ({{read:b.readMemory({tail:?},'u32',{{count:4}}),pattern:b.search('00 00 00 00',{{start:{start:?},end:{end:?}}})}})"
-    );
-    assert_eq!(script(&code), json!({"read":read,"pattern":pattern}));
 }

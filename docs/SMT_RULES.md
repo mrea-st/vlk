@@ -77,7 +77,7 @@ with UndefinedBehaviorSanitizer enabled and runs a masked sum, a negation, negat
 indexes, and quotient and remainder functions with a variable divisor.
 
 The main entry points are the `rewrite_tests` and `program` modules of `vlk-smt`, the
-`division::smt_tests` and `division::proof::smt_tests` modules, the SMT tests of the architecture
+`division::smt_tests` module, the SMT tests of the architecture
 lowering, and `compiled_assignments_and_return_conversions_are_equivalent`. All of them collect
 obligations in `Proofs`. An equality must be UNSAT. `Proofs::counterexample` states a deliberately
 wrong equality and requires SAT; it is a negative control showing that the check can fail, though
@@ -271,7 +271,7 @@ a time, the application is checked as a whole:
   arguments are not known reads every slot, which must agree on both sides, and writes them all,
   alike. Such a callee may read any slot at or above its stack pointer as a stack argument, or
   none, which the model cannot tell apart: an application that differs only in such a slot is
-  reported as not checked rather than not proved. Any other callee writes the slots below the original's stack pointer plus the bytes the
+  reported as unsure. Any other callee writes the slots below the original's stack pointer plus the bytes the
   convention lets it, alike on both sides: both make one call, and a pass describes the frame
   anew, as settling it does, without moving where the callee runs. A function with landing pads,
   or a call that may write any memory, keeps one memory.
@@ -426,9 +426,10 @@ a time, the application is checked as a whole:
 - An undefined value, such as a register a call leaves without a value, may be any value, chosen
   independently at each place. When both sides assign one alike at the same place, it has the same
   value on both sides. Where the rewritten side has an undefined value in place of an expression
-  of the original, the check accepts it only when that expression itself reads an undefined value
-  or a register a call left without a value, so dropping a value the function computes is not
-  proved.
+  of the original, the check accepts it only when that expression is itself an undefined value or
+  a register a call left without a value: one computed from them, such as the low bit of one, does
+  not reach every value. A register is without a value in a block only when every way there
+  leaves it so, the ways by which calls unwind into landing pads included.
 - No code may rely on an undefined value. Bits that may be undefined in the original are tracked
   per register. Where the function hands a value on, as a returned value, a call argument or a
   register a call reads, the rewritten value may differ in those bits; branches, addresses, stored
@@ -496,8 +497,8 @@ The whole-function check assumes the following:
   a declared call passes memory, and wherever control goes where the blocks do not say or a
   statement is unsupported. A callee then holds no address in the caller's frame besides its own
   stack pointer, and reaches only what the convention places past it. An application the check
-  does not prove, of a function whose frame only the passes' analysis finds private, is reported
-  as not checked.
+  refutes, of a function whose frame only the passes' analysis finds private, is reported
+  as unsure.
 - A callee of Go's register convention spills its register arguments to the caller's frame, so
   for a caller of another convention all its arguments count; between two functions of Go's
   register convention the spill area lies at the bottom of the caller's frame, where the caller
@@ -583,24 +584,50 @@ The whole-function check assumes the following:
 - The stack pointer starts aligned as the function's calling convention promises, or to 16 bytes
   at an x86-64 ELF executable's entry point. Go's conventions and the system-call conventions
   promise nothing.
-- A function's result is what its return type keeps: the low bits of an integer type, fewer when
-  every return reads one register at a narrower width, and nothing for `void`. The two sides are
-  compared at the bits both their return types keep, so a pass that narrows the return type takes
-  the bits it drops to be no part of the result.
+- No caller in the binary reads more of a result than the rewritten side returns, where its
+  return type drops bits that the check does not find to be those C extends the rest with, and no
+  declaration gives the type. Where the binary shows no caller that reads the result, the same is
+  assumed of the callers not seen, and counted apart.
+- A slot of the frame that a register is saved in and reloaded from is not written by a store
+  through an address the walk does not follow, nor by a callee.
+- A load that a pass adds or removes has no effect of its own, constant data is never written,
+  and a division by zero on x86 faults, so nothing after it is compared.
 
-For each pass, the run counts the proved applications whose check takes each of these facts of
-callees and callers: a callee summary's 32-bit result or missing result address, a register a
-call reads that holds scratch, a narrowed return type, and the bound on what a callee writes of
-the caller's frame.
+Each is a value of [`Assumption`](../crates/smt/src/smt/validate/product/assumption.rs), recorded
+where the check relies on it and kept with the proof. For each pass, the run counts the proved
+applications that take each.
+
+### What a return compares
+
+- The result, at the bits the rewritten side's return type keeps. A pass that narrows the type is
+  right without an assumption where the original's result is the narrower one extended as C extends
+  it, or where a declaration gives the type. Where a function in the binary reads more of
+  the result after a call, the application is refuted.
+- A function made `void` has no result to compare: a caller that reads one refutes it.
+- Each register the convention has the function keep, and the stack pointer, unless the function as
+  it was lifted gives it back as it entered: a walk follows each through moves, constant offsets,
+  a rounding of the stack pointer and slots of the frame. One the walk loses is compared too, and
+  a difference in it is reported as unsure.
+- Each further result register of the convention that a caller in the binary reads after a call.
+
+What the callers read is found in every function of the fixture as it was lifted, before any
+application is checked as a whole.
 
 ### What is not checked, and the results
 
 The run counts unchecked applications by reason: applications that add, remove or reorder blocks,
 or that add, remove or change the kind of statements other than assignments; calls that unwind
-outside the blocks; branches on flags, indirect branches and unsupported statements; and, where
-the check does not prove it, an undefined value in a statement other than an assignment.
+outside the blocks; and branches on flags, indirect branches and unsupported statements.
 
-The test fails when an application is not proved. The IR before and after each such application is
+A refutation the check may also give of a right rewrite is counted apart as unsure, with its
+reason: the frame is private by the passes' analysis alone, the original hands on an undefined
+value in a statement other than an assignment, a callee of unknown arguments may read the slot
+that differs, or the walk loses a register at a return.
+
+The test fails when an application is not proved, when a fixture does not open or a function of it
+does not decompile, and when a pass has more unsure, undecided or unchecked applications than
+`tests/validate_limits.tsv` records. A run over all shards sums `target/validate-open.tsv` for the
+last. The IR before and after each such application is
 saved under `target/validate/` as soon as it is checked. Each run also writes where the solver time
 went, one line per application checked as a whole, to `target/validate-profile.tsv`, and lists the
 statement checks that took five seconds or more in `target/validate-slow.tsv`. A profile line also

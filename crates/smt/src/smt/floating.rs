@@ -499,7 +499,8 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
         | Operation::FloatEqual(p)
         | Operation::FloatLess(p)
         | Operation::FloatLessEqual(p)
-        | Operation::FloatUnordered(p) => p,
+        | Operation::FloatUnordered(p)
+        | Operation::FloatExtreme { precision: p, .. } => p,
         Operation::IntToFloat { to, .. } => to,
         Operation::FloatConvert { from, .. } | Operation::FloatToInt { from, .. } => from,
         _ => return None,
@@ -532,6 +533,35 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
                 "({operator} {a} {})",
                 b.expect("binary float operation")
             )));
+        }
+        Operation::FloatExtreme {
+            larger, numbers, ..
+        } => {
+            let b = b.expect("binary float operation");
+            let width = u32::from(precision.bits());
+            let (first, second) = (low(raw, width), low(&args[1].term, width));
+            let nan = bits(&format!("(fp.add RNE {a} {b})"), precision);
+            let unordered = if numbers {
+                let quiet = match precision {
+                    Precision::Double => 51,
+                    Precision::Single => 22,
+                };
+                let lost = |value: &str, raw: &str| {
+                    format!("(and (fp.isNaN {value}) (= ((_ extract {quiet} {quiet}) {raw}) #b1))")
+                };
+                format!(
+                    "(ite (and {} (not (fp.isNaN {b}))) {second} (ite (and {} (not (fp.isNaN {a}))) {first} {nan}))",
+                    lost(&a, &first),
+                    lost(&b, &second)
+                )
+            } else {
+                nan
+            };
+            let zeros = if larger { "bvand" } else { "bvor" };
+            let chosen = if larger { "fp.gt" } else { "fp.lt" };
+            return Some(format!(
+                "(ite (or (fp.isNaN {a}) (fp.isNaN {b})) {unordered} (ite (fp.eq {a} {b}) ({zeros} {first} {second}) (ite ({chosen} {a} {b}) {first} {second})))"
+            ));
         }
         Operation::FloatUnordered(_) => {
             return Some(truth(format!(

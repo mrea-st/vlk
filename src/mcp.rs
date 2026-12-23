@@ -2,7 +2,6 @@
 #![deny(missing_docs)]
 
 use std::collections::VecDeque;
-use std::io::{BufRead, Write};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -94,40 +93,22 @@ pub const TOPICS: [(&str, &str); 6] = [
 
 /// Serves newline-delimited JSON-RPC requests on standard input and output.
 pub fn serve() -> Result<()> {
-    let engine = match Engine::new() {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let mut stdout = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let line = match line.map_err(Error::Stdio) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        if line.trim().is_empty() {
-            continue;
+    let engine = Engine::new()?;
+    crate::serve::answer_lines(|line| {
+        if line.trim_ascii().is_empty() {
+            return Ok(None);
         }
-        let response = match serde_json::from_str::<Value>(&line) {
+        let response = match serde_json::from_slice::<Value>(line) {
             Ok(request) => dispatch_request(&engine, &request),
             Err(_) => Some(reply(Value::Null, Err(PARSE_ERROR))),
         };
-        if let Some(response) = response {
-            if let Err(error) = writeln!(stdout, "{response}").map_err(Error::Stdio) {
-                return Err(error);
-            }
-            if let Err(error) = stdout.flush().map_err(Error::Stdio) {
-                return Err(error);
-            }
-        }
-    }
-    Ok(())
+        Ok(response.map(|response| response.to_string()))
+    })
 }
 
 /// Answers a request; notifications, which carry no id, get no reply.
 fn dispatch_request(engine: &Engine, request: &Value) -> Option<Value> {
-    let Some(value) = request.get("id") else {
-        return None;
-    };
+    let value = request.get("id")?;
     let id = value.clone();
     let result = match request.get("method").and_then(Value::as_str) {
         Some("initialize") => Ok(json!({

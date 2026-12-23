@@ -5,7 +5,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{ENTRY, Ssa};
 use vlk_ir::ir::semantics::{mask, operand_width, sign_extend, width};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, VALUE_BASE};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt, StmtKind, VALUE_BASE};
 use vlk_types::types::Precision;
 
 /// What is known of a 64-bit value: the bits known clear, the bits known
@@ -97,6 +97,25 @@ impl Fact {
             && value <= self.hi
             && value & self.zeros == 0
             && value & self.ones == self.ones
+    }
+
+    /// Whether `test` holds for every value the fact allows, asked in order up to the
+    /// first for which it does not.
+    pub fn all(self, mut test: impl FnMut(u64) -> bool) -> bool {
+        let mut value = self.lo;
+        loop {
+            // The next value that may be allowed changes the highest wrong bit.
+            let wrong = value & self.zeros | !value & self.ones;
+            let below = match wrong.checked_ilog2() {
+                Some(bit) => (1 << bit) - 1,
+                None if test(value) => 0,
+                None => return false,
+            };
+            match (value | below).checked_add(1) {
+                Some(next) if next <= self.hi => value = next,
+                _ => return true,
+            }
+        }
     }
 
     #[must_use]
@@ -641,21 +660,6 @@ pub fn refine(cond: Cond, lhs: Fact, rhs: Fact, bits: u32) -> Option<Fact> {
     }
 }
 
-pub(crate) fn swapped(cond: Cond) -> Option<Cond> {
-    Some(match cond {
-        Cond::Eq | Cond::Ne => cond,
-        Cond::Cc => Cond::Hi,
-        Cond::Hi => Cond::Cc,
-        Cond::Cs => Cond::Ls,
-        Cond::Ls => Cond::Cs,
-        Cond::Lt => Cond::Gt,
-        Cond::Gt => Cond::Lt,
-        Cond::Ge => Cond::Le,
-        Cond::Le => Cond::Ge,
-        Cond::Mi | Cond::Pl | Cond::Vs | Cond::Vc => return None,
-    })
-}
-
 /// A read of `bits` of a value known as `fact`, narrowed by a constraint on
 /// its low `low` bits.
 fn constrained(fact: Fact, bits: u32, low: u32, constraint: Fact) -> Option<Fact> {
@@ -793,11 +797,15 @@ impl<'a> Ranges<'a> {
             return Some(out);
         }
         match self.ssa.ir.blocks[from].stmts.last() {
-            Some(Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            Some(Stmt {
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        lhs,
+                        rhs,
+                        target,
+                        ..
+                    },
                 ..
             }) => {
                 let taken = self.starts.get(target) == Some(&to);
@@ -820,7 +828,7 @@ impl<'a> Ranges<'a> {
                 else {
                     return None;
                 };
-                if let Some(cond) = swapped(cond) {
+                if let Some(cond) = cond.swap() {
                     let Some(right) = refine(cond, b, a, bits) else {
                         return None;
                     };
@@ -831,10 +839,14 @@ impl<'a> Ranges<'a> {
                     };
                 }
             }
-            Some(Stmt::Switch {
-                index,
-                cases,
-                default,
+            Some(Stmt {
+                kind:
+                    StmtKind::Switch {
+                        index,
+                        cases,
+                        default,
+                        ..
+                    },
                 ..
             }) => {
                 if default.and_then(|default| self.starts.get(&default).copied()) == Some(to) {
@@ -1055,11 +1067,15 @@ impl<'a> Ranges<'a> {
     fn live_successors(&self, block: usize) -> Vec<usize> {
         let successors = &self.ssa.successors[block];
         match self.ssa.ir.blocks[block].stmts.last() {
-            Some(Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            Some(Stmt {
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        lhs,
+                        rhs,
+                        target,
+                        ..
+                    },
                 ..
             }) => {
                 let (Some(a), Some(b)) = (
@@ -1080,10 +1096,14 @@ impl<'a> Ranges<'a> {
                     .filter(|next| self.pads.contains(next) || Some(*next) != skipped)
                     .collect()
             }
-            Some(Stmt::Switch {
-                index,
-                cases,
-                default,
+            Some(Stmt {
+                kind:
+                    StmtKind::Switch {
+                        index,
+                        cases,
+                        default,
+                        ..
+                    },
                 ..
             }) => {
                 let Some(fact) = self.eval(index, block, MAX_GUARD_DEPTH) else {
@@ -1133,7 +1153,7 @@ impl<'a> Ranges<'a> {
                 }
             }
             for stmt in &ssa.ir.blocks[block].stmts {
-                if let Stmt::Assign { dest, value, .. } = stmt
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                     && let Some(fact) = self.eval(value, block, MAX_GUARD_DEPTH)
                 {
                     let fact = fact.truncate(u32::from(dest.width));
@@ -1173,7 +1193,7 @@ impl<'a> Ranges<'a> {
         let mut facts = vec![Some(Fact::TOP); ssa.origin.len()];
         let mut definitions = FxHashMap::default();
         for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Assign { dest, value, .. } = stmt {
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                 definitions.insert(dest.index, (value, u32::from(dest.width)));
             }
         }
@@ -1221,11 +1241,17 @@ impl<'a> Ranges<'a> {
             }
             let mut values = Vec::new();
             match ssa.ir.blocks[from].stmts.last() {
-                Some(Stmt::Brif { lhs, rhs, .. }) => {
+                Some(Stmt {
+                    kind: StmtKind::Brif { lhs, rhs, .. },
+                    ..
+                }) => {
                     ranges.collect_constraint_values(lhs, MAX_DEFINITION_DEPTH, &mut values);
                     ranges.collect_constraint_values(rhs, MAX_DEFINITION_DEPTH, &mut values);
                 }
-                Some(Stmt::Switch { index, .. }) => {
+                Some(Stmt {
+                    kind: StmtKind::Switch { index, .. },
+                    ..
+                }) => {
                     ranges.collect_constraint_values(index, MAX_DEFINITION_DEPTH, &mut values);
                 }
                 _ => {}
@@ -1259,11 +1285,8 @@ impl<'a> Ranges<'a> {
 }
 
 fn covered(fact: Fact, cases: &[(i64, u64)]) -> bool {
-    if fact.hi - fact.lo >= 4096 {
-        return false;
-    }
     let values: FxHashSet<u64> = cases.iter().map(|(case, _)| *case as u64).collect();
-    (fact.lo..=fact.hi).all(|value| !fact.contains(value) || values.contains(&value))
+    fact.all(|value| values.contains(&value))
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -1278,7 +1301,7 @@ pub struct Changes {
 }
 
 impl Changes {
-    fn any(self) -> bool {
+    pub(super) fn any(self) -> bool {
         self != Changes::default()
     }
 }
@@ -1340,7 +1363,10 @@ fn drop_unreachable(ir: &mut FunctionIr) {
     if ir.blocks.iter().any(|block| {
         matches!(
             block.stmts.last(),
-            Some(Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. })
+            Some(Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            })
         )
     }) {
         return;
@@ -1371,7 +1397,10 @@ fn drop_unreachable(ir: &mut FunctionIr) {
 
 fn rewrite_stmt(stmt: &mut Stmt, ranges: &Ranges, block: usize, changes: &mut Changes) {
     match stmt {
-        Stmt::Brif { cond, lhs, rhs, .. } => {
+        Stmt {
+            kind: StmtKind::Brif { cond, lhs, rhs, .. },
+            ..
+        } => {
             rewrite_compared(lhs, rhs, ranges, block, changes);
             // A value that is one or zero is above zero when it is not
             // zero: the outcome of a comparison, tested as a signed number.
@@ -1389,7 +1418,14 @@ fn rewrite_stmt(stmt: &mut Stmt, ranges: &Ranges, block: usize, changes: &mut Ch
                 changes.comparisons += 1;
             }
         }
-        Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => {
+        Stmt {
+            kind: StmtKind::Assign { value, .. },
+            ..
+        }
+        | Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        } => {
             rewrite_value(value, ranges, block, changes);
         }
         other => {
@@ -1478,11 +1514,15 @@ fn terminate(
     changes: &mut Changes,
 ) {
     match stmts.last_mut() {
-        Some(Stmt::Brif {
-            cond,
-            lhs,
-            rhs,
-            target,
+        Some(Stmt {
+            kind:
+                StmtKind::Brif {
+                    cond,
+                    lhs,
+                    rhs,
+                    target,
+                    ..
+                },
             ..
         }) => {
             let (Some(a), Some(b)) = (
@@ -1500,17 +1540,21 @@ fn terminate(
             }
             let at = stmts.pop().and_then(|stmt| stmt.origin());
             if taken && Some(target) != next {
-                stmts.push(Stmt::Br {
-                    target: Some(target),
+                stmts.push(Stmt {
                     at,
+                    kind: StmtKind::Br { target },
                 });
             }
             changes.branches += 1;
         }
-        Some(Stmt::Switch {
-            index,
-            cases,
-            default,
+        Some(Stmt {
+            kind:
+                StmtKind::Switch {
+                    index,
+                    cases,
+                    default,
+                    ..
+                },
             ..
         }) => {
             let Some(fact) = ranges.eval(index, block, MAX_GUARD_DEPTH) else {
@@ -1545,9 +1589,9 @@ fn terminate(
             if let [target] = targets[..] {
                 let at = stmts.pop().and_then(|stmt| stmt.origin());
                 if Some(target) != next {
-                    stmts.push(Stmt::Br {
-                        target: Some(target),
+                    stmts.push(Stmt {
                         at,
+                        kind: StmtKind::Br { target },
                     });
                 }
             } else {

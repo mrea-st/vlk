@@ -1,7 +1,8 @@
 use vlk_base::target::Isa;
 use vlk_types::types::{CallKind, Convention};
 
-use super::{Arguments, Runner, Stop, address, error};
+use super::{Runner, Stop, error};
+use crate::eval::library::streams::{formatted, print_text, scanned, store_text};
 
 impl Runner<'_> {
     pub(in crate::eval::emulation) fn windows_ucrt_io(
@@ -17,77 +18,43 @@ impl Runner<'_> {
             return Err(error(format!("{name}: unsupported options 0x{options:x}")));
         }
         let format_index = if output || scan { 2 } else { 1 };
+        let (format, list) = (values[format_index], values[format_index + 2]);
         if values[format_index + 1] != 0 {
             return Err(error(format!("{name}: explicit locales are unsupported")));
         }
-        let convention = if self.program.image.isa == Isa::I386 {
+        let convention = if self.program.image().isa == Isa::I386 {
             Convention::Cdecl
         } else {
             Convention::Win64
         };
-        let mut args = Arguments::new(convention, CallKind::Invoke);
-        if let Err(error) = args.set_list(self, values[format_index + 2]) {
-            return Err(error);
-        }
-        let format = match self.bytes_at(values[format_index], None) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
+        let unlimited = if self.program.image().isa == Isa::I386 {
+            u64::from(u32::MAX)
+        } else {
+            u64::MAX
         };
+        let mut domain = self.domain(convention, CallKind::Invoke);
         if scan {
-            let unlimited = if self.program.image.isa == Isa::I386 {
-                u64::from(u32::MAX)
-            } else {
-                u64::MAX
-            };
             if values[1] != unlimited {
                 return Err(error(format!("{name}: bounded input is unsupported")));
             }
-            let input = match self.bytes_at(values[0], None) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            return self
-                .scan_input(&format, &input, &mut args)
-                .map(|(count, _)| count);
+            return scanned(&mut domain, values[0], format, list);
         }
-        let bytes = match self.format_output(&format, &mut args) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let text = formatted(&mut domain, format, list)?;
         if !output {
-            let stream = match self.stream(values[0], /* input */ false) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if let Err(error) = self.windows_crt_write(stream, &bytes) {
-                return Err(error);
-            }
-            return Ok(bytes.len() as u64);
+            return print_text(&mut domain, values[0], text);
         }
         let capacity = values[1];
         if capacity == 0 && options & 2 != 0 {
-            return Ok(bytes.len() as u64);
+            return Ok(text.len() as u64);
         }
         if capacity == 0 || values[0] == 0 {
             return Err(error(format!("{name}: invalid output buffer")));
         }
-        let truncated = bytes.len() as u64 >= capacity;
-        if truncated && options & 2 == 0 {
+        if text.len() as u64 >= capacity && options & 2 == 0 {
             return Err(error(format!(
                 "{name}: truncation without standard snprintf options is unsupported"
             )));
         }
-        let count = (bytes.len() as u64).min(capacity - 1) as usize;
-        if let Err(error) = self.store_bytes(values[0], &bytes[..count]) {
-            return Err(error);
-        }
-        let terminator_address = match address(values[0], count) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        if let Err(error) = self.store_bytes(terminator_address, &[0]) {
-            return Err(error);
-        }
-        Ok(bytes.len() as u64)
+        store_text(&mut domain, values[0], capacity, text)
     }
 }

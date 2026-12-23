@@ -4,7 +4,7 @@ use super::{Facts, Known, Rules, apply, entries};
 use crate::lift::calls::bare;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::CallKind;
 
@@ -29,11 +29,7 @@ fn rules() -> Rules {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn slot(offset: u64) -> Expr {
@@ -41,12 +37,7 @@ fn slot(offset: u64) -> Expr {
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
-    Stmt::Store {
-        addr,
-        value,
-        width: 4,
-        at: None,
-    }
+    Stmt::store(addr, value, 4)
 }
 
 fn load(addr: Expr) -> Expr {
@@ -68,8 +59,8 @@ fn follow(stmts: &[Stmt]) -> Facts {
 
 #[test]
 fn straight_line_code_keeps_the_values_it_can_prove() {
-    let image = image();
-    let call = || bare(CallKind::Invoke, &image, Some(0x2000));
+    let program = vlk_program::program::Program::new(image());
+    let call = || bare(CallKind::Invoke, &program, Some(0x2000));
     for (name, stmts, expected) in [
         (
             "an assignment makes its register known or unknown",
@@ -183,20 +174,19 @@ fn block(start: u64, stmts: Vec<Stmt>) -> Block {
 }
 
 fn branch(register: u16, target: u64) -> Stmt {
-    Stmt::Brif {
-        cond: Cond::Eq,
-        lhs: Expr::reg(register, 64),
-        rhs: Expr::Const(0),
-        target,
+    Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: Expr::reg(register, 64),
+            rhs: Expr::Const(0),
+            target,
+        },
     }
 }
 
 fn jump(target: u64) -> Stmt {
-    Stmt::Br {
-        target: Some(target),
-        at: None,
-    }
+    Stmt::branch(target)
 }
 
 #[test]
@@ -261,16 +251,17 @@ fn a_fixed_register_is_known_in_every_block() {
 
 #[test]
 fn a_word_the_first_block_stores_stays_where_nothing_can_change_it() {
-    let (image, rules) = (image(), rules());
+    let (program, rules) = (vlk_program::program::Program::new(image()), rules());
+    let image = program.image();
     let first = vec![
         store(slot(16), Expr::Const(7)),
         store(slot(20), Expr::Const(8)),
     ];
     let read = |blocks: &[Block]| {
-        let begins = entries(&image, blocks, &FxHashSet::from_iter([0x1020]), &rules);
+        let begins = entries(image, blocks, &FxHashSet::from_iter([0x1020]), &rules);
         let mut known = begins.get(&0x1020).cloned().unwrap_or_default();
-        apply(&mut known, &assign(1, load(slot(16))), &image, &rules);
-        apply(&mut known, &assign(2, load(slot(20))), &image, &rules);
+        apply(&mut known, &assign(1, load(slot(16))), image, &rules);
+        apply(&mut known, &assign(2, load(slot(20))), image, &rules);
         (
             known.registers.get(&1).copied(),
             known.registers.get(&2).copied(),
@@ -291,7 +282,7 @@ fn a_word_the_first_block_stores_stays_where_nothing_can_change_it() {
         0..0,
         [
             assign(2, slot(20)),
-            bare(CallKind::Invoke, &image, Some(0x2000)),
+            bare(CallKind::Invoke, &program, Some(0x2000)),
         ],
     );
     assert_eq!(read(&taken), (Some(7), None));

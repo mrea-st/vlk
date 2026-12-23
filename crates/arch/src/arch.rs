@@ -13,8 +13,11 @@ pub mod x86 {
     }
 
     pub const RAX: u16 = 0;
+    pub const RCX: u16 = 1;
     pub const RDX: u16 = 2;
+    pub const RBX: u16 = 3;
     pub const RSP: u16 = 4;
+    pub const RBP: u16 = 5;
     pub const FS_BASE: u16 = 16;
     pub const GS_BASE: u16 = 17;
     /// The low 64 bits of xmm0; each xmm register is a pair of slots, low
@@ -292,8 +295,11 @@ pub mod wasm {
     //! of the module, follows them. A function's locals, and past them its
     //! operand stack, are registers of their own, past every slot a register
     //! set holds: no call reaches them.
-    pub const TRANSFER: u16 = 32;
-    pub const SP: u16 = 32;
+
+    /// How many parameters or results a function may have: as many slots as
+    /// a register set holds beside the stack pointer.
+    pub const TRANSFER: u16 = 383;
+    pub const SP: u16 = TRANSFER;
     pub const LOCAL0: u16 = 0x200;
     /// The first register past those a function may name.
     pub const LOCAL_END: u16 = 0x1000;
@@ -333,7 +339,7 @@ pub fn machine_registers() -> std::ops::Range<u16> {
 /// the ymm ones, zmm16 to zmm31 and the mask registers), or past every slot
 /// `isa` has otherwise. A function pays for them only once it names them.
 #[must_use]
-pub fn avx512_slot(isa: Isa, register: u16) -> bool {
+pub fn rarely_named_slot(isa: Isa, register: u16) -> bool {
     match isa {
         Isa::X86_64 => (x86::ZMM_UPPER..x86::ST0).contains(&register),
         Isa::PowerPc | Isa::PowerPc64 => register >= powerpc::SLOTS,

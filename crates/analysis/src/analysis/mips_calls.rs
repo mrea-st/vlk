@@ -3,25 +3,25 @@ use rustc_hash::FxHashSet;
 /// Compiled code reads an argument or temporary register after a call only where the
 /// compiler knows the callee keeps it, which the callee's summary may not show.
 pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) {
-    use vlk_ir::ir::Stmt;
+    use vlk_ir::ir::{Call, Stmt, StmtKind};
     use vlk_types::types::{CallKind, Convention, Registers};
     // The argument and temporary registers, and at.
     let candidates: Registers = (2..=15).chain([24]).collect();
     let unknown = |stmt: &Stmt| {
         matches!(
-            stmt,
-            Stmt::Call {
+            &stmt.kind,
+            StmtKind::Call(Call {
                 kind: CallKind::Invoke,
                 convention: Convention::O32 | Convention::N64,
                 ..
-            }
+            })
         )
     };
     if !blocks.iter().flat_map(|block| &block.stmts).any(unknown) {
         return;
     }
     let reads = |stmt: &Stmt| -> Registers {
-        if matches!(stmt, Stmt::Call { .. } | Stmt::Ret { .. }) {
+        if matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Ret { .. }) {
             return Registers::default();
         }
         let mut read = FxHashSet::default();
@@ -38,7 +38,7 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
             .filter(|register| candidates.contains(*register))
             .collect()
     };
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
     // A call that keeps a register lets a read after it reach the calls
     // before it: once more for each call found to keep one.
     while {
@@ -57,27 +57,28 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
                 )
             })
             .collect();
-        let entering = vlk_ir::ir::cfg::backward(
-            &successors,
-            &Registers::default(),
-            |leaving, entry| *leaving = leaving.union(*entry),
-            |index, live| *live = reading[index].union(live.difference(writing[index])),
-        );
+        let leaving = |index: usize, entering: &[Registers]| {
+            cfg.successors[index]
+                .iter()
+                .fold(Registers::default(), |all, next| all.union(entering[*next]))
+        };
+        let entering =
+            vlk_ir::ir::cfg::backward(&cfg, &Registers::default(), |index, entering, live| {
+                *live = reading[index].union(leaving(index, entering).difference(writing[index]));
+            });
         let mut found = false;
         for (index, block) in blocks.iter_mut().enumerate() {
-            let mut live = successors[index]
-                .iter()
-                .fold(Registers::default(), |all, next| all.union(entering[*next]));
+            let mut live = leaving(index, &entering);
             for stmt in block.stmts.iter_mut().rev() {
                 // What the statement does as it was, before a change here.
                 let (written, read) = (writes(stmt), reads(stmt));
                 if unknown(stmt)
                     && !live.is_empty()
-                    && let Stmt::Call {
+                    && let StmtKind::Call(Call {
                         convention,
                         clobbers,
                         ..
-                    } = stmt
+                    }) = &mut stmt.kind
                 {
                     let changed: Registers =
                         convention.clobbered_by(*clobbers).into_iter().collect();

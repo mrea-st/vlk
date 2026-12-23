@@ -1,15 +1,19 @@
 //! The command line's script runner (`--run`), the MCP server and the script
 //! server (`--serve`) each wrap one script engine. For scripts that give each
 //! kind of value, each interface gives what the engine gives; each MCP tool
-//! that runs an analysis gives what the script it stands for gives. The
-//! features are tested through the engine or the service, and the framing
-//! (ids, errors, paging, limits) in mcp.rs and serve.rs.
+//! and each operation of the command line that runs an analysis gives what
+//! the script it stands for gives, with every option it takes. The features
+//! are tested through the engine or the service, what the command line prints
+//! for people in command_line.rs, and the framing (ids, errors, paging,
+//! limits) in mcp.rs and serve.rs.
 
 use crate::common;
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
+use common::{command_line, mcp, tool_call, tool_text};
 use serde_json::{Value, json};
 use vlk::script::Engine;
 
@@ -41,46 +45,6 @@ fn scripts() -> Vec<String> {
 /// that the engine, run without a limit, finishes.
 const TIMEOUT_MS: u64 = 120_000;
 
-fn mcp(requests: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("the MCP server starts");
-    let mut input = child.stdin.take().expect("piped input");
-    for request in requests {
-        writeln!(input, "{request}").expect("the request is written");
-    }
-    drop(input);
-    let output = child.wait_with_output().expect("the MCP server exits");
-    assert!(output.status.success(), "{output:?}");
-    let responses: Vec<Value> = String::from_utf8(output.stdout)
-        .expect("UTF-8 responses")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("a JSON-RPC response"))
-        .collect();
-    let ids = |messages: &[Value]| -> Vec<Value> {
-        messages
-            .iter()
-            .map(|message| message["id"].clone())
-            .collect()
-    };
-    assert_eq!(ids(&responses), ids(requests));
-    responses
-}
-
-fn tool(id: usize, name: &str, arguments: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": {"name": name, "arguments": arguments}})
-}
-
-fn text(response: &Value) -> &str {
-    response["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_else(|| panic!("a text result: {response}"))
-}
-
 /// What the engine prints for a value the script server returns as JSON:
 /// text as it is, anything else as JSON.
 fn printed(value: &Value) -> String {
@@ -102,12 +66,11 @@ fn every_interface_gives_what_the_engine_gives() {
         .collect();
     assert_eq!(errors.len(), 1, "{errors:?}");
 
-    let scratch = common::root().join("target/interfaces");
-    std::fs::create_dir_all(&scratch).expect("the scratch directory");
+    let scratch = common::scratch("interfaces");
     for (index, (code, outcome)) in scripts.iter().zip(&outcomes).enumerate() {
         let script = scratch.join(format!("{index}.js"));
         std::fs::write(&script, code).expect("the script is written");
-        let run = Command::new(env!("CARGO_BIN_EXE_vlk"))
+        let run = command_line()
             .arg("--run")
             .arg(&script)
             .output()
@@ -136,10 +99,10 @@ fn every_interface_gives_what_the_engine_gives() {
         .iter()
         .enumerate()
         .map(|(id, code)| {
-            tool(
+            tool_call(
                 id,
                 "vlk_run_script",
-                json!({"code": code, "timeout_ms": TIMEOUT_MS}),
+                &json!({"code": code, "timeout_ms": TIMEOUT_MS}),
             )
         })
         .collect();
@@ -149,7 +112,7 @@ fn every_interface_gives_what_the_engine_gives() {
             Some(error) if outcome.output.is_empty() => format!("error: {error}"),
             Some(error) => format!("{}\nerror: {error}", outcome.output),
         };
-        assert_eq!(text(response), expected, "MCP {code}");
+        assert_eq!(tool_text(response), expected, "MCP {code}");
         assert_eq!(
             response["result"]["isError"],
             outcome.error.is_some(),
@@ -157,7 +120,7 @@ fn every_interface_gives_what_the_engine_gives() {
         );
     }
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
+    let mut child = command_line()
         .arg("--serve")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -199,6 +162,101 @@ fn every_interface_gives_what_the_engine_gives() {
     assert!(child.wait().expect("the server exits").success());
 }
 
+/// Every option of a search but `returns` and `find`, one of which each kind
+/// of search needs.
+fn search_options() -> Value {
+    json!({
+        "antiAnalysis": {"debuggerPresent": true, "ptraceTracemeSucceeds": false,
+            "parentProcessId": 7, "dumpable": false},
+        "tlsBase": "0x20000000",
+        "time": 42,
+        "canary": "0x1234",
+        "stdinDescriptors": [3],
+        "files": {"input": [65]},
+        "stdin": 1,
+        "arguments": [0],
+        "argumentValues": [1, 3],
+        "argv": [1],
+        "registerValues": {"9": 5},
+        "memory": [{"address": "0x30000000", "size": 2}],
+        "stepLimit": 1000,
+        "pathLimit": 16,
+        "addressLimit": 4,
+    })
+}
+
+/// Every option of an emulation, for a function that takes two integers.
+fn emulation_options() -> Value {
+    json!({
+        "tlsBase": "0x20000000",
+        "time": 42,
+        "canary": "0x1234",
+        "stdin": {"text": "in"},
+        "socketPeer": {"hex": "00ff"},
+        "stdinDescriptors": [3],
+        "files": {"input": [65]},
+        "windows": {"commandLine": "tool x", "imagePath": "C:\\tool.exe",
+            "environment": {"KEY": "value"},
+            "registry": {"HKLM\\Software": {"Name": {"type": 1, "bytes": [65, 0]}}}},
+        "argv": ["tool", "x"],
+        "reads": [{"address": "0x30000000", "length": 4, "format": "integers", "width": 2}],
+        "end": ["0x7fff0000"],
+        "registers": {"x9": 5},
+        "arguments": ["0x30000000"],
+        "memory": [{"address": "0x30000000", "bytes": [1, 0, 0, 0, 2, 0, 0, 0]},
+            {"address": "0x30000010", "value": 7, "width": 4}],
+        "stepLimit": 1000,
+        "timeLimitMs": 60000,
+        "trace": true,
+        "callReturns": {"puts": 1},
+        "skipCalls": true,
+        "antiAnalysis": {"debuggerPresent": true, "ptraceTracemeSucceeds": false,
+            "parentProcessId": 7, "dumpable": false, "preload": null,
+            "clockTicksPerInstruction": 2, "tracerProcessId": 9},
+    })
+}
+
+/// Fields the declaration of an options object names at its top level.
+fn declared_options(topic: &str, interface: &str) -> BTreeSet<String> {
+    let text = std::fs::read_to_string(common::root().join("src/script/api").join(topic))
+        .expect("the declarations");
+    let body = text
+        .split_once(&format!("interface {interface} {{\n"))
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .expect("the interface")
+        .0;
+    body.lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| line.starts_with(|first: char| first.is_ascii_alphabetic()))
+        .filter_map(|line| Some(line.split_once("?:")?.0.to_owned()))
+        .collect()
+}
+
+#[test]
+fn the_option_objects_here_name_every_declared_option() {
+    let names = |options: &Value| -> BTreeSet<String> {
+        options
+            .as_object()
+            .expect("options")
+            .keys()
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        names(&emulation_options()),
+        declared_options("emulation.d.ts", "EmulationOptions")
+    );
+    let mut search = names(&search_options());
+    // `registers` chooses symbolic registers, which `arguments` excludes.
+    search.extend(["find", "avoid", "returns", "registers"].map(str::to_owned));
+    assert_eq!(search, declared_options("symbolic.d.ts", "SymbolicOptions"));
+}
+
+fn with(mut options: Value, name: &str, value: Value) -> Value {
+    options[name] = value;
+    options
+}
+
 /// Each MCP tool that runs an analysis gives what the script call it stands
 /// for gives, and is an error when the script's result says the analysis did
 /// not get what it was asked for.
@@ -206,67 +264,369 @@ fn every_interface_gives_what_the_engine_gives() {
 fn analysis_tools_give_what_their_scripts_give() {
     let engine = Engine::new().expect("a script engine");
     let arm64 = common::fixtures_dir().join("arm64.o");
+    let universal = common::root().join("tests/universal/universal.o");
     let classes = common::fixtures_dir().join("cpp/rtti.stripped.elf");
+    let emulation = emulation_options();
     let mut rows = vec![
         (
-            tool(0, "vlk_classes", json!({"path": classes})),
+            "vlk_classes",
+            json!({"path": classes}),
             format!("vlk.open({classes:?}).classes()"),
         ),
         (
-            tool(
-                1,
-                "vlk_emulate",
-                json!({"path": arm64, "start": "pair_sum", "options": {"arguments": [3, 4]}}),
-            ),
-            format!("vlk.open({arm64:?}).emulate('pair_sum', {{arguments: [3, 4]}})"),
+            "vlk_emulate",
+            json!({"path": arm64, "start": "pair_sum", "options": emulation}),
+            format!("vlk.open({arm64:?}).emulate('pair_sum', {emulation})"),
         ),
         (
-            tool(
-                2,
-                "vlk_emulate",
-                json!({"path": arm64, "start": "pair_sum", "options": {"stepLimit": 1}}),
-            ),
+            "vlk_emulate",
+            json!({"path": arm64, "start": "pair_sum", "options": {"stepLimit": 1}}),
             format!("vlk.open({arm64:?}).emulate('pair_sum', {{stepLimit: 1}})"),
+        ),
+        (
+            "vlk_emulate",
+            json!({"path": universal, "arch": "x86_64", "start": "_sum3",
+                "options": {"arguments": [1, 2, 3]}}),
+            format!(
+                "vlk.open({universal:?}, {{arch: 'x86_64'}}).emulate('_sum3', {{arguments: [1, 2, 3]}})"
+            ),
         ),
     ];
     if common::solver_available("the symbolic MCP tools") {
-        let search = json!({"arguments": [0], "returns": {"eq": 7}});
-        let feasibility = json!({"arguments": [0]});
-        for (index, (name, method, options)) in [
-            ("vlk_explore", "explore", &search),
-            ("vlk_solve", "solve", &search),
-            ("vlk_branch_feasibility", "branchFeasibility", &feasibility),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (name, method, options) in [
+            (
+                "vlk_solve",
+                "solve",
+                with(search_options(), "returns", json!({"eq": 6})),
+            ),
+            (
+                "vlk_explore",
+                "explore",
+                with(search_options(), "find", json!(["0x8"])),
+            ),
+            (
+                "vlk_branch_feasibility",
+                "branchFeasibility",
+                json!({"arguments": [0]}),
+            ),
+        ] {
             rows.push((
-                tool(
-                    3 + index,
-                    name,
-                    json!({"path": arm64, "start": "pair_sum", "options": options}),
-                ),
-                format!("vlk.open({arm64:?}).{method}('pair_sum', {options})"),
+                name,
+                json!({"path": arm64, "start": "sum3", "options": options}),
+                format!("vlk.open({arm64:?}).{method}('sum3', {options})"),
             ));
         }
     }
-    let requests: Vec<Value> = rows.iter().map(|(request, _)| request.clone()).collect();
-    for (response, (request, code)) in mcp(&requests).iter().zip(&rows) {
+    let listed = &mcp(&[json!({"jsonrpc": "2.0", "id": 0, "method": "tools/list"})])[0];
+    for tool in listed["result"]["tools"].as_array().expect("the tools") {
+        let name = tool["name"].as_str().expect("a tool's name");
+        assert!(
+            ["vlk_run_script", "vlk_next_page", "vlk_read_api"].contains(&name)
+                || name.starts_with("vlk_") && rows.iter().any(|(row, ..)| *row == name)
+                || !common::tool_on_path("z3") && !common::tool_on_path("bitwuzla"),
+            "{name} has no row here"
+        );
+    }
+    let requests: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(id, (name, arguments, _))| tool_call(id, name, arguments))
+        .collect();
+    for (response, (name, arguments, code)) in mcp(&requests).iter().zip(&rows) {
         let outcome = engine.run(code, None);
         assert!(outcome.error.is_none(), "{code}: {:?}", outcome.error);
-        assert_eq!(text(response), outcome.output, "{request}");
+        assert_eq!(tool_text(response), outcome.output, "{name} {arguments}");
         // A search is an error when it found nothing, an emulation when it
         // stopped before the function finished; a feasibility report and
         // the other tools only when the script fails.
         let report = serde_json::from_str::<Value>(&outcome.output).unwrap_or_default();
-        let failed = match request["params"]["name"].as_str() {
-            Some("vlk_explore" | "vlk_solve") => report["found"] != true,
-            Some("vlk_emulate") => !matches!(
+        let failed = match *name {
+            "vlk_explore" | "vlk_solve" => report["found"] != true,
+            "vlk_emulate" => !matches!(
                 report["reason"].as_str(),
                 Some("return" | "end address" | "exit")
             ),
             _ => false,
         };
-        assert_eq!(response["result"]["isError"], failed, "{request}");
+        assert_eq!(response["result"]["isError"], failed, "{name} {arguments}");
+    }
+}
+
+/// Operations of the command line that no row here compares with a script:
+/// those that run or describe an interface, and those that print for people
+/// or write a file, which command_line.rs and project.rs test.
+const WITHOUT_ROWS: [&str; 17] = [
+    "api-docs",
+    "annotate",
+    "annotation",
+    "annotations",
+    "build-signatures",
+    "export-project",
+    "identify",
+    "import-project",
+    "ir",
+    "mcp",
+    "mcp-install",
+    "origins",
+    "run",
+    "sections",
+    "serve",
+    "unannotate",
+    "decompile",
+];
+
+/// Each operation of the command line that prints JSON gives what the script
+/// call it stands for gives, with each option it takes.
+#[test]
+fn operations_give_what_their_scripts_give() {
+    let engine = Engine::new().expect("a script engine");
+    let fixtures = common::fixtures_dir();
+    let file = |name: &str| fixtures.join(name).display().to_string();
+    let (arm64, calls, alternate) = (file("arm64.o"), file("tail_calls.o"), file("alt.o"));
+    let strings = file("strings.o");
+    let classes = file("cpp/rtti.stripped.elf");
+    let bytes = common::root()
+        .join("tests/data/byte_search/x86_64.elf")
+        .display()
+        .to_string();
+    let universal = common::root()
+        .join("tests/universal/universal.o")
+        .display()
+        .to_string();
+    let emulation = emulation_options().to_string();
+    let solve = with(search_options(), "returns", json!({"eq": 6}));
+    let explore = with(search_options(), "find", json!(["0x8"]));
+    let (solve_text, explore_text) = (solve.to_string(), explore.to_string());
+    let mut rows: Vec<(Vec<&str>, String)> = vec![
+        (
+            vec!["--functions", &arm64, "--json", "--limit", "2"],
+            format!("vlk.open({arm64:?}).functions().slice(0, 2)"),
+        ),
+        (
+            vec!["--classes", &classes],
+            format!("vlk.open({classes:?}).classes()"),
+        ),
+        (
+            vec!["--card", &arm64, "sum_arr", "--budget", "200"],
+            format!("vlk.open({arm64:?}).getFunction('sum_arr').card({{budget: 200}})"),
+        ),
+        (
+            vec!["--disasm", &arm64, "sum_arr", "--json", "--limit", "5"],
+            format!("vlk.open({arm64:?}).getFunction('sum_arr').disasm({{limit: 5}})"),
+        ),
+        (
+            vec!["--xrefs", &calls, "tail_two", "--from"],
+            format!("vlk.open({calls:?}).xrefs('tail_two', {{from: true}})"),
+        ),
+        (
+            vec!["--callers", &calls, "tail_one", "--depth", "2"],
+            format!("vlk.open({calls:?}).callers('tail_one', {{depth: 2}})"),
+        ),
+        (
+            vec!["--callees", &calls, "tail_two", "--depth", "2"],
+            format!("vlk.open({calls:?}).callees('tail_two', {{depth: 2}})"),
+        ),
+        (
+            vec!["--path", &calls, "tail_two", "tail_one", "--depth", "1"],
+            format!("vlk.open({calls:?}).callPath('tail_two', 'tail_one', {{depth: 1}})"),
+        ),
+        (
+            vec![
+                "--strings",
+                &strings,
+                "--contains",
+                "aarch64",
+                "--no-string-decoding",
+            ],
+            format!("vlk.open({strings:?}).strings({{contains: 'aarch64', decode: false}})"),
+        ),
+        (
+            vec!["--iocs", &bytes, "--json"],
+            format!("vlk.open({bytes:?}).iocs().indicators"),
+        ),
+        (
+            vec!["--constants", &calls, "0x1"],
+            format!("vlk.open({calls:?}).constants('0x1')"),
+        ),
+        (
+            vec!["--summary", &arm64, "sum_arr"],
+            format!("vlk.open({arm64:?}).getFunction('sum_arr').summary()"),
+        ),
+        (
+            vec![
+                "--search",
+                &bytes,
+                "0xfedcba9876543210",
+                "--encoding",
+                "integer",
+                "--width",
+                "8",
+                "--byte-order",
+                "little",
+                "--start",
+                "0x1000",
+                "--end",
+                "0x7fffffff",
+                "--section",
+                ".rodata",
+            ],
+            format!(
+                "vlk.open({bytes:?}).search('0xfedcba9876543210', {{encoding: 'integer', width: 8, \
+                 byteOrder: 'little', start: '0x1000', end: '0x7fffffff', section: '.rodata'}})"
+            ),
+        ),
+        (
+            vec!["--search", &universal, "??", "--arch", "x86_64"],
+            format!("vlk.open({universal:?}, {{arch: 'x86_64'}}).search('??')"),
+        ),
+        (
+            vec![
+                "--read-memory",
+                &bytes,
+                "zero_values",
+                "--type",
+                "u32",
+                "--count",
+                "4",
+            ],
+            format!("vlk.open({bytes:?}).readMemory('zero_values', 'u32', {{count: 4}})"),
+        ),
+        (
+            vec!["--detect-constants", &bytes],
+            format!("vlk.open({bytes:?}).detectConstants()"),
+        ),
+        (
+            vec![
+                "--similar",
+                "helper",
+                &arm64,
+                "--in",
+                &alternate,
+                "--limit",
+                "1",
+                "--json",
+            ],
+            format!(
+                "vlk.open({arm64:?}).getFunction('helper').similar({{in: vlk.open({alternate:?}), limit: 1}})"
+            ),
+        ),
+        (
+            vec!["--compare", &arm64, &alternate],
+            format!("vlk.open({arm64:?}).compare(vlk.open({alternate:?}))"),
+        ),
+        (
+            vec![
+                "--emulate",
+                &arm64,
+                "pair_sum",
+                "--json",
+                "--emulation-options",
+                &emulation,
+            ],
+            format!("vlk.open({arm64:?}).getFunction('pair_sum').emulate({emulation})"),
+        ),
+    ];
+    if common::solver_available("the symbolic operations") {
+        rows.push((
+            vec![
+                "--solve",
+                "sum3",
+                &arm64,
+                "--returns",
+                "eq:6",
+                "--json",
+                "--symbolic-options",
+                &solve_text,
+            ],
+            format!("vlk.open({arm64:?}).solve('sum3', {solve})"),
+        ));
+        rows.push((
+            vec![
+                "--explore",
+                "sum3",
+                &arm64,
+                "--find",
+                "0x8",
+                "--avoid",
+                "0x4000",
+                "--stdin",
+                "1",
+                "--json",
+                "--symbolic-options",
+                &explore_text,
+            ],
+            format!(
+                "vlk.open({arm64:?}).explore('sum3', {})",
+                with(explore.clone(), "avoid", json!(["0x4000"]))
+            ),
+        ));
+        rows.push((
+            vec!["--opaque", "sum_arr", &arm64],
+            format!("vlk.open({arm64:?}).branchFeasibility('sum_arr')"),
+        ));
+        let help = command_line().arg("--help").output().expect("the help");
+        let help = String::from_utf8(help.stdout).expect("UTF-8");
+        let operations = help
+            .split_once("Operations (choose one):")
+            .expect("the operations")
+            .1;
+        for line in operations.lines() {
+            let line = line.trim_start();
+            let Some(name) = line
+                .strip_prefix("--")
+                .or_else(|| Some(line.strip_prefix('-')?.split_once(", --")?.1))
+                .and_then(|rest| rest.split_whitespace().next())
+            else {
+                continue;
+            };
+            let compared = rows
+                .iter()
+                .any(|(arguments, _)| arguments[0].strip_prefix("--") == Some(name));
+            assert_ne!(
+                compared,
+                WITHOUT_ROWS.contains(&name),
+                "--{name} has a row here or is listed as having none"
+            );
+        }
+    }
+    for (arguments, code) in rows {
+        let output = command_line()
+            .args(&arguments)
+            .output()
+            .expect("the command line runs");
+        let printed: Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{arguments:?}: {error}: {output:?}"));
+        let printed = match arguments[0] {
+            "--functions" => &printed["functions"],
+            _ => &printed,
+        };
+        let outcome = engine.run(&format!("JSON.stringify({code})"), None);
+        assert_eq!(outcome.error, None, "{code}");
+        let expected: Value = serde_json::from_str(&outcome.output).expect("JSON");
+        assert_eq!(*printed, expected, "{arguments:?}");
+        let found = !matches!(arguments[0], "--solve" | "--explore") || expected["found"] == true;
+        assert_eq!(output.status.success(), found, "{arguments:?}");
+    }
+    // The text of a function, and of several with a note of each.
+    for arguments in [
+        vec!["--decompile", &arm64, "sum_arr", "--addresses"],
+        vec!["--ir", &arm64, "sum_arr"],
+    ] {
+        let output = command_line()
+            .args(&arguments)
+            .output()
+            .expect("the command line runs");
+        let method = if arguments[0] == "--ir" {
+            "ir()"
+        } else {
+            "decompile({addresses: true})"
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+            common::script(&format!(
+                "vlk.open({arm64:?}).getFunction('sum_arr').{method}"
+            ))
+            .trim_end()
+        );
     }
 }

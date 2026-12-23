@@ -255,6 +255,14 @@ pub fn operation(reader: &mut Reader<'_>) -> Option<Op> {
             for _ in 0..count {
                 immediates.push(reader.u32()?);
             }
+            let memories = match sub {
+                8 => &immediates[1..],
+                10 | 11 => &immediates[..],
+                _ => &[],
+            };
+            if memories.iter().any(|memory| *memory != 0) {
+                return None;
+            }
             Op::Prefixed(sub, immediates)
         }
         _ => return None,
@@ -304,6 +312,22 @@ impl Frame {
             &self.results
         }
     }
+}
+
+/// Whether the transfer registers hold every parameter and result of `ty`.
+fn transferable(ty: &FuncType) -> Result<(), String> {
+    if ty.params.len().max(ty.results.len()) > usize::from(vlk_arch::arch::wasm::TRANSFER) {
+        return Err("more parameters or results than registers".to_owned());
+    }
+    if ty
+        .params
+        .iter()
+        .chain(&ty.results)
+        .any(|ty| *ty == ValType::V128)
+    {
+        return Err("vector values are not supported".to_owned());
+    }
+    Ok(())
 }
 
 fn signature(module: &Module, ty: BlockType) -> Option<(Vec<ValType>, Vec<ValType>)> {
@@ -357,10 +381,8 @@ fn decode_into(
     let Some(ty) = module.type_at(addr) else {
         return Err("no function type".to_owned());
     };
+    transferable(ty)?;
     let FuncType { params, results } = ty.clone();
-    if params.iter().chain(&results).any(|ty| *ty == ValType::V128) {
-        return Err("vector values are not supported".to_owned());
-    }
     let mut reader = Reader::new(bytes, 0);
     let header = (|| {
         let length = reader.u32()? as usize;
@@ -445,22 +467,43 @@ fn decode_into(
     let mut live = true;
     let first = decoded.len();
     let mut labels = rustc_hash::FxHashSet::default();
-    let fail = |at: u64, what: &str| Err(format!("{what} at 0x{at:x}"));
+    let fail = |at: u64, what: &str| format!("{what} at 0x{at:x}");
     for (index, (at, next, op)) in ops.iter().enumerate() {
         let at_pc = pc(*at);
         let height = stack.len();
         let mut width = 0;
         let mut targets = Vec::new();
         let was_live = live;
-        let pop = |stack: &mut Vec<ValType>, count: usize| -> Option<Vec<ValType>> {
-            let from = stack.len().checked_sub(count)?;
-            Some(stack.split_off(from))
+        // The values below the innermost block are not its own.
+        let floor = frames.last().map_or(0, |frame| frame.height);
+        let top = |stack: &[ValType], count: usize| {
+            stack
+                .len()
+                .checked_sub(count)
+                .filter(|from| *from >= floor)
+                .ok_or_else(|| fail(at_pc, "an empty stack"))
+        };
+        let pop = |stack: &mut Vec<ValType>, count: usize| -> Result<Vec<ValType>, String> {
+            let from = top(stack, count)?;
+            Ok(stack.split_off(from))
+        };
+        // A block ends with its results on the stack and nothing else.
+        let closed = |frame: &Frame, stack: &[ValType]| {
+            if stack.len() == frame.height + frame.results.len() {
+                Ok(())
+            } else {
+                Err(fail(at_pc, "a block that does not leave its results"))
+            }
         };
         // A branch's target, carrying the values on top of the stack.
-        let branch = |frames: &[Frame], stack: &[ValType], depth: u32| -> Option<Target> {
-            let frame = frames.get(frames.len().checked_sub(1 + depth as usize)?)?;
+        let branch = |frames: &[Frame], stack: &[ValType], depth: u32| -> Result<Target, String> {
+            let frame = frames
+                .len()
+                .checked_sub(1 + depth as usize)
+                .map(|index| &frames[index])
+                .ok_or_else(|| fail(at_pc, "a branch out of range"))?;
             let carried = frame.label_types();
-            let from = stack.len().checked_sub(carried.len())?;
+            let from = top(stack, carried.len())?;
             let moves = carried
                 .iter()
                 .enumerate()
@@ -478,26 +521,23 @@ fn decode_into(
             } else {
                 frame.target
             };
-            Some(Target { address, moves })
+            Ok(Target { address, moves })
         };
         match op {
             Op::Block(ty) | Op::Loop(ty) | Op::If(ty) => {
                 let Some((params, results)) = signature(module, *ty) else {
-                    return fail(at_pc, "an unknown block type");
+                    return Err(fail(at_pc, "an unknown block type"));
                 };
                 let kind = match op {
                     Op::Block(_) => Kind::Block,
                     Op::Loop(_) => Kind::Loop,
                     _ => Kind::If,
                 };
-                if live && kind == Kind::If && pop(&mut stack, 1).is_none() {
-                    return fail(at_pc, "an empty stack");
+                if live && kind == Kind::If {
+                    pop(&mut stack, 1)?;
                 }
                 let below = if live {
-                    match stack.len().checked_sub(params.len()) {
-                        Some(below) => below,
-                        None => return fail(at_pc, "an empty stack"),
-                    }
+                    top(&stack, params.len())?
                 } else {
                     stack.len()
                 };
@@ -530,9 +570,10 @@ fn decode_into(
             }
             Op::Else => {
                 let Some(frame) = frames.last_mut() else {
-                    return fail(at_pc, "an else outside a block");
+                    return Err(fail(at_pc, "an else outside a block"));
                 };
                 if live {
+                    closed(frame, &stack)?;
                     frame.live = true;
                     targets.push(Target {
                         address: frame.target,
@@ -547,11 +588,18 @@ fn decode_into(
             }
             Op::End => {
                 let Some(frame) = frames.pop() else {
-                    return fail(at_pc, "an end outside a block");
+                    return Err(fail(at_pc, "an end outside a block"));
                 };
                 // An `if` without `else` goes on past its `end` when not
                 // taken.
-                let reached = live || frame.live || (frame.open_if.is_some() && frame.outer_live);
+                if live {
+                    closed(&frame, &stack)?;
+                }
+                let skipped = frame.open_if.is_some() && frame.outer_live;
+                if skipped && frame.params != frame.results {
+                    return Err(fail(at_pc, "an if that needs an else"));
+                }
+                let reached = live || frame.live || skipped;
                 stack.truncate(frame.height);
                 stack.extend(&frame.results);
                 if frame.kind == Kind::Function && reached {
@@ -563,12 +611,10 @@ fn decode_into(
                 live = reached;
             }
             Op::Br(depth) | Op::BrIf(depth) if live => {
-                if matches!(op, Op::BrIf(_)) && pop(&mut stack, 1).is_none() {
-                    return fail(at_pc, "an empty stack");
+                if matches!(op, Op::BrIf(_)) {
+                    pop(&mut stack, 1)?;
                 }
-                let Some(target) = branch(&frames, &stack, *depth) else {
-                    return fail(at_pc, "a branch out of range");
-                };
+                let target = branch(&frames, &stack, *depth)?;
                 reach(&mut frames, *depth, &mut labels, &target);
                 targets.push(target);
                 if matches!(op, Op::Br(_)) {
@@ -576,26 +622,25 @@ fn decode_into(
                 }
             }
             Op::BrTable(cases, default) if live => {
-                if pop(&mut stack, 1).is_none() {
-                    return fail(at_pc, "an empty stack");
-                }
+                pop(&mut stack, 1)?;
                 for depth in cases.iter().chain([default]) {
-                    let Some(target) = branch(&frames, &stack, *depth) else {
-                        return fail(at_pc, "a branch out of range");
-                    };
+                    let target = branch(&frames, &stack, *depth)?;
                     reach(&mut frames, *depth, &mut labels, &target);
                     targets.push(target);
                 }
                 live = false;
             }
-            Op::Return | Op::Unreachable if live => live = false,
+            Op::Return if live => {
+                top(&stack, frames[0].results.len())?;
+                live = false;
+            }
+            Op::Unreachable if live => live = false,
             Op::Call(function) | Op::ReturnCall(function) if live => {
                 let Some(ty) = module.function_type(*function) else {
-                    return fail(at_pc, "a call of an unknown function");
+                    return Err(fail(at_pc, "a call of an unknown function"));
                 };
-                if pop(&mut stack, ty.params.len()).is_none() {
-                    return fail(at_pc, "an empty stack");
-                }
+                transferable(ty).map_err(|what| fail(at_pc, &what))?;
+                pop(&mut stack, ty.params.len())?;
                 stack.extend(&ty.results);
                 if matches!(op, Op::ReturnCall(_)) {
                     live = false;
@@ -603,75 +648,59 @@ fn decode_into(
             }
             Op::CallIndirect(ty, table) | Op::ReturnCallIndirect(ty, table) if live => {
                 let Some(ty) = module.types.get(*ty as usize) else {
-                    return fail(at_pc, "an unknown type");
+                    return Err(fail(at_pc, "an unknown type"));
                 };
                 if *table as usize >= module.tables {
-                    return fail(at_pc, "an unknown table");
+                    return Err(fail(at_pc, "an unknown table"));
                 }
-                if pop(&mut stack, ty.params.len() + 1).is_none() {
-                    return fail(at_pc, "an empty stack");
-                }
+                transferable(ty).map_err(|what| fail(at_pc, &what))?;
+                pop(&mut stack, ty.params.len() + 1)?;
                 stack.extend(&ty.results);
                 if matches!(op, Op::ReturnCallIndirect(..)) {
                     live = false;
                 }
             }
             Op::Drop if live => {
-                if pop(&mut stack, 1).is_none() {
-                    return fail(at_pc, "an empty stack");
-                }
+                pop(&mut stack, 1)?;
             }
             Op::Select if live => {
-                let Some(operands) = pop(&mut stack, 3) else {
-                    return fail(at_pc, "an empty stack");
-                };
+                let operands = pop(&mut stack, 3)?;
                 width = operands[0].bits();
                 stack.push(operands[0]);
             }
             Op::LocalGet(local) | Op::LocalSet(local) | Op::LocalTee(local) if live => {
                 let Some(ty) = local_types.get(*local as usize) else {
-                    return fail(at_pc, "an unknown local");
+                    return Err(fail(at_pc, "an unknown local"));
                 };
                 width = ty.bits();
-                let empty = match op {
-                    Op::LocalGet(_) => {
-                        stack.push(*ty);
-                        false
-                    }
-                    Op::LocalSet(_) => pop(&mut stack, 1).is_none(),
-                    _ => stack.is_empty(),
-                };
-                if empty {
-                    return fail(at_pc, "an empty stack");
+                if !matches!(op, Op::LocalGet(_)) {
+                    pop(&mut stack, 1)?;
+                }
+                if !matches!(op, Op::LocalSet(_)) {
+                    stack.push(*ty);
                 }
             }
             Op::GlobalGet(global) | Op::GlobalSet(global) if live => {
                 let Some(found) = module.globals.get(*global as usize) else {
-                    return fail(at_pc, "an unknown global");
+                    return Err(fail(at_pc, "an unknown global"));
                 };
                 width = found.ty.bits();
                 if matches!(op, Op::GlobalGet(_)) {
                     stack.push(found.ty);
-                } else if pop(&mut stack, 1).is_none() {
-                    return fail(at_pc, "an empty stack");
+                } else {
+                    pop(&mut stack, 1)?;
                 }
             }
             Op::Load(opcode, _) if live => {
-                if pop(&mut stack, 1).is_none() {
-                    return fail(at_pc, "an empty stack");
-                }
+                pop(&mut stack, 1)?;
                 stack.push(memory_type(*opcode));
             }
             Op::Store(..) if live => {
-                if pop(&mut stack, 2).is_none() {
-                    return fail(at_pc, "an empty stack");
-                }
+                pop(&mut stack, 2)?;
             }
             Op::MemorySize if live => stack.push(ValType::I32),
             Op::MemoryGrow | Op::RefIsNull if live => {
-                if pop(&mut stack, 1).is_none() {
-                    return fail(at_pc, "an empty stack");
-                }
+                pop(&mut stack, 1)?;
                 stack.push(ValType::I32);
             }
             Op::I32Const(_) if live => stack.push(ValType::I32),
@@ -681,22 +710,18 @@ fn decode_into(
             Op::RefNull | Op::RefFunc(_) if live => stack.push(ValType::Ref),
             Op::Numeric(opcode) if live => {
                 let count = if binary(*opcode) { 2 } else { 1 };
-                if pop(&mut stack, count).is_none() {
-                    return fail(at_pc, "an empty stack");
-                }
+                pop(&mut stack, count)?;
                 stack.push(numeric_result(*opcode));
             }
             Op::Prefixed(sub, _) if live => {
                 let (count, result) = prefixed_effect(*sub);
-                if pop(&mut stack, count).is_none() {
-                    return fail(at_pc, "an empty stack");
-                }
+                pop(&mut stack, count)?;
                 stack.extend(result);
             }
             _ => {}
         }
         if stack.len() + local_types.len() > usize::from(LOCAL_LIMIT) {
-            return fail(at_pc, "more locals and stack slots than registers");
+            return Err(fail(at_pc, "more locals and stack slots than registers"));
         }
         decoded.push(Decoded {
             pc: at_pc,

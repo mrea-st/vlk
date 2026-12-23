@@ -137,30 +137,3 @@ __attribute__((noinline)) u32 corrupt_return(u8 *p, u32 n, u32 key) {
 }
 u32 changed_return(void) { corrupt_return(xor_data, sizeof(xor_data), 93); return 0; }
 #endif
-
-#ifdef NATIVE
-#include <stdio.h>
-int main(void) {
-    case_xor(); puts((const char *)xor_data);
-    case_url(); puts((const char *)url_data);
-    case_config(); puts((const char *)config_data);
-    case_add(); puts((const char *)add_data);
-    case_subtract(); puts((const char *)subtract_data);
-    case_rotate(); puts((const char *)rotate_data);
-    case_rolling(); puts((const char *)rolling_data);
-    case_rc4(); puts((const char *)rc4_data);
-    case_base64(); puts((const char *)base64_data);
-    case_custom_base64(); puts((const char *)custom_data);
-    case_many(); puts((const char *)many_a_data); puts((const char *)many_b_data);
-    printf("%u %u\n", case_inline(), case_stack());
-    case_bulk();
-    for (u32 i = 0; i < 32; ++i) puts((const char *)bulk_data[i]);
-    case_utf8(); puts((const char *)utf8_data);
-    case_wide();
-    for (u32 i = 0; wide_data[i]; i += 2) putchar(wide_data[i]);
-    putchar('\n');
-    case_global_inline(); puts((const char *)inline_global);
-    case_known_terminator(); puts((const char *)terminated_data);
-    return 0;
-}
-#endif

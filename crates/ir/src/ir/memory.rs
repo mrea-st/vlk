@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{BinOp, Block, Expr, MachineInstruction, Stmt};
+use super::{BinOp, Block, Call, Expr, MachineInstruction, Stmt, StmtKind};
 
 /// How much of the caller's stack a callee may write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,19 +56,20 @@ pub fn call_reach(
     past_sp: impl Fn(&Expr) -> Option<i64>,
 ) -> Option<CallReach> {
     use vlk_types::types::Convention;
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         args,
         convention,
         stack_depth,
         argument_bytes,
         ..
-    } = call
+    }) = &call.kind
     else {
         return None;
     };
     let depth = i64::try_from(*stack_depth).ok()?;
     let Some(args) = args else {
-        let aapcs64 = caller == Convention::Aapcs64 && *convention == Convention::Aapcs64;
+        let aapcs64 =
+            caller == *convention && matches!(caller, Convention::Aapcs64 | Convention::AppleArm64);
         return aapcs64.then_some(CallReach::Entry);
     };
     let start = match convention.stack_arguments() {
@@ -157,8 +158,8 @@ pub fn argument_words(arg: &Expr) -> Vec<(&Expr, u8)> {
 /// True for the machine statements no memory access may move across.
 pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
     matches!(
-        stmt,
-        Stmt::Machine {
+        &stmt.kind,
+        StmtKind::Machine {
             instruction: MachineInstruction::Atomic { .. }
                 | MachineInstruction::ArmSystem { .. }
                 | MachineInstruction::RiscvCsr { .. }
@@ -166,7 +167,8 @@ pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
                 | MachineInstruction::ArmFloatStatus { .. }
                 | MachineInstruction::RiscvRounded { .. }
                 | MachineInstruction::ArmBarrier { .. }
-                | MachineInstruction::ArmLoadAcquire { .. }
+                | MachineInstruction::Fence(_)
+                | MachineInstruction::X86Fence { .. }
                 | MachineInstruction::ArmExclusive { .. }
                 | MachineInstruction::ArmCacheZero,
             ..
@@ -248,21 +250,30 @@ pub fn step_frame_bases(bases: &mut FrameBases, stmt: &Stmt, sp: u16) -> Option<
         frame_offset(addr, bases).is_none() && computes(addr, bases)
     }
     let escapes = match stmt {
-        Stmt::Unsupported { .. } => true,
+        Stmt {
+            kind: StmtKind::Unsupported { .. },
+            ..
+        } => true,
         // A callee reads the registers its convention names besides the
         // arguments.
-        Stmt::Call { .. }
-            if stmt
-                .unnamed_call_reads()
-                .into_iter()
-                .any(|register| bases.contains_key(&register)) =>
+        Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        } if stmt
+            .unnamed_call_reads()
+            .into_iter()
+            .any(|register| bases.contains_key(&register)) =>
         {
             true
         }
-        Stmt::Assign { dest, value, .. } => {
-            (dest.width != 64 || frame_offset(value, bases).is_none()) && computes(value, bases)
-        }
-        Stmt::Store { addr, value, .. } => addresses(addr, bases) || computes(value, bases),
+        Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        } => (dest.width != 64 || frame_offset(value, bases).is_none()) && computes(value, bases),
+        Stmt {
+            kind: StmtKind::Store { addr, value, .. },
+            ..
+        } => addresses(addr, bases) || computes(value, bases),
         other => other
             .operands()
             .into_iter()
@@ -272,7 +283,10 @@ pub fn step_frame_bases(bases: &mut FrameBases, stmt: &Stmt, sp: u16) -> Option<
         return None;
     }
     match stmt {
-        Stmt::Assign { dest, value, .. } => assign_frame_base(bases, *dest, value),
+        Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        } => assign_frame_base(bases, *dest, value),
         other => super::visit::for_each_write(other, |register| {
             bases.remove(&register);
         }),
@@ -341,11 +355,11 @@ pub fn frame_bases(
         // frame address or not, so nothing may read them before writing them.
         |state: &Followed, call| {
             let mut state = state.clone();
-            if let Stmt::Call {
+            if let StmtKind::Call(Call {
                 pushed_args,
                 convention,
                 ..
-            } = call
+            }) = &call.kind
             {
                 let clobbered = convention.clobbered();
                 let lost: Vec<u16> = state
@@ -392,7 +406,10 @@ pub fn statement_frame_bases(
                     // Following every statement found the entries, so no address
                     // escapes, and most statements change no base.
                     match stmt {
-                        Stmt::Assign { dest, value, .. } => {
+                        Stmt {
+                            kind: StmtKind::Assign { dest, value, .. },
+                            ..
+                        } => {
                             if bases.contains_key(&dest.index)
                                 || frame_offset(value, &bases).is_some()
                             {
@@ -509,11 +526,11 @@ impl FrameAddresses {
     /// Applies `stmt`; none when it moves the stack pointer other than by a
     /// constant or is not modeled.
     pub fn step(&mut self, stmt: &Stmt, sp: u16) -> Option<()> {
-        match stmt {
-            Stmt::Unsupported { .. } => return None,
-            Stmt::Assign { dest, value, .. } => self.assign(*dest, value),
-            Stmt::Store { value, .. } => self.escaped |= !self.outside(value),
-            Stmt::Call { .. } | Stmt::Machine { .. } => {
+        match &stmt.kind {
+            StmtKind::Unsupported { .. } => return None,
+            StmtKind::Assign { dest, value, .. } => self.assign(*dest, value),
+            StmtKind::Store { value, .. } => self.escaped |= !self.outside(value),
+            StmtKind::Call(_) | StmtKind::Machine { .. } => {
                 // A callee reads the registers its convention names besides
                 // the arguments.
                 let mut implicit = stmt.unnamed_call_reads();
@@ -596,11 +613,11 @@ pub fn unwound_frame_addresses(
         landing_pads,
         |state: &FrameAddresses, call| {
             let mut state = state.clone();
-            if let Stmt::Call {
+            if let StmtKind::Call(Call {
                 pushed_args,
                 convention,
                 ..
-            } = call
+            }) = &call.kind
             {
                 for register in convention.clobbered() {
                     if *register != sp && (state.bases.remove(register).is_some() || state.escaped)
@@ -642,9 +659,15 @@ pub fn frame_addresses_escape(blocks: &[Block], sp: u16) -> bool {
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| match stmt {
-            Stmt::Assign { dest, .. } if dest.index == sp => false,
+            Stmt {
+                kind: StmtKind::Assign { dest, .. },
+                ..
+            } if dest.index == sp => false,
             _ if super::va_list::is_list_access(stmt) => false,
-            Stmt::Store { addr, value, .. } => {
+            Stmt {
+                kind: StmtKind::Store { addr, value, .. },
+                ..
+            } => {
                 let (base, _) = split_offset(addr);
                 escapes(value, sp)
                     || (!matches!(base, Expr::Reg { index, .. } if *index == sp)
@@ -777,7 +800,10 @@ pub fn stack_offsets(
     let step = |bases: &mut FrameBases, (block, position): (usize, usize), stmt: &Stmt| {
         offsets[block][position] = bases.get(&sp).copied();
         match stmt {
-            Stmt::Assign { dest, value, .. } => assign_frame_base(bases, *dest, value),
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            } => assign_frame_base(bases, *dest, value),
             other => {
                 for register in super::visit::statement_writes(other) {
                     bases.remove(&register);
@@ -788,7 +814,7 @@ pub fn stack_offsets(
     };
     let unwind = |bases: &FrameBases, call: &Stmt| {
         let mut bases = bases.clone();
-        if let Stmt::Call { pushed_args, .. } = call
+        if let StmtKind::Call(Call { pushed_args, .. }) = &call.kind
             && let Some(at) = bases.get_mut(&sp)
         {
             *at = at.wrapping_add_unsigned(*pushed_args);
@@ -849,14 +875,21 @@ fn follow<S: Clone + PartialEq>(
                 }
             };
             match stmt {
-                Stmt::Brif { target, .. } => branch(*target),
-                Stmt::Br { target, .. } => {
-                    if let Some(target) = target {
-                        branch(*target);
-                    }
+                Stmt {
+                    kind: StmtKind::Brif { target, .. },
+                    ..
+                } => branch(*target),
+                Stmt {
+                    kind: StmtKind::Br { target, .. },
+                    ..
+                } => {
+                    branch(*target);
                     ended = true;
                 }
-                Stmt::Switch { cases, default, .. } => {
+                Stmt {
+                    kind: StmtKind::Switch { cases, default, .. },
+                    ..
+                } => {
                     for (_, target) in cases {
                         branch(*target);
                     }
@@ -865,13 +898,26 @@ fn follow<S: Clone + PartialEq>(
                     }
                     ended = true;
                 }
-                Stmt::Ret { .. }
-                | Stmt::Trap { .. }
-                | Stmt::ExceptionReturn { .. }
-                | Stmt::BrIndirect { .. } => ended = true,
-                Stmt::Call { kind, at, .. }
-                    if !landing_pads.is_empty() && *kind != vlk_types::types::CallKind::Tail =>
-                {
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                } => ended = true,
+                Stmt {
+                    at,
+                    kind: StmtKind::Call(Call { kind, .. }),
+                } if !landing_pads.is_empty() && *kind != vlk_types::types::CallKind::Tail => {
                     for (pad, sites) in landing_pads {
                         if crate::ir::cfg::unwinds_into(blocks, block, *at, sites)
                             && let Some(pad) = index.get(pad)

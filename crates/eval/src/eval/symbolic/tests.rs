@@ -67,35 +67,28 @@ fn an_invalid_switch_target_does_not_discard_other_cases() {
     let mut state =
         State::new(&binary, &vlk_base::addr::format(address), &options).expect("switch state");
     let register = state.convention.arguments()[0];
-    state.cursor = Cursor {
-        blocks: Rc::from(vec![
-            Block {
-                start: 0,
-                stmts: vec![Stmt::Switch {
+    state.cursor = Cursor::new(Rc::new(Code::new(vec![
+        Block {
+            start: 0,
+            stmts: vec![Stmt {
+                at: None,
+                kind: StmtKind::Switch {
                     index: Expr::reg(register, 64),
                     cases: vec![(0, u64::MAX), (1, 1)],
                     default: Some(2),
-                    at: None,
-                }],
-            },
-            Block {
-                start: 1,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(1),
-                    at: None,
-                }],
-            },
-            Block {
-                start: 2,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                }],
-            },
-        ]),
-        block: 0,
-        statement: 0,
-    };
+                    open: false,
+                },
+            }],
+        },
+        Block {
+            start: 1,
+            stmts: vec![Stmt::ret(Expr::Const(1))],
+        },
+        Block {
+            start: 2,
+            stmts: vec![Stmt::ret(Expr::Const(0))],
+        },
+    ])));
     let Step::Branch(states) = state.step(&binary, &[]).expect("switch successors") else {
         panic!("symbolic switch must fork");
     };
@@ -104,19 +97,61 @@ fn an_invalid_switch_target_does_not_discard_other_cases() {
     let mut invalid = 0;
     for mut state in states {
         match state.step(&binary, &[]).expect("case step") {
-            Step::Stopped(reason) if reason == "return" => {
+            Step::Stopped(Stop::Return) => {
                 let term = state
                     .read_register(vlk_arch::arch::RETURN)
                     .expect("case return");
                 returned.extend(state.evaluate(&term, 1).expect("case value"));
             }
-            Step::Stopped(reason) if reason.contains("unmapped code at") => invalid += 1,
+            Step::Stopped(Stop::Failed(reason)) if reason.contains("unmapped code at") => {
+                invalid += 1
+            }
             _ => panic!("unexpected switch case outcome"),
         }
     }
     returned.sort_unstable();
     assert_eq!(returned, [0, 1]);
     assert_eq!(invalid, 1);
+}
+
+#[test]
+fn barriers_have_no_effect_in_one_thread() {
+    use vlk_ir::ir::{MachineInstruction, Ordering};
+    if !smt::Proofs::available() {
+        return;
+    }
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/alt.o");
+    let binary = Loaded::open(&path);
+    let address = *binary
+        .image()
+        .functions
+        .keys()
+        .next()
+        .expect("fixture function");
+    let mut state = State::new(
+        &binary,
+        &vlk_base::addr::format(address),
+        &Options::default(),
+    )
+    .expect("barrier state");
+    let barrier = |instruction| Stmt::machine(instruction, Vec::new(), Vec::new());
+    state.cursor = Cursor::new(Rc::new(Code::new(vec![Block {
+        start: 0,
+        stmts: vec![
+            barrier(MachineInstruction::Fence(Ordering::SeqCst)),
+            barrier(MachineInstruction::X86Fence { stores: true }),
+            Stmt::ret(Expr::Const(7)),
+        ],
+    }])));
+    assert!(matches!(
+        state.step(&binary, &[]).expect("barrier step"),
+        Step::Stopped(Stop::Return)
+    ));
+    let term = state
+        .read_register(vlk_arch::arch::RETURN)
+        .expect("returned value");
+    assert_eq!(state.evaluate(&term, 1).expect("one value"), [7]);
 }
 
 #[test]

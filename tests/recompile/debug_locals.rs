@@ -19,40 +19,35 @@ fn branch_folding_preserves_unsigned_arithmetic_from_signed_parameters() {
         ],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: temp,
                     width: 32,
                 },
-                value: Expr::reg(7, 32),
+                Expr::reg(7, 32),
+            ),
+            Stmt {
                 at: None,
-            },
-            Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(6, 64),
-                rhs: Expr::Const(0),
-                target: 2,
-                at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(6, 64),
+                    rhs: Expr::Const(0),
+                    target: 2,
+                },
             },
         ],
     );
     ir.blocks.push(Block {
         start: 1,
-        stmts: vec![Stmt::Ret {
-            value: Expr::bin(
-                BinOp::And,
-                Expr::bin(BinOp::Sub, Expr::reg(temp, 32), Expr::Const(1)),
-                Expr::Const(0xffff_ffff),
-            ),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Sub, Expr::reg(temp, 32), Expr::Const(1)),
+            Expr::Const(0xffff_ffff),
+        ))],
     });
     ir.blocks.push(Block {
         start: 2,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::Const(0))],
     });
     ir.value_types.insert(temp, CType::U32);
     vlk::passes::read_once::fold_values_read_once(&mut ir);
@@ -98,50 +93,44 @@ fn pure_parameter_values_fold_into_one_branch_without_losing_snapshots() {
                     ],
                     CType::U64,
                     vec![
-                        Stmt::Assign {
-                            dest: vlk::ir::RegRef { index: temp, width },
-                            value: Expr::bin(BinOp::Add, Expr::reg(7, width), Expr::Const(1)),
+                        Stmt::assign(
+                            vlk::ir::RegRef { index: temp, width },
+                            Expr::bin(BinOp::Add, Expr::reg(7, width), Expr::Const(1)),
+                        ),
+                        Stmt {
                             at: None,
-                        },
-                        Stmt::Brif {
-                            cond: Cond::Eq,
-                            lhs: Expr::reg(6, 64),
-                            rhs: Expr::Const(0),
-                            target: 2,
-                            at: None,
+                            kind: StmtKind::Brif {
+                                cond: Cond::Eq,
+                                lhs: Expr::reg(6, 64),
+                                rhs: Expr::Const(0),
+                                target: 2,
+                            },
                         },
                     ],
                 );
                 let mut body = Vec::new();
                 if changed {
-                    body.push(Stmt::Assign {
-                        dest: vlk::ir::RegRef { index: 7, width },
-                        value: Expr::Const(9),
-                        at: None,
-                    });
+                    body.push(Stmt::assign(
+                        vlk::ir::RegRef { index: 7, width },
+                        Expr::Const(9),
+                    ));
                 }
-                body.push(Stmt::Ret {
-                    value: Expr::bin(
-                        BinOp::And,
-                        Expr::bin(BinOp::Mul, Expr::reg(temp, width), Expr::Const(3)),
-                        Expr::Const(if width == 32 { 0xffff_ffff } else { u64::MAX }),
-                    ),
-                    at: None,
-                });
+                body.push(Stmt::ret(Expr::bin(
+                    BinOp::And,
+                    Expr::bin(BinOp::Mul, Expr::reg(temp, width), Expr::Const(3)),
+                    Expr::Const(if width == 32 { 0xffff_ffff } else { u64::MAX }),
+                )));
                 ir.blocks.push(Block {
                     start: 1,
                     stmts: body,
                 });
                 ir.blocks.push(Block {
                     start: 2,
-                    stmts: vec![Stmt::Ret {
-                        value: if shared {
-                            Expr::reg(temp, width)
-                        } else {
-                            Expr::Const(0)
-                        },
-                        at: None,
-                    }],
+                    stmts: vec![Stmt::ret(if shared {
+                        Expr::reg(temp, width)
+                    } else {
+                        Expr::Const(0)
+                    })],
                 });
                 ir.value_types.insert(temp, CType::int(width / 8, false));
                 vlk::passes::read_once::fold_values_read_once(&mut ir);
@@ -173,18 +162,14 @@ fn named_integer_temporary_folds_into_its_only_use() {
         }],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: temp,
                     width: 64,
                 },
-                value: Expr::bin(BinOp::Add, Expr::reg(arg, 64), Expr::Const(1)),
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Mul, Expr::reg(temp, 64), Expr::Const(3)),
-                at: None,
-            },
+                Expr::bin(BinOp::Add, Expr::reg(arg, 64), Expr::Const(1)),
+            ),
+            Stmt::ret(Expr::bin(BinOp::Mul, Expr::reg(temp, 64), Expr::Const(3))),
         ],
     );
     ir.value_types
@@ -236,23 +221,19 @@ fn stack_local_copies_use_the_slot_only_while_values_agree() {
                         }],
                         CType::int(width / 8, false),
                         vec![
-                            Stmt::Assign {
-                                dest: vlk::ir::RegRef { index: temp, width },
-                                value: Expr::bin(BinOp::Xor, Expr::reg(arg, 32), Expr::Const(17)),
+                            Stmt::assign(
+                                vlk::ir::RegRef { index: temp, width },
+                                Expr::bin(BinOp::Xor, Expr::reg(arg, 32), Expr::Const(17)),
+                            ),
+                            Stmt::store(slot(-16), Expr::reg(temp, width), width / 8),
+                            Stmt {
                                 at: None,
-                            },
-                            Stmt::Store {
-                                addr: slot(-16),
-                                value: Expr::reg(temp, width),
-                                width: width / 8,
-                                at: None,
-                            },
-                            Stmt::Brif {
-                                cond: if width == 32 { Cond::Lt } else { Cond::Eq },
-                                lhs: Expr::reg(temp, width),
-                                rhs: Expr::Const(0),
-                                target: 2,
-                                at: None,
+                                kind: StmtKind::Brif {
+                                    cond: if width == 32 { Cond::Lt } else { Cond::Eq },
+                                    lhs: Expr::reg(temp, width),
+                                    rhs: Expr::Const(0),
+                                    target: 2,
+                                },
                             },
                         ],
                     );
@@ -266,35 +247,28 @@ fn stack_local_copies_use_the_slot_only_while_values_agree() {
                     }
                     let mut body = Vec::new();
                     if overwrite {
-                        body.push(Stmt::Store {
-                            addr: slot(if partial { -15 } else { -16 }),
-                            value: Expr::Const(0),
-                            width: if partial { 1 } else { width / 8 },
-                            at: None,
-                        });
+                        body.push(Stmt::store(
+                            slot(if partial { -15 } else { -16 }),
+                            Expr::Const(0),
+                            if partial { 1 } else { width / 8 },
+                        ));
                     }
-                    body.push(Stmt::Ret {
-                        value: Expr::bin(
-                            BinOp::Add,
-                            Expr::reg(temp, width),
-                            Expr::Load {
-                                addr: Box::new(slot(-16)),
-                                width: width / 8,
-                                signed: false,
-                            },
-                        ),
-                        at: None,
-                    });
+                    body.push(Stmt::ret(Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(temp, width),
+                        Expr::Load {
+                            addr: Box::new(slot(-16)),
+                            width: width / 8,
+                            signed: false,
+                        },
+                    )));
                     ir.blocks.push(Block {
                         start: 1,
                         stmts: body,
                     });
                     ir.blocks.push(Block {
                         start: 2,
-                        stmts: vec![Stmt::Ret {
-                            value: Expr::reg(temp, width),
-                            at: None,
-                        }],
+                        stmts: vec![Stmt::ret(Expr::reg(temp, width))],
                     });
                     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
                     assert_eq!(code.contains("sample"), named, "{code}");
@@ -333,20 +307,12 @@ fn debug_local_types_preserve_signed_and_partial_loads() {
                     }],
                     CType::U64,
                     vec![
-                        Stmt::Store {
-                            addr: slot(-16),
-                            value: Expr::reg(arg, 64),
+                        Stmt::store(slot(-16), Expr::reg(arg, 64), width),
+                        Stmt::ret(Expr::Load {
+                            addr: Box::new(slot(-16)),
                             width,
-                            at: None,
-                        },
-                        Stmt::Ret {
-                            value: Expr::Load {
-                                addr: Box::new(slot(-16)),
-                                width,
-                                signed: signed_load,
-                            },
-                            at: None,
-                        },
+                            signed: signed_load,
+                        }),
                     ],
                 );
                 ir.debug_locals.push(vlk::types::DebugLocal {
@@ -422,22 +388,19 @@ fn debug_local_types_preserve_signed_and_partial_loads() {
                         Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
                         Expr::Const(0xffff_ffff),
                     );
-                    overflow.blocks[0].stmts[1] = Stmt::Ret {
-                        value: Expr::Select {
-                            cond: Cond::Lt,
-                            lhs: Box::new(Expr::SignExtend {
-                                value: Box::new(increment),
-                                width: 4,
-                            }),
-                            rhs: Box::new(Expr::SignExtend {
-                                value: Box::new(load),
-                                width: 4,
-                            }),
-                            then: Box::new(Expr::Const(1)),
-                            els: Box::new(Expr::Const(0)),
-                        },
-                        at: None,
-                    };
+                    overflow.blocks[0].stmts[1] = Stmt::ret(Expr::Select {
+                        cond: Cond::Lt,
+                        lhs: Box::new(Expr::SignExtend {
+                            value: Box::new(increment),
+                            width: 4,
+                        }),
+                        rhs: Box::new(Expr::SignExtend {
+                            value: Box::new(load),
+                            width: 4,
+                        }),
+                        then: Box::new(Expr::Const(1)),
+                        els: Box::new(Expr::Const(0)),
+                    });
                     candidates.push(printed_candidate(overflow, inputs.clone()));
                     candidates.push(printed_candidate(named, inputs.clone()));
                 }
@@ -446,14 +409,11 @@ fn debug_local_types_preserve_signed_and_partial_loads() {
                     partial.name = Some(format!(
                         "debug_partial_{width}_{declared_signed}_{signed_load}"
                     ));
-                    partial.blocks[0].stmts[1] = Stmt::Ret {
-                        value: Expr::Load {
-                            addr: Box::new(slot(-16)),
-                            width: 1,
-                            signed: signed_load,
-                        },
-                        at: None,
-                    };
+                    partial.blocks[0].stmts[1] = Stmt::ret(Expr::Load {
+                        addr: Box::new(slot(-16)),
+                        width: 1,
+                        signed: signed_load,
+                    });
                     candidates.push(printed_candidate(partial, inputs.clone()));
                 }
                 candidates.push(printed_candidate(ir, inputs));
@@ -475,34 +435,21 @@ fn debug_array_slots_share_typed_storage() {
         }],
         CType::U64,
         vec![
-            Stmt::Store {
-                addr: slot(-16),
-                value: Expr::reg(arg, 64),
-                width: 4,
-                at: None,
-            },
-            Stmt::Store {
-                addr: slot(-12),
-                value: Expr::Const(7),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    Expr::Load {
-                        addr: Box::new(slot(-16)),
-                        width: 4,
-                        signed: false,
-                    },
-                    Expr::Load {
-                        addr: Box::new(slot(-12)),
-                        width: 4,
-                        signed: false,
-                    },
-                ),
-                at: None,
-            },
+            Stmt::store(slot(-16), Expr::reg(arg, 64), 4),
+            Stmt::store(slot(-12), Expr::Const(7), 4),
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::Load {
+                    addr: Box::new(slot(-16)),
+                    width: 4,
+                    signed: false,
+                },
+                Expr::Load {
+                    addr: Box::new(slot(-12)),
+                    width: 4,
+                    signed: false,
+                },
+            )),
         ],
     );
     ir.debug_locals.push(vlk::types::DebugLocal {
@@ -538,34 +485,21 @@ fn debug_structure_fields_preserve_signed_values() {
         }],
         CType::U64,
         vec![
-            Stmt::Store {
-                addr: slot(-16),
-                value: Expr::reg(arg, 64),
-                width: 4,
-                at: None,
-            },
-            Stmt::Store {
-                addr: slot(-12),
-                value: Expr::Const(7),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    Expr::Load {
-                        addr: Box::new(slot(-16)),
-                        width: 4,
-                        signed: true,
-                    },
-                    Expr::Load {
-                        addr: Box::new(slot(-12)),
-                        width: 4,
-                        signed: true,
-                    },
-                ),
-                at: None,
-            },
+            Stmt::store(slot(-16), Expr::reg(arg, 64), 4),
+            Stmt::store(slot(-12), Expr::Const(7), 4),
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::Load {
+                    addr: Box::new(slot(-16)),
+                    width: 4,
+                    signed: true,
+                },
+                Expr::Load {
+                    addr: Box::new(slot(-12)),
+                    width: 4,
+                    signed: true,
+                },
+            )),
         ],
     );
     ir.definitions.push(vlk::types::Definition {
@@ -575,7 +509,7 @@ fn debug_structure_fields_preserve_signed_values() {
         contains: vec![],
         size: 8,
         alignment: None,
-        compatible_profiles: vec![vlk::types::AbiProfile::SysV],
+        compatible_with: vec![vlk::types::Convention::SysV],
     });
     for (offset, name) in [(0, "left"), (4, "right")] {
         ir.members.push(vlk::types::Member {
@@ -632,15 +566,8 @@ fn bounded_narrow_copies_fold_without_changing_extended_values() {
                 }],
                 CType::U64,
                 vec![
-                    Stmt::Assign {
-                        dest: vlk::ir::RegRef { index: temp, width },
-                        value,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::reg(temp, 64),
-                        at: None,
-                    },
+                    Stmt::assign(vlk::ir::RegRef { index: temp, width }, value),
+                    Stmt::ret(Expr::reg(temp, 64)),
                 ],
             );
             ir.value_types.insert(temp, CType::int(width / 8, false));
@@ -681,20 +608,12 @@ fn private_return_slots_fold_only_at_the_return_width() {
                     CType::int(width, false)
                 },
                 vec![
-                    Stmt::Store {
-                        addr: slot(-16),
-                        value: Expr::reg(7, 64),
+                    Stmt::store(slot(-16), Expr::reg(7, 64), width),
+                    Stmt::ret(Expr::Load {
+                        addr: Box::new(slot(-16)),
                         width,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::Load {
-                            addr: Box::new(slot(-16)),
-                            width,
-                            signed: false,
-                        },
-                        at: None,
-                    },
+                        signed: false,
+                    }),
                 ],
             );
             let candidate = printed_candidate(
@@ -723,26 +642,13 @@ fn private_return_slots_fold_only_at_the_return_width() {
         }],
         CType::U32,
         vec![
-            Stmt::Store {
-                addr: Expr::reg(7, 64),
-                value: slot(-16),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: slot(-16),
-                value: Expr::Const(19),
+            Stmt::store(Expr::reg(7, 64), slot(-16), 8),
+            Stmt::store(slot(-16), Expr::Const(19), 4),
+            Stmt::ret(Expr::Load {
+                addr: Box::new(slot(-16)),
                 width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(slot(-16)),
-                    width: 4,
-                    signed: false,
-                },
-                at: None,
-            },
+                signed: false,
+            }),
         ],
     );
     let code = vlk::render::render(&escaped, &[], &Default::default(), &[]);
@@ -822,22 +728,18 @@ fn narrow_loads_keep_their_existing_single_use_substitutions() {
                 }],
                 CType::U64,
                 vec![
-                    Stmt::Assign {
-                        dest: vlk::ir::RegRef {
+                    Stmt::assign(
+                        vlk::ir::RegRef {
                             index: temp,
                             width: assigned,
                         },
-                        value: Expr::Load {
+                        Expr::Load {
                             addr: Box::new(Expr::reg(7, 64)),
                             width: width / 8,
                             signed: false,
                         },
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::reg(temp, width),
-                        at: None,
-                    },
+                    ),
+                    Stmt::ret(Expr::reg(temp, width)),
                 ],
             );
             ir.value_types.insert(temp, CType::int(width / 8, false));
@@ -868,32 +770,26 @@ fn narrow_values_with_multiple_definitions_keep_their_snapshots() {
         }],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: temp,
                     width: 32,
                 },
-                value: load(0),
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8)),
-                value: Expr::reg(temp, 64),
-                width: 1,
-                at: None,
-            },
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+                load(0),
+            ),
+            Stmt::store(
+                Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8)),
+                Expr::reg(temp, 64),
+                1,
+            ),
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: temp,
                     width: 32,
                 },
-                value: load(1),
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(temp, 64),
-                at: None,
-            },
+                load(1),
+            ),
+            Stmt::ret(Expr::reg(temp, 64)),
         ],
     );
     ir.value_types.insert(temp, CType::int(1, false));
@@ -934,36 +830,30 @@ fn structured_return_copies_preserve_truncation_and_parameter_changes() {
                 ],
                 CType::int(width / 8, true),
                 vec![
-                    Stmt::Assign {
-                        dest: vlk::ir::RegRef { index: temp, width },
-                        value: Expr::reg(7, width),
+                    Stmt::assign(vlk::ir::RegRef { index: temp, width }, Expr::reg(7, width)),
+                    Stmt {
                         at: None,
-                    },
-                    Stmt::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(6, 64),
-                        rhs: Expr::Const(0),
-                        target: 2,
-                        at: None,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: Expr::reg(6, 64),
+                            rhs: Expr::Const(0),
+                            target: 2,
+                        },
                     },
                 ],
             );
             let mut body = Vec::new();
             if changed {
-                body.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef { index: 7, width },
-                    value: Expr::Const(9),
-                    at: None,
-                });
+                body.push(Stmt::assign(
+                    vlk::ir::RegRef { index: 7, width },
+                    Expr::Const(9),
+                ));
             }
-            body.push(Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::And,
-                    Expr::reg(temp, width),
-                    Expr::Const(if width == 32 { 0xffff_ffff } else { u64::MAX }),
-                ),
-                at: None,
-            });
+            body.push(Stmt::ret(Expr::bin(
+                BinOp::And,
+                Expr::reg(temp, width),
+                Expr::Const(if width == 32 { 0xffff_ffff } else { u64::MAX }),
+            )));
             ir.blocks.push(Block {
                 start: 1,
                 stmts: body,
@@ -971,15 +861,8 @@ fn structured_return_copies_preserve_truncation_and_parameter_changes() {
             ir.blocks.push(Block {
                 start: 2,
                 stmts: vec![
-                    Stmt::Assign {
-                        dest: vlk::ir::RegRef { index: temp, width },
-                        value: Expr::Const(0),
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::reg(temp, width),
-                        at: None,
-                    },
+                    Stmt::assign(vlk::ir::RegRef { index: temp, width }, Expr::Const(0)),
+                    Stmt::ret(Expr::reg(temp, width)),
                 ],
             });
             ir.value_types.insert(temp, CType::int(width / 8, true));
@@ -1015,68 +898,54 @@ fn mutable_parameter_copies_preserve_original_uses_and_full_width_writes() {
                 }],
                 CType::U64,
                 vec![
-                    Stmt::Assign {
-                        dest: vlk::ir::RegRef { index: temp, width },
-                        value: Expr::reg(7, width),
-                        at: None,
-                    },
-                    Stmt::Assign {
-                        dest: vlk::ir::RegRef {
+                    Stmt::assign(vlk::ir::RegRef { index: temp, width }, Expr::reg(7, width)),
+                    Stmt::assign(
+                        vlk::ir::RegRef {
                             index: count,
                             width: 64,
                         },
-                        value: Expr::Const(0),
-                        at: None,
-                    },
-                    Stmt::Br {
-                        target: Some(1),
-                        at: None,
-                    },
+                        Expr::Const(0),
+                    ),
+                    Stmt::branch(1),
                 ],
             );
             ir.blocks.extend([
                 Block {
                     start: 1,
-                    stmts: vec![Stmt::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(temp, width),
-                        rhs: Expr::Const(0),
-                        target: 3,
+                    stmts: vec![Stmt {
                         at: None,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: Expr::reg(temp, width),
+                            rhs: Expr::Const(0),
+                            target: 3,
+                        },
                     }],
                 },
                 Block {
                     start: 2,
                     stmts: vec![
-                        Stmt::Assign {
-                            dest: vlk::ir::RegRef { index: temp, width },
-                            value: Expr::bin(BinOp::Shr, Expr::reg(temp, width), Expr::Const(1)),
-                            at: None,
-                        },
-                        Stmt::Assign {
-                            dest: vlk::ir::RegRef {
+                        Stmt::assign(
+                            vlk::ir::RegRef { index: temp, width },
+                            Expr::bin(BinOp::Shr, Expr::reg(temp, width), Expr::Const(1)),
+                        ),
+                        Stmt::assign(
+                            vlk::ir::RegRef {
                                 index: count,
                                 width: 64,
                             },
-                            value: Expr::bin(BinOp::Add, Expr::reg(count, 64), Expr::Const(1)),
-                            at: None,
-                        },
-                        Stmt::Br {
-                            target: Some(1),
-                            at: None,
-                        },
+                            Expr::bin(BinOp::Add, Expr::reg(count, 64), Expr::Const(1)),
+                        ),
+                        Stmt::branch(1),
                     ],
                 },
                 Block {
                     start: 3,
-                    stmts: vec![Stmt::Ret {
-                        value: if source_live {
-                            Expr::bin(BinOp::Add, Expr::reg(count, 64), Expr::reg(7, width))
-                        } else {
-                            Expr::reg(count, 64)
-                        },
-                        at: None,
-                    }],
+                    stmts: vec![Stmt::ret(if source_live {
+                        Expr::bin(BinOp::Add, Expr::reg(count, 64), Expr::reg(7, width))
+                    } else {
+                        Expr::reg(count, 64)
+                    })],
                 },
             ]);
             ir.value_types.insert(temp, CType::int(width / 8, false));
@@ -1109,26 +978,21 @@ fn mutable_parameter_copies_keep_partial_writes_and_entry_reinitialization() {
         }],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: temp,
                     width: 32,
                 },
-                value: Expr::reg(7, 32),
-                at: None,
-            },
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+                Expr::reg(7, 32),
+            ),
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: temp,
                     width: 16,
                 },
-                value: Expr::Const(42),
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(temp, 64),
-                at: None,
-            },
+                Expr::Const(42),
+            ),
+            Stmt::ret(Expr::reg(temp, 64)),
         ],
     );
     partial.value_types.insert(temp, CType::U32);
@@ -1156,28 +1020,28 @@ fn mutable_parameter_copies_keep_partial_writes_and_entry_reinitialization() {
         ],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: temp,
                     width: 64,
                 },
-                value: Expr::reg(7, 64),
-                at: None,
-            },
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+                Expr::reg(7, 64),
+            ),
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: temp,
                     width: 64,
                 },
-                value: Expr::bin(BinOp::Shr, Expr::reg(temp, 64), Expr::Const(1)),
+                Expr::bin(BinOp::Shr, Expr::reg(temp, 64), Expr::Const(1)),
+            ),
+            Stmt {
                 at: None,
-            },
-            Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(6, 64),
-                rhs: Expr::Const(0),
-                target: 2,
-                at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(6, 64),
+                    rhs: Expr::Const(0),
+                    target: 2,
+                },
             },
         ],
     );
@@ -1185,26 +1049,19 @@ fn mutable_parameter_copies_keep_partial_writes_and_entry_reinitialization() {
         Block {
             start: 1,
             stmts: vec![
-                Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                Stmt::assign(
+                    vlk::ir::RegRef {
                         index: 6,
                         width: 64,
                     },
-                    value: Expr::bin(BinOp::Sub, Expr::reg(6, 64), Expr::Const(1)),
-                    at: None,
-                },
-                Stmt::Br {
-                    target: Some(0),
-                    at: None,
-                },
+                    Expr::bin(BinOp::Sub, Expr::reg(6, 64), Expr::Const(1)),
+                ),
+                Stmt::branch(0),
             ],
         },
         Block {
             start: 2,
-            stmts: vec![Stmt::Ret {
-                value: Expr::reg(temp, 64),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::reg(temp, 64))],
         },
     ]);
     reset.value_types.insert(temp, CType::U64);

@@ -74,7 +74,7 @@ pub(crate) fn apply_width_types(
     }
     let mut returned = SignEvidence::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let vlk_ir::ir::Stmt::Ret { value, .. } = stmt {
+        if let vlk_ir::ir::StmtKind::Ret { value, .. } = &stmt.kind {
             returned.walk(value);
             // Widening a zero-extended constant must not turn it negative.
             if matches!(value, vlk_ir::ir::Expr::Const(value) if *value > i32::MAX as u64 && *value <= u32::MAX as u64)
@@ -120,27 +120,27 @@ impl SignEvidence {
     }
 
     fn collect(mut self, ir: &FunctionIr) -> Self {
-        use vlk_ir::ir::Stmt;
+        use vlk_ir::ir::StmtKind;
         let mut offsets = Vec::new();
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            match stmt {
-                Stmt::Assign { dest, value, .. } if constant_offset(value).is_some() => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } if constant_offset(value).is_some() => {
                     offsets.push((dest.index, value));
                 }
-                Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => self.walk(value),
-                Stmt::Store {
+                StmtKind::Assign { value, .. } | StmtKind::Ret { value, .. } => self.walk(value),
+                StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     self.walk(addr);
                     self.walk_demanded(value, low_bits(u32::from(*width) * 8));
                 }
-                Stmt::Brif { cond, lhs, rhs, .. } => {
+                StmtKind::Brif { cond, lhs, rhs, .. } => {
                     self.compare(*cond, lhs, rhs);
                     self.walk(lhs);
                     self.walk(rhs);
                 }
-                Stmt::Switch { index, .. } => self.walk(index),
-                Stmt::Call { .. } => {
+                StmtKind::Switch { index, .. } => self.walk(index),
+                StmtKind::Call(_) => {
                     for value in stmt.operands() {
                         self.walk(value);
                     }
@@ -170,7 +170,7 @@ impl SignEvidence {
     fn note(&mut self, signed: bool, operands: &[&vlk_ir::ir::Expr]) {
         let mut read = rustc_hash::FxHashSet::default();
         for operand in operands {
-            vlk_ir::ir::visit::expr_reads(operand, &mut read);
+            vlk_ir::ir::visit::collect_reads(operand, &mut read);
         }
         for index in &read {
             let (signed_reads, unsigned_reads) = self.counts.entry(*index).or_default();
@@ -384,8 +384,8 @@ fn definitions(ir: &FunctionIr, index: u16) -> impl Iterator<Item = (u8, &vlk_ir
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(move |stmt| match stmt {
-            vlk_ir::ir::Stmt::Assign { dest, value, .. } if dest.index == index => {
+        .filter_map(move |stmt| match &stmt.kind {
+            vlk_ir::ir::StmtKind::Assign { dest, value, .. } if dest.index == index => {
                 Some((dest.width, value))
             }
             _ => None,
@@ -430,12 +430,12 @@ fn returns_wide(
     entry: Option<&rustc_hash::FxHashMap<u16, u64>>,
     demands: &std::cell::OnceCell<Option<rustc_hash::FxHashMap<u16, u64>>>,
 ) -> bool {
-    use vlk_ir::ir::{BinOp, Expr, Stmt};
+    use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
     // A result passed on from a call is as wide as the callee's.
     let passed_on = ir.blocks.iter().any(|block| {
         vlk_ir::ir::cfg::returns_call(&block.stmts)
             && matches!(block.stmts.as_slice(),
-                [.., Stmt::Call { target, .. }, Stmt::Ret { value: Expr::Reg { width, .. }, .. }]
+                [.., Stmt { kind: StmtKind::Call(Call { target, .. }), .. }, Stmt { kind: StmtKind::Ret { value: Expr::Reg { width, .. }, .. }, .. }]
                     if *width > 32 && !target.is_some_and(narrow_return))
     });
     // Any return is enough: one returning a constant that fits says nothing
@@ -459,7 +459,7 @@ fn returns_wide(
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .filter(|stmt| {
-                    !matches!(stmt, vlk_ir::ir::Stmt::Call { target: Some(target), .. }
+                    !matches!(&stmt.kind, vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { target: Some(target), .. })
                         if narrow_return(*target))
                 })
                 .flat_map(vlk_ir::ir::Stmt::call_outputs)
@@ -700,10 +700,10 @@ fn narrow_only(
 /// Whether some statement may read more of `register` than its low half. A
 /// call whose arguments are not known may.
 pub(super) fn reads_wide(blocks: &[vlk_ir::ir::Block], register: u16) -> bool {
-    use vlk_ir::ir::Stmt;
+    use vlk_ir::ir::{Call, StmtKind};
     let (mut narrow, mut seen) = (true, false);
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        if matches!(stmt, Stmt::Call { args: None, .. }) {
+        if matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })) {
             return true;
         }
         for value in stmt.operands() {
@@ -722,9 +722,9 @@ struct WidthUses {
 }
 
 fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses: &mut WidthUses) {
-    use vlk_ir::ir::Stmt;
-    match stmt {
-        Stmt::Assign { dest, value, .. } => {
+    use vlk_ir::ir::StmtKind;
+    match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } => {
             if dest.index == register {
                 uses.writes = true;
                 uses.seen = true;
@@ -741,7 +741,7 @@ fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses:
                 &mut uses.seen,
             );
         }
-        Stmt::Store {
+        StmtKind::Store {
             addr, value, width, ..
         } => {
             scan_reads(
@@ -759,25 +759,25 @@ fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses:
                 &mut uses.seen,
             );
         }
-        Stmt::Brif { lhs, rhs, .. } => {
+        StmtKind::Brif { lhs, rhs, .. } => {
             scan_reads(lhs, register, false, &mut uses.reads_narrow, &mut uses.seen);
             scan_reads(rhs, register, false, &mut uses.reads_narrow, &mut uses.seen);
         }
-        Stmt::Ret { value, .. } => scan_reads(
+        StmtKind::Ret { value, .. } => scan_reads(
             value,
             register,
             false,
             &mut uses.reads_narrow,
             &mut uses.seen,
         ),
-        Stmt::BrIndirect { target, .. } => scan_reads(
+        StmtKind::BrIndirect { target, .. } => scan_reads(
             target,
             register,
             false,
             &mut uses.reads_narrow,
             &mut uses.seen,
         ),
-        Stmt::Switch { index, .. } => scan_reads(
+        StmtKind::Switch { index, .. } => scan_reads(
             index,
             register,
             false,
@@ -785,7 +785,7 @@ fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses:
             &mut uses.seen,
         ),
         // A register passed whole takes the width the callee gives it.
-        Stmt::Call { .. } => {
+        StmtKind::Call(_) => {
             for output in stmt.call_outputs() {
                 if output.dest.index == register && output_live {
                     uses.writes = true;
@@ -921,18 +921,10 @@ fn fits_32_bits(value: &vlk_ir::ir::Expr) -> bool {
     }
 }
 
-fn reads_register(expr: &vlk_ir::ir::Expr, register: u16) -> bool {
-    use vlk_ir::ir::Expr;
-    matches!(expr, Expr::Reg { index, .. } if *index == register)
-        || vlk_ir::ir::visit::children(expr)
-            .into_iter()
-            .any(|child| reads_register(child, register))
-}
-
 pub fn apply_pointer_return(ir: &mut FunctionIr) {
     let bits = 8 * vlk_arch::arch::pointer_bytes(ir.isa);
     if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(stmt, vlk_ir::ir::Stmt::Ret { value, .. } if !matches!(value,
+        matches!(&stmt.kind, vlk_ir::ir::StmtKind::Ret { value, .. } if !matches!(value,
             vlk_ir::ir::Expr::Reg { index, width }
             if *width == bits
                 && ir.params.iter().any(|param| param.index == *index && param.ty.is_pointer())))
@@ -947,7 +939,7 @@ pub(crate) fn apply_pointer_return_with(
     callees: super::signature::CalleePrototypeLookup<'_>,
 ) {
     use rustc_hash::FxHashMap;
-    use vlk_ir::ir::{Expr, Stmt};
+    use vlk_ir::ir::{Expr, StmtKind};
 
     /// The type of a pointer, or none for a null one, which has any.
     type Pointer = Option<CType>;
@@ -985,7 +977,11 @@ pub(crate) fn apply_pointer_return_with(
     ) {
         return;
     }
-    if !vlk_ir::ir::cfg::cyclic_blocks(ir).is_empty() {
+    if vlk_ir::ir::cfg::Cfg::normal(&ir.blocks)
+        .loops()
+        .iter()
+        .any(Option::is_some)
+    {
         return;
     }
     let Some(ssa) = crate::ssa::build(ir) else {
@@ -1020,11 +1016,11 @@ pub(crate) fn apply_pointer_return_with(
     loop {
         let before = types.len();
         for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Assign {
+            if let StmtKind::Assign {
                 dest: vlk_ir::ir::RegRef { index, width },
                 value,
                 ..
-            } = stmt
+            } = &stmt.kind
                 && *width == bits
                 && let Some(ty) = known(value, &types, bits)
             {
@@ -1046,7 +1042,7 @@ pub(crate) fn apply_pointer_return_with(
     }
     let mut returned: Pointer = None;
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt::Ret { value, .. } = stmt else {
+        let StmtKind::Ret { value, .. } = &stmt.kind else {
             continue;
         };
         let Some(ty) = known(value, &types, bits).and_then(|ty| joined(returned.take(), ty)) else {
@@ -1060,32 +1056,32 @@ pub(crate) fn apply_pointer_return_with(
 }
 
 pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
-    use vlk_ir::ir::{Expr, Stmt};
+    use vlk_ir::ir::{Expr, StmtKind};
     let mut written = false;
     let mut side_effect = false;
     let mut used_elsewhere = false;
     let mut saw_ret = false;
     for block in &ir.blocks {
         for stmt in &block.stmts {
-            match stmt {
-                Stmt::Assign { dest, value, .. } => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } => {
                     if dest.index == arch::RETURN {
                         written = true;
                     }
-                    used_elsewhere |= reads_register(value, arch::RETURN);
+                    used_elsewhere |= vlk_ir::ir::visit::reads_register(value, arch::RETURN);
                 }
-                Stmt::Store { addr, value, .. } => {
+                StmtKind::Store { addr, value, .. } => {
                     side_effect = true;
-                    used_elsewhere |= reads_register(addr, arch::RETURN);
-                    used_elsewhere |= reads_register(value, arch::RETURN);
+                    used_elsewhere |= vlk_ir::ir::visit::reads_register(addr, arch::RETURN);
+                    used_elsewhere |= vlk_ir::ir::visit::reads_register(value, arch::RETURN);
                 }
-                Stmt::Call { .. } | Stmt::Machine { .. } => {
+                StmtKind::Call(_) | StmtKind::Machine { .. } => {
                     side_effect = true;
                     let (definitions, reads) = vlk_ir::ir::visit::statement_registers(stmt);
                     written |= definitions.contains(&arch::RETURN);
                     used_elsewhere |= reads.contains(&arch::RETURN);
                 }
-                Stmt::Ret { value, .. } => {
+                StmtKind::Ret { value, .. } => {
                     saw_ret = true;
                     // Only a bare return of the register is allowed; returning
                     // anything else, a value folded into the return included,
@@ -1093,20 +1089,22 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
                     used_elsewhere |=
                         !matches!(value, Expr::Reg { index, .. } if *index == arch::RETURN);
                 }
-                Stmt::Brif { lhs, rhs, .. } => {
-                    used_elsewhere |= reads_register(lhs, arch::RETURN);
-                    used_elsewhere |= reads_register(rhs, arch::RETURN);
+                StmtKind::Brif { lhs, rhs, .. } => {
+                    used_elsewhere |= vlk_ir::ir::visit::reads_register(lhs, arch::RETURN);
+                    used_elsewhere |= vlk_ir::ir::visit::reads_register(rhs, arch::RETURN);
                 }
-                Stmt::BrifFlags { .. }
-                | Stmt::Br { .. }
-                | Stmt::Trap { .. }
-                | Stmt::ExceptionReturn { .. } => {}
-                Stmt::BrIndirect { target, .. } => {
-                    used_elsewhere |= reads_register(target, arch::RETURN)
+                StmtKind::BrifFlags { .. }
+                | StmtKind::Br { .. }
+                | StmtKind::Trap
+                | StmtKind::ExceptionReturn => {}
+                StmtKind::BrIndirect { target, .. } => {
+                    used_elsewhere |= vlk_ir::ir::visit::reads_register(target, arch::RETURN)
                 }
-                Stmt::Switch { index, .. } => used_elsewhere |= reads_register(index, arch::RETURN),
+                StmtKind::Switch { index, .. } => {
+                    used_elsewhere |= vlk_ir::ir::visit::reads_register(index, arch::RETURN)
+                }
                 // An unsupported instruction may write the return register.
-                Stmt::Unsupported { .. } => return,
+                StmtKind::Unsupported { .. } => return,
             }
         }
     }
@@ -1117,6 +1115,7 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
             && (matches!(
                 ir.convention,
                 vlk_types::types::Convention::Aapcs64
+                    | vlk_types::types::Convention::AppleArm64
                     | vlk_types::types::Convention::Lp64
                     | vlk_types::types::Convention::Ilp32
             ) || !side_effect))
@@ -1131,14 +1130,14 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
 /// A function whose every return writes only the low byte or half-word of its return
 /// register (`sete al; ret`) returns that narrow value: the rest is undefined.
 pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
-    use vlk_ir::ir::{BinOp, Expr, Stmt};
+    use vlk_ir::ir::{BinOp, Expr, Stmt, StmtKind};
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
-            stmt,
-            Stmt::Assign {
+            &stmt.kind,
+            StmtKind::Assign {
                 value: Expr::Bin { op: BinOp::Or, .. },
                 ..
-            } | Stmt::Ret {
+            } | StmtKind::Ret {
                 value: Expr::Bin { op: BinOp::Or, .. },
                 ..
             }
@@ -1199,8 +1198,8 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, value, .. } => Some((dest.index, value)),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => Some((dest.index, value)),
             _ => None,
         })
         .collect();
@@ -1215,7 +1214,11 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
         if tail_call(&block.stmts) {
             continue;
         }
-        let Some(Stmt::Ret { value, .. }) = block.stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) = block.stmts.last()
+        else {
             continue;
         };
         let mut values = Vec::new();
@@ -1270,7 +1273,11 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
         if tail_call(&block.stmts) {
             continue;
         }
-        if let Some(Stmt::Ret { value, .. }) = block.stmts.last_mut() {
+        if let Some(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) = block.stmts.last_mut()
+        {
             if let Some((low, _)) = partial(value) {
                 *value = Expr::bin(BinOp::And, low, Expr::Const(mask));
             } else if let Some((register, _)) = returned(value) {
@@ -1299,16 +1306,11 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
     let mut params: Vec<Param> = params.into_iter().map(|(_, param)| param).collect();
     let integers = convention.arguments();
     let floats = convention.float_arguments();
-    let recovered: rustc_hash::FxHashMap<u16, Param> = ir
-        .params
-        .iter()
-        .map(|param| (param.index, param.clone()))
-        .collect();
     // Registers the body reads that the declaration does not name keep
     // their recovered parameter, unless the function is variadic, whose
     // further arguments those are.
     if !types.variadic {
-        for param in recovered.values() {
+        for param in &ir.params {
             if !params.iter().any(|placed| placed.index == param.index)
                 && !integers.contains(&param.index)
                 && !floats.contains(&param.index)
@@ -1335,7 +1337,7 @@ fn placed_in_words(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &Functi
                     let passed = crate::lift::pairs32::passed_as(ty, ir.float_abi);
                     crate::lift::pairs32::wide(&passed)
                         || crate::lift::pairs32::float_register(ir.isa, &passed).is_some()
-                        || crate::lift::pairs32::o32_float(ir.isa, &passed).is_some()
+                        || crate::lift::pairs32::whole_float(ir.isa, &passed).is_some()
                 })
             })
 }
@@ -1390,158 +1392,92 @@ type Placed = (Vec<(usize, Param)>, Vec<vlk_types::types::StackParam>);
 
 /// Where the function's convention places the parameters of `types`: those
 /// in registers, each by its place in the declaration, then those on the
-/// stack. None where it is not placed
-/// parameter by parameter, as for Go's register ABI, the x86-32
-/// conventions, or a 64-bit value in two o32 registers.
+/// stack. None where some parameter takes several places, as a 64-bit value
+/// in two o32 registers, and for the conventions of i386 and of Go's
+/// registers.
 fn placed_parameters(
     types: &vlk_loader::loader::dwarf::FunctionTypes,
     isa: vlk_base::target::Isa,
     convention: vlk_types::types::Convention,
     float_abi: vlk_base::target::FloatAbi,
 ) -> Option<Placed> {
-    use vlk_types::types::{Convention, StackParam};
-    if convention.go_registers() {
+    use vlk_types::types::abi::{LayoutKind, TypeLayout};
+    use vlk_types::types::{Abi, AbiLocation, Passing, StackParam};
+    if convention.go_registers() || isa == vlk_base::target::Isa::I386 {
         return None;
     }
-    let integers = convention.arguments();
-    let floats = convention.float_arguments();
-    let (mut next_int, mut next_float) = (0usize, 0usize);
-    let mut stack = match convention {
-        Convention::Cdecl
-        | Convention::Stdcall
-        | Convention::Fastcall
-        | Convention::Thiscall
-        | Convention::Regparm => {
-            return None;
-        }
-        Convention::SysV | Convention::PowerPc => 8,
-        Convention::Elfv2 => 96,
-        Convention::Win64 => 40,
-        Convention::O32 => 16,
-        Convention::Aapcs32
-        | Convention::Aapcs64
-        | Convention::Lp64
-        | Convention::Ilp32
-        | Convention::N64
-        | Convention::GoAmd64
-        | Convention::GoArm64 => 0,
-        Convention::SyscallI386
-        | Convention::SyscallX86
-        | Convention::SyscallArm
-        | Convention::SyscallRiscv
-        | Convention::SyscallMips
-        | Convention::SyscallMips64
-        | Convention::SyscallPowerPc
-        | Convention::SyscallPowerPc64
-        | Convention::GoWriteBarrier
-        | Convention::GoWriteBarrierArm64
-        | Convention::Wasm => return None,
-        Convention::GoAbi0 | Convention::GoAbi0Arm64 => 8,
+    let abi = Abi {
+        convention,
+        floats: float_abi,
+        ..types
+            .abi
+            .unwrap_or_else(|_| Abi::new(convention, vlk_base::target::Format::Elf))
     };
-    let slot_bytes = u64::from(vlk_arch::arch::pointer_bytes(isa));
-    let mut params = Vec::new();
-    let mut stack_params = Vec::new();
-    // Under o32 the words of the arguments so far, and whether every one
-    // of them was a float: only then does the next float go in a float
-    // register.
-    let (mut words, mut leading_floats) = (0usize, true);
-    for (index, (name, ty)) in types.params.iter().enumerate() {
-        let float = ty.as_ref().is_some_and(|ty| {
-            ty.is_sse_float() && crate::lift::pairs32::passed_as(ty, float_abi) == *ty
-        });
-        let name = name.clone().unwrap_or_else(|| format!("a{index}"));
-        let mut ty = ty.clone().unwrap_or(CType::U64);
-        let mut size = slot_bytes;
-        let register = match convention {
-            Convention::O32 => {
-                let double = ty.precision() == Some(vlk_types::types::Precision::Double);
-                let pair = double || crate::lift::pairs32::wide(&ty);
-                if pair {
-                    words = (words + 1) & !1;
-                    size = 8;
-                }
-                let at = words;
-                words += if pair { 2 } else { 1 };
-                let in_float = float && leading_floats && next_float < floats.len();
-                leading_floats &= float;
-                if in_float {
-                    next_float += 1;
-                    Some(floats[next_float - 1])
-                } else if at >= integers.len() {
-                    stack = at as i64 * 4;
-                    None
-                } else if pair {
-                    // Two general registers hold the value: the registers
-                    // the body reads stay its parameters.
-                    return None;
-                } else {
-                    // A float in a general register is its bits there.
-                    if float {
-                        ty = CType::U32;
-                    }
-                    Some(integers[at])
-                }
-            }
-            // The extended format is passed in memory, aligned to its size.
-            Convention::SysV if ty.is_long_double() => {
-                size = 16;
-                stack = ((stack + 7) & !15) + 8;
-                None
-            }
-            // Each argument has its place, in a general or a float
-            // register of that place.
-            Convention::Win64 | Convention::N64 => (index < integers.len()).then(|| {
-                if float {
-                    floats[index]
-                } else {
-                    integers[index]
-                }
-            }),
-            // Each argument has a doubleword place: an integer goes in
-            // the general register of its place, a float in the next float
-            // register, and past them the stack holds the place.
-            Convention::Elfv2 => {
-                if float && next_float < floats.len() {
-                    next_float += 1;
-                    Some(floats[next_float - 1])
-                } else if !float && index < integers.len() {
-                    Some(integers[index])
-                } else {
-                    stack = 32 + 8 * index as i64;
-                    None
-                }
-            }
-            _ if float => (next_float < floats.len()).then(|| {
-                next_float += 1;
-                floats[next_float - 1]
-            }),
-            _ => (next_int < integers.len()).then(|| {
-                next_int += 1;
-                integers[next_int - 1]
-            }),
-        };
-        match register {
-            Some(register) => params.push((
-                index,
-                Param {
-                    index: register,
-                    name,
-                    ty,
-                },
-            )),
-            None => {
-                stack_params.push(StackParam {
-                    offset: stack,
+    let slot = vlk_arch::arch::pointer_bytes(isa);
+    let packed = convention == vlk_types::types::Convention::AppleArm64;
+    let params: Vec<(String, CType)> = types
+        .params
+        .iter()
+        .enumerate()
+        .map(|(index, (name, ty))| {
+            (
+                name.clone().unwrap_or_else(|| format!("a{index}")),
+                ty.clone().unwrap_or(CType::U64),
+            )
+        })
+        .collect();
+    let layouts: Vec<TypeLayout> = params
+        .iter()
+        .map(|(_, ty)| {
+            if ty.is_long_double() {
+                let size = u64::from(vlk_arch::arch::DataModel::of(isa, abi.format).long_double);
+                return Some(TypeLayout {
                     size,
-                    name,
-                    ty,
-                    position: index,
+                    alignment: Some(size),
+                    kind: if size == 8 {
+                        LayoutKind::Float(vlk_types::types::Precision::Double)
+                    } else {
+                        LayoutKind::LongDouble
+                    },
+                    trivial: true,
                 });
-                stack += size as i64;
             }
+            let mut layout = crate::lift::pairs32::scalar_layout(ty, slot)?;
+            if packed && let Some((bits, _)) = ty.integer() {
+                layout.size = u64::from(bits / 8);
+                layout.alignment = Some(layout.size);
+            }
+            Some(layout)
+        })
+        .collect::<Option<_>>()?;
+    let named = types.variadic.then_some(layouts.len());
+    let placed = abi.place(&layouts, named, None).ok()?;
+    let mut registers = Vec::new();
+    let mut stack = Vec::new();
+    for (position, ((name, ty), value)) in params.into_iter().zip(placed.arguments).enumerate() {
+        let Passing::Direct(pieces) = value.passing else {
+            return None;
+        };
+        let [piece] = pieces.as_slice() else {
+            return None;
+        };
+        match piece.location {
+            AbiLocation::Register(_) if ty.is_long_double() && value.size > 8 => return None,
+            AbiLocation::Register(index) => registers.push((position, Param { index, name, ty })),
+            AbiLocation::Stack(offset) => stack.push(StackParam {
+                offset,
+                size: if packed {
+                    value.size
+                } else {
+                    value.size.next_multiple_of(u64::from(slot))
+                },
+                name,
+                ty,
+                position,
+            }),
         }
     }
-    Some((params, stack_params))
+    Some((registers, stack))
 }
 
 /// The register parameters a declaration whose every parameter has a
@@ -1590,9 +1526,9 @@ pub(crate) fn declared_places(
 /// Cuts what the function returns to its low byte, all a `_Bool` defines of
 /// its register: C makes one of a value by testing every bit of it.
 fn return_low_byte(ir: &mut FunctionIr) {
-    use vlk_ir::ir::{BinOp, Expr, Stmt};
+    use vlk_ir::ir::{BinOp, Expr, StmtKind};
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        if let Stmt::Ret { value, .. } = stmt {
+        if let StmtKind::Ret { value, .. } = &mut stmt.kind {
             let whole = std::mem::replace(value, Expr::Const(0));
             *value = Expr::bin(BinOp::And, low_byte(whole), Expr::Const(0xff));
         }
@@ -1641,7 +1577,7 @@ pub(crate) fn apply_dwarf_types(
         && types.ret_aggregate_size.is_none()
     {
         ir.ret_type = ret.clone();
-        if matches!(ret, CType::Named(name) if matches!(name.as_str(), "_Bool" | "bool")) {
+        if ret.is_bool() {
             return_low_byte(ir);
         }
     }
@@ -1698,7 +1634,7 @@ pub(crate) fn apply_dwarf_types(
 /// parameters passed on unchanged where a variadic format takes them, or
 /// stack parameters that the body reads only to pass on unchanged.
 pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::Image) {
-    use vlk_ir::ir::{Expr, Stmt};
+    use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
     use vlk_prototypes::prototypes::{called, conversion_types, preferred};
     let held = |expr: &Expr| match expr {
         Expr::Reg { index, .. } => Some(*index),
@@ -1725,11 +1661,11 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     let mut named_stack = std::collections::BTreeMap::new();
     let mut passed = std::collections::BTreeMap::<usize, usize>::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             args: Some(args),
             convention,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             continue;
         };
@@ -1778,7 +1714,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     let mut written_through = rustc_hash::FxHashSet::default();
     let mut store_addresses = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Store { addr, .. } = stmt {
+        if let StmtKind::Store { addr, .. } = &stmt.kind {
             vlk_ir::ir::visit::collect_reads(addr, &mut written_through);
             store_addresses.push(addr.clone());
         }
@@ -1834,7 +1770,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
 /// The stack parameter `arg` reads whole, where the body never writes its
 /// slot, so that the value is the one the caller passed.
 fn stack_parameter(ir: &FunctionIr, arg: &vlk_ir::ir::Expr) -> Option<usize> {
-    use vlk_ir::ir::{Expr, Stmt};
+    use vlk_ir::ir::{Expr, StmtKind};
     let Expr::Load { addr, width, .. } = arg else {
         return None;
     };
@@ -1852,8 +1788,8 @@ fn stack_parameter(ir: &FunctionIr, arg: &vlk_ir::ir::Expr) -> Option<usize> {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| match stmt {
-            Stmt::Store {
+        .any(|stmt| match &stmt.kind {
+            StmtKind::Store {
                 addr, width: bytes, ..
             } => vlk_ir::ir::memory::sp_offset(addr, sp).is_some_and(|start| {
                 start < end && offset < start.saturating_add(i64::from(*bytes))

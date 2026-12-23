@@ -130,9 +130,9 @@ fn data_reads_writes_and_string_addresses_keep_their_access_kind() {
     code.resize(0x110, 0);
     code.extend(b"known string\0");
     let mut program = crate::program::Program::new(image(code));
-    program.image.functions.get_mut(&0x1000).unwrap().size = Some(size as u64);
-    program.image.sections[0].size = 0x100;
-    program.image.sections.push(crate::loader::Section {
+    program.image_mut().functions.get_mut(&0x1000).unwrap().size = Some(size as u64);
+    program.image_mut().sections[0].size = 0x100;
+    program.image_mut().sections.push(crate::loader::Section {
         name: ".data".into(),
         vaddr: 0x1100,
         size: 0x1d,
@@ -176,10 +176,10 @@ fn narrow_register_reads_and_writes_do_not_reuse_a_full_address() {
 #[test]
 fn malformed_function_does_not_hide_valid_functions() {
     let mut program = crate::program::Program::new(image(vec![0xc3, 0xc3]));
-    let mut invalid = program.image.functions[&0x1000].clone();
+    let mut invalid = program.image().functions[&0x1000].clone();
     invalid.addr = 0x1001;
     invalid.size = Some(u64::MAX);
-    program.image.functions.insert(invalid.addr, invalid);
+    program.image_mut().functions.insert(invalid.addr, invalid);
     let index = Index::build(&program, None).unwrap();
     assert_eq!(index.failures.len(), 1);
     assert_eq!(index.failures[0].function, 0x1001);
@@ -192,13 +192,13 @@ fn stub_calls_also_reference_the_named_import() {
     code.extend([0xff, 0x25, 0xea, 0, 0, 0]);
     code.resize(0x108, 0);
     let mut program = crate::program::Program::new(image(code));
-    program.image.functions.get_mut(&0x1000).unwrap().size = Some(6);
-    let mut stub = program.image.functions[&0x1000].clone();
+    program.image_mut().functions.get_mut(&0x1000).unwrap().size = Some(6);
+    let mut stub = program.image().functions[&0x1000].clone();
     stub.addr = 0x1010;
     stub.name = Some("api".into());
     stub.sources = vec![crate::loader::NameSource::Plt];
-    program.image.functions.insert(stub.addr, stub);
-    program.image.imports.insert(0x1100, "api".into());
+    program.image_mut().functions.insert(stub.addr, stub);
+    program.image_mut().imports.insert(0x1100, "api".into());
     let index = Index::build(&program, None).unwrap();
     assert!(
         index
@@ -261,41 +261,38 @@ fn aarch64_immediates_include_the_encoded_shift() {
 fn address_constants_must_agree_on_all_predecessors() {
     use crate::ir::{Block, Cond, RegRef};
     let image = image(vec![0xc3]);
-    let assign = |value| Stmt::Assign {
-        dest: RegRef {
-            index: 0,
-            width: 64,
-        },
-        value: Expr::Const(value),
-        at: None,
+    let assign = |value| {
+        Stmt::assign(
+            RegRef {
+                index: 0,
+                width: 64,
+            },
+            Expr::Const(value),
+        )
     };
     let mut blocks = vec![
         Block {
             start: 0x10,
             stmts: vec![
                 assign(0x1100),
-                Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(1, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x30,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(1, 64),
+                        rhs: Expr::Const(0),
+                        target: 0x30,
+                    },
                 },
             ],
         },
         Block {
             start: 0x20,
-            stmts: vec![Stmt::Br {
-                target: Some(0x30),
-                at: None,
-            }],
+            stmts: vec![Stmt::branch(0x30)],
         },
         Block {
             start: 0x30,
-            stmts: vec![Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::reg(0, 64))],
         },
     ];
     let entries = crate::analysis::navigation::constants(&blocks, &image);
@@ -314,37 +311,25 @@ fn tail_calls_do_not_propagate_addresses_to_the_next_block() {
         Block {
             start: 0x1000,
             stmts: vec![
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: 3,
                         width: 64,
                     },
-                    value: Expr::Const(0x1100),
+                    Expr::Const(0x1100),
+                ),
+                Stmt {
                     at: None,
-                },
-                Stmt::Call {
-                    kind: CallKind::Tail,
-                    target: Some(0x2000),
-                    through: None,
-                    convention: Convention::SysV,
-                    args: None,
-                    floats_named: false,
-                    outputs: Vec::new(),
-                    clobbers: None,
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
-                    at: None,
+                    kind: StmtKind::Call(Call {
+                        target: Some(0x2000),
+                        ..Call::new(CallKind::Tail, Convention::SysV)
+                    }),
                 },
             ],
         },
         Block {
             start: 0x1010,
-            stmts: vec![Stmt::Ret {
-                value: Expr::reg(3, 64),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::reg(3, 64))],
         },
     ];
     assert!(crate::analysis::navigation::constants(&blocks, &image)[1].is_empty());

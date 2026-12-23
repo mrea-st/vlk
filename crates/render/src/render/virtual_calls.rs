@@ -1,10 +1,10 @@
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, Table};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind, Table};
 
-use super::Symbols;
 use super::expr::Ctx;
+use super::{FunctionSymbols, Symbols};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Method {
@@ -14,12 +14,12 @@ struct Method {
 }
 
 fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target: None,
         through: Some(_),
         via: Some(via),
         ..
-    } = call
+    }) = &call.kind
     else {
         return None;
     };
@@ -50,9 +50,9 @@ fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
     }
     let mut owner = (!ambiguous).then_some(owner).flatten();
     if owner.is_none()
-        && let Stmt::Call {
+        && let StmtKind::Call(Call {
             args: Some(args), ..
-        } = call
+        }) = &call.kind
         && let Some(Expr::Reg { index, .. }) = args.first()
         && let Some(param) = ir.params.iter().find(|param| param.index == *index)
         && let Some(name) = param.ty.pointee_struct()
@@ -111,18 +111,17 @@ fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
     })
 }
 
-/// Whether a call keeps the load of its target: one named by an API hash
-/// comment, or printed as a method view, which needs the arguments.
-pub(super) fn keeps_target(ir: &FunctionIr, call: &Stmt, symbols: &Symbols) -> bool {
-    let Stmt::Call { through, args, .. } = call else {
+/// Whether a call keeps the load of its target: one with a comment of its
+/// own, or printed as a method view, which needs the arguments.
+pub(super) fn keeps_target(ir: &FunctionIr, call: &Stmt, symbols: &FunctionSymbols<'_>) -> bool {
+    let StmtKind::Call(Call { through, args, .. }) = &call.kind else {
         return false;
     };
     (args.is_none() && method(call, symbols, ir).is_some())
-        || through.as_ref().is_some_and(|through| {
-            symbols
-                .api_hash_comments
-                .contains_key(&(ir.addr, through.clone()))
-        })
+        || through.is_some()
+            && call
+                .origin()
+                .is_some_and(|at| symbols.call_comments.contains_key(&at))
 }
 
 #[derive(Default)]
@@ -284,10 +283,10 @@ impl Tables {
         {
             return None;
         }
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             through: Some(Expr::Load { addr, width: 8, .. }),
             ..
-        } = call
+        }) = &call.kind
         else {
             return None;
         };
@@ -317,11 +316,11 @@ fn signature<'a>(
     call: &Stmt,
     symbols: &'a Symbols,
 ) -> Option<&'a vlk_types::types::DeclaredSignature> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         via: Some(via),
         args: Some(args),
         ..
-    } = call
+    }) = &call.kind
     else {
         return None;
     };

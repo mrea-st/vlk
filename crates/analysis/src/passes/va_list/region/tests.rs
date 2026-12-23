@@ -104,7 +104,7 @@ fn two_reads_whose_ways_share_blocks_are_replaced_together() {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter(|stmt| matches!(stmt, Stmt::Machine { .. }))
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Machine { .. }))
         .count();
     assert_eq!(reads, 2, "{}", recovered.render());
     vlk_ir::ir::va_list::expand(&mut recovered.blocks, false);

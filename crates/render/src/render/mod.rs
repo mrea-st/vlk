@@ -20,10 +20,12 @@ mod int;
 mod interface;
 mod jumps;
 mod layouts;
+mod lines;
 mod locals;
 mod machine;
 mod names;
 mod naming;
+mod places;
 mod prelude;
 mod provenance;
 mod results;
@@ -44,7 +46,7 @@ mod virtual_calls;
 
 pub use abi::prints_declaration;
 pub use addresses::instruction_addresses;
-use body::{indent, render_node, render_nodes, via_comment};
+use body::{render_node, render_nodes, via_comment};
 pub use function::code_mentions;
 pub(crate) use function::declaration;
 pub use function::render_with_symbols;
@@ -95,7 +97,6 @@ use rustc_hash::FxHashMap;
 use vlk_arch::arch::stack_pointer;
 
 use crate::render::expr::Ctx;
-use crate::render::expr::render_at;
 use crate::render::expr::render_expr;
 use crate::render::expr::render_value;
 use crate::render::expr::slot_access;
@@ -108,7 +109,7 @@ use vlk_analysis::analysis::refs::Reference;
 use vlk_analysis::analysis::widths::narrow_registers;
 #[cfg(test)]
 use vlk_analysis::passes::frame_slots::block_entry_frame_offsets;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
 use vlk_types::types::type_of;
 

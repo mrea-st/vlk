@@ -77,14 +77,8 @@ impl Session {
         options: &OpenOptions,
         signatures: &SignatureOptions,
     ) -> Result<&mut Binary> {
-        let path = match canonicalize(path) {
-            Ok(path) => path,
-            Err(error) => return Err(error),
-        };
-        let modified = match modified(&path) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let path = canonicalize(path)?;
+        let modified = modified(&path)?;
         match self
             .binaries
             .entry((path, options.clone(), signatures.clone()))
@@ -96,40 +90,32 @@ impl Session {
                     && entry.get().unchanged(signatures) =>
             {
                 let binary = entry.into_mut();
-                match binary.refresh_project() {
-                    Ok(()) => Ok(binary),
-                    Err(error) => Err(error),
-                }
+                binary.refresh_project()?;
+                Ok(binary)
             }
             Entry::Occupied(mut entry) => {
                 let project = project.unwrap_or(&entry.get().project_path);
-                let binary = match Binary::load_project(
+                let binary = Binary::load_project(
                     &entry.key().0,
                     modified,
                     Some(project),
                     None,
                     options,
                     signatures,
-                ) {
-                    Ok(binary) => binary,
-                    Err(error) => return Err(error),
-                };
+                )?;
                 entry.get_mut().cache = None;
                 entry.insert(binary);
                 Ok(entry.into_mut())
             }
             Entry::Vacant(entry) => {
-                let binary = match Binary::load_project(
+                let binary = Binary::load_project(
                     &entry.key().0,
                     modified,
                     project,
                     None,
                     options,
                     signatures,
-                ) {
-                    Ok(binary) => binary,
-                    Err(error) => return Err(error),
-                };
+                )?;
                 Ok(entry.insert(binary))
             }
         }
@@ -164,10 +150,7 @@ impl Binary {
 
     /// Opens a normal or raw image with explicit mapping options.
     pub fn open_input(path: &Path, project: Option<&Path>, options: &OpenOptions) -> Result<Self> {
-        let modified = match modified(path) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let modified = modified(path)?;
         Self::load_project(
             path,
             modified,
@@ -203,10 +186,7 @@ impl Binary {
         options: &OpenOptions,
         signatures: &SignatureOptions,
     ) -> Result<Self> {
-        let modified = match modified(path) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let modified = modified(path)?;
         Self::load_project(path, modified, project, None, options, signatures)
     }
 
@@ -218,21 +198,12 @@ impl Binary {
         options: &OpenOptions,
         signatures: &SignatureOptions,
     ) -> Result<Self> {
-        let path = match canonicalize(path) {
-            Ok(path) => path,
-            Err(error) => return Err(error),
-        };
+        let path = canonicalize(path)?;
         let project_path = project_path
             .map(Path::to_owned)
             .unwrap_or_else(|| crate::project::member_path(&path, options.member.as_deref()));
-        let project = match crate::project::load_at(&path, &project_path, &mut project_digest) {
-            Ok(project) => project,
-            Err(error) => return Err(error),
-        };
-        let options = match options_with_project(options, project.as_ref()) {
-            Ok(options) => options,
-            Err(error) => return Err(error),
-        };
+        let project = crate::project::load_at(&path, &project_path, &mut project_digest)?;
+        let options = options_with_project(options, project.as_ref())?;
         let read_at = SystemTime::now();
         let files = InputFiles {
             path: &path,
@@ -245,44 +216,32 @@ impl Binary {
             analysis_key,
             mut cache,
             reused,
-        } = match load_program(&files, &options, signatures) {
-            Ok(loaded) => loaded,
-            Err(error) => return Err(error),
-        };
-        let unpacking = match unpack(&mut program, &options) {
-            Ok(report) => report,
-            Err(error) => return Err(error),
-        };
+        } = load_program(&files, &options, signatures)?;
+        let unpacking = unpack(&mut program, &options)?;
         if !reused {
             crate::analysis::absorb_jump_table_cases(&mut program);
         }
-        if !reused
-            && let Some(project) = &project
-            && let Err(error) = project.classify(&mut program.image)
-        {
-            return Err(error);
+        if !reused && let Some(project) = &project {
+            project.classify(program.image_mut())?;
         }
         let needs_defaults = signatures.defaults
             && (!signatures.files.is_empty()
                 || if reused {
                     cache.as_ref().is_some_and(|cache| cache.needs_defaults)
                 } else {
-                    sigs::has_unnamed_candidates(&program.image)
+                    sigs::has_unnamed_candidates(program.image())
                 });
         if let Some(cache) = &mut cache {
             cache.needs_defaults = needs_defaults;
         }
-        let database = match selected_database(signatures, needs_defaults, program.image.isa) {
-            Ok(database) => database,
-            Err(error) => return Err(error),
-        };
+        let database = selected_database(signatures, needs_defaults, program.image().isa)?;
         let mut binary = Self {
             cache: None,
             source_digest,
             stamp: std::sync::Mutex::new(cache::Stamp::take(
                 read_at,
                 &path,
-                program.image.debug_path.as_deref(),
+                program.image().debug_path.as_deref(),
                 signatures,
             )),
             navigation: None,
@@ -296,7 +255,7 @@ impl Binary {
             instruction_addresses: false,
             decoded_strings: FxHashMap::default(),
             symbols: render::callee_names(&program),
-            data_ranges: render::data_ranges(&program.image),
+            data_ranges: render::data_ranges(program.image()),
             program,
             unpacking,
             options,
@@ -309,9 +268,8 @@ impl Binary {
             summaries: std::sync::Mutex::default(),
             analysis_key,
         };
-        if !reused
-            && (!signatures.files.is_empty() || needs_defaults)
-            && let Err(error) = binary.apply_signatures(
+        if !reused && (!signatures.files.is_empty() || needs_defaults) {
+            binary.apply_signatures(
                 &database,
                 None,
                 if signatures.files.is_empty() {
@@ -319,9 +277,7 @@ impl Binary {
                 } else {
                     MatchScope::All
                 },
-            )
-        {
-            return Err(error);
+            )?;
         }
         binary.signature_database = database;
         if let Some(cache) = &mut cache
@@ -348,7 +304,7 @@ impl Binary {
         *stamp = cache::Stamp::take(
             read_at,
             &self.path,
-            self.program.image.debug_path.as_deref(),
+            self.program.image().debug_path.as_deref(),
             signatures,
         );
         true
@@ -361,27 +317,19 @@ impl Binary {
             return Ok(());
         }
         let current =
-            match crate::project::load_at(&self.path, &self.project_path, &mut self.project_digest)
-            {
-                Ok(project) => project,
-                Err(error) => return Err(error),
-            };
+            crate::project::load_at(&self.path, &self.project_path, &mut self.project_digest)?;
         if current != self.project {
-            match Self::load_project(
+            let mut binary = Self::load_project(
                 &self.path,
                 self.modified,
                 Some(&self.project_path),
                 self.project_digest.clone(),
                 &self.options,
                 &self.signature_options,
-            ) {
-                Ok(mut binary) => {
-                    binary.string_decoding = self.string_decoding;
-                    self.cache = None;
-                    *self = binary;
-                }
-                Err(error) => return Err(error),
-            }
+            )?;
+            binary.string_decoding = self.string_decoding;
+            self.cache = None;
+            *self = binary;
         }
         Ok(())
     }
@@ -440,8 +388,8 @@ fn load_program(
     let mut source_digest = None;
     let mut analysis_key = None;
     let mut cache = None;
-    let mut saved = None;
-    let program = match loader::load(
+    let mut facts = None;
+    let image = loader::load(
         files.path,
         options.arch,
         options.member.as_deref(),
@@ -464,23 +412,18 @@ fn load_program(
                 signatures,
                 files.project,
             );
-            saved = cache.as_mut().and_then(cache::Cache::read);
-            match &mut saved {
-                Some(saved) => {
+            facts = cache
+                .as_mut()
+                .and_then(cache::Cache::read)
+                .map(|(saved, facts)| {
                     saved.restore_image(image);
-                    true
-                }
-                None => false,
-            }
+                    facts
+                });
+            facts.is_some()
         },
-    ) {
-        Ok(image) => Program::new(image),
-        Err(error) => return Err(error),
-    };
-    let reused = saved.is_some();
-    if let Some(saved) = saved {
-        saved.restore_analysis(&program);
-    }
+    )?;
+    let reused = facts.is_some();
+    let program = Program::with_facts(image, facts.unwrap_or_default());
     Ok(Loaded {
         program,
         source_digest,
@@ -494,15 +437,13 @@ fn unpack(program: &mut Program, options: &OpenOptions) -> Result<Option<crate::
     let Some(unpack) = &options.unpack else {
         return Ok(None);
     };
-    let output = match crate::unpack::run_image(program, unpack) {
-        Ok(output) => output,
-        Err(error) => return Err(error),
-    };
+    let output = crate::unpack::run_image(program, unpack)?;
     if let Some(recovered) = output.image {
-        *program = match loader::load_unpacked(&program.image, recovered, &crate::lift::scan) {
-            Ok(image) => Program::new(image),
-            Err(error) => return Err(error),
-        };
+        *program = Program::new(loader::load_unpacked(
+            program.image(),
+            recovered,
+            &crate::lift::scan,
+        )?);
     }
     Ok(Some(output.report))
 }
@@ -516,15 +457,12 @@ fn selected_database(
     isa: crate::target::Isa,
 ) -> Result<Cow<'static, Database>> {
     let mut database = if needs_defaults {
-        Cow::Borrowed(sigs::bundled_for_isa(isa))
+        Cow::Borrowed(sigs::bundled(isa))
     } else {
         Cow::Owned(Database::new(Vec::new()))
     };
     for path in &signatures.files {
-        let mut extra = match Database::load(path) {
-            Ok(database) => database,
-            Err(error) => return Err(error),
-        };
+        let mut extra = Database::load(path)?;
         let source = path
             .file_name()
             .unwrap_or_default()

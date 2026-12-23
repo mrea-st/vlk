@@ -1,15 +1,18 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::render::expr::Ctx;
+use crate::render::int::{ALL, Printed};
+use crate::render::lines::Body;
 use crate::render::structure::Node;
 use vlk_ir::ir::visit::reads_memory;
-use vlk_ir::ir::{BinOp, CallOutput, Cond, Expr, FunctionIr, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Call, CallOutput, Cond, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 
 /// The longest statement, without its indentation, a call may be written
 /// into.
 const LINE: usize = 100;
 const CONDITION_CALL: usize = 60;
 
+mod arguments;
 pub(super) mod composites;
 mod expression;
 pub(super) mod formats;
@@ -17,7 +20,7 @@ mod outputs;
 
 pub(super) use expression::expression;
 use outputs::precision;
-pub(super) use outputs::{Captured, captured, render, returned};
+pub(super) use outputs::{captured, render, returned};
 
 type Bindings = Vec<(u16, u16, u8)>;
 
@@ -50,7 +53,7 @@ pub(super) struct Outputs {
 }
 
 fn key(stmt: &Stmt) -> CallKey {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target,
         through,
         convention,
@@ -58,7 +61,7 @@ fn key(stmt: &Stmt) -> CallKey {
         floats_named,
         clobbers,
         ..
-    } = stmt
+    }) = &stmt.kind
     else {
         unreachable!("a call key requires a call");
     };
@@ -79,40 +82,26 @@ fn key(stmt: &Stmt) -> CallKey {
 }
 
 impl Outputs {
-    pub(super) fn shared_declaration(&self, body: &mut String) -> Option<String> {
+    /// The declaration calls share for the values they return in registers,
+    /// taken out of the body where more than one call has its own.
+    pub(super) fn shared_declaration(&self, body: &mut Body) -> Option<String> {
         // Rendering may try alternatives; only declarations in the final body count.
-        let declarations: Vec<_> = self
+        let sizes: FxHashMap<String, usize> = self
             .snapshot_sizes
             .borrow()
             .iter()
-            .map(|size| (*size, format!("uint64_t {}[{size}];\n", self.temporary)))
-            .filter(|(_, declaration)| body.lines().any(|line| line.trim() == declaration.trim()))
+            .map(|size| (format!("uint64_t {}[{size}];", self.temporary), *size))
             .collect();
-        let count: usize = declarations
+        let declared: Vec<usize> = body
+            .lines
             .iter()
-            .map(|(_, declaration)| {
-                body.lines()
-                    .filter(|line| line.trim() == declaration.trim())
-                    .count()
-            })
-            .sum();
-        if count <= 1 {
+            .filter_map(|line| sizes.get(&line.text).copied())
+            .collect();
+        if declared.len() <= 1 {
             return None;
         }
-        let size = declarations
-            .iter()
-            .map(|(size, _)| *size)
-            .max()
-            .unwrap_or(0);
-        *body = body
-            .lines()
-            .filter(|line| {
-                !declarations
-                    .iter()
-                    .any(|(_, declaration)| line.trim() == declaration.trim())
-            })
-            .map(|line| format!("{line}\n"))
-            .collect();
+        body.lines.retain(|line| !sizes.contains_key(&line.text));
+        let size = declared.into_iter().max()?;
         Some(format!("uint64_t {}[{size}];\n", self.temporary))
     }
 
@@ -126,17 +115,17 @@ impl Outputs {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Call { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         {
             return outputs;
         }
         outputs.temporary = super::vacant_name("call_values", reserved);
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Call {
+            if let StmtKind::Call(Call {
                 target: Some(target),
                 through: None,
                 ..
-            } = stmt
+            }) = &stmt.kind
                 && let Some(count) = ir.callee_results.get(target)
                 && !outputs.results.contains_key(count)
             {
@@ -146,19 +135,19 @@ impl Outputs {
         }
         if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             matches!(
-                stmt,
-                Stmt::Call {
+                &stmt.kind,
+                StmtKind::Call(Call {
                     target: None,
                     through: None,
                     ..
-                }
+                })
             )
         }) {
             outputs.dynamic_target = super::vacant_name("vlk_dynamic_call_target", reserved);
         }
         for (block, mut live) in ir.blocks.iter().zip(vlk_ir::ir::cfg::live_out(ir)) {
             for stmt in block.stmts.iter().rev() {
-                if matches!(stmt, Stmt::Call { .. }) {
+                if matches!(&stmt.kind, StmtKind::Call(_)) {
                     let used = outputs.live.entry(key(stmt)).or_default();
                     used.extend(
                         stmt.call_outputs()
@@ -228,11 +217,11 @@ impl Outputs {
             for register in vlk_ir::ir::visit::statement_writes(stmt) {
                 *writes.entry(register).or_default() += 1;
             }
-            if let Stmt::Assign {
+            if let StmtKind::Assign {
                 dest,
                 value: Expr::Load { addr, width: 8, .. },
                 ..
-            } = stmt
+            } = &stmt.kind
                 && dest.width == 64
                 && let Expr::Const(slot) = addr.as_ref()
             {
@@ -269,7 +258,7 @@ impl Outputs {
 /// elsewhere the number is itself an estimate.
 fn read_after_pointer_calls(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
     let through_pointer = |stmt: &Stmt| {
-        matches!(stmt, Stmt::Call { target, through, convention, .. }
+        matches!(&stmt.kind, StmtKind::Call(Call { target, through, convention, .. })
             if convention.go_registers() && (through.is_some() || target.is_none()))
     };
     let mut found = Vec::new();
@@ -283,12 +272,12 @@ fn read_after_pointer_calls(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
     }
     let step = |stmt: &Stmt, live: &mut FxHashSet<u16>| {
         let (writes, mut reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             target,
             through,
             args,
             ..
-        } = stmt
+        }) = &stmt.kind
         {
             reads.clear();
             if let Some(through) = through {
@@ -304,31 +293,21 @@ fn read_after_pointer_calls(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
         live.retain(|register| writes.binary_search(register).is_err());
         live.extend(reads);
     };
-    let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
-    let mut entering = vec![FxHashSet::default(); ir.blocks.len()];
-    let leaving = |entering: &[FxHashSet<u16>], index: usize| {
-        let mut live = FxHashSet::default();
-        for next in edges[index].normal.iter().chain(&edges[index].exceptional) {
-            live.extend(entering[*next].iter().copied());
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let leaving = |entering: &[FxHashSet<u16>], index: usize, live: &mut FxHashSet<u16>| {
+        for next in &cfg.successors[index] {
+            live.extend(&entering[*next]);
         }
-        live
     };
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for index in (0..ir.blocks.len()).rev() {
-            let mut live = leaving(&entering, index);
-            for stmt in ir.blocks[index].stmts.iter().rev() {
-                step(stmt, &mut live);
-            }
-            if live != entering[index] {
-                entering[index] = live;
-                changed = true;
-            }
+    let entering = vlk_ir::ir::cfg::backward(&cfg, &FxHashSet::default(), |index, known, live| {
+        leaving(known, index, live);
+        for stmt in ir.blocks[index].stmts.iter().rev() {
+            step(stmt, live);
         }
-    }
+    });
     for (index, block) in ir.blocks.iter().enumerate() {
-        let mut live = leaving(&entering, index);
+        let mut live = FxHashSet::default();
+        leaving(&entering, index, &mut live);
         for stmt in block.stmts.iter().rev() {
             if through_pointer(stmt) {
                 found.push((stmt, live.clone()));
@@ -352,10 +331,11 @@ pub(super) fn scalar_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<&'a Cal
 /// The function type the debug information declares for the pointer `call`
 /// goes through.
 fn pointer_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {
-    let Stmt::Call {
-        through: Some(_),
+    let Stmt {
         at: Some(at),
-        ..
+        kind: StmtKind::Call(Call {
+            through: Some(_), ..
+        }),
     } = call
     else {
         return None;
@@ -375,9 +355,9 @@ fn pointer_function<'a>(
 }
 
 fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target, through, ..
-    } = call
+    }) = &call.kind
     else {
         return None;
     };
@@ -431,13 +411,13 @@ fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types
 }
 
 pub(super) fn results(call: &Stmt, ctx: &Ctx<'_>) -> Option<usize> {
-    let target = match call {
-        Stmt::Call {
+    let target = match &call.kind {
+        StmtKind::Call(Call {
             target: Some(target),
             through: None,
             ..
-        } => target,
-        Stmt::Call { .. } if !ctx.call_outputs.sites.is_empty() => {
+        }) => target,
+        StmtKind::Call(_) if !ctx.call_outputs.sites.is_empty() => {
             return ctx.call_outputs.sites.get(&key(call)).copied();
         }
         _ => return None,
@@ -449,7 +429,7 @@ pub(super) fn results(call: &Stmt, ctx: &Ctx<'_>) -> Option<usize> {
 }
 
 fn result_position(call: &Stmt, output: &CallOutput) -> Option<usize> {
-    let Stmt::Call { convention, .. } = call else {
+    let StmtKind::Call(Call { convention, .. }) = &call.kind else {
         return None;
     };
     convention
@@ -518,84 +498,11 @@ fn identity_output(call: &Stmt, output: &CallOutput, ctx: &Ctx<'_>) -> bool {
 }
 
 pub(super) fn read_once(nodes: &[Node]) -> FxHashSet<u16> {
-    let mut counts = FxHashMap::default();
-    count_nodes(nodes, &mut counts);
-    counts
+    crate::render::structure::node::read_counts(nodes)
         .into_iter()
         .filter(|(_, count)| *count == 1)
         .map(|(register, _)| register)
         .collect()
-}
-
-fn count_nodes(nodes: &[Node], counts: &mut FxHashMap<u16, usize>) {
-    for node in nodes {
-        match node {
-            Node::Stmt(stmt) => {
-                for operand in stmt.operands() {
-                    count_expr(operand, counts);
-                }
-                for (_, source) in stmt.preserved_output_sources() {
-                    *counts.entry(source).or_default() += 1;
-                }
-            }
-            Node::If {
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
-                count_expr(lhs, counts);
-                count_expr(rhs, counts);
-                count_nodes(then, counts);
-                count_nodes(els, counts);
-            }
-            Node::DoWhile { lhs, rhs, body, .. } => {
-                count_expr(lhs, counts);
-                count_expr(rhs, counts);
-                count_nodes(body, counts);
-            }
-            Node::While {
-                prefix,
-                lhs,
-                rhs,
-                body,
-                ..
-            } => {
-                count_nodes(prefix, counts);
-                count_expr(lhs, counts);
-                count_expr(rhs, counts);
-                count_nodes(body, counts);
-            }
-            Node::Forever { body } => count_nodes(body, counts),
-            Node::Switch {
-                index,
-                arms,
-                default,
-                ..
-            } => {
-                count_expr(index, counts);
-                for (_, body) in arms {
-                    count_nodes(body, counts);
-                }
-                if let Some(body) = default {
-                    count_nodes(body, counts);
-                }
-            }
-            Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => {}
-        }
-    }
-}
-
-fn count_expr(expr: &Expr, counts: &mut FxHashMap<u16, usize>) {
-    match expr {
-        Expr::Reg { index, .. } => *counts.entry(*index).or_default() += 1,
-        _ => {
-            for child in vlk_ir::ir::visit::children(expr) {
-                count_expr(child, counts);
-            }
-        }
-    }
 }
 
 /// `call` written into `next` when that is the one reader of its result. No other part
@@ -605,8 +512,8 @@ pub(super) fn call_in_reader(
     next: &Node,
     depth: usize,
     ctx: &Ctx<'_>,
-) -> Option<String> {
-    if !matches!(call, Stmt::Call { args: Some(_), .. }) {
+) -> Option<Body> {
+    if !matches!(&call.kind, StmtKind::Call(Call { args: Some(_), .. })) {
         return None;
     }
     let Some(result) = scalar_fusion(call, ctx) else {
@@ -646,15 +553,16 @@ pub(super) fn call_in_reader(
             _ => false,
         }
     }
-    let reads_result = |expr: &Expr| {
-        let mut counts = FxHashMap::default();
-        count_expr(expr, &mut counts);
-        counts.get(&dest) == Some(&1) && arithmetic(expr)
-    };
+    let reads_result =
+        |expr: &Expr| vlk_ir::ir::visit::count_register(expr, dest) == 1 && arithmetic(expr);
     let condition = match next {
-        Node::Stmt(Stmt::Call {
-            through,
-            args: Some(args),
+        Node::Stmt(Stmt {
+            kind:
+                StmtKind::Call(Call {
+                    through,
+                    args: Some(args),
+                    ..
+                }),
             ..
         }) => {
             let Some(at) = args.iter().position(is_result_or_masked_result) else {
@@ -674,16 +582,20 @@ pub(super) fn call_in_reader(
             }
             false
         }
-        Node::Stmt(Stmt::Store { addr, value, .. })
-            if is_result_or_masked_result(value) && do_not_read_memory(&[addr]) =>
-        {
-            false
-        }
-        Node::Stmt(Stmt::Assign { value, .. } | Stmt::Ret { value, .. })
-            if is_result_or_masked_result(value) || reads_result(value) =>
-        {
-            false
-        }
+        Node::Stmt(Stmt {
+            kind: StmtKind::Store { addr, value, .. },
+            ..
+        }) if is_result_or_masked_result(value) && do_not_read_memory(&[addr]) => false,
+        Node::Stmt(
+            Stmt {
+                kind: StmtKind::Assign { value, .. },
+                ..
+            }
+            | Stmt {
+                kind: StmtKind::Ret { value, .. },
+                ..
+            },
+        ) if is_result_or_masked_result(value) || reads_result(value) => false,
         Node::If {
             cond: Cond::Eq | Cond::Ne,
             lhs,
@@ -702,52 +614,72 @@ pub(super) fn call_in_reader(
     let Some(captured) = captured(call, ctx) else {
         return None;
     };
-    if condition && captured.text().len() > CONDITION_CALL {
+    if condition && captured.text.len() > CONDITION_CALL {
         return None;
     }
     // A byte or halfword kept from a call not known to return it reads
     // better through its variable than through a cast.
-    let cast = (declared.bits < 32 && captured.casts()).then(|| captured.text());
-    let mut rendered = String::new();
-    let Some(first) = read_in(captured, dest, ctx, || {
+    let returns = return_type(call, ctx).and_then(vlk_types::types::CType::integer);
+    let cast = declared.bits < 32 && returns != Some((declared.bits, declared.signed));
+    let value = expression(call, ctx);
+    let cast_text = cast.then(|| {
+        captured
+            .clone()
+            .cast(declared.bits, declared.signed, ALL)
+            .text
+    });
+    let rendered = read_in(captured, dest, ctx, || {
+        let mut rendered = Body::default();
         super::render_node(next, depth, &mut rendered, ctx);
         rendered
-            .split_once('\n')
-            .map_or("", |(first, _)| first)
-            .to_owned()
-    }) else {
-        return None;
-    };
-    let rest = &rendered[first.len()..];
-    if (!condition && rest != "\n")
-        || first.trim_start().len() > LINE
-        || cast.is_some_and(|cast| first.contains(&cast))
+    });
+    let first = rendered.lines.first()?;
+    if !reads_once([first.text.as_str()], &value, &ctx.register(dest, 64))
+        || (!condition && rendered.lines.len() > 1)
+        || first.text.len() > LINE
+        || cast_text.is_some_and(|cast| first.text.contains(&cast))
     {
         return None;
     }
     Some(rendered)
 }
 
-/// The text `render` prints with `captured` read in place of the variable
-/// `dest`, when that names the call just once and the variable nowhere else.
-pub(super) fn read_in(
-    captured: Captured,
+/// What `render` prints with `captured` read in place of the variable `dest`.
+pub(super) fn read_in<T>(
+    captured: Printed,
     dest: u16,
     ctx: &Ctx<'_>,
-    render: impl FnOnce() -> String,
-) -> Option<String> {
-    let value = captured.value().to_owned();
+    render: impl FnOnce() -> T,
+) -> T {
     ctx.fused.replace(Some((dest, captured)));
-    let text = ctx.memo.paused(render);
+    let rendered = ctx.memo.paused(render);
     ctx.fused.take();
-    let Some(at) = only_word(&text, &value) else {
-        return None;
-    };
-    let around = format!("{}{}", &text[..at], &text[at + value.len()..]);
-    words(&around, &ctx.register(dest, 64))
-        .next()
-        .is_none()
-        .then_some(text)
+    rendered
+}
+
+/// Whether `lines` name `value` just once and `variable`, which holds it,
+/// nowhere else.
+pub(super) fn reads_once<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    value: &str,
+    variable: &str,
+) -> bool {
+    let mut read = false;
+    for text in lines {
+        let around = match only_word(text, value) {
+            Some(_) if read => return false,
+            Some(at) => {
+                read = true;
+                format!("{}{}", &text[..at], &text[at + value.len()..])
+            }
+            None if words(text, value).next().is_some() => return false,
+            None => text.to_owned(),
+        };
+        if words(&around, variable).next().is_some() {
+            return false;
+        }
+    }
+    read
 }
 
 /// Where `word` stands in `line` as a whole word, when it does just once.

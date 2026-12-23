@@ -15,34 +15,24 @@ pub(super) fn compare(
     carry_annotations: bool,
     deadline: Option<Instant>,
 ) -> Result<Value> {
-    let first_project = match first.open(session) {
-        Ok(binary) => binary.project_path().to_owned(),
-        Err(error) => return Err(error),
-    };
-    let second_project = match second.open(session) {
-        Ok(binary) => binary.project_path().to_owned(),
-        Err(error) => return Err(error),
-    };
-    let mut first = match Binary::open_input_with_signatures(
+    let first_project = first.open(session)?.project_path().to_owned();
+    let second_project = second.open(session)?.project_path().to_owned();
+    let mut first = Binary::open_input_with_signatures(
         &first,
         Some(&first_project),
         &first.options(),
         &first.signature_options(),
-    ) {
-        Ok(binary) => binary,
-        Err(error) => return Err(error),
-    };
-    let mut second = match Binary::open_input_with_signatures(
+    )?;
+    let mut second = Binary::open_input_with_signatures(
         &second,
         Some(&second_project),
         &second.options(),
         &second.signature_options(),
-    ) {
-        Ok(binary) => binary,
-        Err(error) => return Err(error),
-    };
-    match crate::compare::compare(&mut first, &mut second, carry_annotations, deadline) {
-        Ok(report) => Ok(json!(report)),
-        Err(error) => Err(error),
-    }
+    )?;
+    Ok(json!(crate::compare::compare(
+        &mut first,
+        &mut second,
+        carry_annotations,
+        deadline
+    )?))
 }

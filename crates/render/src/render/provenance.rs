@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 
 use super::{Ctx, Node};
-use vlk_ir::ir::{BinOp, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Base {
@@ -52,7 +52,10 @@ impl Facts {
         for (position, node) in nodes.iter().enumerate() {
             let time = position + 1;
             match node {
-                Node::Stmt(Stmt::Assign { dest, value, .. }) => {
+                Node::Stmt(Stmt {
+                    kind: StmtKind::Assign { dest, value, .. },
+                    ..
+                }) => {
                     let pointer = if dest.width == 64 {
                         facts.pointer(value)
                     } else {
@@ -73,8 +76,12 @@ impl Facts {
                     }
                 }
                 Node::Stmt(
-                    stmt @ Stmt::Call {
-                        target, via, args, ..
+                    stmt @ Stmt {
+                        kind:
+                            StmtKind::Call(Call {
+                                target, via, args, ..
+                            }),
+                        ..
                     },
                 ) => {
                     let name = target
@@ -114,7 +121,10 @@ impl Facts {
                         );
                     }
                 }
-                Node::Stmt(Stmt::Store { .. }) => {}
+                Node::Stmt(Stmt {
+                    kind: StmtKind::Store { .. },
+                    ..
+                }) => {}
                 Node::If { then, els, .. }
                     if then
                         .iter()
@@ -125,7 +135,7 @@ impl Facts {
                         let Node::Stmt(stmt) = node else {
                             continue;
                         };
-                        if matches!(stmt, Stmt::Call { .. } | Stmt::Unsupported { .. }) {
+                        if matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. }) {
                             facts.discard_freshness();
                         }
                         for index in vlk_ir::ir::visit::statement_writes(stmt) {
@@ -234,20 +244,11 @@ pub(super) fn allocation_is_reallocated(name: &str) -> Option<bool> {
     let name = name.strip_prefix("__rustc::").unwrap_or(name);
     vlk_prototypes::prototypes::effects::lookup(name.trim_start_matches('_'))
         .and_then(|effects| effects.allocation)
-        .map(|allocation| {
-            allocation == vlk_prototypes::prototypes::effects::Allocation::Reallocated
-        })
+        .map(|allocation| allocation.reallocated)
 }
 
 pub(super) fn frame_origins(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, i64> {
     use vlk_analysis::passes::stack_origins::{origins, transfer};
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(stmt,
-        Stmt::Store { addr: Expr::Reg { .. }, value: Expr::Load { addr, .. }, .. }
-            if matches!(addr.as_ref(), Expr::Reg { .. }))
-    }) {
-        return FxHashMap::default();
-    }
     let entry =
         std::collections::BTreeMap::from([(vlk_arch::arch::stack_pointer(ir.isa), Some(0))]);
     let Some(entries) = origins(ir, &entry) else {
@@ -296,8 +297,7 @@ fn allocation_size(name: &str, args: Option<&[Expr]>, facts: &Facts) -> Option<u
         .unwrap_or(name)
         .trim_start_matches('_');
     use vlk_prototypes::prototypes::effects::{self, SizeRule};
-    let rule = effects::lookup(name).map_or(SizeRule::Argument(0), |effects| effects.result_size);
-    match rule {
+    match effects::lookup(name)?.allocation?.size {
         SizeRule::Product(first, second) => match (constant(first), constant(second)) {
             (Some(count), Some(size)) => count.checked_mul(size),
             _ => None,
@@ -328,7 +328,7 @@ pub(super) fn address_locals(
             }
         }
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let vlk_ir::ir::Stmt::Store { addr, .. } = stmt {
+            if let vlk_ir::ir::StmtKind::Store { addr, .. } = &stmt.kind {
                 addresses.extend(base(addr));
             }
             let mut pending: Vec<&Expr> = stmt.operands().into_iter().collect();
@@ -370,7 +370,7 @@ mod tests {
             assert_eq!(allocation_size(name, Some(&args), &facts), size);
         }
         assert_eq!(allocation_is_reallocated("unknown"), None);
-        assert_eq!(allocation_size("unknown", Some(&args), &facts), Some(7));
+        assert_eq!(allocation_size("unknown", Some(&args), &facts), None);
         assert_eq!(allocation_size("malloc", None, &facts), None);
         let overflow = [Expr::Const(u64::MAX), Expr::Const(2)];
         assert_eq!(allocation_size("calloc", Some(&overflow), &facts), None);

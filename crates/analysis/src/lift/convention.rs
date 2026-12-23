@@ -2,15 +2,18 @@ mod i386;
 
 use vlk_base::target::Isa;
 use vlk_loader::loader::Image;
+use vlk_program::program::Program;
 
-pub fn convention_of(image: &Image, addr: u64) -> vlk_types::types::Convention {
+pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Convention {
+    let image = program.image();
     if image.isa == Isa::I386 {
-        return i386::properties(image, addr).0;
+        return i386::properties(program, addr).0;
     }
     if image.go_code(addr)
         && matches!(image.isa, Isa::X86_64 | Isa::AArch64)
-        && image
-            .go_abi0
+        && program
+            .facts()
+            .go_assembly
             .get_or_init(|| assembly_callees(image))
             .contains(&addr)
     {
@@ -30,9 +33,9 @@ pub fn language_convention(image: &Image, addr: u64) -> vlk_types::types::Conven
     vlk_types::types::Convention::of(image.isa, image.format, image.go_code(addr))
 }
 
-pub fn callee_cleanup(image: &Image, addr: u64) -> Option<u16> {
-    if image.isa == Isa::I386 {
-        i386::properties(image, addr).1
+pub fn callee_cleanup(program: &Program, addr: u64) -> Option<u16> {
+    if program.image().isa == Isa::I386 {
+        i386::properties(program, addr).1
     } else {
         Some(0)
     }

@@ -21,7 +21,9 @@ use super::calls::bare;
 use super::constants::{Known, Rules};
 use super::{Decoded, Machine};
 use vlk_arch::arch::powerpc::{CA, CTR, F0, LR, R2, R31, SO, SP, condition, slot};
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, MachineInstruction, Operation, RegRef, Stmt};
+use vlk_ir::ir::{
+    BinOp, Block, Call, Cond, Expr, MachineInstruction, Operation, RegRef, Stmt, StmtKind,
+};
 use vlk_types::types::{CallKind, Convention, Precision};
 
 const WORD: u64 = 0xffff_ffff;
@@ -36,6 +38,7 @@ const SINGLE: u16 = TEMPORARIES.start + 0x20;
 
 pub(super) struct Lifter<'a> {
     out: super::Emitter,
+    program: &'a vlk_program::program::Program,
     image: &'a vlk_loader::loader::Image,
     /// Whether the code is 64-bit, with registers of 64 bits.
     wide: bool,
@@ -149,7 +152,7 @@ fn apply(op: Operation, args: Vec<Expr>) -> Expr {
     Expr::Apply { op, args }
 }
 
-fn to_single(value: Expr) -> Expr {
+pub(super) fn to_single(value: Expr) -> Expr {
     apply(
         Operation::FloatConvert {
             from: Precision::Double,
@@ -237,9 +240,11 @@ fn branch_target(instruction: &Instruction, pc: u64, wide: bool) -> Option<u64> 
 }
 
 impl<'a> Lifter<'a> {
-    pub(super) fn new(image: &'a vlk_loader::loader::Image, start: u64) -> Self {
+    pub(super) fn new(program: &'a vlk_program::program::Program, start: u64) -> Self {
+        let image = program.image();
         Self {
             out: super::Emitter::default(),
+            program,
             image,
             wide: image.isa == vlk_base::target::Isa::PowerPc64,
             start,
@@ -308,11 +313,9 @@ impl<'a> Lifter<'a> {
     }
 
     fn assign(&mut self, index: u16, value: Expr) {
-        self.out.stmts.push(Stmt::Assign {
-            dest: RegRef { index, width: 64 },
-            value,
-            at: None,
-        });
+        self.out
+            .stmts
+            .push(Stmt::assign(RegRef { index, width: 64 }, value));
     }
 
     fn write(&mut self, register: u8, value: Expr) {
@@ -417,10 +420,13 @@ impl<'a> Lifter<'a> {
     }
 
     fn unsupported(&mut self, instruction: &Instruction, pc: u64, writes: Vec<u16>) {
-        self.out.stmts.push(Stmt::Unsupported {
+        self.out.stmts.push(Stmt {
             at: None,
-            text: format!("{} at 0x{pc:x}", text::text(instruction, pc, self.wide)),
-            writes: Some(writes),
+            kind: StmtKind::Unsupported {
+                wants_flags: false,
+                text: format!("{} at 0x{pc:x}", text::text(instruction, pc, self.wide)),
+                writes: Some(writes),
+            },
         });
     }
 
@@ -439,7 +445,7 @@ impl<'a> Lifter<'a> {
                 let target = self.entry_of(target);
                 self.out
                     .stmts
-                    .push(bare(CallKind::Invoke, self.image, Some(target)));
+                    .push(bare(CallKind::Invoke, self.program, Some(target)));
             }
             (None, Some(through)) => {
                 self.out.stmts.push(super::call_through_as(
@@ -490,12 +496,14 @@ impl<'a> Lifter<'a> {
     /// holds; the block that follows, of its own past `pc`, holds `stmt`.
     fn branch_to(&mut self, pc: u64, test: (Cond, Expr, Expr), stmt: Stmt) {
         let (cond, lhs, rhs) = test;
-        self.out.stmts.push(Stmt::Brif {
-            cond: cond.invert(),
-            lhs,
-            rhs,
-            target: self.next(pc),
+        self.out.stmts.push(Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: cond.invert(),
+                lhs,
+                rhs,
+                target: self.next(pc),
+            },
         });
         self.extra.push((
             Block {
@@ -507,10 +515,10 @@ impl<'a> Lifter<'a> {
     }
 
     fn ret(&self) -> Stmt {
-        Stmt::Ret {
-            value: Expr::reg(vlk_arch::arch::RETURN, if self.wide { 64 } else { 32 }),
-            at: None,
-        }
+        Stmt::ret(Expr::reg(
+            vlk_arch::arch::RETURN,
+            if self.wide { 64 } else { 32 },
+        ))
     }
 
     /// The statements of a branch; whether it ends the block.
@@ -530,10 +538,7 @@ impl<'a> Lifter<'a> {
                     self.call(Some(target), None);
                     return false;
                 }
-                self.out.stmts.push(Stmt::Br {
-                    target: Some(self.jump_target(target)),
-                    at: None,
-                });
+                self.out.stmts.push(Stmt::branch(self.jump_target(target)));
                 true
             }
             Op::BranchConditional => {
@@ -554,16 +559,15 @@ impl<'a> Lifter<'a> {
                     return false;
                 }
                 match self.condition(bo, bi) {
-                    None => self.out.stmts.push(Stmt::Br {
-                        target: Some(target),
+                    None => self.out.stmts.push(Stmt::branch(target)),
+                    Some((cond, lhs, rhs)) => self.out.stmts.push(Stmt {
                         at: None,
-                    }),
-                    Some((cond, lhs, rhs)) => self.out.stmts.push(Stmt::Brif {
-                        cond,
-                        lhs,
-                        rhs,
-                        target,
-                        at: None,
+                        kind: StmtKind::Brif {
+                            cond,
+                            lhs,
+                            rhs,
+                            target,
+                        },
                     }),
                 }
                 true
@@ -606,10 +610,7 @@ impl<'a> Lifter<'a> {
                     self.call(None, Some(Expr::reg(CTR, width)));
                     return false;
                 }
-                let jump = Stmt::BrIndirect {
-                    target: Expr::reg(CTR, width),
-                    at: None,
-                };
+                let jump = Stmt::jump(Expr::reg(CTR, width));
                 match self.condition(bo, bi) {
                     None => self.out.stmts.push(jump),
                     Some(test) => self.branch_to(pc, test, jump),
@@ -1339,12 +1340,9 @@ impl<'a> Lifter<'a> {
                 // read: the frame is opened without it.
                 let links = update && rt == 1 && ra == 1 && bytes == self.pointer_bytes();
                 if !links {
-                    self.out.stmts.push(Stmt::Store {
-                        addr: addr.clone(),
-                        value: self.operand(rt),
-                        width: bytes,
-                        at: None,
-                    });
+                    self.out
+                        .stmts
+                        .push(Stmt::store(addr.clone(), self.operand(rt), bytes));
                 }
                 if update {
                     self.write(ra, addr);
@@ -1360,12 +1358,9 @@ impl<'a> Lifter<'a> {
             }
             Op::StoreReversed { bytes } => {
                 let value = super::reverse_bytes(self.operand(rt), bytes * 8, bytes);
-                self.out.stmts.push(Stmt::Store {
-                    addr: self.indexed_address(ra, rb),
-                    value,
-                    width: bytes,
-                    at: None,
-                });
+                self.out
+                    .stmts
+                    .push(Stmt::store(self.indexed_address(ra, rb), value, bytes));
             }
             Op::LoadMultiple | Op::StoreMultiple => {
                 let offset = instruction.displacement();
@@ -1391,12 +1386,9 @@ impl<'a> Lifter<'a> {
                         };
                         self.write(register, value);
                     } else {
-                        self.out.stmts.push(Stmt::Store {
-                            addr,
-                            value: self.operand(register),
-                            width: 4,
-                            at: None,
-                        });
+                        self.out
+                            .stmts
+                            .push(Stmt::store(addr, self.operand(register), 4));
                     }
                 }
             }
@@ -1432,40 +1424,35 @@ impl<'a> Lifter<'a> {
                 } else {
                     self.single(rt)
                 };
-                self.out.stmts.push(Stmt::Store {
-                    addr: addr.clone(),
-                    value,
-                    width: if double { 8 } else { 4 },
-                    at: None,
-                });
+                self.out
+                    .stmts
+                    .push(Stmt::store(addr.clone(), value, if double { 8 } else { 4 }));
                 if update {
                     self.write(ra, addr);
                 }
             }
             Op::StoreFloatWord => {
-                self.out.stmts.push(Stmt::Store {
-                    addr: self.indexed_address(ra, rb),
-                    value: low(Self::float(rt)),
-                    width: 4,
-                    at: None,
-                });
+                self.out.stmts.push(Stmt::store(
+                    self.indexed_address(ra, rb),
+                    low(Self::float(rt)),
+                    4,
+                ));
             }
             Op::LoadReserved { bytes } => {
                 let output = RegRef {
                     index: RESERVED,
                     width: 64,
                 };
-                self.out.stmts.push(Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::ArmExclusive {
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::ArmExclusive {
                         load: true,
                         width: bytes,
                         pair: false,
                         ordered: false,
                     },
-                    inputs: vec![self.indexed_address(ra, rb)],
-                    outputs: vec![output],
-                });
+                    vec![self.indexed_address(ra, rb)],
+                    vec![output],
+                ));
                 self.write(rt, Expr::reg(output.index, 64));
             }
             Op::StoreConditional { bytes } => {
@@ -1473,17 +1460,16 @@ impl<'a> Lifter<'a> {
                     index: RESERVED,
                     width: 64,
                 };
-                self.out.stmts.push(Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::ArmExclusive {
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::ArmExclusive {
                         load: false,
                         width: bytes,
                         pair: false,
                         ordered: false,
                     },
-                    inputs: vec![self.indexed_address(ra, rb), self.operand(rt)],
-                    outputs: vec![output],
-                });
+                    vec![self.indexed_address(ra, rb), self.operand(rt)],
+                    vec![output],
+                ));
                 // The store succeeded where the status is zero.
                 self.set_bit(0, Expr::constant(0));
                 self.set_bit(1, Expr::constant(0));
@@ -1807,7 +1793,7 @@ impl<'a> Lifter<'a> {
                 self.compare(instruction.field_written(), a, b, signed);
             }
             Op::Illegal => {
-                self.out.stmts.push(Stmt::Trap { at: None });
+                self.out.stmts.push(Stmt::trap());
                 return true;
             }
             Op::Trap { immediate, double } => {
@@ -1831,7 +1817,7 @@ impl<'a> Lifter<'a> {
                 let to = rt;
                 if to & 0x1c == 0x1c || to & 0x03 == 0x03 || to == 31 {
                     // Always: less, greater and equal, or below and above.
-                    self.out.stmts.push(Stmt::Trap { at: None });
+                    self.out.stmts.push(Stmt::trap());
                     return true;
                 }
                 let tests: Vec<Expr> = [
@@ -1851,11 +1837,7 @@ impl<'a> Lifter<'a> {
                 else {
                     return false;
                 };
-                self.branch_to(
-                    pc,
-                    (Cond::Ne, test, Expr::constant(0)),
-                    Stmt::Trap { at: None },
-                );
+                self.branch_to(pc, (Cond::Ne, test, Expr::constant(0)), Stmt::trap());
                 return true;
             }
             Op::LogicalImmediate { op, shifted } => {
@@ -1971,20 +1953,17 @@ impl<'a> Lifter<'a> {
                 } else {
                     Convention::SyscallPowerPc
                 };
-                self.out.stmts.push(Stmt::Call {
-                    kind: CallKind::Syscall,
-                    target: None,
-                    through: None,
-                    convention,
-                    args: None,
-                    floats_named: true,
-                    clobbers: None,
-                    outputs: vlk_ir::ir::fallback_call_outputs(convention, self.image.isa, None),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
+                self.out.stmts.push(Stmt {
                     at: None,
+                    kind: StmtKind::Call(Call {
+                        floats_named: true,
+                        outputs: vlk_ir::ir::fallback_call_outputs(
+                            convention,
+                            self.image.isa,
+                            None,
+                        ),
+                        ..Call::new(CallKind::Syscall, convention)
+                    }),
                 });
             }
             Op::Barrier(Barrier::Sync | Barrier::InstructionSync | Barrier::EnforceOrder)
@@ -2023,6 +2002,7 @@ impl<'a> Lifter<'a> {
             | Op::MoveToVector { .. }
             | Op::VectorScalar { .. }
             | Op::VectorScalarUnary(_)
+            | Op::VectorScalarWord { .. }
             | Op::VectorScalarRound(_)
             | Op::VectorScalarCompare { .. }
             | Op::VectorScalarCopySign
@@ -2033,6 +2013,7 @@ impl<'a> Lifter<'a> {
             | Op::VectorFromInteger { .. }
             | Op::VectorLogical(_)
             | Op::VectorPermuteDoublewords
+            | Op::VectorShiftWords
             | Op::VectorMergeWords { .. }
             | Op::VectorSplat { .. }
             | Op::VectorSplatImmediate { .. }
@@ -2241,7 +2222,7 @@ impl Machine for Lifter<'_> {
             at.wrapping_add(4) == pc
                 && *register == instruction.rt()
                 && matches!(self.out.stmts.last(),
-                    Some(Stmt::Assign { dest, .. }) if dest.index == slot(*register))
+                    Some(Stmt { kind: StmtKind::Assign { dest, .. }, .. }) if dest.index == slot(*register))
         });
         if instruction.op == Op::Rotate(Rotate::WordImmediateMask)
             && let Some((_, _, fields)) = copied

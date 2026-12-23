@@ -1,19 +1,19 @@
 use super::*;
 use vlk_eval::eval;
-use vlk_ir::ir::FunctionIr;
+use vlk_ir::ir::{Call, FunctionIr};
 
 fn lifted(code: Vec<u8>, thumb: bool) -> FunctionIr {
     let size = code.len() as u64;
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
     program
-        .image
+        .image_mut()
         .arm_modes
         .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
     ir.blocks = super::lift(
         &program,
         0,
-        program.image.read_vaddr(0, size).unwrap(),
+        program.image().read_vaddr(0, size).unwrap(),
         &FxHashSet::default(),
         &|_| Default::default(),
     )
@@ -39,6 +39,19 @@ fn run(code: Vec<u8>, thumb: bool, registers: &[(u16, u64)], memory: &[(u64, u64
     }
 }
 
+fn branches(ir: &FunctionIr) -> usize {
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter(|stmt| {
+            matches!(
+                &stmt.kind,
+                StmtKind::Brif { .. } | StmtKind::BrifFlags { .. }
+            )
+        })
+        .count()
+}
+
 fn words(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
@@ -57,7 +70,7 @@ fn adr_uses_the_aligned_pc_and_encoded_direction() {
         let mut program =
             vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code.clone()));
         program
-            .image
+            .image_mut()
             .arm_modes
             .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
@@ -340,7 +353,7 @@ fn immediate_flag_results_test_bit_31() {
         ir.blocks = super::lift(
             &program,
             0,
-            program.image.read_vaddr(0, 16).unwrap(),
+            program.image().read_vaddr(0, 16).unwrap(),
             &FxHashSet::default(),
             &|_| Default::default(),
         )
@@ -498,10 +511,10 @@ fn calls_pass_the_old_link_target_and_the_stack_words_and_set_the_link() {
         let size = code.len() as u64;
         let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
         program
-            .image
+            .image_mut()
             .arm_modes
             .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
-        let summary = |_| vlk_loader::loader::Summary {
+        let summary = |_| vlk_program::program::Summary {
             arity: Some(4),
             stack: 2,
             ..Default::default()
@@ -510,13 +523,13 @@ fn calls_pass_the_old_link_target_and_the_stack_words_and_set_the_link() {
         ir.blocks = super::lift(
             &program,
             0,
-            program.image.read_vaddr(0, size).unwrap(),
+            program.image().read_vaddr(0, size).unwrap(),
             &FxHashSet::default(),
             &summary,
         )
         .unwrap();
         let sets_link = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            matches!(stmt, Stmt::Assign { dest, value: Expr::Const(value), .. }
+            matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(value), .. }
                 if dest.index == 14 && *value == link)
         });
         assert!(sets_link, "{name}\n{}", ir.render());
@@ -559,10 +572,10 @@ fn register_exchange_reaches_thumb_code_in_the_same_function() {
         words(&[0xe3a03009, 0xe12fff13, 0x47702007]),
     ));
     program
-        .image
+        .image_mut()
         .arm_modes
         .extend([(0, ArmMode::Arm), (8, ArmMode::Thumb)]);
-    let bytes = program.image.read_vaddr(0, 12).unwrap();
+    let bytes = program.image().read_vaddr(0, 12).unwrap();
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
     ir.blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
         Default::default()
@@ -587,7 +600,7 @@ fn register_exchange_reaches_thumb_code_in_the_same_function() {
         !ir.blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::BrIndirect { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
     );
     ir.name = Some("exchange".into());
     let code = vlk_render::render::render(&ir, &[], &vlk_render::render::Symbols::default(), &[]);
@@ -622,7 +635,7 @@ fn a_literal_load_into_the_pc_changes_mode_by_bit_zero() {
         let size = code.len() as u64;
         let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
         let source_thumb = name.starts_with("thumb");
-        program.image.arm_modes.extend([
+        program.image_mut().arm_modes.extend([
             (
                 0,
                 if source_thumb {
@@ -641,8 +654,8 @@ fn a_literal_load_into_the_pc_changes_mode_by_bit_zero() {
                 },
             ),
         ]);
-        program.image.literal_sections.push(4..8);
-        let bytes = program.image.read_vaddr(0, size).unwrap();
+        program.image_mut().literal_sections.push(4..8);
+        let bytes = program.image().read_vaddr(0, size).unwrap();
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
         ir.blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
             Default::default()
@@ -650,8 +663,10 @@ fn a_literal_load_into_the_pc_changes_mode_by_bit_zero() {
         .unwrap();
         let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
         assert!(
-            !statements()
-                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. } | Stmt::BrIndirect { .. })),
+            !statements().any(|stmt| matches!(
+                &stmt.kind,
+                StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. }
+            )),
             "{name}: {}",
             ir.render()
         );
@@ -687,9 +702,9 @@ fn a_load_into_the_pc_jumps_through_the_loaded_word() {
     ] {
         let size = code.len() as u64;
         let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
-        program.image.arm_modes.insert(0, ArmMode::Arm);
-        program.image.literal_sections.extend(literal.clone());
-        let bytes = program.image.read_vaddr(0, size.min(4)).unwrap();
+        program.image_mut().arm_modes.insert(0, ArmMode::Arm);
+        program.image_mut().literal_sections.extend(literal.clone());
+        let bytes = program.image().read_vaddr(0, size.min(4)).unwrap();
         let blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
             Default::default()
         })
@@ -698,17 +713,21 @@ fn a_load_into_the_pc_jumps_through_the_loaded_word() {
         assert!(
             !statements
                 .iter()
-                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
+                .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })),
             "{name}: {statements:?}"
         );
-        let Some(Stmt::BrIndirect { target, .. }) = statements.last() else {
+        let Some(Stmt {
+            kind: StmtKind::BrIndirect { target, .. },
+            ..
+        }) = statements.last()
+        else {
             panic!("{name}: {statements:?}");
         };
         assert_eq!(*target, Expr::reg(vlk_ir::ir::EXCHANGE, 64), "{name}");
         if literal.is_some() {
             assert!(
-                statements.iter().any(|stmt| matches!(stmt,
-                    Stmt::Assign { dest, value: Expr::Const(0x1001), .. }
+                statements.iter().any(|stmt| matches!(&stmt.kind,
+                    StmtKind::Assign { dest, value: Expr::Const(0x1001), .. }
                         if dest.index == vlk_ir::ir::EXCHANGE)),
                 "{name}: {statements:?}"
             );
@@ -728,7 +747,7 @@ fn a_link_to_the_next_instruction_only_sets_the_link_register() {
             !ir.blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt, Stmt::Call { .. })),
+                .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_))),
             "{}",
             ir.render()
         );
@@ -737,15 +756,15 @@ fn a_link_to_the_next_instruction_only_sets_the_link_register() {
     // Where a function starts at the next instruction, the `bl` calls it.
     let code = words(&[0xebff_ffff, 0xe12f_ff1e]);
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
-    program.image.arm_modes.insert(0, ArmMode::Arm);
+    program.image_mut().arm_modes.insert(0, ArmMode::Arm);
     vlk_loader::loader::upsert(
-        &mut program.image.functions,
+        &mut program.image_mut().functions,
         4,
         Some("next".to_owned()),
         Some(4),
         vlk_loader::loader::NameSource::Symtab,
     );
-    let bytes = program.image.read_vaddr(0, 4).unwrap();
+    let bytes = program.image().read_vaddr(0, 4).unwrap();
     let blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
         Default::default()
     })
@@ -755,11 +774,11 @@ fn a_link_to_the_next_instruction_only_sets_the_link_register() {
             .iter()
             .flat_map(|block| &block.stmts)
             .any(|stmt| matches!(
-                stmt,
-                Stmt::Call {
+                &stmt.kind,
+                StmtKind::Call(Call {
                     target: Some(4),
                     ..
-                }
+                })
             )),
         "{blocks:?}"
     );
@@ -886,14 +905,8 @@ fn conditional_compares_and_unknown_conditions_branch_past_the_instruction() {
 fn one_branch_skips_a_run_of_an_it_block_that_reads_memory() {
     // cmp r0, #3; itee hi; movhi r0, #0; addls r1, r1, r0; ldrbls r0, [r1]; bx lr
     let code = halves(&[0x2803, 0xbf8e, 0x2000, 0x1809, 0x7808, 0x4770]);
-    let mut image = Image::from_code(Isa::Arm32, 0, code.clone());
-    image.arm_modes.insert(0, ArmMode::Thumb);
-    let (decoded, _) = decode::decode(&image, &code, 0);
-    let guards = decoded
-        .iter()
-        .filter(|step| matches!(step.instruction, decode::Step::Guard { .. }))
-        .count();
-    assert_eq!(guards, 1);
+    let ir = lifted(code.clone(), /* thumb */ true);
+    assert_eq!(branches(&ir), 1, "{}", ir.render());
     for a in [0, 2, 3, 4, 0xffff_ffff] {
         assert_eq!(
             run(
@@ -916,12 +929,12 @@ fn a_halfword_table_branch_jumps_twice_its_entry_past_the_table() {
     ]);
     let size = code.len() as u64;
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
-    program.image.arm_modes.insert(0, ArmMode::Thumb);
+    program.image_mut().arm_modes.insert(0, ArmMode::Thumb);
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
     ir.blocks = super::lift(
         &program,
         0,
-        program.image.read_vaddr(0, size).unwrap(),
+        program.image().read_vaddr(0, size).unwrap(),
         &[0xc, 0x10].into_iter().collect(),
         &|_| Default::default(),
     )
@@ -1041,6 +1054,12 @@ fn floating_point_after_a_status_write_lifts_where_its_modes_do_not_change_the_r
         // vmov.f32 s0, s1, and vmov r0, s0, after a value not known
         (vec![unknown, 0xeeb0_0a60], false),
         (vec![unknown, 0xee10_0a10], true),
+        // mov r0, #0, or r4; bl; vmsr fpscr, r0, or r4; vadd.f32 s0, s0, s1
+        (vec![0xe3a0_0000, 0xeb00_0100, unknown, 0xee30_0a20], false),
+        (
+            vec![0xe3a0_4000, 0xeb00_0100, 0xeee1_4a10, 0xee30_0a20],
+            true,
+        ),
     ] {
         let ir = lifted(words(&[code.as_slice(), &[RETURN]].concat()), false);
         assert_eq!(
@@ -1068,4 +1087,188 @@ fn a_load_from_beside_the_code_names_its_word() {
     assert_eq!(address(Thumb, &[0x02, 0x48]), Some(0x10c));
     assert_eq!(address(Thumb, &[0xdf, 0xf8, 0x08, 0]), Some(0x10c));
     assert_eq!(address(Thumb, &[0x3c, 0x21]), None);
+}
+
+#[test]
+fn a_multiply_that_sets_flags_keeps_the_carry_and_the_overflow() {
+    // cmp r0, r1; muls r2, r0, r1; movcs or movvs r0, #1; movcc or movvc
+    // r0, #2; bx lr
+    for (set, clear, a, b, expected) in [
+        (0x23a0_0001, 0x33a0_0002, 5, 3, 1),
+        (0x23a0_0001, 0x33a0_0002, 3, 5, 2),
+        (0x63a0_0001, 0x73a0_0002, 0x8000_0000, 1, 1),
+        (0x63a0_0001, 0x73a0_0002, 5, 3, 2),
+    ] {
+        let code = words(&[0xe150_0001, 0xe012_0190, set, clear, 0xe12f_ff1e]);
+        assert_eq!(run(code, false, &[(0, a), (1, b)], &[]), expected);
+    }
+}
+
+/// The flags a comparison sets do not outlive a call, whether or not a
+/// block ends between the call and their read.
+#[test]
+fn floating_point_flags_read_after_a_call_are_what_it_left() {
+    use vlk_arch::arch::arm32::FPSCR_FLAGS;
+    // vcmp.f64 d0, d1; bl; b to the next instruction; vmrs APSR_nzcv,
+    // fpscr; movne r0, #1; bx lr
+    for between in [&[][..], &[0xeaff_ffff]] {
+        let code = [
+            &[0xeeb4_0b41, 0xeb00_0100],
+            between,
+            &[0xeef1_fa10, 0x13a0_0001, 0xe12f_ff1e],
+        ]
+        .concat();
+        let ir = lifted(words(&code), false);
+        assert!(!ir.render().contains("unsupported"), "{}", ir.render());
+        let after: Vec<&Stmt> = ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .skip_while(|stmt| !matches!(&stmt.kind, StmtKind::Call(_)))
+            .collect();
+        assert!(vlk_ir::ir::visit::statement_writes_register(
+            after[0],
+            FPSCR_FLAGS
+        ));
+        let mut reads = FxHashSet::default();
+        for stmt in &after[1..] {
+            vlk_ir::ir::visit::collect_statement_reads(stmt, &mut reads);
+        }
+        assert!(reads.contains(&FPSCR_FLAGS), "{}", ir.render());
+    }
+}
+
+#[test]
+fn a_listing_names_the_address_a_program_counter_sum_gives() {
+    use vlk_loader::loader::ArmMode::{Arm, Thumb};
+    for (mode, code, address) in [
+        // add r0, pc, #4; sub r0, pc, #4
+        (Arm, [0x04, 0, 0x8f, 0xe2], 0x10c),
+        (Arm, [0x04, 0, 0x4f, 0xe2], 0x104),
+        // add.w r0, pc, #4; sub.w r0, pc, #4
+        (Thumb, [0x0f, 0xf2, 0x04, 0], 0x108),
+        (Thumb, [0xaf, 0xf2, 0x04, 0], 0x100),
+    ] {
+        let mut image = Image::from_code(Isa::Arm32, 0x100, code.to_vec());
+        image.arm_modes.insert(0x100, mode);
+        let line = &super::disassembly(&image, &code, 0x100, 1)[0];
+        let reference = line.reference.expect("a reference");
+        assert_eq!(reference.address, address, "{}", line.text);
+    }
+}
+
+#[test]
+fn a_write_of_the_program_counter_jumps_calls_or_returns() {
+    let kinds = |code: &[u8], thumb: bool| -> Vec<&'static str> {
+        lifted(code.to_vec(), thumb)
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::BrIndirect { .. } => Some("jump"),
+                StmtKind::Call(_) => Some("call"),
+                StmtKind::Ret { .. } => Some("return"),
+                StmtKind::Unsupported { .. } => Some("unsupported"),
+                _ => None,
+            })
+            .collect()
+    };
+    let bx_lr = 0xe12f_ff1e;
+    for (code, expected) in [
+        // mov pc, r3; mov pc, lr; add pc, r1, r0
+        (vec![0xe1a0_f003], vec!["jump"]),
+        (vec![0xe1a0_f00e], vec!["return"]),
+        (vec![0xe081_f000], vec!["jump"]),
+        // ldm r1, {r0, pc}; ldmdb fp, {fp, sp, pc}
+        (vec![0xe891_8001], vec!["jump"]),
+        (vec![0xe91b_a800], vec!["return"]),
+        // mov lr, pc before bx r3, mov pc, r3, and ldr pc, [r3]
+        (
+            vec![0xe1a0_e00f, 0xe12f_ff13, bx_lr],
+            vec!["call", "return"],
+        ),
+        (
+            vec![0xe1a0_e00f, 0xe1a0_f003, bx_lr],
+            vec!["call", "return"],
+        ),
+        (
+            vec![0xe1a0_e00f, 0xe593_f000, bx_lr],
+            vec!["call", "return"],
+        ),
+    ] {
+        assert_eq!(kinds(&words(&code), false), expected, "{code:x?}");
+    }
+    for (code, expected) in [
+        // mov pc, r3; add pc, r0; mov pc, lr
+        (vec![0x469f], vec!["jump"]),
+        (vec![0x4487], vec!["jump"]),
+        (vec![0x46f7], vec!["return"]),
+    ] {
+        assert_eq!(kinds(&halves(&code), true), expected, "{code:x?}");
+    }
+}
+
+#[test]
+fn a_stored_program_counter_is_the_instructions_address_plus_eight() {
+    // stmdb sp!, {r4, pc}; ldr r0, [sp, #4]; add sp, sp, #8; bx lr
+    let code = words(&[0xe92d_8010, 0xe59d_0004, 0xe28d_d008, 0xe12f_ff1e]);
+    assert_eq!(run(code, false, &[(13, 0x1000)], &[]), 8);
+}
+
+/// Conditional instructions in a row take one branch, so that none after a
+/// branch out runs with what the other condition wrote.
+#[test]
+fn a_run_under_one_condition_takes_one_branch() {
+    // cmp r0, #0; moveq r0, #0; bxeq lr; add r0, r0, #1; bx lr
+    let code = words(&[
+        0xe350_0000,
+        0x03a0_0000,
+        0x012f_ff1e,
+        0xe280_0001,
+        0xe12f_ff1e,
+    ]);
+    let ir = lifted(code.clone(), false);
+    assert_eq!(branches(&ir), 1, "{}", ir.render());
+    assert!(!ir.render().contains("select"), "{}", ir.render());
+    assert_eq!(run(code.clone(), false, &[(0, 0)], &[]), 0);
+    assert_eq!(run(code, false, &[(0, 4)], &[]), 5);
+
+    // A branch into the run finds the condition tested again:
+    // cmp r0, #0; bhi 1f; moveq r1, #7; 1: moveq r0, #3; bxeq lr; mov r0, r1; bx lr
+    let code = words(&[
+        0xe350_0000,
+        0x8a00_0000,
+        0x03a0_1007,
+        0x03a0_0003,
+        0x012f_ff1e,
+        0xe1a0_0001,
+        0xe12f_ff1e,
+    ]);
+    assert_eq!(run(code.clone(), false, &[(0, 0), (1, 9)], &[]), 3);
+    assert_eq!(run(code, false, &[(0, 1), (1, 9)], &[]), 9);
+}
+
+/// A comparison inside a run decides the instructions after it.
+#[test]
+fn a_comparison_under_a_condition_ends_the_run() {
+    // cmp r0, #1; cmpeq r1, #2; moveq r0, #5; bxeq lr; mov r0, #6; bx lr
+    let arm = words(&[
+        0xe350_0001,
+        0x0351_0002,
+        0x03a0_0005,
+        0x012f_ff1e,
+        0xe3a0_0006,
+        0xe12f_ff1e,
+    ]);
+    // cmp r0, #1; ittt eq; cmpeq r1, #2; moveq r0, #5; bxeq lr; movs r0, #6; bx lr
+    let thumb = halves(&[0x2801, 0xbf02, 0x2902, 0x2005, 0x4770, 0x2006, 0x4770]);
+    for (code, mode) in [(arm, false), (thumb, true)] {
+        for (r0, r1, expected) in [(1, 2, 5), (1, 3, 6), (4, 2, 6)] {
+            assert_eq!(
+                run(code.clone(), mode, &[(0, r0), (1, r1)], &[]),
+                expected,
+                "thumb {mode}, {r0}, {r1}"
+            );
+        }
+    }
 }

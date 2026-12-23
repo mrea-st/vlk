@@ -8,13 +8,14 @@ use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+pub mod boundary;
 mod integer;
 mod narrow;
 pub mod objects;
 pub mod product;
 
 use super::{Value, condition, constant, low};
-use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<State> = Mutex::new(State {
@@ -27,6 +28,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     unchecked: BTreeSet::new(),
     fingerprints: BTreeMap::new(),
     facts: Vec::new(),
+    returns: BTreeMap::new(),
+    results_read: BTreeMap::new(),
     revisit: None,
 });
 
@@ -41,6 +44,10 @@ struct State {
     unchecked: BTreeSet<ApplicationKey>,
     fingerprints: BTreeMap<ApplicationKey, u64>,
     facts: Vec<Fact>,
+    /// The registers each function does not give back, and what the binary's functions read
+    /// of the results of each they call, as their pipelines were given them since [`begin`].
+    returns: BTreeMap<u64, boundary::Returned>,
+    results_read: BTreeMap<u64, BTreeMap<u16, u32>>,
     /// Applications to hand over whole instead of checking statements: keeping each
     /// application's function before and after until a large function is done would take
     /// gigabytes.
@@ -233,7 +240,7 @@ fn constant_reads<'b>(
     }
     let mut reads = BTreeMap::new();
     for stmt in blocks.into_iter().flat_map(|block| &block.stmts) {
-        for expr in expressions(stmt) {
+        for expr in stmt.operands() {
             visit(expr, &mut reads);
         }
     }
@@ -269,6 +276,8 @@ pub fn begin(tag: &str) {
     let mut state = STATE.lock().expect("validation state");
     tag.clone_into(&mut state.tag);
     state.revisit = None;
+    state.returns.clear();
+    state.results_read.clear();
     ENABLED.store(true, Ordering::SeqCst);
 }
 
@@ -304,27 +313,17 @@ fn spills(ir: &FunctionIr) -> Option<(i64, i64)> {
     }
 }
 
-/// The low bits of a returned value the function keeps: those its return
-/// type keeps, or fewer when every return reads one register at a narrower
-/// width, which is the pass's choice of that type; none for `void`.
-fn returned(ir: &FunctionIr) -> Option<u32> {
-    let typed = match &ir.ret_type {
-        vlk_types::types::CType::Void => return None,
-        other => other.integer().map_or(64, |(bits, _)| bits.min(64)),
-    };
-    let mut widths = ir
-        .blocks
-        .iter()
-        .filter_map(|block| match block.stmts.last() {
-            Some(vlk_ir::ir::Stmt::Ret { value, .. }) => Some(match value {
-                vlk_ir::ir::Expr::Reg { width, .. } => u32::from(*width),
-                _ => 64,
-            }),
-            _ => None,
-        });
-    let first = widths.next();
-    let narrowed = first.filter(|first| widths.all(|width| width == *first));
-    Some(narrowed.map_or(typed, |narrowed| narrowed.min(typed)))
+/// The low bits of the returned value the return type keeps, and whether it is a signed
+/// integer; none for `void`.
+fn returned(ir: &FunctionIr) -> Option<(u32, bool)> {
+    match &ir.ret_type {
+        vlk_types::types::CType::Void => None,
+        other => Some(
+            other
+                .integer()
+                .map_or((64, false), |(bits, signed)| (bits.min(64), signed)),
+        ),
+    }
 }
 
 /// Stops recording and returns what was recorded.
@@ -392,7 +391,7 @@ struct Meaning<'f> {
     entry_extensions: &'f BTreeMap<u16, vlk_types::types::Extension>,
     result_extensions: &'f vlk_ir::ir::ResultExtensions,
     parameters: BTreeSet<u16>,
-    returned: Option<u32>,
+    returned: Option<(u32, bool)>,
 }
 
 impl<'f> Meaning<'f> {
@@ -453,8 +452,8 @@ fn plain(ir: &FunctionIr) -> Option<FunctionIr> {
     let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
     if !stmts.any(|stmt| {
         matches!(
-            stmt,
-            vlk_ir::ir::Stmt::Machine {
+            &stmt.kind,
+            vlk_ir::ir::StmtKind::Machine {
                 instruction: vlk_ir::ir::MachineInstruction::VaStart(_)
                     | vlk_ir::ir::MachineInstruction::VaArg(_),
                 ..
@@ -536,6 +535,99 @@ fn applied(
     });
 }
 
+/// What a function's callers may see of its registers where it returns, as [`boundary`] finds
+/// it over the binary.
+#[derive(Default)]
+struct Boundary {
+    returns: boundary::Returned,
+    /// The low bits its callers read of its result registers; none without a caller that
+    /// reads one.
+    read: Option<BTreeMap<u16, u32>>,
+}
+
+/// The registers of the result `ir` returns: those its returns read alone.
+fn result_registers(ir: &FunctionIr) -> BTreeSet<u16> {
+    ir.blocks
+        .iter()
+        .filter_map(|block| match block.stmts.last() {
+            Some(Stmt {
+                kind:
+                    StmtKind::Ret {
+                        value: Expr::Reg { index, .. },
+                        ..
+                    },
+                ..
+            }) => Some(*index),
+            _ => None,
+        })
+        .chain(ir.convention.results().first().copied())
+        .collect()
+}
+
+/// The registers compared at each return, with the low bits compared.
+fn compared(original: &FunctionIr, boundary: &Boundary) -> BTreeMap<u16, (u32, product::Compared)> {
+    let returns = boundary.returns.left.iter().map(|(&register, left)| {
+        let compared = match left {
+            boundary::Return::Changed => product::Compared::Changed,
+            boundary::Return::Unfollowed => product::Compared::Unfollowed,
+        };
+        (register, (64, compared))
+    });
+    let results = result_registers(original);
+    boundary
+        .read
+        .iter()
+        .flatten()
+        .filter(|(register, _)| !results.contains(register))
+        .map(|(&register, &bits)| (register, (bits, product::Compared::Read)))
+        .chain(returns)
+        .collect()
+}
+
+/// How the rewritten side returns less than the original, where its type does.
+fn narrowed(
+    original: &FunctionIr,
+    ir: &FunctionIr,
+    boundary: &Boundary,
+) -> Option<product::Narrowed> {
+    let (bits, _) = returned(original)?;
+    let kept = returned(ir);
+    if kept.is_some_and(|(kept, _)| kept >= bits) {
+        return None;
+    }
+    let declared = [original, ir]
+        .into_iter()
+        .filter_map(|function| function.declared_signature.as_ref())
+        .any(|declared| declared.ret == ir.ret_type);
+    let primary = original.convention.results().first();
+    // Where the convention has the function extend its result, a caller may read past it.
+    let extended = original
+        .convention
+        .result_extension(&ir.ret_type)
+        .map_or(0, |extension| u32::from(extension.width));
+    Some(product::Narrowed {
+        bits,
+        signed: kept.is_some_and(|(_, signed)| signed),
+        declared,
+        read: boundary.read.as_ref().map(|read| {
+            primary
+                .and_then(|primary| read.get(primary))
+                .copied()
+                .filter(|bits| *bits > extended)
+                .unwrap_or(0)
+        }),
+    })
+}
+
+/// Whether `expr` divides by a value not known to be other than zero.
+fn may_divide_by_zero(expr: &Expr) -> bool {
+    matches!(expr, Expr::Bin { op: BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU, rhs, .. }
+        if !matches!(rhs.as_ref(), Expr::Const(divisor) if *divisor != 0))
+        || vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(may_divide_by_zero)
+}
+
 /// What the whole-function check reads of the application that made `ir` of `original`.
 fn whole(
     (site, application, tag): (&'static str, ApplicationKey, &String),
@@ -543,6 +635,7 @@ fn whole(
     unmodeled: Option<&'static str>,
     callees: &vlk_analysis::passes::Callees,
     constant_reads: &BTreeMap<u64, u8>,
+    boundary: &Boundary,
 ) -> product::Application {
     let (meaning, after_meaning) = (Meaning::of(original), Meaning::of(ir));
     let before = &original.blocks;
@@ -550,8 +643,8 @@ fn whole(
     let private_frame = product::private_frame(before, &original.landing_pads, sp);
     let exclusive = before.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
-            stmt,
-            vlk_ir::ir::Stmt::Machine {
+            &stmt.kind,
+            vlk_ir::ir::StmtKind::Machine {
                 instruction: vlk_ir::ir::MachineInstruction::ArmCacheZero
                     | vlk_ir::ir::MachineInstruction::ArmExclusive { .. },
                 ..
@@ -676,7 +769,6 @@ fn whole(
         before: before.clone(),
         after: ir.blocks.clone(),
         unmodeled,
-        result_narrowed: after_meaning.returned < meaning.returned,
         frame_disputed,
         landing_pads: original.landing_pads.clone(),
         spills: spills(original),
@@ -702,9 +794,16 @@ fn whole(
         entry_halves,
         entry_extensions: original.entry_extensions.clone(),
         result_extensions: original.result_extensions.clone(),
-        // The bits the original returns, of those the rewritten one still
-        // returns.
-        returned: meaning.returned.min(after_meaning.returned),
+        returned: after_meaning.returned.map(|(bits, _)| bits),
+        narrowed: narrowed(original, ir, boundary),
+        compared: compared(original, boundary),
+        addressed_saves: boundary.returns.addressed_saves,
+        faulting_division: ZeroDivisor::of(original.isa) == ZeroDivisor::Faults
+            && before
+                .iter()
+                .chain(&ir.blocks)
+                .flat_map(|block| &block.stmts)
+                .any(|stmt| stmt.operands().into_iter().any(may_divide_by_zero)),
         constant_reads: constant_reads.clone(),
         loaded: LOADED.read().expect("loaded sections").clone(),
         unset_on_entry,
@@ -723,7 +822,7 @@ fn record(
     // The checks see what the architecture does where the IR leaves it
     // open.
     let checked;
-    let (original, ir) = if changed && !divisions_fault(ir.isa) {
+    let (original, ir) = if changed && ZeroDivisor::of(ir.isa) != ZeroDivisor::Faults {
         checked = FunctionIr {
             blocks: zero_divisors(ir.blocks.clone(), ir.isa),
             ..ir.clone()
@@ -744,6 +843,17 @@ fn record(
                 .insert(application, fingerprint(&original, ir));
         }
         let revisiting = state.revisit.is_some();
+        let function = application.function;
+        if application.index == 0 && !revisiting {
+            state.returns.insert(function, boundary::changed(&original));
+            for (callee, read) in boundary::results_read(&original) {
+                let known = state.results_read.entry(callee).or_default();
+                for (register, bits) in read {
+                    let known = known.entry(register).or_default();
+                    *known = bits.max(*known);
+                }
+            }
+        }
         if changed
             && state
                 .revisit
@@ -751,6 +861,10 @@ fn record(
                 .is_some_and(|(wanted, _)| wanted.contains(&application))
         {
             let tag = state.tag.clone();
+            let boundary = Boundary {
+                returns: state.returns.get(&function).cloned().unwrap_or_default(),
+                read: state.results_read.get(&function).cloned(),
+            };
             let paired = product::paired(before, &ir.blocks, &original.landing_pads);
             let sides = paired.map(|paired| {
                 let with = |function: &FunctionIr, blocks| FunctionIr {
@@ -771,6 +885,7 @@ fn record(
                     unmodeled,
                     callees,
                     &constant_reads,
+                    &boundary,
                 )
             };
             let mut whole = of(original, ir);
@@ -785,10 +900,13 @@ fn record(
                     blocks,
                     ..original.clone()
                 };
-                whole = product::Application {
-                    first: Some(Box::new(of(original, &middle))),
-                    ..of(&middle, ir)
-                };
+                let first = of(original, &middle);
+                if product::separable(&first, &ir.blocks) {
+                    whole = product::Application {
+                        first: Some(Box::new(first)),
+                        ..of(&middle, ir)
+                    };
+                }
             }
             whole.unreached = unreached;
             if let Some((_, each)) = &mut state.revisit {
@@ -805,7 +923,9 @@ fn record(
         skip(site, application, reason.to_owned());
         return;
     }
-    if format!("{before:?}") == format!("{:?}", ir.blocks) {
+    if meaning.returned != after_meaning.returned
+        || format!("{before:?}") == format!("{:?}", ir.blocks)
+    {
         skip(
             site,
             application,
@@ -864,32 +984,48 @@ fn record(
     }
 }
 
-fn divisions_fault(isa: vlk_base::target::Isa) -> bool {
-    matches!(
-        isa,
-        vlk_base::target::Isa::X86_64
-            | vlk_base::target::Isa::I386
-            | vlk_base::target::Isa::Unsupported
-    )
+/// What a division by zero does.
+#[derive(Clone, Copy, PartialEq)]
+enum ZeroDivisor {
+    Faults,
+    /// The quotient is zero and the remainder the dividend.
+    Zero,
+    /// The quotient is all ones and the remainder the dividend.
+    AllOnes,
+    Undefined,
 }
 
-/// A zero divisor gives zero for a quotient on `AArch64` and ARM, all ones on RISC-V,
-/// the dividend for a remainder on those three, and any value on MIPS.
+impl ZeroDivisor {
+    fn of(isa: vlk_base::target::Isa) -> Self {
+        use vlk_base::target::Isa;
+        match isa {
+            Isa::X86_64 | Isa::I386 | Isa::Wasm32 | Isa::Unsupported => Self::Faults,
+            Isa::AArch64 | Isa::Arm32 => Self::Zero,
+            Isa::RiscV32 | Isa::RiscV64 => Self::AllOnes,
+            Isa::Mips32 | Isa::Mips64 | Isa::PowerPc | Isa::PowerPc64 => Self::Undefined,
+        }
+    }
+}
+
+/// The blocks with what `isa` gives for a zero divisor written out, unless it faults.
 fn zero_divisors(
     mut blocks: Vec<vlk_ir::ir::Block>,
     isa: vlk_base::target::Isa,
 ) -> Vec<vlk_ir::ir::Block> {
-    for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        for expr in expressions_mut(stmt) {
-            guard_divisions(expr, isa);
+    let zero = ZeroDivisor::of(isa);
+    if zero != ZeroDivisor::Faults {
+        for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            for expr in stmt.operands_mut() {
+                guard_divisions(expr, zero);
+            }
         }
     }
     blocks
 }
 
-fn guard_divisions(expr: &mut Expr, isa: vlk_base::target::Isa) {
+fn guard_divisions(expr: &mut Expr, zero: ZeroDivisor) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
-        guard_divisions(child, isa);
+        guard_divisions(child, zero);
     }
     let Expr::Bin { op, lhs, rhs } = expr else {
         return;
@@ -900,16 +1036,14 @@ fn guard_divisions(expr: &mut Expr, isa: vlk_base::target::Isa) {
         return;
     }
     let quotient = matches!(op, BinOp::DivS | BinOp::DivU);
-    let value = match isa {
-        vlk_base::target::Isa::Mips32
-        | vlk_base::target::Isa::Mips64
-        | vlk_base::target::Isa::PowerPc
-        | vlk_base::target::Isa::PowerPc64 => Expr::apply(Operation::Undefined, Vec::new()),
-        _ if !quotient => lhs.as_ref().clone(),
-        vlk_base::target::Isa::RiscV64 => Expr::Const(vlk_ir::ir::semantics::mask(
+    let value = match zero {
+        ZeroDivisor::Faults => return,
+        ZeroDivisor::Undefined => Expr::apply(Operation::Undefined, Vec::new()),
+        ZeroDivisor::Zero | ZeroDivisor::AllOnes if !quotient => lhs.as_ref().clone(),
+        ZeroDivisor::Zero => Expr::Const(0),
+        ZeroDivisor::AllOnes => Expr::Const(vlk_ir::ir::semantics::mask(
             vlk_ir::ir::semantics::operand_width(lhs, rhs),
         )),
-        _ => Expr::Const(0),
     };
     let divisor = rhs.as_ref().clone();
     let division = std::mem::replace(expr, Expr::Const(0));
@@ -926,50 +1060,13 @@ fn guard_divisions(expr: &mut Expr, isa: vlk_base::target::Isa) {
 /// the same shape differ only in the values they compute.
 fn shape(stmt: &Stmt) -> String {
     let mut shaped = stmt.clone();
-    for expr in expressions_mut(&mut shaped) {
+    for expr in shaped.operands_mut() {
         *expr = Expr::Const(0);
     }
-    if let Stmt::Brif { cond, .. } = &mut shaped {
+    if let StmtKind::Brif { cond, .. } = &mut shaped.kind {
         *cond = Cond::Eq;
     }
     format!("{:?}", shaped.with_origin(None))
-}
-
-fn expressions_mut(stmt: &mut Stmt) -> Vec<&mut Expr> {
-    match stmt {
-        Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => vec![value],
-        Stmt::Store { addr, value, .. } => vec![addr, value],
-        Stmt::Brif { lhs, rhs, .. } => vec![lhs, rhs],
-        Stmt::BrIndirect { target, .. } => vec![target],
-        Stmt::Switch { index, .. } => vec![index],
-        Stmt::Call { through, args, .. } => through
-            .iter_mut()
-            .chain(args.iter_mut().flatten())
-            .collect(),
-        Stmt::Machine { inputs, .. } => inputs.iter_mut().collect(),
-        Stmt::BrifFlags { .. }
-        | Stmt::Br { .. }
-        | Stmt::Unsupported { .. }
-        | Stmt::Trap { .. }
-        | Stmt::ExceptionReturn { .. } => Vec::new(),
-    }
-}
-
-fn expressions(stmt: &Stmt) -> Vec<&Expr> {
-    match stmt {
-        Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => vec![value],
-        Stmt::Store { addr, value, .. } => vec![addr, value],
-        Stmt::Brif { lhs, rhs, .. } => vec![lhs, rhs],
-        Stmt::BrIndirect { target, .. } => vec![target],
-        Stmt::Switch { index, .. } => vec![index],
-        Stmt::Call { through, args, .. } => through.iter().chain(args.iter().flatten()).collect(),
-        Stmt::Machine { inputs, .. } => inputs.iter().collect(),
-        Stmt::BrifFlags { .. }
-        | Stmt::Br { .. }
-        | Stmt::Unsupported { .. }
-        | Stmt::Trap { .. }
-        | Stmt::ExceptionReturn { .. } => Vec::new(),
-    }
 }
 
 /// The size in bytes up to which the term of an expression is written without naming
@@ -1022,16 +1119,17 @@ enum Effect<'s> {
 }
 
 fn effects(stmt: &Stmt, pointer_bits: u32) -> Vec<Effect<'_>> {
-    match stmt {
-        Stmt::Assign { dest, value, .. } => vec![Effect::Bits(value, u32::from(dest.width))],
-        Stmt::Store {
+    match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } => vec![Effect::Bits(value, u32::from(dest.width))],
+        StmtKind::Store {
             addr, value, width, ..
         } => vec![
             Effect::Bits(addr, pointer_bits),
             Effect::Bits(value, u32::from(*width) * 8),
         ],
-        Stmt::Brif { cond, lhs, rhs, .. } => vec![Effect::Truth(*cond, lhs, rhs)],
-        _ => expressions(stmt)
+        StmtKind::Brif { cond, lhs, rhs, .. } => vec![Effect::Truth(*cond, lhs, rhs)],
+        _ => stmt
+            .operands()
             .into_iter()
             .map(|expr| Effect::Bits(expr, 64))
             .collect(),
@@ -1060,6 +1158,7 @@ pub(super) fn modeled(op: Operation) -> bool {
         | Operation::FloatNegate(_)
         | Operation::FloatAbs(_)
         | Operation::FloatMulAdd(_)
+        | Operation::FloatExtreme { .. }
         | Operation::FloatEqual(_)
         | Operation::FloatLess(_)
         | Operation::FloatLessEqual(_)
@@ -1081,6 +1180,7 @@ pub(super) fn modeled(op: Operation) -> bool {
         | Operation::PopCount(_)
         | Operation::ReverseBits(_)
         | Operation::Permute { .. }
+        | Operation::Lookup { .. }
         | Operation::Gf2Affine(_)
         | Operation::Compress { .. }
         | Operation::LaneMask(_)
@@ -1099,18 +1199,17 @@ pub(super) fn modeled(op: Operation) -> bool {
         | Operation::VaList
         | Operation::Undefined
         | Operation::Crc32 { .. }
+        | Operation::GatherBits
+        | Operation::ScatterBits
         | Operation::Aes { .. }
         | Operation::WideDivide { .. } => false,
     }
 }
 
 pub(super) fn registers_read(expr: &Expr, out: &mut BTreeSet<u16>) {
-    if let Expr::Reg { index, .. } = expr {
-        out.insert(*index);
-    }
-    for child in vlk_ir::ir::visit::children(expr) {
-        registers_read(child, out);
-    }
+    vlk_ir::ir::visit::for_each_expr_read(expr, &mut |register| {
+        out.insert(register);
+    });
 }
 
 const BITS: &str = "(_ BitVec 64)";
@@ -1141,9 +1240,15 @@ struct Script {
     /// names in a body keep their definitions, so its normal form stays what it was.
     normal_forms: rustc_hash::FxHashMap<String, Option<String>>,
     fresh: usize,
+    /// What the terms written so far take on trust.
+    assumed: BTreeSet<product::Assumption>,
 }
 
 impl Script {
+    fn trust(&mut self, assumption: product::Assumption) {
+        self.assumed.insert(assumption);
+    }
+
     fn define(&mut self, sort: &'static str, body: String) -> String {
         let body = if sort == MEMORY {
             body
@@ -1278,8 +1383,6 @@ impl Script {
         (script, symbols)
     }
 
-    /// The definitions `texts` use, directly or through other definitions,
-    /// and the free symbols among what they all read.
     /// Gives the Horn clauses `body` for the definition `name`, which must equal it in
     /// every model; a definition keeps the first such body.
     fn horn_body(&mut self, name: &str, body: String) {
@@ -1300,6 +1403,8 @@ impl Script {
 
     /// The definitions and free symbols `texts` refer to, through the bodies the Horn
     /// clauses take where `horn`.
+    /// The definitions `texts` use, directly or through other definitions,
+    /// and the free symbols among what they all read.
     fn reached<'a>(
         &'a self,
         texts: &[&'a str],
@@ -1501,8 +1606,8 @@ impl Block {
         if self.lost.is_some() {
             return;
         }
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 let term = if unmodeled(value).is_some() {
                     self.havoc(BITS)
                 } else {
@@ -1513,7 +1618,7 @@ impl Block {
                 self.registers
                     .insert(dest.index, low(&term, u32::from(dest.width)));
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
                 if unmodeled(addr).is_some() || unmodeled(value).is_some() {
@@ -1549,7 +1654,7 @@ impl Block {
                 }
                 self.memory = self.define(MEMORY, memory);
             }
-            Stmt::Machine { outputs, .. } => {
+            StmtKind::Machine { outputs, .. } => {
                 for output in outputs {
                     let term = self.havoc(BITS);
                     self.registers
@@ -1557,7 +1662,7 @@ impl Block {
                 }
                 self.memory = self.havoc(MEMORY);
             }
-            Stmt::Call { .. } | Stmt::Unsupported { .. } => {
+            StmtKind::Call(_) | StmtKind::Unsupported { .. } => {
                 // Any register or memory byte may change.
                 let epoch = format!("c{}", self.script.fresh);
                 self.script.fresh += 1;
@@ -1567,13 +1672,13 @@ impl Block {
             }
             // Falling through a conditional branch only narrows the states
             // that reach the next statement.
-            Stmt::Brif { .. } | Stmt::BrifFlags { .. } => {}
-            Stmt::Br { .. }
-            | Stmt::BrIndirect { .. }
-            | Stmt::Switch { .. }
-            | Stmt::Ret { .. }
-            | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. } => {
+            StmtKind::Brif { .. } | StmtKind::BrifFlags { .. } => {}
+            StmtKind::Br { .. }
+            | StmtKind::BrIndirect { .. }
+            | StmtKind::Switch { .. }
+            | StmtKind::Ret { .. }
+            | StmtKind::Trap
+            | StmtKind::ExceptionReturn => {
                 self.lost = Some("a statement after the end of its block")
             }
         }
@@ -1611,9 +1716,10 @@ impl Block {
             self.lost = Some("after a rewrite that was not checked");
             return;
         }
-        if let Some(op) = expressions(before)
+        if let Some(op) = before
+            .operands()
             .into_iter()
-            .chain(expressions(after))
+            .chain(after.operands())
             .find_map(unmodeled)
         {
             skip(site, application, format!("unmodeled {op:?}"));

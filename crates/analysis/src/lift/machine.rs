@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::visit::{expr_reads, reads_memory};
+use vlk_ir::ir::visit::{collect_reads, reads_memory};
 use vlk_ir::ir::{Block, Expr, FLAG_OPERANDS, RegRef, Stmt};
 
 use super::{carry, constants, flags};
@@ -21,9 +21,6 @@ pub(super) trait Machine {
     fn out(&mut self) -> &mut Emitter;
     fn origin(&self, _: &Self::Instruction, pc: u64) -> u64 {
         pc
-    }
-    fn name(&self, _: &Self::Instruction) -> String {
-        String::new()
     }
     /// The registers the instruction may write, for a statement that
     /// leaves it unsupported without saying which.
@@ -50,6 +47,8 @@ pub(super) trait Machine {
         _returns: &dyn Fn(u64) -> bool,
     ) {
     }
+    /// Looks at all of the function's blocks once they are lifted for analysis.
+    fn finish(&self, _: &mut Vec<Block>) {}
     fn rules(&self) -> constants::Rules {
         constants::Rules::default()
     }
@@ -71,9 +70,6 @@ pub(super) enum Write<'a> {
 pub(super) struct Emitter {
     pub(super) stmts: Vec<Stmt>,
     pub(super) flags: flags::State,
-    /// Whether an operand of the instruction being lifted was one the
-    /// lifter cannot express, so that its effect would be lost.
-    pub(super) incomplete: std::cell::Cell<bool>,
     /// Whether the instruction being lifted runs only under a condition, so
     /// that a register it writes need not hold the value it computes.
     pub(super) conditional: bool,
@@ -89,7 +85,6 @@ impl Emitter {
                 touched: false,
                 written: false,
             },
-            incomplete: std::cell::Cell::new(false),
             conditional: false,
         }
     }
@@ -97,6 +92,22 @@ impl Emitter {
     pub(super) fn set_flags(&mut self, flags: Option<flags::Flags>) {
         self.flags.pending = flags;
         self.flags.written = true;
+    }
+
+    /// Says in `note` that the instruction whose statements begin at `from` is not
+    /// lifted, and takes back what its handler had done before it gave up.
+    pub(super) fn give_up(&mut self, from: usize, note: String) {
+        if self.stmts.len() > from || self.flags.written {
+            self.stmts.truncate(from);
+            // The flags may name registers those statements kept them in.
+            self.set_flags(None);
+        }
+        self.stmts.push(Stmt::unsupported(note));
+    }
+
+    pub(super) fn store(&mut self, addr: Expr, value: Expr, width: u8) {
+        self.preserve(Write::Memory);
+        self.stmts.push(Stmt::store(addr, value, width));
     }
 
     /// `cond` under the pending flags; flags set in another block are
@@ -110,14 +121,13 @@ impl Emitter {
 
     pub(super) fn hold(&mut self, value: Expr) -> Expr {
         self.preserve(Write::Register(vlk_ir::ir::EXCHANGE, None));
-        self.stmts.push(Stmt::Assign {
-            dest: RegRef {
+        self.stmts.push(Stmt::assign(
+            RegRef {
                 index: vlk_ir::ir::EXCHANGE,
                 width: 64,
             },
             value,
-            at: None,
-        });
+        ));
         Expr::reg(vlk_ir::ir::EXCHANGE, 64)
     }
 
@@ -130,7 +140,7 @@ impl Emitter {
         let clobbered = |expr: &Expr| match write {
             Write::Register(index, _) => {
                 let mut reads = FxHashSet::default();
-                expr_reads(expr, &mut reads);
+                collect_reads(expr, &mut reads);
                 reads.contains(&index)
             }
             Write::Memory => reads_memory(expr),
@@ -155,14 +165,13 @@ impl Emitter {
                     continue;
                 }
             }
-            self.stmts.push(Stmt::Assign {
-                dest: RegRef {
+            self.stmts.push(Stmt::assign(
+                RegRef {
                     index: slot,
                     width: 64,
                 },
-                value: operand.clone(),
-                at: None,
-            });
+                operand.clone(),
+            ));
             *operand = Expr::reg(slot, width);
         }
     }
@@ -188,7 +197,7 @@ pub(super) fn recover_operand(operand: &Expr, value: &Expr, index: u16, width: u
         _ => return None,
     };
     let mut reads = FxHashSet::default();
-    expr_reads(rhs, &mut reads);
+    collect_reads(rhs, &mut reads);
     (**lhs == *operand && !reads.contains(&index))
         .then(|| Expr::bin(inverse, Expr::reg(index, width), rhs.as_ref().clone()))
 }

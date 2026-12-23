@@ -17,12 +17,7 @@ pub(super) fn sc_load(address: u64) -> Expr {
 }
 
 pub(super) fn sc_store(address: u64, value: Expr) -> Stmt {
-    Stmt::Store {
-        addr: Expr::Const(address),
-        value,
-        width: 8,
-        at: None,
-    }
+    Stmt::store(Expr::Const(address), value, 8)
 }
 
 fn increment_counter() -> Stmt {
@@ -33,12 +28,14 @@ fn increment_counter() -> Stmt {
 }
 
 fn conditional_branch(test: &(Cond, Expr, Expr), invert: bool, target: u64) -> Stmt {
-    Stmt::Brif {
-        cond: if invert { test.0.invert() } else { test.0 },
-        lhs: test.1.clone(),
-        rhs: test.2.clone(),
-        target,
+    Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: if invert { test.0.invert() } else { test.0 },
+            lhs: test.1.clone(),
+            rhs: test.2.clone(),
+            target,
+        },
     }
 }
 
@@ -81,24 +78,18 @@ fn short_circuit_pair_candidate(
         Block {
             start: 0x20,
             stmts: if or {
-                vec![Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                }]
+                vec![Stmt::ret(Expr::Const(0))]
             } else {
                 vec![increment_counter()]
             },
         },
         Block {
             start: 0x30,
-            stmts: vec![Stmt::Ret {
-                value: if or {
-                    Expr::Const(7)
-                } else {
-                    sc_load(SC_COUNTER)
-                },
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(if or {
+                Expr::Const(7)
+            } else {
+                sc_load(SC_COUNTER)
+            })],
         },
     ];
     printed_candidate(sc_ir(name, types, blocks), inputs)
@@ -110,7 +101,7 @@ fn assert_expected_outcomes(candidate: &Candidate, expected: &[(u64, u64)]) {
         name: "short-circuit oracle".into(),
         convention: eval::Convention {
             arguments: Convention::SysV.arguments(),
-            clobbered: &[],
+            ..Default::default()
         },
         entry_registers: Vec::new(),
         initial_memory: Vec::new(),
@@ -144,7 +135,8 @@ fn assert_expected_outcomes(candidate: &Candidate, expected: &[(u64, u64)]) {
     }
 }
 
-pub(super) fn printed_short_circuit_conditions_keep_order_and_effects() {
+#[test]
+fn printed_short_circuit_conditions_keep_order_and_effects() {
     let nonzero = |position| (Cond::Ne, argument_register(position), Expr::Const(0));
     let division = || Expr::bin(BinOp::DivU, Expr::Const(100), argument_register(0));
     let mut candidates = Vec::new();
@@ -224,10 +216,7 @@ pub(super) fn printed_short_circuit_conditions_keep_order_and_effects() {
                     },
                     Block {
                         start: 0x40,
-                        stmts: vec![Stmt::Ret {
-                            value: sc_load(SC_COUNTER),
-                            at: None,
-                        }],
+                        stmts: vec![Stmt::ret(sc_load(SC_COUNTER))],
                     },
                 ],
             ),
@@ -348,10 +337,7 @@ pub(super) fn printed_short_circuit_conditions_keep_order_and_effects() {
                 },
                 Block {
                     start: 0x30,
-                    stmts: vec![Stmt::Ret {
-                        value: sc_load(SC_COUNTER),
-                        at: None,
-                    }],
+                    stmts: vec![Stmt::ret(sc_load(SC_COUNTER))],
                 },
             ],
         ),
@@ -386,10 +372,7 @@ pub(super) fn printed_short_circuit_conditions_keep_order_and_effects() {
                 },
                 Block {
                     start: 0x40,
-                    stmts: vec![Stmt::Ret {
-                        value: sc_load(SC_COUNTER),
-                        at: None,
-                    }],
+                    stmts: vec![Stmt::ret(sc_load(SC_COUNTER))],
                 },
             ],
         ),
@@ -480,7 +463,8 @@ pub(super) fn printed_short_circuit_conditions_keep_order_and_effects() {
     check_candidates("short-circuit", candidates, Mode::Memory, &[]);
 }
 
-pub(super) fn printed_real_short_circuit_guards_preserve_memory_and_results() {
+#[test]
+fn printed_real_short_circuit_guards_preserve_memory_and_results() {
     let mut fixtures = Vec::new();
     for architecture in ["x86_64", "aarch64"] {
         for (case, name) in [("memory", "copy_bytes"), ("control", "short_circuit")] {
@@ -572,7 +556,7 @@ pub(super) fn printed_real_short_circuit_guards_preserve_memory_and_results() {
                 name: format!("{architecture} {name}").into(),
                 convention: eval::Convention {
                     arguments: candidate.ir.convention.arguments(),
-                    clobbered: &[],
+                    ..Default::default()
                 },
                 entry_registers: Vec::new(),
                 initial_memory,

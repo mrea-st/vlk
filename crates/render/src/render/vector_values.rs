@@ -1,7 +1,8 @@
+use super::lines::{Body, Line};
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::CType;
 
 pub(super) struct Group {
@@ -30,15 +31,15 @@ pub(super) fn groups(
     }
     let mut separate = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { value, .. } | StmtKind::Ret { value, .. } => {
                 separate_uses(value, Use::Value, &mut separate);
             }
-            Stmt::Store { addr, value, .. } => {
+            StmtKind::Store { addr, value, .. } => {
                 separate_uses(addr, Use::Address, &mut separate);
                 separate_uses(value, Use::Value, &mut separate);
             }
-            Stmt::Brif { lhs, rhs, .. } => {
+            StmtKind::Brif { lhs, rhs, .. } => {
                 separate_uses(lhs, Use::Scalar, &mut separate);
                 separate_uses(rhs, Use::Scalar, &mut separate);
             }
@@ -54,8 +55,14 @@ pub(super) fn groups(
     for block in &ir.blocks {
         for pair in block.stmts.windows(2) {
             let [
-                Stmt::Assign { dest: low, .. },
-                Stmt::Assign { dest: high, .. },
+                Stmt {
+                    kind: StmtKind::Assign { dest: low, .. },
+                    ..
+                },
+                Stmt {
+                    kind: StmtKind::Assign { dest: high, .. },
+                    ..
+                },
             ] = pair
             else {
                 continue;
@@ -166,67 +173,51 @@ fn separate_uses(expr: &Expr, usage: Use, separate: &mut FxHashSet<u16>) {
     }
 }
 
-pub(super) fn whole_writes(body: &str, groups: &[Group]) -> String {
-    if groups.is_empty() {
-        return body.to_owned();
-    }
-    let annotated = body.contains(" /* 0x");
-    let lines: Vec<_> = body.split_inclusive('\n').collect();
-    let mut out = String::with_capacity(body.len());
+/// Writes of both halves of a vector, one after the other, as one of the whole.
+pub(super) fn whole_writes(body: &mut Body, groups: &[Group]) {
     let mut position = 0;
-    while position < lines.len() {
-        let line = lines[position];
-        let mut combined = false;
-        if let Some(next) = lines.get(position + 1) {
-            let (line, low_at) = if annotated {
-                super::addresses::line_origin(line)
-            } else {
-                (line.trim_end_matches('\n'), None)
+    while position + 1 < body.lines.len() {
+        let [first, second] = &body.lines[position..position + 2] else {
+            unreachable!("two lines");
+        };
+        let whole = (first.depth == second.depth)
+            .then(|| {
+                groups
+                    .iter()
+                    .find_map(|group| whole_write(first, second, group))
+            })
+            .flatten();
+        if let Some(text) = whole {
+            let origin = first.origin.filter(|_| first.origin == second.origin);
+            let depth = first.depth;
+            body.lines[position] = Line {
+                depth,
+                text,
+                origin,
             };
-            let (next, high_at) = if annotated {
-                super::addresses::line_origin(next)
-            } else {
-                (next.trim_end_matches('\n'), None)
-            };
-            let indentation = &line[..line.len() - line.trim_start().len()];
-            for group in groups {
-                let [(.., low), (.., high)] = &group.fields;
-                let Some(low_value) = line
-                    .trim_start()
-                    .strip_prefix(&format!("{low} = "))
-                    .and_then(|value| value.strip_suffix(';'))
-                else {
-                    continue;
-                };
-                let Some(high_value) = next
-                    .strip_prefix(indentation)
-                    .and_then(|line| line.strip_prefix(&format!("{high} = ")))
-                    .and_then(|value| value.strip_suffix(';'))
-                else {
-                    continue;
-                };
-                if super::variables::mentions(low_value, &group.name)
-                    || super::variables::mentions(high_value, &group.name)
-                {
-                    continue;
-                }
-                let low = &low[group.name.len()..];
-                let high = &high[group.name.len()..];
-                out.push_str(&format!("{indentation}{} = (struct vlk_vector){{ {low} = {low_value}, {high} = {high_value} }};\n", group.name));
-                let at = low_at.filter(|_| low_at == high_at);
-                super::addresses::append(&mut out, at, true);
-                combined = true;
-                break;
-            }
+            body.lines.remove(position + 1);
         }
-        if combined {
-            position += 2;
-        } else {
-            out.push_str(line);
-            position += 1;
-        }
+        position += 1;
     }
-    out
+}
+
+fn whole_write(first: &Line, second: &Line, group: &Group) -> Option<String> {
+    let [(.., low), (.., high)] = &group.fields;
+    let written = |line: &Line, field: &str| -> Option<String> {
+        let value = line.text.strip_prefix(field)?.strip_prefix(" = ")?;
+        Some(value.strip_suffix(';')?.to_owned())
+    };
+    let (low_value, high_value) = (written(first, low)?, written(second, high)?);
+    if super::variables::mentions(&low_value, &group.name)
+        || super::variables::mentions(&high_value, &group.name)
+    {
+        return None;
+    }
+    let (low, high) = (&low[group.name.len()..], &high[group.name.len()..]);
+    Some(format!(
+        "{} = (struct vlk_vector){{ {low} = {low_value}, {high} = {high_value} }};",
+        group.name
+    ))
 }
 
 #[cfg(test)]
@@ -244,18 +235,16 @@ mod tests {
                 (19, "vector.high.u64".into()),
             ],
         }];
-        let plain = "    vector.low.u64 = 1;\n    vector.high.u64 = 2;\n";
-        let expected = whole_writes(plain, &groups);
-        for (high, at) in [("0x10", Some(0x10)), ("0x20", None)] {
-            let input = format!(
-                "    vector.low.u64 = 1; /* 0x10 */\n    vector.high.u64 = 2; /* {high} */\n"
-            );
-            let result = whole_writes(&input, &groups);
+        for (high, at) in [(Some(0x10), Some(0x10)), (Some(0x20), None), (None, None)] {
+            let mut body = Body::default();
+            body.line(1, "vector.low.u64 = 1;", Some(0x10));
+            body.line(1, "vector.high.u64 = 2;", high);
+            whole_writes(&mut body, &groups);
             assert_eq!(
-                super::super::addresses::line_origin(&result).0,
-                expected.trim_end()
+                body.text(),
+                "    vector = (struct vlk_vector){ .low.u64 = 1, .high.u64 = 2 };\n"
             );
-            assert_eq!(super::super::addresses::line_origin(&result).1, at);
+            assert_eq!(body.lines[0].origin, at);
         }
     }
 
@@ -264,26 +253,21 @@ mod tests {
         let ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: 18,
                         width: 64,
                     },
-                    value: Expr::Const(1),
-                    at: None,
-                },
-                Stmt::Assign {
-                    dest: RegRef {
+                    Expr::Const(1),
+                ),
+                Stmt::assign(
+                    RegRef {
                         index: 19,
                         width: 64,
                     },
-                    value: Expr::Const(2),
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::bin(BinOp::Add, Expr::reg(18, 64), Expr::reg(19, 64)),
-                    at: None,
-                },
+                    Expr::Const(2),
+                ),
+                Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(18, 64), Expr::reg(19, 64))),
             ],
         );
         let mut types = [(18, CType::U64), (19, CType::U64)].into();
@@ -292,11 +276,7 @@ mod tests {
 
     #[test]
     fn a_zero_half_is_a_lane_as_wide_as_the_other() {
-        let assign = |index, value| Stmt::Assign {
-            dest: vlk_ir::ir::RegRef { index, width: 64 },
-            value,
-            at: None,
-        };
+        let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
         let ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![assign(18, Expr::Const(0)), assign(19, Expr::Const(1 << 40))],

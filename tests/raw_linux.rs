@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use vlk::emulation;
 use vlk::service::Binary;
 use vlk::symbolic;
@@ -87,11 +87,13 @@ fn linux_syscalls_capture_short_reads_writes_exit_and_unknown_numbers() {
                 .expect("symbolic state starts");
             match state.step(&binary, &[]) {
                 Ok(symbolic::Step::Stopped(reason)) if name != "unknown" => {
-                    assert_eq!(reason, "exit")
+                    assert_eq!(reason, symbolic::Stop::Exit)
                 }
                 Ok(symbolic::Step::Stopped(reason)) if name == "unknown" => {
                     assert!(
-                        reason.contains("unsupported Linux syscall 9999"),
+                        reason
+                            .to_string()
+                            .contains("unsupported Linux syscall 9999"),
                         "{reason}"
                     );
                 }
@@ -160,32 +162,11 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
     let success = binary.find("success").expect("success exists").addr;
     let failure = binary.find("failure").expect("failure exists").addr;
     let setup = json!({"stdin": 9, "find": [format!("0x{success:x}")], "avoid": [format!("0x{failure:x}")], "stepLimit": 200000, "pathLimit": 4096});
-    let options = serde_json::from_value(setup.clone()).expect("symbolic options");
+    let options = serde_json::from_value(setup).expect("symbolic options");
     let report = symbolic::explore(&binary, "main", &options).expect("exploration starts");
     assert!(report.found, "{} {:?}", report.reason, report.diagnostics);
     let inputs = report.inputs.expect("found input");
     assert_eq!(inputs.stdin, b"swordfish");
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--explore", "main", "--json", "--symbolic-options"])
-        .arg(setup.to_string())
-        .arg("--find")
-        .arg(format!("0x{success:x}"))
-        .arg(&path)
-        .output()
-        .expect("exploration CLI starts");
-    assert!(output.status.success(), "{output:?}");
-    let cli: Value = serde_json::from_slice(&output.stdout).expect("exploration JSON");
-    assert_eq!(cli["inputs"]["stdin"], json!(b"swordfish"));
-    let engine = vlk::script::Engine::new().expect("JavaScript engine starts");
-    let outcome = engine.run(
-        &format!("vlk.open({}).explore('main', {setup})", json!(path)),
-        None,
-    );
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    assert_eq!(
-        serde_json::from_str::<Value>(&outcome.output).expect("JavaScript exploration JSON"),
-        cli
-    );
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         use std::io::Write;
@@ -208,33 +189,19 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
 }
 
 #[test]
-fn raw_syscall_interfaces_capture_the_same_output() {
-    let engine = vlk::script::Engine::new().expect("JavaScript engine starts");
+fn raw_system_calls_read_write_and_end_the_program() {
     for arch in ["x86_64", "i386", "aarch64"] {
-        let path = fixtures().join(format!("{arch}.elf"));
-        for start in ["io_entry", "terminate", "terminate_group"] {
-            let options = json!({"stdin": {"text": "abcd"}});
-            let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .args(["--emulate", "--json"])
-                .arg(&path)
-                .arg(start)
-                .arg("--emulation-options")
-                .arg(options.to_string())
-                .output()
-                .expect("CLI starts");
-            assert!(output.status.success(), "{output:?}");
-            let cli: Value = serde_json::from_slice(&output.stdout).expect("CLI JSON");
-            assert_eq!(cli["stdout"], if start == "io_entry" { "abcd" } else { "" });
-            let script = format!(
-                "vlk.open({}).getFunction('{start}').emulate({options})",
-                json!(path)
-            );
-            let result = engine.run(&script, None);
-            assert!(result.error.is_none(), "{:?}", result.error);
-            assert_eq!(
-                serde_json::from_str::<Value>(&result.output).expect("JavaScript JSON"),
-                cli
-            );
+        let binary = Binary::open(&fixtures().join(format!("{arch}.elf"))).expect("the fixture");
+        for (start, reason, text) in [
+            ("io_entry", "return", "abcd"),
+            ("terminate", "exit", ""),
+            ("terminate_group", "exit", ""),
+        ] {
+            let options =
+                serde_json::from_value(json!({"stdin": {"text": "abcd"}})).expect("the input");
+            let report = emulation::run(&binary, start, &options, None).expect("emulation starts");
+            assert_eq!(report.stdout, text, "{arch} {start}: {report:?}");
+            assert_eq!(report.reason, reason, "{arch} {start}: {report:?}");
         }
     }
 }

@@ -88,7 +88,7 @@ impl Lifter<'_> {
         let (first_slot, second_slot) = doublewords(register);
         let reads = |value: &Expr, slot: u16| {
             let mut read = rustc_hash::FxHashSet::default();
-            vlk_ir::ir::visit::expr_reads(value, &mut read);
+            vlk_ir::ir::visit::collect_reads(value, &mut read);
             read.contains(&slot)
         };
         if !reads(&low, first_slot) {
@@ -109,12 +109,7 @@ impl Lifter<'_> {
     }
 
     fn store(&mut self, addr: Expr, value: Expr, width: u8) {
-        self.out.stmts.push(Stmt::Store {
-            addr,
-            value,
-            width,
-            at: None,
-        });
+        self.out.stmts.push(Stmt::store(addr, value, width));
     }
 
     fn vector_memory(&mut self, instruction: &Instruction) {
@@ -229,6 +224,20 @@ impl Lifter<'_> {
                     FloatUnary::Move => value,
                 };
                 self.write_scalar(xt, value, false);
+            }
+            Op::VectorScalarWord { to_word: true } => {
+                // The second word takes the single too.
+                let single = self.hold(to_single(first(xb)));
+                let both = Expr::bin(
+                    BinOp::Or,
+                    Expr::bin(BinOp::Shl, single.clone(), Expr::constant(32)),
+                    single,
+                );
+                self.write_scalar(xt, both, false);
+            }
+            Op::VectorScalarWord { to_word: false } => {
+                let single = Expr::bin(BinOp::Shr, first(xb), Expr::constant(32));
+                self.write_scalar(xt, to_double(single), false);
             }
             Op::VectorScalarRound(rounding) => {
                 let value = apply(Operation::FloatRound(p, rounding), vec![first(xb)]);
@@ -346,6 +355,21 @@ impl Lifter<'_> {
                 };
                 (convert(first(xb)), convert(second(xb)))
             }
+            Op::VectorShiftWords => {
+                let words = [first(xa), second(xa), first(xb), second(xb)];
+                let start = usize::from(instruction.element());
+                let from = |start: usize| {
+                    if start.is_multiple_of(2) {
+                        return words[start / 2].clone();
+                    }
+                    Expr::bin(
+                        BinOp::Or,
+                        Expr::bin(BinOp::Shl, words[start / 2].clone(), Expr::constant(32)),
+                        Expr::bin(BinOp::Shr, words[start / 2 + 1].clone(), Expr::constant(32)),
+                    )
+                };
+                (from(start), from(start + 2))
+            }
             Op::VectorPermuteDoublewords => {
                 let choice = instruction.element();
                 let pick = |register, second_one| {
@@ -453,6 +477,7 @@ impl Lifter<'_> {
             }
             Op::VectorScalar { .. }
             | Op::VectorScalarUnary(_)
+            | Op::VectorScalarWord { .. }
             | Op::VectorScalarRound(_)
             | Op::VectorScalarCompare { .. }
             | Op::VectorScalarCopySign

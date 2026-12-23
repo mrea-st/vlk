@@ -3,8 +3,6 @@ use super::*;
 #[test]
 fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
     let scratch = scratch_dir("atomic-layouts");
-    let assembly = scratch.join("fields.s");
-    let object = scratch.join("fields.o");
     let mut source = String::from(".text\n");
     for (name, body) in [
         ("atomic_pair", "movq 8(%rdi), %rax\nlock incq (%rdi)\nret"),
@@ -25,8 +23,8 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
         .unwrap();
     }
     source.push_str(".globl atomic_callee\n.type atomic_callee,@function\natomic_callee:\npushq %rbp\nmovq %rsp, %rbp\nlock incq (%rdi)\npopq %rbp\nret\n.size atomic_callee, .-atomic_callee\n.globl atomic_caller\n.type atomic_caller,@function\natomic_caller:\npushq %rbp\nmovq %rsp, %rbp\nsubq $16, %rsp\nmovq %rsi, -8(%rbp)\ncall atomic_callee\nmovq -8(%rbp), %rax\naddq $16, %rsp\npopq %rbp\nret\n.size atomic_caller, .-atomic_caller\n");
-    common::compiler::compile_x86_64_assembly(&compiler(), &assembly, &object, &source);
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary =
+        common::compiler::assembled("atomic-layouts", "x86_64-unknown-linux-gnu", &source);
     let mut text = String::from(HEADER);
     for name in [
         "atomic_pair",
@@ -56,7 +54,8 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
     let mut ir = binary.analysis(caller, None).unwrap().ir.clone();
     ir.name = Some("atomic_caller".into());
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if matches!(stmt, Stmt::Call { target: Some(target), .. } if *target == callee) {
+        if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == callee)
+        {
             assert!(!stmt.call_clobbers().contains(&5), "{}", ir.render());
         }
     }

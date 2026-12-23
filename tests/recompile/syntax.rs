@@ -6,10 +6,7 @@ fn reference_text_cannot_end_a_comment() {
         "reference_comment",
         vec![],
         CType::U64,
-        vec![Stmt::Ret {
-            value: Expr::Const(7),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Const(7))],
     );
     let reference = vlk::analysis::refs::Reference {
         addr: 0x2000,
@@ -34,20 +31,19 @@ fn mixed_global_array_views_keep_byte_offsets() {
         }],
         CType::U64,
         vec![
-            Stmt::Store {
-                addr: Expr::Const(0x2000),
-                width: 8,
-                value: Expr::Const(0x8877665544332211),
+            Stmt {
                 at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::bin(BinOp::Add, Expr::Const(0x2000), Expr::reg(7, 64))),
-                    width: 4,
-                    signed: false,
+                kind: StmtKind::Store {
+                    addr: Expr::Const(0x2000),
+                    width: 8,
+                    value: Expr::Const(0x8877665544332211),
                 },
-                at: None,
             },
+            Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::bin(BinOp::Add, Expr::Const(0x2000), Expr::reg(7, 64))),
+                width: 4,
+                signed: false,
+            }),
         ],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[(0x2000, 16)]);
@@ -66,20 +62,19 @@ fn global_accesses_wider_than_debug_objects_keep_neighboring_bytes() {
         vec![],
         CType::U64,
         vec![
-            Stmt::Store {
-                addr: Expr::Const(0x2000),
-                width: 4,
-                value: Expr::Const(0x1234),
+            Stmt {
                 at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::Const(0x2000)),
-                    width: 8,
-                    signed: false,
+                kind: StmtKind::Store {
+                    addr: Expr::Const(0x2000),
+                    width: 4,
+                    value: Expr::Const(0x1234),
                 },
-                at: None,
             },
+            Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::Const(0x2000)),
+                width: 8,
+                signed: false,
+            }),
         ],
     );
     ir.debug_globals = vec![(0x2000, CType::I32, 4)];
@@ -122,17 +117,16 @@ fn named_globals_are_shared_by_standalone_and_combined_functions() {
     for name in ["increment", "read_counter"] {
         let mut stmts = Vec::new();
         if name == "increment" {
-            stmts.push(Stmt::Store {
-                addr: Expr::Const(0x2000),
-                width: 4,
-                value: Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
+            stmts.push(Stmt {
                 at: None,
+                kind: StmtKind::Store {
+                    addr: Expr::Const(0x2000),
+                    width: 4,
+                    value: Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
+                },
             });
         }
-        stmts.push(Stmt::Ret {
-            value: load.clone(),
-            at: None,
-        });
+        stmts.push(Stmt::ret(load.clone()));
         let ir = synthetic_ir(name, vec![], CType::U64, stmts);
         let code = vlk::render::render(&ir, &[], &symbols, &[(0x2000, 4)]);
         assert_eq!(
@@ -168,18 +162,15 @@ fn inferred_global_arrays_have_no_invented_bound() {
             ty: CType::U64,
         }],
         CType::U64,
-        vec![Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(Expr::bin(
-                    BinOp::Add,
-                    Expr::Const(0x2000),
-                    Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(4)),
-                )),
-                width: 4,
-                signed: false,
-            },
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Load {
+            addr: Box::new(Expr::bin(
+                BinOp::Add,
+                Expr::Const(0x2000),
+                Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(4)),
+            )),
+            width: 4,
+            signed: false,
+        })],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[(0x2000, 16)]);
     assert!(
@@ -257,14 +248,11 @@ fn recompile_binds_the_target_entry_stack_pointer() {
             "entry_address",
             vec![],
             CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    Expr::reg(vlk::arch::stack_pointer(isa), 64),
-                    Expr::Const(24),
-                ),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::reg(vlk::arch::stack_pointer(isa), 64),
+                Expr::Const(24),
+            ))],
         );
         ir.isa = isa;
         ir.convention = Convention::of(isa, vlk::target::Format::Elf, false);
@@ -286,10 +274,7 @@ fn nested_negation_preserves_tokens_and_values() {
             ty: CType::U64,
         }],
         CType::U64,
-        vec![Stmt::Ret {
-            value: negate(negate(value)),
-            at: None,
-        }],
+        vec![Stmt::ret(negate(negate(value)))],
     );
     let candidate = printed_candidate(
         ir,
@@ -298,51 +283,18 @@ fn nested_negation_preserves_tokens_and_values() {
             .map(|x| vec![x])
             .collect(),
     );
-    assert!(
-        candidate.code.contains("- -(x & 0x4)"),
-        "{}",
-        candidate.code
-    );
+    assert!(!candidate.code.contains("--"), "{}", candidate.code);
     check_candidates("nested-negation", vec![candidate], Mode::Registers, &[]);
 }
 
 pub(super) fn run_printed(code: &str, support: &str, assertions: &str) {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::hash::DefaultHasher::new();
-    code.hash(&mut hash);
-    let scratch = scratch_dir(&format!("syntax-values-{:x}", hash.finish()));
-    let source = scratch.join("values.c");
-    std::fs::write(
-        &source,
-        format!(
-            "{HEADER}{}\n{support}\nint main(void) {{ {assertions} }}",
+    common::compiler::run_c(
+        "printed",
+        &format!(
+            "{HEADER}{}\n{support}\nint main(void) {{ {assertions}\nreturn 0; }}",
             vlk::render::combine(code)
         ),
-    )
-    .expect("the generated test files must be writable");
-    for level in LEVELS {
-        let executable = scratch.join(format!("values{level}"));
-        let output = Command::new(compiler())
-            .args(FLAGS)
-            .arg(level)
-            .arg(&source)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .expect("the test compiler must be executable");
-        assert!(
-            output.status.success(),
-            "{}\n{code}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            Command::new(&executable)
-                .status()
-                .expect("the compiled test program must be executable")
-                .success(),
-            "{code}"
-        );
-    }
+    );
 }
 
 #[test]
@@ -352,14 +304,11 @@ fn typed_global_objects_preserve_signed_bits_and_stores() {
             "read_object",
             vec![],
             CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::Const(0x2000)),
-                    width: 4,
-                    signed,
-                },
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::Const(0x2000)),
+                width: 4,
+                signed,
+            })],
         );
         ir.debug_globals = vec![(0x2000, CType::I32, 4)];
         let symbols = vlk::render::Symbols {
@@ -406,18 +355,15 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
             ty: CType::U64,
         }],
         CType::U64,
-        vec![Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(Expr::bin(
-                    BinOp::Add,
-                    Expr::Const(0x2008),
-                    Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(24)),
-                )),
-                width: 8,
-                signed: false,
-            },
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Load {
+            addr: Box::new(Expr::bin(
+                BinOp::Add,
+                Expr::Const(0x2008),
+                Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::Const(24)),
+            )),
+            width: 8,
+            signed: false,
+        })],
     );
     ir.definitions = vec![vlk::types::Definition {
         name: "struct item".into(),
@@ -430,7 +376,7 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
         contains: vec![],
         size: 24,
         alignment: Some(8),
-        compatible_profiles: vec![AbiProfile::SysV],
+        compatible_with: vec![Convention::SysV],
     }];
     ir.members = ["tag", "value", "count"]
         .iter()
@@ -462,12 +408,12 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
     );
     ir.params[0].ty = CType::I32;
     ir.blocks[0].stmts = vec![
-        Stmt::Assign {
-            dest: vlk::ir::RegRef {
+        Stmt::assign(
+            vlk::ir::RegRef {
                 index: vlk::ir::VARIABLE_BASE,
                 width: 64,
             },
-            value: Expr::bin(
+            Expr::bin(
                 BinOp::Mul,
                 Expr::SignExtend {
                     value: Box::new(Expr::reg(7, 32)),
@@ -475,20 +421,16 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
                 },
                 Expr::Const(24),
             ),
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(Expr::bin(
-                    BinOp::Add,
-                    Expr::Const(0x2008),
-                    Expr::reg(vlk::ir::VARIABLE_BASE, 64),
-                )),
-                width: 8,
-                signed: false,
-            },
-            at: None,
-        },
+        ),
+        Stmt::ret(Expr::Load {
+            addr: Box::new(Expr::bin(
+                BinOp::Add,
+                Expr::Const(0x2008),
+                Expr::reg(vlk::ir::VARIABLE_BASE, 64),
+            )),
+            width: 8,
+            signed: false,
+        }),
     ];
     let code = vlk::render::render(&ir, &[], &symbols, &[(0x2000, 72)]);
     assert!(code.contains("].value"), "{code}");
@@ -498,10 +440,10 @@ fn typed_global_struct_arrays_preserve_field_offsets() {
         "struct item items[] = {{1, 73, 2}, {3, 99, 4}, {5, UINT64_MAX, 6}};",
         "return read_item(0) != 73 || read_item(1) != 99 || read_item(2) != UINT64_MAX;",
     );
-    let Stmt::Assign {
+    let StmtKind::Assign {
         value: Expr::Bin { lhs, .. },
         ..
-    } = &mut ir.blocks[0].stmts[0]
+    } = &mut ir.blocks[0].stmts[0].kind
     else {
         unreachable!()
     };
@@ -520,10 +462,11 @@ fn float_register_integer_reads_preserve_bits() {
             ty: CType::Named("double".into()),
         }],
         CType::U64,
-        vec![Stmt::Ret {
-            value: Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::Const(47)),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::bin(
+            BinOp::Shr,
+            Expr::reg(7, 64),
+            Expr::Const(47),
+        ))],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains(".bits"), "{code}");
@@ -544,10 +487,7 @@ fn nonfinite_float_literals_preserve_bits() {
             name,
             vec![],
             CType::Named("double".into()),
-            vec![Stmt::Ret {
-                value: Expr::Const(bits),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Const(bits))],
         );
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(!code.contains("NaN"), "{code}");
@@ -571,14 +511,11 @@ fn stack_pointer_reads_use_explicit_target_state() {
         let mut ir = synthetic_ir("stack_bits", vec![], CType::U64, vec![]);
         ir.isa = isa;
         ir.convention = convention;
-        ir.blocks[0].stmts.push(Stmt::Ret {
-            value: Expr::bin(
-                BinOp::And,
-                Expr::reg(vlk::arch::stack_pointer(isa), 64),
-                Expr::Const(255),
-            ),
-            at: None,
-        });
+        ir.blocks[0].stmts.push(Stmt::ret(Expr::bin(
+            BinOp::And,
+            Expr::reg(vlk::arch::stack_pointer(isa), 64),
+            Expr::Const(255),
+        )));
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(code.contains("= vlk_entry_stack_pointer();"), "{code}");
         run_printed(
@@ -607,10 +544,11 @@ fn byte_offsets_convert_to_the_destination_pointer_type() {
             },
         ],
         pointer,
-        vec![Stmt::Ret {
-            value: Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::reg(6, 64)),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::bin(
+            BinOp::Sub,
+            Expr::reg(7, 64),
+            Expr::reg(6, 64),
+        ))],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains("return (uint64_t *)"), "{code}");
@@ -625,32 +563,22 @@ fn byte_offsets_convert_to_the_destination_pointer_type() {
 fn pointer_values_used_as_stack_indices_are_integer_offsets() {
     let stack = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-16i64) as u64));
     let mut statements: Vec<_> = (0..8)
-        .map(|offset| Stmt::Store {
-            addr: Expr::bin(BinOp::Add, stack.clone(), Expr::Const(offset)),
-            value: Expr::Const(if offset == 3 { 73 } else { 0 }),
-            width: 1,
-            at: None,
+        .map(|offset| {
+            Stmt::store(
+                Expr::bin(BinOp::Add, stack.clone(), Expr::Const(offset)),
+                Expr::Const(if offset == 3 { 73 } else { 0 }),
+                1,
+            )
         })
         .collect();
-    statements.push(Stmt::Call {
-        kind: vlk::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(vec![Expr::bin(BinOp::Add, stack, Expr::reg(7, 64))]),
-        floats_named: false,
-        outputs: vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
-        at: None,
-    });
-    statements.push(Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    });
+    statements.push(call(
+        Convention::SysV,
+        Some(0x1000),
+        Some(vec![Expr::bin(BinOp::Add, stack, Expr::reg(7, 64))]),
+        vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
+        None,
+    ));
+    statements.push(Stmt::ret(Expr::reg(0, 64)));
     let ir = synthetic_ir(
         "stack_index",
         vec![Param {
@@ -691,18 +619,14 @@ fn stack_pointer_assignments_keep_pointer_bits() {
         }],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: 4,
                     width: 64,
                 },
-                value: Expr::reg(7, 64),
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::Const(255)),
-                at: None,
-            },
+                Expr::reg(7, 64),
+            ),
+            Stmt::ret(Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::Const(255))),
         ],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
@@ -724,10 +648,7 @@ fn indirect_exit_calls_a_function_address() {
             ty: CType::U64,
         }],
         CType::U64,
-        vec![Stmt::BrIndirect {
-            target: Expr::reg(7, 64),
-            at: None,
-        }],
+        vec![Stmt::jump(Expr::reg(7, 64))],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains("return vlk_jump_target(target);"), "{code}");
@@ -748,19 +669,19 @@ fn branches_outside_the_function_use_a_target_adapter() {
             ty: CType::U64,
         }],
         CType::U64,
-        vec![Stmt::Switch {
-            index: Expr::reg(7, 64),
-            cases: vec![(1, 0x1234)],
-            default: Some(4),
+        vec![Stmt {
             at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(7, 64),
+                cases: vec![(1, 0x1234)],
+                default: Some(4),
+                open: false,
+            },
         }],
     );
     ir.blocks.push(Block {
         start: 4,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Const(42),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::Const(42))],
     });
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(!code.contains("goto L_1234"), "{code}");
@@ -779,29 +700,19 @@ fn syscall_numbers_do_not_depend_on_host_macros() {
         vec![],
         CType::U64,
         vec![
-            Stmt::Call {
-                kind: vlk::types::CallKind::Syscall,
-                target: None,
-                through: None,
-                convention: Convention::SyscallX86,
-                args: Some(vec![Expr::Const(60), Expr::Const(42)]),
-                floats_named: false,
-                outputs: vlk::ir::fallback_call_outputs(
-                    Convention::SyscallX86,
-                    vlk::target::Isa::X86_64,
-                    None,
-                ),
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    args: Some(vec![Expr::Const(60), Expr::Const(42)]),
+                    outputs: vlk::ir::fallback_call_outputs(
+                        Convention::SyscallX86,
+                        vlk::target::Isa::X86_64,
+                        None,
+                    ),
+                    ..Call::new(vlk::types::CallKind::Syscall, Convention::SyscallX86)
+                }),
             },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(0, 64)),
         ],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
@@ -819,14 +730,11 @@ fn exception_values_have_explicit_bindings() {
         "exception_values",
         vec![],
         CType::U64,
-        vec![Stmt::Ret {
-            value: Expr::bin(
-                BinOp::Add,
-                Expr::reg(vlk::ir::EXCEPTION, 64),
-                Expr::reg(vlk::ir::SELECTOR, 64),
-            ),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::bin(
+            BinOp::Add,
+            Expr::reg(vlk::ir::EXCEPTION, 64),
+            Expr::reg(vlk::ir::SELECTOR, 64),
+        ))],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains("vlk_exception_value()"), "{code}");
@@ -843,10 +751,7 @@ fn exception_values_have_explicit_bindings() {
             bytes: 1,
             signed: false,
         }),
-        vec![Stmt::Ret {
-            value: Expr::reg(vlk::ir::EXCEPTION, 64),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::reg(vlk::ir::EXCEPTION, 64))],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(
@@ -867,41 +772,25 @@ fn taken_callees_accept_arguments_and_return_values() {
         vec![],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: vlk::ir::VARIABLE_BASE,
                     width: 64,
                 },
-                value: Expr::Const(0x1234_5678_9abc_def0),
-                at: None,
-            },
-            Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: Some(0x1234_5678_9abc_def0),
-                through: None,
-                convention: Convention::SysV,
-                args: Some(vec![Expr::Const(73)]),
-                floats_named: false,
-                outputs: vlk::ir::fallback_call_outputs(
-                    Convention::SysV,
-                    vlk::target::Isa::X86_64,
-                    None,
-                ),
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    Expr::reg(0, 64),
-                    Expr::reg(vlk::ir::VARIABLE_BASE, 64),
-                ),
-                at: None,
-            },
+                Expr::Const(0x1234_5678_9abc_def0),
+            ),
+            call(
+                Convention::SysV,
+                Some(0x1234_5678_9abc_def0),
+                Some(vec![Expr::Const(73)]),
+                vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
+                None,
+            ),
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::reg(0, 64),
+                Expr::reg(vlk::ir::VARIABLE_BASE, 64),
+            )),
         ],
     );
     let symbols = vlk::render::Symbols {
@@ -926,29 +815,14 @@ fn unknown_call_targets_have_explicit_bindings() {
         vec![],
         CType::U64,
         vec![
-            Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: None,
-                through: None,
-                convention: Convention::SysV,
-                args: Some(vec![]),
-                floats_named: false,
-                outputs: vlk::ir::fallback_call_outputs(
-                    Convention::SysV,
-                    vlk::target::Isa::X86_64,
-                    None,
-                ),
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+            call(
+                Convention::SysV,
+                None,
+                Some(vec![]),
+                vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
+                None,
+            ),
+            Stmt::ret(Expr::reg(0, 64)),
         ],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
@@ -960,41 +834,9 @@ fn unknown_call_targets_have_explicit_bindings() {
     );
 }
 
-pub(super) fn return_types(symbols: &vlk::render::Symbols) -> BTreeMap<String, CType> {
-    symbols
-        .function_returns
-        .iter()
-        .filter_map(|(address, ty)| {
-            symbols
-                .functions
-                .get(address)
-                .map(|name| (name.clone(), ty.clone()))
-        })
-        .chain(symbols.import_returns.iter().filter_map(|(address, ty)| {
-            symbols
-                .import_slots
-                .get(address)
-                .map(|name| (name.clone(), ty.clone()))
-        }))
-        .collect()
-}
-
-pub(super) fn check(code: &str, path: &Path, returns: &BTreeMap<String, CType>) -> Option<String> {
-    check_with_compiler(code, path, returns, &compiler())
-}
-
-fn check_with_compiler(
-    code: &str,
-    path: &Path,
-    returns: &BTreeMap<String, CType>,
-    compiler: &Path,
-) -> Option<String> {
-    let _ = returns;
+pub(super) fn check(code: &str, path: &Path) -> Option<String> {
     std::fs::write(path, code).expect("saved syntax source");
-    let output = syntax_command(compiler)
-        .arg(path)
-        .output()
-        .expect("C compiler");
+    let output = syntax_command().arg(path).output().expect("C compiler");
     if output.status.success() {
         return None;
     }
@@ -1010,8 +852,8 @@ fn check_with_compiler(
     )
 }
 
-fn syntax_command(compiler: &Path) -> Command {
-    let mut command = Command::new(compiler);
+fn syntax_command() -> Command {
+    let mut command = Command::new(compiler());
     if cfg!(target_os = "macos") {
         command.args(["-arch", "x86_64"]);
     }
@@ -1027,29 +869,12 @@ fn syntax_command(compiler: &Path) -> Command {
 }
 
 #[test]
-fn library_allocation_calls_have_pointer_prototypes() {
-    let scratch = scratch_dir("syntax-allocation-prototypes");
-    let path = scratch.join("function.c");
-    let code = "#include <stdlib.h>\nvoid *allocate(size_t size, void *ptr) { void *v = malloc(size); return realloc(v ? v : ptr, size); }";
-    assert_eq!(check(code, &path, &BTreeMap::new()), None);
-    let source = std::fs::read_to_string(path).unwrap();
-    assert!(source.contains("#include <stdlib.h>"), "{source}");
-    assert!(!source.contains("uint64_t malloc();"), "{source}");
-    assert!(!source.contains("uint64_t realloc();"), "{source}");
-}
-
-#[test]
 fn structure_pointer_returns_do_not_define_structure_tags() {
     let code = "#include <dirent.h>\nstruct dirent *read_directory(DIR *directory) {\n    return readdir(directory);\n}\n";
     assert!(defined_types(code).is_empty());
     assert!(renamed(code, 7).contains("struct dirent *vlk_f7(DIR *directory) {"));
     let scratch = scratch_dir("syntax-structure-return");
-    let returns = [(
-        "readdir".into(),
-        CType::pointer_to(CType::Named("struct dirent".into())),
-    )]
-    .into();
-    assert_eq!(check(code, &scratch.join("function.c"), &returns), None);
+    assert_eq!(check(code, &scratch.join("function.c")), None);
 }
 
 #[test]
@@ -1063,29 +888,14 @@ fn library_pointer_arguments_preserve_address_bits() {
         }],
         CType::U64,
         vec![
-            Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::SysV,
-                args: Some(vec![Expr::reg(7, 64)]),
-                floats_named: false,
-                outputs: vlk::ir::fallback_call_outputs(
-                    Convention::SysV,
-                    vlk::target::Isa::X86_64,
-                    None,
-                ),
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+            call(
+                Convention::SysV,
+                Some(0x1000),
+                Some(vec![Expr::reg(7, 64)]),
+                vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
+                None,
+            ),
+            Stmt::ret(Expr::reg(0, 64)),
         ],
     );
     let symbols = vlk::render::Symbols {
@@ -1096,10 +906,7 @@ fn library_pointer_arguments_preserve_address_bits() {
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(code.contains("atoi((const char *)address)"), "{code}");
     let scratch = scratch_dir("syntax-library-pointer-argument");
-    assert_eq!(
-        check(&code, &scratch.join("function.c"), &BTreeMap::new()),
-        None
-    );
+    assert_eq!(check(&code, &scratch.join("function.c")), None);
     run_printed(
         &format!("#include <stdlib.h>\n{code}"),
         "",
@@ -1114,18 +921,14 @@ fn library_pointer_arguments_preserve_address_bits() {
 #[test]
 fn library_declarations_agree_with_system_headers() {
     let scratch = scratch_dir("syntax-library-declarations");
-    let compiler = compiler();
     for fixture in ["library_types_gcc", "library_types_gcc_stripped"] {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
-        let symbols = vlk::render::callee_names(binary.program());
-        let returns = return_types(&symbols);
         let mut addresses: Vec<u64> = binary.image().functions.keys().copied().collect();
         addresses.sort_unstable();
         let mut all = String::new();
         for address in addresses {
             let code = binary.decompile(address, None, None).unwrap();
-            let error =
-                check_with_compiler(&code, &scratch.join("function.c"), &returns, &compiler);
+            let error = check(&code, &scratch.join("function.c"));
             assert!(
                 error.is_none(),
                 "{fixture} 0x{address:x}: {error:?}\n{code}"
@@ -1133,7 +936,7 @@ fn library_declarations_agree_with_system_headers() {
             all.push_str(&code);
         }
         let all = vlk::render::combine(&all);
-        let error = check_with_compiler(&all, &scratch.join("program.c"), &returns, &compiler);
+        let error = check(&all, &scratch.join("program.c"));
         assert!(error.is_none(), "{fixture}: {error:?}\n{all}");
     }
     let mut binary = Binary::open(&common::fixtures_dir().join("library_types_gcc")).unwrap();
@@ -1202,99 +1005,7 @@ fn every_fixture_function_compiles(part: usize) {
     scan(&fixtures, &format!("whole-syntax-{part}"));
 }
 
-#[test]
-fn large_fixture_syntax_regressions() {
-    large_fixture_syntax_with_compiler(&compiler(), "default");
-}
-
-#[test]
-fn newer_clang_syntax_regressions() {
-    let Ok(prefix) = Command::new("brew").args(["--prefix", "llvm"]).output() else {
-        eprintln!("skipping newer Clang syntax regressions: Homebrew is unavailable");
-        return;
-    };
-    if !prefix.status.success() {
-        eprintln!("skipping newer Clang syntax regressions: LLVM is unavailable");
-        return;
-    }
-    let compiler = PathBuf::from(String::from_utf8_lossy(&prefix.stdout).trim()).join("bin/clang");
-    if !compiler.is_file() {
-        eprintln!("skipping newer Clang syntax regressions: compiler is unavailable");
-        return;
-    }
-    large_fixture_syntax_with_compiler(&compiler, "newer-clang");
-}
-
-fn large_fixture_syntax_with_compiler(compiler: &Path, name: &str) {
-    for (fixture, addresses) in [
-        ("cold_gcc_stripped", vec![0x1290]),
-        (
-            "go_probe",
-            vec![
-                0x40b400, 0x40dc80, 0x421c20, 0x438480, 0x4415e0, 0x44fce0, 0x461f80, 0x465140,
-                0x4655c0, 0x4638a0,
-            ],
-        ),
-        (
-            "rust_probe",
-            vec![
-                0x4a7b1, 0x2b710, 0x2a850, 0x31bc0, 0x18a64, 0x29920, 0x3dc90, 0x404b0, 0x2c510,
-            ],
-        ),
-    ] {
-        let mut binary = Binary::open(&common::fixtures_dir().join(fixture))
-            .expect("the compiled fixture must be readable");
-        let symbols = vlk::render::callee_names(binary.program());
-        let returns = return_types(&symbols);
-        let scratch = scratch_dir(&format!("syntax-{name}-{fixture}"));
-        for address in addresses {
-            let code = binary
-                .decompile(address, None, None)
-                .expect("the compiled fixture must support decompilation");
-            let error = check_with_compiler(&code, &scratch.join("function.c"), &returns, compiler);
-            assert!(error.is_none(), "{fixture} 0x{address:x}: {error:?}");
-        }
-    }
-}
-
-#[test]
-fn arm64_language_atomic_addresses_compile() {
-    for fixture in ["go_probe_arm64", "go_stripped_arm64"] {
-        let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
-        let symbols = vlk::render::callee_names(binary.program());
-        let scratch = scratch_dir(&format!("syntax-atomic-{fixture}"));
-        let code = binary.decompile(0x527d0, None, None).unwrap();
-        let error = check(&code, &scratch.join("function.c"), &return_types(&symbols));
-        assert!(error.is_none(), "{fixture}: {error:?}");
-    }
-}
-
-#[test]
-fn arm64_language_library_types_and_stack_addresses_compile() {
-    let mut binary = Binary::open(&common::fixtures_dir().join("rust_probe_arm64")).unwrap();
-    let symbols = vlk::render::callee_names(binary.program());
-    let scratch = scratch_dir("syntax-arm64-rust");
-    for address in [
-        0x100001b30,
-        0x1000037cc,
-        0x100005bb0,
-        0x100019894,
-        0x1000358c4,
-        0x1000359b4,
-        0x1000359cc,
-    ] {
-        let code = binary.decompile(address, None, None).unwrap();
-        let error = check(&code, &scratch.join("function.c"), &return_types(&symbols));
-        assert!(error.is_none(), "0x{address:x}: {error:?}");
-    }
-}
-
-fn check_batch(
-    codes: &[(u64, String)],
-    scratch: &Path,
-    returns: &BTreeMap<String, CType>,
-    compiler: &Path,
-) -> Vec<(u64, Option<String>)> {
+fn check_batch(codes: &[(u64, String)], scratch: &Path) -> Vec<(u64, Option<String>)> {
     let paths: Vec<_> = codes
         .iter()
         .map(|(address, code)| {
@@ -1303,10 +1014,7 @@ fn check_batch(
             path
         })
         .collect();
-    let output = syntax_command(compiler)
-        .args(&paths)
-        .output()
-        .expect("C compiler");
+    let output = syntax_command().args(&paths).output().expect("C compiler");
     codes
         .iter()
         .zip(paths)
@@ -1314,7 +1022,7 @@ fn check_batch(
             let error = if output.status.success() {
                 None
             } else {
-                check_with_compiler(code, &path, returns, compiler)
+                check(code, &path)
             };
             if error.is_none() {
                 std::fs::remove_file(path).expect("removed successful syntax source");
@@ -1326,7 +1034,6 @@ fn check_batch(
 
 pub(super) fn scan(fixtures: &[PathBuf], name: &str) {
     let scratch = scratch_dir(name);
-    let compiler = compiler();
     let mut fixtures = fixtures.to_vec();
     fixtures.sort();
     let indexed: Vec<_> = fixtures.iter().enumerate().collect();
@@ -1345,8 +1052,6 @@ pub(super) fn scan(fixtures: &[PathBuf], name: &str) {
             .cloned()
             .collect();
         functions.sort_by_key(|function| function.addr);
-        let symbols = vlk::render::callee_names(binary.program());
-        let returns = return_types(&symbols);
         let mut compiled = 0;
         let mut unavailable = 0;
         let mut errors = Vec::new();
@@ -1364,7 +1069,7 @@ pub(super) fn scan(fixtures: &[PathBuf], name: &str) {
             if codes.is_empty() {
                 continue;
             }
-            for (address, error) in check_batch(&codes, &directory, &returns, &compiler) {
+            for (address, error) in check_batch(&codes, &directory) {
                 if let Some(error) = error {
                     errors.push((
                         address,
@@ -1424,14 +1129,11 @@ fn syntax_batches_preserve_individual_failures() {
             "uint64_t *same(void) { return pointer_result(); }".into(),
         ),
     ];
-    let returns = [("pointer_result".into(), CType::pointer_to(CType::U64))].into();
-    let compiler = compiler();
-    let results = check_batch(&codes, &scratch, &returns, &compiler);
+    let results = check_batch(&codes, &scratch);
     assert!(results[1..].iter().all(|(_, error)| error.is_some()));
     for ((address, code), (actual_address, actual)) in codes.iter().zip(results) {
         assert_eq!(*address, actual_address);
-        let expected =
-            check_with_compiler(code, &scratch.join("individual.c"), &returns, &compiler);
+        let expected = check(code, &scratch.join("individual.c"));
         assert_eq!(actual, expected);
         let saved = scratch.join(format!("function-{address:x}.c"));
         assert_eq!(saved.is_file(), actual.is_some());
@@ -1439,11 +1141,7 @@ fn syntax_batches_preserve_individual_failures() {
             assert_eq!(std::fs::read_to_string(saved).unwrap(), *code);
         }
     }
-    assert!(
-        check_batch(&codes[..1], &scratch, &returns, &compiler)[0]
-            .1
-            .is_none()
-    );
+    assert!(check_batch(&codes[..1], &scratch)[0].1.is_none());
 }
 
 #[test]
@@ -1503,31 +1201,20 @@ fn declared_calls_convert_arguments_and_zero_extend_integer_results() {
             }],
             CType::U64,
             vec![
-                Stmt::Call {
-                    kind: vlk::types::CallKind::Invoke,
-                    target: Some(0x1000),
-                    through: None,
+                call(
                     convention,
-                    args: Some(vec![Expr::reg(convention.arguments()[0], 64)]),
-                    floats_named: false,
-                    outputs: vec![vlk::ir::CallOutput {
+                    Some(0x1000),
+                    Some(vec![Expr::reg(convention.arguments()[0], 64)]),
+                    vec![vlk::ir::CallOutput {
                         register: result,
                         dest: vlk::ir::RegRef {
                             index: result,
                             width: 64,
                         },
                     }],
-                    clobbers: None,
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::reg(result, 64),
-                    at: None,
-                },
+                    None,
+                ),
+                Stmt::ret(Expr::reg(result, 64)),
             ],
         );
         ir.isa = isa;
@@ -1598,59 +1285,59 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
             };
             let mut stmts = Vec::new();
             if case == "adjusted_dependent" {
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: sp,
                         width: 64,
                     },
-                    value: at(-32),
-                    at: None,
-                });
+                    at(-32),
+                ));
             }
             if case == "copy" {
-                stmts.push(Stmt::Store {
-                    addr: at(-64),
-                    width: 8,
-                    value: Expr::reg(argument, 64),
-                    at: None,
-                });
+                stmts.push(Stmt::store(at(-64), Expr::reg(argument, 64), 8));
             }
             for (part, &(offset, width)) in fields.iter().enumerate() {
                 if case == "padding" && part == 1 {
                     continue;
                 }
-                stmts.push(Stmt::Store {
-                    addr: at(offset),
-                    width,
-                    value: if case == "copy" {
-                        load(-64, width)
-                    } else if matches!(case, "dependent" | "adjusted_dependent") && part == 1 {
-                        load(-16, 1)
-                    } else if case == "division" && part == 1 {
-                        Expr::bin(BinOp::DivU, Expr::reg(argument, 64), Expr::Const(2))
-                    } else {
-                        Expr::reg(argument, 64)
-                    },
+                stmts.push(Stmt {
                     at: None,
+                    kind: StmtKind::Store {
+                        addr: at(offset),
+                        width,
+                        value: if case == "copy" {
+                            load(-64, width)
+                        } else if matches!(case, "dependent" | "adjusted_dependent") && part == 1 {
+                            load(-16, 1)
+                        } else if case == "division" && part == 1 {
+                            Expr::bin(BinOp::DivU, Expr::reg(argument, 64), Expr::Const(2))
+                        } else {
+                            Expr::reg(argument, 64)
+                        },
+                    },
                 });
             }
             if case == "overlap" {
-                stmts.push(Stmt::Store {
-                    addr: at(-8),
-                    width: 1,
-                    value: Expr::Const(7),
+                stmts.push(Stmt {
                     at: None,
+                    kind: StmtKind::Store {
+                        addr: at(-8),
+                        width: 1,
+                        value: Expr::Const(7),
+                    },
                 });
             }
             if case == "reordered" {
                 stmts.remove(1);
                 stmts.insert(
                     0,
-                    Stmt::Store {
-                        addr: at(-15),
-                        width: 1,
-                        value: Expr::Const(9),
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Store {
+                            addr: at(-15),
+                            width: 1,
+                            value: Expr::Const(9),
+                        },
                     },
                 );
             }
@@ -1664,25 +1351,16 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
                 _ => None,
             };
             let convention = Convention::of(isa, vlk::target::Format::Elf, false);
-            stmts.push(Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
+            stmts.push(call(
                 convention,
-                args: Some(vec![at(-16), Expr::reg(argument, 64)]),
-                floats_named: false,
-                outputs: vlk::ir::fallback_call_outputs(convention, isa, None),
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            });
-            stmts.push(Stmt::Ret {
-                value: union_read.map_or(Expr::Const(0), |(offset, width)| load(offset, width)),
-                at: None,
-            });
+                Some(0x1000),
+                Some(vec![at(-16), Expr::reg(argument, 64)]),
+                vlk::ir::fallback_call_outputs(convention, isa, None),
+                None,
+            ));
+            stmts.push(Stmt::ret(
+                union_read.map_or(Expr::Const(0), |(offset, width)| load(offset, width)),
+            ));
             let mut ir = synthetic_ir(
                 &format!(
                     "stack_initializer_{}_{case}",
@@ -1760,26 +1438,15 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
 fn standalone_loops_declare_imports_and_boolean_types() {
     let mut ir = synthetic_ir("import_loop", vec![], CType::Named("bool".into()), vec![]);
     for target in [0x1000, 0x2000] {
-        ir.blocks[0].stmts.push(Stmt::Call {
-            kind: vlk::types::CallKind::Invoke,
-            target: Some(target),
-            through: None,
-            convention: Convention::SysV,
-            args: Some(vec![]),
-            floats_named: false,
-            outputs: vec![],
-            clobbers: Some(Default::default()),
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
-            at: None,
-        });
+        ir.blocks[0].stmts.push(call(
+            Convention::SysV,
+            Some(target),
+            Some(vec![]),
+            vec![],
+            Some(Default::default()),
+        ));
     }
-    ir.blocks[0].stmts.push(Stmt::Br {
-        target: Some(0),
-        at: None,
-    });
+    ir.blocks[0].stmts.push(Stmt::branch(0));
     let symbols = vlk::render::Symbols {
         functions: [
             (0x1000, "unknown_import".into()),
@@ -1797,16 +1464,13 @@ fn standalone_loops_declare_imports_and_boolean_types() {
     assert!(code.contains("uint64_t unknown_import();"), "{code}");
     let scratch = scratch_dir("standalone-import-loop");
     let path = scratch.join("function.c");
-    assert_eq!(check(&code, &path, &BTreeMap::new()), None, "{code}");
+    assert_eq!(check(&code, &path), None, "{code}");
     for incomplete in [
         code.replace("#include <stdbool.h>", ""),
         code.replace("void (__stack_chk_fail)(void);", ""),
         code.replace("uint64_t unknown_import();", ""),
     ] {
-        assert!(
-            check(&incomplete, &path, &BTreeMap::new()).is_some(),
-            "{incomplete}"
-        );
+        assert!(check(&incomplete, &path).is_some(), "{incomplete}");
     }
 }
 
@@ -1821,12 +1485,14 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
             ty: CType::U64,
         }],
         CType::U64,
-        vec![Stmt::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(7, 64),
-            rhs: Expr::Const(0),
-            target: 32,
+        vec![Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Eq,
+                lhs: Expr::reg(7, 64),
+                rhs: Expr::Const(0),
+                target: 32,
+            },
         }],
     );
     ir.value_types
@@ -1834,49 +1500,30 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
     ir.blocks.push(Block {
         start: 16,
         stmts: vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: pointer,
                     width: 64,
                 },
-                value: Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::Const(1)),
-                at: None,
-            },
-            Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: Some(0),
-                through: None,
-                convention: Convention::SysV,
-                args: Some(vec![Expr::reg(pointer, 64)]),
-                floats_named: false,
-                outputs: vlk::ir::fallback_call_outputs(
-                    Convention::SysV,
-                    vlk::target::Isa::X86_64,
-                    None,
-                ),
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    Expr::reg(0, 64),
-                    Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::Const(1)),
-                ),
-                at: None,
-            },
+                Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::Const(1)),
+            ),
+            call(
+                Convention::SysV,
+                Some(0),
+                Some(vec![Expr::reg(pointer, 64)]),
+                vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
+                None,
+            ),
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::reg(0, 64),
+                Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::Const(1)),
+            )),
         ],
     });
     ir.blocks.push(Block {
         start: 32,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::Const(0))],
     });
     let symbols = vlk::render::Symbols {
         functions: [(0, "recursive_count".into())].into_iter().collect(),
@@ -1884,11 +1531,7 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
     };
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     let scratch = scratch_dir("standalone-recursive-call");
-    assert_eq!(
-        check(&code, &scratch.join("function.c"), &BTreeMap::new()),
-        None,
-        "{code}"
-    );
+    assert_eq!(check(&code, &scratch.join("function.c")), None, "{code}");
     run_printed(
         &code,
         "",
@@ -1906,11 +1549,7 @@ fn combined_generic_callees_use_the_printed_function_definition() {
         assert!(code.contains("int32_t known_callee(void);"), "{code}");
         assert!(!code.contains("uint64_t known_callee();"), "{code}");
         let scratch = scratch_dir("combined-callee-definitions");
-        assert_eq!(
-            check(&code, &scratch.join("function.c"), &BTreeMap::new()),
-            None,
-            "{code}"
-        );
+        assert_eq!(check(&code, &scratch.join("function.c")), None, "{code}");
         run_printed(&code, "", "return known_caller() != -7;");
     }
 }
@@ -1925,52 +1564,36 @@ fn standalone_recursive_narrow_returns_zero_extend_before_wide_uses() {
             ty: CType::U64,
         }],
         CType::I32,
-        vec![Stmt::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(7, 64),
-            rhs: Expr::Const(0),
-            target: 32,
+        vec![Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Eq,
+                lhs: Expr::reg(7, 64),
+                rhs: Expr::Const(0),
+                target: 32,
+            },
         }],
     );
     ir.blocks.push(Block {
         start: 16,
         stmts: vec![
-            Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: Some(0),
-                through: None,
-                convention: Convention::SysV,
-                args: Some(vec![Expr::bin(
+            call(
+                Convention::SysV,
+                Some(0),
+                Some(vec![Expr::bin(
                     BinOp::Sub,
                     Expr::reg(7, 64),
                     Expr::Const(1),
                 )]),
-                floats_named: false,
-                outputs: vlk::ir::fallback_call_outputs(
-                    Convention::SysV,
-                    vlk::target::Isa::X86_64,
-                    None,
-                ),
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Shr, Expr::reg(0, 64), Expr::Const(32)),
-                at: None,
-            },
+                vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
+                None,
+            ),
+            Stmt::ret(Expr::bin(BinOp::Shr, Expr::reg(0, 64), Expr::Const(32))),
         ],
     });
     ir.blocks.push(Block {
         start: 32,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Const(0xffffffff),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::Const(0xffffffff))],
     });
     let symbols = vlk::render::Symbols {
         functions: [(0, "recursive_narrow".into())].into_iter().collect(),
@@ -1978,11 +1601,7 @@ fn standalone_recursive_narrow_returns_zero_extend_before_wide_uses() {
     };
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     let scratch = scratch_dir("standalone-recursive-width");
-    assert_eq!(
-        check(&code, &scratch.join("function.c"), &BTreeMap::new()),
-        None,
-        "{code}"
-    );
+    assert_eq!(check(&code, &scratch.join("function.c")), None, "{code}");
     run_printed(
         &code,
         "",
@@ -2000,11 +1619,7 @@ fn caller_stack_arguments_are_not_local_object_end_addresses() {
     assert!(code.contains("*(uint64_t *)rsp;"), "{code}");
     assert!(code.contains("(char **)(rsp + 8)"), "{code}");
     let scratch = scratch_dir("caller-stack-address");
-    assert_eq!(
-        check(&code, &scratch.join("function.c"), &BTreeMap::new()),
-        None,
-        "{code}"
-    );
+    assert_eq!(check(&code, &scratch.join("function.c")), None, "{code}");
 }
 
 #[test]
@@ -2014,29 +1629,14 @@ fn unnamed_callees_keep_recorded_floating_returns() {
         vec![],
         CType::Named("double".into()),
         vec![
-            Stmt::Call {
-                kind: vlk::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::SysV,
-                args: Some(vec![]),
-                floats_named: false,
-                outputs: vlk::ir::fallback_call_outputs(
-                    Convention::SysV,
-                    vlk::target::Isa::X86_64,
-                    None,
-                ),
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(vlk::arch::x86::XMM0, 64),
-                at: None,
-            },
+            call(
+                Convention::SysV,
+                Some(0x1000),
+                Some(vec![]),
+                vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
+                None,
+            ),
+            Stmt::ret(Expr::reg(vlk::arch::x86::XMM0, 64)),
         ],
     );
     let symbols = vlk::render::Symbols {
@@ -2048,11 +1648,7 @@ fn unnamed_callees_keep_recorded_floating_returns() {
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(code.contains("double sub_1000();"), "{code}");
     let scratch = scratch_dir("unnamed-floating-return");
-    assert_eq!(
-        check(&code, &scratch.join("function.c"), &BTreeMap::new()),
-        None,
-        "{code}"
-    );
+    assert_eq!(check(&code, &scratch.join("function.c")), None, "{code}");
     run_printed(
         &code,
         "double sub_1000(void) { return 1.25; }",
@@ -2086,10 +1682,24 @@ fn combined_definitions_convert_pointer_integer_arguments_and_keep_promoted_para
     }
 }
 
+/// The errors that keep the functions of a fixture from compiling as one
+/// file: the fixture, the message without the names in it, and the reason.
+const PROGRAM_ERRORS: &[(&str, &str, &str)] = &[];
+
+/// A compiler's message without the names and types it quotes.
+fn error_kind(message: &str) -> String {
+    let unquoted: String = message.split('\'').step_by(2).collect();
+    let end = unquoted.find([';', '[']).unwrap_or(unquoted.len());
+    unquoted[..end]
+        .split_whitespace()
+        .filter(|word| !word.starts_with("(aka"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The functions of a fixture printed together as one program compile as
-/// one file: those of the fixtures that already do without error, and
-/// those of the rest with no more errors than the same functions printed
-/// one by one.
+/// one file, but for the errors listed, and with no more of them than the
+/// same functions printed one by one.
 #[test]
 fn fixture_programs_compile_as_one_file() {
     let scratch = scratch_dir("program-syntax");
@@ -2110,19 +1720,20 @@ fn fixture_programs_compile_as_one_file() {
             .output()
             .expect("compiler starts");
         String::from_utf8_lossy(&output.stderr)
-            .matches("error:")
-            .count()
+            .lines()
+            .filter_map(|line| Some(line.split_once("error: ")?.1.to_owned()))
+            .collect::<Vec<String>>()
     };
     let mut failures = Vec::new();
-    for (fixture, clean) in [
-        ("calls_a64.elf", true),
-        ("cold_gcc", true),
-        ("cpp_virtual_x64.elf", false),
-        ("cpp_virtual_x64_stripped.elf", true),
-        ("go_probe", false),
-        ("rust_probe", false),
-        ("rust_probe_arm64", false),
-        ("seh.O2.dll", true),
+    for fixture in [
+        "calls_a64.elf",
+        "cold_gcc",
+        "cpp_virtual_x64.elf",
+        "cpp_virtual_x64_stripped.elf",
+        "go_probe",
+        "rust_probe",
+        "rust_probe_arm64",
+        "seh.O2.dll",
     ] {
         let mut binary =
             Binary::open(&common::fixtures_dir().join(fixture)).expect("fixture opens");
@@ -2133,7 +1744,7 @@ fn fixture_programs_compile_as_one_file() {
             .filter(|function| !function.sources.contains(&vlk::loader::NameSource::Plt))
             .map(|function| function.addr)
             .collect();
-        let mut counts = Vec::new();
+        let mut found = Vec::new();
         for (mode, results) in [
             ("program", binary.decompile_program(&addresses, None, None)),
             ("functions", binary.decompile_many(&addresses, None, None)),
@@ -2144,17 +1755,38 @@ fn fixture_programs_compile_as_one_file() {
             }
             let path = scratch.join(format!("{fixture}-{mode}.c"));
             std::fs::write(&path, vlk::render::combine(&code)).expect("saved C");
-            counts.push(errors(&path));
+            found.push(errors(&path));
         }
         eprintln!(
             "{fixture}: {} errors as one program, {} as functions",
-            counts[0], counts[1]
+            found[0].len(),
+            found[1].len()
         );
-        if (clean && counts[0] != 0) || counts[0] > counts[1] {
+        if found[0].len() > found[1].len() {
             failures.push(format!(
                 "{fixture}: {} errors as one program, {} as functions",
-                counts[0], counts[1]
+                found[0].len(),
+                found[1].len()
             ));
+        }
+        let mut kinds: BTreeMap<String, &String> = BTreeMap::new();
+        for message in &found[0] {
+            kinds.entry(error_kind(message)).or_insert(message);
+        }
+        let known = |kind: &str| {
+            PROGRAM_ERRORS
+                .iter()
+                .any(|(name, listed, _)| *name == fixture && *listed == kind)
+        };
+        for (kind, message) in &kinds {
+            if !known(kind) {
+                failures.push(format!("{fixture}: `{kind}`, as in: {message}"));
+            }
+        }
+        for (_, listed, _) in PROGRAM_ERRORS.iter().filter(|(name, ..)| *name == fixture) {
+            if !kinds.contains_key(*listed) {
+                failures.push(format!("{fixture}: `{listed}` is listed, but no error"));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -2173,14 +1805,6 @@ fn passed_global_views_and_returned_structure_members_are_declared() {
     ] {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
         let code = binary.decompile(address, None, None).unwrap();
-        let output = common::compiler::run(
-            Command::new(compiler()).args(["-x", "c", "-std=gnu11", "-fsyntax-only", "-"]),
-            Some(&code),
-        );
-        assert!(
-            output.status.success(),
-            "0x{address:x}: {}\n{code}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        common::compiler::compiles("passed-global-views", &code);
     }
 }

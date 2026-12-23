@@ -10,7 +10,7 @@ use super::{
     references_ranges, save_areas, slot, start,
 };
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, MachineInstruction, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, Operation, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -154,8 +154,8 @@ impl Search<'_> {
     /// known, may write every slot but the `protected` ranges.
     fn step(&self, held: &mut Held, stmt: &Stmt, protected: Option<&[(i64, i64)]>) {
         let known = |held: &Held, expr: &Expr| value(held, expr, self.frame());
-        match stmt {
-            Stmt::Assign {
+        match &stmt.kind {
+            StmtKind::Assign {
                 dest, value: new, ..
             } => {
                 let new = known(held, new).and_then(|new| match new {
@@ -167,7 +167,7 @@ impl Search<'_> {
                     None => held.remove(&Place::Register(dest.index)),
                 };
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr,
                 value: new,
                 width,
@@ -214,7 +214,7 @@ impl Search<'_> {
                     held.insert(Place::Slot(at, *width), new);
                 }
             }
-            Stmt::Call { .. } | Stmt::Machine { .. } => {
+            StmtKind::Call(_) | StmtKind::Machine { .. } => {
                 if let Some(protected) = protected {
                     forget(held, protected);
                 }
@@ -237,7 +237,7 @@ impl Search<'_> {
     /// The argument of `stmt` that is a `va_list`, and the frame address it
     /// passes there.
     fn argument(&self, held: &Held, stmt: &Stmt) -> Option<(usize, Option<i64>)> {
-        let Stmt::Call { args, .. } = stmt else {
+        let StmtKind::Call(Call { args, .. }) = &stmt.kind else {
             return None;
         };
         let args = args.as_deref().unwrap_or_default();
@@ -270,11 +270,14 @@ impl Search<'_> {
     /// that takes one does. A call that takes a list that is a pointer may be
     /// given it without a slot that keeps it.
     fn passed(&self, protected: Option<&[(i64, i64)]>) -> Option<Passed> {
-        let entry = vlk_ir::ir::cfg::forward_meet(
+        let entry = vlk_ir::ir::cfg::forward(
+            &mut vlk_ir::ir::cfg::analysis(
+                |held: &mut Held, _, stmt| self.step(held, stmt, protected),
+                vlk_ir::ir::cfg::agree,
+            ),
             &self.ir.blocks,
-            &vlk_ir::ir::cfg::all_successors(self.ir),
+            &vlk_ir::ir::cfg::Cfg::of(self.ir),
             [(0, Held::default())],
-            |_, _, stmt, held| self.step(held, stmt, protected),
         );
         let mut calls = Vec::new();
         let mut arguments = Vec::new();
@@ -331,7 +334,7 @@ impl Search<'_> {
 
 /// `value` with each register set once to a frame address read as that
 /// address.
-pub(super) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
+pub(crate) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
     let mut ir = ir.clone();
     let address = vlk_arch::arch::pointer_bytes(ir.isa) * 8;
     normalize_addresses(&mut ir, sp);
@@ -340,8 +343,8 @@ pub(super) fn with_frame_addresses(ir: &FunctionIr, sp: u16) -> FunctionIr {
     }
     let mut set: BTreeMap<u16, Option<Expr>> = BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let frame = match stmt {
-            Stmt::Assign { dest, value, .. }
+        let frame = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. }
                 if dest.width >= address && slot(value, sp).is_some() =>
             {
                 Some(value.clone())
@@ -374,7 +377,7 @@ fn follows(
     (block, position): (usize, usize),
     (other, at): (usize, usize),
 ) -> bool {
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     let mut reached = FxHashSet::default();
     let mut pending = successors[block].clone();
     while let Some(next) = pending.pop() {
@@ -392,8 +395,8 @@ fn copied(stmts: &[Stmt], list: &List, at: i64) -> Option<Vec<usize>> {
     let mut left: FxHashSet<i64> = (0..size).collect();
     let mut stores = Vec::new();
     for (position, stmt) in stmts.iter().enumerate().rev() {
-        match stmt {
-            Stmt::Store {
+        match &stmt.kind {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
                 let to = slot(addr, list.sp)?;
@@ -413,7 +416,7 @@ fn copied(stmts: &[Stmt], list: &List, at: i64) -> Option<Vec<usize>> {
                     return None;
                 }
             }
-            Stmt::Assign { .. } => {}
+            StmtKind::Assign { .. } => {}
             _ => return None,
         }
     }
@@ -458,8 +461,8 @@ fn in_list(stmts: &[Stmt], list: &List, value: &Expr) -> bool {
         return false;
     }
     for stmt in stmts.iter().rev() {
-        match stmt {
-            Stmt::Store {
+        match &stmt.kind {
+            StmtKind::Store {
                 addr,
                 value: stored,
                 width,
@@ -475,7 +478,7 @@ fn in_list(stmts: &[Stmt], list: &List, value: &Expr) -> bool {
                     return false;
                 }
             }
-            Stmt::Assign { dest, .. } if !read.contains(&dest.index) => {}
+            StmtKind::Assign { dest, .. } if !read.contains(&dest.index) => {}
             _ => return false,
         }
     }
@@ -504,9 +507,9 @@ pub(super) fn hand_on(
         signed: false,
     };
     let names_list = |stmts: &[Stmt], position: usize| {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             args: Some(args), ..
-        } = &stmts[position]
+        }) = &stmts[position].kind
         else {
             return None;
         };
@@ -529,9 +532,9 @@ pub(super) fn hand_on(
                     .flatten()
             });
             if let Some(argument) = argument {
-                let Stmt::Call {
+                let StmtKind::Call(Call {
                     args: Some(args), ..
-                } = &block.stmts[position]
+                }) = &block.stmts[position].kind
                 else {
                     return None;
                 };
@@ -553,9 +556,9 @@ pub(super) fn hand_on(
                     }
                     whole.clone()
                 };
-                if let Stmt::Call {
+                if let StmtKind::Call(Call {
                     args: Some(args), ..
-                } = &mut block.stmts[position]
+                }) = &mut block.stmts[position].kind
                 {
                     args[argument] = Expr::apply(Operation::VaList, vec![taken]);
                 }
@@ -594,11 +597,11 @@ pub(super) fn used_after_call(ir: &FunctionIr) -> bool {
 /// `areas` inputs, up once more.
 fn start_again(setup: &Stmt, areas: usize) -> Option<Stmt> {
     let mut again = setup.clone();
-    let Stmt::Machine {
+    let StmtKind::Machine {
         instruction: MachineInstruction::VaStart(start),
         inputs,
         ..
-    } = &mut again
+    } = &mut again.kind
     else {
         return None;
     };
@@ -617,11 +620,11 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let any_callee = any_callee(ir.convention, layout);
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        any_callee && matches!(stmt, Stmt::Call { .. }) || (facts.takes_list)(stmt).is_some()
+        any_callee && matches!(&stmt.kind, StmtKind::Call(_)) || (facts.takes_list)(stmt).is_some()
     }) || ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
-            stmt,
-            Stmt::Unsupported { .. } | Stmt::Call { args: None, .. }
+            &stmt.kind,
+            StmtKind::Unsupported { .. } | StmtKind::Call(Call { args: None, .. })
         ) || vlk_ir::ir::visit::statement_writes_register(stmt, sp)
     }) {
         return None;
@@ -647,9 +650,9 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
     let fields = expanded[expanded.len() - layout.descriptor().fields.len()..]
         .iter()
         .map(|stmt| {
-            let Stmt::Store {
+            let StmtKind::Store {
                 addr, value, width, ..
-            } = stmt
+            } = &stmt.kind
             else {
                 return None;
             };
@@ -680,7 +683,8 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
     let mut stores = Vec::new();
     if let Some(saves) = &saves {
         for (block, position) in &saves.stores {
-            let Stmt::Store { addr, width, .. } = &found.blocks[*block].stmts[*position] else {
+            let StmtKind::Store { addr, width, .. } = &found.blocks[*block].stmts[*position].kind
+            else {
                 return None;
             };
             stores.push((slot(addr, sp)?, *width));
@@ -715,9 +719,9 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
         }
     };
     for ((block, position), argument) in passed.calls.iter().zip(&passed.arguments) {
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             args: Some(args), ..
-        } = &mut found.blocks[*block].stmts[*position]
+        }) = &mut found.blocks[*block].stmts[*position].kind
         {
             args[*argument] = Expr::apply(Operation::VaList, vec![taken.clone()]);
         }
@@ -732,7 +736,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
     place(&mut found, saves.as_ref(), setup)?;
     for block in &mut found.blocks {
         block.stmts.retain(|stmt| {
-            !matches!(stmt, Stmt::Store { addr, width, .. }
+            !matches!(&stmt.kind, StmtKind::Store { addr, width, .. }
                 if slot(addr, sp).is_some_and(|at| own.iter().any(|(base, size)|
                     at >= *base && at + i64::from(*width) <= base + i64::from(*size))))
         });

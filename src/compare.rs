@@ -80,7 +80,7 @@ struct Snapshot {
 
 impl Entry {
     fn record_analysis(&mut self, ir: &crate::ir::FunctionIr) {
-        self.hash = Some(crate::sigs::shape_hash(ir));
+        self.hash = Some(crate::shape::shape_hash(ir));
         self.blocks = ir.render();
         self.layout = Some(StorageLayout {
             convention: ir.convention,
@@ -122,9 +122,7 @@ impl Entry {
 
 impl Snapshot {
     fn read(binary: &mut Binary, deadline: Option<Instant>) -> Result<Self> {
-        if let Err(error) = binary.refresh_project() {
-            return Err(error);
-        }
+        binary.refresh_project()?;
         let mut snapshot = Self {
             entries: Vec::new(),
             references: Vec::new(),
@@ -132,10 +130,7 @@ impl Snapshot {
             isa: binary.image().isa,
             data_targets: BTreeSet::new(),
         };
-        let index = match binary.navigation(deadline) {
-            Ok(index) => index,
-            Err(error) => return Err(error),
-        };
+        let index = binary.navigation(deadline)?;
         snapshot.references = index.xrefs.clone();
         for failure in &index.failures {
             snapshot
@@ -161,14 +156,9 @@ impl Snapshot {
             .cloned()
             .collect();
         let addresses: Vec<_> = functions.iter().map(|function| function.addr).collect();
-        let rendered = match binary.decompile_many(&addresses, None, deadline) {
-            Ok(rendered) => rendered,
-            Err(error) => return Err(error),
-        };
+        let rendered = binary.decompile_many(&addresses, None, deadline)?;
         for (function, code) in std::iter::zip(functions, rendered) {
-            if let Err(error) = passed(deadline) {
-                return Err(error);
-            }
+            passed(deadline)?;
             let bytes = function.size.and_then(|size| {
                 binary
                     .image()
@@ -219,9 +209,7 @@ impl Snapshot {
             }
             snapshot.entries.push(entry);
         }
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         Ok(snapshot)
     }
 }
@@ -276,9 +264,7 @@ fn unique_pairs(
     let mut candidates = Vec::new();
     let mut incoming = BTreeMap::<usize, usize>::new();
     for (first_index, left) in first.entries.iter().enumerate() {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         if used_first.contains(&first_index) {
             continue;
         }
@@ -339,9 +325,7 @@ fn context_pairs(
     deadline: Option<Instant>,
 ) -> Result<()> {
     loop {
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         let left: Vec<_> = (0..first.entries.len())
             .map(|at| features(first, at, pairs, true))
             .collect();
@@ -350,9 +334,7 @@ fn context_pairs(
             .collect();
         let mut scores = Vec::new();
         for (first_index, lhs) in left.iter().enumerate() {
-            if let Err(error) = passed(deadline) {
-                return Err(error);
-            }
+            passed(deadline)?;
             if pairs.iter().any(|pair| pair.first == first_index)
                 || first.entries[first_index].hash.is_none()
             {
@@ -415,20 +397,11 @@ pub fn compare(
     carry: bool,
     deadline: Option<Instant>,
 ) -> Result<Report> {
-    let left = match Snapshot::read(first, deadline) {
-        Ok(snapshot) => snapshot,
-        Err(error) => return Err(error),
-    };
-    let right = match Snapshot::read(second, deadline) {
-        Ok(snapshot) => snapshot,
-        Err(error) => return Err(error),
-    };
-    let report = match finish(first, second, left, right, carry, deadline) {
-        Ok(report) => report,
-        Err(error) => return Err(error),
-    };
-    if carry && let Err(error) = second.refresh_project() {
-        return Err(error);
+    let left = Snapshot::read(first, deadline)?;
+    let right = Snapshot::read(second, deadline)?;
+    let report = finish(first, second, left, right, carry, deadline)?;
+    if carry {
+        second.refresh_project()?;
     }
     Ok(report)
 }
@@ -442,18 +415,16 @@ fn pair_functions(
     deadline: Option<Instant>,
 ) -> Result<Vec<Pair>> {
     let mut pairs = Vec::new();
-    if let Err(error) = unique_pairs(
+    unique_pairs(
         left,
         right,
         &mut pairs,
         "name",
         |entry| names(&entry.function),
         deadline,
-    ) {
-        return Err(error);
-    }
+    )?;
     if left.isa == right.isa {
-        if let Err(error) = unique_pairs(
+        unique_pairs(
             left,
             right,
             &mut pairs,
@@ -468,12 +439,8 @@ fn pair_functions(
                 None => BTreeSet::new(),
             },
             deadline,
-        ) {
-            return Err(error);
-        }
-        if let Err(error) = context_pairs(left, right, &mut pairs, deadline) {
-            return Err(error);
-        }
+        )?;
+        context_pairs(left, right, &mut pairs, deadline)?;
     }
     Ok(pairs)
 }
@@ -486,10 +453,7 @@ fn finish(
     carry: bool,
     deadline: Option<Instant>,
 ) -> Result<Report> {
-    let pairs = match pair_functions(&left, &right, deadline) {
-        Ok(pairs) => pairs,
-        Err(error) => return Err(error),
-    };
+    let pairs = pair_functions(&left, &right, deadline)?;
     let mut report = Report {
         changed: Vec::new(),
         identical: Vec::new(),
@@ -544,14 +508,11 @@ fn finish(
     for failure in &right.failures {
         report.failures.push(format!("second: {failure}"));
     }
-    if let Err(error) = passed(deadline) {
-        return Err(error);
-    }
+    passed(deadline)?;
     if carry {
-        report.transfer = match transfer::carry(first, second, &left, &right, &pairs, deadline) {
-            Ok(report) => Some(report),
-            Err(error) => return Err(error),
-        };
+        report.transfer = Some(transfer::carry(
+            first, second, &left, &right, &pairs, deadline,
+        )?);
     }
     Ok(report)
 }

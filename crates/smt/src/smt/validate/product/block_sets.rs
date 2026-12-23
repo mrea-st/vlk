@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::{Block, Cond, Expr, Stmt};
+use vlk_ir::ir::{Block, Cond, Expr, Stmt, StmtKind};
 
 use super::run::{observable, same_kind};
 
@@ -124,10 +124,10 @@ struct Pairing {
 }
 
 fn targets(stmt: &Stmt) -> Vec<u64> {
-    match stmt {
-        Stmt::Br { target, .. } => target.iter().copied().collect(),
-        Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. } => vec![*target],
-        Stmt::Switch { cases, default, .. } => cases
+    match &stmt.kind {
+        StmtKind::Br { target, .. } => vec![*target],
+        StmtKind::Brif { target, .. } | StmtKind::BrifFlags { target, .. } => vec![*target],
+        StmtKind::Switch { cases, default, .. } => cases
             .iter()
             .map(|(_, target)| *target)
             .chain(*default)
@@ -137,16 +137,14 @@ fn targets(stmt: &Stmt) -> Vec<u64> {
 }
 
 fn jump(target: u64) -> Stmt {
-    Stmt::Br {
-        at: None,
-        target: Some(target),
-    }
+    Stmt::branch(target)
 }
 
 /// The blocks a path reaches, each ending with where it goes unless a branch does; none
 /// where control goes somewhere the blocks do not say.
 fn bodies(blocks: &[Block]) -> Option<BTreeMap<u64, Body>> {
-    let reached = vlk_ir::ir::cfg::reachable(blocks, &[])?;
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    let reached = cfg.reached_within()?;
     let mut found = BTreeMap::new();
     for (index, block) in blocks.iter().enumerate() {
         if !reached[index] {
@@ -180,28 +178,33 @@ fn bodies(blocks: &[Block]) -> Option<BTreeMap<u64, Body>> {
 
 fn ends(stmt: &Stmt) -> bool {
     matches!(
-        stmt,
-        Stmt::Br { .. }
-            | Stmt::BrIndirect { .. }
-            | Stmt::Switch { .. }
-            | Stmt::Ret { .. }
-            | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. }
+        &stmt.kind,
+        StmtKind::Br { .. }
+            | StmtKind::BrIndirect { .. }
+            | StmtKind::Switch { .. }
+            | StmtKind::Ret { .. }
+            | StmtKind::Trap
+            | StmtKind::ExceptionReturn
     )
 }
 
 fn branches(stmt: &Stmt) -> bool {
-    matches!(stmt, Stmt::Brif { .. } | Stmt::BrifFlags { .. })
+    matches!(
+        &stmt.kind,
+        StmtKind::Brif { .. } | StmtKind::BrifFlags { .. }
+    )
 }
 
 /// A branch to `target` that is always taken, or never.
 fn decided(target: u64, taken: bool) -> Stmt {
-    Stmt::Brif {
+    Stmt {
         at: None,
-        cond: if taken { Cond::Eq } else { Cond::Ne },
-        lhs: Expr::Const(0),
-        rhs: Expr::Const(0),
-        target,
+        kind: StmtKind::Brif {
+            cond: if taken { Cond::Eq } else { Cond::Ne },
+            lhs: Expr::Const(0),
+            rhs: Expr::Const(0),
+            target,
+        },
     }
 }
 
@@ -257,8 +260,8 @@ impl Pairing {
     ) -> Option<Pair> {
         loop {
             let absent = |side: usize, body: &Body| -> Option<u64> {
-                let Some(Stmt::Br {
-                    target: Some(target),
+                let Some(Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 }) = body.stmts.last()
                 else {
@@ -323,7 +326,10 @@ impl Pairing {
             .iter()
             .filter(|stmt| !observable(stmt));
         let place = |stmt: &Stmt| match stmt {
-            Stmt::Assign { dest, at, .. } => Some((dest.index, *at)),
+            Stmt {
+                at,
+                kind: StmtKind::Assign { dest, .. },
+            } => Some((dest.index, *at)),
             _ => None,
         };
         let before = new.stmts[from..]
@@ -337,7 +343,13 @@ impl Pairing {
             next: new.next,
         };
         match (&last, old.next) {
-            (Stmt::Brif { target, .. }, Some(next)) => {
+            (
+                Stmt {
+                    kind: StmtKind::Brif { target, .. },
+                    ..
+                },
+                Some(next),
+            ) => {
                 let kept = self.replaced.len();
                 let on = self.matched(going(next), left.clone(), &mut followed.clone());
                 let past = self.undo(kept);
@@ -372,7 +384,13 @@ impl Pairing {
                     rest: Rest::Unreached(next),
                 })
             }
-            (Stmt::Switch { cases, default, .. }, None) => {
+            (
+                Stmt {
+                    kind: StmtKind::Switch { cases, default, .. },
+                    ..
+                },
+                None,
+            ) => {
                 // A way several numbers go, or all others, says nothing of the number.
                 let (number, (assigned, _)) = cases.iter().find_map(|&(number, target)| {
                     let ways = cases.iter().map(|(_, way)| *way).chain(*default);
@@ -382,7 +400,7 @@ impl Pairing {
                 })?;
                 new.stmts.extend(assigned);
                 let mut switch = last.clone();
-                if let Stmt::Switch { index, .. } = &mut switch {
+                if let StmtKind::Switch { index, .. } = &mut switch.kind {
                     *index = Expr::Const(number as u64);
                 }
                 new.stmts.push(switch);
@@ -401,8 +419,9 @@ impl Pairing {
     /// it, how many statements are the same there.
     fn taken(&mut self, target: u64, left: Body) -> Option<(Vec<Stmt>, usize)> {
         if let Some((
-            Stmt::Br {
-                target: Some(goes), ..
+            Stmt {
+                kind: StmtKind::Br { target: goes, .. },
+                ..
             },
             assigned,
         )) = left.stmts.split_last()

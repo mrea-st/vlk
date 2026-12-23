@@ -1,10 +1,12 @@
 mod memory;
 pub(crate) mod tls;
+pub(crate) use memory::Layout;
 pub use memory::{Access, HEAP_SIZE, Memory};
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Serialize};
 
 use vlk_base::addr::Word;
@@ -249,13 +251,25 @@ impl Default for Options {
 }
 
 /// A contiguous region whose final bytes differ from the initial state.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct MemoryChange {
-    /// First changed address, in hexadecimal.
-    pub address: String,
+    pub address: u64,
     pub bytes: Vec<u8>,
-    pub hex: String,
+}
+
+impl Serialize for MemoryChange {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let hex: Vec<String> = self
+            .bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let mut fields = serializer.serialize_struct("MemoryChange", 3)?;
+        fields.serialize_field("address", &vlk_base::addr::format(self.address))?;
+        fields.serialize_field("bytes", &self.bytes)?;
+        fields.serialize_field("hex", &hex.join(" "))?;
+        fields.end()
+    }
 }
 
 /// A Windows API invocation, including calls made through an export address.
@@ -318,7 +332,7 @@ pub trait Executable {
     fn program(&self) -> &vlk_program::program::Program;
 
     fn image(&self) -> &vlk_loader::loader::Image {
-        &self.program().image
+        self.program().image()
     }
 
     fn function_address(&self, name: &str) -> Result<u64>;
@@ -381,10 +395,7 @@ pub fn run(
 ) -> Result<Report> {
     let address = match vlk_base::addr::parse(start) {
         Some(address) => address,
-        None => match binary.function_address(start) {
-            Ok(address) => address,
-            Err(error) => return Err(error),
-        },
+        None => binary.function_address(start)?,
     };
     crate::eval::emulation::run(binary.program(), address, options, deadline)
 }

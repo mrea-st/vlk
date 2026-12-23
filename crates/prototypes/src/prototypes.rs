@@ -5,8 +5,8 @@
 use rustc_hash::FxHashMap;
 use std::sync::{LazyLock, OnceLock};
 
-use vlk_ir::ir::Stmt;
-use vlk_loader::loader::{Image, NameSource};
+use vlk_ir::ir::{Call, Stmt, StmtKind};
+use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Convention};
 
 pub mod effects;
@@ -15,7 +15,7 @@ pub mod headers;
 pub mod syscalls;
 mod tables;
 pub use generated::variable;
-use tables::{DEMANGLED, LAYOUTS, LIBRARY, RUNTIME};
+use tables::{DEMANGLED, LIBRARY, RUNTIME};
 
 #[derive(Clone)]
 pub struct LibraryVariable {
@@ -80,9 +80,7 @@ pub fn record(name: &str, image: &Image) -> Option<LibraryRecord> {
     generated::record(name, image)
 }
 
-pub use generated::{
-    apply_records, i386_import, is_library_record, library_functions, record_name,
-};
+pub use generated::{LibraryRecords, apply_records, i386_import, library_functions, record_name};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Prototype {
@@ -184,23 +182,17 @@ fn table(declarations: &'static [&'static str]) -> Table {
         .collect()
 }
 
+/// What Linux declares on a 64-bit machine serves the targets without declarations of their own.
 fn library(name: &str) -> Option<&'static Prototype> {
-    static TABLE: OnceLock<FxHashMap<&'static str, (Prototype, OnceLock<Prototype>)>> =
-        OnceLock::new();
-    let functions = TABLE.get_or_init(|| {
-        table(LIBRARY)
-            .into_iter()
-            .map(|(name, prototype)| (name, (prototype, OnceLock::new())))
-            .collect()
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut table = table(LIBRARY);
+        for (name, prototype) in &mut table {
+            generated::inherit_parameter_names(name, prototype);
+        }
+        table
     });
-    let Some((prototype, named)) = functions.get(name) else {
-        return None;
-    };
-    Some(named.get_or_init(|| {
-        let mut prototype = prototype.clone();
-        generated::inherit_parameter_name(name, &mut prototype);
-        prototype
-    }))
+    table.get(name).or_else(|| generated::common(name))
 }
 
 fn runtime_table() -> &'static Table {
@@ -415,9 +407,9 @@ pub fn import_name<'a>(image: &'a Image, through: &vlk_ir::ir::Expr) -> Option<&
 /// The prototype of the function a call reaches: an import, through its
 /// linkage stub or its slot, or a runtime function the binary defines.
 pub fn called(image: &Image, stmt: &Stmt) -> Option<&'static Prototype> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target, through, ..
-    } = stmt
+    }) = &stmt.kind
     else {
         return None;
     };
@@ -433,7 +425,7 @@ pub fn called(image: &Image, stmt: &Stmt) -> Option<&'static Prototype> {
     let Some(name) = function.name.as_deref() else {
         return None;
     };
-    if function.sources.contains(&NameSource::Plt) {
+    if function.is_import_stub() {
         for_image(name, image)
     } else if image.go_code(*target) && name.starts_with("runtime.") {
         unprototyped_runtime_table().get(name)
@@ -444,30 +436,10 @@ pub fn called(image: &Image, stmt: &Stmt) -> Option<&'static Prototype> {
 
 pub fn scalar_call_output<'a>(stmt: &'a Stmt, ret: &CType) -> Option<&'a vlk_ir::ir::CallOutput> {
     if ret.is_sse_float() {
-        let Stmt::Call { convention, .. } = stmt else {
+        let StmtKind::Call(Call { convention, .. }) = &stmt.kind else {
             return None;
         };
-        let register = match convention {
-            vlk_types::types::Convention::SysV | vlk_types::types::Convention::Win64 => {
-                vlk_arch::arch::x86::XMM0
-            }
-            vlk_types::types::Convention::Cdecl
-            | vlk_types::types::Convention::Stdcall
-            | vlk_types::types::Convention::Fastcall
-            | vlk_types::types::Convention::Thiscall
-            | vlk_types::types::Convention::Regparm => vlk_arch::arch::x86::X87_RESULT,
-            vlk_types::types::Convention::Aapcs64 => vlk_arch::arch::aarch64::V0,
-            vlk_types::types::Convention::Aapcs32 => vlk_arch::arch::arm32::D0,
-            vlk_types::types::Convention::Lp64 | vlk_types::types::Convention::Ilp32 => {
-                vlk_arch::arch::riscv64::FA0
-            }
-            vlk_types::types::Convention::O32 => vlk_arch::arch::mips32::F0,
-            vlk_types::types::Convention::N64 => vlk_arch::arch::mips64::F0,
-            vlk_types::types::Convention::PowerPc | vlk_types::types::Convention::Elfv2 => {
-                vlk_arch::arch::powerpc::F0 + 1
-            }
-            _ => return None,
-        };
+        let register = convention.float_result()?;
         stmt.call_outputs()
             .iter()
             .find(|output| output.register == register)
@@ -476,14 +448,6 @@ pub fn scalar_call_output<'a>(stmt: &'a Stmt, ret: &CType) -> Option<&'a vlk_ir:
     } else {
         None
     }
-}
-
-#[must_use]
-pub fn layout(structure: &str) -> Option<&'static [(i64, &'static str)]> {
-    LAYOUTS
-        .iter()
-        .find(|(name, _)| *name == structure)
-        .map(|(_, members)| *members)
 }
 
 /// The type that says more of a value two uses give a type: a pointer to

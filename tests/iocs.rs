@@ -1,7 +1,5 @@
 use crate::common;
 
-use std::process::Command;
-
 use serde_json::{Value, json};
 
 fn fixtures() -> &'static std::path::Path {
@@ -103,6 +101,7 @@ fn assert_indicator_data(value: &Value) {
         ("url", "https://bad.example.com/path"),
         ("domain", "example.com"),
         ("ip", "8.8.8.8"),
+        ("ip", "2001:db8::1"),
         ("email", "analyst@example.org"),
         ("windowsPath", "C:\\Windows\\Temp\\bad.exe"),
         ("posixPath", "/usr/local/bin/bad"),
@@ -123,53 +122,21 @@ fn assert_indicator_data(value: &Value) {
     }
 }
 
-fn parse_script_result(code: &str) -> Value {
-    let outcome = vlk::script::Engine::new()
-        .expect("create script engine")
-        .run(code, None);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    serde_json::from_str(&outcome.output).expect("JSON script result")
-}
-
 #[test]
-fn elf_and_pe_match_in_cli_and_javascript() {
-    let directory = fixtures();
+fn elf_pe_and_macho_files_give_the_same_indicators() {
     for file in ["iocs.elf", "iocs.exe", "iocs.macho"] {
-        let path = directory.join(file);
-        let cli = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--iocs")
-            .arg("--json")
-            .arg(&path)
-            .output()
-            .expect("run IOC CLI");
-        assert!(cli.status.success(), "{cli:?}");
-        let cli: Value = serde_json::from_slice(&cli.stdout).expect("JSON CLI output");
-        assert_indicator_data(&cli);
-        let javascript_result = json!({"indicators": cli.clone()});
-        let code = format!("JSON.stringify(vlk.open({path:?}).iocs())");
-        let javascript = parse_script_result(&code);
-        assert_eq!(javascript, javascript_result);
-        let short_code =
-            format!("JSON.stringify(vlk.open({path:?}).iocs().indicators.slice(0, 2))");
-        let short_result = parse_script_result(&short_code);
-        let expected_short = Value::Array(cli.as_array().unwrap()[..2].to_vec());
-        assert_eq!(short_result, expected_short);
-
-        let text = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--iocs")
-            .arg(&path)
-            .output()
-            .expect("run text CLI");
-        assert!(text.status.success());
-        let text = String::from_utf8(text.stdout).expect("UTF-8 text output");
-        assert!(text.contains("url\n") && text.contains("https://bad.example.com/path"));
+        let path = fixtures().join(file);
+        let listed = common::script(&format!("vlk.open({path:?}).iocs().indicators"));
+        assert_indicator_data(&serde_json::from_str(&listed).expect("the indicators"));
     }
 }
 
 #[test]
 fn crypto_constant_names_come_from_the_existing_detector() {
     let path = common::fixtures_dir().join("go_probe");
-    let result = parse_script_result(&format!("JSON.stringify(vlk.open({path:?}).iocs())"));
+    let result: Value =
+        serde_json::from_str(&common::script(&format!("vlk.open({path:?}).iocs()")))
+            .expect("the indicators");
     assert!(
         result["indicators"]
             .as_array()

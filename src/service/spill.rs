@@ -27,9 +27,10 @@ impl Spill {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        if let Err(source) = std::fs::create_dir(&dir) {
-            return Err(Error::Io { path: dir, source });
-        }
+        std::fs::create_dir(&dir).map_err(|source| Error::Io {
+            path: dir.clone(),
+            source,
+        })?;
         Ok(Self {
             dir,
             stored: Mutex::new(FxHashMap::default()),
@@ -43,9 +44,10 @@ impl Spill {
                 let written = postcard::to_stdvec(analysis)
                     .map_err(std::io::Error::other)
                     .and_then(|bytes| std::fs::write(&path, bytes));
-                if let Err(source) = written {
-                    return Err(Error::Io { path, source });
-                }
+                written.map_err(|source| Error::Io {
+                    path: path.clone(),
+                    source,
+                })?;
                 Stored::File(path)
             }
             Err(error) => Stored::Failed(error.clone()),

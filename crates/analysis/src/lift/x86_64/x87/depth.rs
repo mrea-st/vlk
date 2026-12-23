@@ -197,15 +197,10 @@ impl Walk<'_> {
                     calls: Vec::new(),
                 };
             }
-            Mnemonic::Fldenv
-            | Mnemonic::Frstor
-            | Mnemonic::Fxrstor
-            | Mnemonic::Fxrstor64
-            | Mnemonic::Xrstor
-            | Mnemonic::Xrstor64
-            | Mnemonic::Ffree
-            | Mnemonic::Fincstp
-            | Mnemonic::Fdecstp => return State::Unknown,
+            other if super::restores_registers(other) => return State::Unknown,
+            Mnemonic::Fldenv | Mnemonic::Ffree | Mnemonic::Fincstp | Mnemonic::Fdecstp => {
+                return State::Unknown;
+            }
             _ if multimedia => return State::Unknown,
             _ => {}
         }

@@ -63,7 +63,7 @@ static uint64_t vlk_call(int k, const uint64_t *a) {
     let address = 0x3002_0000 - 4;
     let mut requests = String::new();
     for (function, seed) in [(0, 2), (1, 3), (2, 4), (0, 2)] {
-        requests.push_str(&request_run(function, Some(seed), &[address]));
+        requests.push_str(&request_run(function, seed, &[address]));
     }
     for level in LEVELS {
         let executable = build(&source, &scratch, level, args);

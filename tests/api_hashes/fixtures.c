@@ -178,11 +178,11 @@ CASE(elf, 0x7c9c7b11u)
 #include <stdio.h>
 #include <stdlib.h>
 int main(int argc, char **argv) {
-    if (argc != 3) return 1;
+    if (argc < 3) return 1;
     u32 (*routines[])(const char *) = { ror13, djb2, fnv1a, crc32, custom };
     unsigned index = (unsigned)atoi(argv[1]);
     if (index >= sizeof(routines) / sizeof(routines[0])) return 1;
-    printf("%u\n", routines[index](argv[2]));
+    for (int i = 2; i < argc; ++i) printf("%u\n", routines[index](argv[i]));
     return 0;
 }
 #endif

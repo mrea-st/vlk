@@ -1,10 +1,11 @@
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::fmt;
-use std::sync::{Arc, Mutex};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
+use super::Memo;
 use vlk_types::types::{CType, Precision};
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Declaration {
     pub params: Vec<CType>,
     pub ret: Option<CType>,
@@ -13,19 +14,9 @@ pub struct Declaration {
     pub homogeneous: Option<(Precision, u8)>,
 }
 
-impl fmt::Debug for Declaration {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Preserve the tuple formatting exposed by Image's debug output.
-        match self.homogeneous {
-            None => fmt::Debug::fmt(&(&self.params, &self.ret), f),
-            Some(homogeneous) => fmt::Debug::fmt(&(&self.params, &self.ret, homogeneous), f),
-        }
-    }
-}
-
 /// What the code after calls of a function does with the single registers
 /// s0 to s7 the call leaves, one bit each.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct FloatReads {
     /// Read alone.
     pub singles: u8,
@@ -37,7 +28,7 @@ pub struct FloatReads {
     pub returned: Vec<(u64, u8)>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CallEvidence {
     pub pairs: u64,
     pub high_result: bool,
@@ -58,13 +49,15 @@ pub struct Calls {
     pub complete: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Cache {
     /// By function start, size and depth of inference.
-    pub types: Mutex<FxHashMap<(u64, u64, u8), Option<Declaration>>>,
+    #[serde(skip)]
+    pub types: Memo<(u64, u64, u8), Option<Declaration>>,
     /// What all calls of a function show, by the function called, or None
     /// where no call of it was read.
-    pub callers: Mutex<FxHashMap<u64, Option<Arc<CallEvidence>>>>,
+    pub callers: Memo<u64, Option<Arc<CallEvidence>>>,
     /// By the function that makes the calls.
-    pub calls: Mutex<FxHashMap<u64, Arc<Calls>>>,
+    #[serde(skip)]
+    pub calls: Memo<u64, Arc<Calls>>,
 }

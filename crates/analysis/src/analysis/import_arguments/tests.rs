@@ -1,5 +1,5 @@
 use super::{Register, Site, arguments, count, positions, results_of, sites_of, undecided};
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Convention, Precision};
 
 const IMPORT: u64 = 0x9000;
@@ -11,11 +11,7 @@ fn at(position: u64) -> Option<u64> {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        at: None,
-        dest: RegRef { index, width: 64 },
-        value,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn load(base: u16) -> Expr {
@@ -27,24 +23,17 @@ fn load(base: u16) -> Expr {
 }
 
 fn call_as(kind: CallKind, target: u64) -> Stmt {
-    Stmt::Call {
+    Stmt {
         at: None,
-        kind,
-        target: Some(target),
-        through: None,
-        convention: Convention::Aapcs64,
-        args: None,
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::Aapcs64,
-            vlk_base::target::Isa::AArch64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                None,
+            ),
+            ..Call::new(kind, Convention::Aapcs64)
+        }),
     }
 }
 
@@ -53,20 +42,19 @@ fn call(target: u64) -> Stmt {
 }
 
 fn ret() -> Stmt {
-    Stmt::Ret {
-        at: None,
-        value: Expr::reg(0, 64),
-    }
+    Stmt::ret(Expr::reg(0, 64))
 }
 
 /// Branches to the block `target` where `register` is zero.
 fn branch(register: u16, target: u64) -> Stmt {
-    Stmt::Brif {
+    Stmt {
         at: None,
-        cond: Cond::Eq,
-        lhs: Expr::reg(register, 64),
-        rhs: Expr::Const(0),
-        target: 0x1000 + 0x100 * target,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: Expr::reg(register, 64),
+            rhs: Expr::Const(0),
+            target: 0x1000 + 0x100 * target,
+        },
     }
 }
 
@@ -83,9 +71,14 @@ fn sites(blocks: Vec<Vec<Stmt>>) -> Vec<Site> {
         .map(|(index, mut stmts)| {
             for stmt in &mut stmts {
                 match stmt {
-                    Stmt::Assign { at: origin, .. } | Stmt::Store { at: origin, .. }
-                        if origin.is_none() =>
-                    {
+                    Stmt {
+                        at: origin,
+                        kind: StmtKind::Assign { .. },
+                    }
+                    | Stmt {
+                        at: origin,
+                        kind: StmtKind::Store { .. },
+                    } if origin.is_none() => {
                         *origin = at(next);
                         next += 1;
                     }
@@ -162,10 +155,12 @@ fn a_write_that_something_else_reads_shows_no_argument() {
 #[test]
 fn a_write_an_instruction_makes_beside_another_shows_no_argument() {
     // ldr x0, [x1], #8
-    let beside = |index, value| Stmt::Assign {
+    let beside = |index, value| Stmt {
         at: Some(0x4000),
-        dest: RegRef { index, width: 64 },
-        value,
+        kind: StmtKind::Assign {
+            dest: RegRef { index, width: 64 },
+            value,
+        },
     };
     let step = Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8));
     let shown = integers(vec![vec![
@@ -238,10 +233,13 @@ fn code_nothing_reaches_shows_nothing() {
     ];
     assert!(sites(unreached).is_empty());
     // Past an instruction not decoded, no register is known.
-    let unknown = Stmt::Unsupported {
+    let unknown = Stmt {
         at: at(100),
-        text: String::new(),
-        writes: None,
+        kind: StmtKind::Unsupported {
+            wants_flags: false,
+            text: String::new(),
+            writes: None,
+        },
     };
     assert_eq!(
         integers(vec![vec![
@@ -348,10 +346,12 @@ fn a_float_used_right_after_the_call_is_its_result() {
 fn a_float_write_that_clears_the_rest_of_its_register_shows_an_argument() {
     // ldr d0, [x19]
     let slot = Convention::Aapcs64.float_arguments()[0];
-    let part = |index, value| Stmt::Assign {
+    let part = |index, value| Stmt {
         at: Some(0x4000),
-        dest: RegRef { index, width: 64 },
-        value,
+        kind: StmtKind::Assign {
+            dest: RegRef { index, width: 64 },
+            value,
+        },
     };
     let sites = sites(vec![vec![
         part(slot, load(19)),
@@ -364,11 +364,12 @@ fn a_float_write_that_clears_the_rest_of_its_register_shows_an_argument() {
 
 #[test]
 fn a_register_also_kept_in_the_frame_counts_as_the_other_calls_show() {
-    let keep = || Stmt::Store {
-        at: None,
-        addr: Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(8)),
-        value: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0xffff_ffff)),
-        width: 4,
+    let keep = || {
+        Stmt::store(
+            Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(8)),
+            Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0xffff_ffff)),
+            4,
+        )
     };
     // fill(p, 1), whose 1 is kept for the next call.
     let kept = vec![vec![
@@ -392,12 +393,7 @@ fn a_register_also_kept_in_the_frame_counts_as_the_other_calls_show() {
     assert_eq!(counted(vec![kept.clone(), one]), Some(1));
     assert_eq!(counted(vec![kept]), Some(1));
     // A store through another register is a use of the value.
-    let through = Stmt::Store {
-        at: None,
-        addr: Expr::reg(19, 64),
-        value: Expr::reg(1, 32),
-        width: 4,
-    };
+    let through = Stmt::store(Expr::reg(19, 64), Expr::reg(1, 32), 4);
     assert_eq!(
         integers(vec![vec![
             assign(1, Expr::Const(1)),

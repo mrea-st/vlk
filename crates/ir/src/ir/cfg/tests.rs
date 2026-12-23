@@ -1,211 +1,163 @@
-use super::{all_edges, all_successors};
-use crate::ir::{Block, Expr, FunctionIr, Stmt};
+use super::Cfg;
+use crate::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_base::target::Isa;
 use vlk_types::types::Convention;
 
-#[test]
-fn cyclic_edges_match_start_map_dispatch() {
-    use crate::ir::Cond;
-    use rustc_hash::FxHashSet;
-    let branches = vec![
-        Vec::new(),
-        vec![Stmt::Br {
-            target: None,
-            at: None,
-        }],
-        vec![Stmt::Br {
-            target: Some(8),
-            at: None,
-        }],
-        vec![Stmt::Br {
-            target: Some(99),
-            at: None,
-        }],
-        vec![Stmt::Brif {
-            cond: Cond::Eq,
+fn graph(blocks: &[(u64, Option<Stmt>)]) -> Cfg {
+    let blocks: Vec<_> = blocks
+        .iter()
+        .map(|(start, last)| Block {
+            start: *start,
+            stmts: last.iter().cloned().collect(),
+        })
+        .collect();
+    Cfg::normal(&blocks)
+}
+
+fn branch(target: u64) -> Stmt {
+    Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond: crate::ir::Cond::Eq,
             lhs: Expr::reg(0, 64),
             rhs: Expr::Const(0),
-            target: 8,
-            at: None,
-        }],
-        vec![Stmt::BrifFlags {
-            cond: Cond::Eq,
-            target: 99,
-            at: None,
-        }],
-        vec![Stmt::Switch {
-            index: Expr::reg(0, 64),
-            cases: vec![(0, 8), (1, 8), (2, 99)],
-            default: Some(0),
-            at: None,
-        }],
-        vec![Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        }],
-        vec![Stmt::Trap { at: None }],
-        vec![Stmt::BrIndirect {
-            target: Expr::reg(0, 64),
-            at: None,
-        }],
-    ];
-    for starts in [[0, 8, 16], [0, 0, 8], [8, 0, 8]] {
-        // A branch enters the first block at its target, as a search from the front finds.
-        let find = |address: u64| starts.iter().position(|start| *start == address);
-        for first in &branches {
-            for second in &branches {
-                for third in &branches {
-                    let blocks = vec![
-                        Block {
-                            start: starts[0],
-                            stmts: first.clone(),
-                        },
-                        Block {
-                            start: starts[1],
-                            stmts: second.clone(),
-                        },
-                        Block {
-                            start: starts[2],
-                            stmts: third.clone(),
-                        },
-                    ];
-                    let mut successors = Vec::new();
-                    for (position, block) in blocks.iter().enumerate() {
-                        let mut next = Vec::new();
-                        match block.stmts.last() {
-                            Some(Stmt::Brif { target, .. })
-                            | Some(Stmt::BrifFlags { target, .. }) => {
-                                if let Some(target) = find(*target) {
-                                    next.push(target);
-                                }
-                                next.push(position + 1);
-                            }
-                            Some(Stmt::Br {
-                                target: Some(target),
-                                ..
-                            }) => {
-                                if let Some(target) = find(*target) {
-                                    next.push(target);
-                                }
-                            }
-                            Some(Stmt::Switch { cases, default, .. }) => {
-                                for (_, target) in cases {
-                                    if let Some(target) = find(*target) {
-                                        next.push(target);
-                                    }
-                                }
-                                if let Some(target) = default.and_then(find) {
-                                    next.push(target);
-                                }
-                            }
-                            Some(Stmt::Ret { .. })
-                            | Some(Stmt::BrIndirect { .. })
-                            | Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. }) => {}
-                            _ => next.push(position + 1),
-                        }
-                        next.retain(|position| *position < blocks.len());
-                        let mut actual = super::normal_successors(
-                            block.stmts.last(),
-                            Some(position + 1),
-                            find,
-                            super::UnknownBranch::Fallthrough,
-                        );
-                        actual.retain(|position| *position < blocks.len());
-                        assert_eq!(actual, next);
-                        successors.push(next);
-                    }
-                    let mut expected = FxHashSet::default();
-                    for start in 0..blocks.len() {
-                        let mut seen = FxHashSet::default();
-                        let mut work = successors[start].clone();
-                        while let Some(next) = work.pop() {
-                            if next == start {
-                                expected.insert(start);
-                                break;
-                            }
-                            if seen.insert(next) {
-                                work.extend(successors[next].iter().copied());
-                            }
-                        }
-                    }
-                    let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-                    ir.blocks = blocks;
-                    assert_eq!(super::cyclic_blocks(&ir), expected);
-                }
-            }
-        }
+            target,
+        },
     }
 }
 
 #[test]
-fn normal_edge_order_and_unknown_branch_policies() {
-    let mut blocks = vec![
-        Block {
-            start: 0,
-            stmts: vec![Stmt::Switch {
-                index: Expr::reg(0, 64),
-                cases: vec![(0, 16), (1, 8), (2, 16), (3, 99)],
-                default: Some(8),
-                at: None,
-            }],
+fn cyclic_blocks_are_those_a_path_leads_back_to() {
+    let cyclic = |blocks: &[(u64, Option<Stmt>)]| {
+        let graph = graph(blocks);
+        let loops = graph.loops();
+        (0..loops.len())
+            .filter(|block| loops[*block].is_some())
+            .collect::<Vec<_>>()
+    };
+    // A loop of two blocks between an entry and an exit.
+    assert_eq!(
+        cyclic(&[
+            (0, None),
+            (8, Some(branch(24))),
+            (16, Some(jump(8))),
+            (24, Some(ret())),
+        ]),
+        [1, 2]
+    );
+    // A block that branches to itself, and two loops that share a block.
+    assert_eq!(
+        cyclic(&[(0, None), (8, Some(branch(8))), (16, Some(ret()))]),
+        [1]
+    );
+    assert_eq!(
+        cyclic(&[
+            (0, Some(branch(16))),
+            (8, Some(jump(0))),
+            (16, Some(branch(0))),
+            (24, Some(ret())),
+        ]),
+        [0, 1, 2]
+    );
+    // Neither a branch out of the function nor one forward makes a cycle.
+    assert_eq!(cyclic(&[(0, Some(branch(99))), (8, Some(ret()))]), [0; 0]);
+    assert_eq!(
+        cyclic(&[(0, Some(branch(16))), (8, None), (16, Some(ret()))]),
+        [0; 0]
+    );
+}
+
+#[test]
+fn each_last_statement_leads_where_it_says() {
+    let next = |last: Option<Stmt>| {
+        graph(&[(0, last), (8, None), (16, None)])
+            .successors
+            .swap_remove(0)
+    };
+    assert_eq!(next(None), [1]);
+    assert_eq!(next(Some(jump(16))), [2]);
+    assert_eq!(next(Some(jump(99))), [0; 0]);
+    assert_eq!(next(Some(branch(16))), [2, 1]);
+    assert_eq!(next(Some(branch(99))), [1]);
+    let flags = Stmt::branch_on_flags(crate::ir::Cond::Eq, 16);
+    assert_eq!(next(Some(flags)), [2, 1]);
+    assert_eq!(next(Some(ret())), [0; 0]);
+    assert_eq!(next(Some(Stmt::trap())), [0; 0]);
+}
+
+#[test]
+fn edges_keep_their_order_and_unknown_ones_are_told_apart() {
+    let table = |open| Stmt {
+        at: None,
+        kind: StmtKind::Switch {
+            index: Expr::reg(0, 64),
+            cases: vec![(0, 16), (1, 8), (2, 16)],
+            default: Some(8),
+            open,
         },
-        Block {
-            start: 8,
-            stmts: Vec::new(),
+    };
+    let outside = Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond: crate::ir::Cond::Eq,
+            lhs: Expr::reg(0, 64),
+            rhs: Expr::Const(0),
+            target: 99,
         },
-        Block {
-            start: 16,
-            stmts: Vec::new(),
-        },
-    ];
-    assert_eq!(super::block_successors(&blocks)[0], vec![2, 1, 2, 1]);
-    for branch in [
-        Stmt::Br {
-            target: None,
-            at: None,
-        },
-        Stmt::BrIndirect {
-            target: Expr::reg(0, 64),
-            at: None,
-        },
+    };
+    let indirect = Stmt::jump(Expr::reg(0, 64));
+    for (last, successors, leaves) in [
+        (table(false), vec![2, 1, 2, 1], false),
+        (table(true), vec![2, 1, 2, 1], true),
+        (outside, vec![1], true),
+        (indirect, vec![], true),
+        (ret(), vec![], false),
     ] {
-        let direct = matches!(branch, Stmt::Br { .. });
-        blocks[0].stmts = vec![branch];
-        assert_eq!(
-            super::block_successors(&blocks)[0],
-            if direct { vec![1] } else { vec![] }
-        );
-        assert_eq!(
-            super::normal_successors(
-                blocks[0].stmts.last(),
-                Some(1),
-                |address| blocks.iter().position(|block| block.start == address),
-                super::UnknownBranch::Stop,
-            ),
-            Vec::<usize>::new()
-        );
+        let blocks: Vec<Block> = [(0, vec![last]), (8, Vec::new()), (16, Vec::new())]
+            .into_iter()
+            .map(|(start, stmts)| Block { start, stmts })
+            .collect();
+        let cfg = Cfg::normal(&blocks);
+        assert_eq!(cfg.successors[0], successors);
+        assert_eq!(cfg.leaves(0), leaves);
+    }
+}
+
+#[test]
+fn a_branch_before_the_end_of_its_block_leads_where_no_edge_does() {
+    let branch = |target| Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond: crate::ir::Cond::Eq,
+            lhs: Expr::reg(0, 64),
+            rhs: Expr::Const(0),
+            target,
+        },
+    };
+    for target in [0, 99] {
+        let blocks = [Block {
+            start: 0,
+            stmts: vec![branch(target), ret()],
+        }];
+        assert!(Cfg::normal(&blocks).leaves(0));
+        assert!(!super::closed(&blocks, &[], super::Closure::Function));
     }
 }
 
 fn call() -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::Aapcs64,
-        args: Some(Vec::new()),
-        floats_named: true,
-        outputs: crate::ir::fallback_call_outputs(
-            Convention::Aapcs64,
-            vlk_base::target::Isa::AArch64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: crate::ir::fallback_call_outputs(
+                Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                None,
+            ),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
+        }),
     }
 }
 
@@ -220,51 +172,50 @@ fn protected_ranges_cover_each_call_block_and_have_half_open_ends() {
         .collect();
     let pads = [(32, vec![(8, 24)])];
     for (index, expected) in [(0, vec![]), (1, vec![4]), (2, vec![4]), (3, vec![])] {
-        let edges = all_edges(&blocks, &pads).remove(index);
-        assert_eq!(edges.exceptional, expected);
-        assert!(!edges.unknown_exceptional);
+        let cfg = Cfg::new(&blocks, &pads);
+        assert_eq!(cfg.landing_pads(index), expected);
+        assert!(!cfg.leaves(index));
     }
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     ir.blocks = blocks;
     ir.landing_pads = pads.to_vec();
-    assert_eq!(all_successors(&ir)[1], vec![2, 4]);
+    assert_eq!(Cfg::of(&ir).successors[1], vec![2, 4]);
 }
 
 #[test]
-fn unknown_normal_and_exception_targets_are_independent() {
-    for branch in [
-        Stmt::Br {
-            target: None,
-            at: None,
+fn a_call_unwinds_from_where_it_is() {
+    let at = |address: Option<u64>, kind: vlk_types::types::CallKind| {
+        let mut call = call().with_origin(address);
+        let StmtKind::Call(Call { kind: own, .. }) = &mut call.kind else {
+            unreachable!()
+        };
+        *own = kind;
+        call
+    };
+    use vlk_types::types::CallKind::{Invoke, Tail};
+    let blocks = [
+        Block {
+            start: 0,
+            stmts: vec![
+                at(Some(0), Invoke),
+                at(Some(4), Invoke),
+                at(None, Invoke),
+                at(Some(4), Tail),
+            ],
         },
-        Stmt::BrIndirect {
-            target: Expr::reg(1, 64),
-            at: None,
+        Block {
+            start: 16,
+            stmts: vec![ret()],
         },
-    ] {
-        let blocks = [
-            Block {
-                start: 0,
-                stmts: vec![branch],
-            },
-            Block {
-                start: 8,
-                stmts: Vec::new(),
-            },
-        ];
-        let edges = all_edges(&blocks, &[]).remove(0);
-        assert!(edges.normal.is_empty());
-        assert!(edges.unknown_normal);
-        assert!(!edges.unknown_exceptional);
-    }
-    let blocks = [Block {
-        start: 0,
-        stmts: vec![call()],
-    }];
-    let edges = all_edges(&blocks, &[(16, vec![(0, 4)])]).remove(0);
-    assert!(!edges.unknown_normal);
-    assert!(edges.unknown_exceptional);
-    assert!(edges.exceptional.is_empty());
+    ];
+    let cfg = Cfg::new(&blocks, &[(16, vec![(4, 8)])]);
+    let pad = |position| super::Unwind { position, pad: 1 };
+    assert_eq!(cfg.unwinds[0], vec![pad(1), pad(2)]);
+    assert_eq!(cfg.successors[0], vec![1, 1]);
+    assert_eq!(cfg.branches(0), [1]);
+    // A landing pad that starts no block is a way out all the same.
+    let cfg = Cfg::new(&blocks, &[(20, vec![(4, 8)])]);
+    assert!(cfg.leaves(0) && cfg.unwinds[0].is_empty());
 }
 
 #[test]
@@ -272,38 +223,27 @@ fn opaque_protected_blocks_keep_the_exception_edge() {
     let blocks = [
         Block {
             start: 0,
-            stmts: vec![Stmt::Unsupported {
+            stmts: vec![Stmt {
                 at: None,
-                text: "opaque".to_owned(),
-                writes: Some(Vec::new()),
+                kind: StmtKind::Unsupported {
+                    wants_flags: false,
+                    text: "opaque".to_owned(),
+                    writes: Some(Vec::new()),
+                },
             }],
         },
         Block {
             start: 8,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(0))],
         },
     ];
-    assert_eq!(
-        all_edges(&blocks, &[(8, vec![(0, 8)])])
-            .remove(0)
-            .exceptional,
-        vec![1]
-    );
+    assert_eq!(Cfg::new(&blocks, &[(8, vec![(0, 8)])]).landing_pads(0), [1]);
     let known = [Block {
         start: 0,
-        stmts: vec![Stmt::Store {
-            addr: Expr::Const(0),
-            value: Expr::Const(0),
-            width: 8,
-            at: None,
-        }],
+        stmts: vec![Stmt::store(Expr::Const(0), Expr::Const(0), 8)],
     }];
-    let edges = all_edges(&known, &[(8, vec![(0, 8)])]).remove(0);
-    assert!(edges.exceptional.is_empty());
-    assert!(!edges.unknown_exceptional);
+    let cfg = Cfg::new(&known, &[(8, vec![(0, 8)])]);
+    assert!(cfg.landing_pads(0).is_empty() && !cfg.leaves(0));
 }
 
 #[test]
@@ -312,26 +252,20 @@ fn a_repeated_start_names_its_first_block() {
         .into_iter()
         .map(|start| Block {
             start,
-            stmts: vec![Stmt::Br {
-                target: Some(8),
-                at: None,
-            }],
+            stmts: vec![Stmt::branch(8)],
         })
         .collect();
     let index = super::index(&blocks);
     assert_eq!((index[&8], index[&0]), (0, 1));
-    assert_eq!(super::block_successors(&blocks), vec![vec![0]; 3]);
+    assert_eq!(Cfg::normal(&blocks).successors, vec![vec![0]; 3]);
 }
 
 fn ret() -> Stmt {
-    Stmt::Ret {
-        value: Expr::Const(0),
-        at: None,
-    }
+    Stmt::ret(Expr::Const(0))
 }
 
-fn jump(target: Option<u64>) -> Stmt {
-    Stmt::Br { target, at: None }
+fn jump(target: u64) -> Stmt {
+    Stmt::branch(target)
 }
 
 #[test]
@@ -339,7 +273,7 @@ fn reachable_follows_landing_pads_and_stops_at_unknown_edges() {
     let mut blocks = vec![
         Block {
             start: 0,
-            stmts: vec![call(), jump(Some(16))],
+            stmts: vec![call(), jump(16)],
         },
         Block {
             start: 8,
@@ -356,18 +290,21 @@ fn reachable_follows_landing_pads_and_stops_at_unknown_edges() {
     ];
     let pads = [(24, vec![(0, 8)])];
     assert_eq!(
-        super::reachable(&blocks, &pads),
-        Some(vec![true, false, true, true])
+        Cfg::new(&blocks, &pads).reached_within(),
+        Some([true, false, true, true].as_slice())
     );
     assert_eq!(
-        super::reachable(&blocks, &[]),
-        Some(vec![true, false, true, false])
+        Cfg::new(&blocks, &[]).reached_within(),
+        Some([true, false, true, false].as_slice())
     );
-    assert_eq!(super::reachable(&blocks, &[(40, vec![(0, 8)])]), None);
-    blocks[1].stmts = vec![jump(None)];
-    assert!(super::reachable(&blocks, &[]).is_some());
-    blocks[2].stmts = vec![jump(None)];
-    assert_eq!(super::reachable(&blocks, &[]), None);
+    assert_eq!(
+        Cfg::new(&blocks, &[(40, vec![(0, 8)])]).reached_within(),
+        None
+    );
+    blocks[1].stmts = vec![Stmt::jump(Expr::reg(1, 64))];
+    assert!(Cfg::new(&blocks, &[]).reached_within().is_some());
+    blocks[2].stmts = vec![Stmt::jump(Expr::reg(1, 64))];
+    assert_eq!(Cfg::new(&blocks, &[]).reached_within(), None);
 }
 
 #[test]
@@ -376,7 +313,7 @@ fn closed_blocks_name_every_target() {
     let mut blocks = vec![
         Block {
             start: 0,
-            stmts: vec![call(), jump(Some(8))],
+            stmts: vec![call(), jump(8)],
         },
         Block {
             start: 8,
@@ -394,10 +331,10 @@ fn closed_blocks_name_every_target() {
     assert!(super::closed(&blocks, &[], Branches));
     assert!(!super::closed(&blocks, &[], Function));
     blocks[1].stmts = vec![ret()];
-    blocks[0].stmts = vec![jump(Some(4))];
+    blocks[0].stmts = vec![jump(4)];
     assert!(!super::closed(&blocks, &[], Branches));
     assert!(!super::closed(&blocks, &[], Function));
-    blocks[0].stmts = vec![jump(None)];
+    blocks[0].stmts = vec![Stmt::jump(Expr::reg(1, 64))];
     assert!(!super::closed(&blocks, &[], Branches));
 }
 
@@ -405,13 +342,14 @@ fn closed_blocks_name_every_target() {
 fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
     use rustc_hash::FxHashSet;
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
-    let assign = |dest: u16, value: Expr| Stmt::Assign {
-        dest: crate::ir::RegRef {
-            index: dest,
-            width: 64,
-        },
-        value,
-        at: None,
+    let assign = |dest: u16, value: Expr| {
+        Stmt::assign(
+            crate::ir::RegRef {
+                index: dest,
+                width: 64,
+            },
+            value,
+        )
     };
     let temp = crate::ir::TEMP_BASE + 5;
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
@@ -421,22 +359,27 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
             stmts: vec![
                 assign(temp, Expr::reg(2, 64)),
                 assign(1, Expr::reg(temp, 64)),
-                Stmt::Brif {
-                    cond: crate::ir::Cond::Eq,
-                    lhs: Expr::reg(3, 64),
-                    rhs: Expr::Const(0),
-                    target: 16,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: crate::ir::Cond::Eq,
+                        lhs: Expr::reg(3, 64),
+                        rhs: Expr::Const(0),
+                        target: 16,
+                    },
                 },
             ],
         },
         Block {
             start: 8,
             stmts: vec![
-                Stmt::Unsupported {
+                Stmt {
                     at: None,
-                    text: "opaque".to_owned(),
-                    writes: Some(Vec::new()),
+                    kind: StmtKind::Unsupported {
+                        wants_flags: false,
+                        text: "opaque".to_owned(),
+                        writes: Some(Vec::new()),
+                    },
                 },
                 ret(),
             ],
@@ -447,7 +390,10 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
         },
     ];
     let (live, leaving) = super::live_in_and_out(&ir);
-    let everything: FxHashSet<u16> = super::Registers::of(&ir).ascending.into_iter().collect();
+    let everything: FxHashSet<u16> = super::liveness::Registers::of(&ir)
+        .ascending
+        .into_iter()
+        .collect();
     // An opaque block reads every register, and only those.
     assert_eq!(live[1], everything);
     assert!(live[2].contains(&sp));
@@ -459,4 +405,39 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
     assert!(leaving[2].is_empty());
     assert_eq!(super::live_in(&ir), live);
     assert_eq!(super::live_out(&ir), leaving);
+}
+
+#[test]
+fn a_landing_pad_reads_what_the_call_found() {
+    let assign = |value: u64| {
+        Stmt::assign(
+            crate::ir::RegRef {
+                index: 19,
+                width: 64,
+            },
+            Expr::Const(value),
+        )
+    };
+    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+    ir.blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![assign(1), call(), assign(2), ret()],
+        },
+        Block {
+            start: 8,
+            stmts: vec![Stmt::ret(Expr::reg(19, 64))],
+        },
+    ];
+    ir.landing_pads = vec![(8, vec![(0, 8)])];
+    let liveness = super::Liveness::of(&ir);
+    assert!(liveness.enters(1, 19));
+    assert!(!liveness.enters(0, 19) && !liveness.leaves(0, 19));
+    let mut live = liveness.at_end(0);
+    let mut before = Vec::new();
+    for (position, stmt) in ir.blocks[0].stmts.iter().enumerate().rev() {
+        live.before(position, stmt);
+        before.push(live.contains(19));
+    }
+    assert_eq!(before, [false, false, true, false]);
 }

@@ -5,28 +5,23 @@ use vlk_types::types::Precision;
 
 #[test]
 fn asking_about_one_register_agrees_with_the_set_of_writes() {
-    let call = |convention: vlk_types::types::Convention, clobbers| Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: crate::ir::fallback_call_outputs(
-            convention,
-            if convention == vlk_types::types::Convention::Aapcs64 {
-                vlk_base::target::Isa::AArch64
-            } else {
-                vlk_base::target::Isa::X86_64
-            },
-            None,
-        ),
-        clobbers,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = |convention: vlk_types::types::Convention, clobbers| Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            outputs: crate::ir::fallback_call_outputs(
+                convention,
+                if convention == vlk_types::types::Convention::Aapcs64 {
+                    vlk_base::target::Isa::AArch64
+                } else {
+                    vlk_base::target::Isa::X86_64
+                },
+                None,
+            ),
+            clobbers,
+            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+        }),
     };
     let mut few = vlk_types::types::Registers::default();
     for index in [0, 3, 19, 127] {
@@ -34,7 +29,7 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
     }
     let renamed = {
         let mut stmt = call(vlk_types::types::Convention::Aapcs64, None);
-        if let Stmt::Call { outputs, .. } = &mut stmt {
+        if let StmtKind::Call(Call { outputs, .. }) = &mut stmt.kind {
             for output in outputs {
                 output.dest.index = crate::ir::VALUE_BASE + output.register;
             }
@@ -50,19 +45,17 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
             Some(vlk_types::types::Registers::default()),
         ),
         renamed,
-        Stmt::Assign {
-            at: None,
-            dest: crate::ir::RegRef {
+        Stmt::assign(
+            crate::ir::RegRef {
                 index: 7,
                 width: 32,
             },
-            value: Expr::Const(1),
-        },
-        Stmt::Machine {
-            at: None,
-            instruction: crate::ir::MachineInstruction::ArmBarrier { kind: 0, option: 0 },
-            inputs: vec![Expr::reg(1, 64)],
-            outputs: vec![
+            Expr::Const(1),
+        ),
+        Stmt::machine(
+            crate::ir::MachineInstruction::ArmBarrier { kind: 0, option: 0 },
+            vec![Expr::reg(1, 64)],
+            vec![
                 crate::ir::RegRef {
                     index: 2,
                     width: 64,
@@ -72,24 +65,25 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
                     width: 64,
                 },
             ],
-        },
-        Stmt::Store {
+        ),
+        Stmt::store(Expr::reg(1, 64), Expr::reg(2, 64), 8),
+        Stmt {
             at: None,
-            addr: Expr::reg(1, 64),
-            value: Expr::reg(2, 64),
-            width: 8,
+            kind: StmtKind::Unsupported {
+                wants_flags: false,
+                text: String::new(),
+                writes: None,
+            },
         },
-        Stmt::Unsupported {
+        Stmt {
             at: None,
-            text: String::new(),
-            writes: None,
+            kind: StmtKind::Unsupported {
+                wants_flags: false,
+                text: String::new(),
+                writes: Some(vec![5, 200]),
+            },
         },
-        Stmt::Unsupported {
-            at: None,
-            text: String::new(),
-            writes: Some(vec![5, 200]),
-        },
-        Stmt::Trap { at: None },
+        Stmt::trap(),
     ];
     let registers = (0..600).chain([
         crate::ir::TEMP_BASE,
@@ -181,7 +175,7 @@ fn register_collectors_cover_every_expression_and_keep_existing_reads() {
     collect_reads(&expression, &mut collected);
     assert_eq!(collected, expected);
     let mut reads = FxHashSet::from_iter([9]);
-    expr_reads(&expression, &mut reads);
+    collect_reads(&expression, &mut reads);
     assert_eq!(reads, expected);
     let mut narrow = Expr::Bin {
         op: BinOp::And,
@@ -200,4 +194,19 @@ fn register_collectors_cover_every_expression_and_keep_existing_reads() {
             rhs: Box::new(Expr::Const(0xff)),
         }
     );
+}
+
+#[test]
+fn a_replaced_register_gives_the_bits_it_was_read_at() {
+    use crate::ir::BinOp;
+    let address = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(16));
+    let read =
+        |value: &Expr, width| super::substitute_values(Expr::reg(1, width), &[(1, value.clone())]);
+    assert_eq!(read(&address, 64), address);
+    assert_eq!(
+        read(&address, 32),
+        Expr::bin(BinOp::And, address, Expr::Const(0xffff_ffff))
+    );
+    assert_eq!(read(&Expr::Const(0x1_0000_0002), 32), Expr::Const(2));
+    assert_eq!(read(&Expr::reg(2, 64), 32), Expr::reg(2, 32));
 }

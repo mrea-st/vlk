@@ -8,7 +8,7 @@ use vlk_types::types::{AbiIssue, Precision};
 
 type Reader<'a> = EndianSlice<'a, RunTimeEndian>;
 
-pub(super) fn function_profile(
+pub(super) fn plain_function(
     unit: &Unit<Reader<'_>>,
     function: &gimli::DebuggingInformationEntry<Reader<'_>>,
 ) -> Result<(), AbiIssue> {
@@ -498,10 +498,30 @@ fn rounded(value: u64, alignment: u64) -> Result<u64, AbiIssue> {
         .ok_or(AbiIssue::UnknownLayout)
 }
 
+/// Whether a definition declares the bytes that the alignment of what
+/// follows them leaves unused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Padding {
+    Declared,
+    /// Left to the compiler, as a structure's members decide its registers.
+    Implied,
+}
+
+impl Padding {
+    /// Whether the bytes from `end` to `next` need no declaration, where
+    /// what is at `next` has `alignment`.
+    pub(super) fn implied(self, end: u64, next: u64, alignment: Option<u64>) -> bool {
+        self == Self::Implied
+            && alignment
+                .is_some_and(|alignment| end.checked_next_multiple_of(alignment) == Some(next))
+    }
+}
+
 pub(super) fn generated(
     dwarf: &Dwarf<Reader<'_>>,
     unit: &Unit<Reader<'_>>,
     offset: gimli::UnitOffset,
+    padding: Padding,
     depth: usize,
 ) -> Result<TypeLayout, AbiIssue> {
     let member_layout = match read(unit, offset, depth) {
@@ -526,12 +546,12 @@ pub(super) fn generated(
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            generated(dwarf, unit, target, depth - 1)
+            generated(dwarf, unit, target, padding, depth - 1)
         }
-        gimli::DW_TAG_array_type => generated_array(dwarf, unit, offset, &entry, depth),
+        gimli::DW_TAG_array_type => generated_array(dwarf, unit, offset, &entry, padding, depth),
         gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type => {
             let union = entry.tag() == gimli::DW_TAG_union_type;
-            generated_aggregate(dwarf, unit, offset, union, &original, depth)
+            generated_aggregate(dwarf, unit, offset, union, &original, padding, depth)
         }
         _ => Ok(original),
     }
@@ -542,13 +562,14 @@ fn generated_array(
     unit: &Unit<Reader<'_>>,
     offset: gimli::UnitOffset,
     entry: &gimli::DebuggingInformationEntry<Reader<'_>>,
+    padding: Padding,
     depth: usize,
 ) -> Result<TypeLayout, AbiIssue> {
     let type_target = match type_offset(entry) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let element = match generated(dwarf, unit, type_target, depth - 1) {
+    let element = match generated(dwarf, unit, type_target, padding, depth - 1) {
         Ok(value) => value,
         Err(error) => return Err(error),
     };
@@ -583,6 +604,7 @@ fn generated_aggregate(
     offset: gimli::UnitOffset,
     union: bool,
     original: &TypeLayout,
+    padding: Padding,
     depth: usize,
 ) -> Result<TypeLayout, AbiIssue> {
     let mut fields = Vec::new();
@@ -645,7 +667,7 @@ fn generated_aggregate(
                 .flatten()
         });
         let field = if declared.is_some() {
-            match generated(dwarf, unit, offset, depth - 1) {
+            match generated(dwarf, unit, offset, padding, depth - 1) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             }
@@ -657,7 +679,10 @@ fn generated_aggregate(
         if field.size == 0 {
             continue;
         }
-        if !union && byte_offset > source_end {
+        if !union
+            && byte_offset > source_end
+            && !padding.implied(source_end, byte_offset, field.alignment)
+        {
             let gap = bytes(byte_offset - source_end);
             fields.push(LayoutField {
                 bit_offset: generated_end * 8,
@@ -727,7 +752,10 @@ fn generated_aggregate(
             defined: true,
         });
         generated_end = original.size;
-    } else if !union && original.size > source_end {
+    } else if !union
+        && original.size > source_end
+        && !padding.implied(source_end, original.size, original.alignment)
+    {
         let gap = bytes(original.size - source_end);
         let gap_bit_offset = match generated_end.checked_mul(8).ok_or(AbiIssue::UnknownLayout) {
             Ok(value) => value,
@@ -773,13 +801,13 @@ fn generated_aggregate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_types::types::{AbiProfile, RegisterClass};
+    use vlk_types::types::{Convention, RegisterClass};
 
     #[test]
     fn aggregate_debug_layouts_preserve_fields_and_bit_ranges() {
-        for (isa, profile) in [
-            ("x86_64", AbiProfile::SysV),
-            ("aarch64", AbiProfile::Aapcs64),
+        for (isa, convention) in [
+            ("x86_64", Convention::SysV),
+            ("aarch64", Convention::Aapcs64),
         ] {
             for level in ["O0", "O2"] {
                 let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -787,12 +815,17 @@ mod tests {
                         "tests/fixtures/metrics/structs.{isa}.{level}.debug.elf"
                     ));
                 let image = crate::loader::load_file(&path).expect("fixture");
+                let passed = |layout: &TypeLayout| {
+                    let abi = image.platform_abi().expect("a platform's convention");
+                    let signature = abi.place(std::slice::from_ref(layout), None, None);
+                    signature.expect("a place").arguments.remove(0)
+                };
                 let types = |name| {
                     let function = crate::loader::named(&image, name);
                     super::super::function_types(&image, function.addr).expect("types")
                 };
                 let point = types("point_add");
-                assert_eq!(point.abi_profile, Ok(profile));
+                assert_eq!(point.abi.map(|abi| abi.convention), Ok(convention));
                 assert_eq!(point.param_layouts.len(), 2);
                 for layout in &point.param_layouts {
                     let layout = layout.as_ref().expect("point layout");
@@ -823,16 +856,14 @@ mod tests {
                 assert_eq!((layout.size, layout.alignment), (4, None));
                 let canonical = vlk_types::types::abi::canonical(layout).expect("canonical flags");
                 assert_eq!(canonical.alignment, Some(4));
-                let classified = vlk_types::types::abi::classify(profile, &canonical)
-                    .expect("flags classification");
-                assert_eq!(classified.defined_bits, [(0, 8)]);
+                assert_eq!(passed(&canonical).defined_bits, [(0, 8)]);
                 let definition = flags
                     .definitions
                     .iter()
                     .find(|definition| definition.name == "struct flags")
                     .expect("flags definition");
                 assert_eq!((definition.size, definition.alignment), (4, Some(4)));
-                assert_eq!(definition.compatible_profiles, [profile]);
+                assert_eq!(definition.compatible_with, [convention]);
                 assert!(
                     definition
                         .members
@@ -856,14 +887,11 @@ mod tests {
                     ))
                 );
                 let canonical = vlk_types::types::abi::canonical(layout).expect("canonical union");
-                let classified = vlk_types::types::abi::classify(profile, &canonical)
-                    .expect("union classification");
-                let vlk_types::types::abi::ValueClass::Registers(pieces) = classified.passing
-                else {
+                let vlk_types::types::Passing::Direct(pieces) = passed(&canonical).passing else {
                     panic!("union register");
                 };
                 assert_eq!(pieces.len(), 1);
-                assert_eq!(pieces[0].class, RegisterClass::Integer);
+                assert_eq!(pieces[0].class, Some(RegisterClass::Integer));
             }
         }
     }

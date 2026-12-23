@@ -1,5 +1,5 @@
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_smt::smt::{self, Proofs};
 
 const M: u64 = 0xffff_ffff;
@@ -33,23 +33,16 @@ fn below(lhs: Expr, rhs: Expr) -> Expr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        at: None,
-        dest: RegRef { index, width: 32 },
-        value,
-    }
+    Stmt::assign(RegRef { index, width: 32 }, value)
 }
 
 /// `low | high << 32`, as a 32-bit target returns a 64-bit value.
 fn joined(low: Expr, high: Expr) -> Stmt {
-    Stmt::Ret {
-        value: bin(
-            BinOp::Or,
-            low,
-            bin(BinOp::Shl, low_word(high), Expr::Const(32)),
-        ),
-        at: None,
-    }
+    Stmt::ret(bin(
+        BinOp::Or,
+        low,
+        bin(BinOp::Shl, low_word(high), Expr::Const(32)),
+    ))
 }
 
 fn low_word(expr: Expr) -> Expr {
@@ -230,12 +223,7 @@ fn offset(base: Expr, offset: u64) -> Expr {
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width: 4,
-    }
+    Stmt::store(addr, value, 4)
 }
 
 /// The register the low word of the stored sum is in.
@@ -263,10 +251,7 @@ fn stored_sum() -> Vec<Stmt> {
         assign(LOW, bin(BinOp::Add, word(10), low(reg(B)))),
         store(reg(9), word(LOW)),
         store(offset(reg(9), 4), stored_high()),
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
+        Stmt::ret(Expr::Const(0)),
     ]
 }
 
@@ -288,8 +273,8 @@ fn returned(ir: &FunctionIr) -> &Expr {
     ir.blocks[0]
         .stmts
         .iter()
-        .find_map(|stmt| match stmt {
-            Stmt::Ret { value, .. } => Some(value),
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Ret { value, .. } => Some(value),
             _ => None,
         })
         .expect("the case returns")
@@ -349,15 +334,14 @@ fn the_words_of_a_stack_argument_are_one_load_where_nothing_writes_them() {
     let mut stored = stack_sum();
     stored.insert(
         2,
-        Stmt::Store {
-            at: None,
-            addr: offset(
+        Stmt::store(
+            offset(
                 Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 32),
                 20,
             ),
-            value: Expr::Const(0),
-            width: 4,
-        },
+            Expr::Const(0),
+            4,
+        ),
     );
     let before = stored.clone();
     let ir = run(stored);
@@ -411,8 +395,8 @@ fn the_stored_words_of_a_sum_are_one_store_of_it() {
     let stores: Vec<_> = ir.blocks[0]
         .stmts
         .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::Store {
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Store {
                 addr, value, width, ..
             } => Some((addr, value, *width)),
             _ => None,
@@ -457,7 +441,11 @@ fn the_stored_words_of_a_sum_are_one_store_of_it() {
 /// another pointer.
 fn stored_stack_sum() -> Vec<Stmt> {
     let mut stmts = stack_sum();
-    let Some(Stmt::Ret { value, .. }) = stmts.pop() else {
+    let Some(Stmt {
+        kind: StmtKind::Ret { value, .. },
+        ..
+    }) = stmts.pop()
+    else {
         panic!("the sum is returned");
     };
     let Some((low, high)) = super::joined_words(&value) else {
@@ -468,10 +456,7 @@ fn stored_stack_sum() -> Vec<Stmt> {
         store(offset(reg(9), 8), Expr::Const(1)),
         store(reg(9), low),
         store(offset(reg(9), 4), high),
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
+        Stmt::ret(Expr::Const(0)),
     ]);
     stmts
 }
@@ -480,7 +465,7 @@ fn stored_stack_sum() -> Vec<Stmt> {
 fn stores_through_other_pointers_leave_the_stack_arguments_as_they_are() {
     let ir = run(stored_stack_sum());
     let joined = ir.blocks[0].stmts.iter().any(|stmt| {
-        matches!(stmt, Stmt::Store { width: 8, value: Expr::Bin { lhs, .. }, .. }
+        matches!(&stmt.kind, StmtKind::Store { width: 8, value: Expr::Bin { lhs, .. }, .. }
             if matches!(lhs.as_ref(), Expr::Load { width: 8, .. }))
     });
     assert!(joined, "{}", ir.render());
@@ -524,11 +509,15 @@ fn joined_words_compute_what_the_words_did() {
     words.push(joined(word(LOW), stored_high()));
     let before = smt::returned(&words);
     let mut joined_store: Vec<Stmt> = run(stored_sum()).blocks[0].stmts.clone();
-    joined_store.retain(|stmt| !matches!(stmt, Stmt::Ret { .. }));
-    let Some(Stmt::Store { value, .. }) = joined_store.pop() else {
+    joined_store.retain(|stmt| !matches!(&stmt.kind, StmtKind::Ret { .. }));
+    let Some(Stmt {
+        kind: StmtKind::Store { value, .. },
+        ..
+    }) = joined_store.pop()
+    else {
         panic!("the words are stored as one value");
     };
-    joined_store.push(Stmt::Ret { value, at: None });
+    joined_store.push(Stmt::ret(value));
     let after = smt::returned(&joined_store);
     proofs.predicate("word arithmetic/stored sum", &before.term, &after.term);
     proofs.check();
@@ -553,19 +542,13 @@ fn stored_loads(between: Vec<Stmt>) -> Vec<Stmt> {
     );
     let mut stmts = vec![store(offset(reg(9), 4), high)];
     stmts.extend(between);
-    stmts.extend([
-        store(reg(9), low),
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
-    ]);
+    stmts.extend([store(reg(9), low), Stmt::ret(Expr::Const(0))]);
     stmts
 }
 
 fn joined_store(ir: &FunctionIr) -> Option<(&Expr, &Expr)> {
-    ir.blocks[0].stmts.iter().find_map(|stmt| match stmt {
-        Stmt::Store {
+    ir.blocks[0].stmts.iter().find_map(|stmt| match &stmt.kind {
+        StmtKind::Store {
             addr,
             value,
             width: 8,
@@ -598,7 +581,7 @@ fn stores_join_only_where_nothing_between_touches_what_they_move() {
             vec![store(offset(reg(9), 8), Expr::Const(0))],
         ),
         // It may not go on to the second store.
-        ("trap", vec![Stmt::Trap { at: None }]),
+        ("trap", vec![Stmt::trap()]),
     ] {
         let stmts = stored_loads(between);
         let before = stmts.clone();
@@ -634,4 +617,45 @@ fn stack_words_of_two_arguments_stay_two() {
             ir.render()
         );
     }
+}
+
+#[test]
+fn stores_through_a_loaded_pointer_join_only_where_the_first_leaves_the_pointer() {
+    // The first store may write the pointer the second address loads.
+    let mut stmts = stored_sum();
+    for stmt in &mut stmts {
+        if let StmtKind::Store { addr, .. } = &mut stmt.kind {
+            *addr = match std::mem::replace(addr, Expr::Const(0)) {
+                Expr::Bin { rhs, .. } => bin(BinOp::Add, word_at(reg(9)), *rhs),
+                _ => word_at(reg(9)),
+            };
+        }
+    }
+    let before = stmts.clone();
+    let ir = run(stmts);
+    assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
+}
+
+#[test]
+fn long_chains_of_equal_shape_are_told_apart_at_once() {
+    // Two values squared 60 times, from different registers, and a carry that
+    // compares one with the other.
+    let mut stmts = Vec::new();
+    let chain = |first: u16, from: Expr, stmts: &mut Vec<Stmt>| {
+        stmts.push(assign(first, from));
+        for index in first + 1..first + 60 {
+            let half = word(index - 1);
+            stmts.push(assign(index, bin(BinOp::Mul, half.clone(), half)));
+        }
+        word(first + 59)
+    };
+    let one = chain(100, low(reg(A)), &mut stmts);
+    let other = chain(200, low(reg(B)), &mut stmts);
+    stmts.push(assign(11, bin(BinOp::Add, one, word(8))));
+    stmts.push(joined(
+        word(11),
+        bin(BinOp::Add, high(reg(A)), below(word(11), other)),
+    ));
+    let before = stmts.clone();
+    assert_eq!(run(stmts).blocks[0].stmts, before);
 }

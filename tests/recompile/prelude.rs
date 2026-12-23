@@ -12,13 +12,10 @@ fn combined_vector_prelude_compiles_and_runs() {
                 ty: CType::U64,
             }],
             CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::Apply {
-                    op: vlk::ir::Operation::Lanes(vlk::ir::LaneOp::Add, 32),
-                    args: vec![Expr::reg(7, 64), Expr::Const(0x0000_0001_0000_0001)],
-                },
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Apply {
+                op: vlk::ir::Operation::Lanes(vlk::ir::LaneOp::Add, 32),
+                args: vec![Expr::reg(7, 64), Expr::Const(0x0000_0001_0000_0001)],
+            })],
         );
         let standalone = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(standalone.starts_with("/* vlk prelude */\n"));
@@ -41,23 +38,7 @@ fn combined_vector_prelude_compiles_and_runs() {
     let source = format!(
         "#include <stdint.h>\n{combined}\nint main(void) {{ return first(UINT64_MAX) != 0 || second(0) != UINT64_C(0x100000001); }}\n"
     );
-    let scratch = scratch_dir("combined-prelude");
-    let path = scratch.join("check.c");
-    let executable = scratch.join("check");
-    std::fs::write(&path, source).unwrap();
-    let compiled = Command::new(compiler())
-        .args(["-std=gnu11", "-O2"])
-        .arg(&path)
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(
-        compiled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
-    assert!(Command::new(executable).status().unwrap().success());
+    common::compiler::run_c("combined-prelude", &source);
 }
 
 #[test]
@@ -99,12 +80,7 @@ fn table_operation_definitions_match_the_interpreter() {
             let value = Expr::Apply { op, args };
             let expected = vlk::ir::semantics::evaluate(&value, &|_| None).expect("a value");
             let name = format!("f{number}_{sample}");
-            let ir = synthetic_ir(
-                &name,
-                Vec::new(),
-                CType::U64,
-                vec![Stmt::Ret { value, at: None }],
-            );
+            let ir = synthetic_ir(&name, Vec::new(), CType::U64, vec![Stmt::ret(value)]);
             code.push_str(&vlk::render::render(&ir, &[], &Default::default(), &[]));
             checks.push_str(&format!(
                 "    if ({name}() != UINT64_C({expected})) {{ printf(\"{name} %llx\\n\", (unsigned long long){name}()); failed = 1; }}\n"
@@ -115,26 +91,5 @@ fn table_operation_definitions_match_the_interpreter() {
     let source = format!(
         "#include <stdint.h>\n#include <stdio.h>\n{combined}\nint main(void) {{\n    int failed = 0;\n{checks}    return failed;\n}}\n"
     );
-    let scratch = scratch_dir("table-operations");
-    let path = scratch.join("check.c");
-    let executable = scratch.join("check");
-    std::fs::write(&path, source).unwrap();
-    let compiled = Command::new(compiler())
-        .args(["-std=gnu11", "-O2"])
-        .arg(&path)
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(
-        compiled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
-    let run = Command::new(executable).output().unwrap();
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stdout)
-    );
+    common::compiler::run_c("table-operations", &source);
 }

@@ -1,5 +1,5 @@
 use vlk_ir::ir::visit::expr_width;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 /// An inclusive interval of case values.
 type Range = (i64, i64);
@@ -56,8 +56,8 @@ fn incoming_comparison(
         let Some(last) = block.stmts.last() else {
             continue;
         };
-        match last {
-            Stmt::Brif {
+        match &last.kind {
+            StmtKind::Brif {
                 cond,
                 lhs,
                 rhs: Expr::Const(k),
@@ -223,13 +223,13 @@ impl ChainWalk<'_> {
         let Some(last_statement) = self.ir.blocks[index].stmts.last() else {
             return None;
         };
-        let Stmt::Brif {
+        let StmtKind::Brif {
             cond,
             lhs,
             rhs,
             target,
             ..
-        } = last_statement
+        } = &last_statement.kind
         else {
             return None;
         };
@@ -250,8 +250,8 @@ impl ChainWalk<'_> {
         let Some(last_statement) = self.ir.blocks[index].stmts.last() else {
             return None;
         };
-        match last_statement {
-            Stmt::Brif { lhs, .. } => Some(expr_width(lhs).map_or(64, u32::from)),
+        match &last_statement.kind {
+            StmtKind::Brif { lhs, .. } => Some(expr_width(lhs).map_or(64, u32::from)),
             _ => None,
         }
     }
@@ -463,7 +463,11 @@ fn equality_chain(
     positions: &rustc_hash::FxHashMap<u64, usize>,
     predecessors: &rustc_hash::FxHashMap<u64, usize>,
 ) -> Option<ChainSwitch> {
-    let Some(Stmt::Brif { lhs, .. }) = ir.blocks[head].stmts.last() else {
+    let Some(Stmt {
+        kind: StmtKind::Brif { lhs, .. },
+        ..
+    }) = ir.blocks[head].stmts.last()
+    else {
         return None;
     };
     let value = normalized(lhs);
@@ -481,11 +485,15 @@ fn equality_chain(
         if blocks.contains(&block.start) {
             return None;
         }
-        let Some(Stmt::Brif {
-            cond,
-            lhs,
-            rhs: Expr::Const(k),
-            target,
+        let Some(Stmt {
+            kind:
+                StmtKind::Brif {
+                    cond,
+                    lhs,
+                    rhs: Expr::Const(k),
+                    target,
+                    ..
+                },
             ..
         }) = block.stmts.last()
         else {
@@ -565,7 +573,11 @@ pub fn recover_chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
     let predecessor_counts = vlk_ir::ir::cfg::predecessor_counts(ir);
     let mut out: Vec<ChainSwitch> = Vec::new();
     for (block_index, block) in ir.blocks.iter().enumerate() {
-        let Some(Stmt::Brif { lhs, rhs, .. }) = block.stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::Brif { lhs, rhs, .. },
+            ..
+        }) = block.stmts.last()
+        else {
             continue;
         };
         if !matches!(rhs, Expr::Const(_)) {
@@ -686,11 +698,14 @@ pub fn apply_chains(ir: &mut FunctionIr, chains: &[ChainSwitch]) {
             continue;
         };
         ir.blocks[index].stmts.pop();
-        ir.blocks[index].stmts.push(Stmt::Switch {
-            index: chain.index.clone(),
-            cases: chain.cases.clone(),
-            default: chain.default,
+        ir.blocks[index].stmts.push(Stmt {
             at: None,
+            kind: StmtKind::Switch {
+                index: chain.index.clone(),
+                cases: chain.cases.clone(),
+                default: chain.default,
+                open: false,
+            },
         });
         ir.blocks.retain(|block| {
             block.start == chain.block_start || !chain.blocks.contains(&block.start)

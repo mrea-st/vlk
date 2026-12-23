@@ -4,61 +4,73 @@ use super::{
 };
 use vlk_ir::ir::MachineInstruction;
 
-pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
+pub(super) struct Exclusive {
+    load: bool,
+    /// The bytes accessed, or none for as many as the register has.
+    bytes: Option<u8>,
+    pair: bool,
+    ordered: bool,
+}
+
+pub(super) fn exclusive(opcode: a64::Opcode) -> Option<Exclusive> {
     use a64::Opcode as O;
-    let (load, bytes, pair, ordered) = match ins.opcode {
-        O::LDXR => (true, 0, false, false),
-        O::LDAXR => (true, 0, false, true),
-        O::LDXRB => (true, 1, false, false),
-        O::LDAXRB => (true, 1, false, true),
-        O::LDXRH => (true, 2, false, false),
-        O::LDAXRH => (true, 2, false, true),
-        O::LDXP => (true, 0, true, false),
-        O::LDAXP => (true, 0, true, true),
-        O::STXR => (false, 0, false, false),
-        O::STLXR => (false, 0, false, true),
-        O::STXRB => (false, 1, false, false),
-        O::STLXRB => (false, 1, false, true),
-        O::STXRH => (false, 2, false, false),
-        O::STLXRH => (false, 2, false, true),
-        O::STXP => (false, 0, true, false),
-        O::STLXP => (false, 0, true, true),
-        _ => return false,
+    let (load, bytes, pair, ordered) = match opcode {
+        O::LDXR => (true, None, false, false),
+        O::LDAXR => (true, None, false, true),
+        O::LDXRB => (true, Some(1), false, false),
+        O::LDAXRB => (true, Some(1), false, true),
+        O::LDXRH => (true, Some(2), false, false),
+        O::LDAXRH => (true, Some(2), false, true),
+        O::LDXP => (true, None, true, false),
+        O::LDAXP => (true, None, true, true),
+        O::STXR => (false, None, false, false),
+        O::STLXR => (false, None, false, true),
+        O::STXRB => (false, Some(1), false, false),
+        O::STLXRB => (false, Some(1), false, true),
+        O::STXRH => (false, Some(2), false, false),
+        O::STLXRH => (false, Some(2), false, true),
+        O::STXP => (false, None, true, false),
+        O::STLXP => (false, None, true, true),
+        _ => return None,
     };
+    Some(Exclusive {
+        load,
+        bytes,
+        pair,
+        ordered,
+    })
+}
+
+pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction, form: Exclusive) -> Option<()> {
+    let Exclusive {
+        load,
+        bytes,
+        pair,
+        ordered,
+    } = form;
+    let ops = ins.operands;
     let first = usize::from(!load);
-    if load && pair && ins.operands[0] == ins.operands[1] {
-        lifter.out.incomplete.set(true);
-        return true;
+    // Two registers loaded that are one, or a status that is an operand of the
+    // store, leave the result to the processor.
+    if load && pair && ops[0] == ops[1] {
+        return None;
     }
-    let Some(bits) = register_width(ins.operands[first]) else {
-        lifter.out.incomplete.set(true);
-        return true;
-    };
-    let width = if bytes == 0 { bits / 8 } else { bytes };
+    let bits = register_width(ops[first])?;
     let address_operand = first + 1 + usize::from(pair);
-    if !load && let Some(status) = destination(ins.operands[0]) {
-        let aliases_value = ins.operands[first..address_operand].iter().any(
+    if !load && let Some(status) = destination(ops[0]) {
+        let is_value = ops[first..address_operand].iter().any(
             |operand| matches!(operand, Operand::Register(_, index) if *index == status.index),
         );
-        let aliases_base = matches!(ins.operands[address_operand],
-            Operand::RegPreIndex(index, _, _) if index != 31 && index == status.index);
-        if aliases_value || aliases_base {
-            lifter.out.incomplete.set(true);
-            return true;
+        let is_base = matches!(ops[address_operand],
+            Operand::RegPreIndex(index, ..) if index != 31 && index == status.index);
+        if is_value || is_base {
+            return None;
         }
     }
-    let Some(mem) = memory::memory(ins.operands[address_operand], 64) else {
-        lifter.out.incomplete.set(true);
-        return true;
-    };
-    let mut inputs = vec![mem.address];
+    let mut inputs = vec![memory::memory(ops[address_operand])?.address];
     if !load {
-        for operand in &ins.operands[first..address_operand] {
-            let Some(value) = lifter.operand(*operand, bits) else {
-                lifter.out.incomplete.set(true);
-                return true;
-            };
-            inputs.push(value);
+        for operand in &ops[first..address_operand] {
+            inputs.push(lifter.operand(*operand, bits)?);
         }
     }
     let count = if load && pair { 2 } else { 1 };
@@ -72,21 +84,18 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
     for output in &outputs {
         lifter.out.preserve(Write::Register(output.index, None));
     }
-    lifter.out.stmts.push(Stmt::Machine {
-        at: None,
-        instruction: MachineInstruction::ArmExclusive {
+    lifter.out.stmts.push(Stmt::machine(
+        MachineInstruction::ArmExclusive {
             load,
-            width,
+            width: bytes.unwrap_or(bits / 8),
             pair,
             ordered,
         },
         inputs,
-        outputs: outputs.clone(),
-    });
-    for (offset, output) in outputs.iter().enumerate() {
-        if let Some(dest) = destination(ins.operands[if load { offset } else { 0 }]) {
-            lifter.assign(dest, Expr::reg(output.index, 64));
-        }
+        outputs.clone(),
+    ));
+    for (operand, output) in ops.into_iter().zip(outputs) {
+        lifter.put(operand, Expr::reg(output.index, 64))?;
     }
-    true
+    Some(())
 }

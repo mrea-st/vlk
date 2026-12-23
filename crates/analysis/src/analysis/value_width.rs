@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, StmtKind};
 
 /// How many low bits can be set in what each variable holds. An address
 /// takes a whole pointer however small its value: in a position-independent
@@ -11,12 +11,12 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
     let mut known: FxHashMap<u16, u32> = FxHashMap::default();
     let mut assigned = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Assign { dest, value, .. } if variable(dest.index) => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if variable(dest.index) => {
                 known.entry(dest.index).or_insert(0);
                 assigned.push((dest.index, value));
             }
-            Stmt::Call { .. } => {
+            StmtKind::Call(_) => {
                 for output in stmt.call_outputs() {
                     let bits = known.entry(output.dest.index).or_insert(0);
                     *bits = (*bits).max(u32::from(output.dest.width));

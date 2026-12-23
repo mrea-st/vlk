@@ -1,38 +1,18 @@
 use std::collections::BTreeMap;
 
-use super::emulation::io::Operation;
+use super::library::streams::Operation;
+use vlk_base::target::{Format, Isa};
 
-pub(super) fn stream_index(operation: Operation) -> Option<usize> {
-    use Operation::*;
-    match operation {
-        Fopen | Fclose | Fflush | Setvbuf | Setbuf | Fileno | Feof | Ferror => Some(0),
-        Fgets => Some(2),
-        Fread | Fwrite => Some(3),
-        Fputs => Some(1),
-        _ => None,
-    }
-}
-
-pub(super) fn valid_buffering_mode(mode: u32, format: vlk_base::target::Format) -> bool {
-    if matches!(
-        format,
-        vlk_base::target::Format::Pe | vlk_base::target::Format::Coff
-    ) {
+pub(super) fn valid_buffering_mode(mode: u32, format: Format) -> bool {
+    if matches!(format, Format::Pe | Format::Coff) {
         matches!(mode, 0 | 4 | 64)
     } else {
         mode <= 2
     }
 }
 
-pub(super) fn complete_elements(bytes: u64, size: u64) -> u64 {
-    bytes.checked_div(size).unwrap_or(0)
-}
-
-pub(super) fn default_buffering_mode(format: vlk_base::target::Format) -> u32 {
-    if matches!(
-        format,
-        vlk_base::target::Format::Pe | vlk_base::target::Format::Coff
-    ) {
+pub(super) fn default_buffering_mode(format: Format) -> u32 {
+    if matches!(format, Format::Pe | Format::Coff) {
         4
     } else {
         2
@@ -53,28 +33,16 @@ pub(super) fn buffering_flush_length(mode: u32, buffered: &[u8], buffer_size: us
     }
 }
 
-pub(super) fn line_buffer_size(size: u64) -> Option<u64> {
-    let size = size as u32 as i32;
-    (size > 0).then(|| (size - 1) as u64)
-}
-
-pub(super) fn file_write_result(operation: Operation, written: bool, count: u64) -> u64 {
-    if written {
-        count
-    } else if matches!(operation, Operation::Fputs) {
-        u64::from(u32::MAX)
-    } else {
-        0
-    }
-}
-
 const LIMIT: usize = crate::emulation::HEAP_SIZE as usize;
 
-pub(super) fn read_only_open_flags(isa: vlk_base::target::Isa, flags: u32) -> bool {
-    let large_file = if isa == vlk_base::target::Isa::Arm32 {
-        1 << 17
-    } else {
-        1 << 15
+/// Whether Linux `open` flags ask to read only, with nothing but `O_LARGEFILE`
+/// and `O_CLOEXEC` beside it.
+pub(super) fn read_only_open_flags(isa: Isa, flags: u32) -> bool {
+    let large_file = match isa {
+        Isa::Arm32 | Isa::AArch64 => 1 << 17,
+        Isa::PowerPc | Isa::PowerPc64 => 1 << 16,
+        Isa::Mips32 | Isa::Mips64 => 1 << 13,
+        _ => 1 << 15,
     };
     flags & !(large_file | (1 << 19)) == 0
 }
@@ -88,7 +56,6 @@ pub(super) struct Stream {
     pub append: bool,
     pub eof: bool,
     pub error: bool,
-    pub buffering: u32,
     pub descriptor: u32,
 }
 
@@ -139,10 +106,7 @@ impl<T: Clone> Files<T> {
             self.committed.insert(path.clone(), Vec::new());
         }
         let position = if append { bytes.len() } else { 0 };
-        let descriptor = match self.reserve_descriptor() {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let descriptor = self.reserve_descriptor()?;
         self.streams.insert(
             token,
             Stream {
@@ -153,7 +117,6 @@ impl<T: Clone> Files<T> {
                 append,
                 eof: false,
                 error: false,
-                buffering: 0,
                 descriptor,
             },
         );
@@ -181,9 +144,7 @@ impl<T: Clone> Files<T> {
     }
 
     pub fn open_descriptor(&mut self, token: u64, path: String) -> Result<u64, String> {
-        if let Err(error) = self.open(token, path, b"rb") {
-            return Err(error);
-        }
+        self.open(token, path, b"rb")?;
         let descriptor = self.streams[&token].descriptor;
         self.descriptors.insert(descriptor, token);
         Ok(u64::from(descriptor))
@@ -208,30 +169,8 @@ impl<T: Clone> Files<T> {
         Ok(0)
     }
 
-    pub fn set_buffering(
-        &mut self,
-        token: u64,
-        standard: bool,
-        mode: u32,
-        format: vlk_base::target::Format,
-    ) -> Result<u64, String> {
-        if !standard && let Err(error) = self.stream(token) {
-            return Err(error);
-        }
-        if !valid_buffering_mode(mode, format) {
-            return Ok(u64::from(u32::MAX));
-        }
-        if let Some(stream) = self.streams.get_mut(&token) {
-            stream.buffering = mode;
-        }
-        Ok(0)
-    }
-
     pub fn indicator(&mut self, token: u64, operation: Operation) -> Result<u64, String> {
-        let stream = match self.stream(token) {
-            Ok(stream) => stream,
-            Err(error) => return Err(error),
-        };
+        let stream = self.stream(token)?;
         let result = match operation {
             Operation::Fileno => u64::from(stream.descriptor),
             Operation::Feof => u64::from(stream.eof),
@@ -240,9 +179,7 @@ impl<T: Clone> Files<T> {
         };
         if matches!(operation, Operation::Fclose) {
             let descriptor = stream.descriptor;
-            if let Err(error) = self.flush(token) {
-                return Err(error);
-            }
+            self.flush(token)?;
             self.streams.remove(&token);
             self.descriptors.remove(&descriptor);
         }
@@ -319,10 +256,7 @@ impl<T: Clone> Files<T> {
             self.committed.clone_from(&self.contents);
             return Ok(());
         }
-        let path = match self.stream(token) {
-            Ok(stream) => stream.path.clone(),
-            Err(error) => return Err(error),
-        };
+        let path = self.stream(token)?.path.clone();
         self.committed
             .insert(path.clone(), self.contents[&path].clone());
         Ok(())
@@ -387,7 +321,6 @@ mod tests {
     }
     #[test]
     fn buffering_modes_follow_target_constants() {
-        use vlk_base::target::Format;
         for format in [Format::Elf, Format::MachO] {
             assert_eq!(default_buffering_mode(format), 2);
             for mode in 0..=2 {
@@ -418,23 +351,5 @@ mod tests {
             buffering_flush_length(64, b"no newline", CRT_BUFFER_SIZE),
             0
         );
-    }
-
-    #[test]
-    fn file_call_sizes_and_write_results() {
-        assert_eq!(line_buffer_size(0), None);
-        assert_eq!(line_buffer_size(1), Some(0));
-        assert_eq!(line_buffer_size(4), Some(3));
-        assert_eq!(line_buffer_size(0x1_0000_0004), Some(3));
-        assert_eq!(line_buffer_size(0x8000_0000), None);
-        assert_eq!(file_write_result(Operation::Fputs, true, 0), 0);
-        assert_eq!(
-            file_write_result(Operation::Fputs, false, 0),
-            u64::from(u32::MAX)
-        );
-        assert_eq!(file_write_result(Operation::Fwrite, true, 3), 3);
-        assert_eq!(file_write_result(Operation::Fwrite, false, 3), 0);
-        assert_eq!(complete_elements(10, 3), 3);
-        assert_eq!(complete_elements(10, 0), 0);
     }
 }

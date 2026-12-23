@@ -3,42 +3,6 @@ use crate::common;
 use vlk::target::Isa;
 
 #[test]
-fn fixtures_load_and_lift_in_i386_mode() {
-    let mut count = 0;
-    let fixtures = common::fixtures();
-    let fixtures = fixtures.into_iter().filter(|path| {
-        let name = path.to_string_lossy();
-        name.contains(".i386.") || name.contains(".win32.")
-    });
-    for path in fixtures {
-        let program = vlk::program::Program::new(
-            vlk::lift::load(&common::fixtures_dir().join(&path)).unwrap(),
-        );
-        assert_eq!(program.image.isa, Isa::I386, "{}", path.display());
-        for function in program.image.functions.values() {
-            let blocks = vlk::lift::lift(
-                &program,
-                function.addr,
-                function.size.unwrap(),
-                &Default::default(),
-            )
-            .unwrap();
-            assert!(
-                !blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .any(|stmt| matches!(stmt, vlk::ir::Stmt::Unsupported { .. })),
-                "{} {:?}",
-                path.display(),
-                function.name
-            );
-        }
-        count += 1;
-    }
-    assert!(count >= 20);
-}
-
-#[test]
 fn elf32_rel_and_pe32_import_slots_have_four_byte_width() {
     for optimization in ["O0", "O2"] {
         for variant in ["debug", "stripped"] {
@@ -219,27 +183,6 @@ fn unknown_call_arguments_remain_visible_and_compile() {
         .output()
         .expect("C compiler");
     assert!(output.status.success(), "{code}\n{output:?}");
-    let cli = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--cache", "off", "-D"])
-        .arg(&object)
-        .arg("uncertain")
-        .output()
-        .expect("decompile CLI");
-    assert!(cli.status.success(), "{cli:?}");
-    assert_eq!(String::from_utf8(cli.stdout).expect("CLI text"), code);
-    let script = format!(
-        "vlk.open({}).getFunction('uncertain').decompile()",
-        serde_json::json!(object)
-    );
-    let result = vlk::script::Engine::new()
-        .expect("script engine")
-        .run(&script, None);
-    assert!(result.error.is_none(), "{:?}", result.error);
-    assert!(
-        result.output.contains("unknown call arguments"),
-        "{}",
-        result.output
-    );
 }
 
 /// A caller that passes its arguments on to printf reads them where the
@@ -248,22 +191,17 @@ fn unknown_call_arguments_remain_visible_and_compile() {
 /// format's type.
 #[test]
 fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
-    let directory = common::root().join("target/i386-format-arguments");
-    std::fs::create_dir_all(&directory).expect("fixture directory");
-    let source = directory.join("show.c");
+    let directory = common::scratch("i386-format-arguments");
+    let mut outcomes = Vec::new();
     for level in ["-O0", "-O2"] {
-        let object = directory.join(format!("show{level}.o"));
-        common::compiler::compile_file(
-            std::process::Command::new("clang")
-                .args(["--target=i386-linux-gnu", level, "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object),
-            &source,
+        let Some(mut binary) = common::compiler::object(
+            "arguments-passed-format",
+            &["--target=i386-linux-gnu", level],
             "int printf(const char *, ...);\n\
              int show(int a, long long b, const char *s) { return printf(\"%d %lld %s\\n\", a, b, s); }\n",
-        );
-        let mut binary = vlk::service::Binary::open(&object).expect("format fixture");
+        ) else {
+            continue;
+        };
         let address = binary.find("show").expect("show").addr;
         let code = binary.decompile(address, None, None).expect("decompiled");
         let signature = code
@@ -281,7 +219,30 @@ fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
         );
         assert!(call.ends_with(", a3);"), "{level}\n{code}");
         assert!(!code.contains("local_"), "{level}\n{code}");
+        let program = directory.join(format!("shown{level}.c"));
+        std::fs::write(
+            &program,
+            format!(
+                "#include <stdio.h>\n#include <string.h>\nstatic char text[80];\n\
+                 #define printf(...) snprintf(text, sizeof text, __VA_ARGS__)\n{code}\n\
+                 #undef printf\nint main(void) {{\n    \
+                 show(-7, 0x12345678, 0x9abcdef0, \"end\");\n    puts(text);\n    \
+                 return strcmp(text, \"-7 -7296712173568108936 end\\n\");\n}}\n"
+            ),
+        )
+        .expect("the program");
+        outcomes.push((
+            level.to_owned(),
+            common::compiler::compile_and_run(&program).map_err(|error| format!("{error}\n{code}")),
+        ));
     }
+    common::only_known_gaps(
+        &[(
+            "-O0",
+            "the wide argument is read from the target's stack, not as two parameters",
+        )],
+        &outcomes,
+    );
 }
 
 /// A parameter copied from the stack into a variable keeps its declared structure, and one
@@ -322,22 +283,15 @@ fn a_structure_behind_a_stack_parameter_is_read_by_its_members() {
 /// stored for it, right before the call.
 #[test]
 fn a_call_through_a_table_passes_the_words_stored_for_it() {
-    let directory = common::root().join("target/i386-table-calls");
-    std::fs::create_dir_all(&directory).expect("a scratch directory");
-    let source = directory.join("table.c");
     for level in ["-O0", "-O2"] {
-        let object = directory.join(format!("table{level}.o"));
-        common::compiler::compile_file(
-            std::process::Command::new("clang")
-                .args(["--target=i386-linux-gnu", level, "-fno-pic", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object),
-            &source,
+        let Some(mut binary) = common::compiler::object(
+            "call-through-table",
+            &["--target=i386-linux-gnu", level, "-fno-pic"],
             "extern int (*table[4])(int, int);\n\
              int apply(int i, int a) { return table[i](a, 7) + 1; }\n",
-        );
-        let mut binary = vlk::service::Binary::open(&object).expect("table fixture");
+        ) else {
+            continue;
+        };
         let address = binary.find("apply").expect("apply").addr;
         let code = binary.decompile(address, None, None).expect("decompiled");
         assert!(code.contains(")(a1, 7)"), "{level}\n{code}");

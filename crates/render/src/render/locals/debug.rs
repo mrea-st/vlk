@@ -140,8 +140,7 @@ pub(super) fn apply(
                 _ => {}
             }
             for (offset, name, ty, width) in fields {
-                if matches!(&ty, CType::Named(name) if matches!(name.as_str(), "char" | "bool" | "_Bool"))
-                {
+                if ty.is_plain_char() || ty.is_bool() {
                     continue;
                 }
                 let Some(slot) = var.slot.checked_add(offset) else {

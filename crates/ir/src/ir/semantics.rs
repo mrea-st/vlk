@@ -63,9 +63,12 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::MultiplyAddPairs
             | Operation::SumAbsoluteDifferences
             | Operation::Permute { .. }
+            | Operation::Lookup { .. }
             | Operation::Gf2Affine(_)
             | Operation::Compress { .. }
             | Operation::LaneMask(_)
+            | Operation::GatherBits
+            | Operation::ScatterBits
             | Operation::Results
             | Operation::LongDouble(_)
             | Operation::VaList
@@ -251,6 +254,7 @@ pub fn fold(op: Operation, args: &[u64]) -> Option<u64> {
         | Operation::FloatSqrt(p)
         | Operation::FloatRound(p, _)
         | Operation::FloatMulAdd(p)
+        | Operation::FloatExtreme { precision: p, .. }
         | Operation::FloatConvert { to: p, .. } => match p {
             Precision::Double => f64::from_bits(value).is_nan(),
             Precision::Single => f32::from_bits(value as u32).is_nan(),
@@ -305,6 +309,17 @@ fn lanes(op: LaneOp, bits: u32, a: u64, b: u64) -> u64 {
                     x << shift as u32
                 } else {
                     x >> u32::from(shift.unsigned_abs())
+                }
+            }
+            LaneOp::ShiftVariableSigned => {
+                let shift = y as i8;
+                let count = u32::from(shift.unsigned_abs());
+                if shift < 0 {
+                    (sx >> count.min(bits - 1)) as u64
+                } else if count < bits {
+                    x << count
+                } else {
+                    0
                 }
             }
             LaneOp::AddSaturatingSigned => clamp_signed(sx.saturating_add(sy), bits),
@@ -365,6 +380,7 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::FloatAbs(p)
         | Operation::FloatRound(p, _)
         | Operation::FloatMulAdd(p)
+        | Operation::FloatExtreme { precision: p, .. }
         | Operation::FloatEqual(p)
         | Operation::FloatLess(p)
         | Operation::FloatLessEqual(p)
@@ -391,9 +407,12 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::SumLanesLong { .. }
         | Operation::Crc32 { .. }
         | Operation::Permute { .. }
+        | Operation::Lookup { .. }
         | Operation::Gf2Affine(_)
         | Operation::Compress { .. }
         | Operation::LaneMask(_)
+        | Operation::GatherBits
+        | Operation::ScatterBits
         | Operation::Results
         | Operation::LongDouble(_)
         | Operation::VaList
@@ -487,6 +506,27 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
                 .mul_add(single(args[1]), single(args[2]))
                 .to_bits(),
         ),
+        Operation::FloatExtreme {
+            precision,
+            larger,
+            numbers,
+        } => {
+            let quiet = match precision {
+                Precision::Double => 1 << 51,
+                Precision::Single => 1 << 22,
+            };
+            let (a, b) = (float(precision, args[0]), float(precision, args[1]));
+            let lost = |value: f64, bits: u64| numbers && value.is_nan() && bits & quiet != 0;
+            match a.partial_cmp(&b) {
+                None if lost(a, args[0]) && !b.is_nan() => args[1],
+                None if lost(b, args[1]) && !a.is_nan() => args[0],
+                None => arithmetic(precision, |a, b| a + b, |a, b| a + b),
+                Some(std::cmp::Ordering::Equal) if larger => args[0] & args[1],
+                Some(std::cmp::Ordering::Equal) => args[0] | args[1],
+                Some(order) if (order == std::cmp::Ordering::Greater) == larger => args[0],
+                Some(_) => args[1],
+            }
+        }
         Operation::FloatEqual(p) => compare(p, |a, b| a == b),
         Operation::FloatLess(p) => compare(p, |a, b| a < b),
         Operation::FloatLessEqual(p) => compare(p, |a, b| a <= b),
@@ -666,6 +706,15 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
                 out | value << (lane * bits)
             })
         }
+        Operation::Lookup { tables } => (0..8).fold(0, |out, lane| {
+            let index = (args[0] >> (8 * lane)) & 0xff;
+            let (value, position) = if index < 8 * u64::from(tables) {
+                (args[2 + (index / 8) as usize], 8 * (index % 8))
+            } else {
+                (args[1], 8 * lane)
+            };
+            out | ((value >> position) & 0xff) << (8 * lane)
+        }),
         Operation::Gf2Affine(constant) => (0..8).fold(0, |out, byte| {
             let x = (args[0] >> (8 * byte)) & 0xff;
             let transformed = (0..8).fold(0, |value, bit| {
@@ -674,6 +723,17 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             });
             out | ((transformed ^ u64::from(constant)) << (8 * byte))
         }),
+        Operation::GatherBits | Operation::ScatterBits => (0..64)
+            .filter(|at| (args[1] >> at) & 1 == 1)
+            .enumerate()
+            .fold(0, |out, (low, at)| {
+                let (from, to) = if op == Operation::GatherBits {
+                    (at, low)
+                } else {
+                    (low, at)
+                };
+                out | ((args[0] >> from) & 1) << to
+            }),
         Operation::Compress {
             bits,
             parts,
@@ -966,7 +1026,10 @@ fn gf_multiply(mut a: u8, mut b: u8) -> u8 {
 fn aes_round(round: crate::ir::AesRound, state: u128) -> u128 {
     use crate::ir::AesRound;
     let bytes = state.to_le_bytes();
-    let decrypt = matches!(round, AesRound::Decrypt | AesRound::DecryptLast);
+    let decrypt = matches!(
+        round,
+        AesRound::Decrypt | AesRound::DecryptLast | AesRound::InverseMixColumns
+    );
     let sbox = aes_sbox(decrypt);
     let mut shifted = [0u8; 16];
     for column in 0..4 {
@@ -979,7 +1042,7 @@ fn aes_round(round: crate::ir::AesRound, state: u128) -> u128 {
             shifted[row + 4 * column] = sbox[usize::from(bytes[row + 4 * from])];
         }
     }
-    if round == AesRound::MixColumns {
+    if matches!(round, AesRound::MixColumns | AesRound::InverseMixColumns) {
         shifted = bytes;
     }
     if matches!(round, AesRound::EncryptLast | AesRound::DecryptLast) {

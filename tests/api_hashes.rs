@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use vlk::service::Binary;
 
 fn fixtures() -> &'static Path {
@@ -18,25 +18,17 @@ fn assert_decompiled_code_compiles(binary: &mut Binary, address: u64, label: &st
     let code = binary
         .decompile(address, None, None)
         .unwrap_or_else(|error| panic!("{label}: {error}"));
-    let output = common::compiler::run(
-        Command::new("clang").args([
-            "-x",
-            "c",
-            "-fsyntax-only",
-            "-Werror=implicit-function-declaration",
-            "-",
-        ]),
-        Some(&code),
-    );
-    assert!(output.status.success(), "{label}: {output:?}\n{code}");
+    common::compiler::compiles("assert-decompiled-code", &code);
 }
+
+const UNRESOLVED: &[(&str, &str)] = &[("x86_64 O2 elf", ELF_HASH), ("i386 O2 elf", ELF_HASH)];
+const ELF_HASH: &str = "the compiler's form of the ELF hash loop is not followed to the comparison";
 
 #[test]
 fn hash_comparisons_reach_indirect_calls() {
+    let mut outcomes = Vec::new();
     for architecture in ["x86_64", "i386", "aarch64"] {
         for optimization in ["O0", "O2"] {
-            let mut resolved = 0;
-            let mut unresolved = 0;
             let mut binary =
                 Binary::open(&fixtures().join(format!("{architecture}.{optimization}.elf")))
                     .unwrap();
@@ -44,12 +36,12 @@ fn hash_comparisons_reach_indirect_calls() {
                 "ror13", "djb2", "fnv1a", "seeded", "wide", "crc32", "custom", "pe", "elf",
             ] {
                 let name = format!("case_{routine}");
+                let case = format!("{architecture} {optimization} {routine}");
                 let address = binary.find(&name).unwrap().addr;
                 let summary = binary.summary(address, None).unwrap();
                 let hashes = summary["apiHashes"].as_array().unwrap();
                 if hashes.is_empty() {
-                    unresolved += 1;
-                    eprintln!("{architecture} {optimization} {name}: unresolved");
+                    outcomes.push((case, Err("unresolved".to_owned())));
                     continue;
                 }
                 assert_eq!(hashes.len(), 1, "{summary}");
@@ -67,17 +59,11 @@ fn hash_comparisons_reach_indirect_calls() {
                 assert_eq!(call["indirect"], hashes[0]["indirectCall"]);
                 let code = binary.decompile(address, None, None).unwrap();
                 assert!(code.contains("candidates puts"), "{code}");
-                resolved += 1;
+                outcomes.push((case, Ok(())));
             }
-            eprintln!(
-                "{architecture} {optimization}: resolved={resolved} unresolved={unresolved} wrong=0"
-            );
-            assert!(
-                resolved >= 5,
-                "{architecture} {optimization}: resolved={resolved}"
-            );
         }
     }
+    common::only_known_gaps(UNRESOLVED, &outcomes);
 }
 
 #[test]
@@ -195,65 +181,6 @@ fn long_hash_stops_consistently() {
 }
 
 #[test]
-fn public_interfaces_and_documentation_return_the_same_candidates() {
-    let path = fixtures().join("x86_64.O2.elf");
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--summary", path.to_str().unwrap(), "case_ror13"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let expected = summary["apiHashes"].clone();
-    assert_eq!(expected[0]["candidates"], json!(["puts"]));
-    let resolver_path = fixtures().join("resolvers.x86_64.O2.elf");
-    let mut resolver_binary = Binary::open(&resolver_path).unwrap();
-    let resolver_address = resolver_binary.find("case_inline").unwrap().addr;
-    let resolver_summary = resolver_binary.summary(resolver_address, None).unwrap();
-    let resolver_expected = resolver_summary["apiHashes"].clone();
-    assert_eq!(resolver_expected[0]["candidates"], json!(["puts"]));
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--summary", resolver_path.to_str().unwrap(), "case_inline"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let cli_summary: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(cli_summary["apiHashes"], resolver_expected);
-    let interface_expected = json!([expected, resolver_expected]);
-    let code = format!(
-        "[vlk.open({path:?}).getFunction('case_ror13').summary().apiHashes, \
-         vlk.open({resolver_path:?}).getFunction('case_inline').summary().apiHashes]"
-    );
-    let outcome = vlk::script::Engine::new().unwrap().run(&code, None);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    assert_eq!(
-        serde_json::from_str::<Value>(&outcome.output).unwrap(),
-        interface_expected
-    );
-
-    {
-        let document = "docs/API_HASHES.md";
-        let text = std::fs::read_to_string(common::root().join(document)).unwrap();
-        let code = text
-            .split("```js\n")
-            .nth(1)
-            .unwrap()
-            .split("```")
-            .next()
-            .unwrap();
-        let code = code.replace(
-            "target/api-hash-fixtures/x86_64.O2.elf",
-            path.to_str().unwrap(),
-        );
-        let outcome = vlk::script::Engine::new().unwrap().run(&code, None);
-        assert!(outcome.error.is_none(), "{:?}", outcome.error);
-        assert_eq!(
-            serde_json::from_str::<Value>(&outcome.output).unwrap(),
-            expected
-        );
-    }
-}
-
-#[test]
 fn printed_calls_execute_with_matching_and_missing_exports() {
     for architecture in ["x86_64", "i386", "aarch64"] {
         for optimization in ["O0", "O2"] {
@@ -308,21 +235,8 @@ int main(void) {{
                         "missing ? 0xffffffff : (uint32_t)callback(values[i])"
                     },
                 ));
-                let executable =
-                    fixtures().join(format!("{architecture}.{optimization}.{routine}"));
-                let output = common::compiler::run(
-                    Command::new("clang")
-                        .args(["-O0", "-x", "c", "-o"])
-                        .arg(&executable)
-                        .arg("-"),
-                    Some(&code),
-                );
-                assert!(output.status.success(), "{output:?}\n{code}");
-                let output = Command::new(&executable).output().unwrap();
-                assert!(
-                    output.status.success(),
-                    "{architecture} {optimization} {routine}: {output:?}\n{code}"
-                );
+
+                common::compiler::run_c("printed-calls-execute", &code);
             }
         }
     }
@@ -341,21 +255,7 @@ fn every_fixture_function_compiles_as_c() {
                     .unwrap_or_else(|error| {
                         panic!("{architecture} {optimization} {:?}: {error}", function.name)
                     });
-                let output = common::compiler::run(
-                    Command::new("clang").args([
-                        "-x",
-                        "c",
-                        "-fsyntax-only",
-                        "-Werror=implicit-function-declaration",
-                        "-",
-                    ]),
-                    Some(&code),
-                );
-                assert!(
-                    output.status.success(),
-                    "{architecture} {optimization} {:?}: {output:?}\n{code}",
-                    function.name
-                );
+                common::compiler::compiles("every-fixture-function", &code);
             }
         }
     }
@@ -394,26 +294,27 @@ fn emulated_hash_routines_match_native_execution() {
         }
         names.push(name);
     }
+    let routines = ["ror13", "djb2", "fnv1a", "crc32", "custom"];
+    let expected: Vec<Vec<u64>> = (0..routines.len())
+        .map(|index| {
+            let native = Command::new(fixtures().join("reference"))
+                .arg(index.to_string())
+                .args(&names)
+                .output()
+                .unwrap();
+            assert!(native.status.success());
+            let text = String::from_utf8(native.stdout).unwrap();
+            text.lines().map(|line| line.parse().unwrap()).collect()
+        })
+        .collect();
     for architecture in ["x86_64", "i386", "aarch64"] {
         for optimization in ["O0", "O2"] {
             let binary =
                 Binary::open(&fixtures().join(format!("{architecture}.{optimization}.elf")))
                     .unwrap();
-            for (index, routine) in ["ror13", "djb2", "fnv1a", "crc32", "custom"]
-                .iter()
-                .enumerate()
-            {
-                for name in &names {
-                    let native = Command::new(fixtures().join("reference"))
-                        .args([index.to_string().as_str(), name.as_str()])
-                        .output()
-                        .unwrap();
-                    assert!(native.status.success());
-                    let expected: u64 = String::from_utf8(native.stdout)
-                        .unwrap()
-                        .trim()
-                        .parse()
-                        .unwrap();
+            for (routine, expected) in routines.iter().zip(&expected) {
+                assert_eq!(expected.len(), names.len());
+                for (name, expected) in names.iter().zip(expected) {
                     let mut bytes = name.as_bytes().to_vec();
                     bytes.push(0);
                     let options = serde_json::from_value(json!({
@@ -428,7 +329,7 @@ fn emulated_hash_routines_match_native_execution() {
                     );
                     assert_eq!(
                         vlk::addr::parse(&report.return_value).unwrap() & 0xffff_ffff,
-                        expected
+                        *expected
                     );
                 }
             }

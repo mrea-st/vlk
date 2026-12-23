@@ -1,6 +1,6 @@
 use super::{Proofs, Value, condition, constant, low, memory_value_resolved, wrapped};
 use std::collections::BTreeMap;
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{FunctionIr, StmtKind};
 
 #[derive(Clone)]
 struct State {
@@ -29,15 +29,15 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
             let target = (pointer_bits, false);
             memory_value_resolved(expr, &state.registers, &state.memory, target, &[])
         };
-        match statement {
-            Stmt::Assign { dest, value, .. } => {
+        match &statement.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 let value = read(value);
                 state.defined = format!("(and {} {})", state.defined, value.defined);
                 state
                     .registers
                     .insert(dest.index, low(&value.term, u32::from(dest.width)));
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
                 let addr = read(addr);
@@ -56,7 +56,7 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
                     );
                 }
             }
-            Stmt::Ret { value, .. } => {
+            StmtKind::Ret { value, .. } => {
                 let mut value = read(value);
                 value.defined = format!("(and {} {})", state.defined, value.defined);
                 return Returned {
@@ -64,11 +64,10 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
                     memory: state.memory,
                 };
             }
-            Stmt::Br {
-                target: Some(address),
-                ..
+            StmtKind::Br {
+                target: address, ..
             } => return execute(ir, target(*address), state, path),
-            Stmt::Brif {
+            StmtKind::Brif {
                 cond,
                 lhs,
                 rhs,
@@ -97,7 +96,7 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
                     memory: format!("(ite {test} {} {})", then.memory, els.memory),
                 };
             }
-            Stmt::Switch {
+            StmtKind::Switch {
                 index,
                 cases,
                 default,
@@ -128,7 +127,7 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
                 }
                 return result;
             }
-            Stmt::Trap { .. } => {
+            StmtKind::Trap => {
                 return Returned {
                     value: Value {
                         term: constant(0),

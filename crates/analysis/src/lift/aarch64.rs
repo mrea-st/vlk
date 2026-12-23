@@ -4,29 +4,27 @@ mod float;
 mod integer;
 mod lanes;
 mod memory;
-mod simd;
+mod moves;
 mod structures;
 mod system;
 mod vector;
 
 use super::lanes::{
-    absolute_difference, complement, lane_shift, lanewise, narrowed, replicate, replicated,
-    reverse_lanes, rounding_shift, window,
+    absolute_difference, complement, lane_shift, lanewise, looked_up, narrowed, replicate,
+    replicated, reverse_lanes, rounding_shift, window,
 };
-pub(super) use atomic::recover_atomic_loops;
-use float::{lift_float, lift_vector_float};
+pub(super) use atomic::ordering;
 use integer::{
-    destination, extend_shift, immediate, lift_alu, lift_bic, lift_bitfield, lift_bitfield_insert,
-    lift_conditional_compare, lift_count, lift_cs_family, lift_csel, lift_extract, lift_inverted,
-    lift_long_multiply, lift_madd, lift_mov, lift_movk, lift_msub, lift_mul_high, lift_reverse,
-    lift_variable_shift, lift_with_carry, mask_bits, register_width,
+    Factors, destination, extend_shift, immediate, lift_alu, lift_bitfield, lift_bitfield_insert,
+    lift_conditional_compare, lift_conditional_select, lift_count, lift_extract, lift_mov,
+    lift_movk, lift_mul_high, lift_multiply, lift_reverse, lift_variable_shift, lift_with_carry,
+    register_width,
 };
 use lanes::{
-    by_halves, doubling_mul_high, halves, immediate_lane, lane, lane_value, shift_count, simd,
+    Vector, by_halves, doubling_mul_high, element_bits, immediate_lane, lane, lane_value, simd,
     source_halves, unzip, vector, widened, write_narrow,
 };
 use memory::{lift_load, lift_pair, lift_store};
-use vector::lift_vector;
 
 use yaxpeax_arch::{Decoder, ReaderBuilder};
 use yaxpeax_arm::armv8::a64::{self, Instruction, Operand, SizeCode};
@@ -35,7 +33,7 @@ use super::calls::bare;
 use super::flags::{Flags, Test};
 use super::{Decoded, Machine, Write, flags, reverse_bytes, rotate};
 use vlk_arch::arch::aarch64::LR;
-use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, RegRef, Rounding, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, RegRef, Rounding, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Precision};
 
 #[derive(Clone, Copy)]
@@ -62,14 +60,9 @@ pub(super) enum FlagUpdate {
     Preserve,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Signedness {
-    Signed,
-    Unsigned,
-}
-
 pub(super) struct Lifter<'a> {
     out: super::Emitter,
+    program: &'a vlk_program::program::Program,
     image: &'a vlk_loader::loader::Image,
     /// The convention of a call through a register: the procedure call
     /// standard's in Go's assembly, which calls C code such as the vDSO
@@ -78,14 +71,16 @@ pub(super) struct Lifter<'a> {
 }
 
 impl<'a> Lifter<'a> {
-    pub(super) fn new(image: &'a vlk_loader::loader::Image, addr: u64) -> Self {
-        let indirect = if crate::lift::convention_of(image, addr).go_assembly() {
-            vlk_types::types::Convention::Aapcs64
+    pub(super) fn new(program: &'a vlk_program::program::Program, addr: u64) -> Self {
+        let image = program.image();
+        let indirect = if crate::lift::convention_of(program, addr).go_assembly() {
+            vlk_types::types::Convention::of(image.isa, image.format, false)
         } else {
             crate::lift::language_convention(image, addr)
         };
         Self {
             out: super::Emitter::default(),
+            program,
             image,
             indirect,
         }
@@ -144,11 +139,9 @@ impl<'a> Lifter<'a> {
 
     /// A write of a vector's halves; a 64-bit vector clears the high half.
     /// The high half is held first when it reads the low one it replaces.
-    fn write_vector(&mut self, (slot, full, _): (u16, bool, u8), low: Expr, high: Expr) {
+    fn write_vector(&mut self, Vector { slot, full, .. }: Vector, low: Expr, high: Expr) {
         let high = if full {
-            let mut read = rustc_hash::FxHashSet::default();
-            vlk_ir::ir::visit::collect_reads(&high, &mut read);
-            if read.contains(&slot) {
+            if vlk_ir::ir::visit::count_register(&high, slot) != 0 {
                 self.hold(high)
             } else {
                 high
@@ -160,28 +153,13 @@ impl<'a> Lifter<'a> {
     }
 
     fn simd_store(&mut self, slot: u16, bits: u16, address: &Expr) {
-        self.out.preserve(Write::Memory);
         if bits == 128 {
             let high = Expr::bin(BinOp::Add, address.clone(), Expr::constant(8));
-            self.out.stmts.push(Stmt::Store {
-                addr: address.clone(),
-                value: Expr::reg(slot, 64),
-                width: 8,
-                at: None,
-            });
-            self.out.stmts.push(Stmt::Store {
-                addr: high,
-                value: Expr::reg(slot + 1, 64),
-                width: 8,
-                at: None,
-            });
+            self.out.store(address.clone(), Expr::reg(slot, 64), 8);
+            self.out.store(high, Expr::reg(slot + 1, 64), 8);
         } else {
-            self.out.stmts.push(Stmt::Store {
-                addr: address.clone(),
-                value: self.read_simd(slot, bits),
-                width: (bits / 8) as u8,
-                at: None,
-            });
+            let value = self.read_simd(slot, bits);
+            self.out.store(address.clone(), value, (bits / 8) as u8);
         }
     }
 
@@ -190,6 +168,29 @@ impl<'a> Lifter<'a> {
         match Cond::from_code(code) {
             Some(cond) => self.test(cond),
             None => Test::Always,
+        }
+    }
+
+    /// The condition a conditional compare runs under, read from the flags it
+    /// replaces. The operands of the new flags may take the registers that
+    /// keep those of the old ones, so a condition on these is held apart.
+    fn earlier_condition(&mut self, operand: Operand) -> Test {
+        let earlier = match operand {
+            Operand::ConditionCode(code) => self.test_code(code),
+            _ => Test::Unknown,
+        };
+        self.out.set_flags(None);
+        let kept = |expr: &Expr| {
+            vlk_ir::ir::FLAG_OPERANDS
+                .iter()
+                .any(|&index| vlk_ir::ir::visit::reads_register(expr, index))
+        };
+        match earlier {
+            Test::Compare(cond, lhs, rhs) if kept(&lhs) || kept(&rhs) => {
+                let value = self.hold(Expr::truth(cond, lhs, rhs));
+                Test::Compare(Cond::Ne, value, Expr::constant(0))
+            }
+            other => other,
         }
     }
 
@@ -221,14 +222,23 @@ impl<'a> Lifter<'a> {
         } else {
             value
         };
-        self.out.stmts.push(Stmt::Assign {
-            dest: RegRef {
+        self.out.stmts.push(Stmt::assign(
+            RegRef {
                 index: dest.index,
                 width: 64,
             },
             value,
-            at: None,
-        });
+        ));
+    }
+
+    /// Writes a general register, or nothing for the zero register; none for an
+    /// operand that is no such register.
+    fn put(&mut self, operand: Operand, value: Expr) -> Option<()> {
+        register_width(operand)?;
+        if let Some(dest) = destination(operand) {
+            self.assign(dest, value);
+        }
+        Some(())
     }
 
     fn operand(&self, operand: Operand, width: u8) -> Option<Expr> {
@@ -255,7 +265,7 @@ impl<'a> Lifter<'a> {
                 } else {
                     Self::read_reg(index, source)
                 };
-                let extended = extend_shift(style, amount as u64, value, size)?;
+                let extended = extend_shift(style, amount as u64, value, size);
                 // A sign-extended source of a 32-bit operation keeps its low half.
                 let signed = matches!(
                     style,
@@ -271,12 +281,8 @@ impl<'a> Lifter<'a> {
                 })
             }
             Operand::PCOffset(offset) => Some(Expr::constant(offset as u64)),
-            Operand::Nothing => None,
             // A vector operand, which the scalar handlers cannot express.
-            _ => {
-                self.out.incomplete.set(true);
-                None
-            }
+            _ => None,
         }
     }
 }
@@ -355,84 +361,23 @@ fn relative_target(operand: Operand, pc: u64) -> Option<u64> {
     }
 }
 
-fn lift_conditional_branch(lifter: &mut Lifter, operands: [Operand; 4], code: u8, pc: u64) -> bool {
-    let Some(target) = lifter.target_of(operands[0], pc) else {
-        lifter
-            .out
-            .stmts
-            .push(Stmt::unsupported("branch target".to_owned()));
-        return true;
-    };
-    let test = lifter.test_code(code);
-    // Only a condition the flags here leave open names itself in the branch.
-    let cond = Cond::from_code(code).unwrap_or(Cond::Eq);
-    lifter.out.stmts.extend(test.branch(cond, target));
-    true
-}
-
-fn lift_compare_branch(
-    lifter: &mut Lifter,
-    operands: [Operand; 4],
-    pc: u64,
-    non_zero: bool,
-) -> bool {
-    // `cbz w0` tests only the low half.
-    let width = destination(operands[0]).map_or(64, |register| register.width);
-    let Some(value) = lifter.operand(operands[0], width) else {
-        return true;
-    };
-    let Some(target) = relative_target(operands[1], pc) else {
-        return true;
-    };
-    lifter.out.stmts.push(Stmt::Brif {
-        cond: if non_zero { Cond::Ne } else { Cond::Eq },
-        lhs: value,
-        rhs: Expr::constant(0),
-        target,
+/// A branch to `target` where `value` is, or is not, zero.
+fn branch_on_zero(lifter: &mut Lifter, value: Expr, target: u64, non_zero: bool) {
+    lifter.out.stmts.push(Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: if non_zero { Cond::Ne } else { Cond::Eq },
+            lhs: value,
+            rhs: Expr::constant(0),
+            target,
+        },
     });
-    true
 }
 
-fn lift_test_branch(lifter: &mut Lifter, operands: [Operand; 4], pc: u64, non_zero: bool) -> bool {
-    let Some(value) = lifter.operand(operands[0], 64) else {
-        return true;
-    };
-    let Some(bit) = immediate(operands[1]) else {
-        return true;
-    };
-    let Some(target) = relative_target(operands[2], pc) else {
-        return true;
-    };
-    let masked = Expr::bin(BinOp::And, value, Expr::constant(1u64 << (bit & 63)));
-    lifter.out.stmts.push(Stmt::Brif {
-        cond: if non_zero { Cond::Ne } else { Cond::Eq },
-        lhs: masked,
-        rhs: Expr::constant(0),
-        target,
-        at: None,
-    });
-    true
-}
-
-fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> bool {
-    if atomic::lift(lifter, instruction)
-        || exclusive::lift(lifter, instruction)
-        || structures::lift(lifter, instruction)
-        || simd::lift(lifter, instruction)
-        || system::lift(lifter, instruction)
-    {
-        return false;
-    }
-    use a64::Opcode as O;
-    let operands = instruction.operands;
-    if lift_float(lifter, instruction).is_some()
-        || lift_vector(lifter, instruction).is_some()
-        || lift_vector_float(lifter, instruction).is_some()
-    {
-        return false;
-    }
-    let vector_operand = instruction.operands.iter().any(|operand| {
+/// Whether an instruction names a vector register, whose forms of `add` and others
+/// share their opcode with those of general registers.
+fn names_vector(instruction: &Instruction) -> bool {
+    instruction.operands.iter().any(|operand| {
         matches!(
             operand,
             Operand::SIMDRegister(..)
@@ -442,212 +387,190 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
                 | Operand::SIMDRegisterGroup(..)
                 | Operand::SIMDRegisterGroupLane(..)
         )
-    });
-    if vector_operand
+    })
+}
+
+/// Appends the instruction's statements and tells whether it ends the block; none for
+/// one that is not lifted.
+fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> Option<bool> {
+    use FlagUpdate::{Preserve, Set};
+    use a64::Opcode as O;
+    let operands = instruction.operands;
+    if let Some(form) = atomic::atomic(instruction.opcode) {
+        return atomic::lift(lifter, instruction, form).map(|()| false);
+    }
+    if let Some(form) = exclusive::exclusive(instruction.opcode) {
+        return exclusive::lift(lifter, instruction, form).map(|()| false);
+    }
+    if let Some(form) = structures::structures(instruction.opcode) {
+        return structures::lift(lifter, instruction, form).map(|()| false);
+    }
+    if names_vector(instruction)
         && !matches!(
             instruction.opcode,
             O::LDR | O::LDUR | O::STR | O::STUR | O::LDP | O::STP | O::LDNP | O::STNP
         )
     {
-        lifter.out.stmts.push(Stmt::unsupported(format!(
-            "{:?} at 0x{pc:x}",
-            instruction.opcode
-        )));
-        return false;
+        return moves::lift_move(lifter, instruction)
+            .or_else(|| float::lift_float(lifter, instruction))
+            .or_else(|| vector::lift_vector(lifter, instruction))
+            .map(|()| false);
     }
 
     match instruction.opcode {
-        O::ADD => lift_alu(lifter, operands, BinOp::Add, false),
-        O::ADDS => lift_alu(lifter, operands, BinOp::Add, true),
-        O::SUB => lift_alu(lifter, operands, BinOp::Sub, false),
-        O::SUBS => lift_alu(lifter, operands, BinOp::Sub, true),
-        O::AND => lift_alu(lifter, operands, BinOp::And, false),
-        O::ANDS => lift_alu(lifter, operands, BinOp::And, true),
-        O::ORR => lift_alu(lifter, operands, BinOp::Or, false),
-        O::EOR => lift_alu(lifter, operands, BinOp::Xor, false),
-        O::BIC => lift_bic(lifter, operands, false),
-        O::BICS => lift_bic(lifter, operands, true),
-        O::MUL => lift_madd(lifter, operands, false),
-        O::UMULH => lift_mul_high(lifter, operands, false),
-        O::SMULH => lift_mul_high(lifter, operands, true),
-        O::MADD => lift_madd(lifter, operands, true),
-        O::CSEL => lift_csel(lifter, operands),
-        O::CSINC | O::CSINV | O::CSNEG => lift_cs_family(lifter, operands, instruction.opcode),
-        O::MSUB => lift_msub(lifter, operands),
-        O::UMADDL => {
-            lift_long_multiply(
-                lifter,
-                operands,
-                Signedness::Unsigned,
-                /* subtract */ false,
-            )
+        O::ADD => lift_alu(lifter, operands, BinOp::Add, false, Preserve)?,
+        O::ADDS => lift_alu(lifter, operands, BinOp::Add, false, Set)?,
+        O::SUB => lift_alu(lifter, operands, BinOp::Sub, false, Preserve)?,
+        O::SUBS => lift_alu(lifter, operands, BinOp::Sub, false, Set)?,
+        O::AND => lift_alu(lifter, operands, BinOp::And, false, Preserve)?,
+        O::ANDS => lift_alu(lifter, operands, BinOp::And, false, Set)?,
+        O::ORR => lift_alu(lifter, operands, BinOp::Or, false, Preserve)?,
+        O::EOR => lift_alu(lifter, operands, BinOp::Xor, false, Preserve)?,
+        O::BIC => lift_alu(lifter, operands, BinOp::And, true, Preserve)?,
+        O::BICS => lift_alu(lifter, operands, BinOp::And, true, Set)?,
+        O::ORN => lift_alu(lifter, operands, BinOp::Or, true, Preserve)?,
+        O::EON => lift_alu(lifter, operands, BinOp::Xor, true, Preserve)?,
+        O::SDIV => lift_alu(lifter, operands, BinOp::DivS, false, Preserve)?,
+        O::UDIV => lift_alu(lifter, operands, BinOp::DivU, false, Preserve)?,
+        O::UMULH => lift_mul_high(lifter, operands, BinOp::MulHigh)?,
+        O::SMULH => lift_mul_high(lifter, operands, BinOp::MulHighS)?,
+        O::MADD => lift_multiply(lifter, operands, Factors::Whole, false)?,
+        O::MSUB => lift_multiply(lifter, operands, Factors::Whole, true)?,
+        O::UMADDL => lift_multiply(lifter, operands, Factors::Unsigned, false)?,
+        O::UMSUBL => lift_multiply(lifter, operands, Factors::Unsigned, true)?,
+        O::SMADDL => lift_multiply(lifter, operands, Factors::Signed, false)?,
+        O::SMSUBL => lift_multiply(lifter, operands, Factors::Signed, true)?,
+        O::CSEL | O::CSINC | O::CSINV | O::CSNEG => {
+            lift_conditional_select(lifter, operands, instruction.opcode)?
         }
-        O::SMADDL => lift_long_multiply(
-            lifter,
-            operands,
-            Signedness::Signed,
-            /* subtract */ false,
-        ),
-        O::UMSUBL => {
-            lift_long_multiply(
-                lifter,
-                operands,
-                Signedness::Unsigned,
-                /* subtract */ true,
-            )
-        }
-        O::SMSUBL => lift_long_multiply(
-            lifter,
-            operands,
-            Signedness::Signed,
-            /* subtract */ true,
-        ),
-        O::CCMP => lift_conditional_compare(lifter, operands, false),
-        O::CCMN => lift_conditional_compare(lifter, operands, true),
-        O::ADC => lift_with_carry(
-            lifter,
-            operands,
-            /* subtract */ false,
-            FlagUpdate::Preserve,
-        ),
-        O::ADCS => lift_with_carry(lifter, operands, /* subtract */ false, FlagUpdate::Set),
-        O::SBC => lift_with_carry(
-            lifter,
-            operands,
-            /* subtract */ true,
-            FlagUpdate::Preserve,
-        ),
-        O::SBCS => lift_with_carry(lifter, operands, /* subtract */ true, FlagUpdate::Set),
-        O::BFM => lift_bitfield_insert(lifter, operands),
-        O::MOVZ => lift_mov(lifter, operands, false),
-        O::MOVN => lift_mov(lifter, operands, true),
-        O::MOVK => lift_movk(lifter, operands),
-        O::UBFM => lift_bitfield(lifter, operands, false),
-        O::SBFM => lift_bitfield(lifter, operands, true),
-        O::LSLV => lift_variable_shift(lifter, operands, a64::ShiftStyle::LSL),
-        O::LSRV => lift_variable_shift(lifter, operands, a64::ShiftStyle::LSR),
-        O::ASRV => lift_variable_shift(lifter, operands, a64::ShiftStyle::ASR),
-        O::RORV => lift_variable_shift(lifter, operands, a64::ShiftStyle::ROR),
-        O::EXTR => lift_extract(lifter, operands),
-        O::ORN => lift_inverted(lifter, operands, BinOp::Or),
-        O::EON => lift_inverted(lifter, operands, BinOp::Xor),
-        O::REV => lift_reverse(lifter, operands, None),
-        O::CLZ | O::CLS | O::RBIT => lift_count(lifter, operands, instruction.opcode),
-        O::REV16 => lift_reverse(lifter, operands, Some(2)),
-        O::REV32 => lift_reverse(lifter, operands, Some(4)),
-        O::LDR | O::LDRAA | O::LDRAB => lift_load(lifter, operands, O::LDR, pc),
-        O::LDRB => lift_load(lifter, operands, O::LDRB, pc),
-        O::LDRH => lift_load(lifter, operands, O::LDRH, pc),
-        O::LDRSB => lift_load(lifter, operands, O::LDRSB, pc),
-        O::LDRSH => lift_load(lifter, operands, O::LDRSH, pc),
-        O::LDRSW => lift_load(lifter, operands, O::LDRSW, pc),
-        O::STR => lift_store(lifter, operands, O::STR),
-        O::STRB => lift_store(lifter, operands, O::STRB),
-        O::STRH => lift_store(lifter, operands, O::STRH),
-        O::LDUR => lift_load(lifter, operands, O::LDR, pc),
-        O::LDURB => lift_load(lifter, operands, O::LDRB, pc),
-        O::LDURH => lift_load(lifter, operands, O::LDRH, pc),
-        O::LDURSB => lift_load(lifter, operands, O::LDRSB, pc),
-        O::LDURSH => lift_load(lifter, operands, O::LDRSH, pc),
-        O::LDURSW => lift_load(lifter, operands, O::LDRSW, pc),
-        O::STUR => lift_store(lifter, operands, O::STR),
-        O::STURB => lift_store(lifter, operands, O::STRB),
-        O::STURH => lift_store(lifter, operands, O::STRH),
-        O::SDIV => lift_alu(lifter, operands, BinOp::DivS, false),
-        O::UDIV => lift_alu(lifter, operands, BinOp::DivU, false),
-        O::LDP | O::LDNP => lift_pair(
-            lifter,
-            operands,
-            MemoryAccess::Load,
-            /* signed */ false,
-        ),
-        O::LDPSW => lift_pair(lifter, operands, MemoryAccess::Load, /* signed */ true),
-        O::STP | O::STNP => lift_pair(
-            lifter,
-            operands,
-            MemoryAccess::Store,
-            /* signed */ false,
-        ),
+        O::CCMP => lift_conditional_compare(lifter, operands, false)?,
+        O::CCMN => lift_conditional_compare(lifter, operands, true)?,
+        O::ADC => lift_with_carry(lifter, operands, false, Preserve)?,
+        O::ADCS => lift_with_carry(lifter, operands, false, Set)?,
+        O::SBC => lift_with_carry(lifter, operands, true, Preserve)?,
+        O::SBCS => lift_with_carry(lifter, operands, true, Set)?,
+        O::BFM => lift_bitfield_insert(lifter, operands)?,
+        O::UBFM => lift_bitfield(lifter, operands, false)?,
+        O::SBFM => lift_bitfield(lifter, operands, true)?,
+        O::MOVZ => lift_mov(lifter, operands, false)?,
+        O::MOVN => lift_mov(lifter, operands, true)?,
+        O::MOVK => lift_movk(lifter, operands)?,
+        O::LSLV => lift_variable_shift(lifter, operands, Some(BinOp::Shl))?,
+        O::LSRV => lift_variable_shift(lifter, operands, Some(BinOp::Shr))?,
+        O::ASRV => lift_variable_shift(lifter, operands, Some(BinOp::Sar))?,
+        O::RORV => lift_variable_shift(lifter, operands, None)?,
+        O::EXTR => lift_extract(lifter, operands)?,
+        O::REV => lift_reverse(lifter, operands, None)?,
+        O::REV16 => lift_reverse(lifter, operands, Some(2))?,
+        O::REV32 => lift_reverse(lifter, operands, Some(4))?,
+        O::CLZ | O::CLS | O::RBIT => lift_count(lifter, operands, instruction.opcode)?,
+        O::LDR | O::LDUR | O::LDRAA | O::LDRAB => lift_load(lifter, operands, None, false, pc)?,
+        O::LDRB | O::LDURB => lift_load(lifter, operands, Some(1), false, pc)?,
+        O::LDRH | O::LDURH => lift_load(lifter, operands, Some(2), false, pc)?,
+        O::LDRSB | O::LDURSB => lift_load(lifter, operands, Some(1), true, pc)?,
+        O::LDRSH | O::LDURSH => lift_load(lifter, operands, Some(2), true, pc)?,
+        O::LDRSW | O::LDURSW => lift_load(lifter, operands, Some(4), true, pc)?,
+        O::STR | O::STUR => lift_store(lifter, operands, None)?,
+        O::STRB | O::STURB => lift_store(lifter, operands, Some(1))?,
+        O::STRH | O::STURH => lift_store(lifter, operands, Some(2))?,
+        O::LDP | O::LDNP => lift_pair(lifter, operands, MemoryAccess::Load, None)?,
+        O::LDPSW => lift_pair(lifter, operands, MemoryAccess::Load, Some(4))?,
+        O::STP | O::STNP => lift_pair(lifter, operands, MemoryAccess::Store, None)?,
         O::B => {
-            let target = lifter.target_of(operands[0], pc);
+            let target = lifter.target_of(operands[0], pc)?;
             // In an object a branch to itself is an unresolved reference to another
             // function, so a tail call; in a linked image it is an endless loop.
-            if target == Some(pc) && lifter.image.relocatable {
+            if target == pc && lifter.image.relocatable {
                 lifter.out.stmts.extend([
-                    bare(CallKind::Tail, lifter.image, None),
-                    Stmt::Ret {
-                        value: Expr::reg(vlk_arch::arch::RETURN, 64),
-                        at: None,
-                    },
+                    bare(CallKind::Tail, lifter.program, None),
+                    Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64)),
                 ]);
-                return true;
+                return Some(true);
             }
             // Whether a branch out of the function is a tail call is
             // decided once its blocks are known.
-            lifter.out.stmts.push(Stmt::Br { target, at: None });
-            return true;
+            lifter.out.stmts.push(Stmt::branch(target));
+            return Some(true);
         }
-        O::Bcc(code) => return lift_conditional_branch(lifter, operands, code, pc),
-        O::CBZ => return lift_compare_branch(lifter, operands, pc, false),
-        O::CBNZ => return lift_compare_branch(lifter, operands, pc, true),
-        O::TBZ => return lift_test_branch(lifter, operands, pc, false),
-        O::TBNZ => return lift_test_branch(lifter, operands, pc, true),
+        O::Bcc(code) => {
+            let target = lifter.target_of(operands[0], pc)?;
+            let test = lifter.test_code(code);
+            // Only a condition the flags here leave open names itself in the branch.
+            let cond = Cond::from_code(code).unwrap_or(Cond::Eq);
+            lifter.out.stmts.extend(test.branch(cond, target));
+            return Some(true);
+        }
+        O::CBZ | O::CBNZ => {
+            // `cbz w0` tests only the low half.
+            let value = lifter.operand(operands[0], register_width(operands[0])?)?;
+            let target = relative_target(operands[1], pc)?;
+            branch_on_zero(lifter, value, target, instruction.opcode == O::CBNZ);
+            return Some(true);
+        }
+        O::TBZ | O::TBNZ => {
+            let bit = Expr::constant(1 << (immediate(operands[1])? & 63));
+            let value = Expr::bin(BinOp::And, lifter.operand(operands[0], 64)?, bit);
+            let target = relative_target(operands[2], pc)?;
+            branch_on_zero(lifter, value, target, instruction.opcode == O::TBNZ);
+            return Some(true);
+        }
         O::BR | O::BRAA | O::BRAAZ | O::BRAB | O::BRABZ => {
-            if let Some(target) = lifter.operand(operands[0], 64) {
-                lifter.out.stmts.push(Stmt::BrIndirect { target, at: None });
-            }
-            return true;
+            let target = lifter.operand(operands[0], 64)?;
+            lifter.out.stmts.push(Stmt::jump(target));
+            return Some(true);
         }
         O::BLR | O::BLRAA | O::BLRAAZ | O::BLRAB | O::BLRABZ => {
+            let mut through = lifter.operand(operands[0], 64)?;
             // A call leaves the flags undefined.
             lifter.out.flags.pending = None;
-            if let Some(through) = lifter.operand(operands[0], 64) {
-                // `blr x30` jumps to the address x30 held before the link.
-                let through = if matches!(through, Expr::Reg { index: LR, .. }) {
-                    lifter.hold(through)
-                } else {
-                    through
-                };
-                link(lifter, pc);
-                lifter.out.stmts.push(super::call_through_as(
-                    CallKind::Invoke,
-                    lifter.image,
-                    through,
-                    lifter.indirect,
-                ));
+            // `blr x30` jumps to the address x30 held before the link.
+            if matches!(through, Expr::Reg { index: LR, .. }) {
+                through = lifter.hold(through);
             }
+            link(lifter, pc);
+            lifter.out.stmts.push(super::call_through_as(
+                CallKind::Invoke,
+                lifter.image,
+                through,
+                lifter.indirect,
+            ));
         }
         O::BL => {
             let target = lifter.target_of(operands[0], pc);
             // An outlined sequence runs as part of its caller: it reads and
             // leaves flags and registers no call would.
             if let Some(body) = target.and_then(|target| {
+                let named = named_outlined(lifter.image, target);
+                if !named && !flags_read_from(lifter.image, pc + 4) {
+                    return None;
+                }
                 let body = returning_body(lifter.image, target)?;
-                let wanted = named_outlined(lifter.image, target)
-                    || body.iter().any(|step| sets_flags(step.instruction.opcode))
-                        && flags_read_from(lifter.image, pc + 4);
-                wanted.then_some(body)
+                (named || body.iter().any(|step| sets_flags(step.instruction.opcode)))
+                    .then_some(body)
             }) {
                 link(lifter, pc);
                 for step in &body {
                     Machine::step(lifter, &step.instruction, step.pc);
                 }
-                return false;
+                return Some(false);
             }
             lifter.out.flags.pending = None;
             link(lifter, pc);
             lifter
                 .out
                 .stmts
-                .push(bare(CallKind::Invoke, lifter.image, target));
+                .push(bare(CallKind::Invoke, lifter.program, target));
         }
         O::BRK | O::UDF => {
-            lifter.out.stmts.push(Stmt::Trap { at: None });
-            return true;
+            lifter.out.stmts.push(Stmt::trap());
+            return Some(true);
         }
         O::ERET | O::ERETAA | O::ERETAB => {
-            lifter.out.stmts.push(Stmt::ExceptionReturn { at: None });
-            return true;
+            lifter.out.stmts.push(Stmt {
+                at: None,
+                kind: StmtKind::ExceptionReturn,
+            });
+            return Some(true);
         }
         O::RET
         | O::RETAA
@@ -657,23 +580,20 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
         | O::RETAASPPCR
         | O::RETABSPPCR => {
             let value = Lifter::read_reg(0, 64);
-            lifter.out.stmts.push(Stmt::Ret { value, at: None });
-            return true;
+            lifter.out.stmts.push(Stmt::ret(value));
+            return Some(true);
         }
-        O::ADRP => {
-            if let (Some(dest), Operand::PCOffset(offset)) = (destination(operands[0]), operands[1])
-            {
-                let page = pc & !0xfff;
-                let value = Expr::constant(page.wrapping_add(offset as u64));
-                lifter.assign(dest, value);
-            }
-        }
-        O::ADR => {
-            if let (Some(dest), Operand::PCOffset(offset)) = (destination(operands[0]), operands[1])
-            {
-                let value = Expr::constant(pc.wrapping_add(offset as u64));
-                lifter.assign(dest, value);
-            }
+        O::ADRP | O::ADR => {
+            let Operand::PCOffset(offset) = operands[1] else {
+                return None;
+            };
+            let base = if instruction.opcode == O::ADRP {
+                pc & !0xfff
+            } else {
+                pc
+            };
+            let address = base.wrapping_add_signed(offset);
+            lifter.put(operands[0], Expr::constant(address))?;
         }
         // Pointers carry no authentication codes in this model, so signing,
         // authenticating and stripping keep their values.
@@ -722,6 +642,8 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
         | O::XPACD
         | O::XPACLRI
         | O::HINT => {}
+        // The next exclusive store follows an exclusive load of its own.
+        O::CLREX => {}
         O::CRC32B
         | O::CRC32H
         | O::CRC32W
@@ -740,50 +662,24 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
                 O::CRC32CW => (true, 32),
                 _ => (true, 64),
             };
-            if let (Some(dest), Some(crc), Some(data)) = (
-                destination(operands[0]),
-                lifter.operand(operands[1], 32),
-                lifter.operand(operands[2], bits.max(32)),
-            ) {
-                let value = Expr::apply(Operation::Crc32 { castagnoli, bits }, vec![crc, data]);
-                lifter.assign(dest, value);
-            }
+            let crc = lifter.operand(operands[1], 32)?;
+            let data = lifter.operand(operands[2], bits.max(32))?;
+            let op = Operation::Crc32 { castagnoli, bits };
+            lifter.put(operands[0], Expr::apply(op, vec![crc, data]))?;
         }
-        O::SVC
-            if matches!(
-                operands[0],
-                Operand::Immediate(0) | Operand::Imm16(0) | Operand::Imm64(0)
-            ) =>
-        {
-            lifter.out.stmts.push(Stmt::Call {
-                kind: CallKind::Syscall,
-                target: None,
-                through: None,
-                convention: vlk_types::types::Convention::SyscallArm,
-                args: None,
-                // The kernel reads no floating-point register.
-                floats_named: true,
-                clobbers: None,
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    vlk_types::types::Convention::SyscallArm,
-                    vlk_base::target::Isa::AArch64,
-                    None,
-                ),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            })
+        // The kernel does not look at the immediate. Darwin takes the number in another
+        // register, which no convention here names.
+        O::SVC if lifter.image.format != vlk_base::target::Format::MachO => {
+            let call = super::calls::syscall(
+                vlk_types::types::Convention::SyscallArm,
+                lifter.image.isa,
+                None,
+            );
+            lifter.out.stmts.push(call);
         }
-        other => {
-            lifter
-                .out
-                .stmts
-                .push(Stmt::unsupported(format!("{other:?} at 0x{pc:x}")));
-        }
+        _ => system::lift(lifter, instruction)?,
     }
-    false
+    Some(false)
 }
 
 const OUTLINED_LIMIT: u64 = 32;
@@ -1040,11 +936,12 @@ impl Machine for Lifter<'_> {
     }
 
     fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {
-        lift_instruction(self, instruction, pc)
-    }
-
-    fn name(&self, instruction: &Instruction) -> String {
-        format!("{:?}", instruction.opcode)
+        let from = self.out.stmts.len();
+        lift_instruction(self, instruction, pc).unwrap_or_else(|| {
+            let note = format!("{:?} at 0x{pc:x}", instruction.opcode);
+            self.out.give_up(from, note);
+            false
+        })
     }
 
     fn written(&mut self, instruction: &Instruction) -> Option<Vec<u16>> {
@@ -1056,10 +953,11 @@ impl Machine for Lifter<'_> {
     }
 
     fn reads_flags(&self, instruction: &Instruction) -> bool {
-        matches!(
-            instruction.opcode,
-            a64::Opcode::CSEL | a64::Opcode::CSINC | a64::Opcode::CSINV | a64::Opcode::CSNEG
-        )
+        uses_flags(instruction.opcode)
+    }
+
+    fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
+        super::exclusive_loops::recover(blocks, ordering, vlk_ir::ir::temporaries::AARCH64_ATOMIC);
     }
 }
 

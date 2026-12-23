@@ -2,19 +2,15 @@ use super::cse;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{
-    BinOp, Block, Cond, Expr, FunctionIr, Operation, RegRef, Rounding, Stmt, TEMP_BASE,
-    VARIABLE_BASE,
+    BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Rounding, Stmt, StmtKind,
+    TEMP_BASE, VARIABLE_BASE,
 };
 use vlk_types::types::{CType, Param, Precision};
 
 const ANSWER: u64 = 0xfedc_ba98_7654_3210;
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn repeated(input: u16, addend: u64) -> Expr {
@@ -37,7 +33,7 @@ fn choose(then: Expr, els: Expr) -> Expr {
 }
 
 fn function(value: Expr) -> FunctionIr {
-    FunctionIr::single_block(Isa::X86_64, vec![Stmt::Ret { value, at: None }])
+    FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)])
 }
 
 fn run(ir: &FunctionIr, registers: &[(u16, u64)]) -> Outcome {
@@ -85,8 +81,8 @@ fn definitions(ir: &FunctionIr) -> Vec<&Expr> {
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { value, .. } => Some(value),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { value, .. } => Some(value),
             _ => None,
         })
         .collect()
@@ -99,18 +95,16 @@ fn cse_preserves_an_existing_temporary_used_in_a_later_block() {
         vec![
             assign(TEMP_BASE, Expr::Const(0xfedc_ba98_7654_3210)),
             assign(2, repeated(7, 1)),
-            Stmt::Br {
-                target: Some(1),
-                at: None,
-            },
+            Stmt::branch(1),
         ],
     );
     ir.blocks.push(Block {
         start: 1,
-        stmts: vec![Stmt::Ret {
-            value: Expr::bin(BinOp::Add, Expr::reg(TEMP_BASE, 64), Expr::reg(2, 64)),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::bin(
+            BinOp::Add,
+            Expr::reg(TEMP_BASE, 64),
+            Expr::reg(2, 64),
+        ))],
     });
     let original = ir.clone();
     cse(&mut ir);
@@ -123,7 +117,9 @@ fn cse_preserves_an_existing_temporary_used_in_a_later_block() {
         ir.blocks[0]
             .stmts
             .iter()
-            .filter(|stmt| { matches!(stmt, Stmt::Assign { dest, .. } if dest.index == TEMP_BASE) })
+            .filter(|stmt| {
+                matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == TEMP_BASE)
+            })
             .count(),
         1
     );
@@ -140,13 +136,7 @@ fn cse_processes_each_original_statement_once() {
     );
     let original = FunctionIr::single_block(
         Isa::X86_64,
-        vec![
-            assign(2, value),
-            Stmt::Ret {
-                value: Expr::reg(2, 64),
-                at: None,
-            },
-        ],
+        vec![assign(2, value), Stmt::ret(Expr::reg(2, 64))],
     );
     let mut changed = original.clone();
     cse(&mut changed);
@@ -175,16 +165,12 @@ fn cse_binds_a_repeated_subtree_once_rather_than_its_parts() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Store {
-                addr: address.clone(),
-                value: Expr::bin(BinOp::Or, load, Expr::Const(1)),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::store(
+                address.clone(),
+                Expr::bin(BinOp::Or, load, Expr::Const(1)),
+                8,
+            ),
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     cse(&mut ir);
@@ -195,25 +181,20 @@ fn cse_binds_a_repeated_subtree_once_rather_than_its_parts() {
 fn cse_repeated_on_the_same_ir_keeps_a_live_generated_temporary() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![
-            assign(2, repeated(7, 1)),
-            Stmt::Ret {
-                value: Expr::reg(2, 64),
-                at: None,
-            },
-        ],
+        vec![assign(2, repeated(7, 1)), Stmt::ret(Expr::reg(2, 64))],
     );
     cse(&mut ir);
     let first_temp = match &ir.blocks[0].stmts[0] {
-        Stmt::Assign { dest, .. } => dest.index,
+        Stmt {
+            kind: StmtKind::Assign { dest, .. },
+            ..
+        } => dest.index,
         other => panic!("missing temporary: {other:?}"),
     };
     assert!((TEMP_BASE..VARIABLE_BASE).contains(&first_temp));
     ir.blocks[0].stmts.insert(1, assign(3, repeated(6, 2)));
-    *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::Ret {
-        value: Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::reg(3, 64)),
-        at: None,
-    };
+    *ir.blocks[0].stmts.last_mut().unwrap() =
+        Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::reg(3, 64)));
     let before = ir.clone();
     cse(&mut ir);
     cse(&mut ir);
@@ -232,7 +213,7 @@ fn cse_repeated_on_the_same_ir_keeps_a_live_generated_temporary() {
             .stmts
             .iter()
             .filter(|stmt| {
-                matches!(stmt, Stmt::Assign { dest, .. } if dest.index == first_temp)
+                matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == first_temp)
             })
             .count(),
         1
@@ -248,10 +229,7 @@ fn cse_retains_defined_expressions_when_temporary_slots_run_out() {
             Isa::X86_64,
             vec![
                 assign(2, Expr::bin(BinOp::Add, left.clone(), right.clone())),
-                Stmt::Ret {
-                    value: Expr::reg(2, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(2, 64)),
             ],
         );
         ir.params = (TEMP_BASE..VARIABLE_BASE)
@@ -273,8 +251,8 @@ fn cse_retains_defined_expressions_when_temporary_slots_run_out() {
         let generated: Vec<_> = ir.blocks[0]
             .stmts
             .iter()
-            .filter_map(|stmt| match stmt {
-                Stmt::Assign { dest, .. } if dest.index >= TEMP_BASE => Some(dest.index),
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Assign { dest, .. } if dest.index >= TEMP_BASE => Some(dest.index),
                 _ => None,
             })
             .collect();
@@ -291,15 +269,15 @@ fn temporary_slots_exclude_all_fixed_roles_and_actual_register_uses() {
         Isa::X86_64,
         vec![
             assign(TEMP_BASE, Expr::reg(TEMP_BASE + 1, 64)),
-            Stmt::Unsupported {
+            Stmt {
                 at: None,
-                text: String::new(),
-                writes: Some(vec![TEMP_BASE + 2]),
+                kind: StmtKind::Unsupported {
+                    wants_flags: false,
+                    text: String::new(),
+                    writes: Some(vec![TEMP_BASE + 2]),
+                },
             },
-            Stmt::Ret {
-                value: Expr::reg(TEMP_BASE + 3, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(TEMP_BASE + 3, 64)),
         ],
     );
     ir.blocks.push(Block {
@@ -335,21 +313,15 @@ fn cse_skips_fixed_slots_when_one_statement_needs_many_bindings() {
     });
     let original = FunctionIr::single_block(
         Isa::X86_64,
-        vec![
-            assign(2, value),
-            Stmt::Ret {
-                value: Expr::reg(2, 64),
-                at: None,
-            },
-        ],
+        vec![assign(2, value), Stmt::ret(Expr::reg(2, 64))],
     );
     let mut changed = original.clone();
     cse(&mut changed);
     let generated: Vec<_> = changed.blocks[0]
         .stmts
         .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, .. } if dest.index >= TEMP_BASE => Some(dest.index),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, .. } if dest.index >= TEMP_BASE => Some(dest.index),
             _ => None,
         })
         .collect();
@@ -629,8 +601,8 @@ fn cse_binds_values_at_the_width_their_uses_read() {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match stmt {
-                Stmt::Assign { dest, .. } => Some(dest.width),
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Assign { dest, .. } => Some(dest.width),
                 _ => None,
             })
             .collect();
@@ -664,26 +636,22 @@ fn temporary_slots_exclude_function_annotations_and_call_registers() {
         size: None,
         elements: vec![temporary_register(7)],
     });
-    ir.blocks[0].stmts.push(Stmt::Call {
-        kind: CallKind::Invoke,
-        target: None,
-        through: Some(Expr::reg(temporary_register(8), 64)),
-        convention: Convention::SysV,
-        args: Some(vec![Expr::reg(temporary_register(9), 64)]),
-        floats_named: true,
-        outputs: vec![CallOutput {
-            register: temporary_register(10),
-            dest: RegRef {
-                index: temporary_register(11),
-                width: 64,
-            },
-        }],
-        clobbers: Some(Default::default()),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    ir.blocks[0].stmts.push(Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            through: Some(Expr::reg(temporary_register(8), 64)),
+            args: Some(vec![Expr::reg(temporary_register(9), 64)]),
+            floats_named: true,
+            outputs: vec![CallOutput {
+                register: temporary_register(10),
+                dest: RegRef {
+                    index: temporary_register(11),
+                    width: 64,
+                },
+            }],
+            clobbers: Some(Default::default()),
+            ..Call::new(CallKind::Invoke, Convention::SysV)
+        }),
     });
     let pool = vlk_ir::ir::visit::unused_temporaries(&ir);
     for register in TEMP_BASE..temporary_register(12) {

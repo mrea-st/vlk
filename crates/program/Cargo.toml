@@ -8,6 +8,7 @@ description = "Whole-program facts of the vlk decompiler"
 
 [dependencies]
 rustc-hash = "2"
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 vlk-base = { version = "0.3.0", path = "../base" }
 vlk-ir = { version = "0.3.0", path = "../ir" }
 vlk-loader = { version = "0.3.0", path = "../loader" }

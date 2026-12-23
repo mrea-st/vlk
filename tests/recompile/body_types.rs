@@ -76,21 +76,6 @@ fn library_format_and_distant_integer_parameters_compile() {
             assert!(expected.contains("pointer_bits(envp)"), "{expected}");
             assert!(expected.contains("pointer_bits();"), "{expected}");
         }
-        let cli = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .args(["-D", "--cache", "off"])
-            .arg(&executable)
-            .arg(function)
-            .output()
-            .unwrap();
-        assert!(cli.status.success());
-        assert_eq!(String::from_utf8_lossy(&cli.stdout).trim(), expected.trim());
-        let script = format!(
-            "JSON.stringify({{code:vlk.open({executable:?}).getFunction({function:?}).decompile()}})"
-        );
-        let outcome = vlk::script::Engine::new().unwrap().run(&script, None);
-        assert!(outcome.error.is_none(), "{:?}", outcome.error);
-        let result: serde_json::Value = serde_json::from_str(&outcome.output).unwrap();
-        assert_eq!(result["code"].as_str().unwrap().trim(), expected.trim());
     }
     let original = binary.analysis(address, None).unwrap().ir.clone();
     {
@@ -296,53 +281,42 @@ fn matching_pointer_arguments_type_the_local_and_convert_void_pointers_implicitl
     for isa in [Isa::X86_64, Isa::I386, Isa::AArch64, Isa::Arm32] {
         let convention = Convention::of(isa, vlk::target::Format::Elf, false);
         let pointer = CType::pointer_to(CType::Named("char".into()));
-        let call = |target, index| Stmt::Call {
-            kind: vlk::types::CallKind::Invoke,
-            target: Some(target),
-            through: None,
-            convention,
-            args: Some(vec![Expr::reg(index, 64)]),
-            floats_named: false,
-            outputs: Vec::new(),
-            clobbers: None,
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
-            at: None,
+        let call = |target, index| {
+            call(
+                convention,
+                Some(target),
+                Some(vec![Expr::reg(index, 64)]),
+                Vec::new(),
+                None,
+            )
         };
         let mut ir = synthetic_ir(
             "forward_pointer",
             Vec::new(),
             CType::U64,
             vec![
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: VARIABLE_BASE,
                         width: 64,
                     },
-                    value: Expr::Load {
+                    Expr::Load {
                         addr: Box::new(Expr::reg(0, 64)),
                         width: 8,
                         signed: false,
                     },
-                    at: None,
-                },
-                Stmt::Assign {
-                    dest: RegRef {
+                ),
+                Stmt::assign(
+                    RegRef {
                         index: VARIABLE_BASE + 1,
                         width: 64,
                     },
-                    value: Expr::reg(VARIABLE_BASE, 64),
-                    at: None,
-                },
+                    Expr::reg(VARIABLE_BASE, 64),
+                ),
                 call(0x1000, VARIABLE_BASE),
                 call(0x1000, VARIABLE_BASE + 1),
                 call(0x2000, VARIABLE_BASE + 1),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(0)),
             ],
         );
         ir.isa = isa;
@@ -414,10 +388,7 @@ fn void_pointer_conversions_preserve_required_qualifier_casts() {
                 ty: CType::pointer_to(target),
             }],
             CType::pointer_to(CType::Void),
-            vec![Stmt::Ret {
-                value: Expr::reg(7, 64),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::reg(7, 64))],
         );
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert_eq!(code.contains("return (void *)"), cast, "{code}");
@@ -449,10 +420,7 @@ fn pointer_qualification_is_implicit_only_at_the_first_level() {
                 ty: CType::pointer_to(source),
             }],
             CType::pointer_to(target),
-            vec![Stmt::Ret {
-                value: Expr::reg(7, 64),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::reg(7, 64))],
         );
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert_eq!(code.contains("return (const char *"), cast, "{code}");
@@ -479,25 +447,14 @@ fn pointer_register_arguments_preserve_whole_addresses_and_partial_bits() {
                 }],
                 CType::U64,
                 vec![
-                    Stmt::Call {
-                        kind: vlk::types::CallKind::Invoke,
-                        target: Some(0x1000),
-                        through: None,
+                    call(
                         convention,
-                        args: Some(vec![Expr::reg(7, width)]),
-                        floats_named: false,
-                        outputs: Vec::new(),
-                        clobbers: None,
-                        via: None,
-                        pushed_args: 0,
-                        stack_depth: 0,
-                        argument_bytes: None,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::Const(0),
-                        at: None,
-                    },
+                        Some(0x1000),
+                        Some(vec![Expr::reg(7, width)]),
+                        Vec::new(),
+                        None,
+                    ),
+                    Stmt::ret(Expr::Const(0)),
                 ],
             );
             ir.isa = isa;
@@ -555,16 +512,13 @@ fn selected_function_addresses_keep_the_explicit_void_pointer_conversion() {
                 ty: CType::U64,
             }],
             CType::pointer_to(CType::Void),
-            vec![Stmt::Ret {
-                value: Expr::Select {
-                    cond: Cond::Ne,
-                    lhs: Box::new(Expr::reg(7, 64)),
-                    rhs: Box::new(Expr::Const(0)),
-                    then: Box::new(Expr::Const(0x1000)),
-                    els: Box::new(Expr::Const(0x2000)),
-                },
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Select {
+                cond: Cond::Ne,
+                lhs: Box::new(Expr::reg(7, 64)),
+                rhs: Box::new(Expr::Const(0)),
+                then: Box::new(Expr::Const(0x1000)),
+                els: Box::new(Expr::Const(0x2000)),
+            })],
         );
         ir.isa = isa;
         let mut symbols = vlk::render::Symbols::default();

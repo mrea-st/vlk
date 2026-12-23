@@ -31,7 +31,7 @@ fn extensions_and_shifts_are_equivalent() {
                     &format!("(bvshl {extended} {})", smt::constant(amount)),
                     u32::from(bits),
                 );
-                let actual = extend_shift(style, amount, x, size).expect("valid extension");
+                let actual = extend_shift(style, amount, x, size);
                 proofs.predicate(
                     format!("extension/{size:?}/{style:?}/{amount}"),
                     &expected,

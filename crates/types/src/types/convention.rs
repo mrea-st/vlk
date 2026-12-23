@@ -5,6 +5,10 @@ use super::Registers;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Convention {
     Aapcs64,
+    /// The standard `AArch64` convention as Apple changed it: arguments on the
+    /// stack take only their own size, unnamed ones always go there, and an
+    /// argument narrower than 32 bits is extended to them.
+    AppleArm64,
     Aapcs32,
     /// The RISC-V convention with 64-bit integers and floats in registers:
     /// integers in a0 to a7 and floats in fa0 to fa7.
@@ -85,8 +89,8 @@ pub enum Convention {
 }
 
 /// The registers that carry a WebAssembly call's arguments and results.
-const TRANSFER: [u16; 32] = {
-    let mut registers = [0; 32];
+const TRANSFER: [u16; vlk_arch::arch::wasm::TRANSFER as usize] = {
+    let mut registers = [0; vlk_arch::arch::wasm::TRANSFER as usize];
     let mut index = 0;
     while index < registers.len() {
         registers[index] = index as u16;
@@ -94,6 +98,9 @@ const TRANSFER: [u16; 32] = {
     }
     registers
 };
+const _: () = assert!(
+    vlk_arch::arch::wasm::SP < Registers::LIMIT && Registers::LIMIT <= vlk_arch::arch::wasm::LOCAL0
+);
 
 /// What a function knows of its stack pointer on entry: it leaves
 /// `residue` when divided by `modulus`, a power of two.
@@ -130,10 +137,25 @@ impl Extension {
 }
 
 impl Convention {
+    /// Whether it is that of an instruction that calls the system.
+    #[must_use]
+    pub fn is_system_call(self) -> bool {
+        matches!(
+            self,
+            Self::SyscallX86
+                | Self::SyscallI386
+                | Self::SyscallArm
+                | Self::SyscallMips
+                | Self::SyscallMips64
+                | Self::SyscallRiscv
+                | Self::SyscallPowerPc
+                | Self::SyscallPowerPc64
+        )
+    }
+
     /// How a register that passes an argument of type `ty` holds it, where
     /// the processor-specific ABI has the caller fix the bits above the
-    /// type's. `format` tells Apple's `AArch64` ABI, which Mach-O files
-    /// follow, from the standard one.
+    /// type's.
     ///
     /// - RISC-V widens a type narrower than 32 bits by its own signedness to
     ///   32 bits, then sign-extends every 32-bit value to the register's
@@ -151,13 +173,9 @@ impl Convention {
     /// and Win64, the standard `AArch64` ABI, and the i386 System V ABI; and
     /// for Go's conventions and system calls.
     #[must_use]
-    pub fn argument_extension(
-        self,
-        ty: &super::CType,
-        format: vlk_base::target::Format,
-    ) -> Option<Extension> {
+    pub fn argument_extension(self, ty: &super::CType) -> Option<Extension> {
         match self {
-            Self::Aapcs64 if format == vlk_base::target::Format::MachO => extended(ty, 32, true),
+            Self::AppleArm64 => extended(ty, 32, true),
             Self::O32 => extended(ty, 32, true),
             _ => self.result_extension(ty),
         }
@@ -167,13 +185,8 @@ impl Convention {
     /// the ABI leaves the bits above the type's undefined no code depends on
     /// them, and they are taken to extend the value.
     #[must_use]
-    pub fn slot_extension(
-        self,
-        ty: &super::CType,
-        width: u8,
-        format: vlk_base::target::Format,
-    ) -> Option<Extension> {
-        self.argument_extension(ty, format)
+    pub fn slot_extension(self, ty: &super::CType, width: u8) -> Option<Extension> {
+        self.argument_extension(ty)
             .or_else(|| extended(ty, width, true))
     }
 
@@ -206,6 +219,7 @@ impl Convention {
         let (residue, modulus) = match self {
             Self::SysV | Self::Win64 => (8, 16),
             Self::Aapcs64
+            | Self::AppleArm64
             | Self::Lp64
             | Self::Ilp32
             | Self::N64
@@ -237,6 +251,7 @@ impl Convention {
         use vlk_base::target::{Format, Isa};
         match isa {
             Isa::AArch64 if go => Self::GoArm64,
+            Isa::AArch64 if format == Format::MachO => Self::AppleArm64,
             Isa::AArch64 => Self::Aapcs64,
             Isa::Arm32 => Self::Aapcs32,
             Isa::RiscV32 => Self::Ilp32,
@@ -253,6 +268,40 @@ impl Convention {
         }
     }
 
+    /// The convention of C functions on the target whose code follows this
+    /// one: a target has one layout of its types, whatever a call follows.
+    #[must_use]
+    pub fn platform(self) -> Self {
+        match self {
+            Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm | Self::SyscallI386 => {
+                Self::Cdecl
+            }
+            Self::GoAmd64 | Self::GoAbi0 | Self::GoWriteBarrier | Self::SyscallX86 => Self::SysV,
+            Self::AppleArm64
+            | Self::GoArm64
+            | Self::GoAbi0Arm64
+            | Self::GoWriteBarrierArm64
+            | Self::SyscallArm => Self::Aapcs64,
+            Self::SyscallMips => Self::O32,
+            Self::SyscallMips64 => Self::N64,
+            Self::SyscallRiscv => Self::Lp64,
+            Self::SyscallPowerPc => Self::PowerPc,
+            Self::SyscallPowerPc64 => Self::Elfv2,
+            Self::Aapcs64
+            | Self::Aapcs32
+            | Self::Lp64
+            | Self::Ilp32
+            | Self::O32
+            | Self::N64
+            | Self::SysV
+            | Self::Win64
+            | Self::Cdecl
+            | Self::PowerPc
+            | Self::Elfv2
+            | Self::Wasm => self,
+        }
+    }
+
     #[must_use]
     pub fn arguments(self) -> &'static [u16] {
         match self {
@@ -260,9 +309,12 @@ impl Convention {
             Self::Fastcall => &[1, 2],
             Self::Thiscall => &[1],
             Self::Regparm => &[0, 2, 1],
-            Self::Aapcs64 | Self::Lp64 | Self::Ilp32 | Self::PowerPc | Self::Elfv2 => {
-                &[0, 1, 2, 3, 4, 5, 6, 7]
-            }
+            Self::Aapcs64
+            | Self::AppleArm64
+            | Self::Lp64
+            | Self::Ilp32
+            | Self::PowerPc
+            | Self::Elfv2 => &[0, 1, 2, 3, 4, 5, 6, 7],
             Self::Aapcs32 => &[0, 1, 2, 3],
             Self::O32 => &[2, 3, 4, 5],
             Self::N64 => &[2, 3, 4, 5, 6, 7, 8, 9],
@@ -373,7 +425,12 @@ impl Convention {
         self.go_registers()
             || matches!(
                 self,
-                Self::SysV | Self::Aapcs64 | Self::Lp64 | Self::N64 | Self::Elfv2
+                Self::SysV
+                    | Self::Aapcs64
+                    | Self::AppleArm64
+                    | Self::Lp64
+                    | Self::N64
+                    | Self::Elfv2
             )
     }
 
@@ -414,7 +471,12 @@ impl Convention {
             // the TOC pointer and the places of the register arguments.
             Self::Elfv2 => Some(96),
             Self::Win64 => Some(40),
-            Self::Aapcs64 | Self::Aapcs32 | Self::Lp64 | Self::Ilp32 | Self::N64 => Some(0),
+            Self::Aapcs64
+            | Self::AppleArm64
+            | Self::Aapcs32
+            | Self::Lp64
+            | Self::Ilp32
+            | Self::N64 => Some(0),
             Self::O32 => Some(16),
             Self::GoAbi0 | Self::GoAbi0Arm64 | Self::GoAmd64 | Self::GoArm64 => Some(8),
             Self::SyscallI386
@@ -461,6 +523,19 @@ impl Convention {
         }
     }
 
+    /// Whether a variadic function finds integers and floats in registers of
+    /// their own, each counted without the other.
+    #[must_use]
+    pub fn counts_floats_apart(self) -> bool {
+        matches!(self, Self::SysV | Self::Aapcs64 | Self::PowerPc)
+    }
+
+    /// Whether the callee takes its stack arguments off the stack.
+    #[must_use]
+    pub fn callee_removes_arguments(self) -> bool {
+        matches!(self, Self::Stdcall | Self::Fastcall | Self::Thiscall)
+    }
+
     /// Bytes a call pushes before the callee runs: the return address.
     #[must_use]
     pub fn pushed_by_call(self) -> i64 {
@@ -468,6 +543,7 @@ impl Convention {
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => 4,
             Self::Aapcs32
             | Self::Aapcs64
+            | Self::AppleArm64
             | Self::Lp64
             | Self::Ilp32
             | Self::O32
@@ -495,7 +571,7 @@ impl Convention {
     #[must_use]
     pub fn float_arguments(self) -> &'static [u16] {
         match self {
-            Self::Aapcs64 => &[32, 34, 36, 38, 40, 42, 44, 46],
+            Self::Aapcs64 | Self::AppleArm64 => &[32, 34, 36, 38, 40, 42, 44, 46],
             Self::Lp64 | Self::Ilp32 => &[42, 43, 44, 45, 46, 47, 48, 49],
             // f12 and f14.
             Self::O32 => &[40, 41],
@@ -589,7 +665,7 @@ impl Convention {
     /// memory in, where that is no argument register.
     #[must_use]
     pub fn indirect_result(self) -> Option<u16> {
-        (self == Self::Aapcs64).then_some(8)
+        matches!(self, Self::Aapcs64 | Self::AppleArm64).then_some(8)
     }
 
     /// Registers a call may read besides its arguments: `AArch64`'s indirect
@@ -597,7 +673,7 @@ impl Convention {
     #[must_use]
     pub fn call_extra(self) -> &'static [u16] {
         match self {
-            Self::Aapcs64 => &[8],
+            Self::Aapcs64 | Self::AppleArm64 => &[8],
             Self::SysV => &[0],
             Self::Cdecl
             | Self::Stdcall
@@ -641,7 +717,7 @@ impl Convention {
             }
             Self::SysV => &[0, 2, 18, 20],
             Self::Win64 => &[0, 18],
-            Self::Aapcs64 => &[0, 1, 32, 34],
+            Self::Aapcs64 | Self::AppleArm64 => &[0, 1, 32, 34],
             Self::Aapcs32 => &[0, 1],
             // v0 and v1; f0 and f2.
             Self::O32 => &[0, 1, 34, 35],
@@ -665,6 +741,29 @@ impl Convention {
             Self::GoAbi0 => &[0, 3, 1, 7, 6, 8, 9, 10, 11],
             Self::GoAbi0Arm64 => &[0, 1, 2, 3, 4, 5, 6, 7, 9],
             Self::Wasm => &[0],
+        }
+    }
+
+    /// The register that returns a float or a double where the image passes
+    /// floats in float registers.
+    #[must_use]
+    pub fn float_result(self) -> Option<u16> {
+        match self {
+            Self::SysV | Self::Win64 | Self::GoAmd64 => Some(18),
+            Self::Aapcs64 | Self::AppleArm64 | Self::GoArm64 => Some(32),
+            // d0.
+            Self::Aapcs32 => Some(64),
+            // f0.
+            Self::O32 | Self::N64 => Some(34),
+            // fa0.
+            Self::Lp64 | Self::Ilp32 => Some(42),
+            // f1.
+            Self::PowerPc | Self::Elfv2 => Some(37),
+            // The top of the x87 stack, as the caller finds it.
+            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => {
+                Some(318)
+            }
+            _ => None,
         }
     }
 
@@ -697,9 +796,11 @@ impl Convention {
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => &[4],
             Self::GoAmd64 => &[4, 14, 48, 49],
             Self::Aapcs32 => &[13],
-            Self::Aapcs64 | Self::SyscallArm | Self::GoAbi0Arm64 | Self::GoWriteBarrierArm64 => {
-                &[31]
-            }
+            Self::Aapcs64
+            | Self::AppleArm64
+            | Self::SyscallArm
+            | Self::GoAbi0Arm64
+            | Self::GoWriteBarrierArm64 => &[31],
             // And gp and tp, which no function changes.
             Self::Lp64 | Self::Ilp32 | Self::SyscallRiscv => &[28, 29, 30],
             Self::O32 | Self::N64 | Self::SyscallMips | Self::SyscallMips64 => &[28],
@@ -710,8 +811,7 @@ impl Convention {
                 &[29, 30, 31]
             }
             Self::GoArm64 => &[28, 31],
-            // The stack pointer, past the transfer registers.
-            Self::Wasm => &[32],
+            Self::Wasm => &[vlk_arch::arch::wasm::SP],
             Self::SysV
             | Self::Win64
             | Self::SyscallI386
@@ -726,7 +826,7 @@ impl Convention {
         match self {
             // And the link register x30, v0 to v7 and v16 to v31, and the
             // high halves of v8 to v15.
-            Self::Aapcs64 => &[
+            Self::Aapcs64 | Self::AppleArm64 => &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 30, 32, 33, 34,
                 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 49, 51, 53, 55, 57, 59, 61, 63,
                 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84,
@@ -850,6 +950,7 @@ impl CallKind {
             (
                 Isa::AArch64,
                 Convention::Aapcs64
+                | Convention::AppleArm64
                 | Convention::GoArm64
                 | Convention::GoAbi0Arm64
                 | Convention::GoWriteBarrierArm64,
@@ -922,11 +1023,7 @@ fn extended(ty: &super::CType, width: u8, signed_char: bool) -> Option<Extension
     let (bits, signed) = ty.integer()?;
     // A plain `char` is as signed as the ABI makes it, which its name does
     // not tell.
-    let plain_char = matches!(
-        ty,
-        super::CType::Named(name)
-            if name.split_whitespace().filter(|word| !matches!(*word, "const" | "volatile")).eq(["char"])
-    );
+    let plain_char = ty.is_plain_char();
     let bits = u8::try_from(bits).ok().filter(|bits| *bits < width)?;
     Some(Extension {
         bits,

@@ -1,7 +1,7 @@
 name: Reference environment
 description: >
   Loads the image of docker/ as vlk-reference: from the registry when it holds
-  the image of these files, built otherwise. With publish, a built image is
+  the image of docker/Dockerfile, built otherwise. With publish, a built image is
   pushed and every other version of the package is deleted, so the registry
   keeps only the image in use.
 inputs:
@@ -18,7 +18,7 @@ runs:
         ACTOR: ${{ github.actor }}
         OWNER: ${{ github.repository_owner }}
       run: |
-        tag=$(find docker -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+        tag=$(sha256sum docker/Dockerfile | cut -c1-16)
         image="ghcr.io/$OWNER/vlk-reference:$tag"
         echo "tag=$tag" >> "$GITHUB_OUTPUT"
         echo "image=$image" >> "$GITHUB_OUTPUT"

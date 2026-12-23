@@ -579,6 +579,7 @@ fn run(
         registers: &registers,
         memory: &memory,
         step_limit: 10_000,
+        ..Default::default()
     };
     eval::run_with_data(ir, &setup, constants, &mut eval::Unobserved)
 }
@@ -1191,7 +1192,6 @@ const KNOWN: &[(&str, &[&str], &str)] = &[
             "compilers/calls.gcc15.elf",
             "metrics/calls.win64.O0.debug.dll",
             "metrics/calls.win64.O2.debug.dll",
-            "powerpc64/calls.O2.elf",
         ],
         "the arguments are read through the machine's stack, not by va_arg",
     ),

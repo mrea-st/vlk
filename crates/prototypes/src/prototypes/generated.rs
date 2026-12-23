@@ -12,22 +12,7 @@ use super::Prototype;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::FunctionIr;
 use vlk_loader::loader::Image;
-use vlk_types::types::{AbiProfile, CType, Definition, Member};
-
-#[derive(Deserialize)]
-struct Source<'a> {
-    version: u32,
-    #[serde(borrow)]
-    functions: FxHashMap<&'a str, &'a RawValue>,
-    #[serde(default, borrow)]
-    parameter_names: FxHashMap<&'a str, &'a RawValue>,
-    #[serde(borrow)]
-    records: FxHashMap<&'a str, &'a RawValue>,
-    #[serde(default, borrow)]
-    variables: FxHashMap<&'a str, &'a RawValue>,
-    #[serde(borrow)]
-    headers: super::headers::Headers<'a>,
-}
+use vlk_types::types::{CType, Convention, Definition, Member};
 
 #[derive(Deserialize)]
 struct Variable<'a> {
@@ -80,91 +65,147 @@ struct Field<'a> {
     width: u64,
 }
 
+/// The declarations of one target.
+#[derive(Deserialize)]
 struct Library {
-    functions: FxHashMap<&'static str, Function>,
-    records: FxHashMap<&'static str, RecordData>,
-    variables: FxHashMap<&'static str, VariableData>,
+    #[serde(borrow)]
+    functions: FxHashMap<&'static str, Lazy<Prototype>>,
+    #[serde(borrow)]
+    records: FxHashMap<&'static str, Lazy<Record<'static>>>,
+    #[serde(default, borrow)]
+    variables: FxHashMap<&'static str, Lazy<Variable<'static>>>,
+    #[serde(default, borrow)]
+    imports: FxHashMap<&'static str, &'static str>,
+    #[serde(default, borrow)]
+    parameter_names: FxHashMap<&'static str, &'static RawValue>,
+    #[serde(default, borrow)]
+    conventions: FxHashMap<&'static str, &'static str>,
+    #[serde(default, borrow)]
+    typedefs: FxHashMap<&'static str, &'static str>,
+    #[serde(default, borrow, deserialize_with = "names_by_guid")]
+    guids: FxHashMap<[u8; 16], Vec<&'static str>>,
+    /// Whether a prototype without parameter names takes those of Linux.
+    #[serde(skip)]
+    inherits_parameter_names: bool,
 }
 
-struct Function {
+/// An entry parsed when it is first looked up.
+struct Lazy<T> {
     text: &'static RawValue,
-    parameter_names: Option<&'static RawValue>,
-    inherit_parameter_names: bool,
-    prototype: OnceLock<Prototype>,
+    value: OnceLock<T>,
 }
 
-impl Function {
-    fn prototype(&self) -> &Prototype {
-        self.prototype.get_or_init(|| {
-            let text: &'static str =
-                serde_json::from_str(self.text.get()).expect("valid generated prototype text");
-            let (name, mut prototype) = super::parse(text);
-            if let Some(names) = self.parameter_names {
-                let names: Vec<&str> =
-                    serde_json::from_str(names.get()).expect("valid generated parameter names");
-                prototype.parameter_names = names.into_iter().map(str::to_owned).collect();
-            }
-            if self.inherit_parameter_names {
-                inherit_parameter_name(name, &mut prototype);
-            }
-            prototype
+impl<T> Deserialize<'static> for Lazy<T> {
+    fn deserialize<D: serde::Deserializer<'static>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self {
+            text: <&RawValue>::deserialize(deserializer)?,
+            value: OnceLock::new(),
         })
     }
 }
 
-impl std::ops::Deref for Function {
-    type Target = Prototype;
-
-    fn deref(&self) -> &Self::Target {
-        self.prototype()
+impl<T: Deserialize<'static>> Lazy<T> {
+    fn get(&self) -> &T {
+        self.value.get_or_init(|| parsed(self.text))
     }
 }
 
-struct RecordData {
-    text: &'static RawValue,
-    record: OnceLock<Record<'static>>,
+fn parsed<T: Deserialize<'static>>(text: &'static RawValue) -> T {
+    serde_json::from_str(text.get()).expect("valid generated entry")
 }
 
-impl RecordData {
-    fn record(&self) -> &Record<'static> {
-        self.record
-            .get_or_init(|| serde_json::from_str(self.text.get()).expect("valid generated record"))
+fn names_by_guid<D: serde::Deserializer<'static>>(
+    deserializer: D,
+) -> Result<FxHashMap<[u8; 16], Vec<&'static str>>, D::Error> {
+    let mut names = FxHashMap::<_, Vec<_>>::default();
+    for (name, bytes) in FxHashMap::<&'static str, [u8; 16]>::deserialize(deserializer)? {
+        names.entry(bytes).or_default().push(name);
     }
-}
-
-impl std::ops::Deref for RecordData {
-    type Target = Record<'static>;
-
-    fn deref(&self) -> &Self::Target {
-        self.record()
+    for names in names.values_mut() {
+        names.sort_unstable();
     }
-}
-
-struct VariableData {
-    text: &'static RawValue,
-    variable: OnceLock<Variable<'static>>,
-}
-
-impl VariableData {
-    fn variable(&self) -> &Variable<'static> {
-        self.variable.get_or_init(|| {
-            serde_json::from_str(self.text.get()).expect("valid generated variable")
-        })
-    }
+    Ok(names)
 }
 
 impl Library {
     fn prototype(&self, name: &str) -> Option<&Prototype> {
-        self.functions.get(name).map(Function::prototype)
+        let entry = self.functions.get(name)?;
+        Some(entry.value.get_or_init(|| {
+            let (_, mut prototype) = super::parse(parsed(entry.text));
+            if let Some(names) = self.parameter_names.get(name) {
+                prototype.parameter_names = parsed(names);
+            }
+            if self.inherits_parameter_names {
+                inherit_parameter_names(name, &mut prototype);
+            }
+            prototype
+        }))
     }
 
     fn record(&self, name: &str) -> Option<&Record<'static>> {
-        self.records.get(name).map(RecordData::record)
+        self.records.get(name).map(Lazy::get)
     }
 
     fn variable(&self, name: &str) -> Option<&Variable<'static>> {
-        self.variables.get(name).map(VariableData::variable)
+        self.variables.get(name).map(Lazy::get)
     }
+}
+
+/// The declarations of the targets of one platform.
+#[derive(Deserialize)]
+struct Dataset {
+    version: u32,
+    #[serde(borrow)]
+    targets: FxHashMap<&'static str, Library>,
+    #[serde(default, borrow)]
+    headers: Option<super::headers::Headers<'static>>,
+}
+
+impl Dataset {
+    fn parse(text: &'static str) -> Self {
+        let dataset: Self = serde_json::from_str(text).expect("valid generated type library");
+        assert_eq!(dataset.version, 2, "supported type library version");
+        dataset
+    }
+}
+
+static WINDOWS: OnceLock<Dataset> = OnceLock::new();
+static LINUX: OnceLock<Dataset> = OnceLock::new();
+static MACOS: OnceLock<Dataset> = OnceLock::new();
+
+fn windows() -> &'static Dataset {
+    WINDOWS.get_or_init(|| Dataset::parse(include_str!("windows.json")))
+}
+
+fn linux() -> &'static Dataset {
+    LINUX.get_or_init(|| Dataset::parse(include_str!("linux.json")))
+}
+
+fn macos() -> &'static Dataset {
+    MACOS.get_or_init(|| {
+        let mut dataset = Dataset::parse(include_str!("macos.json"));
+        for library in dataset.targets.values_mut() {
+            library.inherits_parameter_names = true;
+        }
+        dataset
+    })
+}
+
+fn macos_library() -> &'static Library {
+    &macos().targets["macos"]
+}
+
+/// The headers that declare each C library name of a platform.
+pub(super) fn headers(
+    platform: super::headers::Platform,
+) -> &'static super::headers::Headers<'static> {
+    match platform {
+        super::headers::Platform::Linux => linux(),
+        super::headers::Platform::MacOs => macos(),
+    }
+    .headers
+    .as_ref()
+    .expect("the dataset lists the declaring headers")
 }
 
 pub(super) fn record(name: &str, image: &Image) -> Option<super::LibraryRecord> {
@@ -220,140 +261,6 @@ pub(super) fn record(name: &str, image: &Image) -> Option<super::LibraryRecord> 
     })
 }
 
-#[derive(Deserialize)]
-struct Targets<'a> {
-    version: u32,
-    #[serde(borrow)]
-    targets: FxHashMap<&'a str, Target<'a>>,
-    #[serde(default, borrow)]
-    headers: Option<super::headers::Headers<'a>>,
-}
-
-#[derive(Deserialize)]
-struct Target<'a> {
-    #[serde(borrow)]
-    functions: FxHashMap<&'a str, &'a RawValue>,
-    #[serde(borrow)]
-    records: FxHashMap<&'a str, &'a RawValue>,
-    #[serde(default, borrow)]
-    variables: FxHashMap<&'a str, &'a RawValue>,
-    #[serde(default, borrow)]
-    imports: FxHashMap<&'a str, &'a str>,
-    #[serde(default, borrow)]
-    parameter_names: FxHashMap<&'a str, &'a RawValue>,
-    #[serde(default, borrow)]
-    conventions: FxHashMap<&'a str, &'a str>,
-    #[serde(default, borrow)]
-    typedefs: FxHashMap<&'a str, &'a str>,
-    #[serde(default, borrow)]
-    guids: FxHashMap<&'a str, [u8; 16]>,
-}
-
-struct TargetLibrary {
-    library: Library,
-    imports: FxHashMap<&'static str, &'static str>,
-    conventions: FxHashMap<&'static str, &'static str>,
-    typedefs: FxHashMap<&'static str, &'static str>,
-    guids: FxHashMap<[u8; 16], Vec<&'static str>>,
-}
-
-static WINDOWS: OnceLock<FxHashMap<&'static str, TargetLibrary>> = OnceLock::new();
-static LINUX: OnceLock<FxHashMap<&'static str, TargetLibrary>> = OnceLock::new();
-static LINUX_HEADERS: OnceLock<super::headers::Headers<'static>> = OnceLock::new();
-
-fn linux() -> &'static FxHashMap<&'static str, TargetLibrary> {
-    LINUX.get_or_init(|| targets(include_str!("linux.json")))
-}
-
-/// The headers that declare each C library name, from the Linux dataset.
-pub(super) fn linux_headers() -> &'static super::headers::Headers<'static> {
-    linux();
-    LINUX_HEADERS
-        .get()
-        .expect("the Linux dataset lists the declaring headers")
-}
-
-fn targets(text: &'static str) -> FxHashMap<&'static str, TargetLibrary> {
-    let source: Targets<'static> =
-        serde_json::from_str(text).expect("valid generated target libraries");
-    assert_eq!(source.version, 2, "supported target library version");
-    if let Some(headers) = source.headers {
-        let _ = LINUX_HEADERS.set(headers);
-    }
-    source
-        .targets
-        .into_iter()
-        .map(|(name, target)| {
-            let Target {
-                functions,
-                records,
-                variables,
-                imports,
-                parameter_names,
-                conventions,
-                typedefs,
-                guids: target_guids,
-            } = target;
-            let mut guids = FxHashMap::<[u8; 16], Vec<&str>>::default();
-            for (name, bytes) in target_guids {
-                guids.entry(bytes).or_default().push(name);
-            }
-            for names in guids.values_mut() {
-                names.sort_unstable();
-            }
-            (
-                name,
-                TargetLibrary {
-                    library: Library {
-                        functions: functions
-                            .into_iter()
-                            .map(|(name, text)| {
-                                (
-                                    name,
-                                    Function {
-                                        text,
-                                        parameter_names: parameter_names.get(name).copied(),
-                                        inherit_parameter_names: false,
-                                        prototype: OnceLock::new(),
-                                    },
-                                )
-                            })
-                            .collect(),
-                        records: records
-                            .into_iter()
-                            .map(|(name, text)| {
-                                (
-                                    name,
-                                    RecordData {
-                                        text,
-                                        record: OnceLock::new(),
-                                    },
-                                )
-                            })
-                            .collect(),
-                        variables: variables
-                            .into_iter()
-                            .map(|(name, text)| {
-                                (
-                                    name,
-                                    VariableData {
-                                        text,
-                                        variable: OnceLock::new(),
-                                    },
-                                )
-                            })
-                            .collect(),
-                    },
-                    imports,
-                    conventions,
-                    typedefs,
-                    guids,
-                },
-            )
-        })
-        .collect()
-}
-
 pub(super) fn guid_at(image: &Image, address: u64) -> Option<super::LibraryGuid> {
     if !matches!(image.format, Format::Pe | Format::Coff) {
         return None;
@@ -377,7 +284,7 @@ pub(super) fn guid_at(image: &Image, address: u64) -> Option<super::LibraryGuid>
     let Ok(bytes) = <[u8; 16]>::try_from(bytes) else {
         return None;
     };
-    let Some(library) = target_library(image) else {
+    let Some(library) = image_library(image) else {
         return None;
     };
     let Some(names) = library.guids.get(&bytes) else {
@@ -396,59 +303,43 @@ pub(super) fn guid_at(image: &Image, address: u64) -> Option<super::LibraryGuid>
     })
 }
 
-fn target_library(image: &Image) -> Option<&'static TargetLibrary> {
+/// The declarations an image is linked against.
+fn image_library(image: &Image) -> Option<&'static Library> {
     if image.byte_order() != Some(object::Endianness::Little) {
         return None;
     }
-    let (libraries, name) = match (image.format, image.isa) {
-        (Format::Pe | Format::Coff, Isa::I386) => (
-            WINDOWS.get_or_init(|| targets(include_str!("windows.json"))),
-            "i686-w64-mingw32",
-        ),
-        (Format::Pe | Format::Coff, Isa::X86_64) => (
-            WINDOWS.get_or_init(|| targets(include_str!("windows.json"))),
-            "x86_64-w64-mingw32",
-        ),
+    let (dataset, target) = match (image.format, image.isa) {
+        (Format::Pe | Format::Coff, Isa::I386) => (windows(), "i686-w64-mingw32"),
+        (Format::Pe | Format::Coff, Isa::X86_64) => (windows(), "x86_64-w64-mingw32"),
         (Format::Elf, Isa::X86_64) => (linux(), "x86_64-linux-gnu"),
         (Format::Elf, Isa::AArch64) => (linux(), "aarch64-linux-gnu"),
+        (Format::MachO, Isa::X86_64 | Isa::AArch64) => (macos(), "macos"),
         _ => return None,
     };
-    libraries.get(name)
+    dataset.targets.get(target)
 }
 
 pub(super) fn for_image(name: &str, image: &Image) -> Option<&'static Prototype> {
-    let qualified = if matches!(image.format, Format::Pe | Format::Coff) {
-        let Some(qualified) = qualified_name(name, image) else {
-            return None;
-        };
-        Some(qualified)
-    } else {
-        None
-    };
-    let Some(target) = target_library(image) else {
-        return None;
-    };
-    if image.format == Format::Elf {
-        return target.library.prototype(super::undecorated(name, false));
+    match image.format {
+        Format::Elf => image_library(image)?.prototype(super::undecorated(name, false)),
+        Format::Pe | Format::Coff => {
+            let qualified = qualified_name(name, image)?;
+            let (_, prototype) = resolved_windows_import(image_library(image)?, qualified)?;
+            Some(prototype)
+        }
+        _ => None,
     }
-    let Some(qualified) = qualified else {
-        return None;
-    };
-    resolved_windows_import(target, qualified).map(|(_, prototype)| prototype)
 }
 
-pub(super) fn inherit_parameter_name(name: &str, prototype: &mut Prototype) {
-    if !prototype.parameter_names.is_empty() {
-        return;
-    }
-    let libraries = linux();
-    let Some(source) = libraries.get("x86_64-linux-gnu") else {
-        return;
-    };
-    let Some(source) = source.library.prototype(name) else {
-        return;
-    };
-    if prototype.params == source.params
+pub(super) fn common(name: &str) -> Option<&'static Prototype> {
+    linux().targets["x86_64-linux-gnu"].prototype(name)
+}
+
+/// Gives a prototype without parameter names those of the same Linux declaration.
+pub(super) fn inherit_parameter_names(name: &str, prototype: &mut Prototype) {
+    if prototype.parameter_names.is_empty()
+        && let Some(source) = common(name)
+        && prototype.params == source.params
         && source.parameter_names.len() == prototype.params.len()
         && source.parameter_names.iter().any(|name| !name.is_empty())
     {
@@ -457,16 +348,13 @@ pub(super) fn inherit_parameter_name(name: &str, prototype: &mut Prototype) {
 }
 
 fn resolved_windows_import<'a>(
-    target: &'a TargetLibrary,
+    target: &'a Library,
     qualified: &str,
 ) -> Option<(&'static str, &'a Prototype)> {
     let Some(name) = windows_import_name(target, qualified) else {
         return None;
     };
-    target
-        .library
-        .prototype(name)
-        .map(|prototype| (name, prototype))
+    target.prototype(name).map(|prototype| (name, prototype))
 }
 
 fn qualified_name<'a>(name: &'a str, image: &'a Image) -> Option<&'a str> {
@@ -491,7 +379,7 @@ fn qualified_name<'a>(name: &'a str, image: &'a Image) -> Option<&'a str> {
 }
 
 pub fn library_functions(image: &Image, dll: &str) -> Vec<&'static str> {
-    let Some(target) = target_library(image).filter(|_| image.format == Format::Pe) else {
+    let Some(target) = image_library(image).filter(|_| image.format == Format::Pe) else {
         return Vec::new();
     };
     target
@@ -510,7 +398,7 @@ pub fn i386_import(image: &Image, name: &str) -> Option<(vlk_types::types::Conve
     let Some(qualified) = qualified_name(name, image) else {
         return None;
     };
-    let Some(target) = target_library(image) else {
+    let Some(target) = image_library(image) else {
         return None;
     };
     let Some((name, prototype)) = resolved_windows_import(target, qualified) else {
@@ -552,7 +440,7 @@ pub fn i386_import(image: &Image, name: &str) -> Option<(vlk_types::types::Conve
     Some((convention, bytes))
 }
 
-fn windows_import_name(target: &TargetLibrary, name: &str) -> Option<&'static str> {
+fn windows_import_name(target: &Library, name: &str) -> Option<&'static str> {
     let Some((dll, function)) = name.split_once('!') else {
         return None;
     };
@@ -586,109 +474,41 @@ fn windows_import_name(target: &TargetLibrary, name: &str) -> Option<&'static st
     target.imports.get(qualified.as_str()).copied()
 }
 
-fn image_library(image: &Image) -> Option<&'static Library> {
-    if image.byte_order() != Some(object::Endianness::Little) {
-        return None;
-    }
-    if image.format == Format::MachO && matches!(image.isa, Isa::X86_64 | Isa::AArch64) {
-        return Some(library());
-    }
-    target_library(image).map(|target| &target.library)
-}
-
-static MACOS: OnceLock<Library> = OnceLock::new();
-static MACOS_HEADERS: OnceLock<super::headers::Headers<'static>> = OnceLock::new();
-
-/// The headers that declare each C library name, from the macOS dataset.
-pub(super) fn macos_headers() -> &'static super::headers::Headers<'static> {
-    library();
-    MACOS_HEADERS
-        .get()
-        .expect("the macOS dataset lists the declaring headers")
-}
-
-fn library() -> &'static Library {
-    MACOS.get_or_init(|| {
-        let source: Source<'static> =
-            serde_json::from_str(include_str!("macos.json")).expect("valid generated type library");
-        assert_eq!(source.version, 1, "supported type library version");
-        let _ = MACOS_HEADERS.set(source.headers);
-        let functions = source
-            .functions
-            .into_iter()
-            .map(|(name, text)| {
-                (
-                    name,
-                    Function {
-                        text,
-                        parameter_names: source.parameter_names.get(name).copied(),
-                        inherit_parameter_names: true,
-                        prototype: OnceLock::new(),
-                    },
-                )
-            })
-            .collect();
-        let records = source
-            .records
-            .into_iter()
-            .map(|(name, text)| {
-                (
-                    name,
-                    RecordData {
-                        text,
-                        record: OnceLock::new(),
-                    },
-                )
-            })
-            .collect();
-        let variables = source
-            .variables
-            .into_iter()
-            .map(|(name, text)| {
-                (
-                    name,
-                    VariableData {
-                        text,
-                        variable: OnceLock::new(),
-                    },
-                )
-            })
-            .collect();
-        Library {
-            functions,
-            records,
-            variables,
-        }
-    })
-}
-
 pub(super) fn of(name: &str) -> Option<&'static Prototype> {
-    library().prototype(name)
+    macos_library().prototype(name)
 }
 
-pub fn is_library_record(definition: &Definition) -> bool {
-    let libraries = WINDOWS.get().into_iter().chain(LINUX.get());
-    let records = libraries.flat_map(|targets| targets.values().map(|target| &target.library));
-    records.chain(MACOS.get()).any(|library| {
-        let Some(record) = library.record(definition.name.as_str()) else {
-            return false;
-        };
-        !record.opaque
-            && definition.contains.is_empty()
-            && definition.size == record.size
-            && definition.alignment == Some(record.align)
-            && definition
-                .fields
-                .iter()
-                .map(String::as_str)
-                .eq(record.fields.iter().map(|field| field.name))
-            && record.fields.iter().all(|field| {
-                definition.members.contains(&format!(
-                    "{};",
-                    super::parse_type(field.ty).declaration(field.name)
-                ))
+/// The records the library of one image declares.
+#[derive(Clone, Copy, Default)]
+pub struct LibraryRecords(Option<&'static Library>);
+
+impl LibraryRecords {
+    pub fn of(image: &Image) -> Self {
+        Self(image_library(image))
+    }
+
+    /// Whether the library declares the record as `definition` lays it out.
+    pub fn declares(&self, definition: &Definition) -> bool {
+        self.0
+            .and_then(|library| library.record(definition.name.as_str()))
+            .is_some_and(|record| {
+                !record.opaque
+                    && definition.contains.is_empty()
+                    && definition.size == record.size
+                    && definition.alignment == Some(record.align)
+                    && definition
+                        .fields
+                        .iter()
+                        .map(String::as_str)
+                        .eq(record.fields.iter().map(|field| field.name))
+                    && record.fields.iter().all(|field| {
+                        definition.members.contains(&format!(
+                            "{};",
+                            super::parse_type(field.ty).declaration(field.name)
+                        ))
+                    })
             })
-    })
+    }
 }
 
 pub fn record_name(ty: &CType) -> Option<&str> {
@@ -713,11 +533,6 @@ fn record_dependencies(ty: &CType, pending: &mut Vec<String>) {
         CType::Pointer(target) | CType::Array(target) => record_dependencies(target, pending),
         _ => {
             if let Some(name) = record_name(ty) {
-                pending.push(name.to_owned());
-            } else if let CType::Named(name) = ty
-                && let name = name.strip_prefix("const ").unwrap_or(name)
-                && name.starts_with("union ")
-            {
                 pending.push(name.to_owned());
             }
         }
@@ -809,11 +624,7 @@ pub fn apply_records(ir: &mut FunctionIr, image: &Image) {
             contains: Vec::new(),
             size: record.size,
             alignment: Some(record.align),
-            compatible_profiles: vec![match image.format {
-                Format::Pe | Format::Coff => AbiProfile::Win64,
-                _ if image.isa == Isa::AArch64 => AbiProfile::Aapcs64,
-                _ => AbiProfile::SysV,
-            }],
+            compatible_with: vec![Convention::of(image.isa, image.format, false)],
         });
     }
 }

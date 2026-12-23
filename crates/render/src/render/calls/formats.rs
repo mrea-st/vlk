@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
 use crate::render::structure::Node;
@@ -31,7 +31,7 @@ fn trim_sequence(
             Node::Stmt(stmt) => statement(stmt, ir, strings, &mut held, changed),
             other => {
                 held.clear();
-                for body in crate::render::structure::children_mut(other) {
+                for body in other.bodies_mut() {
                     trim_sequence(body, ir, strings, changed);
                 }
             }
@@ -48,12 +48,12 @@ fn statement(
 ) {
     let before = stmt.clone();
     let mut trimmed = false;
-    if let Stmt::Call {
+    if let StmtKind::Call(Call {
         target: Some(target),
         convention: convention @ (Convention::O32 | Convention::N64),
         args: Some(args),
         ..
-    } = stmt
+    }) = &mut stmt.kind
         && let Some(named) = ir.callee_named_arguments.get(target)
         && let Some(format) = args.get(usize::from(*named) - 1)
         && let Some(address) = match format {
@@ -76,9 +76,13 @@ fn statement(
         changed.push((before, stmt.clone()));
     }
     match stmt {
-        Stmt::Assign {
-            dest,
-            value: Expr::Const(value),
+        Stmt {
+            kind:
+                StmtKind::Assign {
+                    dest,
+                    value: Expr::Const(value),
+                    ..
+                },
             ..
         } => {
             held.insert(dest.index, *value);
@@ -98,45 +102,43 @@ mod tests {
     use super::trim;
     use crate::render::structure::Node;
     use vlk_base::target::Isa;
-    use vlk_ir::ir::{Cond, Expr, FunctionIr, RegRef, Stmt};
+    use vlk_ir::ir::{Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
     use vlk_types::types::{CallKind, Convention};
 
     const CALLEE: u64 = 0x2000;
 
     fn call(args: Vec<Expr>) -> Stmt {
-        Stmt::Call {
-            kind: CallKind::Invoke,
-            target: Some(CALLEE),
-            through: None,
-            convention: Convention::O32,
-            args: Some(args),
-            floats_named: true,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::O32,
-                vlk_base::target::Isa::Mips32,
-                None,
-            ),
-            clobbers: None,
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
+        Stmt {
             at: None,
+            kind: StmtKind::Call(Call {
+                target: Some(CALLEE),
+                args: Some(args),
+                floats_named: true,
+                outputs: vlk_ir::ir::fallback_call_outputs(
+                    Convention::O32,
+                    vlk_base::target::Isa::Mips32,
+                    None,
+                ),
+                ..Call::new(CallKind::Invoke, Convention::O32)
+            }),
         }
     }
 
     fn set(index: u16, value: u64) -> Node {
-        Node::Stmt(Stmt::Assign {
-            dest: RegRef { index, width: 64 },
-            value: Expr::Const(value),
-            at: None,
-        })
+        Node::Stmt(Stmt::assign(
+            RegRef { index, width: 64 },
+            Expr::Const(value),
+        ))
     }
 
     fn arguments(node: &Node) -> usize {
         match node {
-            Node::Stmt(Stmt::Call {
-                args: Some(args), ..
+            Node::Stmt(Stmt {
+                kind:
+                    StmtKind::Call(Call {
+                        args: Some(args), ..
+                    }),
+                ..
             }) => args.len(),
             other => panic!("{other:?}"),
         }

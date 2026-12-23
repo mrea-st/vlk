@@ -30,24 +30,21 @@ fn main_parameters_use_standard_types_and_preserve_byte_addresses() {
                 },
             ],
             CType::U32,
-            vec![Stmt::Ret {
-                value: Expr::bin(
+            vec![Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::reg(registers[0], 32),
+                Expr::bin(
                     BinOp::Add,
-                    Expr::reg(registers[0], 32),
-                    Expr::bin(
-                        BinOp::Add,
+                    load(
                         load(
-                            load(
-                                Expr::bin(BinOp::Add, Expr::reg(registers[1], 64), Expr::Const(8)),
-                                8,
-                            ),
-                            1,
+                            Expr::bin(BinOp::Add, Expr::reg(registers[1], 64), Expr::Const(8)),
+                            8,
                         ),
-                        load(load(Expr::reg(registers[2], 64), 8), 1),
+                        1,
                     ),
+                    load(load(Expr::reg(registers[2], 64), 8), 1),
                 ),
-                at: None,
-            }],
+            ))],
         );
         ir.isa = isa;
         ir.convention = convention;
@@ -76,15 +73,7 @@ fn main_with_only_argc_adds_argv_and_no_inputs_use_void() {
                 ty: CType::U32,
             }]
         };
-        let ir = synthetic_ir(
-            "main",
-            params,
-            CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::Const(42),
-                at: None,
-            }],
-        );
+        let ir = synthetic_ir("main", params, CType::U64, vec![Stmt::ret(Expr::Const(42))]);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         let signature = if count == 0 {
             "int main(void)"

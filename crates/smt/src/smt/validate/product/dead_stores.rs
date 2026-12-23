@@ -9,26 +9,11 @@ use vlk_ir::ir::memory::{
     FrameAddresses, FrameBases, NARROW_FRAME, split_offset, statement_frame_bases,
     unwound_frame_addresses,
 };
-use vlk_ir::ir::{BinOp, Block, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind};
 
-use super::Application;
-
-/// What [`dead`] takes on trust of a frame whose addresses escape.
-pub(super) const UNADDRESSABLE_SAVES: &str = "callee-save slots are not addressable: no address the function computes from its frame or hands out reaches them";
-
-/// What [`unpassed`] takes on trust of calls whose arguments are not known.
-pub(super) const UNPASSED_SAVES: &str =
-    "a callee of unknown arguments takes no saved register as a stack argument";
-pub(super) const UNPASSED_GO_FRAME_POINTER: &str =
-    "a callee of unknown arguments takes no saved Go frame pointer as a stack argument";
-pub(super) const UNPASSED_RETURN_ADDRESS: &str =
-    "a callee of unknown arguments takes no saved return address as a stack argument";
+use super::{Application, Assumption};
 
 const PASSED: &str = "a removed store is followed by a call of unknown arguments";
-
-/// What [`unspecified`] takes on trust of the registers' entry values.
-pub(super) const MEANINGLESS_SCRATCH: &str =
-    "a scratch register that carries no argument has no meaningful value on entry";
 
 /// The frame bases before each statement, and the frame bytes each statement loads
 /// through them.
@@ -162,7 +147,7 @@ fn escaped_states(
 /// The register a statement loads whole from memory, the address and the width, whether or
 /// not the bits past those loaded are masked.
 fn restored(stmt: &Stmt) -> Option<(u16, &Expr, u8)> {
-    let Stmt::Assign { dest, value, .. } = stmt else {
+    let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
     let load = match value {
@@ -188,12 +173,12 @@ fn restored(stmt: &Stmt) -> Option<(u16, &Expr, u8)> {
 /// it, to a slot the function reloads that register from.
 fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) -> bool {
     let blocks = &application.before;
-    let Stmt::Store {
+    let StmtKind::Store {
         addr,
         value: Expr::Reg { index, .. },
         width,
         ..
-    } = &blocks[at.0].stmts[at.1]
+    } = &blocks[at.0].stmts[at.1].kind
     else {
         return false;
     };
@@ -223,7 +208,7 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) 
         return false;
     }
     let unwound = vlk_ir::ir::cfg::Cfg::new(blocks, &application.landing_pads).successors;
-    let mut successors = vlk_ir::ir::cfg::block_successors(blocks);
+    let mut successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
     for (normal, all) in successors.iter_mut().zip(unwound) {
         normal.extend(all);
     }
@@ -255,8 +240,8 @@ pub fn thinned(application: &Application) -> Option<Vec<Block>> {
     }
     let original = Frame::of(application, 0)?;
     let rewritten = Frame::of(application, 1)?;
-    let stored = |frame: &Frame, at, stmt: &Stmt| match stmt {
-        Stmt::Store {
+    let stored = |frame: &Frame, at, stmt: &Stmt| match &stmt.kind {
+        StmtKind::Store {
             addr,
             value: Expr::Reg { index, .. },
             width,
@@ -277,7 +262,7 @@ pub fn thinned(application: &Application) -> Option<Vec<Block>> {
     let places = |frame: &Frame, blocks: &[Block]| {
         let mut places: BTreeMap<(u64, i64, u8), Vec<(usize, usize)>> = BTreeMap::new();
         for (at, stmt) in statements(blocks) {
-            if let Stmt::Store { addr, width, .. } = stmt
+            if let StmtKind::Store { addr, width, .. } = &stmt.kind
                 && let Some(slot) = frame.slot(addr, at)
             {
                 let place = (blocks[at.0].start, slot, *width);
@@ -349,7 +334,7 @@ fn unspecified(
     sp: u16,
 ) -> bool {
     let blocks = &application.before;
-    let Stmt::Store {
+    let StmtKind::Store {
         addr,
         value: Expr::Reg {
             index: register,
@@ -357,62 +342,65 @@ fn unspecified(
         },
         width: 8,
         ..
-    } = &blocks[at.0].stmts[at.1]
+    } = &blocks[at.0].stmts[at.1].kind
     else {
         return false;
     };
     let convention = application.convention;
     let entered = at.0 == 0
-        && vlk_ir::ir::cfg::predecessors(&vlk_ir::ir::cfg::block_successors(blocks))[0].is_empty()
+        && vlk_ir::ir::cfg::Cfg::normal(blocks).predecessors[0].is_empty()
         && !blocks[0].stmts[..at.1].iter().any(|stmt| {
             vlk_ir::ir::visit::statement_writes_register(stmt, *register)
                 || vlk_ir::ir::visit::statement_reads(stmt).contains(register)
         });
     entered
         && *register != sp
-        && convention.clobbered().contains(register)
-        && !convention.arguments().contains(register)
-        && link_register(convention) != Some(*register)
+        && enters_meaningless(convention, *register)
         && matches!(vlk_ir::ir::memory::split_offset(addr).0, Expr::Reg { index, .. } if *index == sp)
         && unread(application, index, absent, at, *register).is_ok()
 }
 
-/// Whether [`check`] takes [`MEANINGLESS_SCRATCH`] on trust: it removes a store that
-/// [`unspecified`] finds keeps nothing.
-pub(super) fn assumes_meaningless_scratch(application: &Application) -> bool {
-    let Some(removed) = removed(&application.before, &application.after) else {
+/// Whether the convention gives the value `register` has on entry no meaning: a general
+/// register a call may change that carries no argument, nor the address of a result or the
+/// one to return to. A float or vector register may carry one, or a part of one.
+pub(super) fn enters_meaningless(convention: vlk_types::types::Convention, register: u16) -> bool {
+    // The conventions that list no float arguments have at most 16 general registers.
+    let general = convention
+        .float_arguments()
+        .first()
+        .map_or(16, |&first| first);
+    register < general
+        && convention.clobbered().contains(&register)
+        && !convention.arguments().contains(&register)
+        && convention.indirect_result() != Some(register)
+        && link_register(convention) != Some(register)
+}
+
+/// Whether the statements `first` removes keep nothing `after` could tell: those [`check`]
+/// shows removed, but for a register taken to enter with what its removed store wrote over
+/// that `after` reads.
+#[must_use]
+pub fn separable(first: &Application, after: &[Block]) -> bool {
+    let Some(Ok(trusted)) = check(first) else {
         return false;
     };
-    let index = vlk_ir::ir::cfg::index(&application.before);
-    let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
-    removed.iter().any(|&at| {
-        unspecified(
-            application,
-            &index,
-            &absent,
-            at,
-            application.stack_entries.0,
-        )
-    })
-}
-
-/// Whether [`check`] takes [`UNADDRESSABLE_SAVES`] on trust: it removes stores from a
-/// frame whose addresses escape.
-pub(super) fn assumes_unaddressable_saves(application: &Application) -> bool {
-    removed_for_good(application).is_some_and(|removed| {
-        removed.iter().any(|(block, position)| {
-            matches!(
-                application.before[*block].stmts[*position],
-                Stmt::Store { .. }
-            )
-        })
-    }) && Frame::of(application, 0).is_some_and(|frame| frame.escaped)
-}
-
-/// What [`check`] takes on trust of the saves it removes that a call of unknown arguments
-/// finds in their slots.
-pub(super) fn assumed_unpassed(application: &Application) -> BTreeSet<&'static str> {
-    walked(application).and_then(Result::ok).unwrap_or_default()
+    let stored =
+        |&(block, position): &(usize, usize)| match first.before[block].stmts[position].kind {
+            StmtKind::Store {
+                value: Expr::Reg { index, .. },
+                ..
+            } => Some(index),
+            _ => None,
+        };
+    !trusted.contains(&Assumption::MeaninglessScratch)
+        || !removed(&first.before, &first.after)
+            .iter()
+            .flatten()
+            .filter_map(stored)
+            .any(|register| {
+                statements(after)
+                    .any(|(_, stmt)| vlk_ir::ir::visit::statement_reads_register(stmt, register))
+            })
 }
 
 /// The register Go keeps its frame pointer in.
@@ -430,7 +418,7 @@ fn context_registers(convention: vlk_types::types::Convention) -> &'static [u16]
     use vlk_types::types::Convention;
     match convention {
         Convention::SysV | Convention::Win64 => &[12, 13, 14],
-        Convention::Aapcs64 => &[20, 21, 22],
+        Convention::Aapcs64 | Convention::AppleArm64 => &[20, 21, 22],
         Convention::Aapcs32 => &[8, 10],
         _ => &[],
     }
@@ -445,17 +433,17 @@ fn unpassed(
     frame: &Frame,
     index: &rustc_hash::FxHashMap<u64, usize>,
     at: (usize, usize),
-) -> Option<&'static str> {
+) -> Option<Assumption> {
     use vlk_types::types::Convention;
     let (blocks, convention, sp) = (&application.before, application.convention, frame.sp);
-    let Stmt::Store {
+    let StmtKind::Store {
         addr,
         value: Expr::Reg {
             index: register, ..
         },
         width,
         ..
-    } = &blocks[at.0].stmts[at.1]
+    } = &blocks[at.0].stmts[at.1].kind
     else {
         return None;
     };
@@ -469,19 +457,19 @@ fn unpassed(
         || convention.fixed().contains(&register)
         || context_registers(convention).contains(&register);
     let assumed = if link_register(convention) == Some(register) {
-        UNPASSED_RETURN_ADDRESS
+        Assumption::UnpassedReturnAddress
     } else if go_frame_pointer(convention) == Some(register) {
-        UNPASSED_GO_FRAME_POINTER
+        Assumption::UnpassedFramePointer
     } else if carries {
         return None;
     } else {
-        UNPASSED_SAVES
+        Assumption::UnpassedSaves
     };
     if !saves(application, frame, at, sp) {
         return None;
     }
     let disturbed = statements(blocks).any(|(other, stmt)| {
-        matches!(stmt, Stmt::Store { addr, value, width: written, .. }
+        matches!(&stmt.kind, StmtKind::Store { addr, value, width: written, .. }
             if frame
                 .slot(addr, other)
                 .is_some_and(|slot| overlap(start, width, slot, *written))
@@ -502,12 +490,12 @@ fn unpassed(
         let mut ended = false;
         for (number, stmt) in blocks[block].stmts.iter().enumerate().skip(from) {
             let returns = matches!(
-                stmt,
-                Stmt::Ret { .. }
-                    | Stmt::Call {
+                &stmt.kind,
+                StmtKind::Ret { .. }
+                    | StmtKind::Call(Call {
                         kind: vlk_types::types::CallKind::Tail,
                         ..
-                    }
+                    })
             );
             if returns && written {
                 return None;
@@ -539,12 +527,12 @@ fn unpassed(
 /// going by the bytes of stack arguments known of it: nothing, or what it is passed there;
 /// none where nothing is known.
 fn passed(frame: &Frame, stmt: &Stmt, at: (usize, usize), start: i64, width: u8) -> Option<bool> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         pushed_args,
         stack_depth,
         argument_bytes,
         ..
-    } = stmt
+    }) = &stmt.kind
     else {
         return None;
     };
@@ -565,8 +553,8 @@ fn passed(frame: &Frame, stmt: &Stmt, at: (usize, usize), start: i64, width: u8)
 
 /// An assignment of any width leaves the register holding nothing but what it wrote.
 fn reload(stmt: &Stmt, sp: u16) -> Option<u16> {
-    match stmt {
-        Stmt::Assign { dest, .. } if dest.index != sp => Some(dest.index),
+    match &stmt.kind {
+        StmtKind::Assign { dest, .. } if dest.index != sp => Some(dest.index),
         _ => None,
     }
 }
@@ -576,7 +564,7 @@ fn stores_stay(before: &[Block], after: &[Block]) -> bool {
     let stores = |block: &Block| -> Vec<Stmt> {
         let stores = block.stmts.iter();
         stores
-            .filter(|stmt| matches!(stmt, Stmt::Store { .. }))
+            .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
             .cloned()
             .collect()
     };
@@ -602,7 +590,7 @@ fn removed(before: &[Block], after: &[Block]) -> Option<Vec<(usize, usize)>> {
         for (position, stmt) in old.stmts.iter().enumerate() {
             if kept.peek() == Some(&stmt) {
                 kept.next();
-            } else if matches!(stmt, Stmt::Store { .. } | Stmt::Assign { .. }) {
+            } else if matches!(&stmt.kind, StmtKind::Store { .. } | StmtKind::Assign { .. }) {
                 removed.push((index, position));
             } else {
                 return None;
@@ -624,13 +612,13 @@ fn overwritten(
     at: (usize, usize),
 ) -> bool {
     let stmts = &application.before[at.0].stmts;
-    let Stmt::Store { addr, width, .. } = &stmts[at.1] else {
+    let StmtKind::Store { addr, width, .. } = &stmts[at.1].kind else {
         return false;
     };
     let (base, start) = split_offset(addr);
     let mut registers = BTreeSet::new();
     crate::smt::validate::registers_read(base, &mut registers);
-    if reads_memory(base) {
+    if vlk_ir::ir::visit::reads_memory(base) {
         return false;
     }
     let addresses = vlk_ir::ir::semantics::mask(application.pointer_bits());
@@ -668,8 +656,8 @@ fn overwritten(
         {
             return false;
         }
-        match stmt {
-            Stmt::Store { addr, width, .. } if kept => {
+        match &stmt.kind {
+            StmtKind::Store { addr, width, .. } if kept => {
                 for byte in shared(addr, *width).unwrap_or_default() {
                     left[byte] = false;
                 }
@@ -677,27 +665,12 @@ fn overwritten(
                     return true;
                 }
             }
-            Stmt::Store { .. } => {}
-            Stmt::Assign { dest, .. } if !registers.contains(&dest.index) => {}
+            StmtKind::Store { .. } => {}
+            StmtKind::Assign { dest, .. } if !registers.contains(&dest.index) => {}
             _ => return false,
         }
     }
     false
-}
-
-fn reads_memory(expr: &Expr) -> bool {
-    matches!(expr, Expr::Load { .. })
-        || vlk_ir::ir::visit::children(expr)
-            .into_iter()
-            .any(reads_memory)
-}
-
-/// The statements removed but for the stores [`overwritten`].
-fn removed_for_good(application: &Application) -> Option<Vec<(usize, usize)>> {
-    let mut removed = removed(&application.before, &application.after)?;
-    let absent = removed.iter().copied().collect();
-    removed.retain(|&at| !overwritten(application, &absent, at));
-    Some(removed)
 }
 
 fn overlap(start: i64, width: u8, other: i64, other_width: u8) -> bool {
@@ -710,9 +683,10 @@ fn link_register(convention: vlk_types::types::Convention) -> Option<u16> {
     use vlk_types::types::Convention;
     match convention {
         Convention::Aapcs32 => Some(14),
-        Convention::Aapcs64 | Convention::GoArm64 | Convention::GoAbi0Arm64 => {
-            Some(vlk_arch::arch::aarch64::LR)
-        }
+        Convention::Aapcs64
+        | Convention::AppleArm64
+        | Convention::GoArm64
+        | Convention::GoAbi0Arm64 => Some(vlk_arch::arch::aarch64::LR),
         Convention::Lp64 | Convention::Ilp32 => Some(vlk_arch::arch::riscv64::RA),
         Convention::O32 | Convention::N64 => Some(vlk_arch::arch::mips32::RA),
         Convention::PowerPc | Convention::Elfv2 => Some(vlk_arch::arch::powerpc::LR),
@@ -720,22 +694,19 @@ fn link_register(convention: vlk_types::types::Convention) -> Option<u16> {
     }
 }
 
-/// `None` when the application does not only remove stores and assignments, or removes
-/// assignments alone.
-pub(super) fn check(application: &Application) -> Option<Result<(), &'static str>> {
-    walked(application).map(|walked| walked.map(|_| ()))
-}
-
-/// As [`check`], with what it assumes by [`unpassed`].
-fn walked(application: &Application) -> Option<Result<BTreeSet<&'static str>, &'static str>> {
+/// What the proof takes on trust, or why there is none. `None` when the application does not
+/// only remove stores and assignments, or removes assignments alone.
+pub(super) fn check(
+    application: &Application,
+) -> Option<Result<BTreeSet<Assumption>, &'static str>> {
     let sp = application.stack_entries.0;
     let removed = removed(&application.before, &application.after)?;
     // Removed assignments alone are for the solver: an assignment is not
     // something the two functions are compared at.
     if !removed.iter().any(|(block, position)| {
         matches!(
-            application.before[*block].stmts[*position],
-            Stmt::Store { .. }
+            &application.before[*block].stmts[*position].kind,
+            StmtKind::Store { .. }
         )
     }) {
         return None;
@@ -748,23 +719,36 @@ fn walked(application: &Application) -> Option<Result<BTreeSet<&'static str>, &'
 /// to stay within so many bytes.
 fn machine_access(stmt: &Stmt) -> Option<Option<(&Expr, u8)>> {
     use vlk_ir::ir::MachineInstruction as Machine;
-    let Stmt::Machine {
+    let StmtKind::Machine {
         instruction,
         inputs,
         ..
-    } = stmt
+    } = &stmt.kind
     else {
         return None;
     };
     match instruction {
-        Machine::Atomic { width, .. }
-        | Machine::ArmLoadAcquire { width }
-        | Machine::ArmExclusive { width, .. } => {
+        Machine::Atomic { width, .. } | Machine::ArmExclusive { width, .. } => {
             // Two values lie side by side.
             Some(Some((inputs.first()?, width.checked_mul(2)?)))
         }
         Machine::ArmCacheZero | Machine::VaStart(_) | Machine::VaArg(_) => None,
-        _ => Some(None),
+        Machine::ArmSystem { .. }
+        | Machine::RiscvCsr { .. }
+        | Machine::MipsFloatControl { .. }
+        | Machine::ArmFloatStatus { .. }
+        | Machine::RiscvRounded { .. }
+        | Machine::X87Word { .. }
+        | Machine::Fence(_)
+        | Machine::X86Fence { .. }
+        | Machine::ArmBarrier { .. }
+        | Machine::ArmPacGeneric
+        | Machine::Cpuid
+        | Machine::Xgetbv
+        | Machine::Rdtsc
+        | Machine::Rdtscp
+        | Machine::ReadFlags
+        | Machine::WriteFlags => Some(None),
     }
 }
 
@@ -780,7 +764,10 @@ fn follow(
     let out = "a removed statement is followed out of the blocks";
     // A call may unwind into a landing pad, which reads what the frame and the
     // registers the unwinding keeps hold there.
-    if let Stmt::Call { kind, at, .. } = stmt
+    if let Stmt {
+        at,
+        kind: StmtKind::Call(Call { kind, .. }),
+    } = stmt
         && *kind != vlk_types::types::CallKind::Tail
     {
         for (pad, sites) in &application.landing_pads {
@@ -794,23 +781,23 @@ fn follow(
             }
         }
     }
-    match stmt {
-        Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } => Ok(true),
-        Stmt::Br { target, .. } => {
-            let Some(next) = target.and_then(|target| index.get(&target)) else {
+    match &stmt.kind {
+        StmtKind::Ret { .. } | StmtKind::Trap | StmtKind::ExceptionReturn => Ok(true),
+        StmtKind::Br { target, .. } => {
+            let Some(next) = index.get(target) else {
                 return Err(out);
             };
             pending.push((*next, 0));
             Ok(true)
         }
-        Stmt::Brif { target, .. } => {
+        StmtKind::Brif { target, .. } => {
             let Some(next) = index.get(target) else {
                 return Err(out);
             };
             pending.push((*next, 0));
             Ok(false)
         }
-        Stmt::Switch { cases, default, .. } => {
+        StmtKind::Switch { cases, default, .. } => {
             for target in cases.iter().map(|(_, target)| target).chain(default) {
                 let Some(next) = index.get(target) else {
                     return Err(out);
@@ -819,14 +806,14 @@ fn follow(
             }
             Ok(true)
         }
-        Stmt::Machine { .. } if machine_access(stmt).is_some() => Ok(false),
-        Stmt::BrifFlags { .. }
-        | Stmt::BrIndirect { .. }
-        | Stmt::Machine { .. }
-        | Stmt::Unsupported { .. } => {
+        StmtKind::Machine { .. } if machine_access(stmt).is_some() => Ok(false),
+        StmtKind::BrifFlags { .. }
+        | StmtKind::BrIndirect { .. }
+        | StmtKind::Machine { .. }
+        | StmtKind::Unsupported { .. } => {
             Err("a removed statement is followed by one that may read anything")
         }
-        Stmt::Assign { .. } | Stmt::Store { .. } | Stmt::Call { .. } => Ok(false),
+        StmtKind::Assign { .. } | StmtKind::Store { .. } | StmtKind::Call(_) => Ok(false),
     }
 }
 
@@ -834,9 +821,14 @@ fn dead(
     application: &Application,
     sp: u16,
     removed: &[(usize, usize)],
-) -> Result<BTreeSet<&'static str>, &'static str> {
+) -> Result<BTreeSet<Assumption>, &'static str> {
     let blocks = &application.before;
     let mut trusted = BTreeSet::new();
+    if removed.iter().any(|&(block, position)| {
+        matches!(&blocks[block].stmts[position].kind, StmtKind::Assign { value, .. } if vlk_ir::ir::visit::reads_memory(value))
+    }) {
+        trusted.insert(Assumption::PlainLoads);
+    }
     let index = vlk_ir::ir::cfg::index(blocks);
     let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
     let removed: Vec<(usize, usize)> = removed
@@ -844,6 +836,9 @@ fn dead(
         .copied()
         .filter(|&at| !overwritten(application, &absent, at))
         .collect();
+    if removed.len() < absent.len() {
+        trusted.insert(Assumption::UnseenStores);
+    }
     if removed.is_empty() {
         return Ok(trusted);
     }
@@ -852,6 +847,9 @@ fn dead(
         .copied()
         .filter(|&at| unspecified(application, &index, &absent, at, sp))
         .collect();
+    if !unspecified.is_empty() {
+        trusted.insert(Assumption::MeaninglessScratch);
+    }
     // Where the frame bases are followed, no address but theirs reaches the frame.
     // Where other addresses do, none reaches a callee-save slot, so only the saves
     // may be removed.
@@ -867,20 +865,31 @@ fn dead(
         && removed.iter().any(|&(block, position)| {
             !unspecified.contains(&(block, position))
                 && match &blocks[block].stmts[position] {
-                    Stmt::Store { .. } => !saves(application, &frame, (block, position), sp),
+                    Stmt {
+                        kind: StmtKind::Store { .. },
+                        ..
+                    } => !saves(application, &frame, (block, position), sp),
                     stmt => reload(stmt, sp).is_none(),
                 }
         })
     {
         return Err(unfollowed);
     }
-    let moves = |stmt: &Stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp);
+    if frame.escaped && unspecified.len() < removed.len() {
+        trusted.insert(Assumption::UnaddressedSaves);
+    }
+    let moves =
+        |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp);
     if removed
         .iter()
         .any(|(block, position)| moves(&blocks[*block].stmts[*position]))
-        && let Err(reason) = unframed(blocks, &frame, &absent)
     {
-        return Err(reason);
+        if application.compared.contains_key(&sp) {
+            return Err("the stack pointer's moves were removed though it does not come back");
+        }
+        if let Err(reason) = unframed(blocks, &frame, &absent) {
+            return Err(reason);
+        }
     }
     for (block, position) in removed {
         // The stack pointer's moves were dealt with together.
@@ -895,12 +904,15 @@ fn dead(
             {
                 return Err("a reload was removed of a register the caller does not keep");
             }
+            if application.compared.contains_key(&register) {
+                return Err("a reload was removed of a register that does not come back");
+            }
             if let Err(reason) = unread(application, &index, &absent, (block, position), register) {
                 return Err(reason);
             }
             continue;
         }
-        let Stmt::Store { addr, width, .. } = &blocks[block].stmts[position] else {
+        let StmtKind::Store { addr, width, .. } = &blocks[block].stmts[position].kind else {
             unreachable!("a removed statement is a store or an assignment")
         };
         let Some(start) = frame.slot(addr, (block, position)) else {
@@ -939,9 +951,13 @@ fn dead(
                     return Err("a removed store is read");
                 }
                 match stmt {
-                    Stmt::Store {
-                        addr,
-                        width: written,
+                    Stmt {
+                        kind:
+                            StmtKind::Store {
+                                addr,
+                                width: written,
+                                ..
+                            },
                         ..
                     } => {
                         if let Some(other) = frame.slot(addr, (current, number))
@@ -954,7 +970,10 @@ fn dead(
                     // A callee reads what its arguments name; one whose
                     // arguments are not known may read anything passed on
                     // the stack.
-                    Stmt::Call { args: None, .. } => {
+                    Stmt {
+                        kind: StmtKind::Call(Call { args: None, .. }),
+                        ..
+                    } => {
                         let assumed = match passed(&frame, stmt, (current, number), start, *width) {
                             Some(false) => None,
                             Some(true) => return Err(PASSED),
@@ -1012,13 +1031,16 @@ fn unread(
                 continue;
             }
             // An output narrower than its register keeps the rest of it.
-            let kept = matches!(stmt, Stmt::Machine { .. })
+            let kept = matches!(&stmt.kind, StmtKind::Machine { .. })
                 && vlk_ir::ir::visit::statement_writes_register(stmt, register);
             if kept || vlk_ir::ir::visit::statement_reads(stmt).contains(&register) {
                 return Err("a register whose reload was removed is read");
             }
             ended = match stmt {
-                Stmt::Assign { dest, .. } if dest.index == register => true,
+                Stmt {
+                    kind: StmtKind::Assign { dest, .. },
+                    ..
+                } if dest.index == register => true,
                 other => match follow(application, (current, other), index, &mut pending) {
                     Ok(over) => over,
                     Err(reason) => return Err(reason),
@@ -1039,8 +1061,7 @@ fn unread(
 }
 
 /// Every move of the stack pointer is gone, and nothing kept uses the stack pointer or the
-/// frame. What it holds at a return is not compared, here or by the solver: an earlier pass
-/// may have dropped the last move already.
+/// frame.
 fn unframed(
     blocks: &[Block],
     frame: &Frame,
@@ -1056,7 +1077,7 @@ fn unframed(
             let uses = written.contains(&frame.sp)
                 || read.contains(&frame.sp)
                 || !frame.loads[block][number].is_empty()
-                || matches!(stmt, Stmt::Store { addr, .. } if frame.slot(addr, at).is_some());
+                || matches!(&stmt.kind, StmtKind::Store { addr, .. } if frame.slot(addr, at).is_some());
             if uses {
                 return Err(
                     "the stack pointer's moves were removed from a function that uses its frame",
@@ -1064,7 +1085,7 @@ fn unframed(
             }
             // A callee whose arguments are not known may take some from
             // the stack, which it finds from the stack pointer.
-            if matches!(stmt, Stmt::Call { args: None, .. }) {
+            if matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })) {
                 return Err(
                     "the stack pointer's moves were removed before a call of unknown arguments",
                 );

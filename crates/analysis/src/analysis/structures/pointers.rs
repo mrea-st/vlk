@@ -1,4 +1,4 @@
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind, VARIABLE_BASE};
 
 #[cfg(test)]
 mod tests;
@@ -54,7 +54,7 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
                 && ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
                     let writes = vlk_ir::ir::visit::statement_writes(stmt);
                     (!writes.contains(register)
-                        || matches!(stmt, Stmt::Assign { dest, .. } if dest.index == *register && dest.width == bits))
+                        || matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == *register && dest.width == bits))
                         && stmt.operands().into_iter().all(|value| whole(value, *register, bits))
                 })
         })
@@ -66,7 +66,7 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
         for value in stmt.operands_mut() {
             replace(value, &phases, bits);
         }
-        if let Stmt::Assign { dest, value, .. } = stmt
+        if let StmtKind::Assign { dest, value, .. } = &mut stmt.kind
             && let Some((_, phase)) = phases.iter().find(|(register, _)| *register == dest.index)
         {
             *value = Expr::bin(BinOp::Sub, value.clone(), Expr::Const(*phase));

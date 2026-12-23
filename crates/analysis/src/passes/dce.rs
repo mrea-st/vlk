@@ -1,7 +1,7 @@
 use crate::passes::frame::reads_outside_frame;
 use vlk_ir::ir::cfg::{cyclic_blocks, live_out, opaque};
 use vlk_ir::ir::visit::{collect_statement_reads, for_each_write};
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{FunctionIr, Stmt, StmtKind};
 
 /// Dead-store elimination over the control flow graph: removes a definition
 /// that no path reads before overwriting it.
@@ -19,7 +19,7 @@ fn dce_flow_unchecked(ir: &mut FunctionIr) {
         let mut keep: Vec<bool> = vec![true; ir.blocks[index].stmts.len()];
         let reversed_statements = ir.blocks[index].stmts.iter().enumerate().rev();
         for (position, stmt) in reversed_statements {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && !live.contains(&dest.index)
                 && vlk_ir::ir::visit::count_register(value, dest.index) == 0
                 && !reads_outside_frame(value, sp)
@@ -36,7 +36,7 @@ fn dce_flow_unchecked(ir: &mut FunctionIr) {
             });
             collect_statement_reads(stmt, &mut live);
             // A callee is entered with the stack pointer.
-            if matches!(stmt, Stmt::Call { .. }) {
+            if matches!(&stmt.kind, StmtKind::Call(_)) {
                 live.insert(sp);
             }
         }
@@ -64,8 +64,8 @@ pub fn drop_unread_state(ir: &mut FunctionIr) {
 fn reads_state_unread(stmt: &Stmt, live: impl Fn(u16) -> bool) -> bool {
     use vlk_ir::ir::MachineInstruction::{ArmFloatStatus, X87Word};
     matches!(
-        stmt,
-        Stmt::Machine {
+        &stmt.kind,
+        StmtKind::Machine {
             instruction: ArmFloatStatus { write: false } | X87Word { .. },
             outputs,
             ..
@@ -84,7 +84,7 @@ pub fn dce(ir: &mut FunctionIr) {
 /// the function leave the register changed and no call or return reads it.
 fn drop_self_updates(ir: &mut FunctionIr) {
     let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
-    if statements().any(|stmt| matches!(stmt, Stmt::Unsupported { .. })) {
+    if statements().any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })) {
         return;
     }
     let convention = ir.convention;
@@ -92,12 +92,12 @@ fn drop_self_updates(ir: &mut FunctionIr) {
     let mut read = rustc_hash::FxHashSet::default();
     for stmt in statements() {
         let reads = vlk_ir::ir::visit::statement_reads(stmt);
-        match stmt {
-            Stmt::Assign { dest, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, .. } => {
                 read.extend(reads.into_iter().filter(|r| *r != dest.index))
             }
             // A callee is entered with the stack pointer.
-            Stmt::Call { .. } => {
+            StmtKind::Call(_) => {
                 read.extend(reads);
                 read.insert(sp);
             }
@@ -112,7 +112,7 @@ fn drop_self_updates(ir: &mut FunctionIr) {
     };
     for block in &mut ir.blocks {
         block.stmts.retain(|stmt| {
-            !matches!(stmt, Stmt::Assign { dest, value, .. }
+            !matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
                 if faint(dest.index) && !reads_outside_frame(value, sp))
         });
     }
@@ -124,7 +124,7 @@ fn dce_unchecked(ir: &mut FunctionIr) {
     // left the register alone becomes, does nothing.
     for block in &mut ir.blocks {
         block.stmts.retain(|stmt| {
-            !matches!(stmt, Stmt::Assign {
+            !matches!(&stmt.kind, StmtKind::Assign {
                 dest,
                 value: vlk_ir::ir::Expr::Reg { index, width: 64 },
                 ..
@@ -167,7 +167,7 @@ fn drop_dead_assignments(
     for (index, stmt) in block.stmts.iter().enumerate().rev() {
         // A read of memory outside the frame may be volatile, so it stays;
         // dead arithmetic, even a division, is removed.
-        if let Stmt::Assign { dest, value, .. } = stmt
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && !live.contains(&dest.index)
             && !outer_reads(dest.index)
             && !reads_outside_frame(value, sp)
@@ -187,7 +187,7 @@ fn drop_dead_assignments(
         });
         collect_statement_reads(stmt, &mut live);
         // A callee is entered with the stack pointer.
-        if matches!(stmt, Stmt::Call { .. }) {
+        if matches!(&stmt.kind, StmtKind::Call(_)) {
             live.insert(sp);
         }
     }

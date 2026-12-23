@@ -32,49 +32,35 @@ fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn call(target: u64, through: Option<Expr>) -> Stmt {
-    Stmt::Call {
-        kind: CallKind::Invoke,
-        target: Some(target),
-        through,
-        convention: Convention::N64,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: vec![CallOutput {
-            register: 0,
-            dest: RegRef {
-                index: 0,
-                width: 64,
-            },
-        }],
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            through,
+            args: Some(Vec::new()),
+            outputs: vec![CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: 0,
+                    width: 64,
+                },
+            }],
+            ..Call::new(CallKind::Invoke, Convention::N64)
+        }),
     }
 }
 
 /// A use of all 64 bits of `index`.
 fn kept(index: u16) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr: r(29),
-        value: r(index),
-        width: 8,
-    }
+    Stmt::store(r(29), r(index), 8)
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { at: None, value }
+    Stmt::ret(value)
 }
 
 fn mips64(stmts: Vec<Stmt>) -> FunctionIr {
@@ -104,14 +90,13 @@ fn a_declared_narrow_argument_reads_as_its_extended_low_bits_where_they_matter()
                 width: 4,
             },
         ),
-        Stmt::Assign {
-            dest: RegRef {
+        Stmt::assign(
+            RegRef {
                 index: 18,
                 width: 32,
             },
-            value: bin(BinOp::Add, r(A1), Expr::Const(1)),
-            at: None,
-        },
+            bin(BinOp::Add, r(A1), Expr::Const(1)),
+        ),
         assign(19, bin(BinOp::And, r(A1), Expr::Const(0xff))),
         assign(20, bin(BinOp::Shl, r(A1), Expr::Const(40))),
         kept(16),
@@ -133,14 +118,13 @@ fn a_declared_narrow_argument_reads_as_its_extended_low_bits_where_they_matter()
                     width: 4,
                 },
             ),
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: 18,
                     width: 32,
                 },
-                value: bin(BinOp::Add, r(A1), Expr::Const(1)),
-                at: None,
-            },
+                bin(BinOp::Add, r(A1), Expr::Const(1)),
+            ),
             assign(19, bin(BinOp::And, r(A1), Expr::Const(0xff))),
             assign(20, bin(BinOp::Shl, r(A1), Expr::Const(40))),
             kept(16),
@@ -156,24 +140,28 @@ fn a_declared_narrow_argument_reads_as_its_extended_low_bits_where_they_matter()
 #[test]
 fn a_comparison_reads_the_whole_extended_value() {
     let mut ir = mips64(vec![
-        Stmt::Brif {
+        Stmt {
             at: None,
-            cond: Cond::Ge,
-            lhs: Expr::Const(0),
-            rhs: r(A1),
-            target: 0,
+            kind: StmtKind::Brif {
+                cond: Cond::Ge,
+                lhs: Expr::Const(0),
+                rhs: r(A1),
+                target: 0,
+            },
         },
         ret(Expr::Const(0)),
     ]);
     ir.entry_extensions = [(A1, WORD)].into();
     assert_eq!(
         assumed(&mut ir)[0],
-        Stmt::Brif {
+        Stmt {
             at: None,
-            cond: Cond::Ge,
-            lhs: Expr::Const(0),
-            rhs: word(A1),
-            target: 0,
+            kind: StmtKind::Brif {
+                cond: Cond::Ge,
+                lhs: Expr::Const(0),
+                rhs: word(A1),
+                target: 0,
+            }
         }
     );
 }
@@ -206,12 +194,14 @@ fn a_narrow_read_keeps_its_width() {
         width: 64,
         signed: true,
     };
-    let mut ir = mips64(vec![Stmt::Brif {
+    let mut ir = mips64(vec![Stmt {
         at: None,
-        cond: Cond::Cc,
-        lhs: Expr::reg(A1, 32),
-        rhs: Expr::Const(0xffff_fff0),
-        target: 0,
+        kind: StmtKind::Brif {
+            cond: Cond::Cc,
+            lhs: Expr::reg(A1, 32),
+            rhs: Expr::Const(0xffff_fff0),
+            target: 0,
+        },
     }]);
     ir.entry_extensions = [(A1, byte)].into();
     let extended = bin(
@@ -225,12 +215,14 @@ fn a_narrow_read_keeps_its_width() {
     assert_eq!(vlk_ir::ir::semantics::width(&extended), 32);
     assert_eq!(
         assumed(&mut ir)[0],
-        Stmt::Brif {
+        Stmt {
             at: None,
-            cond: Cond::Cc,
-            lhs: extended,
-            rhs: Expr::Const(0xffff_fff0),
-            target: 0,
+            kind: StmtKind::Brif {
+                cond: Cond::Cc,
+                lhs: extended,
+                rhs: Expr::Const(0xffff_fff0),
+                target: 0,
+            }
         }
     );
 }
@@ -298,20 +290,10 @@ fn nothing_is_assumed_without_a_declaration() {
 fn a_copy_only_its_low_bits_are_used_of_is_left_alone() {
     let stmts = vec![
         assign(16, r(A1)),
-        Stmt::Store {
-            at: None,
-            addr: r(29),
-            value: r(16),
-            width: 4,
-        },
+        Stmt::store(r(29), r(16), 4),
         assign(17, bin(BinOp::Add, r(A1), Expr::Const(1))),
         assign(18, r(17)),
-        Stmt::Store {
-            at: None,
-            addr: r(29),
-            value: r(18),
-            width: 8,
-        },
+        Stmt::store(r(29), r(18), 8),
         ret(Expr::Const(0)),
     ];
     let mut ir = mips64(stmts.clone());
@@ -323,12 +305,14 @@ fn a_copy_only_its_low_bits_are_used_of_is_left_alone() {
 
 #[test]
 fn forgetting_reads_each_extension_of_an_extended_value_as_the_value() {
-    let compared = |lhs: Expr| Stmt::Brif {
+    let compared = |lhs: Expr| Stmt {
         at: None,
-        cond: Cond::Lt,
-        lhs,
-        rhs: r(A1 + 1),
-        target: 0,
+        kind: StmtKind::Brif {
+            cond: Cond::Lt,
+            lhs,
+            rhs: r(A1 + 1),
+            target: 0,
+        },
     };
     let narrow = bin(BinOp::And, word(A1), Expr::Const(0xffff_ffff));
     let mut ir = mips64(vec![
@@ -373,26 +357,20 @@ fn forgetting_reads_each_extension_of_an_extended_value_as_the_value() {
 /// the result extended as a direct call does; it is known by its address.
 #[test]
 fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
-    let through = |at: u64| Stmt::Call {
-        kind: CallKind::Invoke,
-        target: None,
-        through: Some(r(25)),
-        convention: Convention::N64,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: vec![CallOutput {
-            register: 0,
-            dest: RegRef {
-                index: 0,
-                width: 64,
-            },
-        }],
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let through = |at: u64| Stmt {
         at: Some(at),
+        kind: StmtKind::Call(Call {
+            through: Some(r(25)),
+            args: Some(Vec::new()),
+            outputs: vec![CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: 0,
+                    width: 64,
+                },
+            }],
+            ..Call::new(CallKind::Invoke, Convention::N64)
+        }),
     };
     let mut ir = mips64(vec![
         through(0x40),
@@ -419,12 +397,14 @@ fn a_word_register_reads_its_extended_halfword() {
         width: 32,
         signed: true,
     };
-    let compared = |lhs: Expr| Stmt::Brif {
+    let compared = |lhs: Expr| Stmt {
         at: None,
-        cond: Cond::Lt,
-        lhs,
-        rhs: Expr::Const(0),
-        target: 0,
+        kind: StmtKind::Brif {
+            cond: Cond::Lt,
+            lhs,
+            rhs: Expr::Const(0),
+            target: 0,
+        },
     };
     let mut ir = FunctionIr::single_block(
         Isa::Arm32,
@@ -455,12 +435,14 @@ fn an_extension_to_a_word_says_nothing_of_the_bits_above() {
         width: 32,
         signed: true,
     };
-    let compared = |lhs: Expr| Stmt::Brif {
+    let compared = |lhs: Expr| Stmt {
         at: None,
-        cond: Cond::Lt,
-        lhs,
-        rhs: Expr::Const(0),
-        target: 0,
+        kind: StmtKind::Brif {
+            cond: Cond::Lt,
+            lhs,
+            rhs: Expr::Const(0),
+            target: 0,
+        },
     };
     let sixteen = || Expr::SignExtend {
         value: Box::new(Expr::reg(1, 16)),

@@ -1,7 +1,8 @@
-use super::operation::{is_comparison, render_operation};
+use super::operation::{is_comparison, operation};
 use super::{Ctx, load, print};
 use crate::render::int::{ALL, Int, Printed, converted, value_width};
 use vlk_ir::ir::{BinOp, Cond, Expr};
+use vlk_types::types::CType;
 
 pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> String {
     if matches!(cond, Cond::Eq | Cond::Ne)
@@ -56,12 +57,17 @@ pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> St
     if let (Cond::Ne | Cond::Eq, Expr::Const(0), Expr::Apply { op, args }) = (cond, rhs, lhs)
         && is_comparison(*op)
     {
-        let text = render_operation(*op, args, ctx);
+        let text = operation(*op, args, ctx).text;
         return if cond == Cond::Eq {
             format!("!({text})")
         } else {
             text
         };
+    }
+    if let Some(sign) = flag_word(cond, lhs, rhs) {
+        let negative = matches!(cond, Cond::Mi | Cond::Vs);
+        let sign_test = if negative { Cond::Lt } else { Cond::Ge };
+        return condition(sign_test, &sign, &Expr::Const(0), ctx);
     }
     let strength = match cond {
         Cond::Eq | Cond::Ne => 7,
@@ -124,11 +130,37 @@ pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> St
         Cond::Cc => format!("{a} < {b}"),
         Cond::Hi => format!("{a} > {b}"),
         Cond::Ls => format!("{a} <= {b}"),
-        Cond::Mi => "flags_mi /* mi */".to_owned(),
-        Cond::Pl => "flags_pl /* pl */".to_owned(),
-        Cond::Vs => "flags_vs /* vs */".to_owned(),
-        Cond::Vc => "flags_vc /* vc */".to_owned(),
+        Cond::Mi | Cond::Pl | Cond::Vs | Cond::Vc => {
+            unreachable!("a test of one flag is printed as a test of a sign")
+        }
     }
+}
+
+/// The value whose sign is the flag `cond` tests after comparing `lhs` with
+/// `rhs`: their difference for the negative flag, and for the overflow flag
+/// what is negative where the difference has the wrong sign.
+fn flag_word(cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
+    let difference = match rhs {
+        Expr::Const(0) => lhs.clone(),
+        _ => Expr::bin(BinOp::Sub, lhs.clone(), rhs.clone()),
+    };
+    let word = match cond {
+        Cond::Mi | Cond::Pl => difference,
+        Cond::Vs | Cond::Vc => Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Xor, lhs.clone(), rhs.clone()),
+            Expr::bin(BinOp::Xor, lhs.clone(), difference),
+        ),
+        _ => return None,
+    };
+    let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+    Some(match bits {
+        8 | 16 | 32 => Expr::SignExtend {
+            value: Box::new(word),
+            width: (bits / 8) as u8,
+        },
+        _ => word,
+    })
 }
 
 /// The index a switch compares with its case values, which it reads as an
@@ -176,8 +208,8 @@ fn compared(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Printed; 2] {
             )
             .is_some() =>
         {
-            match ctx.frame_bounds.get(&super::render_expr(side, ctx)) {
-                Some(address) => Printed::pointer(address.clone(), 10),
+            match ctx.bound_at(side) {
+                Some(address) => super::pointer(side, address.clone(), 10, ctx),
                 None => super::print_value_at(side, ctx, bits, /* integer */ false),
             }
         }
@@ -202,10 +234,13 @@ fn compared(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Printed; 2] {
                     vlk_arch::arch::stack_pointer(ctx.isa),
                 )
                 .is_some()
-                && crate::render::naming::pointer_target(expr, ctx)
-                    != crate::render::naming::pointer_target(exprs[1 - index], ctx)
+                && sides[index].kind != sides[1 - index].kind
             {
-                sides[index] = Printed::pointer(format!("(void *)({})", sides[index].text), 12);
+                sides[index] = Printed::pointer(
+                    format!("(void *)({})", sides[index].text),
+                    12,
+                    Some(CType::Void),
+                );
             }
         }
         return sides;

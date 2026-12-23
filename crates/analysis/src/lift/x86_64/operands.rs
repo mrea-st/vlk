@@ -1,75 +1,9 @@
-use super::{BinOp, Expr, Instruction, Lifter, OpKind, Register, Stmt, Write};
+use super::{BinOp, Expr, Instruction, Lifter, OpKind, Register};
 
+/// The slot of a general register, and how many of its low bits `reg` names.
 pub(super) fn gpr(reg: Register) -> Option<(u16, u8)> {
-    use Register::*;
-    let pair = match reg {
-        RAX => (0, 64),
-        EAX => (0, 32),
-        AX => (0, 16),
-        AL => (0, 8),
-        RCX => (1, 64),
-        ECX => (1, 32),
-        CX => (1, 16),
-        CL => (1, 8),
-        RDX => (2, 64),
-        EDX => (2, 32),
-        DX => (2, 16),
-        DL => (2, 8),
-        RBX => (3, 64),
-        EBX => (3, 32),
-        BX => (3, 16),
-        BL => (3, 8),
-        RSP => (4, 64),
-        ESP => (4, 32),
-        SP => (4, 16),
-        SPL => (4, 8),
-        RBP => (5, 64),
-        EBP => (5, 32),
-        BP => (5, 16),
-        BPL => (5, 8),
-        RSI => (6, 64),
-        ESI => (6, 32),
-        SI => (6, 16),
-        SIL => (6, 8),
-        RDI => (7, 64),
-        EDI => (7, 32),
-        DI => (7, 16),
-        DIL => (7, 8),
-        R8 => (8, 64),
-        R8D => (8, 32),
-        R8W => (8, 16),
-        R8L => (8, 8),
-        R9 => (9, 64),
-        R9D => (9, 32),
-        R9W => (9, 16),
-        R9L => (9, 8),
-        R10 => (10, 64),
-        R10D => (10, 32),
-        R10W => (10, 16),
-        R10L => (10, 8),
-        R11 => (11, 64),
-        R11D => (11, 32),
-        R11W => (11, 16),
-        R11L => (11, 8),
-        R12 => (12, 64),
-        R12D => (12, 32),
-        R12W => (12, 16),
-        R12L => (12, 8),
-        R13 => (13, 64),
-        R13D => (13, 32),
-        R13W => (13, 16),
-        R13L => (13, 8),
-        R14 => (14, 64),
-        R14D => (14, 32),
-        R14W => (14, 16),
-        R14L => (14, 8),
-        R15 => (15, 64),
-        R15D => (15, 32),
-        R15W => (15, 16),
-        R15L => (15, 8),
-        _ => return Option::None,
-    };
-    Option::Some(pair)
+    (reg.is_gpr() && high_byte(reg).is_none())
+        .then(|| (reg.full_register().number() as u16, reg.size() as u8 * 8))
 }
 
 /// The register whose second byte `reg` names (`ah`, `ch`, `dh`, `bh`).
@@ -158,48 +92,12 @@ pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
     }
 }
 
-pub(super) fn xmm(reg: Register) -> Option<u16> {
-    (reg.is_xmm() && reg.number() < 16).then(|| vlk_arch::arch::x86::XMM0 + 2 * reg.number() as u16)
-}
-
 pub(super) fn load_at(addr: Expr, width: u8) -> Expr {
     Expr::Load {
         addr: Box::new(addr),
         width,
         signed: false,
     }
-}
-
-fn load(lifter: &Lifter, instruction: &Instruction) -> Option<Expr> {
-    let Some(mut address) = memory_address(instruction) else {
-        return None;
-    };
-    if lifter.image.isa == vlk_base::target::Isa::I386
-        && instruction.mnemonic() == iced_x86::Mnemonic::Jmp
-        && instruction.memory_base() == Register::EBX
-        && instruction.memory_index() == Register::None
-        && lifter
-            .image
-            .section_at(instruction.ip())
-            .is_some_and(|section| {
-                matches!(section.name.as_str(), ".plt" | ".plt.sec" | ".plt.got")
-            })
-        && let Some(got) = lifter
-            .image
-            .sections
-            .iter()
-            .find(|section| section.name == ".got.plt")
-    {
-        address = Expr::constant(
-            got.vaddr
-                .wrapping_add_signed(i64::from(instruction.memory_displacement32() as i32))
-                & 0xffff_ffff,
-        );
-    }
-    let Some(width) = memory_width(instruction) else {
-        return None;
-    };
-    Some(load_at(address, width))
 }
 
 fn immediate(instruction: &Instruction, index: u32) -> Option<Expr> {
@@ -221,35 +119,32 @@ fn immediate(instruction: &Instruction, index: u32) -> Option<Expr> {
     Some(Expr::constant(value))
 }
 
-pub(super) fn operand(lifter: &mut Lifter, instruction: &Instruction, index: u32) -> Option<Expr> {
-    let value = match instruction.op_kind(index) {
+pub(super) fn operand(instruction: &Instruction, index: u32) -> Option<Expr> {
+    match instruction.op_kind(index) {
         OpKind::Register => {
             let register = instruction.op_register(index);
-            if register == Register::None {
-                return None;
-            }
-            match (gpr(register), high_byte(register)) {
-                (Some((register, width)), _) => Some(Lifter::read_reg(register, width)),
-                (None, Some(register)) => Some(Expr::bin(
-                    BinOp::And,
-                    Expr::bin(BinOp::Shr, Expr::reg(register, 64), Expr::constant(8)),
-                    Expr::constant(0xff),
-                )),
-                _ => None,
+            match gpr(register) {
+                Some((register, width)) => Some(Lifter::read_reg(register, width)),
+                None => high_byte(register).map(|register| {
+                    let shifted = Expr::bin(BinOp::Shr, Expr::reg(register, 64), Expr::constant(8));
+                    Expr::bin(BinOp::And, shifted, Expr::constant(0xff))
+                }),
             }
         }
-        OpKind::Memory => load(lifter, instruction),
-        _ if index >= instruction.op_count() => return None,
+        OpKind::Memory => Some(load_at(
+            memory_address(instruction)?,
+            memory_width(instruction)?,
+        )),
         _ => immediate(instruction, index),
-    };
-    if value.is_none() {
-        lifter.out.incomplete.set(true);
     }
-    value
 }
 
-pub(super) fn write_destination(lifter: &mut Lifter, instruction: &Instruction, value: Expr) {
-    write_operand(lifter, instruction, 0, value);
+pub(super) fn write_destination(
+    lifter: &mut Lifter,
+    instruction: &Instruction,
+    value: Expr,
+) -> Option<()> {
+    write_operand(lifter, instruction, 0, value)
 }
 
 pub(super) fn write_operand(
@@ -257,42 +152,31 @@ pub(super) fn write_operand(
     instruction: &Instruction,
     index: u32,
     value: Expr,
-) {
+) -> Option<()> {
     match instruction.op_kind(index) {
         OpKind::Register => {
             let register = instruction.op_register(index);
-            match (gpr(register), high_byte(register)) {
-                (Some((index, width)), _) => lifter.assign(index, width, value),
+            if let Some((index, width)) = gpr(register) {
+                lifter.assign(index, width, value);
+            } else {
                 // The second byte replaces bits 8..16 and keeps the rest.
-                (None, Some(index)) => {
-                    let kept = Expr::bin(BinOp::And, Expr::reg(index, 64), Expr::constant(!0xff00));
-                    let placed = Expr::bin(
-                        BinOp::Shl,
-                        Expr::bin(BinOp::And, value, Expr::constant(0xff)),
-                        Expr::constant(8),
-                    );
-                    lifter.assign(index, 64, Expr::bin(BinOp::Or, kept, placed));
-                }
-                _ => lifter.out.incomplete.set(true),
+                let index = high_byte(register)?;
+                let kept = Expr::bin(BinOp::And, Expr::reg(index, 64), Expr::constant(!0xff00));
+                let placed = Expr::bin(
+                    BinOp::Shl,
+                    Expr::bin(BinOp::And, value, Expr::constant(0xff)),
+                    Expr::constant(8),
+                );
+                lifter.assign(index, 64, Expr::bin(BinOp::Or, kept, placed));
             }
         }
         OpKind::Memory => {
-            if let (Some(addr), Some(width)) =
-                (memory_address(instruction), memory_width(instruction))
-            {
-                lifter.out.preserve(Write::Memory);
-                lifter.out.stmts.push(Stmt::Store {
-                    addr,
-                    value,
-                    width,
-                    at: None,
-                });
-            } else {
-                lifter.out.incomplete.set(true);
-            }
+            let (address, width) = (memory_address(instruction)?, memory_width(instruction)?);
+            lifter.out.store(address, value, width);
         }
-        _ => lifter.out.incomplete.set(true),
+        _ => return None,
     }
+    Some(())
 }
 
 pub(super) fn operand_width(instruction: &Instruction, index: u32) -> Option<u8> {
@@ -301,5 +185,36 @@ pub(super) fn operand_width(instruction: &Instruction, index: u32) -> Option<u8>
         OpKind::Register => gpr(instruction.op_register(index)).map(|(_, width)| width),
         OpKind::Memory => memory_width(instruction).map(|bytes| bytes * 8),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn general_registers_have_the_slots_of_their_encoding() {
+        use Register::*;
+        let names = [
+            ([RAX, EAX, AX, AL], AH),
+            ([RCX, ECX, CX, CL], CH),
+            ([RDX, EDX, DX, DL], DH),
+            ([RBX, EBX, BX, BL], BH),
+            ([RSP, ESP, SP, SPL], None),
+            ([RBP, EBP, BP, BPL], None),
+            ([RSI, ESI, SI, SIL], None),
+            ([RDI, EDI, DI, DIL], None),
+            ([R8, R8D, R8W, R8L], None),
+            ([R15, R15D, R15W, R15L], None),
+        ];
+        for (slot, (registers, high)) in (0..8).chain([8, 15]).zip(names) {
+            for (register, width) in registers.into_iter().zip([64, 32, 16, 8]) {
+                assert_eq!(gpr(register), Some((slot, width)), "{register:?}");
+            }
+            assert_eq!(gpr(high), Option::None, "{high:?}");
+        }
+        for register in Register::values().filter(|register| !register.is_gpr()) {
+            assert_eq!(gpr(register), Option::None, "{register:?}");
+        }
     }
 }

@@ -51,10 +51,7 @@ pub struct Outcome {
 impl Engine {
     /// Creates a runtime with a memory limit and an empty analysis session.
     pub fn new() -> Result<Self> {
-        let runtime = match Runtime::new().map_err(|error| Error::Engine(error.to_string())) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let runtime = Runtime::new().map_err(|error| Error::Engine(error.to_string()))?;
         runtime.set_memory_limit(MEMORY_LIMIT);
         let deadline = Rc::new(Cell::new(None::<Instant>));
         let watched_deadline = Rc::clone(&deadline);
@@ -85,16 +82,10 @@ impl Engine {
     /// Creates a context whose globals and handles persist across evaluations.
     pub fn session(&self) -> Result<ScriptSession<'_>> {
         let context =
-            match Context::full(&self.runtime).map_err(|error| Error::Engine(error.to_string())) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-        if let Err(error) = context
+            Context::full(&self.runtime).map_err(|error| Error::Engine(error.to_string()))?;
+        context
             .with(|ctx| self.install(&ctx))
-            .map_err(|error| Error::Engine(error.to_string()))
-        {
-            return Err(error);
-        }
+            .map_err(|error| Error::Engine(error.to_string()))?;
         Ok(ScriptSession {
             engine: self,
             context,
@@ -242,16 +233,12 @@ impl Engine {
         let session = Rc::clone(&self.session);
         let deadline = Rc::clone(&self.deadline);
         let symbols = RefCell::new(symbolic::Registry::default());
-        let native = match Function::new(
+        let native = Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, request: String| -> rquickjs::Result<String> {
-                let value: serde_json::Value =
-                    match serde_json::from_str(&request).map_err(|error| {
-                        Exception::throw_type(&ctx, &format!("invalid request: {error}"))
-                    }) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
+                let value: serde_json::Value = serde_json::from_str(&request).map_err(|error| {
+                    Exception::throw_type(&ctx, &format!("invalid request: {error}"))
+                })?;
                 let deadline = deadline.get();
                 if deadline.is_some_and(|deadline| Instant::now() > deadline) {
                     return Err(Exception::throw_message(&ctx, &Error::TimedOut.to_string()));
@@ -261,49 +248,35 @@ impl Engine {
                 {
                     symbolic::handle(&mut session.borrow_mut(), &mut symbols.borrow_mut(), value)
                 } else {
-                    let request = match serde_json::from_value(value).map_err(|error| {
+                    let request = serde_json::from_value(value).map_err(|error| {
                         Exception::throw_type(&ctx, &format!("invalid request: {error}"))
-                    }) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
+                    })?;
                     ops::handle(&mut session.borrow_mut(), request, deadline)
                 };
                 result
                     .map(|value| value.to_string())
                     .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
             },
-        ) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        if let Err(error) = ctx.globals().set("__vlk", native) {
-            return Err(error);
-        }
+        )?;
+        ctx.globals().set("__vlk", native)?;
         eval_named(ctx, PRELUDE, PRELUDE_NAME)
     }
 }
 
 /// The logged output, taken from the script a piece at a time.
 fn drain(ctx: &Ctx<'_>) -> rquickjs::Result<String> {
-    let next = match ctx.globals().get::<_, Function>("__vlkDrain") {
-        Ok(next) => next,
-        Err(error) => return Err(error),
-    };
+    let next = ctx.globals().get::<_, Function>("__vlkDrain")?;
     let mut output = String::new();
     let mut first = true;
     loop {
-        match next.call::<_, Option<String>>(()) {
-            Ok(Some(piece)) => {
-                if !first {
-                    output.push('\n');
-                }
-                first = false;
-                output.push_str(&piece);
-            }
-            Ok(None) => return Ok(output),
-            Err(error) => return Err(error),
+        let Some(piece) = next.call::<_, Option<String>>(())? else {
+            return Ok(output);
+        };
+        if !first {
+            output.push('\n');
         }
+        first = false;
+        output.push_str(&piece);
     }
 }
 

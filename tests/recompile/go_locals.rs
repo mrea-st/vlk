@@ -1,13 +1,8 @@
 use super::*;
 use vlk::ir::{CallOutput, RegRef, VARIABLE_BASE};
-use vlk::types::CallKind;
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 #[test]
@@ -40,25 +35,21 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
                     source,
                     Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::Const(123)),
                 ),
-                Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(6, 64),
-                    rhs: Expr::Const(0),
-                    target: 2,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(6, 64),
+                        rhs: Expr::Const(0),
+                        target: 2,
+                    },
                 },
             ],
         );
         for start in [1, 2] {
             ir.blocks.push(Block {
                 start,
-                stmts: vec![
-                    assign(saved, Expr::reg(source, 64)),
-                    Stmt::Br {
-                        target: Some(3),
-                        at: None,
-                    },
-                ],
+                stmts: vec![assign(saved, Expr::reg(source, 64)), Stmt::branch(3)],
             });
         }
         let mut tail = Vec::new();
@@ -68,10 +59,11 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
                 Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::Const(1)),
             ));
         }
-        tail.push(Stmt::Ret {
-            value: Expr::bin(BinOp::Add, Expr::reg(saved, 64), Expr::reg(source, 64)),
-            at: None,
-        });
+        tail.push(Stmt::ret(Expr::bin(
+            BinOp::Add,
+            Expr::reg(saved, 64),
+            Expr::reg(source, 64),
+        )));
         ir.blocks.push(Block {
             start: 3,
             stmts: tail,
@@ -116,20 +108,12 @@ fn incoming_go_parameter_spills_reuse_parameters() {
         ],
         CType::U64,
         vec![
-            Stmt::Store {
-                addr: slot.clone(),
-                value: Expr::reg(3, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Call {
-                kind: CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::GoAmd64,
-                args: Some(vec![Expr::reg(0, 64)]),
-                floats_named: false,
-                outputs: vec![
+            Stmt::store(slot.clone(), Expr::reg(3, 64), 8),
+            call(
+                Convention::GoAmd64,
+                Some(0x1000),
+                Some(vec![Expr::reg(0, 64)]),
+                vec![
                     CallOutput {
                         register: 0,
                         dest: RegRef {
@@ -145,25 +129,17 @@ fn incoming_go_parameter_spills_reuse_parameters() {
                         },
                     },
                 ],
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Xor,
-                    Expr::reg(result, 64),
-                    Expr::Load {
-                        addr: Box::new(slot),
-                        width: 8,
-                        signed: false,
-                    },
-                ),
-                at: None,
-            },
+                None,
+            ),
+            Stmt::ret(Expr::bin(
+                BinOp::Xor,
+                Expr::reg(result, 64),
+                Expr::Load {
+                    addr: Box::new(slot),
+                    width: 8,
+                    signed: false,
+                },
+            )),
         ],
     );
     ir.convention = Convention::GoAmd64;
@@ -218,10 +194,11 @@ fn copy_chains_keep_values_from_before_source_overwrites() {
                 source,
                 Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::Const(1)),
             ),
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Add, Expr::reg(second, 64), Expr::reg(source, 64)),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::reg(second, 64),
+                Expr::reg(source, 64),
+            )),
         ],
     );
     ir.value_types = [

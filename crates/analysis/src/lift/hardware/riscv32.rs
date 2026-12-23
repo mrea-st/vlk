@@ -331,7 +331,7 @@ fn instructions_match_rv32_linux() {
     };
     assert_eq!(output.len(), size);
     let program = vlk_program::program::Program::new(crate::lift::load(&executable).unwrap());
-    assert_eq!(program.image.isa, vlk_base::target::Isa::RiscV32);
+    assert_eq!(program.image().isa, vlk_base::target::Isa::RiscV32);
     let (results, remainder) = output.as_chunks::<4>();
     assert!(remainder.is_empty());
     let mut results = results.iter();
@@ -341,12 +341,12 @@ fn instructions_match_rv32_linux() {
     for (index, code) in cases.iter().enumerate() {
         let name = format!("case_{index}");
         let function = program
-            .image
+            .image()
             .functions
             .values()
             .find(|function| function.name.as_deref() == Some(&name))
             .unwrap();
-        let mut ir = FunctionIr::single_block(program.image.isa, Vec::new());
+        let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
         ir.blocks = match super::lift(
             &program,
             function.addr,

@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::abi::LayoutKind;
 use vlk_types::types::{CType, CallKind, Convention};
 
@@ -11,29 +13,21 @@ mod stacked;
 /// `operation` is the second argument when the block set it to a constant: some
 /// calls take fewer arguments for some operations.
 pub(crate) fn system_call_arguments(
+    isa: vlk_base::target::Isa,
     convention: Convention,
     number: u64,
     operation: Option<u64>,
 ) -> Option<&'static [u16]> {
     let registers = convention.arguments();
-    let name = vlk_prototypes::prototypes::syscalls::name(convention, number);
-    let arity = match name.and_then(vlk_prototypes::prototypes::syscalls::arity) {
+    let call = vlk_prototypes::prototypes::syscalls::called(isa, convention, number);
+    let arity = match call {
         // futex(address, operation, value): waking takes no more, and
         // waiting takes a timeout. The operation's low bits say which.
-        Some(_) if name == Some("futex") && operation.map(|op| op & 0x7f) == Some(1) => 3,
-        Some(_) if name == Some("futex") && operation.map(|op| op & 0x7f) == Some(0) => 4,
-        // The MIPS kernel takes no address for pipe: it returns the two
-        // descriptors in v0 and v1.
-        _ if matches!(
-            convention,
-            Convention::SyscallMips | Convention::SyscallMips64
-        ) && name == Some("pipe") =>
-        {
-            0
-        }
-        Some(arity) => arity,
+        Some(call) if call.name == "futex" && operation.map(|op| op & 0x7f) == Some(1) => 3,
+        Some(call) if call.name == "futex" && operation.map(|op| op & 0x7f) == Some(0) => 4,
+        Some(call) => call.arguments,
         // A MIPS system call takes its arguments in a few registers at
-        // most: one whose count is not known is given them all, so that a
+        // most: one that is not known is given them all, so that a
         // function that only makes the call keeps its parameters.
         None if matches!(
             convention,
@@ -108,11 +102,11 @@ fn constants_left(blocks: &[Block]) -> Vec<Constants> {
                 vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     constants.remove(&register);
                 });
-                if let Stmt::Assign {
+                if let StmtKind::Assign {
                     dest,
                     value: Expr::Const(value),
                     ..
-                } = stmt
+                } = &stmt.kind
                 {
                     constants.insert(dest.index, *value);
                 }
@@ -151,23 +145,32 @@ pub(super) struct Consumed {
     /// argument.
     writes: FxHashSet<(u64, u16)>,
     frame: stacked::Before,
-    /// The arguments the calls of an import show, by the address of a call
-    /// that may pass more on the stack.
-    shown: FxHashMap<u64, Vec<Expr>>,
+    /// The arguments known of the calls, by address, that may pass more on
+    /// the stack.
+    shown: FxHashMap<u64, stacked::Shown>,
+    /// The positions of the doubles in registers of each call of a variadic
+    /// function of the program.
+    doubles: BTreeMap<u64, Vec<usize>>,
 }
 
 pub(super) fn consumed_writes(
     ir: &mut FunctionIr,
-    image: Option<&vlk_loader::loader::Image>,
+    program: Option<&crate::analysis::Program>,
 ) -> Consumed {
-    let shown = image.map_or_else(Default::default, |image| stacked::take_shown(ir, image));
+    let (shown, doubles) = program.map_or_else(Default::default, |program| {
+        let doubles = stacked::doubles(ir, program);
+        (stacked::take_shown(ir, program), doubles)
+    });
     let mut consumed = FxHashSet::default();
     for block in &ir.blocks {
         let mut last: FxHashMap<u16, u64> = FxHashMap::default();
         for stmt in &block.stmts {
             let mut reads = FxHashSet::default();
             match stmt {
-                Stmt::Call { through, .. } => {
+                Stmt {
+                    kind: StmtKind::Call(Call { through, .. }),
+                    ..
+                } => {
                     if let Some(through) = through {
                         vlk_ir::ir::visit::collect_reads(through, &mut reads);
                     }
@@ -183,7 +186,7 @@ pub(super) fn consumed_writes(
                     consumed.insert((at, read));
                 }
             }
-            if matches!(stmt, Stmt::Call { .. }) {
+            if matches!(&stmt.kind, StmtKind::Call(_)) {
                 last.clear();
                 continue;
             }
@@ -199,6 +202,7 @@ pub(super) fn consumed_writes(
         writes: consumed,
         frame: stacked::Before::of(ir),
         shown,
+        doubles,
     }
 }
 
@@ -236,6 +240,8 @@ pub(super) fn set_up_arguments(
     let mut left_stored: Vec<stacked::Stored> = vec![Default::default(); ir.blocks.len()];
     let (caller, big_endian) = (ir.convention, ir.big_endian);
     let mut pointer_calls = Vec::new();
+    let mut undecided = Vec::new();
+    let mut doubles = consumed.doubles.clone();
     for (position, block) in ir.blocks.iter_mut().enumerate() {
         let mut written = if position == 0 && ir.convention == Convention::Win64 {
             incoming.clone()
@@ -289,12 +295,13 @@ pub(super) fn set_up_arguments(
                 set_one,
                 &mut copies,
             );
-            let stacked = stacked::arguments(isa, big_endian, &stored, stmt);
+            let shown = stmt.origin().and_then(|at| consumed.shown.get(&at));
+            let (stacked, certain) = stacked::arguments(isa, big_endian, &stored, stmt, shown);
             // What a call writes, it writes after it reads its arguments.
             let writes = vlk_ir::ir::visit::statement_writes(stmt);
-            if !matches!(stmt, Stmt::Call { .. }) {
-                let value = match stmt {
-                    Stmt::Assign { value, .. } if position == 0 => {
+            if !matches!(&mut stmt.kind, StmtKind::Call(_)) {
+                let value = match &mut stmt.kind {
+                    StmtKind::Assign { value, .. } if position == 0 => {
                         in_entry_terms(value, &entry_values, &touched)
                     }
                     _ => None,
@@ -303,19 +310,26 @@ pub(super) fn set_up_arguments(
                 for register in &writes {
                     entry_values.remove(register);
                 }
-                if let (Stmt::Assign { dest, .. }, Some(value)) = (&*stmt, value) {
+                if let (
+                    Stmt {
+                        kind: StmtKind::Assign { dest, .. },
+                        ..
+                    },
+                    Some(value),
+                ) = (&*stmt, value)
+                {
                     entry_values.insert(dest.index, value);
                 }
             }
-            let assigned = match stmt {
-                Stmt::Assign {
+            let assigned = match &mut stmt.kind {
+                StmtKind::Assign {
                     dest,
                     value: Expr::Const(value),
                     ..
                 } => Some((dest.index, *value)),
                 _ => None,
             };
-            if !matches!(stmt, Stmt::Call { .. }) {
+            if !matches!(&mut stmt.kind, StmtKind::Call(_)) {
                 vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     constants.remove(&register);
                 });
@@ -324,13 +338,17 @@ pub(super) fn set_up_arguments(
             let fixed = variadic_fixed_arguments(
                 image.and_then(|image| vlk_prototypes::prototypes::called(image, stmt)),
             );
-            let Stmt::Call {
-                kind,
-                convention,
-                args,
-                through,
+            let Stmt {
                 at,
-                ..
+                kind:
+                    StmtKind::Call(Call {
+                        kind,
+                        convention,
+                        args,
+                        floats_named,
+                        through,
+                        ..
+                    }),
             } = stmt
             else {
                 let mut reads = FxHashSet::default();
@@ -362,6 +380,7 @@ pub(super) fn set_up_arguments(
                 && args.is_none()
                 && let Some(number) = registers.first().and_then(|first| constants.get(first))
                 && let Some(read) = system_call_arguments(
+                    isa,
                     *convention,
                     *number,
                     registers.get(2).and_then(|second| {
@@ -405,21 +424,35 @@ pub(super) fn set_up_arguments(
             // its caller, the variadic ones too.
             let fixed = Some(fixed)
                 .filter(|fixed| *fixed != 0 && (*kind != CallKind::Tail || set.is_some()));
-            let shown = at.as_ref().and_then(|at| consumed.shown.get(at));
+            // A word too many is never read where the caller removes the
+            // arguments, and one too few gives a wrong value. Where the
+            // callee removes them, it would move the stack too far.
+            let stacked = (certain || !convention.callee_removes_arguments()).then_some(stacked);
+            let mut doubtful = false;
             if let (Some(shown), Some(stacked)) = (shown, &stacked) {
-                *args = Some(shown.iter().chain(stacked).cloned().collect());
+                *args = Some(shown.registers.iter().chain(stacked).cloned().collect());
+                *floats_named = shown.floats_named;
+                doubtful = !certain;
+                if let Some(at) = at.filter(|_| shown.doubles_follow) {
+                    let first = shown.registers.len();
+                    doubles
+                        .entry(at)
+                        .or_default()
+                        .extend(first..first + stacked.len());
+                }
             }
             if args.is_none()
                 && shown.is_none()
                 && let Some(count) = declared
                     .or(set.max(fixed))
                     .filter(|count| *count <= registers.len())
-                && let Some(stacked) = if declared.is_none() && count == registers.len() {
-                    stacked
+                && let (Some(stacked), sure) = if declared.is_none() && count == registers.len() {
+                    (stacked, certain)
                 } else {
-                    Some(Vec::new())
+                    (Some(Vec::new()), true)
                 }
             {
+                doubtful = !sure;
                 let width = if matches!(
                     convention,
                     Convention::Aapcs32 | Convention::O32 | Convention::Ilp32 | Convention::PowerPc
@@ -446,6 +479,7 @@ pub(super) fn set_up_arguments(
             {
                 *args = Some(Vec::new());
             }
+            undecided.extend(at.filter(|_| doubtful));
             used = false;
             stored.clear();
             written.clear();
@@ -458,6 +492,9 @@ pub(super) fn set_up_arguments(
         left_stored[position] = stored;
     }
     ir.pointer_calls.extend(pointer_calls);
+    ir.double_arguments = doubles;
+    ir.undecided_calls
+        .extend(undecided.into_iter().map(|at| (at, Vec::new())));
 }
 
 /// `expr` in terms of the registers as the function was entered, where it

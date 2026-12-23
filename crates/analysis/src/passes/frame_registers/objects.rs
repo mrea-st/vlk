@@ -2,22 +2,9 @@ use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
 use super::{Origins, base_register, origin, transfer};
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, MachineAccess, StmtKind};
 
 pub(super) fn ranges(ir: &FunctionIr, entries: &[Option<Origins>], sp: u16) -> Vec<(i64, i64)> {
-    if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(
-            stmt,
-            Stmt::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::ArmLoadAcquire { .. }
-                    | vlk_ir::ir::MachineInstruction::ArmExclusive { .. }
-                    | vlk_ir::ir::MachineInstruction::ArmCacheZero,
-                ..
-            }
-        )
-    }) {
-        return Vec::new();
-    }
     let mut definitions: FxHashMap<u16, usize> = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
@@ -32,7 +19,7 @@ pub(super) fn ranges(ir: &FunctionIr, entries: &[Option<Origins>], sp: u16) -> V
             continue;
         };
         for stmt in &block.stmts {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.index >= vlk_ir::ir::VARIABLE_BASE
                 && definitions
                     .get(&dest.index)
@@ -49,17 +36,20 @@ pub(super) fn ranges(ir: &FunctionIr, entries: &[Option<Origins>], sp: u16) -> V
                 }
             }
             let mut touches = Vec::new();
-            if let Stmt::Store { addr, width, .. } = stmt {
+            if let StmtKind::Store { addr, width, .. } = &stmt.kind {
                 touches.push((addr, *width));
             }
-            if let Stmt::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::Atomic { width, .. },
+            if let StmtKind::Machine {
+                instruction,
                 inputs,
                 ..
-            } = stmt
-                && let Some(addr) = inputs.first()
+            } = &stmt.kind
             {
-                touches.push((addr, *width));
+                match (instruction.access(), inputs.first()) {
+                    (MachineAccess::None, _) => {}
+                    (MachineAccess::Bytes(width), Some(addr)) => touches.push((addr, width)),
+                    _ => return Vec::new(),
+                }
             }
             for value in stmt.operands() {
                 loads(value, &mut touches);
@@ -143,7 +133,7 @@ fn loads<'a>(expr: &'a Expr, touches: &mut Vec<(&'a Expr, u8)>) {
 mod tests {
     use super::*;
     use vlk_base::target::Isa;
-    use vlk_ir::ir::{BinOp, RegRef, VARIABLE_BASE};
+    use vlk_ir::ir::{BinOp, RegRef, Stmt, VARIABLE_BASE};
 
     #[test]
     fn overlapping_widths_and_reassigned_addresses_do_not_make_objects() {
@@ -152,50 +142,38 @@ mod tests {
             let at = |register, offset| {
                 Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(offset))
             };
-            let assignment = Stmt::Assign {
-                dest: RegRef {
+            let assignment = Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                value: at(sp, (-32i64) as u64),
-                at: None,
-            };
+                at(sp, (-32i64) as u64),
+            );
             let stores = [
-                Stmt::Store {
-                    addr: at(VARIABLE_BASE, 0),
-                    value: Expr::Const(1),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Store {
-                    addr: at(VARIABLE_BASE, 16),
-                    value: Expr::Const(2),
-                    width: 8,
-                    at: None,
-                },
+                Stmt::store(at(VARIABLE_BASE, 0), Expr::Const(1), 8),
+                Stmt::store(at(VARIABLE_BASE, 16), Expr::Const(2), 8),
             ];
             for case in 0..3 {
                 let mut stmts = vec![assignment.clone()];
                 stmts.extend(stores.clone());
                 if case == 0 {
-                    stmts.push(Stmt::Store {
-                        addr: at(sp, (-28i64) as u64),
-                        value: Expr::Const(3),
-                        width: 4,
-                        at: None,
-                    });
+                    stmts.push(Stmt::store(at(sp, (-28i64) as u64), Expr::Const(3), 4));
                 } else if case == 1 {
                     stmts.push(assignment.clone());
                 } else {
-                    stmts.push(Stmt::Machine {
-                        at: None,
-                        instruction: vlk_ir::ir::MachineInstruction::ArmLoadAcquire { width: 8 },
-                        inputs: vec![at(VARIABLE_BASE, 4)],
-                        outputs: vec![RegRef {
+                    stmts.push(Stmt::machine(
+                        vlk_ir::ir::MachineInstruction::ArmExclusive {
+                            load: true,
+                            width: 8,
+                            pair: false,
+                            ordered: true,
+                        },
+                        vec![at(VARIABLE_BASE, 4)],
+                        vec![RegRef {
                             index: VARIABLE_BASE + 1,
                             width: 64,
                         }],
-                    });
+                    ));
                 }
                 let ir = FunctionIr::single_block(isa, stmts);
                 let entries = super::super::origins(&ir, &Origins::from([(sp, Some(0))])).unwrap();

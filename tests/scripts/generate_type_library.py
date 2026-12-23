@@ -580,27 +580,21 @@ def main():
         path = resource / header
         if header in STANDARD_HEADERS and path.is_file():
             header_hashes["clang/" + header] = hashlib.sha256(path.read_bytes()).hexdigest()
-    data = {"version": 1, "source": {"sdk": settings["CanonicalName"],
+    source = {"sdk": settings["CanonicalName"],
             "compiler": run([args.clang, "--version"]).splitlines()[0],
             "headers": header_hashes,
             "standard_headers": STANDARD_HEADERS,
             "targets": ["arm64-apple-macos", "x86_64-apple-macos"],
-            "rejected_signatures": [arm_rejected, x64_rejected]}}
-    for kind in arm:
-        data[kind] = {k: v for k, v in sorted(arm[kind].items()) if x64[kind].get(k) == v}
-    for target in data["source"]["targets"]:
+            "rejected_signatures": [arm_rejected, x64_rejected]}
+    data = {kind: {k: v for k, v in arm[kind].items() if x64[kind].get(k) == v} for kind in arm}
+    for target in source["targets"]:
         verify_target(args.clang, target, HEADERS, data, sdk)
     # The headers printed code includes, compiled as it is; those that
     # declare a name on Linux too, as its dataset lists them, first.
     common = STANDARD_HEADERS + ["stdarg.h", "sys/types.h"]
     macos = header_declarations(args.clang, sdk, "arm64-apple-macos", sorted(set(HEADERS + common)))
     headers = declaring_headers(macos, listed_declarations(default_output("linux")))
-    # One entry per line keeps generated diffs reviewable.
-    text = '{\n"version":1,\n"source":' + json.dumps(data["source"], separators=(",", ":"))
-    for kind in arm:
-        entries = [json.dumps(k) + ":" + json.dumps(v, separators=(",", ":")) for k, v in data[kind].items()]
-        text += ',\n"' + kind + '":{\n' + ",\n".join(entries) + "\n}"
-    args.output.write_text(text + headers_text(headers) + "\n}\n")
+    write_targets(args.output, {"source": source, "targets": {"macos": data}, "headers": headers})
     print({kind: len(data[kind]) for kind in arm})
 
 
@@ -678,6 +672,7 @@ def verify_target(clang, target, headers, data, sdk=None):
 
 
 def write_targets(output, result):
+    # One entry per line keeps generated diffs reviewable.
     encode = lambda value: json.dumps(value, separators=(",", ":"), sort_keys=True)
     text = '{\n"version":2,\n"source":' + encode(result["source"]) + ',\n"targets":{\n'
     targets = []

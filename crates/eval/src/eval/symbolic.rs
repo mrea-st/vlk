@@ -1,5 +1,4 @@
-mod cxx;
-mod files;
+mod domain;
 mod libc;
 mod memory;
 mod runtime;
@@ -10,12 +9,13 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use super::code::Code;
 use crate::emulation::Memory;
 use crate::symbolic::{Inputs, Options, Report, Solver, invalid};
 use vlk_base::error::{Error, Result};
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics;
-use vlk_ir::ir::{Block, CallOutput, Cond, Expr, Stmt};
+use vlk_ir::ir::{Block, Call, CallOutput, Cond, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_smt::smt;
@@ -29,18 +29,6 @@ pub struct Term {
     defined: u64,
     bits: u32,
     session: Option<Rc<RefCell<Solver>>>,
-}
-
-impl State {
-    fn output_descriptor(descriptor: u32) -> bool {
-        matches!(descriptor, 1 | 2)
-    }
-
-    fn write_output(&mut self, descriptor: u32, bytes: Vec<Term>) {
-        if descriptor == 1 {
-            self.stdout.extend(bytes);
-        }
-    }
 }
 
 impl Term {
@@ -58,10 +46,23 @@ impl Term {
 
 #[derive(Clone)]
 struct Cursor {
-    blocks: Rc<[Block]>,
+    code: Rc<Code>,
     block: usize,
     statement: usize,
 }
+
+impl Cursor {
+    fn new(code: Rc<Code>) -> Self {
+        Self {
+            code,
+            block: 0,
+            statement: 0,
+        }
+    }
+}
+
+/// The code lifted so far, by address, which the states of one search share.
+type Lifted = Rc<RefCell<BTreeMap<u64, Rc<Code>>>>;
 
 #[derive(Clone)]
 struct ReturnFrame {
@@ -97,34 +98,45 @@ pub struct State {
     isa: Isa,
     convention: vlk_types::types::Convention,
     registers: BTreeMap<u16, Term>,
-    memory: BTreeMap<u64, Term>,
-    constraints: Vec<String>,
+    memory: Rc<BTreeMap<u64, Term>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "a path adds to its own; only a fork shares them"
+    )]
+    constraints: Rc<Vec<String>>,
+    lifted: Lifted,
     cursor: Cursor,
     address: u64,
     steps: usize,
     options: Options,
-    path: Vec<String>,
+    layout: crate::emulation::Layout,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "a path adds to its own; only a fork shares them"
+    )]
+    path: Rc<Vec<u64>>,
     files: super::stdio::Files<Term>,
     input_files: BTreeMap<String, Vec<Term>>,
     stdin: Vec<Term>,
     scanned_integers: Vec<ScannedInteger>,
     input_position: usize,
     stdout: Vec<Term>,
-    stdin_stream: u64,
     standard_streams: [u64; 3],
     heap_next: u64,
     allocations: BTreeMap<u64, u64>,
-    signal_handlers: BTreeMap<u32, Term>,
-    ptrace_traceme_count: u8,
-    alarm: Term,
+    /// The ends of the heap ranges that hold unknown bytes until written, by
+    /// their starts, and those bytes that were read.
+    uninitialized: BTreeMap<u64, u64>,
+    unwritten: RefCell<BTreeMap<u64, Term>>,
+    process: super::library::process::Process<Term>,
     random: runtime::Random,
-    cxx_locale: Option<super::cxx::Locale>,
+    cxx: Rc<super::cxx::Library>,
     argv: Vec<Vec<Term>>,
     arguments: BTreeMap<usize, Term>,
     input_memory: BTreeMap<u64, Term>,
     input_registers: BTreeMap<u16, Term>,
     returns: Vec<ReturnFrame>,
-    stop: Option<String>,
+    stop: Option<Stop>,
     model_diagnostics: Vec<String>,
     model_call_kind: CallKind,
     branch_observations: Option<Rc<RefCell<BranchObservations>>>,
@@ -136,11 +148,48 @@ pub enum Step {
     /// The next instruction is one of the requested stop addresses.
     Reached,
     /// Execution stopped, including returns, traps, and deterministic limits.
-    Stopped(String),
+    Stopped(Stop),
+}
+
+/// Why a state goes no further.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stop {
+    Return,
+    Exit,
+    Trap,
+    ExceptionReturn,
+    LeftCode,
+    Forked,
+    StepBudget,
+    AddressBound,
+    Failed(String),
+}
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Return => "return",
+            Self::Exit => "exit",
+            Self::Trap => "trap",
+            Self::ExceptionReturn => "exception return",
+            Self::LeftCode => "execution left lifted code",
+            Self::Forked => "state has forked; step a successor",
+            Self::StepBudget => "step budget",
+            Self::AddressBound => "address enumeration bound reached",
+            Self::Failed(error) => error,
+        })
+    }
+}
+
+impl serde::Serialize for Stop {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }
 
 enum Failure {
     Error(Error),
+    Stop(Stop),
     Address(Term, Vec<u64>, bool),
 }
 
@@ -158,9 +207,7 @@ impl State {
         start: &str,
         options: &Options,
     ) -> Result<Self> {
-        if let Err(error) = Self::check_options(options) {
-            return Err(error);
-        }
+        Self::check_options(options)?;
         let image = binary.image();
         if !matches!(image.isa, Isa::I386 | Isa::X86_64 | Isa::AArch64)
             || image.byte_order() == Some(object::Endianness::Big)
@@ -169,55 +216,46 @@ impl State {
                 "symbolic execution supports little-endian i386, x86-64 and AArch64",
             ));
         }
-        let address = match binary.find_address(start) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
+        let address = binary.find_address(start)?;
+        let lifted = Lifted::default();
+        let code = lift(&lifted, binary.program(), address)?;
+        let tls_base = match &options.tls_base {
+            Some(word) => Some(word.value()?),
+            None => None,
         };
-        let blocks = match lift(binary.program(), address) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let solver = match Solver::new() {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let layout = Memory::layout(image, tls_base).map_err(invalid)?;
+        let solver = Solver::new()?;
         let solver = Rc::new(RefCell::new(solver));
-        let files = match super::stdio::Files::new(BTreeMap::new()).map_err(invalid) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let files = super::stdio::Files::new(BTreeMap::new()).map_err(invalid)?;
         let mut state = Self {
             solver,
             source_digest: image.input_digest,
             isa: image.isa,
-            convention: vlk_analysis::lift::convention_of(image, address),
+            convention: vlk_analysis::lift::convention_of(binary.program(), address),
             registers: BTreeMap::new(),
-            memory: BTreeMap::new(),
-            constraints: Vec::new(),
-            cursor: Cursor {
-                blocks: Rc::from(blocks),
-                block: 0,
-                statement: 0,
-            },
+            memory: Rc::default(),
+            constraints: Rc::default(),
+            lifted,
+            cursor: Cursor::new(code),
             address,
             steps: 0,
             options: options.clone(),
-            path: Vec::new(),
+            layout,
+            path: Rc::default(),
             files,
             input_files: BTreeMap::new(),
             stdin: Vec::new(),
             scanned_integers: Vec::new(),
             input_position: 0,
             stdout: Vec::new(),
-            stdin_stream: 0,
             standard_streams: [0; 3],
             heap_next: 0,
             allocations: BTreeMap::new(),
-            signal_handlers: BTreeMap::new(),
-            ptrace_traceme_count: 0,
-            alarm: Term::constant(0),
+            uninitialized: BTreeMap::new(),
+            unwritten: RefCell::default(),
+            process: super::library::process::Process::new(Term::constant(0)),
             random: runtime::Random::default(),
-            cxx_locale: None,
+            cxx: Rc::default(),
             argv: Vec::new(),
             arguments: BTreeMap::new(),
             input_memory: BTreeMap::new(),
@@ -229,21 +267,12 @@ impl State {
             branch_observations: None,
         };
         let physical = super::emulation::physical_registers(image.isa);
-        let stack = match state.initialize_registers(image, options, &physical) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        if let Err(error) = state.initialize_inputs(binary, options, &physical, stack) {
-            return Err(error);
+        let stack = state.initialize_registers(image, options, &physical)?;
+        state.initialize_inputs(binary, options, &physical, stack)?;
+        if !options.argv.is_empty() {
+            state.initialize_argv(binary, options, stack)?;
         }
-        if !options.argv.is_empty()
-            && let Err(error) = state.initialize_argv(binary, options, stack)
-        {
-            return Err(error);
-        }
-        if let Err(error) = state.initialize_streams(binary) {
-            return Err(error);
-        }
+        state.initialize_streams(binary)?;
         if let Err(failure) = state.initialize_cxx(binary) {
             return match failure {
                 Failure::Error(error) => Err(error),
@@ -288,17 +317,14 @@ impl State {
         options: &Options,
         physical: &[u16],
     ) -> Result<u64> {
-        let memory = match self.mapped_memory(image) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let memory = self.mapped_memory(image);
         let initial = match crate::emulation::tls::initial(image, &memory, options.canary.as_ref())
         {
             Ok(initial) => initial,
             Err(error) => return Err(invalid(error)),
         };
         for (address, byte) in initial {
-            self.memory.insert(address, Term::constant(u64::from(byte)));
+            Rc::make_mut(&mut self.memory).insert(address, Term::constant(u64::from(byte)));
         }
         for &register in physical {
             self.registers.insert(register, Term::constant(0));
@@ -320,10 +346,7 @@ impl State {
             if !physical.contains(&index) {
                 return Err(invalid(format!("unknown physical register {index}")));
             }
-            let initial = match value.value() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let initial = value.value()?;
             self.registers.insert(index, Term::constant(initial));
         }
         Ok(stack)
@@ -337,34 +360,21 @@ impl State {
         stack: u64,
     ) -> Result<()> {
         for (index, value) in options.argument_values.iter().enumerate() {
-            let argument_number = match value.value() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let argument_number = value.value()?;
             let term = Term::constant(argument_number);
             self.arguments.insert(index, term.clone());
-            if let Err(error) = self.initialize_argument(binary, index, term, stack) {
-                return Err(error);
-            }
+            self.initialize_argument(binary, index, term, stack)?;
         }
         for &index in &options.arguments {
-            let term = match self.symbolic() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let term = self.symbolic()?;
             self.arguments.insert(index, term.clone());
-            if let Err(error) = self.initialize_argument(binary, index, term, stack) {
-                return Err(error);
-            }
+            self.initialize_argument(binary, index, term, stack)?;
         }
         for &index in &options.registers {
             if !physical.contains(&index) {
                 return Err(invalid("symbolic inputs require physical registers"));
             }
-            let term = match self.symbolic() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let term = self.symbolic()?;
             self.input_registers.insert(index, term.clone());
             for (&argument, value) in &mut self.arguments {
                 if self.convention.arguments().get(argument) == Some(&index) {
@@ -374,44 +384,27 @@ impl State {
             self.registers.insert(index, term);
         }
         for range in &options.memory {
-            let address = match range.address.value() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let address = range.address.value()?;
             for offset in 0..range.size {
                 let Some(at) = address.checked_add(offset as u64) else {
                     return Err(invalid("symbolic memory range overflows"));
                 };
-                let byte = match self.symbolic_byte() {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                if let Err(error) = self.write_memory(binary, at, std::slice::from_ref(&byte)) {
-                    return Err(error);
-                }
+                let byte = self.symbolic_byte()?;
+                self.write_memory(binary, at, std::slice::from_ref(&byte))?;
                 self.input_memory.insert(at, byte);
             }
         }
         for (path, bytes) in &options.files {
             let mut terms = Vec::new();
             for _ in bytes {
-                let byte = match self.symbolic_byte() {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let byte = self.symbolic_byte()?;
                 terms.push(byte);
             }
             self.input_files.insert(path.clone(), terms);
         }
-        self.files = match super::stdio::Files::new(self.input_files.clone()).map_err(invalid) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        self.files = super::stdio::Files::new(self.input_files.clone()).map_err(invalid)?;
         for _ in 0..options.stdin {
-            let byte = match self.symbolic_byte() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let byte = self.symbolic_byte()?;
             self.stdin.push(byte);
         }
         Ok(())
@@ -430,28 +423,17 @@ impl State {
         if !options.arguments.is_empty() || !options.argument_values.is_empty() {
             return Err(invalid("argv and scalar arguments are mutually exclusive"));
         }
-        let memory = match self.mapped_memory(image) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let heap_end = match memory
+        let memory = self.mapped_memory(image);
+        let heap_end = memory
             .heap_base
             .checked_add(crate::emulation::HEAP_SIZE)
-            .ok_or_else(|| invalid("heap address overflows"))
-        {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+            .ok_or_else(|| invalid("heap address overflows"))?;
         let mut base = memory.heap_base;
         for &address in self.memory.keys() {
             if (memory.heap_base..heap_end).contains(&address) {
-                let end = match address
+                let end = address
                     .checked_add(1)
-                    .ok_or_else(|| invalid("heap input range overflows"))
-                {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                    .ok_or_else(|| invalid("heap input range overflows"))?;
                 base = base.max(end);
             }
         }
@@ -470,74 +452,49 @@ impl State {
         {
             return Err(invalid("argv exceeds heap capacity"));
         }
-        let mut address = match base
+        let mut address = base
             .checked_add((options.argv.len() as u64 + 1).saturating_mul(u64::from(width)))
-            .ok_or_else(|| invalid("argv table overflows"))
-        {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+            .ok_or_else(|| invalid("argv table overflows"))?;
         for (index, &length) in options.argv.iter().enumerate() {
-            if let Err(error) = self.store(
+            self.store(
                 image,
                 base + index as u64 * u64::from(width),
                 &Term::constant(address),
                 width,
-            ) {
-                return Err(error);
-            }
+            )?;
             let mut bytes = Vec::new();
             for _ in 0..length {
-                let byte = match self.symbolic_byte() {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                self.constraints
-                    .push(format!("(not (= {} {}))", byte.text, smt::constant(0)));
-                self.memory.insert(address, byte.clone());
+                let byte = self.symbolic_byte()?;
+                Rc::make_mut(&mut self.constraints).push(format!(
+                    "(not (= {} {}))",
+                    byte.text,
+                    smt::constant(0)
+                ));
+                Rc::make_mut(&mut self.memory).insert(address, byte.clone());
                 bytes.push(byte);
-                address = match address
+                address = address
                     .checked_add(1)
-                    .ok_or_else(|| invalid("argv address overflows"))
-                {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                    .ok_or_else(|| invalid("argv address overflows"))?;
             }
-            self.memory.insert(address, Term::constant(0));
-            address = match address
+            Rc::make_mut(&mut self.memory).insert(address, Term::constant(0));
+            address = address
                 .checked_add(1)
-                .ok_or_else(|| invalid("argv terminator overflows"))
-            {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+                .ok_or_else(|| invalid("argv terminator overflows"))?;
             self.argv.push(bytes);
         }
-        if let Err(error) = self.store(
+        self.store(
             image,
             base + options.argv.len() as u64 * u64::from(width),
             &Term::constant(0),
             width,
-        ) {
-            return Err(error);
-        }
-        if let Err(error) =
-            self.initialize_argument(binary, 0, Term::constant(options.argv.len() as u64), stack)
-        {
-            return Err(error);
-        }
-        if let Err(error) = self.initialize_argument(binary, 1, Term::constant(base), stack) {
-            return Err(error);
-        }
+        )?;
+        self.initialize_argument(binary, 0, Term::constant(options.argv.len() as u64), stack)?;
+        self.initialize_argument(binary, 1, Term::constant(base), stack)?;
         Ok(())
     }
 
     pub fn symbolic(&self) -> Result<Term> {
-        let text = match self.solver.borrow_mut().define(None) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let text = self.solver.borrow_mut().define(None)?;
         Ok(Term {
             text,
             concrete: None,
@@ -548,18 +505,12 @@ impl State {
     }
 
     fn symbolic_byte(&self) -> Result<Term> {
-        let term = match self.symbolic() {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let term = self.symbolic()?;
         self.low(&term, 8)
     }
 
     fn bind(&self, expression: String) -> Result<Term> {
-        let text = match self.solver.borrow_mut().define(Some(&expression)) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let text = self.solver.borrow_mut().define(Some(&expression))?;
         Ok(Term {
             text,
             concrete: None,
@@ -570,14 +521,11 @@ impl State {
     }
 
     fn predicate(&self, condition: &str) -> Result<Term> {
-        let mut term = match self.bind(format!(
+        let mut term = self.bind(format!(
             "(ite {condition} {} {})",
             smt::constant(1),
             smt::constant(0)
-        )) {
-            Ok(term) => term,
-            Err(error) => return Err(error),
-        };
+        ))?;
         term.bits = 1;
         Ok(term)
     }
@@ -594,9 +542,7 @@ impl State {
 
     /// Writes a full register value. Partial writes are represented by the lifted IR.
     pub fn write_register(&mut self, index: u16, term: Term) -> Result<()> {
-        if let Err(error) = self.check_term(&term) {
-            return Err(error);
-        }
+        self.check_term(&term)?;
         if !super::emulation::physical_registers(self.isa).contains(&index) {
             return Err(invalid(format!("unknown physical register {index}")));
         }
@@ -628,18 +574,36 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn mapped_memory<'image>(&self, image: &'image Image) -> Result<Memory<'image>> {
-        let base = match &self.options.tls_base {
-            Some(word) => match word.value() {
-                Ok(value) => Some(value),
-                Err(error) => return Err(error),
-            },
-            None => None,
-        };
-        match Memory::with_tls(image, base) {
-            Ok(memory) => Ok(memory),
-            Err(error) => Err(invalid(error)),
+    pub(super) fn mapped_memory<'image>(&self, image: &'image Image) -> Memory<'image> {
+        Memory::at(image, self.layout)
+    }
+
+    fn is_uninitialized(&self, address: u64) -> bool {
+        self.uninitialized
+            .range(..=address)
+            .next_back()
+            .is_some_and(|(_, &end)| address < end)
+    }
+
+    fn unwritten_byte(&self, address: u64) -> Result<Term> {
+        if let Some(byte) = self.unwritten.borrow().get(&address) {
+            return Ok(byte.clone());
         }
+        let byte = self.symbolic_byte()?;
+        self.unwritten.borrow_mut().insert(address, byte.clone());
+        Ok(byte)
+    }
+
+    /// Takes `size` bytes of the heap at a multiple of `alignment`.
+    fn take_heap(&mut self, image: &Image, size: u64, alignment: u64) -> Result<u64> {
+        let memory = self.mapped_memory(image);
+        let limit = memory.heap_base + crate::emulation::HEAP_SIZE;
+        let start = self.heap_next.next_multiple_of(alignment);
+        let Some(end) = start.checked_add(size).filter(|end| *end <= limit) else {
+            return Err(invalid("the 16 MiB heap is exhausted"));
+        };
+        self.heap_next = end;
+        Ok(start)
     }
 
     pub fn read_memory(
@@ -648,25 +612,19 @@ impl State {
         address: u64,
         size: usize,
     ) -> Result<Vec<Term>> {
-        if let Err(error) = self.check_binary(binary) {
-            return Err(error);
-        }
-        let memory = match self.mapped_memory(binary.image()) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        self.check_binary(binary)?;
+        let memory = self.mapped_memory(binary.image());
         if !memory.check(address, size as u64, /* write */ false) {
             return Err(memory_failure(&memory));
         }
         let mut bytes = Vec::new();
         for offset in 0..size {
             let at = address + offset as u64;
-            let byte = self
-                .memory
-                .get(&at)
-                .cloned()
-                .unwrap_or_else(|| Term::constant(u64::from(memory.byte(at))));
-            bytes.push(byte);
+            bytes.push(match self.memory.get(&at) {
+                Some(byte) => byte.clone(),
+                None if self.is_uninitialized(at) => self.unwritten_byte(at)?,
+                None => Term::constant(u64::from(memory.byte(at))),
+            });
         }
         if memory.fault.borrow().is_some() {
             return Err(memory_failure(&memory));
@@ -681,69 +639,55 @@ impl State {
         address: u64,
         bytes: &[Term],
     ) -> Result<()> {
-        if let Err(error) = self.check_binary(binary) {
-            return Err(error);
-        }
-        let memory = match self.mapped_memory(binary.image()) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        self.check_binary(binary)?;
+        let memory = self.mapped_memory(binary.image());
         if !memory.check(address, bytes.len() as u64, /* write */ true) {
             return Err(memory_failure(&memory));
         }
         for (offset, byte) in bytes.iter().enumerate() {
-            let byte = match self.low(byte, 8) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if let Err(error) = self.require_defined(&byte, 8) {
-                return Err(error);
-            }
+            let byte = self.low(byte, 8)?;
+            self.require_defined(&byte, 8)?;
             let at = address + offset as u64;
             if self.steps == 0 {
                 self.input_memory.insert(at, byte.clone());
             }
-            self.memory.insert(at, byte);
+            Rc::make_mut(&mut self.memory).insert(at, byte);
         }
         Ok(())
     }
 
     /// Adds a comparison constraint. Width must be 1..64 bits.
     pub fn constrain(&mut self, cond: Cond, lhs: &Term, rhs: &Term, bits: u32) -> Result<()> {
-        if let Err(error) = self.check_term(lhs) {
-            return Err(error);
-        }
-        if let Err(error) = self.check_term(rhs) {
-            return Err(error);
-        }
-        if let Err(error) = self.require_defined(lhs, bits) {
-            return Err(error);
-        }
-        if let Err(error) = self.require_defined(rhs, bits) {
-            return Err(error);
-        }
+        self.check_term(lhs)?;
+        self.check_term(rhs)?;
+        self.require_defined(lhs, bits)?;
+        self.require_defined(rhs, bits)?;
         if !(1..=64).contains(&bits) {
             return Err(invalid("constraint width must be 1..64"));
         }
-        self.constraints
-            .push(smt::condition(cond, &lhs.text, &rhs.text, bits));
+        Rc::make_mut(&mut self.constraints).push(smt::condition(cond, &lhs.text, &rhs.text, bits));
         Ok(())
     }
 
     /// Checks the complete path constraints without changing them.
     pub fn satisfiable(&self) -> Result<bool> {
-        let model = match self.solver.borrow_mut().query(&self.constraints, None) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let model = self
+            .solver
+            .borrow_mut()
+            .query(&self.constraints, None, None)?;
+        Ok(model.is_some())
+    }
+
+    /// Whether the path constraints admit `condition`.
+    pub(super) fn possible(&self, condition: &str) -> Result<bool> {
+        let mut solver = self.solver.borrow_mut();
+        let model = solver.query(&self.constraints, Some(condition), None)?;
         Ok(model.is_some())
     }
 
     /// Enumerates up to `count` unsigned values, in increasing order.
     pub fn evaluate(&self, term: &Term, count: usize) -> Result<Vec<u64>> {
-        if let Err(error) = self.check_term(term) {
-            return Err(error);
-        }
+        self.check_term(term)?;
         if count > 256 {
             return Err(invalid("value count exceeds 256"));
         }
@@ -751,16 +695,12 @@ impl State {
     }
 
     fn enumerate(&self, term: &Term, count: usize) -> Result<Vec<u64>> {
-        if let Err(error) = self.require_defined(term, 64) {
-            return Err(error);
-        }
-        let mut constraints = self.constraints.clone();
+        self.require_defined(term, 64)?;
+        let mut constraints = self.constraints.to_vec();
         let mut values = Vec::new();
         for _ in 0..count {
-            let value = match self.extreme(term, &constraints, /* maximum */ false) {
-                Ok(Some(value)) => value,
-                Ok(None) => break,
-                Err(error) => return Err(error),
+            let Some(value) = self.extreme(term, &constraints, /* maximum */ false)? else {
+                break;
             };
             values.push(value);
             constraints.push(format!("(bvugt {} {})", term.text, smt::constant(value)));
@@ -770,20 +710,12 @@ impl State {
 
     /// Returns the unsigned minimum and maximum, or None for an infeasible state.
     pub fn bounds(&self, term: &Term) -> Result<Option<(u64, u64)>> {
-        if let Err(error) = self.check_term(term) {
-            return Err(error);
-        }
-        let smallest = match self.extreme(term, &self.constraints, /* maximum */ false) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        self.check_term(term)?;
+        let smallest = self.extreme(term, &self.constraints, /* maximum */ false)?;
         let Some(minimum) = smallest else {
             return Ok(None);
         };
-        let extreme = match self.extreme(term, &self.constraints, /* maximum */ true) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let extreme = self.extreme(term, &self.constraints, /* maximum */ true)?;
         let Some(maximum) = extreme else {
             return Err(invalid(
                 "solver gave inconsistent satisfiability results for bounds",
@@ -793,17 +725,13 @@ impl State {
     }
 
     fn extreme(&self, term: &Term, constraints: &[String], maximum: bool) -> Result<Option<u64>> {
-        if let Err(error) = self.require_defined(term, 64) {
-            return Err(error);
-        }
-        let model = match self
+        self.require_defined(term, 64)?;
+        let Some(model) = self
             .solver
             .borrow_mut()
-            .query(constraints, Some(&term.text))
-        {
-            Ok(Some(value)) => value,
-            Ok(None) => return Ok(None),
-            Err(error) => return Err(error),
+            .query(constraints, None, Some(&term.text))?
+        else {
+            return Ok(None);
         };
         if let Some(value) = term.concrete {
             return Ok(Some(value));
@@ -816,17 +744,14 @@ impl State {
         };
         while low < high {
             let middle = low + (high - low) / 2;
-            let mut trial = constraints.to_vec();
-            trial.push(format!(
+            let trial = format!(
                 "({} {} {})",
                 if maximum { "bvugt" } else { "bvule" },
                 term.text,
                 smt::constant(middle)
-            ));
-            let sat = match self.solver.borrow_mut().query(&trial, None) {
-                Ok(value) => value.is_some(),
-                Err(error) => return Err(error),
-            };
+            );
+            let mut solver = self.solver.borrow_mut();
+            let sat = solver.query(constraints, Some(&trial), None)?.is_some();
             if sat == maximum {
                 low = middle + 1;
             } else {
@@ -837,17 +762,12 @@ impl State {
     }
 
     fn low(&self, value: &Term, bits: u32) -> Result<Term> {
-        if let Err(error) = self.check_term(value) {
-            return Err(error);
-        }
+        self.check_term(value)?;
         let mask = semantics::mask(bits);
         match value.concrete {
             Some(value) => Ok(Term::constant(value & mask)),
             None => {
-                let mut result = match self.bind(smt::low(&value.text, bits)) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let mut result = self.bind(smt::low(&value.text, bits))?;
                 result.defined = value.defined | !mask;
                 result.bits = value.bits.min(bits);
                 Ok(result)
@@ -864,35 +784,21 @@ impl State {
     }
 
     fn resolve(&self, term: Term) -> Evaluation<u64> {
-        if let Err(error) = self.require_defined(&term, 64) {
-            return Err(error.into());
-        }
+        self.require_defined(&term, 64)?;
         if let Some(value) = term.concrete {
             return Ok(value);
         }
-        let value = match self
+        let value = self
             .solver
             .borrow_mut()
-            .query(&self.constraints, Some(&term.text))
-        {
-            Ok(value) => value,
-            Err(error) => return Err(error.into()),
-        };
+            .query(&self.constraints, None, Some(&term.text))?;
         if let Some(value) = value {
-            let mut trial = self.constraints.clone();
-            trial.push(format!("(not (= {} {}))", term.text, smt::constant(value)));
-            let other_model = match self.solver.borrow_mut().query(&trial, None) {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            };
-            if other_model.is_none() {
+            let other = format!("(not (= {} {}))", term.text, smt::constant(value));
+            if !self.possible(&other)? {
                 return Ok(value);
             }
         }
-        let values = match self.enumerate(&term, self.options.address_limit + 1) {
-            Ok(value) => value,
-            Err(error) => return Err(error.into()),
-        };
+        let values = self.enumerate(&term, self.options.address_limit + 1)?;
         if values.len() == 1 {
             return Ok(values[0]);
         }
@@ -911,32 +817,24 @@ impl State {
         if width == 0 || width > 8 {
             return Err(invalid("invalid memory width"));
         }
-        if let Err(error) = self.require_defined(term, u32::from(width) * 8) {
-            return Err(error);
-        }
-        let memory = match self.mapped_memory(image) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        self.require_defined(term, u32::from(width) * 8)?;
+        let memory = self.mapped_memory(image);
         if !memory.check(address, u64::from(width), /* write */ true) {
             return Err(memory_failure(&memory));
         }
         for byte in 0..width {
             let value = match term.concrete {
                 Some(value) => Term::constant((value >> (u32::from(byte) * 8)) & 255),
-                None => match self.bind(smt::low(
+                None => self.bind(smt::low(
                     &format!(
                         "(bvlshr {} {})",
                         term.text,
                         smt::constant(u64::from(byte) * 8)
                     ),
                     8,
-                )) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                },
+                ))?,
             };
-            self.memory.insert(address + u64::from(byte), value);
+            Rc::make_mut(&mut self.memory).insert(address + u64::from(byte), value);
         }
         Ok(())
     }
@@ -952,14 +850,8 @@ impl State {
                 if !(1..=64).contains(width) {
                     return Err(invalid("invalid register width").into());
                 }
-                let register = match self.read_register(*index) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
-                let truncated = match self.low(&register, u32::from(*width)) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
+                let register = self.read_register(*index)?;
+                let truncated = self.low(&register, u32::from(*width))?;
                 return Ok(truncated);
             }
             Expr::Load {
@@ -970,18 +862,12 @@ impl State {
                 if *width == 0 || *width > 8 {
                     return Err(invalid("invalid load width").into());
                 }
-                let address_term = match self.eval(binary, addr) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let address_term = self.eval(binary, addr)?;
                 let address = match self.resolve(address_term) {
                     Ok(address) => address,
                     Err(Failure::Address(term, values, limited)) => {
                         let table_result =
-                            match self.table_load(binary, &term, &values, *width, *signed) {
-                                Ok(value) => value,
-                                Err(error) => return Err(error.into()),
-                            };
+                            self.table_load(binary, &term, &values, *width, *signed)?;
                         if let Some(value) = table_result {
                             return Ok(value);
                         }
@@ -989,10 +875,7 @@ impl State {
                     }
                     Err(error) => return Err(error),
                 };
-                let bytes = match self.read_memory(binary, address, usize::from(*width)) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
+                let bytes = self.read_memory(binary, address, usize::from(*width))?;
                 let mut text = smt::constant(0);
                 let mut concrete = Some(0u64);
                 for (index, byte) in bytes.iter().enumerate() {
@@ -1012,10 +895,7 @@ impl State {
                 }
                 return Ok(match concrete {
                     Some(value) => Term::constant(value),
-                    None => match self.bind(text) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error.into()),
-                    },
+                    None => self.bind(text)?,
                 });
             }
             Expr::Select {
@@ -1025,21 +905,11 @@ impl State {
                 then,
                 els,
             } => {
-                let a = match self.eval(binary, lhs) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let b = match self.eval(binary, rhs) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let a = self.eval(binary, lhs)?;
+                let b = self.eval(binary, rhs)?;
                 let bits = semantics::operand_width(lhs, rhs);
-                if let Err(error) = self.require_defined(&a, bits) {
-                    return Err(error.into());
-                }
-                if let Err(error) = self.require_defined(&b, bits) {
-                    return Err(error.into());
-                }
+                self.require_defined(&a, bits)?;
+                self.require_defined(&b, bits)?;
                 if let (Some(a), Some(b)) = (a.concrete, b.concrete) {
                     return self.eval(
                         binary,
@@ -1051,14 +921,17 @@ impl State {
                     );
                 }
                 let test = smt::condition(*cond, &a.text, &b.text, bits);
-                let test = match self.predicate(&test) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
-                let choice = match self.resolve(test) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                if let (Ok(then), Ok(els)) = (self.eval(binary, then), self.eval(binary, els)) {
+                    let mut value =
+                        self.bind(format!("(ite {test} {} {})", then.text, els.text))?;
+                    value.defined = then.defined & els.defined;
+                    value.bits = then.bits.max(els.bits);
+                    return Ok(value);
+                }
+                // One side is no value in this state: only the paths that
+                // choose it need it.
+                let test = self.predicate(&test)?;
+                let choice = self.resolve(test)?;
                 return self.eval(binary, if choice == 1 { then } else { els });
             }
             Expr::SignExtend { width, .. } if !(1..=8).contains(width) => {
@@ -1073,10 +946,7 @@ impl State {
         let mut operands = Vec::new();
         let mut all_concrete = true;
         for child in vlk_ir::ir::visit::children(expression) {
-            let value = match self.eval(binary, child) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let value = self.eval(binary, child)?;
             all_concrete &= value.concrete.is_some();
             operands.push((child, value));
         }
@@ -1153,26 +1023,10 @@ impl State {
                 ..
             }
         );
-        if is_division {
-            let undefined = match self.solver.borrow_mut().query(
-                &[
-                    self.constraints.clone(),
-                    vec![format!("(not {})", translated.defined)],
-                ]
-                .concat(),
-                None,
-            ) {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            };
-            if undefined.is_some() {
-                return Err(invalid("arithmetic may be undefined (division by zero)").into());
-            }
+        if is_division && self.possible(&format!("(not {})", translated.defined))? {
+            return Err(invalid("arithmetic may be undefined (division by zero)").into());
         }
-        let mut result = match self.bind(translated.term) {
-            Ok(value) => value,
-            Err(error) => return Err(error.into()),
-        };
+        let mut result = self.bind(translated.term)?;
         if operands.iter().any(|(_, term)| term.defined != u64::MAX) {
             result.defined = match expression {
                 Expr::Bin { op, .. } => {
@@ -1193,12 +1047,11 @@ impl State {
         binary: &dyn crate::emulation::Executable,
         expression: &Expr,
     ) -> Result<Term> {
-        if let Err(error) = self.check_binary(binary) {
-            return Err(error);
-        }
+        self.check_binary(binary)?;
         match self.eval(binary, expression) {
             Ok(term) => Ok(term),
             Err(Failure::Error(error)) => Err(error),
+            Err(Failure::Stop(stop)) => Err(invalid(stop.to_string())),
             Err(Failure::Address(_, _, _)) => Err(invalid("expression requires a fork; use step")),
         }
     }
@@ -1209,49 +1062,50 @@ impl State {
     }
 
     fn jump(&mut self, binary: &dyn crate::emulation::Executable, target: u64) -> Result<()> {
-        if let Some(block) = self
-            .cursor
-            .blocks
-            .iter()
-            .position(|block| block.start == target)
-        {
+        if let Some(block) = self.cursor.code.block_at(target) {
             self.cursor.block = block;
             self.cursor.statement = 0;
             return Ok(());
         }
-        let blocks = if binary.image().functions.contains_key(&target)
+        let code = if binary.image().functions.contains_key(&target)
             || binary.image().imports.contains_key(&target)
         {
-            vec![Block {
+            Rc::new(Code::new(vec![Block {
                 start: target,
-                stmts: vec![Stmt::Call {
-                    kind: CallKind::Tail,
-                    target: Some(target),
-                    through: None,
-                    convention: vlk_analysis::lift::convention_of(binary.image(), target),
-                    args: None,
-                    floats_named: false,
-                    outputs: Vec::new(),
-                    clobbers: None,
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
+                stmts: vec![Stmt {
                     at: None,
+                    kind: StmtKind::Call(Call {
+                        target: Some(target),
+                        ..Call::new(
+                            CallKind::Tail,
+                            vlk_analysis::lift::convention_of(binary.program(), target),
+                        )
+                    }),
                 }],
-            }]
+            }]))
         } else {
-            match lift(binary.program(), target) {
-                Ok(blocks) => blocks,
-                Err(error) => return Err(error),
-            }
+            lift(&self.lifted, binary.program(), target)?
         };
-        self.cursor = Cursor {
-            blocks: Rc::from(blocks),
-            block: 0,
-            statement: 0,
-        };
+        self.cursor = Cursor::new(code);
         Ok(())
+    }
+
+    /// Continues at `target`; the state stops where that is no code.
+    fn enter(&mut self, binary: &dyn crate::emulation::Executable, target: u64) {
+        if let Err(error) = self.jump(binary, target) {
+            self.stop = Some(Stop::Failed(error.to_string()));
+        }
+    }
+
+    fn follow(&mut self, binary: &dyn crate::emulation::Executable, target: Option<u64>) {
+        match target {
+            Some(target) => self.enter(binary, target),
+            None => {
+                self.stop = Some(Stop::Failed(
+                    "unsupported switch without default".to_owned(),
+                ))
+            }
+        }
     }
 
     /// Runs until a branch or stop address. Returned successors may be stepped independently.
@@ -1260,20 +1114,14 @@ impl State {
         binary: &dyn crate::emulation::Executable,
         until: &[u64],
     ) -> Result<Step> {
-        if let Err(error) = self.check_binary(binary) {
-            return Err(error);
-        }
+        self.check_binary(binary)?;
         for &address in until {
             let imported = binary.image().imports.contains_key(&address)
                 || binary
                     .image()
                     .functions
                     .get(&address)
-                    .is_some_and(|function| {
-                        function
-                            .sources
-                            .contains(&vlk_loader::loader::NameSource::Plt)
-                    });
+                    .is_some_and(|function| function.is_import_stub());
             if imported {
                 return Err(invalid(format!(
                     "stopping at imported address 0x{address:x} is unsupported; use the call-site address"
@@ -1284,19 +1132,20 @@ impl State {
             if let Some(reason) = &self.stop {
                 return Ok(Step::Stopped(reason.clone()));
             }
-            let Some(block) = self.cursor.blocks.get(self.cursor.block) else {
-                return Ok(Step::Stopped("execution left lifted code".to_owned()));
+            let code = Rc::clone(&self.cursor.code);
+            let Some(block) = code.blocks.get(self.cursor.block) else {
+                return Ok(Step::Stopped(Stop::LeftCode));
             };
-            let Some(statement) = block.stmts.get(self.cursor.statement).cloned() else {
+            let Some(statement) = block.stmts.get(self.cursor.statement) else {
                 self.cursor.block += 1;
                 self.cursor.statement = 0;
                 continue;
             };
-            if let Stmt::Assign {
+            if let StmtKind::Assign {
                 dest,
                 value: Expr::Const(address),
                 ..
-            } = &statement
+            } = &statement.kind
                 && dest.index == vlk_analysis::lift::execution::ADDRESS
             {
                 self.address = *address;
@@ -1305,14 +1154,17 @@ impl State {
                 }
             }
             if self.steps >= self.options.step_limit {
-                return Ok(Step::Stopped("step budget".to_owned()));
+                return Ok(Step::Stopped(Stop::StepBudget));
             }
-            let before = self.clone();
+            // A call or a return may change the state before it finds an
+            // address it must fork on; other statements find theirs first.
+            let before = matches!(&statement.kind, StmtKind::Call(_) | StmtKind::Ret { .. })
+                .then(|| self.clone());
             self.steps += 1;
             self.cursor.statement += 1;
-            match self.statement(binary, &statement, until) {
+            match self.statement(binary, statement, until) {
                 Ok(Some(Step::Branch(states))) => {
-                    self.stop = Some("state has forked; step a successor".to_owned());
+                    self.stop = Some(Stop::Forked);
                     return Ok(Step::Branch(states));
                 }
                 Ok(Some(Step::Stopped(reason))) => {
@@ -1321,16 +1173,26 @@ impl State {
                 }
                 Ok(Some(Step::Reached)) => return Ok(Step::Reached),
                 Ok(None) => {}
+                Err(Failure::Stop(reason)) => {
+                    self.stop = Some(reason.clone());
+                    return Ok(Step::Stopped(reason));
+                }
                 Err(Failure::Error(error)) => {
-                    let reason = format!("0x{:x}: {error}", self.address);
+                    let reason = Stop::Failed(format!("0x{:x}: {error}", self.address));
                     self.stop = Some(reason.clone());
                     return Ok(Step::Stopped(reason));
                 }
                 Err(Failure::Address(term, values, limited)) => {
+                    let before = before.unwrap_or_else(|| {
+                        let mut state = self.clone();
+                        state.steps -= 1;
+                        state.cursor.statement -= 1;
+                        state
+                    });
                     let mut successors = Vec::new();
                     for value in values {
                         let mut state = before.clone();
-                        state.constraints.push(format!(
+                        Rc::make_mut(&mut state.constraints).push(format!(
                             "(= {} {})",
                             term.text,
                             smt::constant(value)
@@ -1340,10 +1202,10 @@ impl State {
                     if limited {
                         // A separate stopped successor preserves the incomplete-search diagnostic.
                         let mut state = before;
-                        state.stop = Some("address enumeration bound reached".to_owned());
+                        state.stop = Some(Stop::AddressBound);
                         successors.push(state);
                     }
-                    self.stop = Some("state has forked; step a successor".to_owned());
+                    self.stop = Some(Stop::Forked);
                     return Ok(Step::Branch(successors));
                 }
             }
@@ -1356,175 +1218,122 @@ impl State {
         statement: &Stmt,
         until: &[u64],
     ) -> Evaluation<Option<Step>> {
-        match statement {
-            Stmt::Assign { dest, value, .. } => {
+        match &statement.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 if dest.index == vlk_analysis::lift::execution::ADDRESS {
-                    self.path.push(vlk_base::addr::format(self.address));
+                    Rc::make_mut(&mut self.path).push(self.address);
                 } else {
-                    let value = match self.eval(binary, value) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
-                    let value = match self.low(&value, u32::from(dest.width)) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error.into()),
-                    };
+                    let value = self.eval(binary, value)?;
+                    let value = self.low(&value, u32::from(dest.width))?;
                     self.registers.insert(dest.index, value);
                 }
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
-                let address_term = match self.eval(binary, addr) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let address = match self.resolve(address_term) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let value = match self.eval(binary, value) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                if let Err(error) = self.store(binary.image(), address, &value, *width) {
-                    return Err(error.into());
-                }
+                let address_term = self.eval(binary, addr)?;
+                let address = self.resolve(address_term)?;
+                let value = self.eval(binary, value)?;
+                self.store(binary.image(), address, &value, *width)?;
             }
-            Stmt::Brif {
+            StmtKind::Brif {
                 cond,
                 lhs,
                 rhs,
                 target,
                 ..
             } => {
-                let a = match self.eval(binary, lhs) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let b = match self.eval(binary, rhs) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let a = self.eval(binary, lhs)?;
+                let b = self.eval(binary, rhs)?;
                 let bits = semantics::operand_width(lhs, rhs);
-                if let Err(error) = self.require_defined(&a, bits) {
-                    return Err(error.into());
-                }
-                if let Err(error) = self.require_defined(&b, bits) {
-                    return Err(error.into());
-                }
+                self.require_defined(&a, bits)?;
+                self.require_defined(&b, bits)?;
                 let test = smt::condition(*cond, &a.text, &b.text, bits);
-                let mut taken = self.clone();
-                taken.constraints.push(test.clone());
-                if let Err(error) = taken.jump(binary, *target) {
-                    taken.stop = Some(error.to_string());
-                }
-                let mut fallthrough = self.clone();
-                fallthrough.constraints.push(format!("(not {test})"));
-                let mut successors = Vec::new();
+                let otherwise = format!("(not {test})");
+                let feasible = match (a.concrete, b.concrete) {
+                    (Some(a), Some(b)) => {
+                        let holds = semantics::holds(*cond, a, b, bits);
+                        [holds, !holds]
+                    }
+                    _ => [self.possible(&test)?, self.possible(&otherwise)?],
+                };
                 if let Some(observations) = &self.branch_observations {
-                    observations
-                        .borrow_mut()
-                        .sides
-                        .entry(self.address)
-                        .or_default();
+                    let mut observations = observations.borrow_mut();
+                    let sides = observations.sides.entry(self.address).or_default();
+                    sides[0] |= feasible[0];
+                    sides[1] |= feasible[1];
                 }
-                for (index, state) in [taken, fallthrough].into_iter().enumerate() {
-                    let feasible = match state.satisfiable() {
-                        Ok(value) => value,
-                        Err(error) => return Err(error.into()),
-                    };
-                    if let Some(observations) = &self.branch_observations {
-                        observations
-                            .borrow_mut()
-                            .sides
-                            .entry(self.address)
-                            .or_default()[index] |= feasible;
-                    }
-                    if feasible {
-                        successors.push(state);
+                match feasible {
+                    [true, false] => self.enter(binary, *target),
+                    [false, true] => {}
+                    [false, false] => return Ok(Some(Step::Branch(Vec::new()))),
+                    [true, true] => {
+                        let mut taken = self.clone();
+                        Rc::make_mut(&mut taken.constraints).push(test);
+                        taken.enter(binary, *target);
+                        let mut fallthrough = self.clone();
+                        Rc::make_mut(&mut fallthrough.constraints).push(otherwise);
+                        return Ok(Some(Step::Branch(vec![taken, fallthrough])));
                     }
                 }
-                return Ok(Some(Step::Branch(successors)));
             }
-            Stmt::Switch {
+            StmtKind::Switch {
                 index,
                 cases,
                 default,
                 ..
             } => {
-                let index = match self.eval(binary, index) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let mut states = Vec::new();
-                let mut otherwise = self.clone();
-                for &(value, target) in cases {
-                    let test = format!("(= {} {})", index.text, smt::constant(value as u64));
-                    otherwise.constraints.push(format!("(not {test})"));
-                    let mut state = self.clone();
-                    state.constraints.push(test);
-                    let satisfiable = match state.satisfiable() {
-                        Ok(value) => value,
-                        Err(error) => return Err(error.into()),
-                    };
-                    if satisfiable {
-                        if let Err(error) = state.jump(binary, target) {
-                            state.stop = Some(error.to_string());
+                let index = self.eval(binary, index)?;
+                let mut possible = Vec::new();
+                if let Some(value) = index.concrete {
+                    let case = cases.iter().find(|(case, _)| *case as u64 == value);
+                    let target = case.map(|&(_, target)| target).or(*default);
+                    possible.push((String::new(), target));
+                } else {
+                    let mut others = Vec::new();
+                    for &(value, target) in cases {
+                        let test = format!("(= {} {})", index.text, smt::constant(value as u64));
+                        if self.possible(&test)? {
+                            others.push(format!("(not {test})"));
+                            possible.push((test, Some(target)));
                         }
-                        states.push(state);
+                    }
+                    let test = format!("(and true {})", others.join(" "));
+                    if self.possible(&test)? {
+                        possible.push((test, *default));
                     }
                 }
-                let satisfiable = match otherwise.satisfiable() {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
-                if satisfiable {
-                    match default {
-                        Some(target) => {
-                            if let Err(error) = otherwise.jump(binary, *target) {
-                                otherwise.stop = Some(error.to_string());
-                            }
-                        }
-                        None => otherwise.stop = Some("unsupported switch without default".into()),
-                    }
-                    states.push(otherwise);
+                if let [(_, target)] = possible[..] {
+                    self.follow(binary, target);
+                    return Ok(None);
+                }
+                let mut states = Vec::new();
+                for (test, target) in possible {
+                    let mut state = self.clone();
+                    Rc::make_mut(&mut state.constraints).push(test);
+                    state.follow(binary, target);
+                    states.push(state);
                 }
                 return Ok(Some(Step::Branch(states)));
             }
-            Stmt::Br {
-                target: Some(target),
-                ..
-            } => match self.jump(binary, *target) {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            },
-            Stmt::BrIndirect { target, .. } => {
-                let evaluated = match self.eval(binary, target) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let target = match self.resolve(evaluated) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                if let Err(error) = self.jump(binary, target) {
-                    return Err(error.into());
-                }
+            StmtKind::Br { target, .. } => self.jump(binary, *target)?,
+            StmtKind::BrIndirect { target, .. } => {
+                let evaluated = self.eval(binary, target)?;
+                let target = self.resolve(evaluated)?;
+                self.jump(binary, target)?;
             }
-            Stmt::Call {
+            StmtKind::Call(Call {
                 kind,
                 target,
                 through,
                 convention,
                 outputs,
                 ..
-            } => {
+            }) => {
                 if *kind == CallKind::Syscall {
-                    return match self.syscall(binary, *convention, outputs) {
-                        Ok(true) => Ok(Some(Step::Stopped("exit".into()))),
-                        Ok(false) => Ok(None),
-                        Err(error) => Err(error),
+                    return match self.syscall(binary, *convention, outputs)? {
+                        true => Ok(Some(Step::Stopped(Stop::Exit))),
+                        false => Ok(None),
                     };
                 }
                 let target = match target {
@@ -1541,54 +1350,41 @@ impl State {
                                 .next()
                                 .is_some()
                             {
-                                let evaluated = match self.eval(binary, expression) {
-                                    Ok(value) => value,
-                                    Err(error) => return Err(error),
-                                };
-                                match self.resolve(evaluated) {
-                                    Ok(value) => value,
-                                    Err(error) => return Err(error),
-                                }
+                                let evaluated = self.eval(binary, expression)?;
+                                self.resolve(evaluated)?
                             } else {
                                 *slot
                             }
                         }
                         Some(expression) => {
-                            let evaluated = match self.eval(binary, expression) {
-                                Ok(value) => value,
-                                Err(error) => return Err(error),
-                            };
-                            match self.resolve(evaluated) {
-                                Ok(value) => value,
-                                Err(error) => return Err(error),
-                            }
+                            let evaluated = self.eval(binary, expression)?;
+                            self.resolve(evaluated)?
                         }
                         None => return Err(invalid("unsupported call target").into()),
                     },
                 };
-                if let Err(error) = self.call(binary, target, *convention, *kind, outputs, until) {
-                    return Err(error);
-                }
+                self.call(binary, target, *convention, *kind, outputs, until)?;
             }
-            Stmt::Ret { value, .. } => {
-                let value = match self.eval(binary, value) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+            StmtKind::Ret { value, .. } => {
+                let value = self.eval(binary, value)?;
                 self.registers.insert(vlk_arch::arch::RETURN, value);
                 return self.return_from_call(binary, /* machine_return */ true);
             }
-            Stmt::Machine {
+            StmtKind::Machine {
+                instruction:
+                    vlk_ir::ir::MachineInstruction::Fence(_)
+                    | vlk_ir::ir::MachineInstruction::X86Fence { .. },
+                ..
+            } => {}
+            StmtKind::Machine {
                 instruction: vlk_ir::ir::MachineInstruction::Atomic { op, width, .. },
                 inputs,
                 outputs,
                 ..
             } => {
-                if let Err(error) = self.atomic(binary, *op, *width, inputs, outputs) {
-                    return Err(error);
-                }
+                self.atomic(binary, *op, *width, inputs, outputs)?;
             }
-            Stmt::Machine {
+            StmtKind::Machine {
                 instruction:
                     vlk_ir::ir::MachineInstruction::ArmSystem {
                         register: 0x5e82,
@@ -1600,24 +1396,18 @@ impl State {
             } if self.isa == Isa::AArch64 => {
                 let register = vlk_arch::arch::aarch64::TPIDR_EL0;
                 if *write {
-                    let value = match self.eval(binary, &inputs[0]) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
+                    let value = self.eval(binary, &inputs[0])?;
                     self.registers.insert(register, value);
                 } else {
-                    let value = match self.read_register(register) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error.into()),
-                    };
+                    let value = self.read_register(register)?;
                     self.registers.insert(outputs[0].index, value);
                 }
             }
-            Stmt::Trap { .. } => return Ok(Some(Step::Stopped("trap".to_owned()))),
-            Stmt::ExceptionReturn { .. } => {
-                return Ok(Some(Step::Stopped("exception return".to_owned())));
+            StmtKind::Trap => return Ok(Some(Step::Stopped(Stop::Trap))),
+            StmtKind::ExceptionReturn => {
+                return Ok(Some(Step::Stopped(Stop::ExceptionReturn)));
             }
-            Stmt::Unsupported { text, .. } => {
+            StmtKind::Unsupported { text, .. } => {
                 return Err(invalid(format!("unsupported instruction: {text}")).into());
             }
             _ => {
@@ -1642,17 +1432,11 @@ impl State {
         }
         let mut args = Vec::with_capacity(inputs.len());
         for input in inputs {
-            let evaluated = match self.eval(binary, input) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let evaluated = self.eval(binary, input)?;
             args.push(evaluated);
         }
         let address = match args.first() {
-            Some(address) => match self.resolve(address.clone()) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            },
+            Some(address) => self.resolve(address.clone())?,
             None => return Err(invalid("missing atomic memory address").into()),
         };
         if outputs.len() == 2 {
@@ -1679,49 +1463,29 @@ impl State {
         let Some(upper) = address.checked_add(u64::from(half)) else {
             return Err(invalid("atomic memory address overflows").into());
         };
-        let low = match self.eval(
+        let low = self.eval(
             binary,
             &Expr::Load {
                 addr: Box::new(Expr::Const(address)),
                 width: half,
                 signed: false,
             },
-        ) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let high = match self.eval(
+        )?;
+        let high = self.eval(
             binary,
             &Expr::Load {
                 addr: Box::new(Expr::Const(upper)),
                 width: half,
                 signed: false,
             },
-        ) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        )?;
         let bits = u32::from(half) * 8;
-        let low_expected = match self.low(&args[2], bits) {
-            Ok(value) => value,
-            Err(error) => return Err(error.into()),
-        };
-        let high_expected = match self.low(&args[4], bits) {
-            Ok(value) => value,
-            Err(error) => return Err(error.into()),
-        };
-        if let Err(error) = self.require_defined(&low, bits) {
-            return Err(error.into());
-        }
-        if let Err(error) = self.require_defined(&high, bits) {
-            return Err(error.into());
-        }
-        if let Err(error) = self.require_defined(&low_expected, bits) {
-            return Err(error.into());
-        }
-        if let Err(error) = self.require_defined(&high_expected, bits) {
-            return Err(error.into());
-        }
+        let low_expected = self.low(&args[2], bits)?;
+        let high_expected = self.low(&args[4], bits)?;
+        self.require_defined(&low, bits)?;
+        self.require_defined(&high, bits)?;
+        self.require_defined(&low_expected, bits)?;
+        self.require_defined(&high_expected, bits)?;
         let matches = match (
             low.concrete,
             high.concrete,
@@ -1735,55 +1499,29 @@ impl State {
         };
         if matches != Some(false) {
             if matches == Some(true) {
-                if let Err(error) = self.store(binary.image(), address, &args[1], half) {
-                    return Err(error.into());
-                }
-                if let Err(error) = self.store(binary.image(), upper, &args[3], half) {
-                    return Err(error.into());
-                }
+                self.store(binary.image(), address, &args[1], half)?;
+                self.store(binary.image(), upper, &args[3], half)?;
             } else {
-                let low_replacement = match self.low(&args[1], bits) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
-                let high_replacement = match self.low(&args[3], bits) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
+                let low_replacement = self.low(&args[1], bits)?;
+                let high_replacement = self.low(&args[3], bits)?;
                 let condition = format!(
                     "(and (= {} {}) (= {} {}))",
                     low.text, low_expected.text, high.text, high_expected.text
                 );
-                let low_half = match self.bind(format!(
+                let low_half = self.bind(format!(
                     "(ite {condition} {} {})",
                     low_replacement.text, low.text
-                )) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
-                let high_half = match self.bind(format!(
+                ))?;
+                let high_half = self.bind(format!(
                     "(ite {condition} {} {})",
                     high_replacement.text, high.text
-                )) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
-                if let Err(error) = self.store(binary.image(), address, &low_half, half) {
-                    return Err(error.into());
-                }
-                if let Err(error) = self.store(binary.image(), upper, &high_half, half) {
-                    return Err(error.into());
-                }
+                ))?;
+                self.store(binary.image(), address, &low_half, half)?;
+                self.store(binary.image(), upper, &high_half, half)?;
             }
         }
-        let low_result = match self.low(&low, u32::from(outputs[0].width)) {
-            Ok(value) => value,
-            Err(error) => return Err(error.into()),
-        };
-        let high_result = match self.low(&high, u32::from(outputs[1].width)) {
-            Ok(value) => value,
-            Err(error) => return Err(error.into()),
-        };
+        let low_result = self.low(&low, u32::from(outputs[0].width))?;
+        let high_result = self.low(&high, u32::from(outputs[1].width))?;
         self.registers.insert(outputs[0].index, low_result);
         self.registers.insert(outputs[1].index, high_result);
         Ok(())
@@ -1801,136 +1539,76 @@ impl State {
         use vlk_ir::ir::AtomicOp;
 
         let bits = u32::from(width) * 8;
-        let evaluated = match self.eval(
+        let evaluated = self.eval(
             binary,
             &Expr::Load {
                 addr: Box::new(Expr::Const(address)),
                 width,
                 signed: false,
             },
-        ) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let old = match self.low(&evaluated, bits) {
-            Ok(value) => value,
-            Err(error) => return Err(error.into()),
-        };
+        )?;
+        let old = self.low(&evaluated, bits)?;
         let operand = match args.get(1) {
-            Some(operand) => match self.low(operand, bits) {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            },
+            Some(operand) => self.low(operand, bits)?,
             None => Term::constant(0),
         };
-        if let Err(error) = self.require_defined(&old, bits) {
-            return Err(error.into());
-        }
-        if let Err(error) = self.require_defined(&operand, bits) {
-            return Err(error.into());
-        }
+        self.require_defined(&old, bits)?;
+        self.require_defined(&operand, bits)?;
         let expected = match args.get(2) {
-            Some(expected) => match self.low(expected, bits) {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            },
+            Some(expected) => self.low(expected, bits)?,
             None => Term::constant(0),
         };
-        if let Err(error) = self.require_defined(&expected, bits) {
-            return Err(error.into());
-        }
+        self.require_defined(&expected, bits)?;
         if let Some(output) = outputs.first() {
-            let result = match self.low(&old, u32::from(output.width)) {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            };
+            let result = self.low(&old, u32::from(output.width))?;
             self.registers.insert(output.index, result);
         }
-        // Where the comparison is not known, the value stored is the one
-        // memory held when it fails.
-        let writes = match (op, old.concrete, expected.concrete) {
-            (AtomicOp::CompareExchange, Some(old), Some(expected)) => {
-                op.writes(old, Some(expected), bits)
-            }
-            _ => op != AtomicOp::Load,
+        let matches = old
+            .concrete
+            .zip(expected.concrete)
+            .map(|(old, expected)| old == expected);
+        let writes = match op {
+            AtomicOp::Load => false,
+            AtomicOp::CompareExchange => matches != Some(false),
+            _ => true,
+        };
+        let binary_operation = |name: &str| format!("({name} {} {})", old.text, operand.text);
+        let extreme = |name: &str, old_side: String, operand_side: String| {
+            let test = format!("({name} {old_side} {operand_side})");
+            format!("(ite {test} {} {})", old.text, operand.text)
+        };
+        let signed = |term: &Term| smt::signed(&term.text, bits);
+        let expression = match op {
+            AtomicOp::Add => binary_operation("bvadd"),
+            AtomicOp::Sub => binary_operation("bvsub"),
+            AtomicOp::And => binary_operation("bvand"),
+            AtomicOp::Or => binary_operation("bvor"),
+            AtomicOp::Xor => binary_operation("bvxor"),
+            AtomicOp::Exchange | AtomicOp::Store => operand.text.clone(),
+            AtomicOp::Load => old.text.clone(),
+            // A failed comparison stores what memory held.
+            AtomicOp::CompareExchange => format!(
+                "(ite (= {} {}) {} {})",
+                old.text, expected.text, operand.text, old.text
+            ),
+            AtomicOp::Min => extreme("bvsle", signed(&old), signed(&operand)),
+            AtomicOp::Max => extreme("bvsge", signed(&old), signed(&operand)),
+            AtomicOp::MinUnsigned => extreme("bvule", old.text.clone(), operand.text.clone()),
+            AtomicOp::MaxUnsigned => extreme("bvuge", old.text.clone(), operand.text.clone()),
         };
         let value = match (op, old.concrete, operand.concrete) {
-            (AtomicOp::Add, Some(old), Some(operand)) => Some(old.wrapping_add(operand)),
-            (AtomicOp::Sub, Some(old), Some(operand)) => Some(old.wrapping_sub(operand)),
-            (AtomicOp::And, Some(old), Some(operand)) => Some(old & operand),
-            (AtomicOp::Or, Some(old), Some(operand)) => Some(old | operand),
-            (AtomicOp::Xor, Some(old), Some(operand)) => Some(old ^ operand),
-            (AtomicOp::Exchange | AtomicOp::Store, _, Some(operand)) => Some(operand),
-            (AtomicOp::Load, Some(old), _) => Some(old),
-            (
-                AtomicOp::Min | AtomicOp::Max | AtomicOp::MinUnsigned | AtomicOp::MaxUnsigned,
-                Some(old),
-                Some(operand),
-            ) => op.extreme(old, operand, bits),
-            _ => None,
-        };
-        let value = if matches!(op, AtomicOp::CompareExchange) {
-            match (old.concrete, expected.concrete) {
-                (Some(old_value), Some(expected_value)) if old_value == expected_value => operand,
-                (Some(_), Some(_)) => old,
-                _ => match self.bind(smt::low(
-                    &format!(
-                        "(ite (= {} {}) {} {})",
-                        old.text, expected.text, operand.text, old.text
-                    ),
-                    bits,
-                )) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                },
+            (AtomicOp::Exchange | AtomicOp::Store, _, _) => operand,
+            (AtomicOp::CompareExchange, _, _) if matches == Some(true) => operand,
+            (AtomicOp::CompareExchange, _, _) if matches.is_none() => {
+                self.bind(smt::low(&expression, bits))?
             }
-        } else if let Some(value) = value {
-            Term::constant(value & semantics::mask(bits))
-        } else {
-            let expression = match op {
-                AtomicOp::Add => format!("(bvadd {} {})", old.text, operand.text),
-                AtomicOp::Sub => format!("(bvsub {} {})", old.text, operand.text),
-                AtomicOp::And => format!("(bvand {} {})", old.text, operand.text),
-                AtomicOp::Or => format!("(bvor {} {})", old.text, operand.text),
-                AtomicOp::Xor => format!("(bvxor {} {})", old.text, operand.text),
-                AtomicOp::Exchange | AtomicOp::Store => operand.text,
-                AtomicOp::CompareExchange => format!(
-                    "(ite (= {} {}) {} {})",
-                    old.text, expected.text, operand.text, old.text
-                ),
-                AtomicOp::Load => old.text,
-                AtomicOp::Min | AtomicOp::Max => format!(
-                    "(ite ({} {} {}) {} {})",
-                    if op == AtomicOp::Min {
-                        "bvsle"
-                    } else {
-                        "bvsge"
-                    },
-                    smt::signed(&old.text, bits),
-                    smt::signed(&operand.text, bits),
-                    old.text,
-                    operand.text
-                ),
-                AtomicOp::MinUnsigned | AtomicOp::MaxUnsigned => format!(
-                    "(ite ({} {} {}) {} {})",
-                    if op == AtomicOp::MinUnsigned {
-                        "bvule"
-                    } else {
-                        "bvuge"
-                    },
-                    smt::low(&old.text, bits),
-                    smt::low(&operand.text, bits),
-                    old.text,
-                    operand.text
-                ),
-            };
-            match self.bind(smt::low(&expression, bits)) {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
+            (_, Some(old), Some(operand)) => {
+                Term::constant(op.stored(old, operand, expected.concrete, bits))
             }
+            _ => self.bind(smt::low(&expression, bits))?,
         };
-        if writes && let Err(error) = self.store(binary.image(), address, &value, width) {
-            return Err(error.into());
+        if writes {
+            self.store(binary.image(), address, &value, width)?;
         }
         Ok(())
     }
@@ -1940,16 +1618,15 @@ impl State {
         let mut result = Inputs::default();
         let mut scanned_values = Vec::new();
         for scanned in &self.scanned_integers {
-            let value = match state
-                .solver
-                .borrow_mut()
-                .query(&state.constraints, Some(&scanned.value.text))
-            {
-                Ok(Some(value)) => value,
-                Ok(None) => return Err(invalid("reached state is unsatisfiable")),
-                Err(error) => return Err(error),
+            let Some(value) = state.solver.borrow_mut().query(
+                &state.constraints,
+                None,
+                Some(&scanned.value.text),
+            )?
+            else {
+                return Err(invalid("reached state is unsatisfiable"));
             };
-            state.constraints.push(format!(
+            Rc::make_mut(&mut state.constraints).push(format!(
                 "(= {} {})",
                 scanned.value.text,
                 smt::constant(value)
@@ -1957,25 +1634,21 @@ impl State {
             scanned_values.push(value);
         }
         let mut choose = |term: &Term| -> Result<u64> {
-            let extreme = match state.extreme(term, &state.constraints, /* maximum */ false) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let extreme = state.extreme(term, &state.constraints, /* maximum */ false)?;
             let Some(value) = extreme else {
                 return Err(invalid("reached state is unsatisfiable"));
             };
-            state
-                .constraints
-                .push(format!("(= {} {})", term.text, smt::constant(value)));
+            Rc::make_mut(&mut state.constraints).push(format!(
+                "(= {} {})",
+                term.text,
+                smt::constant(value)
+            ));
             Ok(value)
         };
         for (path, terms) in &self.input_files {
             let mut bytes = Vec::new();
             for term in terms {
-                let chosen = match choose(term) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let chosen = choose(term)?;
                 bytes.push(chosen as u8);
             }
             result.files.insert(path.clone(), bytes);
@@ -1994,10 +1667,7 @@ impl State {
             result.stdin.push(if scanned_bytes[index] {
                 0
             } else {
-                let chosen = match choose(byte) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let chosen = choose(byte)?;
                 chosen as u8
             });
         }
@@ -2047,60 +1717,49 @@ impl State {
         for argument in &self.argv {
             let mut bytes = Vec::new();
             for byte in argument {
-                let chosen = match choose(byte) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let chosen = choose(byte)?;
                 bytes.push(chosen as u8);
             }
             result.argv.push(bytes);
         }
         for (&index, term) in &self.arguments {
-            let chosen = match choose(term) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let chosen = choose(term)?;
             result
                 .arguments
                 .insert(index, vlk_base::addr::format(chosen));
         }
         for (&address, term) in &self.input_memory {
-            let chosen = match choose(term) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let chosen = choose(term)?;
             result
                 .memory
                 .insert(vlk_base::addr::format(address), chosen as u8);
         }
         for (&index, term) in &self.input_registers {
-            let chosen = match choose(term) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let chosen = choose(term)?;
             result
                 .registers
                 .insert(index, vlk_base::addr::format(chosen));
         }
         for byte in &self.stdout {
-            let chosen = match choose(byte) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let chosen = choose(byte)?;
             result.stdout.push(chosen as u8);
         }
         for (path, terms) in &self.files.committed {
             let mut bytes = Vec::new();
             for term in terms {
-                let chosen = match choose(term) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
+                let chosen = choose(term)?;
                 bytes.push(chosen as u8);
             }
             result.file_outputs.insert(path.clone(), bytes);
         }
         Ok(result)
+    }
+
+    fn visited(&self) -> Vec<String> {
+        self.path
+            .iter()
+            .map(|&address| vlk_base::addr::format(address))
+            .collect()
     }
 
     /// Explores successors from this state in deterministic depth-first order.
@@ -2114,24 +1773,16 @@ impl State {
                 "find addresses and return conditions are mutually exclusive",
             ));
         }
-        let find: Vec<u64> = match options
+        let find: Vec<u64> = options
             .find
             .iter()
             .map(vlk_base::addr::Word::value)
-            .collect::<Result<_>>()
-        {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let avoid: Vec<u64> = match options
+            .collect::<Result<_>>()?;
+        let avoid: Vec<u64> = options
             .avoid
             .iter()
             .map(vlk_base::addr::Word::value)
-            .collect::<Result<_>>()
-        {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+            .collect::<Result<_>>()?;
         if find.is_empty() && options.returns.is_none() {
             return Err(invalid("at least one find address is required"));
         }
@@ -2145,23 +1796,21 @@ impl State {
             paths: 0,
             diagnostics: Vec::new(),
         };
+        let mut exhausted = true;
+        let mut avoided = false;
+        let mut stops: Vec<Stop> = Vec::new();
         while let Some(mut state) = pending.pop() {
             if report.paths >= options.path_limit {
                 report.reason = "path budget".to_owned();
+                exhausted = false;
                 break;
             }
             report.paths += 1;
-            let is_satisfiable = match state.satisfiable() {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let is_satisfiable = state.satisfiable()?;
             if !is_satisfiable {
                 continue;
             }
-            let step = match state.step(binary, &until) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let step = state.step(binary, &until)?;
             for diagnostic in &state.model_diagnostics {
                 if !report.diagnostics.contains(diagnostic) {
                     report.diagnostics.push(diagnostic.clone());
@@ -2169,76 +1818,52 @@ impl State {
             }
             match step {
                 Step::Reached if avoid.contains(&state.address) => {
+                    avoided = true;
                     report.diagnostics.push("avoided".to_owned());
                 }
                 Step::Reached => {
                     report.found = true;
                     report.reason = "found".to_owned();
-                    let inputs = match state.inputs() {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
+                    let inputs = state.inputs()?;
                     report.inputs = Some(inputs);
-                    report.path = state.path;
+                    report.path = state.visited();
                     report.path.push(vlk_base::addr::format(state.address));
                     return Ok(report);
                 }
                 Step::Branch(states) => pending.extend(states.into_iter().rev()),
-                Step::Stopped(reason) if reason == "return" && options.returns.is_some() => {
+                Step::Stopped(Stop::Return) if options.returns.is_some() => {
                     let Some(condition) = &options.returns else {
                         continue;
                     };
-                    let (cond, value) = match condition.comparison() {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
-                    let returned = match state.read_register(vlk_arch::arch::RETURN) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
-                    if let Err(error) = state.constrain(cond, &returned, &Term::constant(value), 64)
-                    {
-                        return Err(error);
-                    }
-                    let satisfiable = match state.satisfiable() {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
+                    let (cond, value) = condition.comparison()?;
+                    let returned = state.read_register(vlk_arch::arch::RETURN)?;
+                    state.constrain(cond, &returned, &Term::constant(value), 64)?;
+                    let satisfiable = state.satisfiable()?;
                     if satisfiable {
                         report.found = true;
                         report.reason = "found".into();
-                        let found_inputs = match state.inputs() {
-                            Ok(value) => value,
-                            Err(error) => return Err(error),
-                        };
+                        let found_inputs = state.inputs()?;
                         report.inputs = Some(found_inputs);
-                        report.path = state.path;
+                        report.path = state.visited();
                         return Ok(report);
                     }
                 }
-                Step::Stopped(reason) => report.diagnostics.push(reason),
+                Step::Stopped(stop) => {
+                    report.diagnostics.push(stop.to_string());
+                    stops.push(stop);
+                }
             }
         }
-        let failures: Vec<&String> = report
-            .diagnostics
-            .iter()
-            .filter(|reason| {
-                !reason.starts_with("libc model at ") && !reason.starts_with("import model at ")
-            })
-            .collect();
-        if report.reason == "paths exhausted" && !failures.is_empty() {
-            if failures.iter().all(|reason| reason.as_str() == "avoided") {
+        if exhausted {
+            if stops.is_empty() && avoided {
                 report.reason = "all paths avoided".to_owned();
-            } else if failures
+            } else if stops.contains(&Stop::AddressBound) {
+                report.reason = Stop::AddressBound.to_string();
+            } else if stops.contains(&Stop::StepBudget) {
+                report.reason = Stop::StepBudget.to_string();
+            } else if let Some(Stop::Failed(reason)) = stops
                 .iter()
-                .any(|reason| reason.contains("address enumeration bound"))
-            {
-                report.reason = "address enumeration bound reached".to_owned();
-            } else if failures.iter().any(|reason| reason.contains("budget")) {
-                report.reason = "step budget".to_owned();
-            } else if let Some(reason) = failures
-                .into_iter()
-                .find(|reason| reason.contains("unsupported"))
+                .find(|stop| matches!(stop, Stop::Failed(text) if text.contains("unsupported")))
             {
                 report.reason = reason.clone();
             }
@@ -2259,16 +1884,18 @@ fn memory_failure(memory: &Memory<'_>) -> Error {
     )
 }
 
-fn lift(program: &Program, address: u64) -> Result<Vec<Block>> {
-    let size =
-        match crate::eval::emulation::code_range(&program.image, address, &FxHashSet::default()) {
-            Ok(size) => size,
-            Err(message) => return Err(invalid(message)),
-        };
-    match vlk_analysis::lift::lift_for_execution(program, address, size, &FxHashSet::default()) {
-        Ok(blocks) => Ok(blocks),
-        Err(error) => Err(invalid(format!("cannot lift 0x{address:x}: {error}"))),
+fn lift(lifted: &Lifted, program: &Program, address: u64) -> Result<Rc<Code>> {
+    if let Some(code) = lifted.borrow().get(&address) {
+        return Ok(Rc::clone(code));
     }
+    let ends = FxHashSet::default();
+    let size =
+        crate::eval::emulation::code_range(program.image(), address, &ends).map_err(invalid)?;
+    let blocks = vlk_analysis::lift::lift_for_execution(program, address, size, &ends)
+        .map_err(|error| invalid(format!("cannot lift 0x{address:x}: {error}")))?;
+    let code = Rc::new(Code::new(blocks));
+    lifted.borrow_mut().insert(address, Rc::clone(&code));
+    Ok(code)
 }
 
 impl State {
@@ -2285,45 +1912,37 @@ impl State {
             return Err(invalid("unsupported symbolic system call").into());
         }
         let image = binary.image();
+        let library = Rc::clone(&self.cxx);
         let name = image
             .imports
             .get(&target)
             .map(String::as_str)
-            .or_else(|| self.cxx_locale.and_then(|locale| locale.method(target)))
-            .or_else(|| super::cxx::local_name(image, target))
+            .or_else(|| library.method(target))
+            .or_else(|| library.local_name(image, target))
             .or_else(|| {
                 image
                     .functions
                     .get(&target)
-                    .filter(|function| {
-                        function
-                            .sources
-                            .contains(&vlk_loader::loader::NameSource::Plt)
-                    })
+                    .filter(|function| function.is_import_stub())
                     .and_then(|function| function.name.as_deref())
             });
         let identification = if name.is_none() && !until.contains(&target) {
-            let identifications = match binary.symbolic_identifications() {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            };
+            let identifications = binary.symbolic_identifications()?;
             identifications.get(&target)
         } else {
             None
         };
         let candidate = identification.and_then(|evidence| {
-            let Some(first) = evidence.candidates.first() else {
-                return None;
-            };
+            let first = evidence.candidates.first()?;
             (evidence.certainty == vlk_loader::loader::library::Certainty::Exact
                 && evidence
                     .candidates
                     .iter()
                     .all(|candidate| candidate.name == first.name)
-                && super::emulation::hooks::find(&first.name).is_some())
+                && super::library::find(&first.name).is_some())
             .then_some(first)
         });
-        let name = name.map(|display| super::cxx::imported_name(image, display).unwrap_or(display));
+        let name = name.map(|display| library.imported(display).unwrap_or(display));
         let name = name.or_else(|| candidate.map(|candidate| candidate.name.as_str()));
         if let Some(name) = name {
             if let Some(candidate) = candidate {
@@ -2343,51 +1962,33 @@ impl State {
             }
             return self.modelled_call(binary, name, convention, kind, outputs);
         }
-        let blocks = match lift(binary.program(), target) {
-            Ok(value) => value,
-            Err(error) => return Err(error.into()),
-        };
+        let code = lift(&self.lifted, binary.program(), target)?;
         if let Some(observations) = &self.branch_observations {
-            record_branches(observations, &blocks);
+            record_branches(observations, &code.blocks);
         }
         if kind == CallKind::Tail {
             self.registers.retain(|index, _| {
                 *index < vlk_ir::ir::TEMP_BASE || *index == vlk_analysis::lift::execution::DIRECTION
             });
-            self.cursor = Cursor {
-                blocks: Rc::from(blocks),
-                block: 0,
-                statement: 0,
-            };
+            self.cursor = Cursor::new(code);
             return Ok(());
         }
         let sp = vlk_arch::arch::stack_pointer(image.isa);
-        let stack_pointer = match self.read_register(sp) {
-            Ok(value) => value,
-            Err(error) => return Err(error.into()),
-        };
-        let old_sp = match self.resolve(stack_pointer) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let stack_pointer = self.read_register(sp)?;
+        let old_sp = self.resolve(stack_pointer)?;
         let pushed = convention.pushed_by_call() as u64;
         let Some(stack) = old_sp.checked_sub(pushed) else {
             return Err(invalid("call stack underflows").into());
         };
         if pushed != 0 {
             let instruction =
-                match super::emulation::x86_instruction_at(image, self.address).map_err(invalid) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
-            if let Err(error) = self.store(
+                super::emulation::x86_instruction_at(image, self.address).map_err(invalid)?;
+            self.store(
                 image,
                 stack,
                 &Term::constant(instruction.next_ip()),
                 pushed as u8,
-            ) {
-                return Err(error.into());
-            }
+            )?;
         }
         let mut temporaries = BTreeMap::new();
         for (&index, value) in &self.registers {
@@ -2404,33 +2005,43 @@ impl State {
             outputs: outputs.to_vec(),
             pushed,
             return_address: if pushed != 0 {
-                let x86_instruction_at_value = match super::emulation::x86_instruction_at(
-                    image,
-                    self.address,
-                )
-                .map_err(invalid)
-                {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
+                let x86_instruction_at_value =
+                    super::emulation::x86_instruction_at(image, self.address).map_err(invalid)?;
                 x86_instruction_at_value.next_ip()
             } else {
-                match self
-                    .address
+                self.address
                     .checked_add(4)
-                    .ok_or_else(|| invalid("return address overflows"))
-                {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                }
+                    .ok_or_else(|| invalid("return address overflows"))?
             },
         });
-        self.cursor = Cursor {
-            blocks: Rc::from(blocks),
-            block: 0,
-            statement: 0,
-        };
+        self.cursor = Cursor::new(code);
         self.registers.insert(sp, Term::constant(stack));
+        Ok(())
+    }
+
+    fn place_result(&mut self, place: &super::results::Place, result: &Term) -> Result<()> {
+        let mut held = self.low(result, place.bits)?;
+        if let Some(value) = held.concrete {
+            held = Term::constant(place.held(value));
+        } else if let Some(extension) = place.extension.filter(|extension| extension.signed) {
+            let extended = smt::signed(&held.text, u32::from(extension.bits));
+            held = self.bind(smt::low(&extended, u32::from(extension.width)))?;
+        }
+        let width = u32::from(vlk_arch::arch::pointer_bytes(self.isa)) * 8;
+        for (index, &register) in place.registers.iter().enumerate() {
+            let shift = index as u32 * width;
+            let word = match held.concrete {
+                Some(value) => Term::constant(value >> shift),
+                None if shift == 0 => held.clone(),
+                None => self.bind(format!(
+                    "(bvlshr {} {})",
+                    held.text,
+                    smt::constant(u64::from(shift))
+                ))?,
+            };
+            let word = self.low(&word, width)?;
+            self.registers.insert(register, word);
+        }
         Ok(())
     }
 
@@ -2445,7 +2056,7 @@ impl State {
         outputs: &[CallOutput],
     ) -> Evaluation<()> {
         self.model_call_kind = kind;
-        let result = if let Some(call) = super::cxx::find(name) {
+        let result = if let Some(call) = self.cxx.find(name) {
             match self.cxx(binary, call, convention) {
                 Ok(value) => value,
                 Err(Failure::Error(error)) => {
@@ -2454,34 +2065,22 @@ impl State {
                 Err(failure) => return Err(failure),
             }
         } else {
-            match self.libc(binary, name, convention) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            }
+            self.libc(binary, name, convention)?
         };
         if self.stop.is_some() {
             return Ok(());
         }
-        let result = if self.isa == Isa::I386 {
-            match self.low(&result, 32) {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            }
-        } else {
-            result
-        };
         for &register in convention.clobbered() {
             if kind == CallKind::Tail && self.isa == Isa::AArch64 && register == 30 {
                 continue;
             }
-            let mut unknown = match self.symbolic() {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            };
+            let mut unknown = self.symbolic()?;
             unknown.defined = 0;
             self.registers.insert(register, unknown);
         }
-        self.registers.insert(vlk_arch::arch::RETURN, result);
+        if let Some(place) = super::results::place(name, binary.image(), convention) {
+            self.place_result(&place, &result)?;
+        }
         let mut values = Vec::new();
         for output in outputs {
             values.push((output.dest, self.registers.get(&output.register).cloned()));
@@ -2489,10 +2088,7 @@ impl State {
         for (dest, value) in values {
             match value {
                 Some(value) => {
-                    let low = match self.low(&value, u32::from(dest.width)) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error.into()),
-                    };
+                    let low = self.low(&value, u32::from(dest.width))?;
                     self.registers.insert(dest.index, low);
                 }
                 None => {
@@ -2501,10 +2097,7 @@ impl State {
             }
         }
         if kind == CallKind::Tail {
-            let step = match self.return_from_call(binary, /* machine_return */ false) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let step = self.return_from_call(binary, /* machine_return */ false)?;
             if let Some(Step::Stopped(reason)) = step {
                 self.stop = Some(reason);
             }
@@ -2520,43 +2113,26 @@ impl State {
         machine_return: bool,
     ) -> Evaluation<Option<Step>> {
         let Some(frame) = self.returns.pop() else {
-            return Ok(Some(Step::Stopped("return".to_owned())));
+            return Ok(Some(Step::Stopped(Stop::Return)));
         };
         if frame.pushed != 0 {
             let sp = vlk_arch::arch::stack_pointer(binary.image().isa);
-            let stack_pointer = match self.read_register(sp) {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            };
-            let stack = match self.resolve(stack_pointer) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let target = match self.eval(
+            let stack_pointer = self.read_register(sp)?;
+            let stack = self.resolve(stack_pointer)?;
+            let target = self.eval(
                 binary,
                 &Expr::Load {
                     addr: Box::new(Expr::Const(stack)),
                     width: frame.pushed as u8,
                     signed: false,
                 },
-            ) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let return_address = match self.resolve(target) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            )?;
+            let return_address = self.resolve(target)?;
             if return_address != frame.return_address {
                 return Err(invalid("unsupported changed return address").into());
             }
-            let instruction =
-                match super::emulation::x86_instruction_at(binary.image(), self.address)
-                    .map_err(invalid)
-                {
-                    Ok(value) => value,
-                    Err(error) => return Err(error.into()),
-                };
+            let instruction = super::emulation::x86_instruction_at(binary.image(), self.address)
+                .map_err(invalid)?;
             let cleanup = if machine_return
                 && instruction.mnemonic() == iced_x86::Mnemonic::Ret
                 && instruction.op_count() != 0
@@ -2565,25 +2141,17 @@ impl State {
             } else {
                 0
             };
-            let stack = match stack
+            let stack = stack
                 .checked_add(frame.pushed)
                 .and_then(|value| value.checked_add(cleanup))
-                .ok_or_else(|| invalid("return stack overflows"))
-            {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            };
+                .ok_or_else(|| invalid("return stack overflows"))?;
             self.registers.insert(sp, Term::constant(stack));
         }
         if binary.image().isa == Isa::AArch64 {
-            let bytes = match binary
+            let bytes = binary
                 .image()
                 .read_vaddr(self.address, 4)
-                .ok_or_else(|| invalid("missing return instruction"))
-            {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            };
+                .ok_or_else(|| invalid("missing return instruction"))?;
             let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             if machine_return && word & 0xffff_fc1f != 0xd65f_0000 {
                 return Err(invalid("unsupported authenticated return").into());
@@ -2593,14 +2161,8 @@ impl State {
             } else {
                 30
             };
-            let return_register = match self.read_register(register) {
-                Ok(value) => value,
-                Err(error) => return Err(error.into()),
-            };
-            let target = match self.resolve(return_register) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let return_register = self.read_register(register)?;
+            let target = self.resolve(return_register)?;
             if target != frame.return_address {
                 return Err(invalid("unsupported changed return address").into());
             }
@@ -2616,10 +2178,7 @@ impl State {
         for (dest, value) in outputs {
             match value {
                 Some(value) => {
-                    let low = match self.low(&value, u32::from(dest.width)) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error.into()),
-                    };
+                    let low = self.low(&value, u32::from(dest.width))?;
                     self.registers.insert(dest.index, low);
                 }
                 None => {
@@ -2646,6 +2205,7 @@ impl State {
             self.convention,
             vlk_types::types::Convention::SysV
                 | vlk_types::types::Convention::Aapcs64
+                | vlk_types::types::Convention::AppleArm64
                 | vlk_types::types::Convention::Lp64
                 | vlk_types::types::Convention::N64
                 | vlk_types::types::Convention::Cdecl
@@ -2688,7 +2248,7 @@ impl State {
             ));
         }
         let observations = Rc::new(RefCell::new(BranchObservations::default()));
-        record_branches(&observations, &self.cursor.blocks);
+        record_branches(&observations, &self.cursor.code.blocks);
         self.branch_observations = Some(Rc::clone(&observations));
         let mut pending = vec![self];
         let mut report = crate::symbolic::FeasibilityReport {
@@ -2712,12 +2272,12 @@ impl State {
             }
             match step {
                 Ok(Step::Branch(states)) => pending.extend(states.into_iter().rev()),
-                Ok(Step::Stopped(reason)) if reason == "return" || reason == "trap" => {}
+                Ok(Step::Stopped(Stop::Return | Stop::Trap)) => {}
                 result => {
                     report.complete = false;
                     report.diagnostics.push(match result {
                         Err(error) => error.to_string(),
-                        Ok(Step::Stopped(reason)) => reason,
+                        Ok(Step::Stopped(stop)) => stop.to_string(),
                         _ => "unexpected address stop".into(),
                     });
                 }
@@ -2772,13 +2332,13 @@ fn record_branches(observations: &Rc<RefCell<BranchObservations>>, blocks: &[Blo
     for block in blocks {
         let mut address = block.start;
         for statement in &block.stmts {
-            match statement {
-                Stmt::Assign {
+            match &statement.kind {
+                StmtKind::Assign {
                     dest,
                     value: Expr::Const(value),
                     ..
                 } if dest.index == vlk_analysis::lift::execution::ADDRESS => address = *value,
-                Stmt::Brif { .. } | Stmt::BrifFlags { .. } => {
+                StmtKind::Brif { .. } | StmtKind::BrifFlags { .. } => {
                     observations.borrow_mut().sides.entry(address).or_default();
                 }
                 _ => {}

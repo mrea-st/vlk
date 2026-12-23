@@ -15,12 +15,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_ir::ir::memory::{CallReach, FrameAddresses, call_reach, sp_offset};
-use vlk_ir::ir::{Block, Expr, RegRef, Stmt};
+use vlk_ir::ir::{Block, Expr, RegRef, Stmt, StmtKind};
 
 use super::Application;
 use super::facts::frame_private;
 use super::run::observable;
-use crate::smt::validate::{expressions, expressions_mut, registers_read};
+use crate::smt::validate::registers_read;
 
 /// A slot: its register, how far past the stack pointer's entry value it starts, and how
 /// many bytes it holds.
@@ -99,10 +99,10 @@ fn loads(state: &Frame<'_>, expr: &Expr, found: &mut Vec<Option<Place>>) {
 /// The accesses `stmt` makes, with the frame as `state` holds it before it.
 fn accesses(state: &Frame<'_>, stmt: &Stmt) -> Vec<Option<Place>> {
     let mut found = Vec::new();
-    if let Stmt::Store { addr, width, .. } = stmt {
+    if let StmtKind::Store { addr, width, .. } = &stmt.kind {
         found.push(place(state, addr, *width));
     }
-    for expr in expressions(stmt) {
+    for expr in stmt.operands() {
         loads(state, expr, &mut found);
     }
     found
@@ -183,7 +183,7 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
                         found.insert((offset, width));
                     }
                 }
-                if matches!(stmt, Stmt::Call { .. }) {
+                if matches!(&stmt.kind, StmtKind::Call(_)) {
                     let reach =
                         call_reach(stmt, application.convention, |addr| sp_offset(addr, sp))?;
                     reaches.insert((index, position), reach);
@@ -194,7 +194,7 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
                     }
                 }
                 let mut read = BTreeSet::new();
-                for expr in expressions(stmt) {
+                for expr in stmt.operands() {
                     registers_read(expr, &mut read);
                 }
                 vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -244,14 +244,12 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
                     .iter()
                     .map(|stmt| {
                         let mut rewritten = stmt.clone();
-                        for expr in expressions_mut(&mut rewritten) {
+                        for expr in rewritten.operands_mut() {
                             read(&Frame(&state, spills), expr, &slots);
                         }
-                        if let Stmt::Store {
+                        if let Stmt {
                             at,
-                            addr,
-                            value,
-                            width,
+                            kind: StmtKind::Store { addr, value, width },
                         } = &rewritten
                             && let Some(Place::Slot(offset, _)) =
                                 place(&Frame(&state, spills), addr, *width)
@@ -260,13 +258,15 @@ fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Optio
                                 .iter()
                                 .find(|slot| slot.offset == offset)
                                 .expect("every access to a slot found");
-                            rewritten = Stmt::Assign {
+                            rewritten = Stmt {
                                 at: *at,
-                                dest: RegRef {
-                                    index: slot.register,
-                                    width: slot.width * 8,
+                                kind: StmtKind::Assign {
+                                    dest: RegRef {
+                                        index: slot.register,
+                                        width: slot.width * 8,
+                                    },
+                                    value: value.clone(),
                                 },
-                                value: value.clone(),
                             };
                         }
                         let _ = state.step(stmt, sp);

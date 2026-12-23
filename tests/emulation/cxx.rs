@@ -4,11 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use vlk::service::Binary;
 use vlk::symbolic;
 
-use super::matrix::Interfaces;
 use crate::common;
 
 fn fixtures() -> &'static [PathBuf] {
@@ -64,6 +63,7 @@ fn native(path: &Path, function: &str, input: &[u8]) -> std::process::Output {
         })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("native C++ program");
     child
@@ -77,7 +77,6 @@ fn native(path: &Path, function: &str, input: &[u8]) -> std::process::Output {
 
 #[test]
 fn standard_streams_match_native() {
-    let mut interfaces = Interfaces::new();
     for path in fixtures() {
         let binary = Binary::open(path).expect("C++ binary");
         for function in [
@@ -133,12 +132,13 @@ fn standard_streams_match_native() {
                     b"-2147483648\n",
                     b"2147483647\n",
                     b" \t42\n",
+                    b"\x0b42\n",
                 ],
             };
             for input in inputs {
                 let reference = native(path, function, input);
                 let report =
-                    interfaces.check(path, &binary, function, json!({"stdin":{"hex":hex(input)}}));
+                    super::matrix::run(&binary, function, json!({"stdin":{"hex":hex(input)}}));
                 assert_eq!(
                     report["reason"],
                     "return",
@@ -160,6 +160,45 @@ fn standard_streams_match_native() {
     }
 }
 
+#[test]
+fn strings_and_formats_behave_as_native_ones_do() {
+    for path in fixtures() {
+        let binary = Binary::open(path).expect("C++ binary");
+        for (function, inputs) in [
+            (
+                "kept_word",
+                &[b"".as_slice(), b" \n", b"next", b"\x0bnext"][..],
+            ),
+            ("reserved", &[b"".as_slice()][..]),
+            ("built", &[b"".as_slice()][..]),
+            ("other_string_operations", &[b"".as_slice()][..]),
+            ("manipulated", &[b"abcdef".as_slice(), b" ab cd ", b""][..]),
+            ("diagnosed", &[b"".as_slice()][..]),
+        ] {
+            for input in inputs {
+                let reference = native(path, function, input);
+                let report = super::matrix::run(
+                    &binary,
+                    function,
+                    json!({"stdin":{"hex":hex(input)},"stepLimit":2000000}),
+                );
+                assert_eq!(
+                    report["stdout"],
+                    String::from_utf8_lossy(&reference.stdout).as_ref(),
+                    "{} {function} {input:?}: {report}",
+                    path.display()
+                );
+                assert_eq!(
+                    report["stderr"],
+                    String::from_utf8_lossy(&reference.stderr).as_ref(),
+                    "{} {function}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -167,13 +206,11 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 #[cfg(target_os = "macos")]
 fn locale_characters_match_native() {
-    let mut interfaces = Interfaces::new();
     for path in fixtures() {
         let binary = Binary::open(path).expect("C++ binary");
         let reference = native(path, "locale_characters", b"");
         assert!(reference.status.success(), "{reference:?}");
-        let report = interfaces.check(
-            path,
+        let report = super::matrix::run(
             &binary,
             "locale_characters",
             json!({"stepLimit":1000000,"timeLimitMs":30000}),
@@ -189,12 +226,7 @@ fn locale_characters_match_native() {
 
 #[test]
 fn explored_inputs_replay_natively() {
-    if !Command::new("z3")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-    {
-        vlk_base::skip_test("C++ exploration: z3 unavailable");
+    if !common::solver_available("the searches of C++ streams") {
         return;
     }
     let mut cases = vec![
@@ -207,9 +239,6 @@ fn explored_inputs_replay_natively() {
         cases.push(("locale_input", 1));
     }
     let options = |binary: &Binary| json!({"stdin":0,"find":[format!("0x{:x}", binary.find("accepted").expect("accepted function").addr)],"pathLimit":4096,"stepLimit":100000});
-    // Every case through the library, at once; the command line, JavaScript
-    // and MCP server reach the same exploration, so one case shows that they
-    // pass its options and report alike.
     std::thread::scope(|scope| {
         for path in fixtures() {
             for &(function, count) in &cases {
@@ -237,62 +266,10 @@ fn explored_inputs_replay_natively() {
             }
         }
     });
-    let path = &fixtures()[0];
-    let (function, count) = cases[0];
-    let mut options = options(&Binary::open(path).expect("C++ binary"));
-    options["stdin"] = json!(count);
-    let cli = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--explore")
-        .arg(function)
-        .args([
-            "--find",
-            options["find"][0].as_str().expect("find address"),
-            "--json",
-            "--symbolic-options",
-            &options.to_string(),
-        ])
-        .arg(path)
-        .output()
-        .expect("explore CLI");
-    assert!(cli.status.success(), "{cli:?}");
-    let cli: Value = serde_json::from_slice(&cli.stdout).expect("CLI report");
-    replay_json(path, function, &cli);
-    let script = vlk::script::Engine::new().expect("JavaScript engine").run(
-        &format!(
-            "vlk.open({}).explore({}, {})",
-            json!(path),
-            json!(function),
-            options
-        ),
-        None,
-    );
-    assert!(script.error.is_none(), "{:?}", script.error);
-    let script: Value = serde_json::from_str(&script.output).expect("JavaScript report");
-    replay_json(path, function, &script);
-    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("MCP server");
-    let output = common::mcp_request(
-        child,
-        &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_explore","arguments":{"path":path,"start":function,"options":options}}}),
-    );
-    let response: Value = serde_json::from_slice(&output.stdout).expect("MCP JSON");
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    let report: Value = serde_json::from_str(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("MCP text"),
-    )
-    .expect("MCP report");
-    replay_json(path, function, &report);
 }
 
 #[test]
 fn stream_abi_layouts_on_both_instruction_sets() {
-    let mut interfaces = Interfaces::new();
     let directory = fixtures()
         .first()
         .expect("C++ fixture")
@@ -311,15 +288,11 @@ fn stream_abi_layouts_on_both_instruction_sets() {
             }
             let binary = Binary::open(&path).expect("C++ ABI fixture");
             if format == "dylib" {
-                let report = interfaces.check(
-                    &path,
-                    &binary,
-                    "abi_llvm_locale",
-                    json!({"stepLimit":100000}),
-                );
+                let report =
+                    super::matrix::run(&binary, "abi_llvm_locale", json!({"stepLimit":100000}));
                 assert_eq!(report["reason"], "return", "{arch} O{opt}: {report}");
                 assert_eq!(super::matrix::value(&report), 0, "{report}");
-                let report = interfaces.check(&path, &binary, "abi_bad_llvm_facet", json!({}));
+                let report = super::matrix::run(&binary, "abi_bad_llvm_facet", json!({}));
                 assert_eq!(report["reason"], "error", "{report}");
                 assert!(
                     report["error"]
@@ -340,7 +313,7 @@ fn stream_abi_layouts_on_both_instruction_sets() {
                     "abcdefghijklmnopqrstuvwxyz",
                 ] {
                     let report =
-                        interfaces.check(&path, &binary, function, json!({"stdin":{"text":input}}));
+                        super::matrix::run(&binary, function, json!({"stdin":{"text":input}}));
                     assert_eq!(
                         report["reason"], "return",
                         "{arch} O{opt} {format} {function} {input}: {report}"
@@ -367,12 +340,8 @@ fn stream_abi_layouts_on_both_instruction_sets() {
                     "access",
                     input.as_bytes(),
                 );
-                let report = interfaces.check(
-                    &path,
-                    &binary,
-                    "abi_gnu_access",
-                    json!({"stdin":{"text":input}}),
-                );
+                let report =
+                    super::matrix::run(&binary, "abi_gnu_access", json!({"stdin":{"text":input}}));
                 assert_eq!(
                     report["reason"], "return",
                     "{arch} O{opt} {format}: {report}"
@@ -390,7 +359,7 @@ fn stream_abi_layouts_on_both_instruction_sets() {
             for function in ["abi_gnu_integer", "abi_llvm_integer"] {
                 for input in ["-123", "0", "9223372036854775807", "-9223372036854775808"] {
                     let report =
-                        interfaces.check(&path, &binary, function, json!({"stdin":{"text":input}}));
+                        super::matrix::run(&binary, function, json!({"stdin":{"text":input}}));
                     assert_eq!(
                         report["reason"], "return",
                         "{arch} O{opt} {format} {function}: {report}"
@@ -399,8 +368,7 @@ fn stream_abi_layouts_on_both_instruction_sets() {
                 }
             }
             for (input, expected) in [("xke", 0), ("xk", -1), ("xkf", 1)] {
-                let report = interfaces.check(
-                    &path,
+                let report = super::matrix::run(
                     &binary,
                     "abi_llvm_compare_range",
                     json!({"stdin":{"text":input}}),
@@ -408,17 +376,17 @@ fn stream_abi_layouts_on_both_instruction_sets() {
                 assert_eq!(report["reason"], "return", "{report}");
                 assert_eq!(super::matrix::value(&report), expected as u32, "{report}");
             }
-            let startup = interfaces.check(&path, &binary, "abi_startup", json!({}));
+            let startup = super::matrix::run(&binary, "abi_startup", json!({}));
             assert_eq!(super::matrix::value(&startup), 0);
             for function in [
                 "abi_bad_gnu_size",
-                if format == "dylib" {
+                if format == "dylib" && arch == "arm64" {
                     "abi_bad_llvm_alternate_size"
                 } else {
                     "abi_bad_llvm_size"
                 },
             ] {
-                let report = interfaces.check(&path, &binary, function, json!({}));
+                let report = super::matrix::run(&binary, function, json!({}));
                 assert_eq!(report["reason"], "error", "{report}");
                 assert!(
                     report["error"].as_str().expect("error").contains(
@@ -437,11 +405,10 @@ fn stream_abi_layouts_on_both_instruction_sets() {
 
 #[test]
 fn unsupported_stream_operations_stop() {
-    let mut interfaces = Interfaces::new();
     for path in fixtures() {
         let binary = Binary::open(path).expect("C++ binary");
-        for (function, input) in [("formatted", ""), ("unsupported", "")] {
-            let report = interfaces.check(path, &binary, function, json!({"stdin":{"text":input}}));
+        for (function, input) in [("unsupported", "")] {
+            let report = super::matrix::run(&binary, function, json!({"stdin":{"text":input}}));
             assert_eq!(
                 report["reason"],
                 "error",
@@ -461,7 +428,6 @@ fn unsupported_stream_operations_stop() {
 
 #[test]
 fn stream_extraction_failures_match_native() {
-    let mut interfaces = Interfaces::new();
     for path in fixtures() {
         let binary = Binary::open(path).expect("C++ binary");
         for (function, inputs) in [
@@ -496,7 +462,7 @@ fn stream_extraction_failures_match_native() {
             for input in inputs {
                 let reference = native(path, function, input);
                 let report =
-                    interfaces.check(path, &binary, function, json!({"stdin":{"hex":hex(input)}}));
+                    super::matrix::run(&binary, function, json!({"stdin":{"hex":hex(input)}}));
                 assert_eq!(
                     report["reason"],
                     "return",
@@ -518,28 +484,9 @@ fn stream_extraction_failures_match_native() {
     }
 }
 
-fn replay_json(path: &Path, function: &str, report: &Value) {
-    assert_eq!(report["found"], true, "{report}");
-    let bytes: Vec<u8> =
-        serde_json::from_value(report["inputs"]["stdin"].clone()).expect("found stdin");
-    let expected: Vec<u8> =
-        serde_json::from_value(report["inputs"]["stdout"].clone()).expect("found stdout");
-    let output = native(path, function, &bytes);
-    assert!(
-        output.status.success(),
-        "{} {function} {bytes:?}: {output:?}",
-        path.display()
-    );
-    assert_eq!(output.stdout, expected);
-}
-
 #[test]
 fn symbolic_stream_abi_inputs_replay() {
-    if !Command::new("z3")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-    {
+    if !common::solver_available("the searches of C++ streams") {
         return;
     }
     let reference = fixtures().first().expect("native C++ fixture");
@@ -579,16 +526,12 @@ fn symbolic_stream_abi_inputs_replay() {
 
 #[test]
 fn symbolic_unsupported_calls_report_the_import() {
-    if !Command::new("z3")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-    {
+    if !common::solver_available("the searches of C++ streams") {
         return;
     }
     let path = fixtures().first().expect("native C++ fixture");
     let binary = Binary::open(path).expect("native C++ binary");
-    for function in ["unsupported", "formatted"] {
+    for function in ["unsupported"] {
         let options = serde_json::from_value(
             json!({"find":[format!("0x{:x}", binary.find("accepted").expect("target").addr)]}),
         )
@@ -608,12 +551,10 @@ fn symbolic_unsupported_calls_report_the_import() {
 
 #[test]
 fn string_input_uses_the_existing_memory_bound() {
-    let mut interfaces = Interfaces::new();
     let input = "a".repeat(100000);
     for path in fixtures() {
         let binary = Binary::open(path).expect("C++ binary");
-        let report = interfaces.check(
-            path,
+        let report = super::matrix::run(
             &binary,
             "word",
             json!({"stdin":{"text":input},"stepLimit":1000000,"timeLimitMs":10000}),

@@ -10,7 +10,7 @@ use super::{
 use crate::loader::Image;
 use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::calls::{CallDeclaration, CallType, FunctionSource, TypeGraph, TypeSource};
-use vlk_types::types::{AbiIssue, AbiProfile, CType};
+use vlk_types::types::{Abi, AbiIssue, CType};
 
 pub type Answer = Result<Option<Arc<CallDeclaration>>, AbiIssue>;
 
@@ -236,7 +236,7 @@ fn call_function_types(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
     unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
     entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>,
-    profile: AbiProfile,
+    abi: Abi,
 ) -> Result<FunctionTypes, AbiIssue> {
     let origins = match call_origins(unit, entry.offset()) {
         Ok(value) => value,
@@ -328,7 +328,7 @@ fn call_function_types(
         definitions: Vec::new(),
         param_layouts,
         ret_layout,
-        abi_profile: Ok(profile),
+        abi: Ok(abi),
         source: FunctionSource {
             function,
             parameters,
@@ -650,9 +650,10 @@ fn unit_functions(
         let Some(id) = source_id(unit, entry.offset()) else {
             continue;
         };
-        let profile = vlk_types::types::abi::profile(image.isa, image.format)
-            .and_then(|profile| layout::function_profile(unit, entry).map(|()| profile));
-        let types = profile.and_then(|profile| call_function_types(dwarf, unit, entry, profile));
+        let types = image
+            .platform_abi()
+            .and_then(|abi| layout::plain_function(unit, entry).map(|()| abi))
+            .and_then(|abi| call_function_types(dwarf, unit, entry, abi));
         supported |= types.as_ref().is_ok_and(|types| {
             !types.variadic
                 && types.ret.is_some()
@@ -671,8 +672,8 @@ fn type_graph(
     unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
 ) -> Result<TypeGraph, AbiIssue> {
     let mut graph = TypeGraph::default();
-    let profile = vlk_types::types::abi::profile(image.isa, image.format).ok();
-    for (offset, definition, members) in definitions_with_sources(dwarf, unit, profile) {
+    let abi = image.platform_abi().ok();
+    for (offset, definition, members) in definitions_with_sources(dwarf, unit, abi) {
         let id = match source_id(unit, offset).ok_or(AbiIssue::UnknownLayout) {
             Ok(value) => value,
             Err(error) => return Err(error),

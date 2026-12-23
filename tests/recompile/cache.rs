@@ -42,10 +42,7 @@ fn a_printed_function_change_only_recompiles_its_fixture() {
     let scratch = scratch_dir("cache-fixture-isolation");
     let make_fixture = |name: &str| Fixture {
         name: name.into(),
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
+        convention: Default::default(),
         entry_registers: Vec::new(),
         initial_memory: Vec::new(),
         functions: 1,
@@ -55,10 +52,7 @@ fn a_printed_function_change_only_recompiles_its_fixture() {
                 name,
                 Vec::new(),
                 CType::U64,
-                vec![Stmt::Ret {
-                    value: Expr::Const(7),
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::Const(7))],
             ),
             vec![Vec::new()],
         )],
@@ -99,10 +93,7 @@ fn a_printed_function_change_only_recompiles_its_fixture() {
         let changed = compilation_count();
         verify(&fixtures);
         assert_eq!(compilation_count(), changed);
-        fixtures[0].candidates[0].ir.blocks[0].stmts = vec![Stmt::Ret {
-            value: Expr::Const(9),
-            at: None,
-        }];
+        fixtures[0].candidates[0].ir.blocks[0].stmts = vec![Stmt::ret(Expr::Const(9))];
         let results = check(&fixtures, &scratch, Mode::Registers, &[]);
         assert_eq!(results[0].differing, 1);
         assert_eq!(results[1].differing, 0);
@@ -147,10 +138,7 @@ fn batches_reuse_unchanged_code_and_detect_wrong_results_with_a_warm_cache() {
         let batch_size = if mode == Mode::Registers { 32 } else { 1 };
         let mut fixture = Fixture {
             name: "cache_batches".into(),
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
+            convention: Default::default(),
             entry_registers: Vec::new(),
             initial_memory: Vec::new(),
             functions: batch_size + 1,
@@ -163,10 +151,7 @@ fn batches_reuse_unchanged_code_and_detect_wrong_results_with_a_warm_cache() {
                     &format!("batch_{index}"),
                     Vec::new(),
                     CType::U64,
-                    vec![Stmt::Ret {
-                        value: Expr::Const(7),
-                        at: None,
-                    }],
+                    vec![Stmt::ret(Expr::Const(7))],
                 ),
                 vec![Vec::new()],
             );
@@ -279,11 +264,13 @@ fn expectation_cache_preserves_values_checksums_and_refusals() {
             Ok(Interpretation {
                 outcome: ExpectedOutcome::Return { value: 7 },
                 checksum: Some(123),
+                calls: Vec::new(),
             }),
             Err("step limit".to_owned()),
             Ok(Interpretation {
                 outcome: ExpectedOutcome::Trap,
                 checksum: None,
+                calls: Vec::new(),
             }),
         ]
     };

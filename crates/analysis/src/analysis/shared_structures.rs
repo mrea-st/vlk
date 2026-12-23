@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind, Structure};
 
 use super::structures::{FrameSlots, Layout, Strides, element_name};
@@ -166,8 +166,8 @@ impl Summary {
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             // Call clobbers describe machine registers, while the IR's
             // live results have explicit destinations of their own.
-            let defined = match stmt {
-                Stmt::Call { outputs, .. } => {
+            let defined = match &stmt.kind {
+                StmtKind::Call(Call { outputs, .. }) => {
                     let mut defined: Vec<u16> =
                         outputs.iter().map(|output| output.dest.index).collect();
                     defined.sort_unstable();
@@ -195,11 +195,11 @@ impl Summary {
         };
         let mut copies = Vec::new();
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Assign {
+            if let StmtKind::Assign {
                 dest,
                 value: Expr::Reg { index, width: 64 },
                 ..
-            } = stmt
+            } = &stmt.kind
                 && dest.width == 64
                 && stable(dest.index)
                 && stable(*index)
@@ -308,8 +308,8 @@ impl Summary {
         }
         let returns_pointer = ir.ret_type.is_pointer();
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            match stmt {
-                Stmt::Store { addr, value, .. }
+            match &stmt.kind {
+                StmtKind::Store { addr, value, .. }
                     if frame
                         .places
                         .get(addr)
@@ -319,16 +319,16 @@ impl Summary {
                         edges.push(Edge::Flow(Node::Slot(0, frame.places[addr]), from));
                     }
                 }
-                Stmt::Assign { dest, value, .. } if dest.width == 64 && stable(dest.index) => {
+                StmtKind::Assign { dest, value, .. } if dest.width == 64 && stable(dest.index) => {
                     if let Some(from) = node(value) {
                         edges.push(Edge::Flow(Node::Register(0, dest.index), from));
                     }
                 }
-                Stmt::Ret { value, .. }
+                StmtKind::Ret { value, .. }
                     if returns_pointer
                         && ir.blocks.iter().flat_map(|block| &block.stmts).all(
-                            |stmt| match stmt {
-                                Stmt::Ret { value, .. } => node(value).is_some(),
+                            |stmt| match &stmt.kind {
+                                StmtKind::Ret { value, .. } => node(value).is_some(),
                                 _ => true,
                             },
                         ) =>
@@ -337,7 +337,7 @@ impl Summary {
                         edges.push(Edge::Flow(Node::Return(0), from));
                     }
                 }
-                Stmt::Store {
+                StmtKind::Store {
                     addr: Expr::Const(address),
                     value,
                     width: 8,
@@ -347,7 +347,7 @@ impl Summary {
                         edges.push(Edge::Flow(Node::Global(*address), from));
                     }
                 }
-                Stmt::Store {
+                StmtKind::Store {
                     addr,
                     value,
                     width: 8,
@@ -359,7 +359,7 @@ impl Summary {
                         edges.push(Edge::Flow(field, from));
                     }
                 }
-                Stmt::Call {
+                StmtKind::Call(Call {
                     kind: kind @ (CallKind::Invoke | CallKind::Tail),
                     target: Some(target),
                     through: None,
@@ -367,7 +367,7 @@ impl Summary {
                     outputs,
                     convention,
                     ..
-                } => {
+                }) => {
                     for (arg, register) in args.iter().zip(convention.arguments()) {
                         if let Some(from) = node(arg) {
                             edges.push(Edge::Argument(from, *target, *register));

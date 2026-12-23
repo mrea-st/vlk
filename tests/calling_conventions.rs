@@ -7,12 +7,7 @@ use vlk::service::Binary;
 
 #[test]
 fn stored_function_addresses_recompile_across_architectures() {
-    let directory = common::root().join("target/stored-function-addresses");
-    fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("callbacks.c");
-    fs::write(
-        &source,
-        r#"
+    let source_text = r#"
 int increment(int x) { return x + 7; }
 int variable(int x) {
     int (*volatile function)(int) = increment;
@@ -30,9 +25,7 @@ int table(int x) {
     callbacks[1] = increment;
     return callbacks[1](x);
 }
-"#,
-    )
-    .unwrap();
+"#;
     for target in [
         "x86_64-unknown-linux-gnu",
         "i386-unknown-linux-gnu",
@@ -40,24 +33,19 @@ int table(int x) {
         "armv7-unknown-linux-gnueabi",
         "x86_64-pc-windows-msvc",
     ] {
-        let object = directory.join(format!("{target}.o"));
-        let compiled = Command::new("clang")
-            .args([
-                "-target",
-                target,
+        let Some(mut binary) = common::compiler::object(
+            "stored-function-addresses",
+            &[
+                &format!("--target={target}"),
                 "-O0",
                 "-fno-pic",
                 "-fno-pie",
                 "-fno-stack-protector",
-                "-c",
-            ])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .unwrap();
-        assert!(compiled.status.success(), "{compiled:?}");
-        let mut binary = Binary::open(&object).unwrap();
+            ],
+            &source_text,
+        ) else {
+            continue;
+        };
         let mut code = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
         for name in ["increment", "variable", "structure", "table"] {
             let address = binary.find(name).unwrap().addr;
@@ -91,36 +79,15 @@ int main(void) {
 }
 "#,
         );
-        let driver = directory.join(format!("{target}.c"));
-        fs::write(&driver, &code).unwrap();
-        for optimization in ["-O0", "-O2"] {
-            let executable = directory.join(format!("{target}{optimization}"));
-            let compiled = Command::new("clang")
-                .args([
-                    optimization,
-                    "-std=c11",
-                    "-Werror=implicit-function-declaration",
-                ])
-                .arg(&driver)
-                .arg("-o")
-                .arg(&executable)
-                .output()
-                .unwrap();
-            assert!(compiled.status.success(), "{target}: {compiled:?}\n{code}");
-            let result = Command::new(executable).output().unwrap();
-            assert!(result.status.success(), "{target}: {result:?}\n{code}");
-        }
+        common::compiler::run_c("stored-function-addresses", &code);
     }
 }
 
 #[test]
 fn preserved_arguments_and_boolean_guards_recompile() {
-    let directory = common::root().join("target/calling-conventions");
-    fs::create_dir_all(&directory).unwrap();
-    let assembly = directory.join("arguments.s");
-    let object = directory.join("arguments.o");
-    fs::write(
-        &assembly,
+    let mut binary = common::compiler::assembled(
+        "preserved-arguments-boolean",
+        "x86_64-unknown-linux-gnu",
         r#"
 .text
 .globl leaf
@@ -183,17 +150,7 @@ guarded:
     ret
 .size guarded, .-guarded
 "#,
-    )
-    .unwrap();
-    let compiled = Command::new("clang")
-        .args(["-target", "x86_64-unknown-linux-gnu", "-c"])
-        .arg(&assembly)
-        .arg("-o")
-        .arg(&object)
-        .output()
-        .unwrap();
-    assert!(compiled.status.success(), "{compiled:?}");
-    let mut binary = Binary::open(&object).unwrap();
+    );
     let mut code = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
     for (name, count) in [
         ("leaf", 1),
@@ -230,25 +187,7 @@ int main(void) {
 }
 "#,
     );
-    let source = directory.join("arguments.c");
-    fs::write(&source, &code).unwrap();
-    for optimization in ["-O0", "-O2"] {
-        let executable = directory.join(format!("arguments{optimization}"));
-        let compiled = Command::new("clang")
-            .args([
-                optimization,
-                "-std=c11",
-                "-Werror=implicit-function-declaration",
-            ])
-            .arg(&source)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap();
-        assert!(compiled.status.success(), "{compiled:?}\n{code}");
-        let result = Command::new(executable).output().unwrap();
-        assert!(result.status.success(), "{result:?}\n{code}");
-    }
+    common::compiler::run_c("preserved-arguments-boolean", &code);
 }
 
 /// Where the ABI has a caller extend a declared narrow integer argument and
@@ -363,27 +302,10 @@ fn a_call_through_a_declared_function_pointer_leaves_its_result_extended() {
 }
 
 fn functions(target: &str, name: &str, options: &[&str], text: &str) -> vlk::service::Binary {
-    let directory = common::root().join("target/argument-registers");
-    std::fs::create_dir_all(&directory).expect("a scratch directory");
-    let source = directory.join(format!("{name}.c"));
-    let object = directory.join(format!("{name}-{target}.o"));
-    common::compiler::compile_file(
-        std::process::Command::new(common::compiler::cross().0)
-            .args([
-                &format!("--target={target}"),
-                "-O2",
-                "-fno-pic",
-                "-ffreestanding",
-                "-c",
-            ])
-            .args(options)
-            .arg(&source)
-            .arg("-o")
-            .arg(&object),
-        &source,
-        text,
-    );
-    vlk::service::Binary::open(&object).expect("an object file")
+    let target = format!("--target={target}");
+    let mut flags = vec![target.as_str(), "-O2", "-fno-pic", "-ffreestanding"];
+    flags.extend(options);
+    common::compiler::object(name, &flags, text).expect("a compiler for every target")
 }
 
 fn printed(binary: &mut vlk::service::Binary, name: &str) -> String {
@@ -419,6 +341,7 @@ fn a_bool_argument_takes_only_the_low_byte() {
 /// shows that a function which leaves the register alone returns nothing.
 #[test]
 fn a_function_whose_result_no_caller_reads_returns_nothing() {
+    let mut outcomes = Vec::new();
     for target in [
         "armv7-linux-gnueabihf",
         "aarch64-linux-gnu",
@@ -436,17 +359,22 @@ fn a_function_whose_result_no_caller_reads_returns_nothing() {
              W void bump(int *p, int n) { for (int i = 0; i < n; i++) p[i]++; }\n\
              int caller(int *p, int n) { nothing(p); bump(p, n); return p[1]; }\n",
         );
-        // At -O2 `bump` steps through the array in r0 on 32-bit ARM, which leaves a value there.
-        let names: &[&str] = if target.starts_with("armv7") {
-            &["nothing"]
-        } else {
-            &["nothing", "bump"]
-        };
-        for name in names {
+        for name in ["nothing", "bump"] {
             let code = printed(&mut binary, name);
-            assert!(code.contains(&format!("void {name}(")), "{target}\n{code}");
+            let right = code.contains(&format!("void {name}("));
+            outcomes.push((
+                format!("{name} {target}"),
+                if right { Ok(()) } else { Err(code) },
+            ));
         }
     }
+    common::only_known_gaps(
+        &[(
+            "bump armv7-linux-gnueabihf",
+            "at -O2 it steps through the array in r0, which leaves a value there",
+        )],
+        &outcomes,
+    );
 }
 
 const TARGETS: [(&str, &[&str]); 14] = [
@@ -467,30 +395,11 @@ const TARGETS: [(&str, &[&str]); 14] = [
 ];
 
 /// The object `source`, named `name`, compiles to for `target`.
-fn compiled_imports(
-    name: &str,
-    source: &str,
-    target: &str,
-    options: &[&str],
-) -> Option<std::path::PathBuf> {
-    let directory = common::root().join("target/import-floats");
-    fs::create_dir_all(&directory).expect("the directory of the test");
-    let path = directory.join(format!("{name}.{target}.c"));
-    fs::write(&path, source).expect("the source of the test");
-    let object = path.with_extension("o");
-    let compiled = Command::new("clang")
-        .arg(format!("--target={target}"))
-        .args(options)
-        .args(["-O2", "-ffp-contract=off", "-c"])
-        .arg(&path)
-        .arg("-o")
-        .arg(&object)
-        .output();
-    if compiled.is_ok_and(|output| output.status.success()) {
-        return Some(object);
-    }
-    vlk_base::skip_test(format!("{name}: no compiler for {target}"));
-    None
+fn compiled_imports(name: &str, source: &str, target: &str, options: &[&str]) -> Option<Binary> {
+    let target = format!("--target={target}");
+    let mut flags = vec![target.as_str(), "-O2", "-ffp-contract=off"];
+    flags.extend(options);
+    common::compiler::object(name, &flags, source)
 }
 
 /// The calls of [`IMPORTS`], by the function that makes one, with the number of
@@ -504,6 +413,24 @@ const IMPORT_CALLS: [(&str, &str, usize, &str); 7] = [
     ("kept", "mix", 2, "1.0"),
     ("moved", "last", 2, "1.0"),
 ];
+
+const IMPORT_GAPS: &[(&str, &str)] = &[
+    ("between i386-linux-gnu", TWO_WORDS),
+    ("constants i386-linux-gnu", TWO_WORDS),
+    ("handed i386-linux-gnu", TWO_WORDS),
+    ("between mips-linux-gnu", THIRD_DOUBLE),
+    ("between mipsel-linux-gnu", THIRD_DOUBLE),
+    ("beside mips-linux-gnu", SPLIT_DOUBLE),
+    ("beside mipsel-linux-gnu", SPLIT_DOUBLE),
+    ("constants mips-linux-gnu", SPLIT_DOUBLE),
+    ("constants mipsel-linux-gnu", SPLIT_DOUBLE),
+    ("kept mips-linux-gnu", SPLIT_DOUBLE),
+    ("kept mipsel-linux-gnu", SPLIT_DOUBLE),
+];
+const TWO_WORDS: &str = "a constant double is stored as two words, passed as two arguments";
+const THIRD_DOUBLE: &str = "the third double, on the stack under o32, is left out without a note";
+const SPLIT_DOUBLE: &str =
+    "a double after an integer goes in two general registers under o32, printed as two arguments";
 
 const IMPORTS: &str = "double scale(double, double); double plot(double, double, double);
 double mix(int, double); double last(double, int); double three(double, int, double);
@@ -561,11 +488,11 @@ fn printed_call(code: &str, callee: &str) -> Option<(Vec<String>, bool)> {
 /// returns. On every target a call passes them all, or a note says that it may pass more.
 #[test]
 fn calls_of_undeclared_imports_leave_no_argument_out_without_a_note() {
+    let mut outcomes = Vec::new();
     for (target, options) in TARGETS {
-        let Some(object) = compiled_imports("floats", IMPORTS, target, options) else {
+        let Some(mut binary) = compiled_imports("floats", IMPORTS, target, options) else {
             continue;
         };
-        let mut binary = Binary::open(&object).unwrap();
         let mut printed = |caller: &str| {
             let address = binary.find(caller).unwrap().addr;
             binary.decompile(address, None, None).unwrap()
@@ -574,39 +501,24 @@ fn calls_of_undeclared_imports_leave_no_argument_out_without_a_note() {
             let code = printed(caller);
             let (arguments, noted) =
                 printed_call(&code, callee).unwrap_or_else(|| panic!("{target}: {code}"));
-            // Under o32 a double after an integer goes in two general registers.
-            let words = target.starts_with("mips") && !target.starts_with("mips64");
-            // The third double goes on the stack there.
-            if words && callee == "plot" {
-                continue;
-            }
-            // On i386 a constant double is stored as two words.
-            let stacked =
-                target.starts_with("i386") && matches!(caller, "between" | "constants" | "handed");
-            let split = words && callee == "mix" || stacked;
-            assert!(noted || arguments.len() >= count, "{target}: {code}");
-            assert!(
-                split || noted || code.contains(value) && !code.contains("undefined"),
-                "{target}: {code}"
-            );
-            // As numbers, not as the bits of their registers.
-            assert!(
-                split
-                    || !arguments
-                        .iter()
-                        .any(|argument| argument.contains(".value = ")),
-                "{target}: {code}"
-            );
-            assert!(
-                code.contains(&format!("double {callee}();")),
-                "{target}: {code}"
-            );
+            let right = (noted
+                || arguments.len() >= count && code.contains(value) && !code.contains("undefined"))
+                // As numbers, not as the bits of their registers.
+                && !arguments
+                    .iter()
+                    .any(|argument| argument.contains(".value = "))
+                && code.contains(&format!("double {callee}();"));
+            outcomes.push((
+                format!("{caller} {target}"),
+                if right { Ok(()) } else { Err(code) },
+            ));
         }
         for (caller, declared) in [("after", "double get()"), ("later", "float little()")] {
             let code = printed(caller);
             assert!(code.contains(declared), "{target}: {code}");
         }
     }
+    common::only_known_gaps(IMPORT_GAPS, &outcomes);
 }
 
 /// The debug information of a function that only passes its parameters on shows that the
@@ -620,10 +532,9 @@ double wide(double x, int k) { return real(x, k) * 2; }
     for (target, options) in TARGETS {
         for (name, debug) in [("bare", None), ("declared", Some("-g"))] {
             let options: Vec<&str> = options.iter().copied().chain(debug).collect();
-            let Some(object) = compiled_imports(name, source, target, &options) else {
+            let Some(mut binary) = compiled_imports(name, source, target, &options) else {
                 continue;
             };
-            let mut binary = Binary::open(&object).unwrap();
             let address = binary.find("narrow").unwrap().addr;
             let code = binary.decompile(address, None, None).unwrap();
             let (arguments, noted) =
@@ -686,28 +597,17 @@ fn an_undeclared_function_returns_both_words_its_callers_read() {
 /// Windows x64 gives each argument the register of its position, of either kind.
 #[test]
 fn calls_on_windows_pass_floats_in_the_registers_of_their_positions() {
-    let directory = common::root().join("target/windows-floats");
-    fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("floats.c");
-    fs::write(
-        &source,
-        "__attribute__((noinline)) double later(int k, double x) { return x * k; }\n\
+    let text = "__attribute__((noinline)) double later(int k, double x) { return x * k; }\n\
          __attribute__((noinline)) double first(double x, int k) { return x - k; }\n\
-         double use(int n, double y) { return later(n + 2, y * 3) + first(y * 5, n + 7); }\n",
-    )
-    .unwrap();
-    let object = directory.join("floats.o");
-    let compiled = Command::new("clang")
-        .args(["--target=x86_64-pc-windows-msvc", "-O2", "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .output();
-    if !compiled.is_ok_and(|output| output.status.success()) {
-        vlk_base::skip_test("Windows floats: no compiler");
+         double use(int n, double y) { return later(n + 2, y * 3) + first(y * 5, n + 7); }\n";
+
+    let Some(mut binary) = common::compiler::object(
+        "calls-windows-pass",
+        &["--target=x86_64-pc-windows-msvc", "-O2"],
+        text,
+    ) else {
         return;
-    }
-    let mut binary = Binary::open(&object).unwrap();
+    };
     let address = binary.find("use").unwrap().addr;
     let code = binary.decompile(address, None, None).unwrap();
     let arguments = |callee: &str| {
@@ -728,6 +628,7 @@ fn calls_on_windows_pass_floats_in_the_registers_of_their_positions() {
 /// A `_Bool` is zero or one: the code's mask to its low bit says nothing more.
 #[test]
 fn a_bool_parameter_is_read_without_a_mask() {
+    let mut outcomes = Vec::new();
     for target in [
         "x86_64-linux-gnu",
         "aarch64-linux-gnu",
@@ -749,12 +650,17 @@ fn a_bool_parameter_is_read_without_a_mask() {
             let code = printed(&mut binary, name);
             assert!(!code.contains(" & "), "{target}\n{code}");
         }
-        // On i386 it is copied from the stack first.
-        if target != "i386-linux-gnu" {
-            let code = printed(&mut binary, "pass");
-            assert!(code.contains("pick(b)"), "{target}\n{code}");
-        }
+        let code = printed(&mut binary, "pass");
+        let right = code.contains("pick(b)");
+        outcomes.push((target.to_owned(), if right { Ok(()) } else { Err(code) }));
     }
+    common::only_known_gaps(
+        &[(
+            "i386-linux-gnu",
+            "the parameter is copied from the stack to a local before it is passed",
+        )],
+        &outcomes,
+    );
 }
 
 /// A function that only hands its argument on to an undeclared import shows none of its
@@ -771,10 +677,9 @@ long in(long v) { return v ? inside(v) : 0; }
         .into_iter()
         .filter(|(target, _)| !target.starts_with("arm"));
     for (target, options) in others {
-        let Some(object) = compiled_imports("inside", source, target, options) else {
+        let Some(mut binary) = compiled_imports("inside", source, target, options) else {
             continue;
         };
-        let mut binary = Binary::open(&object).unwrap();
         for (caller, callee) in [("inside", "outside"), ("in", "inside")] {
             let address = binary.find(caller).unwrap().addr;
             let code = binary.decompile(address, None, None).unwrap();
@@ -849,10 +754,9 @@ static inline long first(long *p) { return *p; }
 long clean(long *p) { if (first(p) != 5) { release(p); return 0; } return p[1]; }
 ";
     let options = ["-gline-tables-only", "-fno-plt", "-fPIC"];
-    let Some(object) = compiled_imports("release", source, "x86_64-linux-gnu", &options) else {
+    let Some(mut binary) = compiled_imports("release", source, "x86_64-linux-gnu", &options) else {
         return;
     };
-    let mut binary = Binary::open(&object).unwrap();
     let address = binary.find("clean").unwrap().addr;
     let code = binary.decompile(address, None, None).unwrap();
     let (arguments, noted) = printed_call(&code, "release").unwrap_or_else(|| panic!("{code}"));

@@ -1,4 +1,4 @@
-//! Persistent SMT-LIB transport with isolated assertions for each query.
+//! Persistent SMT-LIB transport. Queries keep the assertions they share.
 
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
@@ -37,8 +37,8 @@ pub struct Solver {
     failed: bool,
     definitions: FxHashMap<String, String>,
     definition_bytes: usize,
-    satisfiability: FxHashMap<Vec<String>, bool>,
-    satisfiability_bytes: usize,
+    /// The assertions the solver holds, each in a scope of its own.
+    asserted: Vec<String>,
 }
 
 impl Solver {
@@ -112,13 +112,10 @@ impl Solver {
             failed: false,
             definitions: FxHashMap::default(),
             definition_bytes: 0,
-            satisfiability: FxHashMap::default(),
-            satisfiability_bytes: 0,
+            asserted: Vec::new(),
         };
-        if let Err(error) = solver.send("(set-option :print-success false)\n(set-option :produce-models true)\n(set-logic QF_BV)") { return Err(error); }
-        if let Err(error) = solver.query(&[], None) {
-            return Err(error);
-        }
+        solver.send("(set-option :print-success false)\n(set-option :global-declarations true)\n(set-option :produce-models true)\n(set-logic QF_BV)")?;
+        solver.query(&[], None, None)?;
         Ok(solver)
     }
 
@@ -186,9 +183,7 @@ impl Solver {
             )),
             None => self.send(&format!("(declare-const {name} (_ BitVec 64))")),
         };
-        if let Err(error) = result {
-            return Err(error);
-        }
+        result?;
         if let Some(expression) = expression {
             let size = expression.len().saturating_add(name.len());
             if size <= CACHE_LIMIT_BYTES {
@@ -205,9 +200,12 @@ impl Solver {
         Ok(name)
     }
 
+    /// Solves `constraints` with `extra`. Returns `None` where they contradict
+    /// each other, otherwise the value of `term` in a model.
     pub(crate) fn query(
         &mut self,
         constraints: &[String],
+        extra: Option<&str>,
         term: Option<&str>,
     ) -> Result<Option<u64>> {
         if self.failed {
@@ -215,67 +213,45 @@ impl Solver {
                 "solver session failed after an earlier protocol error",
             ));
         }
-        if term.is_none()
-            && let Some(&satisfiable) = self.satisfiability.get(constraints)
-        {
-            return Ok(satisfiable.then_some(0));
-        }
-        let result = self.query_inner(constraints, term);
-        if result.is_err() {
-            self.failed = true;
-        }
-        match result {
-            Err(error) => Err(error),
-            Ok(value) => {
-                if term.is_none() {
-                    let size = constraints.iter().fold(0usize, |size, constraint| {
-                        size.saturating_add(constraint.len())
-                            .saturating_add(std::mem::size_of::<String>())
-                    });
-                    if size > CACHE_LIMIT_BYTES {
-                        return Ok(value);
-                    }
-                    insert_bounded(
-                        &mut self.satisfiability,
-                        &mut self.satisfiability_bytes,
-                        constraints.to_vec(),
-                        value.is_some(),
-                        size,
-                        4096,
-                    );
-                }
-                Ok(value)
-            }
-        }
+        self.query_inner(constraints, extra, term)
+            .inspect_err(|_| self.failed = true)
     }
 
-    fn query_inner(&mut self, constraints: &[String], term: Option<&str>) -> Result<Option<u64>> {
-        if let Err(error) = self.send("(reset-assertions)") {
-            return Err(error);
+    fn assert_only(&mut self, constraints: &[String], extra: Option<&str>) -> Result<()> {
+        let wanted = constraints.iter().map(String::as_str).chain(extra);
+        let kept = self
+            .asserted
+            .iter()
+            .zip(wanted.clone())
+            .take_while(|(held, wanted)| held == wanted)
+            .count();
+        let mut commands = String::new();
+        if kept < self.asserted.len() {
+            commands = format!("(pop {})\n", self.asserted.len() - kept);
+            self.asserted.truncate(kept);
         }
-        for constraint in constraints {
-            if let Err(error) = self.send(&format!("(assert {constraint})")) {
-                return Err(error);
-            }
+        for constraint in wanted.skip(kept) {
+            commands.push_str(&format!("(push 1)\n(assert {constraint})\n"));
+            self.asserted.push(constraint.to_owned());
         }
-        if let Err(error) = self.send("(check-sat)") {
-            return Err(error);
-        }
-        let answer = match self.response() {
-            Ok(answer) => answer,
-            Err(error) => return Err(error),
-        };
+        self.send(&commands)
+    }
+
+    fn query_inner(
+        &mut self,
+        constraints: &[String],
+        extra: Option<&str>,
+        term: Option<&str>,
+    ) -> Result<Option<u64>> {
+        self.assert_only(constraints, extra)?;
+        self.send("(check-sat)")?;
+        let answer = self.response()?;
         match answer.as_str() {
             "unsat" => return Ok(None),
             "sat" => {}
             "unknown" => {
-                if let Err(error) = self.send("(get-info :reason-unknown)") {
-                    return Err(error);
-                }
-                let reason = match self.response() {
-                    Ok(reason) => reason,
-                    Err(error) => return Err(error),
-                };
+                self.send("(get-info :reason-unknown)")?;
+                let reason = self.response()?;
                 return Err(invalid(format!("solver returned unknown: {reason}")));
             }
             answer => {
@@ -287,13 +263,8 @@ impl Solver {
         let Some(term) = term else {
             return Ok(Some(0));
         };
-        if let Err(error) = self.send(&format!("(get-value ({term}))")) {
-            return Err(error);
-        }
-        let response = match self.response() {
-            Ok(response) => response,
-            Err(error) => return Err(error),
-        };
+        self.send(&format!("(get-value ({term}))"))?;
+        let response = self.response()?;
         let tokens: Vec<&str> = response
             .split(['(', ')', ' ', '\n', '\r', '\t'])
             .filter(|s| !s.is_empty())
@@ -346,28 +317,40 @@ mod tests {
         assert_ne!(x, y);
         assert_eq!(
             solver
-                .query(&[format!("(= {x} #xffffffffffffffff)")], Some(&x))
+                .query(&[format!("(= {x} #xffffffffffffffff)")], None, Some(&x))
                 .unwrap(),
             Some(u64::MAX)
         );
-        assert_eq!(solver.query(&["false".to_owned()], None).unwrap(), None);
-        assert_eq!(solver.query(&[], None).unwrap(), Some(0));
+        assert_eq!(
+            solver.query(&["false".to_owned()], None, None).unwrap(),
+            None
+        );
+        assert_eq!(solver.query(&[], None, None).unwrap(), Some(0));
         let constraints = vec![format!("(= {x} #xffffffffffffffff)")];
-        assert_eq!(solver.query(&constraints, None).unwrap(), Some(0));
-        assert_eq!(solver.query(&constraints, None).unwrap(), Some(0));
-        assert_eq!(solver.query(&constraints, Some(&sum)).unwrap(), Some(0));
-        assert_eq!(solver.query(&["false".to_owned()], None).unwrap(), None);
-        assert_eq!(solver.query(&[], None).unwrap(), Some(0));
+        assert_eq!(solver.query(&constraints, None, None).unwrap(), Some(0));
+        assert_eq!(solver.query(&constraints, None, None).unwrap(), Some(0));
+        assert_eq!(
+            solver.query(&constraints, None, Some(&sum)).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            solver.query(&["false".to_owned()], None, None).unwrap(),
+            None
+        );
+        assert_eq!(solver.query(&[], None, None).unwrap(), Some(0));
         let y = solver
             .define(Some(&format!("(bvadd {x} (_ bv1 64))")))
             .unwrap();
         for value in [0, 42, u64::MAX, 42, 0] {
             let constraints = [format!("(= {x} (_ bv{value} 64))")];
             assert_eq!(
-                solver.query(&constraints, Some(&y)).unwrap(),
+                solver.query(&constraints, None, Some(&y)).unwrap(),
                 Some(value.wrapping_add(1))
             );
-            assert_eq!(solver.query(&["false".to_owned()], None).unwrap(), None);
+            assert_eq!(
+                solver.query(&["false".to_owned()], None, None).unwrap(),
+                None
+            );
         }
     }
 
@@ -382,6 +365,7 @@ mod tests {
         let error = solver
             .query(
                 &[format!("(= (bvmul {term} {term}) #x0000000000000007)")],
+                None,
                 None,
             )
             .unwrap_err();
@@ -399,7 +383,7 @@ mod tests {
         let mut solver = Solver::command("z3 -in").unwrap();
         assert!(
             solver
-                .query(&["(unknown-function)".to_owned()], None)
+                .query(&["(unknown-function)".to_owned()], None, None)
                 .is_err()
         );
     }

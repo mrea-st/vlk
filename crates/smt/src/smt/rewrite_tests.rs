@@ -3,11 +3,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, FunctionIr, RegRef};
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width }, value)
 }
 
 fn load(addr: Expr, width: u8, signed: bool) -> Expr {
@@ -71,28 +67,24 @@ fn vector_byte_sums_match_scalar_addition() {
 fn branch(cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt::Brif {
-            cond,
-            lhs,
-            rhs,
-            target: 2,
+        vec![Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond,
+                lhs,
+                rhs,
+                target: 2,
+            },
         }],
     );
     ir.blocks.extend([
         Block {
             start: 1,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(0))],
         },
         Block {
             start: 2,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(1),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(1))],
         },
     ]);
     ir
@@ -172,16 +164,8 @@ fn subtracting_a_negative_constant_is_adding_its_magnitude() {
                 Isa::X86_64,
                 vec![
                     assign(1, bits, subtracted.clone()),
-                    Stmt::Store {
-                        addr: subtracted,
-                        value: Expr::reg(1, bits),
-                        width: 8,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::reg(1, bits),
-                        at: None,
-                    },
+                    Stmt::store(subtracted, Expr::reg(1, bits), 8),
+                    Stmt::ret(Expr::reg(1, bits)),
                 ],
             );
             let mut after = before.clone();
@@ -268,15 +252,9 @@ fn sums_substitutions_and_field_partitions_are_equivalent() {
                 ),
                 raw_bin(BinOp::And, x.clone(), Expr::Const(mask)),
             );
-            let mut ir = FunctionIr::single_block(
-                Isa::X86_64,
-                vec![Stmt::Ret {
-                    value: before.clone(),
-                    at: None,
-                }],
-            );
+            let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(before.clone())]);
             vlk_analysis::passes::simplify::simplify(&mut ir);
-            let Stmt::Ret { value: after, .. } = &ir.blocks[0].stmts[0] else {
+            let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {
                 panic!("return remains");
             };
             if split < u64::from(bits) && split != 32 {
@@ -320,16 +298,8 @@ fn stores_forwarding_and_fusion_are_equivalent() {
             let before = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    Stmt::Store {
-                        addr: addr.clone(),
-                        value: stored,
-                        width,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: load(addr.clone(), width, false),
-                        at: None,
-                    },
+                    Stmt::store(addr.clone(), stored, width),
+                    Stmt::ret(load(addr.clone(), width, false)),
                 ],
             );
             let mut after = before.clone();
@@ -345,22 +315,13 @@ fn stores_forwarding_and_fusion_are_equivalent() {
                 let before = FunctionIr::single_block(
                     Isa::X86_64,
                     vec![
-                        Stmt::Store {
-                            addr: addr.clone(),
-                            value: x.clone(),
-                            width,
-                            at: None,
-                        },
-                        Stmt::Store {
-                            addr: raw_bin(BinOp::Add, addr.clone(), Expr::Const(overlap)),
-                            value: Expr::reg(1, 64),
-                            width: 1,
-                            at: None,
-                        },
-                        Stmt::Ret {
-                            value: load(addr.clone(), width, signed),
-                            at: None,
-                        },
+                        Stmt::store(addr.clone(), x.clone(), width),
+                        Stmt::store(
+                            raw_bin(BinOp::Add, addr.clone(), Expr::Const(overlap)),
+                            Expr::reg(1, 64),
+                            1,
+                        ),
+                        Stmt::ret(load(addr.clone(), width, signed)),
                     ],
                 );
                 let mut after = before.clone();
@@ -374,16 +335,8 @@ fn stores_forwarding_and_fusion_are_equivalent() {
             let before = FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    Stmt::Store {
-                        addr: addr.clone(),
-                        value: x.clone(),
-                        width,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: load(addr.clone(), width, signed),
-                        at: None,
-                    },
+                    Stmt::store(addr.clone(), x.clone(), width),
+                    Stmt::ret(load(addr.clone(), width, signed)),
                 ],
             );
             let mut after = before.clone();
@@ -401,16 +354,8 @@ fn stores_forwarding_and_fusion_are_equivalent() {
                 vec![
                     assign(3, bits, load(addr.clone(), width, false)),
                     assign(3, bits, raw_bin(op, Expr::reg(3, bits), Expr::reg(0, bits))),
-                    Stmt::Store {
-                        addr: addr.clone(),
-                        value: Expr::reg(3, bits),
-                        width,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: load(addr.clone(), width, false),
-                        at: None,
-                    },
+                    Stmt::store(addr.clone(), Expr::reg(3, bits), width),
+                    Stmt::ret(load(addr.clone(), width, false)),
                 ],
             );
             let mut after = before.clone();
@@ -474,26 +419,16 @@ fn cfg_propagation_and_demand_are_equivalent() {
                     };
                     let mut before = branch(cond, Expr::reg(0, bits), Expr::Const(0x80));
                     before.blocks[0].stmts.insert(0, assign(3, 64, merged));
-                    before.blocks[1].stmts = vec![
-                        assign(4, bits, Expr::Const(u64::MAX)),
-                        Stmt::Br {
-                            target: Some(3),
-                            at: None,
-                        },
-                    ];
-                    before.blocks[2].stmts = vec![
-                        assign(4, bits, used),
-                        Stmt::Br {
-                            target: Some(3),
-                            at: None,
-                        },
-                    ];
+                    before.blocks[1].stmts =
+                        vec![assign(4, bits, Expr::Const(u64::MAX)), Stmt::branch(3)];
+                    before.blocks[2].stmts = vec![assign(4, bits, used), Stmt::branch(3)];
                     before.blocks.push(Block {
                         start: 3,
-                        stmts: vec![Stmt::Ret {
-                            value: raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::reg(0, 64)),
-                            at: None,
-                        }],
+                        stmts: vec![Stmt::ret(raw_bin(
+                            BinOp::Add,
+                            Expr::reg(4, 64),
+                            Expr::reg(0, 64),
+                        ))],
                     });
                     for (name, pass) in passes {
                         let mut after = before.clone();
@@ -520,10 +455,7 @@ fn cfg_propagation_and_demand_are_equivalent() {
                     Expr::Const(0xffff_ffff),
                 ),
             ),
-            Stmt::Ret {
-                value: Expr::reg(3, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(3, 64)),
         ],
     );
     let mut after = before.clone();
@@ -923,22 +855,14 @@ fn private_frame_and_spill_rewrites_are_equivalent() {
                             64,
                             raw_bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(64)),
                         ),
-                        Stmt::Store {
-                            addr: slot.clone(),
-                            value: Expr::reg(0, 64),
-                            width: bits / 8,
-                            at: None,
-                        },
+                        Stmt::store(slot.clone(), Expr::reg(0, 64), bits / 8),
                         assign(1, 64, load(slot, bits / 8, false)),
                         assign(
                             sp,
                             64,
                             raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(64)),
                         ),
-                        Stmt::Ret {
-                            value: Expr::reg(1, 64),
-                            at: None,
-                        },
+                        Stmt::ret(Expr::reg(1, 64)),
                     ],
                 );
                 let mut after = before.clone();
@@ -958,28 +882,24 @@ fn private_frame_and_spill_rewrites_are_equivalent() {
                     isa,
                     vec![
                         assign(variable, 64, Expr::reg(0, 64)),
-                        Stmt::Store {
-                            addr: raw_bin(
+                        Stmt::store(
+                            raw_bin(
                                 BinOp::Add,
                                 Expr::reg(sp, 64),
                                 Expr::Const(offset.wrapping_neg()),
                             ),
-                            value: Expr::reg(variable, 64),
-                            width: bits / 8,
-                            at: None,
-                        },
-                        Stmt::Ret {
-                            value: load(
-                                raw_bin(
-                                    BinOp::Add,
-                                    Expr::reg(sp, 64),
-                                    Expr::Const(offset.wrapping_neg()),
-                                ),
-                                bits / 8,
-                                false,
+                            Expr::reg(variable, 64),
+                            bits / 8,
+                        ),
+                        Stmt::ret(load(
+                            raw_bin(
+                                BinOp::Add,
+                                Expr::reg(sp, 64),
+                                Expr::Const(offset.wrapping_neg()),
                             ),
-                            at: None,
-                        },
+                            bits / 8,
+                            false,
+                        )),
                     ],
                 );
                 after = before.clone();
@@ -1056,10 +976,7 @@ fn range_branches_and_switch_pruning_preserve_results() {
                 Isa::X86_64,
                 vec![
                     assign(3, bits, raw_bin(BinOp::And, value, Expr::Const(mask))),
-                    Stmt::Ret {
-                        value: chosen,
-                        at: None,
-                    },
+                    Stmt::ret(chosen),
                 ],
             );
             let mut after = before.clone();
@@ -1079,21 +996,21 @@ fn range_branches_and_switch_pruning_preserve_results() {
                 Isa::X86_64,
                 vec![
                     assign(3, bits, value),
-                    Stmt::Switch {
-                        index: Expr::reg(3, 64),
-                        cases: vec![(0, 1), (1, 2), (2, 3)],
-                        default: Some(4),
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Switch {
+                            index: Expr::reg(3, 64),
+                            cases: vec![(0, 1), (1, 2), (2, 3)],
+                            default: Some(4),
+                            open: false,
+                        },
                     },
                 ],
             );
             for index in 1..=4 {
                 before.blocks.push(Block {
                     start: index,
-                    stmts: vec![Stmt::Ret {
-                        value: Expr::Const(index),
-                        at: None,
-                    }],
+                    stmts: vec![Stmt::ret(Expr::Const(index))],
                 });
             }
             let mut after = before.clone();
@@ -1210,16 +1127,12 @@ fn caller_frame_stores_preserve_memory() {
                     isa,
                     vec![
                         assign(vlk_ir::ir::VARIABLE_BASE, 64, Expr::reg(input, 64)),
-                        Stmt::Store {
-                            addr: raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset)),
-                            value: Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64),
+                        Stmt::store(
+                            raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset)),
+                            Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64),
                             width,
-                            at: None,
-                        },
-                        Stmt::Ret {
-                            value: Expr::Const(0),
-                            at: None,
-                        },
+                        ),
+                        Stmt::ret(Expr::Const(0)),
                     ],
                 );
                 let mut after = before.clone();
@@ -1261,26 +1174,17 @@ fn abi_spill_removal_preserves_results_and_caller_memory() {
                     isa,
                     vec![
                         assign(vlk_ir::ir::VARIABLE_BASE, 64, Expr::reg(0, 64)),
-                        Stmt::Store {
-                            addr: address(slot),
-                            value: Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64),
+                        Stmt::store(
+                            address(slot),
+                            Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64),
                             width,
-                            at: None,
-                        },
-                        Stmt::Store {
-                            addr: address(output),
-                            value: Expr::reg(1, 64),
-                            width,
-                            at: None,
-                        },
-                        Stmt::Ret {
-                            value: if read {
-                                load(address(slot), width, false)
-                            } else {
-                                Expr::Const(0)
-                            },
-                            at: None,
-                        },
+                        ),
+                        Stmt::store(address(output), Expr::reg(1, 64), width),
+                        Stmt::ret(if read {
+                            load(address(slot), width, false)
+                        } else {
+                            Expr::Const(0)
+                        }),
                     ],
                 );
                 before.convention = convention;
@@ -1291,20 +1195,14 @@ fn abi_spill_removal_preserves_results_and_caller_memory() {
                 // Exclude only the ABI's private bytes from the final memory comparison.
                 for ir in [&mut before, &mut after] {
                     let position = ir.blocks[0].stmts.len() - 1;
-                    ir.blocks[0].stmts.insert(
-                        position,
-                        Stmt::Store {
-                            addr: address(slot),
-                            value: Expr::Const(0),
-                            width,
-                            at: None,
-                        },
-                    );
+                    ir.blocks[0]
+                        .stmts
+                        .insert(position, Stmt::store(address(slot), Expr::Const(0), width));
                 }
                 // Capture the result before clearing its backing slot.
                 for ir in [&mut before, &mut after] {
                     let position = ir.blocks[0].stmts.len() - 1;
-                    let Stmt::Ret { value, .. } = &mut ir.blocks[0].stmts[position] else {
+                    let StmtKind::Ret { value, .. } = &mut ir.blocks[0].stmts[position].kind else {
                         unreachable!()
                     };
                     let value =
@@ -1396,29 +1294,25 @@ fn narrowed_extended_words_are_equivalent() {
                     vec![
                         assign(v, 64, first.clone()),
                         assign(w, 64, second.clone()),
-                        Stmt::Brif {
-                            cond,
-                            lhs: lhs.clone(),
-                            rhs: rhs.clone(),
-                            target: 2,
+                        Stmt {
                             at: None,
+                            kind: StmtKind::Brif {
+                                cond,
+                                lhs: lhs.clone(),
+                                rhs: rhs.clone(),
+                                target: 2,
+                            },
                         },
                     ],
                 );
                 before.blocks.extend([
                     Block {
                         start: 1,
-                        stmts: vec![Stmt::Ret {
-                            value: fall.clone(),
-                            at: None,
-                        }],
+                        stmts: vec![Stmt::ret(fall.clone())],
                     },
                     Block {
                         start: 2,
-                        stmts: vec![Stmt::Ret {
-                            value: taken.clone(),
-                            at: None,
-                        }],
+                        stmts: vec![Stmt::ret(taken.clone())],
                     },
                 ]);
                 let mut after = before.clone();
@@ -1450,13 +1344,10 @@ fn a_double_made_of_an_integer_word_is_the_integer_converted() {
         let joined = raw_bin(BinOp::Or, word, Expr::Const(0x4330_0000_0000_0000));
         let before = FunctionIr::single_block(
             Isa::PowerPc,
-            vec![Stmt::Ret {
-                value: Expr::apply(
-                    vlk_ir::ir::Operation::FloatSub(vlk_types::types::Precision::Double),
-                    vec![joined, Expr::Const(bias)],
-                ),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::apply(
+                vlk_ir::ir::Operation::FloatSub(vlk_types::types::Precision::Double),
+                vec![joined, Expr::Const(bias)],
+            ))],
         );
         let mut after = before.clone();
         vlk_analysis::passes::simplify::simplify(&mut after);
@@ -1476,10 +1367,7 @@ fn flips_by_constants_are_one_flip() {
     for (first, second) in [(0x8000_0000, 0x8000_0000), (0xff, 0x0f), (1, u64::MAX)] {
         let before = FunctionIr::single_block(
             Isa::PowerPc,
-            vec![Stmt::Ret {
-                value: flip(flip(Expr::reg(3, 64), first), second),
-                at: None,
-            }],
+            vec![Stmt::ret(flip(flip(Expr::reg(3, 64), first), second))],
         );
         let mut after = before.clone();
         vlk_analysis::passes::simplify::simplify(&mut after);
@@ -1502,7 +1390,7 @@ fn a_float_through_the_x87_stack_is_the_float_made_quiet() {
     }
     let mut proofs = Proofs::default();
     let mut wrong = Proofs::default();
-    let returned = |value| FunctionIr::single_block(Isa::I386, vec![Stmt::Ret { value, at: None }]);
+    let returned = |value| FunctionIr::single_block(Isa::I386, vec![Stmt::ret(value)]);
     let (a, b) = (Expr::reg(1, 64), Expr::reg(2, 64));
     for (precision, other) in [(Single, Double), (Double, Single)] {
         let through = |from, significand: &Expr, top: &Expr| {
@@ -1546,7 +1434,7 @@ fn a_float_through_the_x87_stack_is_the_float_made_quiet() {
 }
 
 fn x87_returned(value: Expr) -> FunctionIr {
-    FunctionIr::single_block(Isa::I386, vec![Stmt::Ret { value, at: None }])
+    FunctionIr::single_block(Isa::I386, vec![Stmt::ret(value)])
 }
 
 /// `before` as the rules leave it, which must change it.
@@ -1715,7 +1603,7 @@ fn a_choice_of_widened_floats_is_made_between_the_floats() {
             let mixed = chosen(to, first, second, [Cond::Eq, Cond::Ne]);
             let mut after = mixed.clone();
             vlk_analysis::passes::simplify::simplify(&mut after);
-            let Stmt::Ret { value, .. } = &after.blocks[0].stmts[0] else {
+            let StmtKind::Ret { value, .. } = &after.blocks[0].stmts[0].kind else {
                 panic!("{after:?}");
             };
             assert!(matches!(value, Expr::Apply { .. }), "{value:?}");

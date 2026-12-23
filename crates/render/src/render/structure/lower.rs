@@ -3,7 +3,7 @@
 //! addresses of their own.
 
 use super::Node;
-use vlk_ir::ir::{Block, Cond, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Block, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 #[cfg(test)]
 mod tests;
@@ -38,10 +38,7 @@ impl Lowering {
     }
 
     fn begin(&mut self, start: u64) {
-        self.push(Stmt::Br {
-            target: Some(start),
-            at: None,
-        });
+        self.push(Stmt::branch(start));
         self.blocks.push(Block {
             start,
             stmts: Vec::new(),
@@ -50,18 +47,29 @@ impl Lowering {
 
     fn branch(&mut self, cond: Cond, lhs: &Expr, rhs: &Expr, target: u64, at: Option<u64>) {
         self.record_location();
-        self.push(Stmt::Brif {
-            cond,
-            lhs: lhs.clone(),
-            rhs: rhs.clone(),
-            target,
+        self.push(Stmt {
             at,
+            kind: StmtKind::Brif {
+                cond,
+                lhs: lhs.clone(),
+                rhs: rhs.clone(),
+                target,
+            },
         });
         let next = self.fresh_address();
         self.blocks.push(Block {
             start: next,
             stmts: Vec::new(),
         });
+    }
+
+    /// Leaves for a place of the loop around, which a statement outside any loop has none of.
+    fn leave_to(&mut self, target: Option<u64>, at: Option<u64>) {
+        let stmt = target.map_or_else(
+            || Stmt::unsupported("a loop exit outside a loop"),
+            Stmt::branch,
+        );
+        self.leave(stmt.with_origin(at));
     }
 
     /// Ends the block with `stmt`, which leaves it, and starts an unreachable one.
@@ -84,15 +92,15 @@ impl Lowering {
         match node {
             Node::Stmt(stmt) => {
                 self.record_location();
-                match stmt {
-                    Stmt::Call { .. }
-                    | Stmt::Br { .. }
-                    | Stmt::Ret { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::Switch { .. } => self.leave(stmt.clone()),
-                    Stmt::Brif { .. } | Stmt::BrifFlags { .. } => {
+                match &stmt.kind {
+                    StmtKind::Call(_)
+                    | StmtKind::Br { .. }
+                    | StmtKind::Ret { .. }
+                    | StmtKind::Trap
+                    | StmtKind::ExceptionReturn
+                    | StmtKind::BrIndirect { .. }
+                    | StmtKind::Switch { .. } => self.leave(stmt.clone()),
+                    StmtKind::Brif { .. } | StmtKind::BrifFlags { .. } => {
                         self.push(stmt.clone());
                         let next = self.fresh_address();
                         self.blocks.push(Block {
@@ -104,14 +112,8 @@ impl Lowering {
                 }
             }
             Node::Label(address) => self.begin(*address),
-            Node::Break { at } => self.leave(Stmt::Br {
-                target: exit,
-                at: *at,
-            }),
-            Node::Continue { at } => self.leave(Stmt::Br {
-                target: repeat,
-                at: *at,
-            }),
+            Node::Break { at } => self.leave_to(exit, *at),
+            Node::Continue { at } => self.leave_to(repeat, *at),
             Node::If {
                 cond,
                 lhs,
@@ -123,10 +125,7 @@ impl Lowering {
                 let (taken, join) = (self.fresh_address(), self.fresh_address());
                 self.branch(*cond, lhs, rhs, taken, node.origin());
                 self.nodes(els, exit, repeat);
-                self.leave(Stmt::Br {
-                    target: Some(join),
-                    at: None,
-                });
+                self.leave(Stmt::branch(join));
                 self.begin(taken);
                 self.nodes(then, exit, repeat);
                 self.begin(join);
@@ -135,10 +134,7 @@ impl Lowering {
                 let (header, after) = (self.fresh_address(), self.fresh_address());
                 self.begin(header);
                 self.nodes(body, Some(after), Some(header));
-                self.leave(Stmt::Br {
-                    target: Some(header),
-                    at: None,
-                });
+                self.leave(Stmt::branch(header));
                 self.begin(after);
             }
             Node::While {
@@ -154,10 +150,7 @@ impl Lowering {
                 self.nodes(prefix, Some(after), Some(header));
                 self.branch(cond.invert(), lhs, rhs, after, node.origin());
                 self.nodes(body, Some(after), Some(header));
-                self.leave(Stmt::Br {
-                    target: Some(header),
-                    at: None,
-                });
+                self.leave(Stmt::branch(header));
                 self.begin(after);
             }
             Node::DoWhile {
@@ -195,11 +188,14 @@ impl Lowering {
                     })
                     .collect();
                 self.record_location();
-                self.leave(Stmt::Switch {
-                    index: index.clone(),
-                    cases,
-                    default: Some(fallback.unwrap_or(after)),
+                self.leave(Stmt {
                     at: node.origin(),
+                    kind: StmtKind::Switch {
+                        index: index.clone(),
+                        cases,
+                        default: Some(fallback.unwrap_or(after)),
+                        open: false,
+                    },
                 });
                 // An arm that does not leave falls into the next one, as in C.
                 for ((_, body), label) in arms.iter().zip(&labels) {
@@ -234,7 +230,7 @@ fn lowered(ir: &FunctionIr, nodes: &[Node]) -> (FunctionIr, Vec<(usize, usize)>)
         stmts: Vec::new(),
     });
     lowering.nodes(nodes, None, None);
-    lowering.push(Stmt::Trap { at: None });
+    lowering.push(Stmt::trap());
     let mut lowered = ir.clone();
     lowered.blocks = lowering.blocks;
     (lowered, lowering.locations)
@@ -330,7 +326,14 @@ fn rewrite(nodes: &mut Vec<Node>, statements: &mut impl Iterator<Item = (Stmt, b
                 default,
                 ..
             } => {
-                let Some((Stmt::Switch { index: renamed, .. }, false)) = statements.next() else {
+                let Some((
+                    Stmt {
+                        kind: StmtKind::Switch { index: renamed, .. },
+                        ..
+                    },
+                    false,
+                )) = statements.next()
+                else {
                     unreachable!("recorded switch");
                 };
                 *index = renamed;
@@ -352,7 +355,14 @@ fn rewrite_test(
     rhs: &mut Expr,
     statements: &mut impl Iterator<Item = (Stmt, bool)>,
 ) {
-    let Some((Stmt::Brif { lhs: a, rhs: b, .. }, false)) = statements.next() else {
+    let Some((
+        Stmt {
+            kind: StmtKind::Brif { lhs: a, rhs: b, .. },
+            ..
+        },
+        false,
+    )) = statements.next()
+    else {
         unreachable!("recorded condition");
     };
     *lhs = a;

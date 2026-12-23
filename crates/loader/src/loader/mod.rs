@@ -7,7 +7,6 @@ pub mod discover;
 pub mod dwarf;
 mod dyld_cache;
 mod float_abi;
-mod functions;
 pub mod go;
 mod image;
 pub mod image_reads;
@@ -19,6 +18,7 @@ mod load;
 mod macho;
 mod objc;
 pub mod packed;
+pub mod pe;
 mod plt;
 #[cfg(kani)]
 mod proofs;
@@ -36,10 +36,9 @@ mod x87;
 pub use bytes::hex;
 pub use container::Container;
 pub use discover::Scan;
-pub use functions::{Functions, VirtualTables};
 pub use image::{
-    ArmMode, Authentication, Function, I386Scan, Image, Module, NameSource, ParameterKinds,
-    Pointer, PointerKey, Section, Summary, upsert,
+    ArmMode, Authentication, Function, Image, Module, NameSource, Pointer, PointerKey, Section,
+    upsert,
 };
 pub use input::{ByteOrder, RawArchitecture, RawOptions};
 #[cfg(kani)]

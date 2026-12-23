@@ -2,30 +2,33 @@ mod callers;
 pub(crate) mod inference;
 mod vfp;
 
-use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, Stmt};
-use vlk_loader::loader::{Image, NameSource};
+use vlk_base::target::{FloatAbi, Format, Isa};
+use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
+use vlk_loader::loader::Image;
 use vlk_program::program::Program;
-use vlk_types::types::{CType, Convention, Precision};
+use vlk_types::types::{
+    Abi, AbiIssue, AbiLocation, AbiPiece, CType, Convention, Passing, Precision, RegisterClass,
+    SignatureAbi, ValueAbi,
+};
 
 pub use vlk_ir::ir::{PARAMETER_BASE, SINGLE_PARAMETER_BASE};
 
 pub(crate) const TEMPORARIES: [u16; 4] = vlk_ir::ir::temporaries::PAIR_RESULTS;
 
 pub(crate) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
-    let image = &program.image;
+    let image = program.image();
     declared_types(image, address).or_else(|| inference::types(program, address))
 }
 
 pub(crate) fn definition_types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
-    let image = &program.image;
+    let image = program.image();
     let Some(types) = types(program, address) else {
         return None;
     };
     if image
         .functions
         .get(&address)
-        .is_some_and(|function| function.sources.contains(&NameSource::Plt))
+        .is_some_and(|function| function.is_import_stub())
         && !wide(&passed_as(
             &types.1,
             super::soft_float::float_abi_at(image, address),
@@ -44,7 +47,7 @@ pub(crate) fn function_types(
     program: &Program,
     address: u64,
 ) -> Option<vlk_loader::loader::dwarf::FunctionTypes> {
-    let image = &program.image;
+    let image = program.image();
     if let Some(types) = vlk_loader::loader::dwarf::function_types(image, address) {
         return Some(types);
     }
@@ -56,22 +59,27 @@ pub(crate) fn function_types(
     Some(homogeneous_types(declaration.params, precision, count))
 }
 
-/// The layout of a scalar the inference gives a parameter.
-fn scalar_layout(ty: &CType) -> vlk_types::types::abi::TypeLayout {
+/// The layout of a scalar as a call passes it. An integer fills its slot of
+/// `word` bytes.
+pub(crate) fn scalar_layout(ty: &CType, word: u8) -> Option<vlk_types::types::abi::TypeLayout> {
     use vlk_types::types::abi::{LayoutKind, TypeLayout};
+    if *ty == CType::Void || !supported(ty) && ty.precision().is_none() {
+        return None;
+    }
     let (size, kind) = match ty.precision() {
         Some(precision) => (
             u64::from(precision.bits() / 8),
             LayoutKind::Float(precision),
         ),
-        None => (if wide(ty) { 8 } else { 4 }, LayoutKind::Integer),
+        None if wide(ty) => (8, LayoutKind::Integer),
+        None => (u64::from(word), LayoutKind::Integer),
     };
-    TypeLayout {
+    Some(TypeLayout {
         size,
         alignment: Some(size),
         kind,
         trivial: true,
-    }
+    })
 }
 
 /// A declaration with `params` that returns a structure of `count` members
@@ -91,7 +99,7 @@ fn homogeneous_types(
     let fields: Vec<String> = (0..count).map(|member| format!("f{member}")).collect();
     let size = bytes * u64::from(count);
     let count_params = params.len();
-    let member_layout = scalar_layout(&element);
+    let member_layout = scalar_layout(&element, 4).expect("a float");
     let ret_layout = TypeLayout {
         size,
         alignment: Some(bytes),
@@ -111,7 +119,10 @@ fn homogeneous_types(
         globals: Vec::new(),
         locals: Vec::new(),
         registers: Vec::new(),
-        param_layouts: params.iter().map(|ty| Ok(scalar_layout(ty))).collect(),
+        param_layouts: params
+            .iter()
+            .map(|ty| scalar_layout(ty, 4).ok_or(AbiIssue::UnsupportedType))
+            .collect(),
         param_aggregate_sizes: vec![None; params.len()],
         param_function_results: Vec::new(),
         params: params.into_iter().map(|ty| (None, Some(ty))).collect(),
@@ -141,10 +152,10 @@ fn homogeneous_types(
             contains: Vec::new(),
             size,
             alignment: Some(bytes),
-            compatible_profiles: vec![vlk_types::types::AbiProfile::Aapcs32],
+            compatible_with: vec![vlk_types::types::Convention::Aapcs32],
         }],
         ret_layout: Ok(Some(ret_layout)),
-        abi_profile: Ok(vlk_types::types::AbiProfile::Aapcs32),
+        abi: Ok(Abi::new(Convention::Aapcs32, Format::Elf)),
         // No entry of debug information stands for it.
         source: vlk_types::types::calls::FunctionSource {
             function: vlk_types::types::calls::TypeSource { unit: 0, die: 0 },
@@ -175,7 +186,7 @@ fn symbol_name(image: &Image, address: u64) -> Option<(&str, bool)> {
         Some(function) => function
             .name
             .as_deref()
-            .map(|name| (name, function.sources.contains(&NameSource::Plt))),
+            .map(|name| (name, function.is_import_stub())),
         None => image
             .imports
             .get(&address)
@@ -189,50 +200,39 @@ fn symbol_name(image: &Image, address: u64) -> Option<(&str, bool)> {
     }
 }
 
-pub(crate) fn declared_types(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
-    if !vlk_arch::arch::register_pairs(image.isa) {
-        return None;
-    }
+/// The parameters and the result of the function at `address` where debug information or a
+/// prototype declares every one of them, and none is an aggregate.
+pub(super) fn declared_scalars(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
     if let Some(types) = vlk_loader::loader::dwarf::function_types(image, address) {
         if types.variadic || crate::analysis::abi::has_aggregate(&types) {
             return None;
         }
-        let params: Option<Vec<CType>> = types.params.into_iter().map(|(_, ty)| ty).collect();
-        let (Some(params), Some(ret)) = (params, types.ret) else {
-            return None;
-        };
-        let abi = super::soft_float::float_abi_at(image, address);
-        if declarable(image.isa, abi, &params, &ret) {
-            return Some((params, ret));
-        }
+        let params = types
+            .params
+            .into_iter()
+            .map(|(_, ty)| ty)
+            .collect::<Option<_>>()?;
+        return Some((params, types.ret?));
+    }
+    let (name, outside) = callee_name(image, address)?;
+    let prototype = outside
+        .then(|| vlk_prototypes::prototypes::for_image(name, image))
+        .flatten()
+        .or_else(|| vlk_prototypes::prototypes::runtime(name))?;
+    (!prototype.variadic).then(|| (prototype.params.clone(), prototype.ret.clone()))
+}
+
+pub(crate) fn declared_types(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
+    if !vlk_arch::arch::register_pairs(image.isa) {
         return None;
     }
-    let Some((name, outside)) = callee_name(image, address) else {
-        return None;
-    };
-    let prototype = if outside {
-        vlk_prototypes::prototypes::for_image(name, image)
-            .or_else(|| vlk_prototypes::prototypes::runtime(name))
-    } else {
-        vlk_prototypes::prototypes::runtime(name)
-    };
-    if let Some(prototype) = prototype
-        && !prototype.variadic
-        && declarable(
-            image.isa,
-            super::soft_float::float_abi_at(image, address),
-            &prototype.params,
-            &prototype.ret,
-        )
-    {
-        return Some((prototype.params.clone(), prototype.ret.clone()));
-    }
-    None
+    let abi = super::soft_float::float_abi_at(image, address);
+    declared_scalars(image, address).filter(|(params, ret)| declarable(image.isa, abi, params, ret))
 }
 
 /// The integer whose bits carry a value of `ty` where the convention does
 /// not pass it in a float register, and `ty` itself otherwise.
-pub fn passed_as(ty: &CType, abi: vlk_base::target::FloatAbi) -> CType {
+pub fn passed_as(ty: &CType, abi: FloatAbi) -> CType {
     match ty.precision() {
         Some(vlk_types::types::Precision::Single) if !abi.in_registers(4) => CType::U32,
         Some(vlk_types::types::Precision::Double) if !abi.in_registers(8) => CType::U64,
@@ -242,16 +242,16 @@ pub fn passed_as(ty: &CType, abi: vlk_base::target::FloatAbi) -> CType {
 
 /// What carries an argument of type `ty`: on i386, which passes every float on
 /// the stack and returns it on the x87 stack, not as [`passed_as`] has it.
-pub(crate) fn argument_as(isa: Isa, abi: vlk_base::target::FloatAbi, ty: &CType) -> CType {
+pub(crate) fn argument_as(isa: Isa, abi: FloatAbi, ty: &CType) -> CType {
     let abi = if isa == Isa::I386 {
-        vlk_base::target::FloatAbi::Soft
+        FloatAbi::Soft
     } else {
         abi
     };
     passed_as(ty, abi)
 }
 
-fn declarable(isa: Isa, abi: vlk_base::target::FloatAbi, params: &[CType], ret: &CType) -> bool {
+fn declarable(isa: Isa, abi: FloatAbi, params: &[CType], ret: &CType) -> bool {
     params
         .iter()
         .all(|ty| placeable(isa, &argument_as(isa, abi, ty)))
@@ -264,7 +264,7 @@ fn supported(ty: &CType) -> bool {
 }
 
 fn placeable(isa: Isa, ty: &CType) -> bool {
-    supported(ty) || float_register(isa, ty).is_some() || o32_float(isa, ty).is_some()
+    supported(ty) || float_register(isa, ty).is_some() || whole_float(isa, ty).is_some()
 }
 
 pub fn wide(ty: &CType) -> bool {
@@ -294,8 +294,8 @@ pub(crate) enum Location {
     /// From the single float register of this number: a float in it alone, a
     /// double in it and the next, which make one double register.
     Float(u8),
-    /// The whole float register o32 passes a leading float argument in.
-    Leading(u16),
+    /// A float alone in a whole float register.
+    Whole(u16),
 }
 
 pub(super) fn register_words(convention: Convention) -> u16 {
@@ -332,28 +332,19 @@ pub(super) fn pair_starts(isa: Isa, convention: Convention) -> u64 {
     }
 }
 
-/// The words at which a 64-bit value past the named arguments of a variadic
-/// call may begin: on RISC-V an even register too, as it takes an aligned
-/// pair; elsewhere those of a named one.
-fn unnamed_pair_starts(isa: Isa, convention: Convention) -> u64 {
-    match isa {
-        Isa::RiscV32 => 0x5555_5555_5555_5555,
-        _ => pair_starts(isa, convention),
-    }
-}
-
 /// The places of the arguments of a call of the function at `target`. None
 /// too where they do not take the bytes an i386 callee removes from the
 /// stack: a local function may take in registers what its declaration has
 /// on the stack.
 fn call_locations(
-    image: &Image,
+    program: &Program,
     target: Option<u64>,
     convention: Convention,
-    abi: vlk_base::target::FloatAbi,
+    abi: FloatAbi,
     params: &[CType],
 ) -> Option<Vec<(Location, bool)>> {
-    let removed = target.and_then(|target| super::callee_cleanup(image, target));
+    let image = program.image();
+    let removed = target.and_then(|target| super::callee_cleanup(program, target));
     let locations = locations(image.isa, convention, abi, params, removed)?;
     let caller_may_remove = match convention {
         Convention::Stdcall | Convention::Fastcall | Convention::Thiscall => false,
@@ -372,12 +363,13 @@ fn call_locations(
 /// Whether a call of the function at `address` lists its arguments in the
 /// order of the function's declaration, floats among the integers.
 #[must_use]
-pub fn listed_as_declared(image: &Image, address: u64) -> bool {
-    let convention = super::convention_of(image, address);
+pub fn listed_as_declared(program: &Program, address: u64) -> bool {
+    let image = program.image();
+    let convention = super::convention_of(program, address);
     let abi = super::soft_float::float_abi_at(image, address);
     convention.splits_wide_arguments()
         && declared_types(image, address).is_some_and(|(params, _)| {
-            call_locations(image, Some(address), convention, abi, &params).is_some()
+            call_locations(program, Some(address), convention, abi, &params).is_some()
         })
 }
 
@@ -399,7 +391,7 @@ fn stack_bytes(locations: &[(Location, bool)]) -> u16 {
 pub(crate) fn declared_places(
     isa: Isa,
     convention: Convention,
-    abi: vlk_base::target::FloatAbi,
+    abi: FloatAbi,
     params: &[CType],
     ret: &CType,
 ) -> Option<(Vec<(Location, bool)>, u16)> {
@@ -423,17 +415,17 @@ pub(crate) fn declared_call(
     image: &Image,
     stmt: &mut Stmt,
     convention: Convention,
-    abi: vlk_base::target::FloatAbi,
+    abi: FloatAbi,
     params: &[CType],
     ret: &CType,
 ) -> Option<Vec<Stmt>> {
     let (locations, removed) = declared_places(image.isa, convention, abi, params, ret)?;
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         kind,
         convention: called,
         args,
         ..
-    } = stmt
+    }) = &mut stmt.kind
     else {
         return None;
     };
@@ -457,71 +449,63 @@ pub(crate) fn declared_call(
     Some(after)
 }
 
-/// The places of parameters of the types `params`, of a function that
+/// The places of parameters of the scalar types `params`, of a function that
 /// removes `removed` bytes from the stack where that is known.
 ///
 /// i386 compilers differ in whether a word after a 64-bit value on the stack
 /// still takes a register. None where that matters and `removed` does not tell.
-pub(crate) fn locations(
+pub(crate) fn scalar_places(
     isa: Isa,
-    convention: Convention,
-    abi: vlk_base::target::FloatAbi,
+    abi: Abi,
     params: &[CType],
     removed: Option<u16>,
-) -> Option<Vec<(Location, bool)>> {
-    let arguments: Vec<_> = params.iter().map(Argument::Scalar).collect();
-    let places = |after_pair| -> Option<Vec<(Location, bool)>> {
-        allocate_with(
-            isa,
-            convention,
-            abi,
-            &arguments,
-            false,
-            arguments.len(),
-            after_pair,
-        )?
-        .into_iter()
-        .map(|placed| match placed {
-            Placed::Scalar(location, pair) => Some((location, pair)),
-            Placed::Composite(_) => None,
-        })
-        .collect()
+) -> Option<SignatureAbi> {
+    let word = vlk_arch::arch::pointer_bytes(isa);
+    let layouts: Vec<_> = params
+        .iter()
+        .map(|ty| scalar_layout(ty, word))
+        .collect::<Option<_>>()?;
+    let places = |wide_uses_registers| {
+        let abi = Abi {
+            wide_uses_registers,
+            ..abi
+        };
+        abi.place(&layouts, None, None).ok()
     };
-    let register = places(AfterPair::Register)?;
+    let register = places(false)?;
     if isa != Isa::I386 {
         return Some(register);
     }
-    let stack = places(AfterPair::Stack)?;
-    if register == stack {
+    let stack = places(true)?;
+    if register.arguments == stack.arguments {
         return Some(register);
     }
     [register, stack]
         .into_iter()
-        .find(|places| Some(stack_bytes(places)) == removed)
+        .find(|places| removed.is_some_and(|removed| places.stack_bytes() == u64::from(removed)))
 }
 
-/// Where a word goes that follows a 64-bit value on the stack while an i386
-/// convention has registers left.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AfterPair {
-    Register,
-    Stack,
-    Unknown,
-}
-
-/// A structure, union or array passed by value: its size, its alignment,
-/// and when it is a homogeneous aggregate of one to four floats or doubles,
-/// that precision and member count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Composite {
-    pub size: u64,
-    pub alignment: u64,
-    pub homogeneous: Option<(Precision, u8)>,
-}
-
-pub(crate) enum Argument<'a> {
-    Scalar(&'a CType),
-    Composite(Composite),
+/// [`scalar_places`] under a convention of 32-bit words: each place, and
+/// whether the value takes two words.
+pub(crate) fn locations(
+    isa: Isa,
+    convention: Convention,
+    floats: FloatAbi,
+    params: &[CType],
+    removed: Option<u16>,
+) -> Option<Vec<(Location, bool)>> {
+    let abi = Abi {
+        floats,
+        ..Abi::new(convention, Format::Elf)
+    };
+    scalar_places(isa, abi, params, removed)?
+        .arguments
+        .iter()
+        .map(|value| match Placed::of(convention, value)? {
+            Placed::Scalar(location, pair) => Some((location, pair)),
+            Placed::Composite(_) => None,
+        })
+        .collect()
 }
 
 /// Where a word of a composite value goes: a core register, a single or
@@ -549,290 +533,71 @@ pub(crate) enum Placed {
     Composite(Vec<Piece>),
 }
 
-/// The places of the arguments in order, after the address of a result
-/// returned in memory when `hidden_result` is set, the first `named` of
-/// them named by the callee's declaration. Composites follow the ARM
-/// procedure call standard, on other targets they have none.
-pub(crate) fn allocate(
-    isa: Isa,
-    convention: Convention,
-    abi: vlk_base::target::FloatAbi,
-    arguments: &[Argument<'_>],
-    hidden_result: bool,
-    named: usize,
-) -> Option<Vec<Placed>> {
-    allocate_with(
-        isa,
-        convention,
-        abi,
-        arguments,
-        hidden_result,
-        named,
-        AfterPair::Unknown,
-    )
-}
-
-fn allocate_with(
-    isa: Isa,
-    convention: Convention,
-    abi: vlk_base::target::FloatAbi,
-    arguments: &[Argument<'_>],
-    hidden_result: bool,
-    named: usize,
-    after_pair: AfterPair,
-) -> Option<Vec<Placed>> {
-    let registers = register_words(convention);
-    let mut word = u16::from(hidden_result);
-    // The words of the stack taken so far.
-    let mut stack = 0u16;
-    let mut vfp = Vfp::default();
-    // The float registers left to o32, which passes the first two arguments
-    // in them while they are floats; each takes its words all the same.
-    let mut leading = vlk_types::types::Convention::O32.float_arguments().iter();
-    let mut result = Vec::new();
-    for (index, argument) in arguments.iter().enumerate() {
-        let starts = if index < named {
-            pair_starts(isa, convention)
-        } else {
-            unnamed_pair_starts(isa, convention)
-        };
-        let ty = match argument {
-            Argument::Scalar(ty) => ty,
-            Argument::Composite(composite) => {
-                result.push(Placed::Composite(match isa {
-                    Isa::Arm32 => {
-                        composite_pieces(abi, composite, &mut word, &mut stack, &mut vfp)?
-                    }
-                    Isa::I386 => stack_pieces(composite, &mut stack)?,
-                    _ => return None,
-                }));
-                continue;
-            }
-        };
-        // Every convention of i386 passes a float on the stack, and what follows it
-        // may still take a register.
-        let on_stack = isa == Isa::I386 && ty.precision().is_some();
-        let ty = &argument_as(isa, abi, ty);
-        if let Some(precision) = float_register(isa, ty) {
-            let double = precision == Precision::Double;
-            match vfp.allocate(1, double) {
-                Some(first) => result.push(Placed::Scalar(Location::Float(first), double)),
-                None => {
-                    if double {
-                        stack += stack % 2;
-                    }
-                    result.push(Placed::Scalar(
-                        Location::Stack(stack_first(isa) + i64::from(stack) * 4),
-                        double,
-                    ));
-                    stack = stack.checked_add(if double { 2 } else { 1 })?;
-                }
-            }
-            continue;
-        }
-        let float = o32_float(isa, ty);
-        if (!supported(ty) && float.is_none()) || *ty == CType::Void {
+impl Placed {
+    /// The place `value` has under `convention`, one of 32-bit words.
+    pub(crate) fn of(convention: Convention, value: &ValueAbi) -> Option<Self> {
+        let Passing::Direct(pieces) = &value.passing else {
             return None;
-        }
-        let pair = wide(ty) || float == Some(Precision::Double);
-        let words = if pair { 2 } else { 1 };
-        if float.is_none() {
-            leading = [].iter();
-        } else if let Some(register) = leading.next() {
-            if pair {
-                word += word % 2;
-            }
-            result.push(Placed::Scalar(Location::Leading(*register), pair));
-            word += words;
-            continue;
-        }
-        if word < registers && !on_stack {
-            if pair && isa == Isa::I386 && convention != Convention::Regparm {
-                match after_pair {
-                    AfterPair::Register => {}
-                    AfterPair::Stack => word = registers,
-                    AfterPair::Unknown => return None,
-                }
-                result.push(Placed::Scalar(
-                    Location::Stack(stack_first(isa) + i64::from(stack) * 4),
-                    pair,
-                ));
-                stack = stack.checked_add(words)?;
-                continue;
-            }
-            if pair && starts >> (word % 64) & 1 == 0 {
-                word += 1;
-            }
-            // RISC-V passes the high word of a value that starts in the last
-            // register in the first word of the stack.
-            if pair && word + 1 == registers {
-                if isa != Isa::RiscV32 {
-                    return None;
-                }
-                result.push(Placed::Scalar(
-                    Location::Split(argument_register(convention, word), stack_first(isa)),
-                    pair,
-                ));
-                word = registers;
-                stack = 1;
-                continue;
-            }
-            if word < registers {
-                result.push(Placed::Scalar(
-                    Location::Register(argument_register(convention, word)),
-                    pair,
-                ));
-                word += words;
-                continue;
-            }
-        }
-        if !on_stack {
-            word = registers;
-        }
-        if pair && starts >> ((registers + stack) % 64) & 1 == 0 {
-            stack += 1;
-        }
-        result.push(Placed::Scalar(
-            Location::Stack(stack_first(isa) + i64::from(stack) * 4),
-            pair,
-        ));
-        stack = stack.checked_add(words)?;
-    }
-    Some(result)
-}
-
-/// The words of a composite argument on i386, which passes every argument
-/// on the stack: from the next word at its alignment.
-fn stack_pieces(composite: &Composite, stack: &mut u16) -> Option<Vec<Piece>> {
-    *stack = stack.next_multiple_of(u16::try_from(composite.alignment.div_ceil(4)).ok()?.max(1));
-    let words = u16::try_from(composite.size.div_ceil(4)).ok()?;
-    let pieces = (0..words)
-        .map(|index| Piece {
-            offset: u64::from(index) * 4,
-            bytes: (composite.size - u64::from(index) * 4).min(4),
-            at: Word::Stack(stack_first(Isa::I386) + i64::from(*stack + index) * 4),
-        })
-        .collect();
-    *stack = stack.checked_add(words)?;
-    Some(pieces)
-}
-
-/// The words of a composite argument on ARM: a homogeneous aggregate of
-/// floats takes consecutive VFP registers where the variant passes its
-/// members there, or else the stack; any other goes in core registers from
-/// the next one, an even one when it is aligned to eight bytes, and what
-/// does not fit continues on the stack while nothing is there yet.
-fn composite_pieces(
-    abi: vlk_base::target::FloatAbi,
-    composite: &Composite,
-    word: &mut u16,
-    stack: &mut u16,
-    vfp: &mut Vfp,
-) -> Option<Vec<Piece>> {
-    let words = u16::try_from(composite.size.div_ceil(4)).ok()?;
-    let piece = |index: u16, at: Word| Piece {
-        offset: u64::from(index) * 4,
-        bytes: (composite.size - u64::from(index) * 4).min(4),
-        at,
-    };
-    let on_stack = |stack: &mut u16, first: u16, aligned: bool| -> Option<Vec<Piece>> {
-        if aligned {
-            *stack += *stack % 2;
-        }
-        let pieces = (first..words)
-            .map(|index| {
-                piece(
-                    index,
-                    Word::Stack((i64::from(*stack) + i64::from(index - first)) * 4),
-                )
-            })
-            .collect();
-        *stack = stack.checked_add(words - first)?;
-        Some(pieces)
-    };
-    if let Some((precision, count)) = composite.homogeneous
-        && abi.in_registers(u64::from(precision.bits() / 8))
-    {
-        let double = precision == Precision::Double;
-        return match vfp.allocate(count, double) {
-            Some(first) => Some(
-                (0..count)
-                    .map(|member| {
-                        let bytes = u64::from(precision.bits() / 8);
-                        Piece {
-                            offset: u64::from(member) * bytes,
-                            bytes,
-                            at: if double {
-                                Word::Double(first / 2 + member)
-                            } else {
-                                Word::Single(first + member)
-                            },
-                        }
-                    })
-                    .collect(),
-            ),
-            None => on_stack(stack, 0, double),
         };
-    }
-    let aligned = composite.alignment >= 8;
-    if *word < 4 {
-        if aligned {
-            *word += *word % 2;
-        }
-        if words <= 4 - *word {
-            let pieces = (0..words)
-                .map(|index| piece(index, Word::Core(*word + index)))
-                .collect();
-            *word += words;
-            return Some(pieces);
-        }
-        if *word < 4 && *stack == 0 {
-            let first = 4 - *word;
-            let mut pieces: Vec<_> = (0..first)
-                .map(|index| piece(index, Word::Core(*word + index)))
-                .collect();
-            pieces.extend(on_stack(stack, first, false)?);
-            *word = 4;
-            return Some(pieces);
-        }
-    }
-    *word = 4;
-    on_stack(stack, 0, aligned)
-}
-
-/// Where a composite result comes back on ARM: a homogeneous aggregate in
-/// the first VFP registers where the variant passes its members there, one
-/// of up to four bytes in r0, and any other in memory at an address the
-/// caller passes in r0, `None`.
-pub(crate) fn composite_result(
-    abi: vlk_base::target::FloatAbi,
-    composite: &Composite,
-) -> Option<Vec<Piece>> {
-    if let Some((precision, count)) = composite.homogeneous
-        && abi.in_registers(u64::from(precision.bits() / 8))
-    {
-        let bytes = u64::from(precision.bits() / 8);
-        return Some(
-            (0..count)
-                .map(|member| Piece {
-                    offset: u64::from(member) * bytes,
-                    bytes,
-                    at: if precision == Precision::Double {
-                        Word::Double(member)
-                    } else {
-                        Word::Single(member)
-                    },
+        let word = |piece: &AbiPiece| match (piece.location, piece.class) {
+            (AbiLocation::Stack(offset), _) => Some(Word::Stack(offset)),
+            (AbiLocation::Register(register), Some(RegisterClass::Integer)) => {
+                Some(Word::Core(register))
+            }
+            (AbiLocation::Register(register), _) if convention == Convention::Aapcs32 => {
+                let double = (register - vlk_arch::arch::arm32::D0) as u8;
+                Some(if piece.bytes == 8 {
+                    Word::Double(double)
+                } else {
+                    Word::Single(double * 2 + piece.low / 4)
                 })
-                .collect(),
-        );
+            }
+            _ => None,
+        };
+        if value.aggregate {
+            let mut words = Vec::new();
+            for piece in pieces {
+                let at = word(piece)?;
+                let Word::Stack(offset) = at else {
+                    words.push(Piece {
+                        offset: piece.object_offset,
+                        bytes: piece.bytes,
+                        at,
+                    });
+                    continue;
+                };
+                words.extend((0..piece.bytes).step_by(4).map(|from| Piece {
+                    offset: piece.object_offset + from,
+                    bytes: (piece.bytes - from).min(4),
+                    at: Word::Stack(offset + from as i64),
+                }));
+            }
+            return Some(Self::Composite(words));
+        }
+        let pair = value.size == 8;
+        let location = match (pieces.as_slice(), convention) {
+            ([piece], Convention::O32 | Convention::Ilp32 | Convention::PowerPc)
+                if piece.class == Some(RegisterClass::Simd) =>
+            {
+                let AbiLocation::Register(register) = piece.location else {
+                    return None;
+                };
+                Location::Whole(register)
+            }
+            ([first, rest @ ..], _) => match (word(first)?, rest) {
+                (Word::Core(register), [second]) => match second.location {
+                    AbiLocation::Stack(offset) => Location::Split(register, offset),
+                    AbiLocation::Register(_) => Location::Register(register),
+                },
+                (Word::Core(register), _) => Location::Register(register),
+                (Word::Single(single), _) => Location::Float(single),
+                (Word::Double(double), _) => Location::Float(double * 2),
+                (Word::Stack(offset), _) => Location::Stack(offset),
+            },
+            _ => return None,
+        };
+        Some(Self::Scalar(location, pair))
     }
-    (composite.size <= 4).then(|| {
-        vec![Piece {
-            offset: 0,
-            bytes: composite.size,
-            at: Word::Core(0),
-        }]
-    })
 }
 
 /// The precision of a float `ty` that goes in float registers, which on
@@ -846,49 +611,13 @@ pub(crate) fn float_register(isa: Isa, ty: &CType) -> Option<Precision> {
     }
 }
 
-/// The precision of a float `ty` that o32 passes in the words of its
-/// arguments, the first ones in float registers instead: a float that
-/// [`passed_as`] leaves a float.
-pub(crate) fn o32_float(isa: Isa, ty: &CType) -> Option<Precision> {
-    if isa == Isa::Mips32 {
+/// The precision of a float `ty` that goes in a float register of its own
+/// while there are any: a float that [`passed_as`] leaves a float.
+pub(crate) fn whole_float(isa: Isa, ty: &CType) -> Option<Precision> {
+    if matches!(isa, Isa::Mips32 | Isa::RiscV32 | Isa::PowerPc) {
         ty.precision()
     } else {
         None
-    }
-}
-
-/// The single registers s0 to s15 a call passes floats in, one bit each,
-/// set while free. Doubles take the lowest free aligned pairs, floats the
-/// lowest free registers, which may be ones a double's alignment skipped;
-/// once one goes on the stack, every later one does too.
-#[derive(Clone, Copy)]
-struct Vfp(u16);
-
-impl Default for Vfp {
-    fn default() -> Self {
-        Self(u16::MAX)
-    }
-}
-
-impl Vfp {
-    /// The first single register of `count` free floats, or doubles when
-    /// `double` is set, in a row.
-    fn allocate(&mut self, count: u8, double: bool) -> Option<u8> {
-        let singles = u32::from(count) * if double { 2 } else { 1 };
-        let taken = u16::try_from((1u32 << singles) - 1).ok()?;
-        let first = (0..=16u32.checked_sub(singles)?)
-            .step_by(if double { 2 } else { 1 })
-            .find(|first| self.0 >> first & taken == taken);
-        match first {
-            Some(first) => {
-                self.0 &= !(taken << first);
-                Some(first as u8)
-            }
-            None => {
-                self.0 = 0;
-                None
-            }
-        }
     }
 }
 
@@ -917,7 +646,7 @@ pub fn join(low: Expr, high: Expr) -> Expr {
 }
 
 pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> bool {
-    let image = &program.image;
+    let image = program.image();
     let Some(target) = target else { return false };
     if image.isa == Isa::Arm32
         && let Some(types) = function_types(program, target)
@@ -938,13 +667,13 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
         },
     };
     let abi = super::soft_float::float_abi_at(image, target);
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         kind,
         convention,
         args,
         floats_named,
         ..
-    } = stmt
+    }) = &mut stmt.kind
     else {
         return false;
     };
@@ -958,7 +687,7 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
         && args.iter().flatten().any(
             |arg| matches!(arg, Expr::Reg { index, .. } if !convention.arguments().contains(index)),
         );
-    let values = call_locations(image, Some(target), *convention, abi, &params)
+    let values = call_locations(program, Some(target), *convention, abi, &params)
         .filter(|_| !local)
         .and_then(|locations| {
             locations
@@ -987,13 +716,13 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
 /// that nothing declares. Of a function defined here that would be no
 /// evidence: a caller may know that it leaves the second register alone.
 fn undeclared_wide_result(program: &Program, target: u64) -> bool {
-    let image = &program.image;
+    let image = program.image();
     let defined = image
         .functions
         .get(&target)
-        .is_some_and(|function| !function.sources.contains(&NameSource::Plt));
+        .is_some_and(|function| !function.is_import_stub());
     if defined
-        || !super::convention_of(image, target).splits_wide_arguments()
+        || !super::convention_of(program, target).splits_wide_arguments()
         || vlk_loader::loader::dwarf::function_types(image, target).is_some()
     {
         return false;
@@ -1017,20 +746,20 @@ fn composite_call(
     stmt: &mut Stmt,
 ) -> bool {
     let abi = super::soft_float::declared_float_abi(image, target, types.variadic);
-    let Ok((placed, hidden)) = crate::analysis::abi::aapcs32_arguments(types, abi) else {
+    let Some((placed, hidden)) = crate::analysis::abi::arm32_arguments(types, abi) else {
         return false;
     };
-    let Ok(signature) = crate::analysis::abi::aapcs32_declaration(types, abi).abi else {
+    let Ok(signature) = crate::analysis::abi::declared_with(types, abi).abi else {
         return false;
     };
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         kind,
         convention,
         args,
         outputs,
         clobbers,
         ..
-    } = stmt
+    }) = &mut stmt.kind
     else {
         return false;
     };
@@ -1110,11 +839,6 @@ fn composite_call(
     false
 }
 
-/// The arguments of a call, under a convention that splits 64-bit values
-/// into words, of a variadic function that names `named` and is passed
-/// `unnamed` after them: a value of 8 bytes from its pair of words, as the
-/// convention aligns them past the named ones, and a floating-point one
-/// among them as its bits.
 /// The types the values of `unnamed` conversions are passed as: pointers
 /// and a `long double` wider than a double as they are, other values as
 /// integers of their bytes.
@@ -1142,9 +866,9 @@ pub(crate) fn format_types(
     stmt: &vlk_ir::ir::Stmt,
     held: impl Fn(u16) -> Option<u64>,
 ) -> Option<(Vec<CType>, CType)> {
-    let vlk_ir::ir::Stmt::Call {
+    let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
         target, convention, ..
-    } = stmt
+    }) = &stmt.kind
     else {
         return None;
     };
@@ -1178,89 +902,6 @@ pub(crate) fn format_types(
     Some((params, prototype.ret.clone()))
 }
 
-pub(crate) fn variadic_arguments(
-    image: &Image,
-    kind: vlk_types::types::CallKind,
-    convention: vlk_types::types::Convention,
-    named: &[CType],
-    unnamed: &[vlk_prototypes::prototypes::Conversion],
-) -> Option<Vec<Expr>> {
-    if !convention.splits_wide_arguments() {
-        return None;
-    }
-    let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
-    // A double takes the next float register apart from the others. Past
-    // them it is on the stack among the words there, which is not placed.
-    let mut floats = convention.float_arguments().iter();
-    let mut in_floats = vec![None; named.len() + unnamed.len()];
-    if !convention.unnamed_floats_take_integer_places() {
-        for (value, conversion) in in_floats[named.len()..].iter_mut().zip(unnamed) {
-            if conversion.floating() {
-                if conversion.width.bytes(model) > 8 {
-                    return None;
-                }
-                *value = Some(Expr::reg(*floats.next()?, 64));
-            }
-        }
-    }
-    let unnamed: Vec<_> = in_floats[named.len()..]
-        .iter()
-        .zip(unnamed)
-        .filter(|(value, _)| value.is_none())
-        .map(|(_, conversion)| conversion.clone())
-        .collect();
-    let params: Vec<CType> = named
-        .iter()
-        .cloned()
-        .chain(passed_conversions(image, &unnamed))
-        .collect();
-    // A `long double` wider than a double is passed in the words of its
-    // bytes, aligned as the target aligns it.
-    let long_double = Composite {
-        size: u64::from(model.long_double),
-        alignment: if model.long_double == 16 { 16 } else { 4 },
-        homogeneous: None,
-    };
-    let arguments: Vec<_> = params
-        .iter()
-        .enumerate()
-        .map(|(index, ty)| match index.checked_sub(named.len()) {
-            Some(unnamed_index) if unnamed[unnamed_index].width.bytes(model) > 8 => {
-                Argument::Composite(long_double)
-            }
-            _ => Argument::Scalar(ty),
-        })
-        .collect();
-    let placed = allocate(
-        image.isa,
-        convention,
-        vlk_base::target::FloatAbi::Soft,
-        &arguments,
-        false,
-        named.len(),
-    )?;
-    let mut placed = placed.into_iter().map(|placed| match placed {
-        Placed::Scalar(location, pair) => location_value(image, kind, convention, location, pair),
-        Placed::Composite(pieces) => {
-            let words = pieces
-                .iter()
-                .map(|piece| match piece.at {
-                    Word::Stack(offset) => Some(stack_word(
-                        image.isa,
-                        kind.stack_offset(image.isa, convention, offset)?,
-                    )),
-                    Word::Core(_) | Word::Single(_) | Word::Double(_) => None,
-                })
-                .collect::<Option<Vec<_>>>()?;
-            super::calls::long_double(image.isa, words)
-        }
-    });
-    in_floats
-        .into_iter()
-        .map(|value| value.or_else(|| placed.next().flatten()))
-        .collect()
-}
-
 /// The value of an argument at `location`, both words of it where `pair`
 /// is set.
 fn location_value(
@@ -1289,8 +930,15 @@ fn location_value(
             join(Expr::reg(register, 32), stack_word(image.isa, offset))
         }
         Location::Float(first) => float_argument(first, pair),
-        Location::Leading(register) if pair => Expr::reg(register, 64),
-        Location::Leading(register) => super::arm32::low(Expr::reg(register, 64)),
+        Location::Whole(register) if pair => Expr::reg(register, 64),
+        Location::Whole(register) if convention == Convention::PowerPc => Expr::apply(
+            vlk_ir::ir::Operation::FloatConvert {
+                from: Precision::Double,
+                to: Precision::Single,
+            },
+            vec![Expr::reg(register, 64)],
+        ),
+        Location::Whole(register) => super::arm32::low(Expr::reg(register, 64)),
         Location::Stack(offset) => {
             let offset = kind.stack_offset(image.isa, convention, offset)?;
             if pair {
@@ -1310,13 +958,18 @@ fn location_value(
 
 /// The value a result piece of `bytes` in `register` reads as at a return:
 /// under the ARM standard a float in a single register is half of its
-/// double register, and a word of a core register its low 32 bits.
+/// double register, and a word of a core register its low 32 bits. A
+/// PowerPC register holds a float as a double.
 pub(crate) fn result_register(
-    profile: vlk_types::types::AbiProfile,
+    profile: vlk_types::types::Convention,
     register: u16,
     bytes: u64,
 ) -> Expr {
-    if profile != vlk_types::types::AbiProfile::Aapcs32 {
+    use vlk_types::types::Convention;
+    if profile == Convention::Elfv2 && bytes == 4 && register >= vlk_arch::arch::powerpc::F0 {
+        return super::powerpc::to_single(Expr::reg(register, 64));
+    }
+    if profile != Convention::Aapcs32 {
         return Expr::reg(register, 64);
     }
     match register.checked_sub(SINGLE_PARAMETER_BASE) {
@@ -1343,9 +996,9 @@ fn float_argument(first: u8, double: bool) -> Expr {
 /// low half, the rest of which the call may leave any value: the call leaves
 /// that and no core register's result.
 fn float_result(stmt: &mut Stmt, precision: Precision) {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         outputs, clobbers, ..
-    } = stmt
+    }) = &mut stmt.kind
     else {
         return;
     };
@@ -1366,14 +1019,12 @@ fn float_result(stmt: &mut Stmt, precision: Precision) {
 /// The precision of an argument of type `ty` that a call passes as the bits
 /// of a float: in integer registers where the convention passes no float in
 /// float registers, or in ARM's or o32's float registers.
-pub(crate) fn argument_bits(
-    isa: Isa,
-    abi: vlk_base::target::FloatAbi,
-    ty: &CType,
-) -> Option<Precision> {
+pub(crate) fn argument_bits(isa: Isa, abi: FloatAbi, ty: &CType) -> Option<Precision> {
     let passed = argument_as(isa, abi, ty);
     ty.precision().filter(|_| {
-        passed != *ty || float_register(isa, &passed).is_some() || o32_float(isa, &passed).is_some()
+        passed != *ty
+            || float_register(isa, &passed).is_some()
+            || whole_float(isa, &passed).is_some()
     })
 }
 
@@ -1390,9 +1041,9 @@ pub(crate) fn stack_word(isa: Isa, offset: i64) -> Expr {
 }
 
 fn logical_result(stmt: &mut Stmt, width: u8) {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         outputs, clobbers, ..
-    } = stmt
+    }) = &mut stmt.kind
     else {
         return;
     };
@@ -1431,22 +1082,20 @@ pub(super) fn word_remainder(image: &Image, target: Option<u64>, stmt: &mut Stmt
 
 pub(super) fn split_word_result() -> [Stmt; 2] {
     [
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: 0,
                 width: 64,
             },
-            value: super::arm32::low(Expr::reg(TEMPORARIES[3], 64)),
-            at: None,
-        },
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+            super::arm32::low(Expr::reg(TEMPORARIES[3], 64)),
+        ),
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: 1,
                 width: 64,
             },
-            value: super::arm32::low(Expr::reg(TEMPORARIES[2], 64)),
-            at: None,
-        },
+            super::arm32::low(Expr::reg(TEMPORARIES[2], 64)),
+        ),
     ]
 }
 
@@ -1457,11 +1106,7 @@ pub(super) fn split_result(isa: Isa, high_first: bool) -> [Stmt; 2] {
 /// The doubleword in `value` written to the `(low, high)` register pair.
 fn split_pair(value: u16, (low, high): (u16, u16)) -> [Stmt; 2] {
     let value = || Expr::reg(value, 64);
-    let assign = |index, value| Stmt::Assign {
-        dest: vlk_ir::ir::RegRef { index, width: 64 },
-        value,
-        at: None,
-    };
+    let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
     [
         assign(high, Expr::bin(BinOp::Shr, value(), Expr::constant(32))),
         assign(low, super::arm32::low(value())),
@@ -1483,9 +1128,9 @@ pub(super) fn remainder_arguments(
     ) {
         return None;
     }
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         args: Some(args), ..
-    } = stmt
+    }) = &mut stmt.kind
     else {
         return None;
     };
@@ -1493,33 +1138,31 @@ pub(super) fn remainder_arguments(
         return None;
     };
     let captures = [
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: TEMPORARIES[0],
                 width: 64,
             },
-            value: std::mem::replace(left, Expr::reg(TEMPORARIES[0], 64)),
-            at: None,
-        },
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+            std::mem::replace(left, Expr::reg(TEMPORARIES[0], 64)),
+        ),
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: TEMPORARIES[1],
                 width: 64,
             },
-            value: std::mem::replace(right, Expr::reg(TEMPORARIES[1], 64)),
-            at: None,
-        },
+            std::mem::replace(right, Expr::reg(TEMPORARIES[1], 64)),
+        ),
     ];
     Some(captures)
 }
 
 pub(super) fn remainder_value() -> Stmt {
-    Stmt::Assign {
-        dest: vlk_ir::ir::RegRef {
+    Stmt::assign(
+        vlk_ir::ir::RegRef {
             index: TEMPORARIES[2],
             width: 64,
         },
-        value: Expr::bin(
+        Expr::bin(
             BinOp::Sub,
             Expr::reg(TEMPORARIES[0], 64),
             Expr::bin(
@@ -1528,8 +1171,7 @@ pub(super) fn remainder_value() -> Stmt {
                 Expr::reg(TEMPORARIES[1], 64),
             ),
         ),
-        at: None,
-    }
+    )
 }
 
 /// The remainder `__aeabi_ldivmod` returns in r2 and r3, the pair after
@@ -1542,16 +1184,15 @@ pub(super) fn split_remainder(high_first: bool) -> [Stmt; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_base::target::Format;
 
-    fn named(isa: Isa, abi: vlk_base::target::FloatAbi, params: &[CType]) -> Vec<String> {
+    fn named(isa: Isa, abi: FloatAbi, params: &[CType]) -> Vec<String> {
         named_under(isa, Convention::of(isa, Format::Elf, false), abi, params)
     }
 
     fn named_under(
         isa: Isa,
         convention: Convention,
-        abi: vlk_base::target::FloatAbi,
+        abi: FloatAbi,
         params: &[CType],
     ) -> Vec<String> {
         locations(isa, convention, abi, params, None)
@@ -1563,7 +1204,7 @@ mod tests {
                 Location::Split(register, offset) => format!("r{register}:sp+{offset}"),
                 Location::Float(first) if pair => format!("d{}", first / 2),
                 Location::Float(first) => format!("s{first}"),
-                Location::Leading(register) => format!("f{}", 2 * (register - 34)),
+                Location::Whole(register) => format!("f{}", 2 * (register - 34)),
             })
             .collect()
     }
@@ -1588,23 +1229,15 @@ mod tests {
     fn places(isa: Isa, words_before: usize) -> Vec<String> {
         let mut params = vec![CType::U32; words_before];
         params.extend([CType::U64, CType::U32]);
-        named(isa, vlk_base::target::FloatAbi::Double, &params).split_off(words_before)
+        named(isa, FloatAbi::Double, &params).split_off(words_before)
     }
 
     fn arm(params: &str) -> Vec<String> {
-        named(
-            Isa::Arm32,
-            vlk_base::target::FloatAbi::Double,
-            &types(params),
-        )
+        named(Isa::Arm32, FloatAbi::Double, &types(params))
     }
 
     fn o32(params: &str) -> Vec<String> {
-        named(
-            Isa::Mips32,
-            vlk_base::target::FloatAbi::Double,
-            &types(params),
-        )
+        named(Isa::Mips32, FloatAbi::Double, &types(params))
     }
 
     fn types(params: &str) -> Vec<CType> {
@@ -1687,26 +1320,57 @@ mod tests {
             CType::Named("float".to_owned()),
         ];
         assert_eq!(
-            named(Isa::Arm32, vlk_base::target::FloatAbi::Soft, &params),
+            named(Isa::Arm32, FloatAbi::Soft, &params),
             ["r0", "r2", "sp+0"]
         );
     }
 
-    fn composite(size: u64, alignment: u64, homogeneous: Option<(Precision, u8)>) -> Composite {
-        Composite {
+    fn composite(
+        size: u64,
+        alignment: u64,
+        homogeneous: Option<(Precision, u8)>,
+    ) -> vlk_types::types::abi::TypeLayout {
+        use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
+        let scalar = |size, kind| TypeLayout {
             size,
-            alignment,
-            homogeneous,
+            alignment: Some(size),
+            kind,
+            trivial: true,
+        };
+        let element = match homogeneous {
+            Some((precision, count)) => {
+                scalar(size / u64::from(count), LayoutKind::Float(precision))
+            }
+            None => scalar(alignment, LayoutKind::Integer),
+        };
+        TypeLayout {
+            size,
+            alignment: Some(alignment),
+            kind: LayoutKind::Struct(vec![LayoutField {
+                bit_offset: 0,
+                bit_size: None,
+                defined: true,
+                layout: TypeLayout {
+                    size,
+                    alignment: element.alignment,
+                    kind: LayoutKind::Array {
+                        count: size / element.size,
+                        element: Box::new(element),
+                    },
+                    trivial: true,
+                },
+            }]),
+            trivial: true,
         }
     }
 
     /// The places of each argument's words, joined; `w` is an integer word,
     /// `f` and `d` scalar floats and doubles, and `s` a composite.
     fn composites(
-        abi: vlk_base::target::FloatAbi,
+        abi: FloatAbi,
         hidden: bool,
         kinds: &str,
-        values: &[Composite],
+        values: &[vlk_types::types::abi::TypeLayout],
     ) -> Vec<String> {
         let float = CType::Named("float".to_owned());
         let double = CType::Named("double".to_owned());
@@ -1714,28 +1378,28 @@ mod tests {
         let arguments: Vec<_> = kinds
             .chars()
             .map(|kind| match kind {
-                'f' => Argument::Scalar(&float),
-                'd' => Argument::Scalar(&double),
-                's' => Argument::Composite(*values.next().expect("a composite")),
-                _ => Argument::Scalar(&CType::I32),
+                'f' => scalar_layout(&float, 4).unwrap(),
+                'd' => scalar_layout(&double, 4).unwrap(),
+                's' => values.next().expect("a composite").clone(),
+                _ => scalar_layout(&CType::I32, 4).unwrap(),
             })
             .collect();
+        let large = composite(8, 4, None);
         let word = |at: Word| match at {
             Word::Core(register) => format!("r{register}"),
             Word::Single(number) => format!("s{number}"),
             Word::Double(number) => format!("d{number}"),
             Word::Stack(offset) => format!("sp+{offset}"),
         };
-        allocate(
-            Isa::Arm32,
-            Convention::Aapcs32,
-            abi,
-            &arguments,
-            hidden,
-            arguments.len(),
-        )
+        Abi {
+            floats: abi,
+            ..Abi::new(Convention::Aapcs32, Format::Elf)
+        }
+        .place(&arguments, None, hidden.then_some(&large))
         .expect("arguments have places")
-        .into_iter()
+        .arguments
+        .iter()
+        .map(|value| Placed::of(Convention::Aapcs32, value).expect("words"))
         .map(|placed| match placed {
             Placed::Composite(pieces) => pieces
                 .iter()
@@ -1751,7 +1415,7 @@ mod tests {
                 Location::Split(register, offset) => format!("r{register},sp+{offset}"),
                 Location::Float(first) if pair => format!("d{}", first / 2),
                 Location::Float(first) => format!("s{first}"),
-                Location::Leading(_) => unreachable!("ARM has no such place"),
+                Location::Whole(_) => unreachable!("ARM has no such place"),
             },
         })
         .collect()
@@ -1762,24 +1426,30 @@ mod tests {
         use vlk_base::target::FloatAbi::{Double, Soft};
         for abi in [Soft, Double] {
             let pair = composite(8, 4, None);
-            assert_eq!(composites(abi, false, "si", &[pair]), ["r0,r1", "r2"]);
+            assert_eq!(
+                composites(abi, false, "si", &[pair.clone()]),
+                ["r0,r1", "r2"]
+            );
             // An argument aligned to eight starts at an even register.
             let wide = composite(16, 8, None);
             assert_eq!(
-                composites(abi, false, "is", &[wide]),
+                composites(abi, false, "is", &[wide.clone()]),
                 ["r0", "r2,r3,sp+0,sp+4"]
             );
             // The rest of a composite past r3 continues on the stack.
             let triple = composite(12, 4, None);
             assert_eq!(
-                composites(abi, false, "iiisi", &[triple]),
+                composites(abi, false, "iiisi", &[triple.clone()]),
                 ["r0", "r1", "r2", "r3,sp+0,sp+4", "sp+8"]
             );
             // The address of a result in memory takes r0.
-            assert_eq!(composites(abi, true, "s", &[triple]), ["r1,r2,r3"]);
+            assert_eq!(composites(abi, true, "s", &[triple.clone()]), ["r1,r2,r3"]);
             // Small composites take a word each, padding included.
             let three = composite(3, 1, None);
-            assert_eq!(composites(abi, false, "ss", &[three, three]), ["r0", "r1"]);
+            assert_eq!(
+                composites(abi, false, "ss", &[three.clone(), three.clone()]),
+                ["r0", "r1"]
+            );
         }
     }
 
@@ -1798,19 +1468,19 @@ mod tests {
         let v2 = composite(8, 4, Some((Precision::Single, 2)));
         let d3 = composite(24, 8, Some((Precision::Double, 3)));
         assert_eq!(
-            composites(Double, false, "ss", &[v2, d3]),
+            composites(Double, false, "ss", &[v2.clone(), d3.clone()]),
             ["s0,s1", "d1,d2,d3"]
         );
         // A float back-fills the single a double's alignment skipped; an
         // aggregate needs its registers in one run.
         assert_eq!(
-            composites(Double, false, "fdsf", &[v2]),
+            composites(Double, false, "fdsf", &[v2.clone()]),
             ["s0", "d1", "s4,s5", "s1"]
         );
         // One that does not fit goes on the stack, and so does every float
         // after it, though registers remain.
         assert_eq!(
-            composites(Double, false, "sssf", &[d3, d3, d3]),
+            composites(Double, false, "sssf", &[d3.clone(), d3.clone(), d3.clone()]),
             [
                 "d0,d1,d2",
                 "d3,d4,d5",
@@ -1819,14 +1489,25 @@ mod tests {
             ]
         );
         // Without float registers they are words like any other composite.
-        assert_eq!(composites(Soft, false, "fs", &[v2]), ["r0", "r1,r2"]);
+        assert_eq!(
+            composites(Soft, false, "fs", &[v2.clone()]),
+            ["r0", "r1,r2"]
+        );
     }
 
     #[test]
     fn composite_results_come_back_in_r0_vfp_registers_or_memory() {
         use vlk_base::target::FloatAbi::{Double, Soft};
-        let place = |abi, value: Composite| {
-            composite_result(abi, &value).map(|pieces| {
+        let place = |floats, value: vlk_types::types::abi::TypeLayout| {
+            let abi = Abi {
+                floats,
+                ..Abi::new(Convention::Aapcs32, Format::Elf)
+            };
+            let result = abi.place(&[], None, Some(&value)).unwrap().result?;
+            Placed::of(Convention::Aapcs32, &result).map(|placed| {
+                let Placed::Composite(pieces) = placed else {
+                    panic!("a scalar");
+                };
                 pieces
                     .iter()
                     .map(|piece| (piece.offset, piece.bytes, piece.at))
@@ -1842,7 +1523,7 @@ mod tests {
         }
         let v4 = composite(16, 4, Some((Precision::Single, 4)));
         assert_eq!(
-            place(Double, v4),
+            place(Double, v4.clone()),
             Some((0..4).map(|n| (n * 4, 4, Word::Single(n as u8))).collect())
         );
         assert_eq!(place(Soft, v4), None);
@@ -1856,7 +1537,7 @@ mod tests {
     /// Words fill ecx and edx, or ecx alone, before anything is on the stack.
     #[test]
     fn i386_registers_hold_words_and_a_pair_is_on_the_stack() {
-        let soft = vlk_base::target::FloatAbi::Soft;
+        let soft = FloatAbi::Soft;
         let (word, wide) = (CType::I32, CType::I64);
         let placed =
             |convention, params: &[CType]| named_under(Isa::I386, convention, soft, params);
@@ -1890,7 +1571,7 @@ mod tests {
     /// are on the stack too.
     #[test]
     fn a_local_i386_function_takes_words_and_pairs_in_three_registers() {
-        let soft = vlk_base::target::FloatAbi::Soft;
+        let soft = FloatAbi::Soft;
         let (word, wide) = (CType::I32, CType::I64);
         let placed = |params: &[CType]| named_under(Isa::I386, Convention::Regparm, soft, params);
         let params = [wide.clone(), word.clone(), word.clone()];

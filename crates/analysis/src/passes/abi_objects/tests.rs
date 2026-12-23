@@ -1,6 +1,7 @@
 use super::{Object, Source, prepare};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_types::types::Extension;
 
 fn object(source: Source) -> Object {
     Object {
@@ -9,15 +10,12 @@ fn object(source: Source) -> Object {
         source,
         output: false,
         defined_bits: vec![(0, 256)],
+        extension: None,
     }
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn at(index: u16, offset: i64) -> Expr {
@@ -40,10 +38,7 @@ fn indirect_addresses_use_the_copied_object_after_register_reuse() {
         vec![
             assign(alias, at(0, 8)),
             assign(0, Expr::Const(7)),
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Add, load(alias, 8), Expr::reg(0, 64)),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(BinOp::Add, load(alias, 8), Expr::reg(0, 64))),
         ],
     );
     ir.variable_registers.insert(alias, 0);
@@ -53,10 +48,10 @@ fn indirect_addresses_use_the_copied_object_after_register_reuse() {
         ir.blocks[0].stmts[0],
         assign(bindings[0].register, Expr::reg(0, 64))
     );
-    let Stmt::Ret {
+    let StmtKind::Ret {
         value: Expr::Bin { lhs, rhs, .. },
         ..
-    } = &ir.blocks[0].stmts[2]
+    } = &ir.blocks[0].stmts[2].kind
     else {
         panic!("{}", ir.render());
     };
@@ -73,16 +68,8 @@ fn stack_object_aliases_keep_entry_offsets_across_stack_adjustments() {
         vec![
             assign(alias, at(sp, 8)),
             assign(sp, at(sp, -16)),
-            Stmt::Store {
-                addr: at(sp, 0),
-                value: Expr::Const(9),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: load(alias, 24),
-                at: None,
-            },
+            Stmt::store(at(sp, 0), Expr::Const(9), 8),
+            Stmt::ret(load(alias, 24)),
         ],
     );
     let bindings = prepare(&mut ir, &[object(Source::Stack(8))]).unwrap();
@@ -91,11 +78,11 @@ fn stack_object_aliases_keep_entry_offsets_across_stack_adjustments() {
         ir.blocks[0].stmts[0],
         assign(bindings[0].register, at(sp, 8))
     );
-    let Stmt::Store { addr, .. } = &ir.blocks[0].stmts[2] else {
+    let StmtKind::Store { addr, .. } = &ir.blocks[0].stmts[2].kind else {
         panic!("{}", ir.render());
     };
     assert_eq!(addr, &Expr::reg(sp, 64));
-    let Stmt::Ret { value, .. } = &ir.blocks[0].stmts[3] else {
+    let StmtKind::Ret { value, .. } = &ir.blocks[0].stmts[3].kind else {
         panic!("{}", ir.render());
     };
     assert_eq!(value, &load(bindings[0].register, 24));
@@ -108,38 +95,19 @@ fn only_an_output_objects_unmodified_address_may_be_a_return_echo() {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            Stmt::Store {
-                addr: at(0, 0),
-                value: Expr::Const(1),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: at(0, 8),
-                value: Expr::Const(2),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: at(0, 16),
-                value: Expr::Const(3),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: at(0, 24),
-                value: Expr::Const(9),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+            Stmt::store(at(0, 0), Expr::Const(1), 8),
+            Stmt::store(at(0, 8), Expr::Const(2), 8),
+            Stmt::store(at(0, 16), Expr::Const(3), 8),
+            Stmt::store(at(0, 24), Expr::Const(9), 8),
+            Stmt::ret(Expr::reg(0, 64)),
         ],
     );
     let bindings = prepare(&mut ir, &[output]).unwrap();
-    let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+    let Some(Stmt {
+        kind: StmtKind::Ret { value, .. },
+        ..
+    }) = ir.blocks[0].stmts.last()
+    else {
         panic!("{}", ir.render());
     };
     assert_eq!(value, &Expr::reg(bindings[0].register, 64));
@@ -155,25 +123,14 @@ fn object_accesses_require_supported_scalar_widths() {
         for width in [1, 2, 3, 4, 5, 6, 7, 8, 9, 16] {
             let supported = matches!(width, 1 | 2 | 4 | 8);
             let cases = [
-                vec![Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(address.clone()),
-                        width,
-                        signed: false,
-                    },
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::Load {
+                    addr: Box::new(address.clone()),
+                    width,
+                    signed: false,
+                })],
                 vec![
-                    Stmt::Store {
-                        addr: address.clone(),
-                        value: Expr::Const(7),
-                        width,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::Const(0),
-                        at: None,
-                    },
+                    Stmt::store(address.clone(), Expr::Const(7), width),
+                    Stmt::ret(Expr::Const(0)),
                 ],
             ];
             for stmts in cases {
@@ -196,40 +153,28 @@ fn output_initialization_intersects_both_sides_of_a_diamond() {
         output.output = true;
         output.size = 8;
         output.defined_bits = vec![(0, 64)];
-        let store = Stmt::Store {
-            addr: Expr::reg(0, 64),
-            value: Expr::Const(7),
-            width: 8,
-            at: None,
-        };
+        let store = Stmt::store(Expr::reg(0, 64), Expr::Const(7), 8);
         let mut ir = FunctionIr::single_block(
             Isa::AArch64,
-            vec![Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::reg(1, 64),
-                rhs: Expr::Const(0),
-                target: 0x20,
+            vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Eq,
+                    lhs: Expr::reg(1, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                },
             }],
         );
         let mut second = Vec::new();
         if second_written {
             second.push(store.clone());
         }
-        second.push(Stmt::Br {
-            target: Some(0x30),
-            at: None,
-        });
+        second.push(Stmt::branch(0x30));
         ir.blocks.extend([
             Block {
                 start: 0x10,
-                stmts: vec![
-                    store,
-                    Stmt::Br {
-                        target: Some(0x30),
-                        at: None,
-                    },
-                ],
+                stmts: vec![store, Stmt::branch(0x30)],
             },
             Block {
                 start: 0x20,
@@ -237,10 +182,7 @@ fn output_initialization_intersects_both_sides_of_a_diamond() {
             },
             Block {
                 start: 0x30,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::reg(0, 64),
-                    at: None,
-                }],
+                stmts: vec![Stmt::ret(Expr::reg(0, 64))],
             },
         ]);
         assert_eq!(prepare(&mut ir, &[output]).is_some(), second_written);
@@ -252,12 +194,7 @@ fn word(value: Expr) -> Expr {
 }
 
 fn store32(addr: Expr, value: Expr) -> Stmt {
-    Stmt::Store {
-        addr,
-        value,
-        width: 4,
-        at: None,
-    }
+    Stmt::store(addr, value, 4)
 }
 
 fn load32(addr: Expr) -> Expr {
@@ -269,20 +206,15 @@ fn load32(addr: Expr) -> Expr {
 }
 
 fn unknown_call() -> Stmt {
-    Stmt::Call {
+    Stmt {
         at: None,
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x100),
-        through: None,
-        convention: vlk_types::types::Convention::Aapcs32,
-        args: None,
-        floats_named: false,
-        outputs: Vec::new(),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x100),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs32,
+            )
+        }),
     }
 }
 
@@ -299,10 +231,7 @@ fn a_spilled_word_address_reloads_as_the_object() {
             assign(alias, word(at(sp, 0))),
             store32(at(sp, -8), Expr::reg(alias, 32)),
             assign(reloaded, load32(at(sp, -8))),
-            Stmt::Ret {
-                value: load32(at(reloaded, 4)),
-                at: None,
-            },
+            Stmt::ret(load32(at(reloaded, 4))),
         ],
     );
     let mut stack = object(Source::Stack(0));
@@ -313,11 +242,15 @@ fn a_spilled_word_address_reloads_as_the_object() {
         !ir.blocks[0]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Store { .. })),
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Store { .. })),
         "{}",
         ir.render()
     );
-    let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+    let Some(Stmt {
+        kind: StmtKind::Ret { value, .. },
+        ..
+    }) = ir.blocks[0].stmts.last()
+    else {
         panic!("{}", ir.render());
     };
     assert_eq!(value, &load32(at(bindings[0].register, 4)));
@@ -330,52 +263,44 @@ fn a_call_with_unknown_arguments_is_kept_when_no_register_holds_an_address() {
     let sp = vlk_arch::arch::stack_pointer(Isa::Arm32);
     let mut ir = FunctionIr::single_block(
         Isa::Arm32,
-        vec![
-            unknown_call(),
-            Stmt::Ret {
-                value: load32(at(sp, 4)),
-                at: None,
-            },
-        ],
+        vec![unknown_call(), Stmt::ret(load32(at(sp, 4)))],
     );
     let mut stack = object(Source::Stack(0));
     stack.size = 8;
     stack.defined_bits = vec![(0, 64)];
     let bindings = prepare(&mut ir, &[stack]).unwrap();
-    let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+    let Some(Stmt {
+        kind: StmtKind::Ret { value, .. },
+        ..
+    }) = ir.blocks[0].stmts.last()
+    else {
         panic!("{}", ir.render());
     };
     assert_eq!(value, &load32(at(bindings[0].register, 4)));
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { value, at: None }
+    Stmt::ret(value)
 }
 
 fn store(addr: Expr, value: u64) -> Stmt {
-    Stmt::Store {
-        addr,
-        value: Expr::Const(value),
-        width: 8,
-        at: None,
-    }
+    Stmt::store(addr, Expr::Const(value), 8)
 }
 
 fn diamond(left: Stmt, right: Stmt, join: Stmt) -> FunctionIr {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
-        vec![Stmt::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: Expr::reg(1, 64),
-            rhs: Expr::Const(0),
-            target: 0x20,
+        vec![Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: vlk_ir::ir::Cond::Eq,
+                lhs: Expr::reg(1, 64),
+                rhs: Expr::Const(0),
+                target: 0x20,
+            },
         }],
     );
-    let to_join = || Stmt::Br {
-        target: Some(0x30),
-        at: None,
-    };
+    let to_join = || Stmt::branch(0x30);
     ir.blocks.extend([
         Block {
             start: 0x10,
@@ -444,24 +369,18 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
         ),
         (
             "the address stored",
-            aarch64(vec![Stmt::Store {
-                addr: Expr::Const(0x1000),
-                value: Expr::reg(0, 64),
-                width: 8,
-                at: None,
-            }]),
+            aarch64(vec![Stmt::store(Expr::Const(0x1000), Expr::reg(0, 64), 8)]),
             vec![register()],
         ),
         (
             "half the address copied",
-            aarch64(vec![Stmt::Assign {
-                dest: RegRef {
+            aarch64(vec![Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 32,
                 },
-                value: Expr::reg(0, 32),
-                at: None,
-            }]),
+                Expr::reg(0, 32),
+            )]),
             vec![register()],
         ),
         (
@@ -558,8 +477,8 @@ fn a_narrow_address_wraps_where_the_original_did() {
     let addresses: Vec<_> = ir.blocks[0]
         .stmts
         .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::Store { addr, .. } => Some(addr.clone()),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Store { addr, .. } => Some(addr.clone()),
             _ => None,
         })
         .collect();
@@ -573,4 +492,45 @@ fn a_narrow_address_wraps_where_the_original_did() {
         "{}",
         ir.render()
     );
+}
+
+/// A caller extends a narrow value to the word it passes it in, at the end
+/// of the word on a big-endian target.
+#[test]
+fn a_narrow_stack_value_read_as_its_whole_word_is_read_and_extended() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::RiscV64);
+    for start in [8, 12] {
+        let narrow = |extension| Object {
+            size: 4,
+            defined_bits: vec![(0, 32)],
+            extension,
+            ..object(Source::Stack(start))
+        };
+        let function = || FunctionIr::single_block(Isa::RiscV64, vec![Stmt::ret(load(sp, 8))]);
+        assert!(prepare(&mut function(), &[narrow(None)]).is_none());
+        let mut ir = function();
+        let extension = Extension {
+            bits: 32,
+            width: 64,
+            signed: true,
+        };
+        let bindings = prepare(&mut ir, &[narrow(Some(extension))]).unwrap();
+        let Some(Stmt {
+            kind:
+                StmtKind::Ret {
+                    value:
+                        Expr::Load {
+                            addr,
+                            width: 4,
+                            signed: true,
+                        },
+                    ..
+                },
+            ..
+        }) = ir.blocks[0].stmts.last()
+        else {
+            panic!("{}", ir.render());
+        };
+        assert_eq!(addr.as_ref(), &Expr::reg(bindings[0].register, 64));
+    }
 }

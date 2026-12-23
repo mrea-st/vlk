@@ -28,7 +28,7 @@ fn passes_preserve_behavior() {
         .enumerate()
         .flat_map(|(index, image)| {
             image
-                .image
+                .image()
                 .functions
                 .values()
                 .map(move |function| (index, function))
@@ -160,12 +160,16 @@ fn indirect_jumps(
     function: &Function,
     lifted: &vlk_ir::ir::FunctionIr,
 ) -> Option<(vlk_ir::ir::FunctionIr, Vec<(u64, u64)>)> {
-    use vlk_ir::ir::Stmt;
-    if !lifted
-        .blocks
-        .iter()
-        .any(|block| matches!(block.stmts.last(), Some(Stmt::Switch { .. })))
-    {
+    use vlk_ir::ir::{Stmt, StmtKind};
+    if !lifted.blocks.iter().any(|block| {
+        matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Switch { .. },
+                ..
+            })
+        )
+    }) {
         return None;
     }
     let size = function.size.unwrap_or(super::UNKNOWN_SIZE);
@@ -181,24 +185,37 @@ fn indirect_jumps(
         .collect();
     let mut indirect = lifted.clone();
     for block in &mut indirect.blocks {
-        if !matches!(block.stmts.last(), Some(Stmt::Switch { .. })) {
+        if !matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Switch { .. },
+                ..
+            })
+        ) {
             continue;
         }
         let Some(original) = raw.iter().find(|other| other.start == block.start) else {
             return None;
         };
-        let Some(Stmt::BrIndirect { target, .. }) = original.stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::BrIndirect { target, .. },
+            ..
+        }) = original.stmts.last()
+        else {
             return None;
         };
         let mut stmts = original.stmts.clone();
-        *stmts.last_mut().expect("a jump") = Stmt::Switch {
-            index: target.clone(),
-            cases: targets
-                .iter()
-                .map(|start| (*start as i64, *start))
-                .collect(),
-            default: None,
+        *stmts.last_mut().expect("a jump") = Stmt {
             at: None,
+            kind: StmtKind::Switch {
+                index: target.clone(),
+                cases: targets
+                    .iter()
+                    .map(|start| (*start as i64, *start))
+                    .collect(),
+                default: None,
+                open: false,
+            },
         };
         block.stmts = stmts;
     }
@@ -231,7 +248,7 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
             return result;
         }
     }
-    let memory = initial_memory(&program.image);
+    let memory = initial_memory(program.image());
     // A switch a jump table became goes where the indirect jump went, with
     // the tables' bytes as the program holds them.
     let indirect = indirect_jumps(program, function, &before);
@@ -239,11 +256,11 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
         let mut seeded = memory.clone();
         for (start, length) in tables {
             for word in (0..length.div_ceil(8)).map(|word| start + word * 8) {
-                if let Some(bytes) = program.image.read_vaddr(word, 8) {
+                if let Some(bytes) = program.image().read_vaddr(word, 8) {
                     let bytes = bytes.try_into().expect("8 bytes");
                     seeded.push((
                         word,
-                        if program.image.byte_order() == Some(object::Endianness::Big) {
+                        if program.image().byte_order() == Some(object::Endianness::Big) {
                             u64::from_be_bytes(bytes)
                         } else {
                             u64::from_le_bytes(bytes)
@@ -253,8 +270,8 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
             }
         }
         for trial in 0..TRIALS {
-            let registers = registers(&program.image, trial);
-            let setup = setup(&program.image, trial, &registers, &seeded);
+            let registers = registers(program.image(), trial);
+            let setup = setup(program.image(), trial, &registers, &seeded);
             let jumped = eval::run(indirect, &setup);
             let switched = eval::run(&before, &setup);
             if !matches!(jumped, Outcome::Unknown(_))
@@ -279,8 +296,8 @@ fn check(fixture: &Path, program: &vlk_program::program::Program, function: &Fun
     let mut memory = memory;
     memory.extend(constant_reads(program, &before));
     for trial in 0..TRIALS {
-        let registers = registers(&program.image, trial);
-        let setup = setup(&program.image, trial, &registers, &memory);
+        let registers = registers(program.image(), trial);
+        let setup = setup(program.image(), trial, &registers, &memory);
         let old = eval::run(&before, &setup);
         let new = eval::run(&after, &setup);
         let shaped = eval::run(&structured, &setup);
@@ -336,7 +353,7 @@ fn constant_reads(
             loads(child, found);
         }
     }
-    let image = &program.image;
+    let image = program.image();
     if image.constant_sections.is_empty() && image.literal_sections.is_empty() {
         return Vec::new();
     }
@@ -417,7 +434,7 @@ fn explain_function() {
     let addr = vlk_base::addr::parse(&addr).expect("VLK_FUNCTION is an address");
     let program = open(&root.join("tests/fixtures").join(fixture));
     let function = program
-        .image
+        .image()
         .functions
         .get(&addr)
         .expect("a function at that address");
@@ -434,11 +451,11 @@ fn explain_function() {
         after.render(),
         structured.render()
     );
-    let mut memory = initial_memory(&program.image);
+    let mut memory = initial_memory(program.image());
     memory.extend(constant_reads(&program, &before));
     for trial in 0..TRIALS {
-        let registers = registers(&program.image, trial);
-        let setup = setup(&program.image, trial, &registers, &memory);
+        let registers = registers(program.image(), trial);
+        let setup = setup(program.image(), trial, &registers, &memory);
         let old = eval::run(&before, &setup);
         let new = eval::run(&after, &setup);
         println!("  structured {:x?}", eval::run(&structured, &setup));

@@ -1,7 +1,7 @@
 use super::{Phi, Ssa, build, explicit_reads, lower_with, named, rename_reads};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
-use vlk_ir::ir::{Expr, FunctionIr, Stmt, VALUE_BASE};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VALUE_BASE};
 
 #[derive(Clone, Copy)]
 enum UpdateScope {
@@ -68,9 +68,9 @@ fn congruence_classes(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope) ->
     }
     let mut addresses = FxHashSet::default();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Store { addr, .. } => note_address(addr, &mut addresses),
-            Stmt::Ret { value, .. } if ssa.ir.ret_type.is_pointer() => {
+        match &stmt.kind {
+            StmtKind::Store { addr, .. } => note_address(addr, &mut addresses),
+            StmtKind::Ret { value, .. } if ssa.ir.ret_type.is_pointer() => {
                 note_address(value, &mut addresses)
             }
             _ => {}
@@ -86,7 +86,7 @@ fn congruence_classes(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope) ->
     }
     let mut updates = Vec::new();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, value, .. } = stmt {
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             let defined = usize::from(dest.index - VALUE_BASE);
             let origin = ssa.origin[defined];
             let parameter = ssa.ir.params.iter().find(|param| param.index == origin);
@@ -187,7 +187,7 @@ fn vector_values(ssa: &Ssa) -> FxHashSet<u16> {
     let mut derived: Vec<(u16, FxHashSet<u16>)> = Vec::new();
     for block in &ssa.ir.blocks {
         for (position, stmt) in block.stmts.iter().enumerate() {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && half(dest.index)
             {
                 let mut lanes = false;
@@ -221,12 +221,16 @@ fn vector_values(ssa: &Ssa) -> FxHashSet<u16> {
                         .into_iter()
                         .flatten()
                         .find_map(|at| match block.stmts.get(at) {
-                            Some(Stmt::Assign {
-                                dest: other,
-                                value:
-                                    Expr::Load {
-                                        addr: other_addr,
-                                        width: 8,
+                            Some(Stmt {
+                                kind:
+                                    StmtKind::Assign {
+                                        dest: other,
+                                        value:
+                                            Expr::Load {
+                                                addr: other_addr,
+                                                width: 8,
+                                                ..
+                                            },
                                         ..
                                     },
                                 ..
@@ -322,6 +326,7 @@ fn lane_operands(
             | Operation::FloatNegate(_)
             | Operation::FloatAbs(_)
             | Operation::FloatMulAdd(_)
+            | Operation::FloatExtreme { .. }
             | Operation::FloatEqual(_)
             | Operation::FloatLess(_)
             | Operation::FloatLessEqual(_)
@@ -385,8 +390,8 @@ fn unnamed_reads(ssa: &Ssa, needed: &FxHashSet<u16>) -> (FxHashSet<u16>, Scratch
     for (&(block, position), reads) in &ssa.implicit_reads {
         let stmt = &ssa.ir.blocks[block].stmts[position];
         let preserved = stmt.preserved_output_sources();
-        let (floats, extra) = match stmt {
-            Stmt::Call { convention, .. } => {
+        let (floats, extra) = match &stmt.kind {
+            StmtKind::Call(Call { convention, .. }) => {
                 (convention.float_arguments(), convention.call_extra())
             }
             _ => (&[][..], &[][..]),
@@ -417,8 +422,8 @@ fn assigned_values(ssa: &Ssa) -> FxHashSet<u16> {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, .. } => Some(dest.index),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, .. } => Some(dest.index),
             _ => None,
         })
         .chain(ssa.phis.iter().flatten().map(|phi| phi.value))
@@ -464,12 +469,12 @@ pub fn split_render_variables(ir: &mut FunctionIr, registers: &[u16]) {
 
 fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
     // An unknown successor could read any register.
-    if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(
-            stmt,
-            Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
-        )
-    }) {
+    if ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
+    {
         return;
     }
     let Some(ssa) = build(ir) else {
@@ -556,10 +561,9 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
                 continue;
             }
             let stmts = &ssa.ir.blocks[block].stmts;
-            let Some(first) = stmts
-                .iter()
-                .position(|stmt| matches!(stmt, Stmt::Call { .. } | Stmt::Unsupported { .. }))
-            else {
+            let Some(first) = stmts.iter().position(|stmt| {
+                matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. })
+            }) else {
                 continue;
             };
             let defined: Vec<Vec<u16>> = (0..stmts.len())
@@ -629,7 +633,7 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
     }
     for (block, contents) in ssa.ir.blocks.iter().enumerate() {
         for (position, stmt) in contents.stmts.iter().enumerate() {
-            if let Stmt::Assign { dest, .. } = stmt {
+            if let StmtKind::Assign { dest, .. } = &stmt.kind {
                 note(dest.index, (block, position + 1, 0));
             }
             for (rank, output) in stmt.call_outputs().iter().enumerate() {
@@ -809,12 +813,19 @@ fn held_across_calls(
         let mut current = entry[index].expect("visited");
         let stmts = &ir.blocks[index].stmts;
         for (position, stmt) in stmts.iter().enumerate() {
-            match stmt {
-                Stmt::Assign { dest, .. } if held.contains(&dest.index) => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, .. } if held.contains(&dest.index) => {
                     current = Some(dest.index);
                 }
-                Stmt::Call { .. } if matches!(stmts.get(position + 1), Some(Stmt::Ret { .. })) => {}
-                Stmt::Call { .. } => {
+                StmtKind::Call(_)
+                    if matches!(
+                        stmts.get(position + 1),
+                        Some(Stmt {
+                            kind: StmtKind::Ret { .. },
+                            ..
+                        })
+                    ) => {}
+                StmtKind::Call(_) => {
                     seen = Some(merge(seen, current));
                 }
                 _ => {}

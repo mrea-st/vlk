@@ -287,19 +287,19 @@ fn summaries_round_trip_full_register_masks_and_lazy_navigation_and_structures()
     let navigation = serde_json::to_value(binary.navigation(None).unwrap()).unwrap();
     let address = binary.find("tail_one").unwrap().addr;
     let structures = serde_json::to_value(binary.sharing(None).unwrap().as_ref()).unwrap();
-    binary.program.summaries.write().unwrap().insert(
+    binary.program.facts().summaries.insert(
         address,
-        Summary {
+        crate::program::Summary {
             inputs: Some(crate::types::Registers::from_low(u128::MAX)),
             clobbers: Some(crate::types::Registers::from_low(u128::MAX)),
-            ..Summary::default()
+            ..crate::program::Summary::default()
         },
     );
     drop(binary);
     let mut cache = context(&binary_path, &options, &signatures, None);
-    let saved = cache.read().expect("saved analysis is accepted");
+    let (_, facts) = cache.read().expect("saved analysis is accepted");
     assert_eq!(
-        saved.summaries[&address].inputs,
+        facts.summaries.get(address).unwrap().inputs,
         Some(crate::types::Registers::from_low(u128::MAX))
     );
     assert!(cache.navigation.is_some());
@@ -338,9 +338,8 @@ fn what_callers_show_is_kept_for_the_next_open() {
     let address = binary.find("tail_one").unwrap().addr;
     binary
         .program
+        .facts()
         .further_results
-        .lock()
-        .unwrap()
         .extend([((address, 2), 1), ((address, 0), 3)]);
     let call = crate::program::Undecided {
         known: 1,
@@ -348,27 +347,34 @@ fn what_callers_show_is_kept_for_the_next_open() {
     };
     let mut arguments = crate::program::ImportArguments::default();
     arguments.undecided.insert(address, call.clone());
-    assert!(binary.program.import_arguments.set(arguments).is_ok());
+    assert!(
+        binary
+            .program
+            .facts()
+            .import_arguments
+            .set(arguments)
+            .is_ok()
+    );
     let mut calls = crate::program::pairs32::CallEvidence {
         high_result: true,
         ..Default::default()
     };
     calls.sources[3].push(address);
     calls.floats.passed.push((address, 5));
-    binary.program.word_pairs.callers.lock().unwrap().extend([
+    binary.program.facts().word_pairs.callers.extend([
         (address, Some(std::sync::Arc::new(calls))),
         (address + 1, None),
     ]);
     drop(binary);
     let binary = Binary::open_input(&binary_path, None, &options).unwrap();
-    let kept = binary.program.further_results.lock().unwrap();
-    assert_eq!(kept.get(&(address, 2)), Some(&1));
-    assert_eq!(kept.get(&(address, 0)), Some(&3));
-    let arguments = binary.program.import_arguments.get().unwrap();
+    let kept = &binary.program.facts().further_results;
+    assert_eq!(kept.get((address, 2)), Some(1));
+    assert_eq!(kept.get((address, 0)), Some(3));
+    let arguments = binary.program.facts().import_arguments.get().unwrap();
     assert_eq!(arguments.undecided.get(&address), Some(&call));
-    let calls = binary.program.word_pairs.callers.lock().unwrap();
-    assert!(matches!(calls.get(&(address + 1)), Some(None)));
-    let calls = calls[&address].as_ref().unwrap();
+    let calls = &binary.program.facts().word_pairs.callers;
+    assert!(matches!(calls.get(address + 1), Some(None)));
+    let calls = calls.get(address).unwrap().unwrap();
     assert!(calls.high_result);
     assert_eq!(calls.sources[3], [address]);
     assert_eq!(calls.floats.passed, [(address, 5)]);
@@ -414,11 +420,9 @@ fn what_the_calls_of_an_undeclared_function_show_is_found_once() {
     drop(binary);
 
     let mut binary = open();
-    let shown = binary.program.import_arguments.get().unwrap();
+    let shown = binary.program.facts().import_arguments.get().unwrap();
     assert_eq!(shown.shown[&import].further_from, 3);
-    let callers = binary.program.word_pairs.callers.lock().unwrap();
-    assert!(callers.contains_key(&import));
-    drop(callers);
+    assert!(binary.program.facts().word_pairs.callers.contains(import));
     assert_eq!(print(&mut binary), first);
     drop(binary);
 
@@ -432,8 +436,16 @@ fn what_the_calls_of_an_undeclared_function_show_is_found_once() {
     });
     fs::write(crate::project::path(&object), project.to_string()).unwrap();
     let mut binary = open();
-    assert!(binary.program.import_arguments.get().is_none());
-    assert!(binary.program.word_pairs.callers.lock().unwrap().is_empty());
+    assert!(binary.program.facts().import_arguments.get().is_none());
+    assert!(
+        binary
+            .program
+            .facts()
+            .word_pairs
+            .callers
+            .entries()
+            .is_empty()
+    );
     assert!(print(&mut binary).contains("renamed("));
     fs::remove_file(crate::project::path(&object)).unwrap();
 }

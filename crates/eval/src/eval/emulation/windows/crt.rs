@@ -16,7 +16,7 @@ impl Runner<'_> {
         let index = stream - 1;
         let mode = self.windows_state().crt_buffering[index].unwrap_or_else(|| {
             if stream == 1 {
-                crate::eval::stdio::default_buffering_mode(self.program.image.format)
+                crate::eval::stdio::default_buffering_mode(self.program.image().format)
             } else {
                 0
             }
@@ -45,9 +45,7 @@ impl Runner<'_> {
             let pending: Vec<u8> = self.windows_state_mut().crt_output[index]
                 .drain(..flush_length)
                 .collect();
-            if let Err(error) = self.emit(stream, &pending) {
-                return Err(error);
-            }
+            self.emit(stream, &pending)?;
         }
         Ok(())
     }
@@ -63,9 +61,7 @@ impl Runner<'_> {
         };
         for stream in indices {
             let pending = std::mem::take(&mut self.windows_state_mut().crt_output[stream - 1]);
-            if let Err(error) = self.emit(stream, &pending) {
-                return Err(error);
-            }
+            self.emit(stream, &pending)?;
         }
         Ok(())
     }
@@ -75,17 +71,14 @@ impl Runner<'_> {
         token: u64,
         mode: u32,
     ) -> Option<bool> {
-        let Some(index) = self
+        let index = self
             .streams
             .iter()
-            .position(|&stream| stream != 0 && stream == token)
-        else {
-            return None;
-        };
+            .position(|&stream| stream != 0 && stream == token)?;
         if !matches!(index, 1 | 2) {
             return Some(false);
         }
-        if !crate::eval::stdio::valid_buffering_mode(mode, self.program.image.format) {
+        if !crate::eval::stdio::valid_buffering_mode(mode, self.program.image().format) {
             return Some(false);
         }
         self.windows_state_mut().crt_buffering[index - 1] = Some(mode);
@@ -108,7 +101,7 @@ impl Runner<'_> {
             }
             if !self
                 .program
-                .image
+                .image()
                 .section_at(callback)
                 .is_some_and(|section| section.executable)
             {
@@ -176,9 +169,7 @@ impl Runner<'_> {
         {
             return Ok(());
         }
-        if let Err(error) = self.windows_flush_crt(0) {
-            return Err(error);
-        }
+        self.windows_flush_crt(0)?;
         let tokens: Vec<u64> = self.files.streams.keys().copied().collect();
         for token in tokens {
             if self.windows_state().file_handles.contains_key(&token) {
@@ -203,12 +194,8 @@ impl Runner<'_> {
             ));
         }
         self.windows_state_mut().detaching = true;
-        if let Err(stop) = self.windows_close_crt() {
-            return Err(stop);
-        }
-        if let Err(stop) = self.windows_callbacks(TlsReason::ProcessDetach) {
-            return Err(stop);
-        }
+        self.windows_close_crt()?;
+        self.windows_callbacks(TlsReason::ProcessDetach)?;
         self.assign_fact(
             RegRef {
                 index: vlk_arch::arch::RETURN,

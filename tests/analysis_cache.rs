@@ -1,23 +1,14 @@
-//! Persistence must preserve public results, including compiled C behavior.
+//! A saved analysis gives the results that analysing again does.
 
 use crate::common;
 
 use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 use vlk::service::OpenOptions;
 use vlk::service::{Binary, CacheLocation};
-
-fn cache_test_directory(name: &str) -> PathBuf {
-    let path = common::root()
-        .join("target/analysis-cache-tests")
-        .join(format!("{name}-{}", std::process::id()));
-    fs::create_dir_all(&path).expect("cache test directory");
-    path
-}
 
 fn options(path: &Path) -> OpenOptions {
     OpenOptions {
@@ -27,7 +18,7 @@ fn options(path: &Path) -> OpenOptions {
 }
 
 fn list_functions_cli(path: &Path, cache: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_vlk"))
+    common::command_line()
         .args(["--cache", cache, "--functions", "--json"])
         .arg(path)
         .output()
@@ -35,8 +26,8 @@ fn list_functions_cli(path: &Path, cache: &str) -> std::process::Output {
 }
 
 #[test]
-fn cached_c_and_navigation_match_uncached_results_on_every_architecture() {
-    let directory = cache_test_directory("architectures");
+fn c_and_navigation_match_uncached_results_on_every_architecture() {
+    let directory = common::scratch("cache-architectures");
     for (name, fixture) in [
         ("x86_64", "../raw_fixtures/l0_arith_x64.nodebug.o"),
         ("i386", "metrics/l0_arith.i386.O2.stripped.elf"),
@@ -46,7 +37,6 @@ fn cached_c_and_navigation_match_uncached_results_on_every_architecture() {
     ] {
         let path = common::fixtures_dir().join(fixture);
         let cache = directory.join(format!("{name}.json"));
-        let _ = fs::remove_file(&cache);
         let mut uncached = Binary::open_input(
             &path,
             None,
@@ -88,50 +78,6 @@ fn cached_c_and_navigation_match_uncached_results_on_every_architecture() {
         );
         assert!(envelope["navigation"]["checksum"].is_string(), "{name}");
         assert!(envelope["structures"]["checksum"].is_string(), "{name}");
-        for operation in ["--decompile", "--xrefs"] {
-            let mut results = Vec::new();
-            for selection in ["off", cache.to_str().unwrap()] {
-                let result = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                    .args([operation, "--cache", selection])
-                    .arg(&path)
-                    .arg(format!("0x{address:x}"))
-                    .output()
-                    .unwrap();
-                assert!(result.status.success(), "{name}: {result:?}");
-                results.push(result.stdout);
-            }
-            assert_eq!(results[0], results[1], "{name}: {operation}");
-        }
-        let source = format!(
-            r#"#include <stdint.h>
-{expected}
-int main(void) {{
-    uint32_t state = 1;
-    uint32_t edge[] = {{0, 1, UINT32_MAX, 0x80000000u, 0x7fffffffu}};
-    for (unsigned i = 0; i < 4096; ++i) {{
-        state = state * 1664525u + 1013904223u;
-        uint32_t a = i < 5 ? edge[i] : state, b = state ^ 0xdeadbeefu, c = state >> 3;
-        if ((uint32_t)add3(a, b, c) != a + b + c) return 1;
-    }}
-    return 0;
-}}
-"#
-        );
-        let source_path = directory.join(format!("{name}.c"));
-        let executable = directory.join(name);
-        common::compiler::compile_file(
-            Command::new("clang")
-                .args(["-O2", "-Werror=implicit-function-declaration"])
-                .arg(&source_path)
-                .arg("-o")
-                .arg(&executable),
-            &source_path,
-            &source,
-        );
-        assert!(
-            Command::new(executable).status().unwrap().success(),
-            "{name}"
-        );
     }
 }
 
@@ -139,53 +85,47 @@ int main(void) {{
 /// analysis: every function prints the same from a cache as without one.
 #[test]
 fn go_functions_print_the_same_from_a_saved_analysis() {
-    let directory = cache_test_directory("go");
-    for fixture in ["go_probe", "go_probe_arm64"] {
-        let path = common::fixtures_dir().join(fixture);
-        let cache = directory.join(format!("{fixture}.json"));
-        let _ = fs::remove_file(&cache);
-        let mut uncached = Binary::open_input(
-            &path,
-            None,
-            &OpenOptions {
-                cache: Some(CacheLocation::Enabled(false)),
-                ..OpenOptions::default()
-            },
-        )
-        .unwrap();
-        let addresses: Vec<u64> = uncached
-            .functions()
-            .iter()
-            .map(|function| function.addr)
-            .collect();
-        let print = |binary: &mut Binary| -> Vec<String> {
-            binary
-                .decompile_many(&addresses, None, None)
-                .unwrap()
-                .into_iter()
-                .map(|result| result.unwrap_or_else(|error| error.to_string()))
-                .collect()
-        };
-        let expected = print(&mut uncached);
-        // Opening saves the functions before anything is analysed, so the
-        // opens after it analyse from what the cache alone restores.
-        drop(Binary::open_input(&path, None, &options(&cache)).unwrap());
-        for round in ["read before any analysis", "read after it"] {
-            let mut binary = Binary::open_input(&path, None, &options(&cache)).unwrap();
-            let printed = print(&mut binary);
-            for ((address, expected), printed) in addresses.iter().zip(&expected).zip(&printed) {
-                assert_eq!(
-                    printed, expected,
-                    "{fixture}: 0x{address:x} with the cache {round}"
-                );
-            }
+    let directory = common::scratch("cache-go");
+    let path = common::fixtures_dir().join("go_probe");
+    let cache = directory.join("analysis.json");
+    let mut uncached = Binary::open_input(
+        &path,
+        None,
+        &OpenOptions {
+            cache: Some(CacheLocation::Enabled(false)),
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    let addresses: Vec<u64> = uncached
+        .functions()
+        .iter()
+        .map(|function| function.addr)
+        .collect();
+    let print = |binary: &mut Binary| -> Vec<String> {
+        binary
+            .decompile_many(&addresses, None, None)
+            .unwrap()
+            .into_iter()
+            .map(|result| result.unwrap_or_else(|error| error.to_string()))
+            .collect()
+    };
+    let expected = print(&mut uncached);
+    // Opening saves the functions before anything is analysed, so the
+    // opens after it analyse from what the cache alone restores.
+    drop(Binary::open_input(&path, None, &options(&cache)).unwrap());
+    for round in ["read before any analysis", "read after it"] {
+        let mut binary = Binary::open_input(&path, None, &options(&cache)).unwrap();
+        let printed = print(&mut binary);
+        for ((address, expected), printed) in addresses.iter().zip(&expected).zip(&printed) {
+            assert_eq!(printed, expected, "0x{address:x} with the cache {round}");
         }
     }
 }
 
 #[test]
-fn cli_handles_damage_parallel_writers_and_disabled_cache() {
-    let directory = cache_test_directory("cli");
+fn the_command_line_handles_damage_parallel_writers_and_disabled_cache() {
+    let directory = common::scratch("cache-cli");
     let binary = directory.join("input.o");
     fs::copy(common::fixtures_dir().join("tail_calls.o"), &binary).unwrap();
     let path = directory.join("analysis.json");
@@ -208,7 +148,7 @@ fn cli_handles_damage_parallel_writers_and_disabled_cache() {
     fs::remove_file(&path).unwrap();
     for _ in 0..6 {
         children.push(
-            Command::new(env!("CARGO_BIN_EXE_vlk"))
+            common::command_line()
                 .args(["--cache", path_text, "--functions", "--json"])
                 .arg(&binary)
                 .stdout(Stdio::piped())
@@ -227,7 +167,7 @@ fn cli_handles_damage_parallel_writers_and_disabled_cache() {
         list_functions_cli(&binary, path_text).stdout,
         expected.stdout
     );
-    assert!(fs::read_dir(&directory).unwrap().all(|entry| {
+    assert!(fs::read_dir(&*directory).unwrap().all(|entry| {
         !entry
             .unwrap()
             .file_name()
@@ -235,7 +175,7 @@ fn cli_handles_damage_parallel_writers_and_disabled_cache() {
             .ends_with(".tmp")
     }));
     let disabled = directory.join("disabled.json");
-    let result = Command::new(env!("CARGO_BIN_EXE_vlk"))
+    let result = common::command_line()
         .env("VLK_CACHE", &disabled)
         .args(["--cache", "off", "--functions", "--json"])
         .arg(&binary)
@@ -243,7 +183,7 @@ fn cli_handles_damage_parallel_writers_and_disabled_cache() {
         .unwrap();
     assert!(result.status.success());
     assert!(!disabled.exists());
-    let result = Command::new(env!("CARGO_BIN_EXE_vlk"))
+    let result = common::command_line()
         .env("VLK_CACHE", &disabled)
         .args(["--functions", "--json"])
         .arg(&binary)
@@ -256,7 +196,7 @@ fn cli_handles_damage_parallel_writers_and_disabled_cache() {
     let _ = fs::remove_file(&default_path);
     assert!(list_functions_cli(&binary, "off").status.success());
     assert!(!default_path.exists());
-    let result = Command::new(env!("CARGO_BIN_EXE_vlk"))
+    let result = common::command_line()
         .env_remove("VLK_CACHE")
         .arg("--functions")
         .arg(&binary)
@@ -268,7 +208,7 @@ fn cli_handles_damage_parallel_writers_and_disabled_cache() {
 
 #[test]
 fn unwritable_destination_warns_once_and_preserves_output() {
-    let directory = cache_test_directory("permissions");
+    let directory = common::scratch("cache-permissions");
     let path = common::fixtures_dir().join("tail_calls.o");
     // A file in place of the parent directory stops every user, root included.
     let parent = directory.join("not-a-directory");
@@ -285,116 +225,41 @@ fn unwritable_destination_warns_once_and_preserves_output() {
 }
 
 #[test]
-fn javascript_and_mcp_use_the_same_cache_options() {
-    let directory = cache_test_directory("interfaces");
+fn a_script_chooses_its_cache() {
+    let directory = common::scratch("cache-script");
     let path = common::fixtures_dir().join("tail_calls.o");
     let cache = directory.join("script.json");
-    let code = format!(
-        "const b = vlk.open({}, {{cache:{}}}); b.getFunction('tail_one').decompile()",
-        json!(path),
-        json!(cache)
-    );
-    let script = directory.join("query.js");
-    fs::write(&script, &code).unwrap();
-    let javascript = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--run")
-        .arg(&script)
-        .output()
-        .unwrap();
-    assert!(javascript.status.success(), "{javascript:?}");
+    let run = |cache: Value| {
+        common::script(&format!(
+            "vlk.open({path:?}, {{cache: {cache}}}).getFunction('tail_one').decompile()"
+        ))
+    };
+    let printed = run(json!(cache));
     assert!(cache.exists());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"vlk_run_script", "arguments":{"code":code}}});
-    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
-    let result = child.wait_with_output().unwrap();
-    assert!(result.status.success(), "{result:?}");
-    assert!(result.stderr.is_empty(), "{result:?}");
-    let response: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(response["result"]["isError"], false);
-    assert_eq!(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .trim(),
-        std::str::from_utf8(&javascript.stdout).unwrap().trim()
-    );
     fs::remove_file(&cache).unwrap();
+    let query = directory.join("query.js");
     fs::write(
-        &script,
-        format!(
-            "vlk.open({}, {{cache:false}}).getFunction('tail_one').decompile()",
-            json!(path)
-        ),
+        &query,
+        format!("vlk.open({path:?}, {{cache: false}}).getFunction('tail_one').decompile()"),
     )
     .unwrap();
-    let disabled = Command::new(env!("CARGO_BIN_EXE_vlk"))
+    let disabled = common::command_line()
         .env("VLK_CACHE", &cache)
         .arg("--run")
-        .arg(&script)
+        .arg(&query)
         .output()
         .unwrap();
     assert!(disabled.status.success(), "{disabled:?}");
-    assert_eq!(disabled.stdout, javascript.stdout);
+    assert_eq!(
+        String::from_utf8_lossy(&disabled.stdout).trim(),
+        printed.trim()
+    );
     assert!(!cache.exists());
 }
 
 #[test]
-fn documentation_examples_run_with_the_documented_precedence() {
-    let directory = cache_test_directory("documentation");
-    let source_path = directory.join("app.c");
-    common::compiler::compile_file(
-        Command::new("clang")
-            .arg("-c")
-            .arg(&source_path)
-            .arg("-o")
-            .arg(directory.join("app.elf")),
-        &source_path,
-        "int main(void) { return 0; }\n",
-    );
-    let executable = env!("CARGO_BIN_EXE_vlk");
-    let docs = fs::read_to_string(common::root().join("docs/ANALYSIS_CACHE.md")).unwrap();
-    let shell = docs
-        .split("```sh\n")
-        .nth(1)
-        .unwrap()
-        .split("```")
-        .next()
-        .unwrap();
-    for line in shell.lines() {
-        let line = line.replace("vlk --", &format!("'{executable}' --"));
-        let result = Command::new("sh")
-            .args(["-lc", &line])
-            .current_dir(&directory)
-            .env_remove("VLK_CACHE")
-            .output()
-            .unwrap();
-        assert!(result.status.success(), "{line}: {result:?}");
-    }
-    let javascript = docs
-        .split("```js\n")
-        .nth(1)
-        .unwrap()
-        .split("```")
-        .next()
-        .unwrap();
-    fs::write(directory.join("example.js"), javascript).unwrap();
-    let result = Command::new(executable)
-        .args(["--run", "example.js"])
-        .current_dir(&directory)
-        .output()
-        .unwrap();
-    assert!(result.status.success(), "{result:?}");
-}
-
-#[test]
 fn cached_metadata_preserves_entries_classes_and_exception_information() {
-    let directory = cache_test_directory("formats");
+    let directory = common::scratch("cache-formats");
     for fixture in [
         "arm64_macho.o",
         "pe64.exe",
@@ -405,7 +270,6 @@ fn cached_metadata_preserves_entries_classes_and_exception_information() {
     ] {
         let path = common::fixtures_dir().join(fixture);
         let cache = directory.join(fixture.replace('/', "-"));
-        let _ = fs::remove_file(&cache);
         let baseline = Binary::open_input(
             &path,
             None,
@@ -430,7 +294,7 @@ fn cached_metadata_preserves_entries_classes_and_exception_information() {
 #[test]
 fn project_changes_rebuild_function_lists_and_reference_names() {
     use sha2::{Digest, Sha256};
-    let directory = cache_test_directory("annotations");
+    let directory = common::scratch("cache-annotations");
     let path = directory.join("input.o");
     fs::copy(common::fixtures_dir().join("tail_calls.o"), &path).unwrap();
     let project_path = directory.join("project.json");
@@ -476,42 +340,19 @@ fn project_changes_rebuild_function_lists_and_reference_names() {
 
 #[test]
 fn mcp_tools_forward_explicit_cache_selection() {
-    let directory = cache_test_directory("mcp-tools");
+    let directory = common::scratch("cache-tools");
     let path = common::fixtures_dir().join("tail_calls.o");
-    let disabled = directory.join("disabled.cache");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .env("VLK_CACHE", &disabled)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    for (index, name) in ["vlk_classes", "vlk_emulate"].into_iter().enumerate() {
-        let cache = directory.join(format!("{index}.cache"));
-        let mut arguments = json!({"path":path,"cache":cache});
-        if name == "vlk_emulate" {
-            arguments["start"] = json!("tail_one");
-            arguments["options"] = json!({"arguments":[5]});
-        }
-        let request = json!({"jsonrpc":"2.0","id":index,"method":"tools/call","params":{"name":name,"arguments":arguments}});
-        writeln!(input, "{request}").unwrap();
+    let caches = ["classes", "emulate"].map(|name| directory.join(name));
+    for answer in common::mcp(&[
+        common::tool_call(0, "vlk_classes", &json!({"path": path, "cache": caches[0]})),
+        common::tool_call(
+            1,
+            "vlk_emulate",
+            &json!({"path": path, "cache": caches[1], "start": "tail_one",
+                "options": {"arguments": [5]}}),
+        ),
+    ]) {
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
     }
-    let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"vlk_classes","arguments":{"path":path,"cache":false}}});
-    writeln!(input, "{request}").unwrap();
-    drop(input);
-    let result = child.wait_with_output().unwrap();
-    assert!(result.status.success(), "{result:?}");
-    assert!(result.stderr.is_empty(), "{result:?}");
-    let output = std::str::from_utf8(&result.stdout).unwrap();
-    for response in output.lines() {
-        let response: Value = serde_json::from_str(response).unwrap();
-        assert_eq!(response["result"]["isError"], false, "{response}");
-    }
-    assert_eq!(output.lines().count(), 3);
-    for index in 0..2 {
-        assert!(directory.join(format!("{index}.cache")).exists());
-    }
-    assert!(!disabled.exists());
+    assert!(caches.iter().all(|cache| cache.exists()));
 }

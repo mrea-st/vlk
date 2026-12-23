@@ -1,64 +1,49 @@
 use crate::common;
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::Write as _;
+use std::process::Stdio;
 
+use common::{mcp, tool_call, tool_text};
 use serde_json::{Value, json};
 
-fn exchange(requests: &[Value]) -> Vec<Value> {
-    let lines: Vec<String> = requests.iter().map(Value::to_string).collect();
-    exchange_lines(&lines)
-}
-
-fn exchange_lines(requests: &[impl AsRef<str>]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the MCP server starts");
-    let mut stdin = child.stdin.take().expect("piped input");
-    for request in requests {
-        writeln!(stdin, "{}", request.as_ref()).expect("the request is written");
-    }
-    drop(stdin);
-    let output = child.wait_with_output().expect("the MCP server exits");
-    assert!(output.status.success(), "{:?}", output);
-    assert!(output.stderr.is_empty(), "{:?}", output);
-    String::from_utf8(output.stdout)
-        .expect("UTF-8 responses")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("JSON-RPC response"))
-        .collect()
-}
-
-fn tool(id: usize, name: &str, arguments: Value) -> Value {
-    json!({"jsonrpc":"2.0", "id":id, "method":"tools/call",
-        "params":{"name":name, "arguments":arguments}})
-}
-
 fn script(id: usize, code: &str) -> Value {
-    tool(id, "vlk_run_script", json!({"code":code}))
-}
-
-fn text(response: &Value) -> &str {
-    response["result"]["content"][0]["text"]
-        .as_str()
-        .expect("a text tool result")
+    tool_call(id, "vlk_run_script", &json!({"code": code}))
 }
 
 /// JSON-RPC 2.0, sections 4.1 and 5.1: a notification gets no response,
 /// and an error response echoes the id, or is null when none was read.
 #[test]
 fn protocol_errors_have_their_json_rpc_codes_and_notifications_no_reply() {
-    let responses = exchange_lines(&[
+    let requests = [
         "{\"jsonrpc\":\"2.0\",\"id\":",
         r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         r#"{"jsonrpc":"2.0","id":1,"method":"no/such/method"}"#,
         r#"{"jsonrpc":"2.0","id":"two"}"#,
         r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
-    ]);
+    ];
+    let mut server = common::command_line()
+        .arg("--mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the MCP server starts");
+    writeln!(
+        server.stdin.take().expect("piped input"),
+        "{}",
+        requests.join("\n")
+    )
+    .expect("the requests are written");
+    let output = server.wait_with_output().expect("the MCP server exits");
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    let responses: Vec<Value> = String::from_utf8(output.stdout)
+        .expect("UTF-8 responses")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a JSON-RPC response"))
+        .collect();
     let expected = [
         (Value::Null, Some(-32700)),
         (json!(1), Some(-32601)),
@@ -77,255 +62,49 @@ fn protocol_errors_have_their_json_rpc_codes_and_notifications_no_reply() {
 }
 
 #[test]
+fn a_line_that_is_not_utf_8_is_a_parse_error_and_the_next_is_answered() {
+    let ping = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let responses = common::mcp_lines(&[&[0xff][..], ping]);
+    assert_eq!(responses.len(), 2, "{responses:?}");
+    assert_eq!(responses[0]["error"]["code"], -32700);
+    assert_eq!(responses[0]["id"], Value::Null);
+    assert_eq!(responses[1]["id"], 1);
+    assert_eq!(responses[1]["result"], json!({}));
+}
+
+#[test]
 fn script_calls_have_separate_globals() {
-    let responses = exchange(&[
+    let responses = mcp(&[
         script(1, "globalThis.saved = 42"),
         script(2, "typeof saved"),
     ]);
-    assert_eq!(text(&responses[1]), "undefined");
-}
-
-#[test]
-fn go_runtime_pointer_returns_match_in_cli_and_javascript() {
-    for fixture in [
-        "go_probe",
-        "go_stripped",
-        "go_probe_arm64",
-        "go_stripped_arm64",
-    ] {
-        let path = common::fixtures_dir().join(fixture);
-        let code = format!("vlk.open({path:?}).getFunction('runtime.convT').decompile()");
-        let outcome = vlk::script::Engine::new().unwrap().run(&code, None);
-        assert!(outcome.error.is_none(), "{:?}", outcome.error);
-        assert!(
-            outcome.output.contains("void *runtime_convT("),
-            "{}",
-            outcome.output
-        );
-        assert!(
-            !outcome.output.contains("return (uintptr_t)"),
-            "{}",
-            outcome.output
-        );
-        let cli = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .args(["--cache", "off", "-D"])
-            .arg(&path)
-            .arg("runtime.convT")
-            .output()
-            .unwrap();
-        assert!(cli.status.success(), "{cli:?}");
-        assert_eq!(
-            String::from_utf8(cli.stdout).unwrap().trim(),
-            outcome.output.trim()
-        );
-    }
-}
-
-#[test]
-fn cli_api_matches_mcp() {
-    let responses = exchange(&[json!({"jsonrpc":"2.0", "id":1, "method":"tools/list"})]);
-    let tools = responses[0]["result"]["tools"].as_array().unwrap();
-    let api = tools
-        .iter()
-        .find(|tool| tool["name"] == "vlk_read_api")
-        .unwrap();
-    let topics = api["inputSchema"]["properties"]["topic"]["enum"]
-        .as_array()
-        .unwrap();
-    let list = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--api-docs")
-        .output()
-        .unwrap();
-    assert!(list.status.success());
-    let names = String::from_utf8(list.stdout).unwrap();
-    assert_eq!(
-        names.lines().collect::<Vec<_>>(),
-        topics
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect::<Vec<_>>()
-    );
-    for topic in topics {
-        let name = topic.as_str().unwrap();
-        let response = exchange(&[tool(1, "vlk_read_api", json!({"topic": name}))]);
-        let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .args(["--api-docs", name])
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap(),
-            text(&response[0])
-        );
-    }
-    for args in [
-        &["--help"][..],
-        &["--api-docs", "unknown"][..],
-        &["--emulate"][..],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.success(), args == ["--help"]);
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(!text.contains("docs/") && !text.contains(".md"), "{text}");
-    }
-    let conflict = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--api-docs", "--save-unpacked", "output"])
-        .output()
-        .unwrap();
-    assert!(!conflict.status.success());
-}
-
-#[test]
-fn scalar_word_results_are_64_bit_and_match_in_the_cli() {
-    for (target, mode) in [
-        ("i386-linux-gnu", ""),
-        ("armv7a-linux-gnueabihf", "-mthumb"),
-    ] {
-        let scratch = common::root().join(format!("target/mcp-word-results-{target}"));
-        std::fs::create_dir_all(&scratch).unwrap();
-        let source = scratch.join("original.c");
-        let object = scratch.join("original.o");
-        let image = scratch.join("original.elf");
-        let mut compiler = Command::new("clang");
-        compiler.args(["-target", target, "-c", "-O0", "-fno-inline", "-fno-pic"]);
-        if !mode.is_empty() {
-            compiler.arg(mode);
-        }
-        common::compiler::compile_file(
-            compiler.arg(&source).arg("-o").arg(&object),
-            &source,
-            include_str!("recompile/word_pairs.c"),
-        );
-        let linked = Command::new("ld.lld")
-            .args([
-                "-m",
-                if target.starts_with("i386") {
-                    "elf_i386"
-                } else {
-                    "armelf_linux_eabi"
-                },
-                "--entry=stack_caller",
-            ])
-            .arg(&object)
-            .arg("-o")
-            .arg(&image)
-            .output()
-            .unwrap();
-        assert!(linked.status.success(), "{linked:?}");
-        let mut binary = vlk::service::Binary::open(&image).unwrap();
-        let address = binary.find("g").unwrap().addr;
-        let expected = binary.decompile(address, None, None).unwrap();
-        assert!(
-            binary
-                .analysis(address, None)
-                .unwrap()
-                .ir
-                .ret_type
-                .integer()
-                .is_some_and(|(bits, _)| bits == 64),
-            "{expected}"
-        );
-        let cli = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("-D")
-            .arg(&image)
-            .arg("g")
-            .output()
-            .unwrap();
-        assert!(cli.status.success(), "{cli:?}");
-        assert_eq!(
-            String::from_utf8(cli.stdout).unwrap().trim(),
-            expected.trim()
-        );
-    }
-}
-
-#[test]
-fn calling_convention_data_matches_cli_and_javascript() {
-    let path = common::fixtures_dir().join("metrics/calls.x86_64.O0.debug.elf");
-    for (function, count, variadic) in [
-        ("sum_varargs", 1, true),
-        ("sum9", 9, false),
-        ("call_sum9", 1, false),
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--summary")
-            .arg(&path)
-            .arg(function)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(cli["signature"]["callingConvention"], "SysV");
-        assert_eq!(cli["signature"]["variadic"], variadic);
-        assert_eq!(cli["signature"]["parameterCount"], count);
-        assert!(cli["calls"].is_array());
-        if function == "call_sum9" {
-            assert_eq!(cli["calls"][0]["signature"]["parameterCount"], 9);
-            assert_eq!(cli["calls"][0]["argumentCount"], 9);
-        }
-        let code = format!(
-            "const f=vlk.open({path:?}).getFunction({function:?}); JSON.stringify({{signature:f.signature(),summary:f.summary()}})"
-        );
-        let output = vlk::script::Engine::new().unwrap().run(&code, None);
-        assert!(output.error.is_none(), "{:?}", output.error);
-        let javascript: Value = serde_json::from_str(&output.output).unwrap();
-        assert_eq!(javascript["signature"], cli["signature"]);
-        assert_eq!(javascript["summary"], cli);
-    }
+    assert_eq!(tool_text(&responses[1]), "undefined");
 }
 
 #[test]
 fn discovery_and_fresh_scripts_work_over_stdio() {
     let path = common::fixtures_dir().join("arm64.o");
-    let responses = exchange(&[
+    let responses = mcp(&[
         json!({"jsonrpc":"2.0", "id":0, "method":"initialize",
             "params":{"protocolVersion":"2024-11-05"}}),
-        json!({"jsonrpc":"2.0", "method":"notifications/initialized"}),
-        json!({"jsonrpc":"2.0", "id":1, "method":"tools/list"}),
-        tool(2, "vlk_read_api", json!({})),
-        tool(3, "vlk_read_api", json!({"topic":"binary"})),
+        tool_call(2, "vlk_read_api", &json!({})),
+        tool_call(3, "vlk_read_api", &json!({"topic":"binary"})),
         script(
             4,
             &format!("const b=vlk.open({path:?}); b.getFunction('sum3').decompile()"),
         ),
         script(5, "typeof b"),
     ]);
-    assert_eq!(responses.len(), 6, "notifications have no response");
     assert_eq!(responses[0]["result"]["protocolVersion"], "2024-11-05");
-    let mut names = Vec::new();
-    for tool in responses[1]["result"]["tools"].as_array().unwrap() {
-        names.push(tool["name"].as_str().unwrap());
-    }
-    names.sort_unstable();
-    assert_eq!(
-        names,
-        [
-            "vlk_branch_feasibility",
-            "vlk_classes",
-            "vlk_emulate",
-            "vlk_explore",
-            "vlk_next_page",
-            "vlk_read_api",
-            "vlk_run_script",
-            "vlk_solve"
-        ]
-    );
-    assert!(text(&responses[2]).contains("fresh context"));
-    assert!(text(&responses[3]).contains("interface Binary"));
+    assert!(tool_text(&responses[1]).contains("fresh context"));
+    assert!(tool_text(&responses[2]).contains("interface Binary"));
     let mut binary = vlk::service::Binary::open(&path).unwrap();
     let addr = binary.find("sum3").unwrap().addr;
     assert_eq!(
-        text(&responses[4]),
+        tool_text(&responses[3]),
         binary.decompile(addr, None, None).unwrap()
     );
-    assert_eq!(text(&responses[5]), "undefined");
+    assert_eq!(tool_text(&responses[4]), "undefined");
 }
 
 #[test]
@@ -333,7 +112,7 @@ fn errors_are_actionable_and_the_server_recovers() {
     let path = common::fixtures_dir().join("arm64.o");
     let prefix = format!("const b=vlk.open({path:?}); ");
     let run = |id, code| script(id, &format!("{prefix}{code}"));
-    let responses = exchange(&[
+    let responses = mcp(&[
         run(0, "b.getFunction('sum33')"),
         run(1, "b.getFunction('0xffffffffffffffff')"),
         run(2, "b.getFunction('*').decompile()"),
@@ -342,27 +121,29 @@ fn errors_are_actionable_and_the_server_recovers() {
             &format!("vlk.open({:?})", common::root().join("Cargo.toml")),
         ),
         script(4, "function fail(){throw new Error('broken')} fail()"),
-        tool(
+        tool_call(
             5,
             "vlk_run_script",
-            json!({"code":"while(true){}", "timeout_ms":5}),
+            &json!({"code":"while(true){}", "timeout_ms":5}),
         ),
         script(6, "({answer:42})"),
-        tool(7, "vlk_read_api", json!({"topic":"x".repeat(30_000)})),
+        tool_call(7, "vlk_read_api", &json!({"topic":"x".repeat(30_000)})),
     ]);
     for (index, response) in responses.iter().enumerate() {
         assert_eq!(response["id"], index);
         assert_eq!(response["result"]["isError"], index != 6, "{response}");
-        assert!(!text(response).contains("at <eval>"), "{response}");
-        assert!(text(response).chars().count() <= 4_000, "{response}");
+        assert!(!tool_text(response).contains("at <eval>"), "{response}");
+        assert!(tool_text(response).chars().count() <= 4_000, "{response}");
     }
-    assert!(text(&responses[0]).contains("sum3 (0x0)"));
-    assert!(text(&responses[1]).contains("exact function start"));
-    assert!(text(&responses[2]).contains("slice(0, 5)"));
-    assert!(text(&responses[3]).contains("expected an ELF, PE/COFF, Mach-O or WebAssembly file"));
-    assert_eq!(text(&responses[4]), "error: Error: broken");
-    assert!(text(&responses[5]).contains("increase timeout_ms"));
-    assert_eq!(text(&responses[6]), "{\"answer\":42}");
+    assert!(tool_text(&responses[0]).contains("sum3 (0x0)"));
+    assert!(tool_text(&responses[1]).contains("exact function start"));
+    assert!(tool_text(&responses[2]).contains("slice(0, 5)"));
+    assert!(
+        tool_text(&responses[3]).contains("expected an ELF, PE/COFF, Mach-O or WebAssembly file")
+    );
+    assert_eq!(tool_text(&responses[4]), "error: Error: broken");
+    assert!(tool_text(&responses[5]).contains("increase timeout_ms"));
+    assert_eq!(tool_text(&responses[6]), "{\"answer\":42}");
 }
 
 #[test]
@@ -371,12 +152,12 @@ fn large_results_are_bounded_and_slices_retrieve_the_rest() {
     let code = format!(
         "const b=vlk.open({path:?}); for(const f of b.functions()) console.log(f.decompile())"
     );
-    let responses = exchange(&[
+    let responses = mcp(&[
         script(0, "'あ🦀'.repeat(20000)"),
-        tool(
+        tool_call(
             1,
             "vlk_run_script",
-            json!({"code":code, "max_output_chars":256}),
+            &json!({"code":code, "max_output_chars":256}),
         ),
         script(
             2,
@@ -391,9 +172,9 @@ fn large_results_are_bounded_and_slices_retrieve_the_rest() {
             ),
         ),
     ]);
-    assert!((3_900..=4_000).contains(&text(&responses[0]).chars().count()));
-    assert!(text(&responses[1]).chars().count() <= 256);
-    assert!(text(&responses[1]).contains("call vlk_next_page"));
+    assert!((3_900..=4_000).contains(&tool_text(&responses[0]).chars().count()));
+    assert!(tool_text(&responses[1]).chars().count() <= 256);
+    assert!(tool_text(&responses[1]).contains("call vlk_next_page"));
     for response in &responses {
         assert_eq!(response["result"]["isError"], false, "{response}");
     }
@@ -401,7 +182,7 @@ fn large_results_are_bounded_and_slices_retrieve_the_rest() {
     let address = binary.find("sum_arr").unwrap().addr;
     let code = binary.decompile(address, None, None).unwrap();
     assert_eq!(
-        format!("{}\n{}", text(&responses[2]), text(&responses[3])),
+        format!("{}\n{}", tool_text(&responses[2]), tool_text(&responses[3])),
         code
     );
 }
@@ -417,7 +198,7 @@ fn annotations_refresh_navigation_and_later_scripts() {
     std::fs::copy(common::fixtures_dir().join("tail_calls.o"), &path).unwrap();
     let prefix = format!("const b=vlk.open({path:?},{{project:{project:?}}}); ");
     let run = |id, code| script(id, &format!("{prefix}{code}"));
-    let responses = exchange(&[
+    let responses = mcp(&[
         run(0, "b.xrefs('tail_one')"),
         run(
             1,
@@ -437,78 +218,11 @@ fn annotations_refresh_navigation_and_later_scripts() {
     for response in &responses {
         assert_eq!(response["result"]["isError"], false, "{response}");
     }
-    assert!(text(&responses[2]).contains("analyzed_tail(uint32_t"));
-    let navigation: Value = serde_json::from_str(text(&responses[3])).unwrap();
+    assert!(tool_text(&responses[2]).contains("analyzed_tail(uint32_t"));
+    let navigation: Value = serde_json::from_str(tool_text(&responses[3])).unwrap();
     assert_eq!(navigation["name"], "analyzed_tail");
     assert_eq!(navigation["callees"][0]["name"], "analyzed_tail");
     assert_eq!(navigation["xrefs"][0]["name"], "analyzed_tail");
-    assert_eq!(text(&responses[5]), "tail_one");
+    assert_eq!(tool_text(&responses[5]), "tail_one");
     std::fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn classes_tool_matches_the_script_api() {
-    let path = common::fixtures_dir().join("cpp/rtti.stripped.elf");
-    let responses = exchange(&[
-        tool(1, "vlk_classes", json!({"path": path})),
-        script(2, &format!("vlk.open({path:?}).classes()")),
-        tool(3, "vlk_classes", json!({})),
-    ]);
-    assert_eq!(text(&responses[0]), text(&responses[1]));
-    assert!(text(&responses[0]).contains("Multiple"));
-    assert_eq!(responses[0]["result"]["isError"], false);
-    assert_eq!(responses[2]["result"]["isError"], true);
-}
-
-#[test]
-fn structure_layout_data_agrees_in_cli_and_javascript() {
-    for fixture in [
-        "metrics/struct_arrays.x86_64.O2.stripped.elf",
-        "metrics/struct_arrays.aarch64.O2.stripped.elf",
-        "metrics/struct_arrays.win64.O2.stripped.dll",
-    ] {
-        let path = common::fixtures_dir().join(fixture);
-        let mut binary = vlk::service::Binary::open(&path).unwrap();
-        let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
-        let mut checked = 0;
-        for addr in addresses {
-            let card = binary
-                .card(addr, vlk::card::DEFAULT_BUDGET, None, None)
-                .unwrap();
-            let expected = serde_json::to_value(&card).unwrap();
-            let Some(layouts) = expected.get("structureLayouts") else {
-                continue;
-            };
-            for layout in layouts.as_array().unwrap() {
-                assert!(layout["sourceFields"].is_null());
-                assert!(layout["sourceSize"].is_null());
-                assert!(
-                    layout["elementSize"].as_u64().unwrap()
-                        >= layout["minimumSize"].as_u64().unwrap()
-                );
-                assert!(layout["fields"].as_array().unwrap().len() >= 2);
-            }
-            let address = vlk::addr::format(addr);
-            let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .arg("--card")
-                .arg(&path)
-                .arg(&address)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(cli["structureLayouts"], *layouts);
-            let code = format!(
-                "const b=vlk.open({path:?}); JSON.stringify(b.getFunction({address:?}).card().structureLayouts)"
-            );
-            let outcome = vlk::script::Engine::new().unwrap().run(&code, None);
-            assert!(outcome.error.is_none(), "{:?}", outcome.error);
-            assert_eq!(
-                serde_json::from_str::<Value>(&outcome.output).unwrap(),
-                *layouts
-            );
-            checked += 1;
-        }
-        assert!(checked > 0, "{fixture}: no inferred array layouts");
-    }
 }

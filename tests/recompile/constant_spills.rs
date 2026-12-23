@@ -2,9 +2,6 @@ use super::*;
 
 #[test]
 fn constant_stack_loads_keep_signed_branch_and_selection_widths() {
-    let scratch = scratch_dir("constant-slot-comparisons");
-    let assembly = scratch.join("comparisons.s");
-    let object = scratch.join("comparisons.o");
     let mut source = String::from(
         ".text
 .globl pure_callee
@@ -79,8 +76,11 @@ ret
 ",
     );
     names.push(("signed_slot_shift".to_owned(), -0x40000000));
-    common::compiler::compile_x86_64_assembly(&compiler(), &assembly, &object, &source);
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary = common::compiler::assembled(
+        "constant-slot-comparisons",
+        "x86_64-unknown-linux-gnu",
+        &source,
+    );
     let address = binary.find("pure_callee").unwrap().addr;
     let mut code = binary.decompile(address, None, None).unwrap();
     let mut assertions = String::new();
@@ -90,5 +90,4 @@ ret
         writeln!(assertions, "if ({name}() != {expected}) __builtin_trap();").unwrap();
     }
     syntax::run_printed(&vlk::render::combine(&code), "", &assertions);
-    std::fs::remove_dir_all(scratch).ok();
 }

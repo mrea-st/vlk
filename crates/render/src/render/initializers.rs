@@ -1,3 +1,4 @@
+use super::lines::{Body, Line};
 use rustc_hash::FxHashMap;
 
 pub(super) enum Placement {
@@ -8,54 +9,27 @@ pub(super) enum Placement {
 /// Declare locals at their first assignment when all uses remain in its scope.
 pub(super) fn fold(
     declarations: &mut String,
-    body: &str,
+    body: &mut Body,
     candidates: impl Iterator<Item = (String, String)>,
     placement: Placement,
-) -> String {
-    let lines: Vec<&str> = body.split_inclusive('\n').collect();
-    let discovery = discover(declarations, body, &lines, candidates, placement);
-    *declarations = discovery.declarations;
-    let replacements = discovery.replacements;
-    let mut result = String::with_capacity(body.len());
-    for (position, line) in lines.iter().enumerate() {
-        result.push_str(replacements.get(&position).map_or(*line, String::as_str));
-    }
-    result
-}
-
-struct Discovery {
-    declarations: String,
-    replacements: FxHashMap<usize, String>,
-}
-
-fn discover(
-    declarations: &str,
-    body: &str,
-    lines: &[&str],
-    candidates: impl Iterator<Item = (String, String)>,
-    placement: Placement,
-) -> Discovery {
-    let mut declarations = declarations.to_owned();
+) {
     let candidates: FxHashMap<_, _> = candidates.collect();
+    let lines = &body.lines;
     let mut scopes = Vec::with_capacity(lines.len());
     let mut stack = Vec::new();
     let mut labels = FxHashMap::default();
     let mut jumps = Vec::new();
     let mut cases = Vec::new();
-    let mut starts = Vec::with_capacity(lines.len());
-    let mut start = 0;
     // The lines each word is on.
     let mut words: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
     for (position, line) in lines.iter().enumerate() {
-        starts.push(start);
-        start += line.len();
-        for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+        let text = line.text.as_str();
+        for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
             let at = words.entry(word).or_default();
             if at.last() != Some(&position) {
                 at.push(position);
             }
         }
-        let text = line.trim();
         if text.starts_with("case ") || text == "default:" {
             cases.push(position);
         }
@@ -63,8 +37,8 @@ fn discover(
             stack.pop();
         }
         scopes.push(stack.clone());
-        if text.ends_with(':') {
-            labels.insert(text.trim_end_matches(':'), position);
+        if let Some(label) = text.strip_suffix(':') {
+            labels.insert(label, position);
         }
         for (at, _) in text.match_indices("goto ") {
             let name = text[at + 5..].split(';').next().unwrap_or("");
@@ -74,7 +48,7 @@ fn discover(
             stack.push(position);
         }
     }
-    let mut replacements = FxHashMap::default();
+    let mut replacements = Vec::new();
     for (name, declaration) in candidates {
         let search = super::variables::WordSearch::new(&name);
         let Some((&position, later)) = words
@@ -83,45 +57,40 @@ fn discover(
         else {
             continue;
         };
-        let line = lines[position];
+        let line = lines[position].text.as_str();
         let for_initializer = if matches!(placement, Placement::Scoped)
-            && line.trim_end().ends_with('{')
+            && line.ends_with('{')
             && line.matches(';').count() == 2
         {
-            line.trim_start()
-                .strip_prefix("for (")
+            line.strip_prefix("for (")
                 .and_then(|header| header.split_once(';'))
         } else {
             None
         };
-        let assignment = for_initializer.map_or(line.trim_start(), |(init, _)| init);
+        let assignment = for_initializer.map_or(line, |(init, _)| init);
         let Some(value) = assignment.strip_prefix(&format!("{name} = ")) else {
             continue;
         };
         let terminated = for_initializer.is_some()
-            || line.trim_end().ends_with(';')
+            || line.ends_with(';')
             || (matches!(placement, Placement::Scoped)
                 && line
                     .split_once("; /*")
-                    .is_some_and(|(_, comment)| comment.trim_end().ends_with("*/")));
+                    .is_some_and(|(_, comment)| comment.ends_with("*/")));
         if !terminated || search.contains(value) {
             continue;
         }
         if matches!(placement, Placement::Assignments) {
             // Score exit merging with the existing assignment placement rules.
-            let indentation = line.len() - line.trim_start().len();
+            let depth = lines[position].depth;
             let after_label = lines[..position]
                 .iter()
                 .rev()
-                .find(|line| {
-                    let text = line.trim();
-                    !text.is_empty() && !text.starts_with("/*")
-                })
-                .is_some_and(|line| line.trim_end().ends_with(':'));
-            let consumed = starts[position] + line.len();
-            if indentation < 4
+                .find(|line| !line.text.is_empty() && !line.text.starts_with("/*"))
+                .is_some_and(|line| line.text.ends_with(':'));
+            if depth == 0
                 || after_label
-                || (indentation != 4 && !scoped_uses(&body[consumed..], indentation, &search))
+                || (depth != 1 && !scoped_uses(&lines[position + 1..], depth, &search))
             {
                 continue;
             }
@@ -135,7 +104,7 @@ fn discover(
             let address = format!("&{name}");
             if !scope.is_empty()
                 && later.iter().chain([&position]).any(|&mentioned| {
-                    let line = lines[mentioned];
+                    let line = lines[mentioned].text.as_str();
                     line.match_indices(&address).any(|(at, value)| {
                         let tail = &line[at + value.len()..];
                         !tail.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
@@ -174,66 +143,46 @@ fn discover(
             continue;
         }
         declarations.replace_range(at..at + old.len(), "");
-        if for_initializer.is_none()
-            && position > 0
-            && lines[position - 1].trim_end().ends_with(':')
-        {
-            replacements.insert(
-                position - 1,
-                format!("{};\n", lines[position - 1].trim_end()),
-            );
+        if for_initializer.is_none() && position > 0 && lines[position - 1].text.ends_with(':') {
+            replacements.push((position - 1, format!("{};", lines[position - 1].text)));
         }
-        let indent = &line[..line.len() - line.trim_start().len()];
         let initialized = match for_initializer {
-            Some((_, rest)) => format!("{indent}for ({declaration} = {value};{rest}"),
-            None if value.trim_end().ends_with(" */") => {
-                let (plain, at) = super::addresses::line_origin(value);
-                if at.is_some() {
-                    format!("{indent}{declaration} = {plain}\n")
-                } else {
-                    format!("{indent}{declaration} = {value}")
-                }
-            }
-            None => format!("{indent}{declaration} = {value}"),
+            Some((_, rest)) => format!("for ({declaration} = {value};{rest}"),
+            None => format!("{declaration} = {value}"),
         };
-        replacements.insert(position, initialized);
+        replacements.push((position, initialized));
     }
-    Discovery {
-        declarations,
-        replacements,
+    for (position, text) in replacements {
+        body.lines[position].text = text;
     }
 }
 
 // A less-indented line bounds the scope conservatively, including case labels.
-fn scoped_uses(body: &str, indentation: usize, search: &super::variables::WordSearch<'_>) -> bool {
-    let mut offset = 0;
-    for line in body.split_inclusive('\n') {
-        let text = line.trim_start();
-        if !text.trim().is_empty()
-            && !text.starts_with("/*")
-            && line.len() - text.len() < indentation
-        {
-            return !search.contains(&body[offset..]);
+fn scoped_uses(lines: &[Line], depth: usize, search: &super::variables::WordSearch<'_>) -> bool {
+    for (at, line) in lines.iter().enumerate() {
+        let text = line.text.as_str();
+        if !text.is_empty() && !text.starts_with("/*") && line.depth < depth {
+            return !lines[at..].iter().any(|line| search.contains(&line.text));
         }
-        if text.trim_end().ends_with(':') || (line.contains('&') && search.contains(line)) {
+        if text.ends_with(':') || (text.contains('&') && search.contains(text)) {
             return false;
         }
-        offset += line.len();
     }
     true
 }
 
 /// Removes constant assignments to scalar locals whose values and addresses are unused.
-pub(super) fn drop_unused_constants(body: &mut String, names: impl Iterator<Item = String>) {
+pub(super) fn drop_unused_constants(body: &mut Body, names: impl Iterator<Item = String>) {
     for name in names {
         let search = super::variables::WordSearch::new(&name);
         let prefix = format!("{name} = ");
         let unused = body
-            .lines()
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
             .filter(|line| search.contains(line))
             .all(|line| {
                 let Some(value) = line
-                    .trim()
                     .strip_prefix(&prefix)
                     .and_then(|value| value.strip_suffix(';'))
                 else {
@@ -248,10 +197,8 @@ pub(super) fn drop_unused_constants(body: &mut String, names: impl Iterator<Item
                 }
             });
         if unused {
-            *body = body
-                .split_inclusive('\n')
-                .filter(|line| !super::function::code_mentions(line, &name))
-                .collect();
+            body.lines
+                .retain(|line| !super::function::code_mentions(&line.text, &name));
         }
     }
 }

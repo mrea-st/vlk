@@ -1,15 +1,13 @@
 use super::{coalesce_copies, coalesce_render_copies};
 use std::collections::BTreeMap;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{
+    BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
+};
 use vlk_types::types::CType;
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 /// v1 = load; v4 = v1; loop: { v4 = v4 >> 4; v5 = v1 & 0xf; v1 = v4;
@@ -39,21 +37,20 @@ fn shifting_loop() -> FunctionIr {
                 Expr::bin(BinOp::And, Expr::reg(v1, 64), Expr::Const(0xf)),
             ),
             assign(v1, Expr::reg(v4, 64)),
-            Stmt::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(v4, 64),
-                rhs: Expr::Const(0),
-                target: 0x10,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Ne,
+                    lhs: Expr::reg(v4, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x10,
+                },
             },
         ],
     });
     ir.blocks.push(Block {
         start: 0x20,
-        stmts: vec![Stmt::Ret {
-            value: Expr::reg(v5, 64),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::reg(v5, 64))],
     });
     ir
 }
@@ -70,8 +67,8 @@ fn a_loop_value_and_its_next_one_become_one_variable() {
         .flat_map(|block| &block.stmts)
         .filter(|stmt| {
             matches!(
-                stmt,
-                Stmt::Assign {
+                &stmt.kind,
+                StmtKind::Assign {
                     value: Expr::Reg { .. },
                     ..
                 }
@@ -120,10 +117,7 @@ fn renderer_copy_coalescing_preserves_the_returned_value_smt() {
             result,
             Expr::bin(BinOp::Add, Expr::reg(last, 64), Expr::Const(0x101)),
         ),
-        Stmt::Ret {
-            value: Expr::reg(result, 64),
-            at: None,
-        },
+        Stmt::ret(Expr::reg(result, 64)),
     ];
     let mut after = FunctionIr::single_block(Isa::X86_64, before.to_vec());
     let types = BTreeMap::from([
@@ -166,10 +160,7 @@ fn renderer_copy_coalescing_preserves_the_returned_value_smt() {
                 result,
                 Expr::bin(BinOp::Add, Expr::reg(last, 64), Expr::Const(0x101)),
             ),
-            Stmt::Ret {
-                value: Expr::reg(result, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(result, 64)),
         ];
         let mut after = FunctionIr::single_block(Isa::X86_64, before.to_vec());
         let types = BTreeMap::from([
@@ -212,10 +203,7 @@ fn values_a_register_held_one_after_another_become_one_variable() {
             assign(v1, Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1))),
             assign(v2, Expr::bin(BinOp::Mul, Expr::reg(v1, 64), Expr::Const(2))),
             assign(v3, Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(3))),
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::reg(v3, 64)),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(v2, 64), Expr::reg(v3, 64))),
         ],
     );
     ir.variable_registers = [(v1, 0), (v2, 1), (v3, 0)].into_iter().collect();
@@ -224,23 +212,20 @@ fn values_a_register_held_one_after_another_become_one_variable() {
     let written: Vec<u16> = ir.blocks[0]
         .stmts
         .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, .. } => Some(dest.index),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, .. } => Some(dest.index),
             _ => None,
         })
         .collect();
     assert_eq!(written, [v1, v2, v1], "{}", ir.render());
-    addressed.blocks[0].stmts[3] = Stmt::Ret {
-        value: Expr::Load {
-            addr: Box::new(Expr::reg(v3, 64)),
-            width: 8,
-            signed: false,
-        },
-        at: None,
-    };
+    addressed.blocks[0].stmts[3] = Stmt::ret(Expr::Load {
+        addr: Box::new(Expr::reg(v3, 64)),
+        width: 8,
+        signed: false,
+    });
     coalesce_copies(&mut addressed);
     assert!(
-        matches!(&addressed.blocks[0].stmts[2], Stmt::Assign { dest, .. } if dest.index == v3),
+        matches!(&addressed.blocks[0].stmts[2].kind, StmtKind::Assign { dest, .. } if dest.index == v3),
         "{}",
         addressed.render()
     );
@@ -264,18 +249,15 @@ fn a_register_reused_for_a_pointer_copy_keeps_the_values_apart() {
             assign(v2, Expr::bin(BinOp::Mul, Expr::reg(v1, 64), Expr::Const(2))),
             assign(v3, Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(3))),
             assign(v4, Expr::reg(v3, 64)),
-            Stmt::Ret {
-                value: Expr::bin(
-                    BinOp::Add,
-                    Expr::Load {
-                        addr: Box::new(Expr::reg(v4, 64)),
-                        width: 8,
-                        signed: false,
-                    },
-                    Expr::reg(v2, 64),
-                ),
-                at: None,
-            },
+            Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::Load {
+                    addr: Box::new(Expr::reg(v4, 64)),
+                    width: 8,
+                    signed: false,
+                },
+                Expr::reg(v2, 64),
+            )),
         ],
     );
     ir.variable_registers = [(v1, 0), (v2, 1), (v3, 0), (v4, 2)].into_iter().collect();
@@ -283,8 +265,8 @@ fn a_register_reused_for_a_pointer_copy_keeps_the_values_apart() {
     let written: Vec<u16> = ir.blocks[0]
         .stmts
         .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, .. } => Some(dest.index),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, .. } => Some(dest.index),
             _ => None,
         })
         .collect();
@@ -309,43 +291,36 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
     for (index, output) in outputs.iter_mut().enumerate() {
         output.dest.index = VARIABLE_BASE + 4 + index as u16;
     }
-    let mut stmts = vec![Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: vlk_types::types::Convention::Aapcs64,
-        args: Some(Vec::new()),
-        floats_named: true,
-        clobbers: None,
-        outputs,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let mut stmts = vec![Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs,
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
     }];
     for index in 0..4u16 {
-        stmts.push(Stmt::Assign {
-            dest: RegRef {
+        stmts.push(Stmt::assign(
+            RegRef {
                 index: VARIABLE_BASE + index,
                 width: 64,
             },
-            value: Expr::reg(VARIABLE_BASE + 4 + index, 64),
-            at: None,
-        });
+            Expr::reg(VARIABLE_BASE + 4 + index, 64),
+        ));
     }
     for index in 0..4u16 {
-        stmts.push(Stmt::Store {
-            addr: Expr::Const(0x1000 + u64::from(index) * 8),
-            value: Expr::reg(VARIABLE_BASE + index, 64),
-            width: 8,
-            at: None,
-        });
+        stmts.push(Stmt::store(
+            Expr::Const(0x1000 + u64::from(index) * 8),
+            Expr::reg(VARIABLE_BASE + index, 64),
+            8,
+        ));
     }
-    stmts.push(Stmt::Ret {
-        value: Expr::Const(0),
-        at: None,
-    });
+    stmts.push(Stmt::ret(Expr::Const(0)));
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     let before = ir.clone();
     coalesce_copies(&mut ir);
@@ -398,8 +373,8 @@ fn a_loaded_definition_stays_before_what_may_write_memory() {
         width: 8,
         signed: false,
     };
-    let same_value = |stmt: &Stmt| match stmt {
-        Stmt::Assign {
+    let same_value = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Assign {
             dest,
             value: Expr::Reg { index, .. },
             ..
@@ -407,16 +382,18 @@ fn a_loaded_definition_stays_before_what_may_write_memory() {
         _ => None,
     };
     let writers = [
-        Stmt::Machine {
+        Stmt::machine(
+            vlk_ir::ir::MachineInstruction::ArmCacheZero,
+            vec![Expr::reg(7, 64)],
+            vec![],
+        ),
+        Stmt {
             at: None,
-            instruction: vlk_ir::ir::MachineInstruction::ArmCacheZero,
-            inputs: vec![Expr::reg(7, 64)],
-            outputs: vec![],
-        },
-        Stmt::Unsupported {
-            at: None,
-            text: "unknown".into(),
-            writes: Some(Vec::new()),
+            kind: StmtKind::Unsupported {
+                wants_flags: false,
+                text: "unknown".into(),
+                writes: Some(Vec::new()),
+            },
         },
     ];
     for writer in writers.clone() {
@@ -436,4 +413,53 @@ fn a_loaded_definition_stays_before_what_may_write_memory() {
     ];
     super::sink_copied_definitions(&mut stmts, &same_value);
     assert_eq!(stmts[0], writers[0]);
+}
+
+#[test]
+fn a_mask_of_a_wide_machine_result_is_no_copy() {
+    // if (x7 == 0) v0 = rdtsc(); else v0 = 1; v1 = v0 & 0xffffffff; return v1;
+    let (v0, v1) = (VARIABLE_BASE, VARIABLE_BASE + 1);
+    let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+    ir.blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![Stmt {
+                at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(7, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                },
+            }],
+        },
+        Block {
+            start: 0x10,
+            stmts: vec![assign(v0, Expr::Const(1)), Stmt::branch(0x30)],
+        },
+        Block {
+            start: 0x20,
+            stmts: vec![Stmt::machine(
+                vlk_ir::ir::MachineInstruction::Rdtsc,
+                Vec::new(),
+                vec![RegRef {
+                    index: v0,
+                    width: 64,
+                }],
+            )],
+        },
+        Block {
+            start: 0x30,
+            stmts: vec![
+                assign(
+                    v1,
+                    Expr::bin(BinOp::And, Expr::reg(v0, 64), Expr::Const(0xffff_ffff)),
+                ),
+                Stmt::ret(Expr::reg(v1, 64)),
+            ],
+        },
+    ];
+    coalesce_copies(&mut ir);
+    let text = ir.render();
+    assert!(text.contains("& #0xffffffff"), "{text}");
 }

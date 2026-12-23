@@ -4,13 +4,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::Cfg;
 use vlk_ir::ir::semantics::{mask, operand_width, sign_extend};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 /// The register `stmt` adds one to, and the width it keeps of the sum,
 /// when it does nothing else.
 #[must_use]
 pub fn step(stmt: &Stmt) -> Option<(u16, u32)> {
-    let Stmt::Assign { dest, value, .. } = stmt else {
+    let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
     let (sum, bits) = match value {
@@ -164,8 +164,8 @@ impl Counter<'_> {
             .iter()
             .flat_map(|block| &block.stmts)
             .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, self.register))
-            .all(|stmt| match stmt {
-                Stmt::Assign { dest, value, .. } => {
+            .all(|stmt| match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } => {
                     u32::from(dest.width) <= self.bits
                         || match value {
                             Expr::Const(value) => *value <= limit,
@@ -184,11 +184,15 @@ impl Counter<'_> {
     /// The test that ends `block`: its condition, operands, where it goes
     /// when the condition holds and where otherwise.
     fn test(&self, block: usize) -> Option<(Cond, &Expr, &Expr, usize, usize)> {
-        let Some(Stmt::Brif {
-            cond,
-            lhs,
-            rhs,
-            target,
+        let Some(Stmt {
+            kind:
+                StmtKind::Brif {
+                    cond,
+                    lhs,
+                    rhs,
+                    target,
+                    ..
+                },
             ..
         }) = self.ir.blocks[block].stmts.last()
         else {
@@ -224,7 +228,7 @@ impl Counter<'_> {
         };
         match (self.side(lhs), self.side(rhs)) {
             (Side::Counter, Side::Other) => Some((cond, rhs.clone())),
-            (Side::Other, Side::Counter) => Some((swapped(cond)?, lhs.clone())),
+            (Side::Other, Side::Counter) => Some((cond.swap()?, lhs.clone())),
             _ => None,
         }
         .filter(|(cond, bound)| {
@@ -323,10 +327,10 @@ impl Counter<'_> {
                 if !vlk_ir::ir::visit::statement_writes_register(stmt, self.register) {
                     continue;
                 }
-                let Stmt::Assign {
+                let StmtKind::Assign {
                     value: Expr::Const(value),
                     ..
-                } = stmt
+                } = &stmt.kind
                 else {
                     return None;
                 };
@@ -382,7 +386,7 @@ impl Counter<'_> {
                 let limit = match (cond, lhs == bound, rhs == bound, lhs, rhs) {
                     (Some(cond), true, false, _, Expr::Const(value)) => Some((cond, *value)),
                     (Some(cond), false, true, Expr::Const(value), _) => {
-                        swapped(cond).map(|cond| (cond, *value))
+                        cond.swap().map(|cond| (cond, *value))
                     }
                     _ => None,
                 };
@@ -433,17 +437,6 @@ fn narrow(expr: &Expr, bits: u32) -> bool {
         Expr::Reg { width, .. } => u32::from(*width) <= bits,
         _ => false,
     }
-}
-
-fn swapped(cond: Cond) -> Option<Cond> {
-    Some(match cond {
-        Cond::Eq | Cond::Ne => cond,
-        Cond::Lt => Cond::Gt,
-        Cond::Gt => Cond::Lt,
-        Cond::Le => Cond::Ge,
-        Cond::Ge => Cond::Le,
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

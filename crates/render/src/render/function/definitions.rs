@@ -1,22 +1,5 @@
 use super::{CType, FunctionIr, FxHashMap, layouts, naming};
 
-/// Removes each structure definition nothing else in `out` names, and
-/// sets the others apart as sections.
-pub(super) fn drop_unused_structures(
-    mut out: String,
-    definitions: Vec<(String, String)>,
-) -> String {
-    // The definition is the one place a structure nothing uses is named.
-    for (name, definition) in definitions {
-        if out.matches(&format!("struct {name} ")).count() == 1 {
-            out = out.replacen(&definition, "", 1);
-        } else {
-            out = out.replacen(&definition, &super::super::prelude::section(&definition), 1);
-        }
-    }
-    out
-}
-
 /// A structure's definition: on one line when short, else a member a line. An array
 /// inside it holds the elements that fit before the next member, and the bytes left over
 /// are a gap; one last in a structure of no known size is a flexible array member.
@@ -168,7 +151,7 @@ pub(super) fn debug_definitions(
     ir: &FunctionIr,
     code: &str,
     arrays: &FxHashMap<String, naming::Layout>,
-    user_definitions: &rustc_hash::FxHashSet<String>,
+    symbols: &crate::render::Symbols,
 ) -> String {
     let named = |name: &str| {
         code.match_indices(name).any(|(at, _)| {
@@ -270,19 +253,19 @@ pub(super) fn debug_definitions(
     };
     let declarations: String = ordered
         .iter()
-        .filter(|definition| !user_definitions.contains(&definition.name))
+        .filter(|definition| !symbols.user_definitions.contains(&definition.name))
         .map(|definition| {
             let (mut members, packed) = layouts.declared(definition);
             if let Some(alignment) = definition.alignment
                 && alignment.is_power_of_two()
-                && !definition.compatible_profiles.is_empty()
+                && !definition.compatible_with.is_empty()
                 && let Some(first) = members.first_mut()
             {
                 *first = format!("__attribute__((aligned({alignment}))) {first}");
             }
             let text = defined(&definition.name, &members, packed);
             if definition.name.starts_with("struct go_")
-                || vlk_prototypes::prototypes::is_library_record(definition)
+                || symbols.library_records.declares(definition)
                 || code.contains("; /* address: 0x")
             {
                 super::super::prelude::section(&format!("{text}\n"))

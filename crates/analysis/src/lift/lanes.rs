@@ -28,10 +28,13 @@ pub(super) fn replicate(value: Expr, bits: u8) -> Expr {
     )
 }
 
-/// 64 bits of `parts` (halves, lowest first) starting at bit `start`.
+/// 64 bits of `parts` (halves, lowest first) starting at bit `start`, with zeros past
+/// the last.
 pub(super) fn window(parts: &[Expr], start: u64) -> Expr {
     let (index, offset) = ((start / 64) as usize, start % 64);
-    super::windows::window(&parts[index], parts.get(index + 1), offset)
+    parts.get(index).map_or(Expr::constant(0), |first| {
+        super::windows::window(first, parts.get(index + 1), offset)
+    })
 }
 
 pub(super) fn lanewise(op: LaneOp, bits: u8, a: Expr, b: Expr) -> Expr {
@@ -105,4 +108,17 @@ pub(super) fn reverse_lanes(half: Expr, bits: u8, part: u8) -> Expr {
         })
         .reduce(|all, lane| Expr::bin(BinOp::Or, all, lane))
         .unwrap_or(half)
+}
+
+/// For each byte of `indices` the byte of `table` it numbers, or where it lies past the
+/// table the byte at its place in `outside`.
+pub(super) fn looked_up(
+    indices: Expr,
+    outside: Expr,
+    table: impl IntoIterator<Item = Expr>,
+) -> Expr {
+    let mut args = vec![indices, outside];
+    args.extend(table);
+    let tables = (args.len() - 2) as u8;
+    Expr::apply(Operation::Lookup { tables }, args)
 }

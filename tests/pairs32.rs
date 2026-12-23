@@ -1,7 +1,6 @@
 use crate::common;
 
 use std::fmt::Write as _;
-use std::process::Command;
 
 use vlk::service::Binary;
 
@@ -22,12 +21,6 @@ fn inferred_word_pairs_compile_and_match_integer_operations() {
 }
 
 fn check_word_pairs(debug: bool) {
-    let scratch = common::root().join(if debug {
-        "target/pairs32-tests"
-    } else {
-        "target/pairs32-inferred-tests"
-    });
-    std::fs::create_dir_all(&scratch).expect("create fixture directory");
     for (target, mode) in TARGETS.into_iter().chain([
         ("riscv32-linux-gnu", "-march=rv32gc"),
         ("powerpc-linux-gnu", "-mhard-float"),
@@ -42,50 +35,26 @@ fn check_word_pairs(debug: bool) {
         }
         for level in ["-O0", "-O2"] {
             let tag = format!("{target}{mode}{level}");
-            let object = scratch.join(format!("{tag}.o"));
-            let mut compiler = Command::new("clang");
-            compiler.args([
+            let mut flags = vec![
                 "-target",
                 target,
-                "-c",
                 "-fno-inline",
                 "-fno-pic",
                 "-fno-pie",
                 level,
-            ]);
+                mode,
+            ];
+            flags.retain(|flag| !flag.is_empty());
             if debug {
-                compiler.arg("-g");
+                flags.push("-g");
             }
             if target.starts_with("i386") {
-                compiler.arg("-mno-sse");
+                flags.push("-mno-sse");
             }
-            if !mode.is_empty() {
-                compiler.arg(mode);
-            }
-            let output = common::compiler::run(
-                compiler
-                    .arg(common::root().join("tests/cases/pairs32.c"))
-                    .arg("-o")
-                    .arg(&object),
-                None,
-            );
-            if riscv && !output.status.success() {
-                vlk_base::skip_test("the RV32 word pair check: no compiler for the target on PATH");
+            let source = include_str!("cases/pairs32.c");
+            let Some(object) = common::compiler::object_file("pairs32", &flags, source) else {
                 break;
-            }
-            if powerpc && !output.status.success() {
-                vlk_base::skip_test(
-                    "the PowerPC word pair check: no compiler for the target on PATH",
-                );
-                break;
-            }
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let helpers = scratch.join(format!("{tag}-helpers.s"));
-            let helpers_object = scratch.join(format!("{tag}-helpers.o"));
+            };
             let body = if target.starts_with("i386") {
                 "mov 4(%esp), %eax\nmov 8(%esp), %edx\nret"
             } else if riscv {
@@ -106,48 +75,20 @@ fn check_word_pairs(debug: bool) {
             ] {
                 writeln!(assembly, ".global {name}\n.type {name}, %function\n{name}:\n{body}\n.size {name}, .-{name}").expect("writing to a String succeeds");
             }
-            std::fs::write(&helpers, assembly).expect("write helper assembly");
-            let output = common::compiler::run(
-                Command::new("clang")
-                    .args(["-target", target, "-c"])
-                    .arg(&helpers)
-                    .arg("-o")
-                    .arg(&helpers_object),
-                None,
-            );
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let image = scratch.join(format!("{tag}.so"));
-            let output = Command::new("ld.lld")
-                .args([
-                    "-shared",
-                    "-Bsymbolic",
-                    "-z",
-                    "notext",
-                    "-m",
-                    if target.starts_with("i386") {
-                        "elf_i386"
-                    } else if riscv {
-                        "elf32lriscv"
-                    } else if powerpc {
-                        "elf32ppc"
-                    } else {
-                        "armelf_linux_eabi"
-                    },
-                ])
-                .arg(&object)
-                .arg(&helpers_object)
-                .arg("-o")
-                .arg(&image)
-                .output()
-                .expect("run fixture compiler");
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
+            let helpers = common::compiler::assembled_file("pairs32-helpers", target, &assembly);
+            let emulation = if target.starts_with("i386") {
+                "elf_i386"
+            } else if riscv {
+                "elf32lriscv"
+            } else if powerpc {
+                "elf32ppc"
+            } else {
+                "armelf_linux_eabi"
+            };
+            let image = common::compiler::link(
+                "pairs32-linked",
+                &["-shared", "-Bsymbolic", "-z", "notext", "-m", emulation],
+                &[&object, &helpers],
             );
             let mut binary = Binary::open(&image).expect("open compiled fixture");
             let mut code = String::from(
@@ -279,41 +220,23 @@ fn check_word_pairs(debug: bool) {
                     &format!("{}(", names.functions[&address]),
                 );
             }
-            let source = scratch.join(format!("{tag}.c"));
-            std::fs::write(&source, vlk::render::combine(&code)).expect("write printed C");
-            for optimization in ["-O0", "-O2"] {
-                let executable = scratch.join(format!("{tag}{optimization}"));
-                let output = common::compiler::run(
-                    Command::new("clang")
-                        .args([
-                            "-std=c17",
-                            "-Werror",
-                            "-Wno-unused-variable",
-                            "-fsanitize=undefined",
-                            "-fno-sanitize-recover=undefined",
-                            optimization,
-                        ])
-                        .arg(&source)
-                        .arg("-o")
-                        .arg(&executable),
-                    None,
-                );
-                assert!(
-                    output.status.success(),
-                    "{tag}: {}\n{code}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                let output = Command::new(&executable).output().expect("run printed C");
-                assert!(output.status.success(), "{tag}: {output:?}\n{code}");
-            }
+
+            common::compiler::run_c_with(
+                "check-word-pairs",
+                &[
+                    "-Werror",
+                    "-Wno-unused-variable",
+                    "-fsanitize=undefined",
+                    "-fno-sanitize-recover=undefined",
+                ],
+                &vlk::render::combine(&code),
+            );
         }
     }
 }
 
 #[test]
 fn arm_carry_flags_and_vfp_stack_saves_match_printed_c() {
-    let scratch = common::root().join("target/pairs32-instructions");
-    std::fs::create_dir_all(&scratch).unwrap();
     for mode in ["arm", "thumb"] {
         let mut assembly =
             format!(".syntax unified\n.cpu cortex-a15\n.fpu neon-vfpv4\n.{mode}\n.text\n");
@@ -393,34 +316,15 @@ fn arm_carry_flags_and_vfp_stack_saves_match_printed_c() {
             }
             writeln!(assembly, ".global {name}\n.type {name}, %function\n{name}:\n{body}\nbx lr\n.size {name}, .-{name}").unwrap();
         }
-        let source = scratch.join(format!("{mode}.s"));
-        let object = scratch.join(format!("{mode}.o"));
-        std::fs::write(&source, assembly).unwrap();
-        let output = common::compiler::run(
-            Command::new("clang")
-                .args(["--target=armv7a-linux-gnueabihf", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object),
-            None,
+        let object = common::compiler::assembled_file(
+            "pairs32-instructions",
+            "armv7a-linux-gnueabihf",
+            &assembly,
         );
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let linked = scratch.join(format!("{mode}.elf"));
-        let output = Command::new("ld.lld")
-            .args(["-m", "armelf_linux_eabi", "-e", "load_literal"])
-            .arg(&object)
-            .arg("-o")
-            .arg(&linked)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+        let linked = common::compiler::link(
+            "pairs32-instructions-linked",
+            &["-m", "armelf_linux_eabi", "-e", "load_literal"],
+            &[&object],
         );
         let mut binary = Binary::open(&linked).unwrap();
         let mut code = String::from(
@@ -488,175 +392,84 @@ fn arm_carry_flags_and_vfp_stack_saves_match_printed_c() {
             }
         }
         writeln!(code, "int main(void) {{ {checks} return 0; }}").unwrap();
-        let source = scratch.join(format!("{mode}.c"));
-        std::fs::write(
-            &source,
-            format!(
+        common::compiler::run_c_with(
+            "arm-carry-flags",
+            &["-Werror", "-Wno-unused-variable"],
+            &format!(
                 "#include <stdint.h>\n#include <stdbool.h>\n{}",
                 vlk::render::combine(&code)
             ),
-        )
-        .unwrap();
-        for level in ["-O0", "-O2"] {
-            let executable = scratch.join(format!("{mode}{level}"));
-            let output = common::compiler::run(
-                Command::new("clang")
-                    .args(["-std=c17", level, "-Werror", "-Wno-unused-variable"])
-                    .arg(&source)
-                    .arg("-o")
-                    .arg(&executable),
-                None,
-            );
-            assert!(
-                output.status.success(),
-                "{}\n{code}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let output = Command::new(&executable).output().unwrap();
-            assert!(output.status.success(), "{mode}: {output:?}\n{code}");
-        }
+        );
     }
 }
 
 #[test]
 fn arm_import_stubs_use_the_declared_argument_count() {
-    let scratch = common::root().join("target/pairs32-imports");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let source = scratch.join("copy.c");
-    std::fs::write(&source, "extern void *memcpy(void *, const void *, unsigned int);\nvoid *copy_known(void *dst, const void *src) { return memcpy(dst, src, 7); }\n").unwrap();
-    let object = scratch.join("copy.o");
-    let image = scratch.join("copy.so");
-    let output = common::compiler::run(
-        Command::new("clang")
-            .args([
-                "--target=armv7a-linux-gnueabihf",
-                "-O2",
-                "-fno-builtin",
-                "-fPIC",
-                "-c",
-            ])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object),
-        None,
-    );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let output = Command::new("ld.lld")
-        .args(["-shared", "-m", "armelf_linux_eabi"])
-        .arg(&object)
-        .arg("-o")
-        .arg(&image)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    let Some(object) = common::compiler::object_file(
+        "arm-imports",
+        &[
+            "--target=armv7a-linux-gnueabihf",
+            "-O2",
+            "-fno-builtin",
+            "-fPIC",
+        ],
+        "extern void *memcpy(void *, const void *, unsigned int);\nvoid *copy_known(void *dst, const void *src) { return memcpy(dst, src, 7); }\n",
+    ) else {
+        return;
+    };
+    let image = common::compiler::link(
+        "arm-imports-linked",
+        &["-shared", "-m", "armelf_linux_eabi"],
+        &[&object],
     );
     let mut binary = Binary::open(&image).unwrap();
     let address = binary.find("copy_known").unwrap().addr;
     let printed = binary.decompile(address, None, None).unwrap();
     assert!(printed.contains("memcpy("), "{printed}");
     assert!(!printed.contains("unsupported"), "{printed}");
-    let source = scratch.join("check.c");
-    std::fs::write(&source, format!("#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n#undef memcpy\nstatic void *copy_stub(void *dst, const void *src, size_t count) {{ return (uintptr_t)dst == 0x1000 && (uintptr_t)src == 0x2000 && count == 7 ? dst : 0; }}\n#define memcpy copy_stub\n{printed}\nint main(void) {{ return copy_known((void *)0x1000, (void *)0x2000) != (void *)0x1000; }}\n")).unwrap();
-    let executable = scratch.join("check");
-    let output = common::compiler::run(
-        Command::new("clang")
-            .args(["-std=c17", "-Werror", "-Wno-int-to-void-pointer-cast"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&executable),
-        None,
+
+    common::compiler::run_c_with(
+        "arm-import-stubs",
+        &["-Werror", "-Wno-int-to-void-pointer-cast"],
+        &format!(
+            "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n#undef memcpy\nstatic void *copy_stub(void *dst, const void *src, size_t count) {{ return (uintptr_t)dst == 0x1000 && (uintptr_t)src == 0x2000 && count == 7 ? dst : 0; }}\n#define memcpy copy_stub\n{printed}\nint main(void) {{ return copy_known((void *)0x1000, (void *)0x2000) != (void *)0x1000; }}\n"
+        ),
     );
-    assert!(
-        output.status.success(),
-        "{}\n{printed}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(Command::new(executable).output().unwrap().status.success());
 }
 
 #[test]
 fn word_runtime_calls_and_indexed_frames_compile_and_run() {
-    let scratch = common::root().join("target/pairs32-followup");
-    std::fs::create_dir_all(&scratch).unwrap();
     for (target, mode) in TARGETS {
         for level in ["-O0", "-O2"] {
             let tag = format!("{target}{mode}{level}");
-            let object = scratch.join(format!("{tag}.o"));
-            let mut compiler = Command::new("clang");
-            compiler.args([
-                "-target",
-                target,
-                "-c",
-                "-fno-inline",
-                "-fno-pic",
-                level,
-                "-fno-vectorize",
-                "-fno-slp-vectorize",
-            ]);
-            if !mode.is_empty() {
-                compiler.arg(mode);
-            }
-            let output = common::compiler::run(
-                compiler
-                    .arg(common::root().join("tests/cases/word_calls.c"))
-                    .arg("-o")
-                    .arg(&object),
-                None,
-            );
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let helpers = scratch.join(format!("{tag}-helpers.c"));
-            let helpers_object = scratch.join(format!("{tag}-helpers.o"));
-            std::fs::write(&helpers, "unsigned __aeabi_uidiv(unsigned a, unsigned b) { return a / b; }\nint __aeabi_idiv(int a, int b) { return a / b; }\nunsigned __aeabi_uidivmod(unsigned a, unsigned b) { return a / b; }\nint __aeabi_idivmod(int a, int b) { return a / b; }\n").unwrap();
-            let mut compiler = Command::new("clang");
-            compiler.args(["-target", target, "-c", "-fno-pic"]);
+            let mut flags = vec!["-target", target, "-fno-pic", mode];
+            flags.retain(|flag| !flag.is_empty());
+            let mut source_flags = flags.clone();
+            source_flags.extend(["-fno-inline", level, "-fno-vectorize", "-fno-slp-vectorize"]);
+            let source = include_str!("cases/word_calls.c");
+            let Some(object) = common::compiler::object_file("word-calls", &source_flags, source)
+            else {
+                continue;
+            };
             if !target.starts_with("i386") {
-                compiler.arg("-mcpu=cortex-a15");
+                flags.push("-mcpu=cortex-a15");
             }
-            if !mode.is_empty() {
-                compiler.arg(mode);
-            }
-            let output =
-                common::compiler::run(compiler.arg(&helpers).arg("-o").arg(&helpers_object), None);
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let image = scratch.join(format!("{tag}.so"));
-            let output = Command::new("ld.lld")
-                .args([
-                    "-shared",
-                    "-Bsymbolic",
-                    "-z",
-                    "notext",
-                    "-m",
-                    if target.starts_with("i386") {
-                        "elf_i386"
-                    } else {
-                        "armelf_linux_eabi"
-                    },
-                ])
-                .arg(&object)
-                .arg(&helpers_object)
-                .arg("-o")
-                .arg(&image)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
+            let Some(helpers) = common::compiler::object_file(
+                "word-calls-helpers",
+                &flags,
+                "unsigned __aeabi_uidiv(unsigned a, unsigned b) { return a / b; }\nint __aeabi_idiv(int a, int b) { return a / b; }\nunsigned __aeabi_uidivmod(unsigned a, unsigned b) { return a / b; }\nint __aeabi_idivmod(int a, int b) { return a / b; }\n",
+            ) else {
+                continue;
+            };
+            let emulation = if target.starts_with("i386") {
+                "elf_i386"
+            } else {
+                "armelf_linux_eabi"
+            };
+            let image = common::compiler::link(
+                "word-calls-linked",
+                &["-shared", "-Bsymbolic", "-z", "notext", "-m", emulation],
+                &[&object, &helpers],
             );
             let mut binary = Binary::open(&image).unwrap();
             let mut code = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
@@ -677,45 +490,10 @@ fn word_runtime_calls_and_indexed_frames_compile_and_run() {
                     !printed.contains("vlk_entry_stack_pointer"),
                     "{tag}: {printed}"
                 );
-                if matches!(function, "indexed_frame" | "advancing_buffers")
-                    && !target.starts_with("i386")
-                {
-                    let source = scratch.join(format!("{tag}-frame.c"));
-                    std::fs::write(
-                        &source,
-                        format!("#include <stdint.h>\n#include <stdbool.h>\n{printed}"),
-                    )
-                    .unwrap();
-                    let object = scratch.join(format!("{tag}-frame.o"));
-                    let output = common::compiler::run(
-                        Command::new("clang")
-                            .args([
-                                "-target",
-                                target,
-                                "-ffreestanding",
-                                "-std=c17",
-                                "-Werror",
-                                "-c",
-                            ])
-                            .arg(&source)
-                            .arg("-o")
-                            .arg(&object),
-                        None,
-                    );
-                    assert!(
-                        output.status.success(),
-                        "{tag}: {}\n{printed}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                } else {
-                    code.push_str(&printed);
-                }
+                code.push_str(&printed);
             }
             code.push_str("int main(void) {\n");
             for n in [0u32, 1, 7, 8, 0x7fff_ffff, u32::MAX] {
-                if !target.starts_with("i386") {
-                    continue;
-                }
                 writeln!(
                     code,
                     "if (indexed_frame({n}u) != {}u || advancing_buffers({n}u) != {}u) return 1;",
@@ -745,85 +523,38 @@ fn word_runtime_calls_and_indexed_frames_compile_and_run() {
                     &format!("{}(", names.functions[&address]),
                 );
             }
-            let source = scratch.join(format!("{tag}.c"));
-            std::fs::write(
-                &source,
-                format!(
+            common::compiler::run_c_with(
+                "word-runtime-calls",
+                &["-Werror", "-Wno-unused-variable"],
+                &format!(
                     "#include <stdint.h>\n#include <stdbool.h>\n{}",
                     vlk::render::combine(&code)
                 ),
-            )
-            .unwrap();
-            let executable = scratch.join(format!("{tag}-check"));
-            let output = common::compiler::run(
-                Command::new("clang")
-                    .args(["-std=c17", "-O2", "-Werror", "-Wno-unused-variable"])
-                    .arg(&source)
-                    .arg("-o")
-                    .arg(&executable),
-                None,
             );
-            assert!(
-                output.status.success(),
-                "{tag}: {}\n{code}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let output = Command::new(executable).output().unwrap();
-            assert!(output.status.success(), "{tag}: {output:?}\n{code}");
         }
     }
 }
 
 #[test]
 fn aligned_i386_frame_addresses_use_local_storage() {
-    let scratch = common::root().join("target/pairs32-aligned-frame");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let assembly = scratch.join("aligned.s");
     let mut source = String::from(
         ".text\n.global aligned_frame\n.type aligned_frame, @function\naligned_frame:\npush %ebp\nmov %esp, %ebp\nsub $32, %esp\nmov 8(%ebp), %eax\nand $7, %eax\nlea -13(%ebp), %edx\nand $-4, %edx\nmovb $42, (%edx,%eax)\nmovzbl (%edx,%eax), %eax\nleave\nret\n.size aligned_frame, .-aligned_frame\n",
     );
     source.push_str(".global frame_distance\n.type frame_distance, @function\nframe_distance:\npush %ebp\nmov %esp, %ebp\nsub $32, %esp\nlea -13(%ebp), %eax\nmov %eax, %edx\nand $-4, %edx\nsub %edx, %eax\nleave\nret\n.size frame_distance, .-frame_distance\n");
-    std::fs::write(&assembly, source).unwrap();
-    let object = scratch.join("aligned.o");
-    let output = common::compiler::run(
-        Command::new("clang")
-            .args(["-target", "i386-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        None,
-    );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let mut binary = Binary::open(&object).unwrap();
+
+    let mut binary = common::compiler::assembled("aligned-i386-frame", "i386-linux-gnu", &source);
     let mut printed = String::new();
     for function in ["aligned_frame", "frame_distance"] {
         let address = binary.find(function).unwrap().addr;
         printed.push_str(&binary.decompile(address, None, None).unwrap());
     }
     assert!(!printed.contains("vlk_entry_stack_pointer"), "{printed}");
-    let source = scratch.join("check.c");
-    std::fs::write(&source, format!("#include <stdint.h>\n#include <stdbool.h>\n{printed}\nint main(void) {{ for (unsigned n = 0; n < 16; ++n) {{ if (aligned_frame(n) != 42) return 1; }} return frame_distance() != 3; }}\n")).unwrap();
-    let executable = scratch.join("check");
-    let output = common::compiler::run(
-        Command::new("clang")
-            .args(["-std=c17", "-Werror", "-O2"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&executable),
-        None,
-    );
-    assert!(
-        output.status.success(),
-        "{}\n{printed}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        Command::new(executable).output().unwrap().status.success(),
-        "{printed}"
+    common::compiler::run_c_with(
+        "aligned-i386-frame",
+        &["-Werror"],
+        &format!(
+            "#include <stdint.h>\n#include <stdbool.h>\n{printed}\nint main(void) {{ for (unsigned n = 0; n < 16; ++n) {{ if (aligned_frame(n) != 42) return 1; }} return frame_distance() != 3; }}\n"
+        ),
     );
 }
 
@@ -833,8 +564,6 @@ fn aligned_i386_frame_addresses_use_local_storage() {
 /// value the source passes, in its order.
 #[test]
 fn format_arguments_after_wide_values_take_their_own_places() {
-    let scratch = common::root().join("target/pairs32-formats");
-    std::fs::create_dir_all(&scratch).unwrap();
     // The parameter each argument after the format passes, by position.
     let calls = [
         ("long_long_then_int", vec![0, 1]),
@@ -848,38 +577,13 @@ fn format_arguments_after_wide_values_take_their_own_places() {
         ("powerpc-linux-gnu", "-mhard-float"),
     ]) {
         for level in ["-O0", "-O2"] {
-            // Optimized i386 code copies the stack arguments with vector moves
-            // through locals, which are not traced back to the parameters.
-            if target.starts_with("i386") && level == "-O2" {
-                continue;
-            }
             let tag = format!("{target}{mode}{level}");
-            let object = scratch.join(format!("{tag}.o"));
-            let mut compiler = Command::new("clang");
-            compiler.args(["-target", target, "-c", "-g", "-fno-pic", "-fno-pie", level]);
-            if !mode.is_empty() {
-                compiler.arg(mode);
-            }
-            let output = common::compiler::run(
-                compiler
-                    .arg(common::root().join("tests/cases/format_calls.c"))
-                    .arg("-o")
-                    .arg(&object),
-                None,
-            );
-            let optional = target.starts_with("riscv32") || target.starts_with("powerpc");
-            if optional && !output.status.success() {
-                vlk_base::skip_test(format!(
-                    "the {target} format check: no compiler for the target on PATH"
-                ));
+            let mut flags = vec!["-target", target, "-g", "-fno-pic", "-fno-pie", level, mode];
+            flags.retain(|flag| !flag.is_empty());
+            let source = include_str!("cases/format_calls.c");
+            let Some(mut binary) = common::compiler::object("format-calls", &flags, source) else {
                 break;
-            }
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let mut binary = Binary::open(&object).unwrap();
+            };
             for (function, expected) in &calls {
                 let address = binary.find(function).unwrap().addr;
                 let printed = binary.decompile(address, None, None).unwrap();
@@ -972,32 +676,17 @@ fn printf_arguments(printed: &str) -> Option<Vec<String>> {
 
 #[test]
 fn a_stack_argument_is_declared_after_every_argument_register() {
-    let scratch = common::root().join("target/pairs32-stack-arguments");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let source = scratch.join("input.c");
-    std::fs::write(
-        &source,
-        "int printf(const char *, ...);\n\
+    let source_text = "int printf(const char *, ...);\n\
          int fifth(int a, int b, int c, int d, int e) { return printf(\"%d\", e); }\n\
-         int after_pair(int a, long long b, const char *s) { return printf(\"%d %lld %s\", a, b, s); }\n",
-    )
-    .unwrap();
+         int after_pair(int a, long long b, const char *s) { return printf(\"%d %lld %s\", a, b, s); }\n";
     for mode in ["-marm", "-mthumb"] {
-        let object = scratch.join(format!("input{mode}.o"));
-        let output = common::compiler::run(
-            Command::new("clang")
-                .args(["-target", "armv7a-linux-gnueabihf", mode, "-O2", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object),
-            None,
-        );
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut binary = Binary::open(&object).unwrap();
+        let Some(mut binary) = common::compiler::object(
+            "stack-argument-declared",
+            &["--target=armv7a-linux-gnueabihf", mode, "-O2"],
+            &source_text,
+        ) else {
+            continue;
+        };
         for (function, declared, call) in [
             // The fifth word is on the stack: the four registers are taken.
             (
@@ -1031,21 +720,14 @@ fn a_stack_argument_is_declared_after_every_argument_register() {
 /// argument word. The printed functions compute what the compiled ones do.
 #[test]
 fn i386_word_pairs_are_inferred_from_the_code_alone() {
-    let scratch = common::root().join("target/pairs32-uncalled");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let source = scratch.join("uncalled.c");
-    std::fs::write(
-        &source,
-        "long long add64(long long a, long long b) { return a + b; }\n\
+    let source_text = "long long add64(long long a, long long b) { return a + b; }\n\
          unsigned long long mix(int x, unsigned long long y, int z) { return y * 3 + x - z; }\n\
          long long neg(long long v) { return -v; }\n\
          long long load(long long *p) { return *p; }\n\
          unsigned long long widen(unsigned a, unsigned b) { return (unsigned long long)a * b; }\n\
          long long same(long long x) { return x; }\n\
          int low_sum(long long a, long long b) { return (int)(a + b); }\n\
-         int first(int a, int b) { return a; }\n",
-    )
-    .unwrap();
+         int first(int a, int b) { return a; }\n";
     let signatures = [
         ("add64", "uint64_t add64(uint64_t a0, uint64_t a1)"),
         ("mix", "uint64_t mix(uint32_t a0, uint64_t a1, uint32_t a2)"),
@@ -1057,21 +739,13 @@ fn i386_word_pairs_are_inferred_from_the_code_alone() {
         ("first", "int32_t first("),
     ];
     for level in ["-O0", "-O2"] {
-        let object = scratch.join(format!("uncalled{level}.o"));
-        let output = common::compiler::run(
-            Command::new("clang")
-                .args(["-target", "i386-linux-gnu", "-c", "-fno-pic", level])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object),
-            None,
-        );
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut binary = Binary::open(&object).unwrap();
+        let Some(mut binary) = common::compiler::object(
+            "i386-word-pairs",
+            &["--target=i386-linux-gnu", "-fno-pic", level],
+            &source_text,
+        ) else {
+            continue;
+        };
         let mut printed = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
         for (function, signature) in signatures {
             let address = binary.find(function).unwrap().addr;
@@ -1081,10 +755,11 @@ fn i386_word_pairs_are_inferred_from_the_code_alone() {
         }
         // `load` is left out: its 32-bit address arithmetic does not hold a
         // host pointer.
-        let check = scratch.join(format!("check{level}.c"));
-        std::fs::write(
-            &check,
-            format!(
+
+        common::compiler::run_c_with(
+            "i386-word-pairs",
+            &["-Werror"],
+            &format!(
                 "{printed}\nint main(void) {{\n\
                  uint64_t a = 0x00000001ffffffffull, b = 0x0000000200000003ull;\n\
                  return add64(a, b) != 0x0000000400000002ull\n\
@@ -1093,25 +768,6 @@ fn i386_word_pairs_are_inferred_from_the_code_alone() {
                  || widen(0xffffffffu, 3) != 0x2fffffffdull\n\
                  || same(b) != b;\n}}\n"
             ),
-        )
-        .unwrap();
-        let executable = scratch.join(format!("check{level}"));
-        let output = common::compiler::run(
-            Command::new("clang")
-                .args(["-std=c17", "-Werror", "-O2"])
-                .arg(&check)
-                .arg("-o")
-                .arg(&executable),
-            None,
-        );
-        assert!(
-            output.status.success(),
-            "{}\n{printed}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            Command::new(executable).output().unwrap().status.success(),
-            "{level}: {printed}"
         );
     }
 }
@@ -1121,12 +777,7 @@ fn i386_word_pairs_are_inferred_from_the_code_alone() {
 /// both words, or a word nothing but the caller can want.
 #[test]
 fn the_second_result_register_shows_a_64_bit_result() {
-    let scratch = common::root().join("target/pairs32-results");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let source = scratch.join("results.c");
-    std::fs::write(
-        &source,
-        "long long bits(long long a, long long b) { return a ^ b; }\n\
+    let source = "long long bits(long long a, long long b) { return a ^ b; }\n\
          long long flip(long long a) { return ~a; }\n\
          long long scaled(long long a, int b, long long c) { return a * b - c; }\n\
          long long extend(int a) { return a; }\n\
@@ -1138,9 +789,7 @@ fn the_second_result_register_shows_a_64_bit_result() {
          long long both(long long a) { return line(a, 7) + line(a, 9); }\n\
          int fold(long long a, long long b) { a ^= b; return (int)a | (int)(a >> 32); }\n\
          int equal(long long a, long long b) { return a == b; }\n\
-         int tenth(unsigned a) { return a / 10; }\n",
-    )
-    .unwrap();
+         int tenth(unsigned a) { return a / 10; }\n";
     let wide = [
         "line", "bits", "flip", "scaled", "extend", "up", "choice", "pass", "next", "both",
     ];
@@ -1152,20 +801,13 @@ fn the_second_result_register_shows_a_64_bit_result() {
         "powerpc-linux-gnu",
         "riscv32-linux-gnu",
     ] {
-        let object = scratch.join(format!("{target}.o"));
-        let output = common::compiler::run(
-            Command::new("clang")
-                .args(["-target", target, "-c", "-fno-pic", "-O2"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object),
-            None,
-        );
-        if !output.status.success() {
-            vlk_base::skip_test(format!("64-bit results on {target}: no compiler"));
+        let Some(mut binary) = common::compiler::object(
+            "second-result-register",
+            &["-target", target, "-fno-pic", "-O2"],
+            source,
+        ) else {
             continue;
-        }
-        let mut binary = Binary::open(&object).unwrap();
+        };
         let mut printed = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
         for (function, words) in wide
             .iter()
@@ -1181,10 +823,10 @@ fn the_second_result_register_shows_a_64_bit_result() {
             );
             printed.push_str(&code);
         }
-        let check = scratch.join(format!("{target}.c"));
-        std::fs::write(
-            &check,
-            format!(
+
+        common::compiler::run_c(
+            "second-result-register",
+            &format!(
                 "{printed}\nint main(void) {{\n\
                  uint64_t a = 0x00000001ffffffffull, b = 0x0000000200000003ull;\n\
                  return bits(a, b) != (a ^ b) || flip(a) != ~a\n\
@@ -1193,25 +835,6 @@ fn the_second_result_register_shows_a_64_bit_result() {
                  || choice(1) != 5 || choice(0) != -7ull\n\
                  || pass(a) != a * 5 + 3 || next(a) != a * 5 + 4 || both(a) != a * 16 + 6;\n}}\n"
             ),
-        )
-        .unwrap();
-        let executable = scratch.join(target);
-        let output = common::compiler::run(
-            Command::new("clang")
-                .args(["-std=c17", "-O2"])
-                .arg(&check)
-                .arg("-o")
-                .arg(&executable),
-            None,
-        );
-        assert!(
-            output.status.success(),
-            "{target}: {}\n{printed}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            Command::new(executable).output().unwrap().status.success(),
-            "{target}: {printed}"
         );
     }
 }

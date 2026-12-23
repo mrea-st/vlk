@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_loader::loader::Image;
+use vlk_loader::loader::{Image, Section};
 
 use super::MemoryChange;
 
@@ -17,7 +17,6 @@ struct Region {
     start: u64,
     end: u64,
     read_only: bool,
-    pages: Vec<Access>,
 }
 
 #[derive(Clone, Copy)]
@@ -25,6 +24,24 @@ pub enum Access {
     None,
     Read,
     ReadWrite,
+}
+
+impl Access {
+    fn permits(self, write: bool) -> bool {
+        match self {
+            Self::None => false,
+            Self::Read => !write,
+            Self::ReadWrite => true,
+        }
+    }
+}
+
+/// A page that one mapping covers with one access, and nothing watches.
+#[derive(Clone, Copy)]
+struct Page<'a> {
+    access: Access,
+    /// The bytes the file gives; zeros follow them.
+    bytes: Option<&'a [u8]>,
 }
 
 pub struct Memory<'a> {
@@ -42,18 +59,26 @@ pub struct Memory<'a> {
     pub(crate) fault: RefCell<Option<String>>,
     pub(crate) fault_access: RefCell<Option<(u64, bool)>>,
     regions: Vec<Region>,
+    /// The access that the program itself gave to a page, by its address.
+    protections: FxHashMap<u64, Access>,
+    pages: RefCell<FxHashMap<u64, Option<Page<'a>>>>,
     restricted_reads: Vec<(u64, u64)>,
     restricted_writes: Vec<(u64, u64)>,
     watched_reads: Vec<(u64, u64, String)>,
     pub(crate) observed_reads: RefCell<BTreeSet<String>>,
 }
 
+/// Where the heap, the thread block and the stack lie beside an image.
+#[derive(Clone, Copy)]
+pub(crate) struct Layout {
+    heap: (u64, u64),
+    tls: (u64, u64),
+    stack: (u64, u64),
+}
+
 impl<'a> Memory<'a> {
     pub(crate) fn heap_range_for_unpack(image: &'a Image) -> Result<(u64, u64), String> {
-        let memory = match Self::for_unpack(image, None, 0) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let memory = Self::for_unpack(image, None, 0)?;
         Ok((memory.heap_base, memory.heap_end))
     }
 
@@ -79,6 +104,14 @@ impl<'a> Memory<'a> {
         allow_protected_writes: bool,
         write_limit: Option<usize>,
     ) -> Result<Self, String> {
+        let layout = Self::layout(image, base)?;
+        let mut memory = Self::at(image, layout);
+        memory.allow_protected_writes = allow_protected_writes;
+        memory.write_limit = write_limit;
+        Ok(memory)
+    }
+
+    pub(crate) fn layout(image: &Image, base: Option<u64>) -> Result<Layout, String> {
         let tls_size = if image.format == vlk_base::target::Format::Pe
             && matches!(
                 image.isa,
@@ -108,6 +141,16 @@ impl<'a> Memory<'a> {
         }
         ranges.sort_unstable();
         let mut heap_base = DEFAULT_HEAP_BASE;
+        if image.format == vlk_base::target::Format::Pe {
+            // Code unpacked to the heap can become a section only above the
+            // image: sections have unsigned offsets from its base.
+            let image_end = Self::mappings(image)
+                .iter()
+                .map(|section| section.vaddr.saturating_add(section.size))
+                .max()
+                .unwrap_or(0);
+            heap_base = heap_base.max(image_end.saturating_add(0xffff) & !0xffff);
+        }
         let limit = if vlk_arch::arch::pointer_bytes(image.isa) == 4 {
             1u64 << 32
         } else {
@@ -147,7 +190,20 @@ impl<'a> Memory<'a> {
         let Some(tls_end) = tls_base.checked_add(tls_size).filter(|end| *end <= limit) else {
             return Err("thread-local range exceeds the address space".to_owned());
         };
-        Ok(Self {
+        Ok(Layout {
+            heap: (heap_base, heap_end),
+            tls: (tls_base, tls_end),
+            stack: (stack_start, stack_end),
+        })
+    }
+
+    pub(crate) fn at(image: &'a Image, layout: Layout) -> Self {
+        let Layout {
+            heap: (heap_base, heap_end),
+            tls: (tls_base, tls_end),
+            stack: (stack_start, stack_end),
+        } = layout;
+        Self {
             tls_base,
             tls_end,
             image,
@@ -155,18 +211,20 @@ impl<'a> Memory<'a> {
             heap_end,
             stack_start,
             stack_end,
-            allow_protected_writes,
-            write_limit,
+            allow_protected_writes: false,
+            write_limit: None,
             writes: RefCell::new(BTreeMap::new()),
             written_count: Cell::new(0),
             fault: RefCell::new(None),
             fault_access: RefCell::new(None),
             regions: Vec::new(),
+            protections: FxHashMap::default(),
+            pages: RefCell::new(FxHashMap::default()),
             restricted_reads: Vec::new(),
             restricted_writes: Vec::new(),
             watched_reads: Vec::new(),
             observed_reads: RefCell::new(BTreeSet::new()),
-        })
+        }
     }
 
     pub(crate) fn map(&mut self, address: u64, size: u64, read_only: bool) -> Result<(), String> {
@@ -190,11 +248,11 @@ impl<'a> Memory<'a> {
         {
             return Err(format!("mapping at 0x{address:x} overlaps mapped memory"));
         }
+        self.pages.borrow_mut().clear();
         self.regions.push(Region {
             start: address,
             end,
             read_only,
-            pages: Vec::new(),
         });
         Ok(())
     }
@@ -223,34 +281,41 @@ impl<'a> Memory<'a> {
         let Some(end) = address.checked_add(size) else {
             return Err(format!("protection range overflows at 0x{address:x}"));
         };
-        let Some(region) = self.regions.iter_mut().find(|region| {
-            region.start <= address && end <= region.end && region.start & 0xfff == 0
-        }) else {
-            return Err(format!("protection range at 0x{address:x} is not mapped"));
-        };
-        if size == 0 || address & 0xfff != 0 || end & 0xfff != 0 {
+        if size == 0 || address & (PAGE_SIZE - 1) != 0 || end & (PAGE_SIZE - 1) != 0 {
             return Err(format!(
                 "protection range at 0x{address:x} is not page aligned"
             ));
         }
-        if region.pages.is_empty() {
-            region.pages.resize(
-                ((region.end - region.start).div_ceil(0x1000)) as usize,
-                if region.read_only {
-                    Access::Read
-                } else {
-                    Access::ReadWrite
-                },
-            );
+        let ranges = self.ranges();
+        let pages = || (address..end).step_by(PAGE_SIZE as usize);
+        let mapped = |page: u64| {
+            ranges
+                .iter()
+                .any(|&(start, limit)| start < page + PAGE_SIZE && page < limit)
+        };
+        if !pages().all(mapped) {
+            return Err(format!("protection range at 0x{address:x} is not mapped"));
         }
-        let first = ((address - region.start) / 0x1000) as usize;
-        let last = ((end - region.start) / 0x1000) as usize;
-        region.pages[first..last].fill(access);
+        // Where every section may be written, its protection is not followed.
+        if self.allow_protected_writes && self.mapping_at(address).is_some() {
+            return Ok(());
+        }
+        self.pages.borrow_mut().clear();
+        self.protections.extend(pages().map(|page| (page, access)));
         Ok(())
     }
 
     pub(crate) fn unmap(&mut self, address: u64) {
-        self.regions.retain(|region| region.start != address);
+        self.pages.borrow_mut().clear();
+        if let Some(index) = self
+            .regions
+            .iter()
+            .position(|region| region.start == address)
+        {
+            let Region { start, end, .. } = self.regions.swap_remove(index);
+            self.protections
+                .retain(|page, _| !(start..end).contains(page));
+        }
     }
 
     fn ranges(&self) -> Vec<(u64, u64)> {
@@ -271,16 +336,19 @@ impl<'a> Memory<'a> {
     }
 
     pub(crate) fn watch_read(&mut self, address: u64, size: u64, name: &str) {
+        self.pages.borrow_mut().clear();
         self.watched_reads
             .push((address, address.saturating_add(size), name.to_owned()));
     }
 
     pub(crate) fn restrict_read(&mut self, address: u64, size: u64) {
+        self.pages.borrow_mut().clear();
         self.restricted_reads
             .push((address, address.saturating_add(size)));
     }
 
     pub(crate) fn restrict_write(&mut self, address: u64, size: u64) {
+        self.pages.borrow_mut().clear();
         self.restricted_writes
             .push((address, address.saturating_add(size)));
     }
@@ -291,7 +359,7 @@ impl<'a> Memory<'a> {
             || (self.stack_start..self.stack_end).contains(&address)
     }
 
-    fn mappings(image: &Image) -> &[vlk_loader::loader::Section] {
+    fn mappings(image: &Image) -> &[Section] {
         if image.load_segments.is_empty() {
             &image.sections
         } else {
@@ -299,7 +367,7 @@ impl<'a> Memory<'a> {
         }
     }
 
-    fn mapping_at(&self, address: u64) -> Option<&vlk_loader::loader::Section> {
+    fn mapping_at(&self, address: u64) -> Option<&'a Section> {
         Self::mappings(self.image).iter().rev().find(|section| {
             section.loaded && address >= section.vaddr && address - section.vaddr < section.size
         })
@@ -310,6 +378,14 @@ impl<'a> Memory<'a> {
             self.fail(format!("memory range overflows at 0x{address:x}"));
             return false;
         };
+        let page = address & !(PAGE_SIZE - 1);
+        if size != 0
+            && end - page <= PAGE_SIZE
+            && let Some(page) = self.page(page)
+            && page.access.permits(write)
+        {
+            return true;
+        }
         if write && size != 0 {
             for &(start, limit) in &self.restricted_writes {
                 if address < limit && end > start {
@@ -337,32 +413,36 @@ impl<'a> Memory<'a> {
         }
         let mut at = address;
         while at < end {
+            let page = at & !(PAGE_SIZE - 1);
+            if let Some(access) = self.protections.get(&page) {
+                if !access.permits(write) {
+                    self.protected(at, write);
+                    return false;
+                }
+                if write
+                    && self
+                        .mapping_at(at)
+                        .is_some_and(|section| section.executable)
+                {
+                    self.access_failure(at, write);
+                    self.fail(format!(
+                        "write to code at 0x{at:x} is followed only by unpacking"
+                    ));
+                    return false;
+                }
+                at = end.min(page.saturating_add(PAGE_SIZE));
+                continue;
+            }
             if let Some(region) = self
                 .regions
                 .iter()
                 .find(|region| region.start <= at && at < region.end)
             {
-                let access = region.pages.get(((at - region.start) / 0x1000) as usize);
-                let permitted = match access {
-                    Some(Access::None) => false,
-                    Some(Access::Read) => !write,
-                    Some(Access::ReadWrite) => true,
-                    None => !write || !region.read_only,
-                };
-                if !permitted {
-                    self.access_failure(at, write);
-                    self.fail(format!(
-                        "{} protected mapping at 0x{at:x}",
-                        if write { "write to" } else { "read from" }
-                    ));
+                if write && region.read_only {
+                    self.protected(at, write);
                     return false;
                 }
-                at = if region.pages.is_empty() {
-                    end.min(region.end)
-                } else {
-                    end.min(region.end)
-                        .min((at & !0xfff).saturating_add(0x1000))
-                };
+                at = end.min(region.end);
                 continue;
             }
             if self.zero_area(at) {
@@ -384,11 +464,7 @@ impl<'a> Memory<'a> {
                 ));
                 return false;
             };
-            if write
-                && !self.allow_protected_writes
-                && (section.read_only
-                    || (self.image.load_segments.is_empty() && section.executable))
-            {
+            if write && self.protects(section) {
                 self.access_failure(at, write);
                 self.fail(format!(
                     "write to protected section {} at 0x{at:x}",
@@ -405,6 +481,102 @@ impl<'a> Memory<'a> {
             at = end.min(limit);
         }
         true
+    }
+
+    fn protected(&self, address: u64, write: bool) {
+        self.access_failure(address, write);
+        self.fail(format!(
+            "{} protected mapping at 0x{address:x}",
+            if write { "write to" } else { "read from" }
+        ));
+    }
+
+    /// The page at `start`, unless its bytes need separate checks.
+    fn page(&self, start: u64) -> Option<Page<'a>> {
+        *self
+            .pages
+            .borrow_mut()
+            .entry(start)
+            .or_insert_with(|| self.uniform_page(start))
+    }
+
+    fn uniform_page(&self, start: u64) -> Option<Page<'a>> {
+        let end = start.checked_add(PAGE_SIZE)?;
+        let meets = |from: u64, to: u64| from < end && start < to;
+        if self.protections.contains_key(&start) {
+            return None;
+        }
+        let restricted = self.restricted_reads.iter().chain(&self.restricted_writes);
+        if restricted.into_iter().any(|&(from, to)| meets(from, to))
+            || self
+                .watched_reads
+                .iter()
+                .any(|&(from, to, _)| meets(from, to))
+        {
+            return None;
+        }
+        let covers = |from: u64, to: u64| from <= start && end <= to;
+        if let Some(region) = self
+            .regions
+            .iter()
+            .find(|region| meets(region.start, region.end))
+        {
+            let default = if region.read_only {
+                Access::Read
+            } else {
+                Access::ReadWrite
+            };
+            return covers(region.start, region.end).then_some(Page {
+                access: default,
+                bytes: None,
+            });
+        }
+        for (from, to) in [
+            (self.heap_base, self.heap_end),
+            (self.tls_base, self.tls_end),
+            (self.stack_start, self.stack_end),
+        ] {
+            if meets(from, to) {
+                return covers(from, to).then_some(Page {
+                    access: Access::ReadWrite,
+                    bytes: None,
+                });
+            }
+        }
+        let mut sections = Self::mappings(self.image).iter().filter(|section| {
+            section.loaded && meets(section.vaddr, section.vaddr.saturating_add(section.size))
+        });
+        let section = sections.next()?;
+        if sections.next().is_some()
+            || !covers(section.vaddr, section.vaddr.saturating_add(section.size))
+        {
+            return None;
+        }
+        let displacement = start - section.vaddr;
+        let held = self
+            .image
+            .section_file_size(section)
+            .saturating_sub(displacement)
+            .min(PAGE_SIZE);
+        let bytes = match section.file_offset {
+            Some(offset) if held != 0 => {
+                Some(self.image.read(offset.checked_add(displacement)?, held)?)
+            }
+            _ => None,
+        };
+        Some(Page {
+            access: if self.protects(section) {
+                Access::Read
+            } else {
+                Access::ReadWrite
+            },
+            bytes,
+        })
+    }
+
+    fn protects(&self, section: &Section) -> bool {
+        !self.allow_protected_writes
+            && (section.read_only || (self.image.load_segments.is_empty() && section.executable))
     }
 
     fn access_failure(&self, address: u64, write: bool) {
@@ -514,6 +686,14 @@ impl<'a> Memory<'a> {
     }
 
     fn initial_byte(&self, address: u64) -> u8 {
+        let start = address & !(PAGE_SIZE - 1);
+        if let Some(page) = self.page(start) {
+            return page
+                .bytes
+                .and_then(|bytes| bytes.get((address - start) as usize))
+                .copied()
+                .unwrap_or(0);
+        }
         if self.zero_area(address)
             || self
                 .regions
@@ -547,7 +727,6 @@ impl<'a> Memory<'a> {
         before: &FxHashMap<u64, u8>,
         after: &FxHashMap<u64, u8>,
     ) -> Vec<MemoryChange> {
-        use std::fmt::Write as _;
         let mut changed = BTreeMap::new();
         for (&address, &byte) in after {
             let initial = before
@@ -561,18 +740,14 @@ impl<'a> Memory<'a> {
         let mut regions: Vec<MemoryChange> = Vec::new();
         for (address, byte) in changed {
             if let Some(last) = regions.last_mut()
-                && vlk_base::addr::parse(&last.address)
-                    .and_then(|start| start.checked_add(last.bytes.len() as u64))
-                    == Some(address)
+                && last.address + last.bytes.len() as u64 == address
             {
                 last.bytes.push(byte);
-                let _ = write!(last.hex, " {byte:02x}");
                 continue;
             }
             regions.push(MemoryChange {
-                address: vlk_base::addr::format(address),
+                address,
                 bytes: vec![byte],
-                hex: format!("{byte:02x}"),
             });
         }
         regions

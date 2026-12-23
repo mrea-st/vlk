@@ -7,7 +7,7 @@
 use rustc_hash::FxHashSet;
 
 use vlk_ir::ir::va_list::Arg;
-use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, RegRef, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 
 use super::{
     ARGUMENT, Known, List, STACK, State, TOP, UNKNOWN, address, fresh_register, list_reached,
@@ -80,35 +80,24 @@ pub(super) fn recover(
 /// the loop at `start`, and are read from there; none where it is no loop.
 fn held_at(ir: &FunctionIr, list: &List, start: usize) -> Option<Vec<(u16, (i64, u8))>> {
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
-    let mut within = FxHashSet::default();
-    let mut pending = vec![start];
-    while let Some(block) = pending.pop() {
-        for next in &cfg.successors[block] {
-            if within.insert(*next) {
-                pending.push(*next);
-            }
-        }
-    }
-    if !within.contains(&start) {
+    let within = cfg.after([start]);
+    if !within[start] {
         return None;
     }
     let reached = list_reached(ir, list);
-    let entry = vlk_ir::ir::cfg::forward_meet(
-        &ir.blocks,
-        &cfg.successors,
-        [(0, Known::default())],
-        |_, _, stmt, known| step_held(stmt, list, reached, known),
+    let mut analysis = vlk_ir::ir::cfg::analysis(
+        |known: &mut Known, _, stmt| step_held(stmt, list, reached, known),
+        vlk_ir::ir::cfg::agree,
     );
+    let entry = vlk_ir::ir::cfg::forward(&mut analysis, &ir.blocks, &cfg, [(0, Known::default())]);
+    let leaving = vlk_ir::ir::cfg::leaving(&mut analysis, &ir.blocks, entry);
     let live = &vlk_ir::ir::cfg::live_in(ir)[start];
     let mut held: Option<Vec<(u16, (i64, u8))>> = None;
     for &before in cfg.predecessors[start]
         .iter()
-        .filter(|before| !within.contains(before))
+        .filter(|before| !within[**before])
     {
-        let mut known = entry[before].clone()?;
-        for stmt in &ir.blocks[before].stmts {
-            step_held(stmt, list, reached, &mut known);
-        }
+        let known = leaving[before].as_ref()?;
         let holds = |(register, field): &(u16, (i64, u8))| {
             known
                 .get(&(*register, true))
@@ -267,8 +256,8 @@ fn run(ir: &FunctionIr, turn: &Turn<'_>, start: usize, held: &[(u16, (i64, u8))]
             let Some(known) = evaluate(&mut state, stmt, turn, &mut left) else {
                 return points;
             };
-            match known {
-                Stmt::Assign { dest, value, .. } if matches!(dest.width, 32 | 64) => {
+            match known.kind {
+                StmtKind::Assign { dest, value, .. } if matches!(dest.width, 32 | 64) => {
                     let value = if dest.width == 32 {
                         list.low_word(value)
                     } else {
@@ -276,11 +265,10 @@ fn run(ir: &FunctionIr, turn: &Turn<'_>, start: usize, held: &[(u16, (i64, u8))]
                     };
                     state.regs.insert(dest.index, value);
                 }
-                Stmt::Store {
+                StmtKind::Store {
                     ref addr,
                     ref value,
                     width,
-                    ..
                 } => {
                     let Some(offset) = slot(addr, list.sp) else {
                         return points;
@@ -304,23 +292,20 @@ fn run(ir: &FunctionIr, turn: &Turn<'_>, start: usize, held: &[(u16, (i64, u8))]
                         stores.push(known);
                     }
                 }
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                } => {
+                StmtKind::Br { target, .. } => {
                     let Some(at) = ir.blocks.iter().position(|block| block.start == target) else {
                         return points;
                     };
                     next = at;
                 }
-                Stmt::Brif {
+                StmtKind::Brif {
                     cond,
                     lhs: Expr::Const(left),
                     rhs: Expr::Const(right),
                     target,
                     ..
                 } => {
-                    let Stmt::Brif { lhs, rhs, .. } = stmt else {
+                    let StmtKind::Brif { lhs, rhs, .. } = &stmt.kind else {
                         return points;
                     };
                     let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
@@ -434,7 +419,7 @@ fn agreed(
     let rest = &ir.blocks[end.0].stmts[end.1..];
     let predecessors = vlk_ir::ir::cfg::Cfg::of(ir).predecessors;
     let changed = rest.iter().any(|stmt| {
-        matches!(stmt, Stmt::Store { .. })
+        matches!(&stmt.kind, StmtKind::Store { .. })
             || held
                 .iter()
                 .any(|(register, _)| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
@@ -550,13 +535,14 @@ fn replace(
     let (end, from) = region.end;
     let mut stmts = Vec::new();
     let mut set = region.stores.clone();
-    set.extend(region.values.iter().map(|(register, value)| Stmt::Assign {
-        dest: RegRef {
-            index: *register,
-            width: 64,
-        },
-        value: value.clone(),
-        at: None,
+    set.extend(region.values.iter().map(|(register, value)| {
+        Stmt::assign(
+            RegRef {
+                index: *register,
+                width: 64,
+            },
+            value.clone(),
+        )
     }));
     for (read, (float, width, signed)) in region.reads.iter().enumerate() {
         let Some(dest) = fresh_register(fresh) else {
@@ -576,20 +562,19 @@ fn replace(
                 take_argument(operand, dest);
             }
         }
-        stmts.push(Stmt::Machine {
-            at: None,
-            instruction: MachineInstruction::VaArg(Arg {
+        stmts.push(Stmt::machine(
+            MachineInstruction::VaArg(Arg {
                 layout: list.layout.ir(),
                 float: *float,
                 width: *width,
                 signed: *signed || low,
             }),
-            inputs: vec![address(list.sp, list.base)],
-            outputs: vec![RegRef {
+            vec![address(list.sp, list.base)],
+            vec![RegRef {
                 index: dest,
                 width: 64,
             }],
-        });
+        ));
     }
     stmts.extend(set);
     let mut replaced = ir.clone();
@@ -597,15 +582,12 @@ fn replace(
     if end == region.start {
         stmts.extend(rest);
     } else {
-        stmts.push(Stmt::Br {
-            target: Some(ir.blocks[end].start),
-            at: None,
-        });
+        stmts.push(Stmt::branch(ir.blocks[end].start));
         replaced.blocks[end].stmts = rest;
     }
     replaced.blocks[region.start].stmts = stmts;
     let cfg = vlk_ir::ir::cfg::Cfg::of(&replaced);
-    let live = vlk_ir::ir::cfg::reach(&cfg.successors);
+    let live = cfg.reached();
     if end != region.start
         && cfg.predecessors[end]
             .iter()

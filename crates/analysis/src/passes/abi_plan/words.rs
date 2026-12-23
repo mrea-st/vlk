@@ -7,7 +7,7 @@ use crate::lift::pairs32::PARAMETER_BASE;
 use vlk_ir::ir::FunctionIr;
 use vlk_types::types::{AbiLocation, Param, Passing, ValueAbi};
 
-use super::{Capture, Fixed, Storage, abi_objects};
+use super::{Capture, Fixed, Storage};
 
 pub(super) fn storage(
     ir: &FunctionIr,
@@ -53,7 +53,6 @@ pub(super) fn storage(
             }
             continue;
         }
-        let mut tail: Option<(u64, i64)> = None;
         for piece in pieces {
             match piece.location {
                 AbiLocation::Register(register) => {
@@ -69,34 +68,15 @@ pub(super) fn storage(
                         field: None,
                         parts: Vec::new(),
                         direct: false,
+                        extension: None,
+                        float: None,
                     });
                 }
-                AbiLocation::Stack(offset) => {
-                    let base = offset.checked_sub(i64::try_from(piece.object_offset).ok()?)?;
-                    match tail {
-                        Some((_, previous)) if previous != base => return None,
-                        Some((start, _)) if start <= piece.object_offset => {}
-                        _ => tail = Some((piece.object_offset, base)),
-                    }
-                }
+                AbiLocation::Stack(_) => {}
             }
         }
-        if let Some((start, base)) = tail {
-            storage.objects.push(abi_objects::Object {
-                offset: start,
-                size: value.size.checked_sub(start)?,
-                defined_bits: value
-                    .defined_bits
-                    .iter()
-                    .filter_map(|&(offset, count)| {
-                        let end = offset + count;
-                        let low = offset.max(start * 8);
-                        (low < end).then(|| (low - start * 8, end - low))
-                    })
-                    .collect(),
-                source: abi_objects::Source::Stack(base.checked_add(i64::try_from(start).ok()?)?),
-                output: false,
-            });
+        if let Some(tail) = super::stack_tail(value, pieces)? {
+            storage.objects.push(tail);
             storage.pointer_parameters.push(Some(position));
         }
     }

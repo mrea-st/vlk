@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use vlk_ir::ir::cfg::opaque;
 use vlk_ir::ir::visit::{children, statement_registers};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
 
 use super::{Groups, interference, rename};
@@ -19,8 +19,8 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
     let mut excluded = FxHashSet::default();
     let mut defined = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 defined.insert(dest.index);
                 // Partial register writes also appear as full-width masks
                 // and merges, even when a declared type remains a pointer.
@@ -36,7 +36,7 @@ pub(crate) fn reuse_pointers(ir: &mut FunctionIr) {
                     excluded.insert(dest.index);
                 }
             }
-            Stmt::Call { .. } => {
+            StmtKind::Call(_) => {
                 let (writes, reads) = statement_registers(stmt);
                 excluded.extend(writes.iter().chain(&reads).copied());
                 // Implicit machine-register arguments are not renamed.

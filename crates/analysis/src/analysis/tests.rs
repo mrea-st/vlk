@@ -1,55 +1,46 @@
 use rustc_hash::FxHashSet;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::Stmt;
+use vlk_ir::ir::{Call, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 #[test]
 fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference() {
     use vlk_ir::ir::{CallOutput, Expr, FunctionIr, RegRef, VARIABLE_BASE};
-    use vlk_types::types::{AbiProfile, CType, Convention, Param};
+    use vlk_types::types::{CType, Convention, Param};
     for ret in [Some(CType::U64), None] {
         let mut program =
             vlk_program::program::Program::new(Image::from_code(Isa::AArch64, 0, Vec::new()));
-        program.image.imports.insert(0x1000, "memcpy".to_owned());
+        program
+            .image_mut()
+            .imports
+            .insert(0x1000, "memcpy".to_owned());
         let mut ir = FunctionIr::single_block(
             Isa::AArch64,
             vec![
-                Stmt::Call {
-                    kind: vlk_types::types::CallKind::Invoke,
-                    target: None,
-                    through: Some(Expr::Load {
-                        addr: Box::new(Expr::Const(0x1000)),
-                        width: 8,
-                        signed: false,
+                Stmt {
+                    at: None,
+                    kind: StmtKind::Call(Call {
+                        through: Some(Expr::Load {
+                            addr: Box::new(Expr::Const(0x1000)),
+                            width: 8,
+                            signed: false,
+                        }),
+                        args: Some(vec![Expr::reg(0, 64), Expr::reg(1, 64), Expr::reg(2, 64)]),
+                        floats_named: true,
+                        outputs: vec![CallOutput {
+                            register: 0,
+                            dest: RegRef {
+                                index: VARIABLE_BASE,
+                                width: 64,
+                            },
+                        }],
+                        clobbers: Some([0].into_iter().collect()),
+                        ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
                     }),
-                    convention: Convention::Aapcs64,
-                    args: Some(vec![Expr::reg(0, 64), Expr::reg(1, 64), Expr::reg(2, 64)]),
-                    floats_named: true,
-                    outputs: vec![CallOutput {
-                        register: 0,
-                        dest: RegRef {
-                            index: VARIABLE_BASE,
-                            width: 64,
-                        },
-                    }],
-                    clobbers: Some([0].into_iter().collect()),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
-                    at: None,
                 },
-                Stmt::Store {
-                    addr: Expr::reg(3, 64),
-                    value: Expr::reg(2, 64),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::reg(VARIABLE_BASE, 64),
-                    at: None,
-                },
+                Stmt::store(Expr::reg(3, 64), Expr::reg(2, 64), 8),
+                Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
             ],
         );
         ir.name = Some("copy_and_note".to_owned());
@@ -92,7 +83,10 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
             registers: Vec::new(),
             param_layouts: Vec::new(),
             ret_layout: Ok(None),
-            abi_profile: Ok(AbiProfile::Aapcs64),
+            abi: Ok(vlk_types::types::Abi::new(
+                Convention::Aapcs64,
+                vlk_base::target::Format::Elf,
+            )),
             source: vlk_types::types::calls::FunctionSource {
                 function: vlk_types::types::calls::TypeSource { unit: 0, die: 0 },
                 parameters: Vec::new(),
@@ -119,37 +113,29 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
 fn a_register_read_after_a_call_is_one_the_call_keeps() {
     use vlk_ir::ir::{BinOp, Block, Expr, RegRef};
     use vlk_types::types::{CallKind, Convention};
-    let call = |args: Option<Vec<Expr>>| Stmt::Call {
-        kind: CallKind::Invoke,
-        target: None,
-        through: Some(Expr::reg(16, 32)),
-        convention: Convention::O32,
-        args,
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::O32,
-            vlk_base::target::Isa::Mips32,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = |args: Option<Vec<Expr>>| Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            through: Some(Expr::reg(16, 32)),
+            args,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::O32,
+                vlk_base::target::Isa::Mips32,
+                None,
+            ),
+            ..Call::new(CallKind::Invoke, Convention::O32)
+        }),
     };
-    let assign = |register: u16, value: Expr| Stmt::Assign {
-        dest: RegRef {
-            index: register,
-            width: 64,
-        },
-        value,
-        at: None,
+    let assign = |register: u16, value: Expr| {
+        Stmt::assign(
+            RegRef {
+                index: register,
+                width: 64,
+            },
+            value,
+        )
     };
-    let ret = Stmt::Ret {
-        value: Expr::reg(0, 32),
-        at: None,
-    };
+    let ret = Stmt::ret(Expr::reg(0, 32));
     // The registers the first call of `after` a call is taken to
     // change, among a1 and a2.
     let changed = |after: Vec<Stmt>| {
@@ -160,7 +146,7 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
             stmts,
         }];
         super::mips_calls::keep_registers_read_after_calls(&mut blocks);
-        let Stmt::Call { clobbers, .. } = &blocks[0].stmts[0] else {
+        let StmtKind::Call(Call { clobbers, .. }) = &blocks[0].stmts[0].kind else {
             panic!("a call");
         };
         let set = Convention::O32.clobbered_by(*clobbers);
@@ -195,8 +181,8 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
     }];
     super::mips_calls::keep_registers_read_after_calls(&mut blocks);
     assert!(matches!(
-        &blocks[0].stmts[0],
-        Stmt::Call { clobbers: None, .. }
+        &blocks[0].stmts[0].kind,
+        StmtKind::Call(Call { clobbers: None, .. })
     ));
 }
 
@@ -204,13 +190,14 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
 fn a_system_call_takes_its_operation_from_the_blocks_before() {
     use vlk_ir::ir::{Block, Cond, Expr, FunctionIr, RegRef};
     use vlk_types::types::{CallKind, Convention};
-    let assign = |register: u16, value: u64| Stmt::Assign {
-        dest: RegRef {
-            index: register,
-            width: 64,
-        },
-        value: Expr::Const(value),
-        at: None,
+    let assign = |register: u16, value: u64| {
+        Stmt::assign(
+            RegRef {
+                index: register,
+                width: 64,
+            },
+            Expr::Const(value),
+        )
     };
     // a1 = 129; if (a2 == 0) goto third; second: a1 = `other`;
     // third: v0 = futex; a2 = 1; syscall
@@ -221,12 +208,14 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
                 start: 0x1000,
                 stmts: vec![
                     assign(3, 129),
-                    Stmt::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(4, 32),
-                        rhs: Expr::Const(0),
-                        target: 0x1020,
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: Expr::reg(4, 32),
+                            rhs: Expr::Const(0),
+                            target: 0x1020,
+                        },
                     },
                 ],
             },
@@ -239,36 +228,26 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
                 stmts: vec![
                     assign(0, 4238),
                     assign(4, 1),
-                    Stmt::Call {
-                        kind: CallKind::Syscall,
-                        target: None,
-                        through: None,
-                        convention: Convention::SyscallMips,
-                        args: None,
-                        floats_named: true,
-                        clobbers: None,
-                        outputs: vlk_ir::ir::fallback_call_outputs(
-                            Convention::SyscallMips,
-                            vlk_base::target::Isa::Mips32,
-                            None,
-                        ),
-                        via: None,
-                        pushed_args: 0,
-                        stack_depth: 0,
-                        argument_bytes: None,
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Call(Call {
+                            floats_named: true,
+                            outputs: vlk_ir::ir::fallback_call_outputs(
+                                Convention::SyscallMips,
+                                vlk_base::target::Isa::Mips32,
+                                None,
+                            ),
+                            ..Call::new(CallKind::Syscall, Convention::SyscallMips)
+                        }),
                     },
-                    Stmt::Ret {
-                        value: Expr::reg(0, 32),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::reg(0, 32)),
                 ],
             },
         ];
         super::call_arguments::set_up_arguments(&mut ir, None, None, &Default::default());
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             args: Some(args), ..
-        } = &ir.blocks[2].stmts[2]
+        }) = &ir.blocks[2].stmts[2].kind
         else {
             panic!("arguments");
         };
@@ -296,37 +275,29 @@ fn system_call_arguments_are_as_wide_as_the_registers_of_the_instruction_set() {
         let mut ir = FunctionIr::single_block(
             isa,
             vec![
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: convention.arguments()[0],
                         width: bits,
                     },
-                    value: Expr::Const(number),
+                    Expr::Const(number),
+                ),
+                Stmt {
                     at: None,
-                },
-                Stmt::Call {
-                    kind: CallKind::Syscall,
-                    target: None,
-                    through: None,
-                    convention,
-                    args: None,
-                    floats_named: true,
-                    clobbers: None,
-                    outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, None),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
-                    at: None,
+                    kind: StmtKind::Call(Call {
+                        floats_named: true,
+                        outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, None),
+                        ..Call::new(CallKind::Syscall, convention)
+                    }),
                 },
             ],
         );
         super::call_arguments::set_up_arguments(&mut ir, None, None, &Default::default());
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             args: Some(args),
             outputs,
             ..
-        } = &ir.blocks[0].stmts[1]
+        }) = &ir.blocks[0].stmts[1].kind
         else {
             panic!("{isa:?}: arguments");
         };
@@ -348,8 +319,13 @@ fn system_call_arguments_are_as_wide_as_the_registers_of_the_instruction_set() {
 fn mips_system_calls_take_the_registers_their_number_asks_for() {
     use vlk_types::types::Convention;
     let registers = |number: u64| {
-        super::call_arguments::system_call_arguments(Convention::SyscallMips, number, None)
-            .map(<[u16]>::to_vec)
+        super::call_arguments::system_call_arguments(
+            Isa::Mips32,
+            Convention::SyscallMips,
+            number,
+            None,
+        )
+        .map(<[u16]>::to_vec)
     };
     let arguments = Convention::SyscallMips.arguments();
     // stat64(path, buffer), by its number under O32.
@@ -363,21 +339,36 @@ fn mips_system_calls_take_the_registers_their_number_asks_for() {
     // function that only makes the call keeps its parameters.
     assert_eq!(registers(4999), Some(arguments[1..5].to_vec()));
     assert_eq!(
-        super::call_arguments::system_call_arguments(Convention::SyscallX86, 9999, None),
+        super::call_arguments::system_call_arguments(
+            Isa::X86_64,
+            Convention::SyscallX86,
+            9999,
+            None
+        ),
         None
     );
     // Waking through a futex takes three arguments, waiting four, and
     // an operation not known all there are in registers.
     let futex = |operation| {
-        super::call_arguments::system_call_arguments(Convention::SyscallMips, 4238, operation)
-            .map(<[u16]>::len)
+        super::call_arguments::system_call_arguments(
+            Isa::Mips32,
+            Convention::SyscallMips,
+            4238,
+            operation,
+        )
+        .map(<[u16]>::len)
     };
     assert_eq!(futex(Some(129)), Some(3));
     assert_eq!(futex(Some(128)), Some(4));
     assert_eq!(futex(None), Some(4));
     assert_eq!(
-        super::call_arguments::system_call_arguments(Convention::SyscallX86, 202, Some(1))
-            .map(<[u16]>::len),
+        super::call_arguments::system_call_arguments(
+            Isa::X86_64,
+            Convention::SyscallX86,
+            202,
+            Some(1)
+        )
+        .map(<[u16]>::len),
         Some(3)
     );
 }
@@ -450,7 +441,7 @@ fn ends_through_pointer(isa: Isa, code: Vec<u8>) -> Option<Stmt> {
     super::lifted::tail_calls_through_pointers(
         &mut blocks,
         &FxHashSet::default(),
-        &program.image,
+        program.image(),
         0,
     );
     blocks[0].stmts.iter().rev().nth(1).cloned()
@@ -461,22 +452,34 @@ fn a_jump_through_a_register_is_a_tail_call_only_with_the_stack_as_on_entry() {
     // jmp rax
     assert!(matches!(
         ends_through_pointer(Isa::X86_64, vec![0xff, 0xe0]),
-        Some(Stmt::Call { .. })
+        Some(Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        })
     ));
     // mov rax, rdi; jmp rax
     assert!(matches!(
         ends_through_pointer(Isa::X86_64, vec![0x48, 0x89, 0xf8, 0xff, 0xe0]),
-        Some(Stmt::Call { .. })
+        Some(Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        })
     ));
     // lea rax, [rdi + 8]; jmp rax
     assert!(!matches!(
         ends_through_pointer(Isa::X86_64, vec![0x48, 0x8d, 0x47, 0x08, 0xff, 0xe0]),
-        Some(Stmt::Call { .. })
+        Some(Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        })
     ));
     // push rbx; jmp rax
     assert!(!matches!(
         ends_through_pointer(Isa::X86_64, vec![0x53, 0xff, 0xe0]),
-        Some(Stmt::Call { .. })
+        Some(Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        })
     ));
 }
 
@@ -486,7 +489,10 @@ fn an_arm_jump_through_a_loaded_word_is_a_tail_call() {
         let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         matches!(
             ends_through_pointer(Isa::Arm32, code),
-            Some(Stmt::Call { .. })
+            Some(Stmt {
+                kind: StmtKind::Call(_),
+                ..
+            })
         )
     };
     // ldr r2, [r0, #4]; mov r0, r1; bx r2
@@ -505,7 +511,10 @@ fn scalar_void_return_preserves_output_register_definitions() {
     use vlk_types::types::{CType, Convention};
     let mut program =
         vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
-    program.image.imports.insert(0x1000, "free".to_owned());
+    program
+        .image_mut()
+        .imports
+        .insert(0x1000, "free".to_owned());
     let mut outputs =
         vlk_ir::ir::fallback_call_outputs(Convention::SysV, vlk_base::target::Isa::X86_64, None);
     outputs.swap(0, 1);
@@ -513,29 +522,21 @@ fn scalar_void_return_preserves_output_register_definitions() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: None,
-                through: Some(Expr::Load {
-                    addr: Box::new(Expr::Const(0x1000)),
-                    width: 8,
-                    signed: false,
+            Stmt {
+                at: None,
+                kind: StmtKind::Call(Call {
+                    through: Some(Expr::Load {
+                        addr: Box::new(Expr::Const(0x1000)),
+                        width: 8,
+                        signed: false,
+                    }),
+                    args: Some(Vec::new()),
+                    floats_named: true,
+                    outputs,
+                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
                 }),
-                convention: Convention::SysV,
-                args: Some(Vec::new()),
-                floats_named: true,
-                outputs,
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
             },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(0, 64)),
         ],
     );
     ir.ret_type = CType::U64;
@@ -543,8 +544,8 @@ fn scalar_void_return_preserves_output_register_definitions() {
     assert_eq!(ir.ret_type, CType::Void);
     assert_eq!(ir.blocks[0].stmts[0].call_outputs(), expected.as_slice());
     assert!(matches!(
-        ir.blocks[0].stmts[1],
-        Stmt::Ret {
+        &ir.blocks[0].stmts[1].kind,
+        StmtKind::Ret {
             value: Expr::Const(0),
             ..
         }
@@ -572,37 +573,29 @@ fn floating_return_evidence_survives_only_preserving_calls() {
             let blocks = [vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![
-                    Stmt::Assign {
-                        dest: RegRef {
+                    Stmt::assign(
+                        RegRef {
                             index: slot,
                             width: 64,
                         },
-                        value: Expr::Load {
+                        Expr::Load {
                             addr: Box::new(Expr::Const(0x1000)),
                             width: 4,
                             signed: false,
                         },
+                    ),
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Call(Call {
+                            target: Some(0x2000),
+                            args: Some(Vec::new()),
+                            floats_named: true,
+                            outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, clobbers),
+                            clobbers,
+                            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+                        }),
                     },
-                    Stmt::Call {
-                        kind: vlk_types::types::CallKind::Invoke,
-                        target: Some(0x2000),
-                        through: None,
-                        convention,
-                        args: Some(Vec::new()),
-                        floats_named: true,
-                        outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, clobbers),
-                        clobbers,
-                        via: None,
-                        pushed_args: 0,
-                        stack_depth: 0,
-                        argument_bytes: None,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::reg(slot, 32),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::reg(slot, 32)),
                 ],
             }];
             assert_eq!(
@@ -635,11 +628,7 @@ fn a_pop_that_undoes_an_aligning_push_is_no_integer_result() {
     use vlk_types::types::Precision;
     let slot = vlk_arch::arch::x86::XMM0;
     let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
-    let assign = |index, value| Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    };
+    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
     let moved = |by: u64| {
         assign(
             sp,
@@ -655,12 +644,7 @@ fn a_pop_that_undoes_an_aligning_push_is_no_integer_result() {
     let body = |pushed: bool| {
         let mut stmts = vec![moved((-8i64) as u64)];
         if pushed {
-            stmts.push(Stmt::Store {
-                addr: Expr::reg(sp, 64),
-                value: Expr::reg(0, 64),
-                width: 8,
-                at: None,
-            });
+            stmts.push(Stmt::store(Expr::reg(sp, 64), Expr::reg(0, 64), 8));
         }
         stmts.extend([
             assign(
@@ -673,10 +657,7 @@ fn a_pop_that_undoes_an_aligning_push_is_no_integer_result() {
             ),
             assign(0, reload.clone()),
             moved(8),
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(0, 64)),
         ]);
         [vlk_ir::ir::Block { start: 0, stmts }]
     };
@@ -699,7 +680,10 @@ fn known_float_forwarding_requires_the_fp_output_register() {
     for present in [false, true] {
         let mut program =
             vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
-        program.image.imports.insert(0x1000, "strtod".to_owned());
+        program
+            .image_mut()
+            .imports
+            .insert(0x1000, "strtod".to_owned());
         let mut outputs = vlk_ir::ir::fallback_call_outputs(
             Convention::SysV,
             vlk_base::target::Isa::X86_64,
@@ -719,29 +703,21 @@ fn known_float_forwarding_requires_the_fp_output_register() {
         let mut ir = FunctionIr::single_block(
             Isa::X86_64,
             vec![
-                Stmt::Call {
-                    kind: vlk_types::types::CallKind::Invoke,
-                    target: None,
-                    through: Some(Expr::Load {
-                        addr: Box::new(Expr::Const(0x1000)),
-                        width: 8,
-                        signed: false,
+                Stmt {
+                    at: None,
+                    kind: StmtKind::Call(Call {
+                        through: Some(Expr::Load {
+                            addr: Box::new(Expr::Const(0x1000)),
+                            width: 8,
+                            signed: false,
+                        }),
+                        args: Some(Vec::new()),
+                        floats_named: true,
+                        outputs,
+                        ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
                     }),
-                    convention: Convention::SysV,
-                    args: Some(Vec::new()),
-                    floats_named: true,
-                    outputs,
-                    clobbers: None,
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
-                    at: None,
                 },
-                Stmt::Ret {
-                    value: Expr::reg(returned, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(returned, 64)),
             ],
         );
         ir.ret_type = CType::U64;
@@ -761,32 +737,27 @@ fn known_float_forwarding_requires_the_fp_output_register() {
 fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
     use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef};
     use vlk_types::types::{CallKind, Convention};
-    let assign = |register: u16, value: Expr, at: u64| Stmt::Assign {
-        dest: RegRef {
-            index: register,
-            width: 64,
-        },
-        value,
+    let assign = |register: u16, value: Expr, at: u64| Stmt {
         at: Some(at),
+        kind: StmtKind::Assign {
+            dest: RegRef {
+                index: register,
+                width: 64,
+            },
+            value,
+        },
     };
-    let call = Stmt::Call {
-        kind: CallKind::Invoke,
-        target: None,
-        through: Some(Expr::reg(0, 64)),
-        convention: Convention::SysV,
-        args: None,
-        floats_named: false,
-        clobbers: None,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            None,
-        ),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: Some(0x100c),
+        kind: StmtKind::Call(Call {
+            through: Some(Expr::reg(0, 64)),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
+            ..Call::new(CallKind::Invoke, Convention::SysV)
+        }),
     };
     // rdi = 1; rsi = 2; [sp + 8] = rsi; call *rax: the store reads rsi, so
     // the call takes rdi alone. Once the store is gone as dead, only the
@@ -802,20 +773,25 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
             ir.blocks[0].stmts.remove(*index);
         }
         super::call_arguments::set_up_arguments(&mut ir, None, None, &consumed);
-        let Some(Stmt::Call { args, .. }) = ir.blocks[0]
+        let Some(Stmt {
+            kind: StmtKind::Call(Call { args, .. }),
+            ..
+        }) = ir.blocks[0]
             .stmts
             .iter()
-            .find(|stmt| matches!(stmt, Stmt::Call { .. }))
+            .find(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         else {
             panic!("a call");
         };
         args.as_ref().map(Vec::len)
     };
-    let store = Stmt::Store {
-        addr: Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8)),
-        value: Expr::reg(6, 64),
-        width: 8,
+    let store = Stmt {
         at: Some(0x1008),
+        kind: StmtKind::Store {
+            addr: Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8)),
+            value: Expr::reg(6, 64),
+            width: 8,
+        },
     };
     let rdi = assign(7, Expr::Const(1), 0x1000);
     let rsi = assign(6, Expr::Const(2), 0x1004);
@@ -840,7 +816,7 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
     // Under a convention that passes every argument on the stack, the
     // registers tell nothing.
     let mut cdecl = call;
-    if let Stmt::Call { convention, .. } = &mut cdecl {
+    if let StmtKind::Call(Call { convention, .. }) = &mut cdecl.kind {
         *convention = Convention::Cdecl;
     }
     assert_eq!(arguments(vec![rsi, store, cdecl], &[1]), None);
@@ -868,33 +844,27 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
     let arguments = |kind: CallKind, target: u64, written: &[u16]| {
         let mut stmts: Vec<Stmt> = written
             .iter()
-            .map(|register| Stmt::Assign {
-                dest: RegRef {
-                    index: *register,
-                    width: 64,
-                },
-                value: Expr::Const(1),
-                at: None,
+            .map(|register| {
+                Stmt::assign(
+                    RegRef {
+                        index: *register,
+                        width: 64,
+                    },
+                    Expr::Const(1),
+                )
             })
             .collect();
-        stmts.push(Stmt::Call {
-            kind,
-            target: Some(target),
-            through: None,
-            convention: Convention::SysV,
-            args: None,
-            floats_named: false,
-            clobbers: None,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
+        stmts.push(Stmt {
             at: None,
+            kind: StmtKind::Call(Call {
+                target: Some(target),
+                outputs: vlk_ir::ir::fallback_call_outputs(
+                    Convention::SysV,
+                    vlk_base::target::Isa::X86_64,
+                    None,
+                ),
+                ..Call::new(kind, Convention::SysV)
+            }),
         });
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
         ir.blocks = vec![Block {
@@ -902,7 +872,11 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
             stmts,
         }];
         super::call_arguments::set_up_arguments(&mut ir, Some(&image), None, &Default::default());
-        let Some(Stmt::Call { args, .. }) = ir.blocks[0].stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::Call(Call { args, .. }),
+            ..
+        }) = ir.blocks[0].stmts.last()
+        else {
             panic!("a call");
         };
         args.as_ref().map(Vec::len)
@@ -931,7 +905,10 @@ fn a_callee_result_returned_from_another_block_gives_its_width() {
     use vlk_types::types::{CType, Convention};
     let mut program =
         vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
-    program.image.imports.insert(0x1000, "sigaction".to_owned());
+    program
+        .image_mut()
+        .imports
+        .insert(0x1000, "sigaction".to_owned());
     let mut outputs =
         vlk_ir::ir::fallback_call_outputs(Convention::SysV, vlk_base::target::Isa::X86_64, None);
     for output in &mut outputs {
@@ -940,37 +917,26 @@ fn a_callee_result_returned_from_another_block_gives_its_width() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: None,
-                through: Some(Expr::Load {
-                    addr: Box::new(Expr::Const(0x1000)),
-                    width: 8,
-                    signed: false,
+            Stmt {
+                at: None,
+                kind: StmtKind::Call(Call {
+                    through: Some(Expr::Load {
+                        addr: Box::new(Expr::Const(0x1000)),
+                        width: 8,
+                        signed: false,
+                    }),
+                    args: Some(Vec::new()),
+                    floats_named: true,
+                    outputs,
+                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
                 }),
-                convention: Convention::SysV,
-                args: Some(Vec::new()),
-                floats_named: true,
-                outputs,
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
             },
-            Stmt::Br {
-                target: Some(0x10),
-                at: None,
-            },
+            Stmt::branch(0x10),
         ],
     );
     ir.blocks.push(Block {
         start: 0x10,
-        stmts: vec![Stmt::Ret {
-            value: Expr::reg(VARIABLE_BASE, 64),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::reg(VARIABLE_BASE, 64))],
     });
     ir.ret_type = CType::I64;
     let mut used = ir.clone();
@@ -981,12 +947,7 @@ fn a_callee_result_returned_from_another_block_gives_its_width() {
     // is declared to return, so its own type stays.
     used.blocks[1].stmts.insert(
         0,
-        Stmt::Store {
-            addr: Expr::reg(VARIABLE_BASE, 64),
-            value: Expr::Const(0),
-            width: 8,
-            at: None,
-        },
+        Stmt::store(Expr::reg(VARIABLE_BASE, 64), Expr::Const(0), 8),
     );
     super::call_return::apply_call_return(&mut used, &program);
     assert_eq!(used.ret_type, CType::I64);
@@ -1020,7 +981,7 @@ fn a_pointer_a_callee_returns_is_passed_on_whole() {
         code,
     ));
     for (addr, size) in [(0, 0x14), (0x14, 8), (0x1c, 4), (0x20, 0xc)] {
-        program.image.functions.insert(
+        program.image_mut().functions.insert(
             addr,
             vlk_loader::loader::Function {
                 addr,
@@ -1034,7 +995,7 @@ fn a_pointer_a_callee_returns_is_passed_on_whole() {
         );
     }
     let returned = |addr: u64| {
-        super::analyze(&program, &program.image.functions[&addr], None)
+        super::analyze(&program, &program.image().functions[&addr], None)
             .expect("the code lifts")
             .ir
             .ret_type
@@ -1053,7 +1014,7 @@ fn a_returned_bool_is_the_low_byte_of_its_register() {
     let program =
         vlk_program::program::Program::new(crate::lift::load(&path).expect("the fixture"));
     let function = program
-        .image
+        .image()
         .functions
         .values()
         .find(|function| function.name.as_deref() == Some("in_range"))
@@ -1069,17 +1030,18 @@ fn a_returned_bool_is_the_low_byte_of_its_register() {
 
 #[test]
 fn a_zero_result_takes_the_precision_of_the_other_paths() {
-    use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt};
+    use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
     use vlk_types::types::Precision;
 
     let slot = vlk_arch::arch::aarch64::V0;
-    let written = |value| Stmt::Assign {
-        dest: RegRef {
-            index: slot,
-            width: 64,
-        },
-        value,
-        at: None,
+    let written = |value| {
+        Stmt::assign(
+            RegRef {
+                index: slot,
+                width: 64,
+            },
+            value,
+        )
     };
     let sum = |precision| {
         Expr::apply(
@@ -1094,23 +1056,19 @@ fn a_zero_result_takes_the_precision_of_the_other_paths() {
                 0,
                 vec![
                     written(first),
-                    Stmt::Brif {
-                        cond: vlk_ir::ir::Cond::Eq,
-                        lhs: Expr::reg(1, 64),
-                        rhs: Expr::Const(0),
-                        target: 8,
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Brif {
+                            cond: vlk_ir::ir::Cond::Eq,
+                            lhs: Expr::reg(1, 64),
+                            rhs: Expr::Const(0),
+                            target: 8,
+                        },
                     },
                 ],
             ),
             block(4, vec![written(second)]),
-            block(
-                8,
-                vec![Stmt::Ret {
-                    value: Expr::reg(0, 64),
-                    at: None,
-                }],
-            ),
+            block(8, vec![Stmt::ret(Expr::reg(0, 64))]),
         ];
         super::float_result::float_result(
             &blocks,

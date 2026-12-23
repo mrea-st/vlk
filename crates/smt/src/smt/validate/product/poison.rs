@@ -8,7 +8,7 @@ use super::Candidate;
 use super::side::Side;
 use crate::smt::validate::{BITS, Script};
 use crate::smt::{constant, low};
-use vlk_ir::ir::{BinOp, Block, Expr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Block, Expr, Operation, StmtKind};
 
 /// Where the masks' registers start: the mask of register `r` is `r` past it.
 const BASE: u16 = 0x8000;
@@ -36,7 +36,7 @@ pub(super) fn registers(blocks: &[Block]) -> Option<BTreeSet<u16>> {
     let mut read = BTreeSet::new();
     for block in blocks {
         for stmt in &block.stmts {
-            for expr in crate::smt::validate::expressions(stmt) {
+            for expr in stmt.operands() {
                 crate::smt::validate::registers_read(expr, &mut read);
             }
         }
@@ -48,7 +48,7 @@ pub(super) fn registers(blocks: &[Block]) -> Option<BTreeSet<u16>> {
     loop {
         let before = found.len();
         for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && reads_undefined(value, &found)
             {
                 found.insert(dest.index);

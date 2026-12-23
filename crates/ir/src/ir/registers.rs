@@ -2,6 +2,39 @@ pub mod temporaries;
 
 use vlk_base::target::Isa;
 
+use super::FunctionIr;
+
+impl FunctionIr {
+    /// The first of [`Self::unused_variables`].
+    #[must_use]
+    pub fn unused_variable(&self) -> Option<u16> {
+        self.unused_variables().next()
+    }
+
+    /// The variable registers above every one the function names.
+    #[must_use]
+    pub fn unused_variables(&self) -> std::ops::Range<u16> {
+        let mut next = VARIABLE_BASE;
+        let mut used = |register: u16| {
+            if (VARIABLE_BASE..VALUE_BASE).contains(&register) {
+                next = next.max(register + 1);
+            }
+        };
+        self.params.iter().for_each(|param| used(param.index));
+        self.variable_registers.keys().copied().for_each(&mut used);
+        self.variable_registers
+            .values()
+            .copied()
+            .for_each(&mut used);
+        self.value_types.keys().copied().for_each(&mut used);
+        for stmt in self.blocks.iter().flat_map(|block| &block.stmts) {
+            let (writes, reads) = super::visit::statement_registers(stmt);
+            writes.into_iter().chain(reads).for_each(&mut used);
+        }
+        next..VALUE_BASE
+    }
+}
+
 const X86_NAMES64: [&str; 82] = [
     "rax",
     "rcx",

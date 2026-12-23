@@ -2,13 +2,13 @@ use std::sync::OnceLock;
 
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::dwarf::calls::CallIndex;
-use vlk_program::program::Program;
+use vlk_program::program::{Program, Summary};
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
 use vlk_types::types::{CallKind, Convention};
 
-fn declaration_for(profile: AbiProfile, count: usize) -> Arc<CallDeclaration> {
+fn declaration_for(profile: Convention, count: usize) -> Arc<CallDeclaration> {
     let layout = vlk_types::types::abi::TypeLayout {
         size: 8,
         alignment: Some(8),
@@ -20,9 +20,9 @@ fn declaration_for(profile: AbiProfile, count: usize) -> Arc<CallDeclaration> {
             params: (0..count).map(|i| (format!("a{i}"), CType::U64)).collect(),
             ret: CType::U64,
             variadic: false,
-            abi: crate::analysis::abi::allocate(
-                profile,
+            abi: vlk_types::types::Abi::new(profile, vlk_base::target::Format::Elf).place(
                 &vec![layout.clone(); count],
+                None,
                 Some(&layout),
             ),
         },
@@ -31,20 +31,15 @@ fn declaration_for(profile: AbiProfile, count: usize) -> Arc<CallDeclaration> {
 }
 
 fn call(args: Vec<Expr>) -> Stmt {
-    Stmt::Call {
-        kind: CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::Aapcs64,
-        args: Some(args),
-        floats_named: true,
-        outputs: Vec::new(),
-        clobbers: Some(Default::default()),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(args),
+            floats_named: true,
+            clobbers: Some(Default::default()),
+            ..Call::new(CallKind::Invoke, Convention::Aapcs64)
+        }),
     }
 }
 
@@ -54,7 +49,7 @@ fn declaring(image: Image, declaration: Arc<CallDeclaration>) -> Program {
     let cell = Arc::new(OnceLock::new());
     cell.set(Ok(Some(declaration))).unwrap();
     program
-        .image
+        .image()
         .call_declarations
         .addresses
         .lock()
@@ -66,9 +61,9 @@ fn declaring(image: Image, declaration: Arc<CallDeclaration>) -> Program {
 #[test]
 fn printable_signatures_require_whole_scalars_in_argument_order() {
     for (profile, convention, count) in [
-        (AbiProfile::SysV, Convention::SysV, 6),
-        (AbiProfile::Win64, Convention::Win64, 4),
-        (AbiProfile::Aapcs64, Convention::Aapcs64, 8),
+        (Convention::SysV, Convention::SysV, 6),
+        (Convention::Win64, Convention::Win64, 4),
+        (Convention::Aapcs64, Convention::Aapcs64, 8),
     ] {
         let declaration = declaration_for(profile, count);
         assert!(printable(&declaration.signature, convention));
@@ -102,7 +97,7 @@ fn printable_signatures_require_whole_scalars_in_argument_order() {
 fn a_shared_prototype_requires_every_call_to_fit() {
     let program = declaring(
         Image::from_code(Isa::AArch64, 0, Vec::new()),
-        declaration_for(AbiProfile::Aapcs64, 1),
+        declaration_for(Convention::Aapcs64, 1),
     );
     let good = call(vec![Expr::Const(1)]);
     let ir = FunctionIr::single_block(Isa::AArch64, vec![good.clone()]);
@@ -113,7 +108,7 @@ fn a_shared_prototype_requires_every_call_to_fit() {
         Some(vec![Expr::Const(1), Expr::Const(2)]),
     ] {
         let mut bad = good.clone();
-        if let Stmt::Call { args: values, .. } = &mut bad {
+        if let StmtKind::Call(Call { args: values, .. }) = &mut bad.kind {
             *values = args;
         }
         for stmts in [vec![good.clone(), bad.clone()], vec![bad, good.clone()]] {
@@ -125,7 +120,7 @@ fn a_shared_prototype_requires_every_call_to_fit() {
 
 #[test]
 fn a_declared_32_bit_result_requires_a_proven_32_bit_machine_result() {
-    let mut declaration = declaration_for(AbiProfile::Aapcs64, 1);
+    let mut declaration = declaration_for(Convention::Aapcs64, 1);
     let signature = &mut Arc::get_mut(&mut declaration).unwrap().signature;
     signature.ret = CType::I32;
     let result = signature.abi.as_mut().unwrap().result.as_mut().unwrap();
@@ -137,19 +132,15 @@ fn a_declared_32_bit_result_requires_a_proven_32_bit_machine_result() {
     }
     let program = declaring(Image::from_code(Isa::AArch64, 0, Vec::new()), declaration);
     let ir = FunctionIr::single_block(Isa::AArch64, vec![call(vec![Expr::Const(1)])]);
-    program
-        .summaries
-        .write()
-        .unwrap()
-        .insert(0x1000, Default::default());
+    program.facts().summaries.insert(0x1000, Default::default());
     assert!(printable_signatures(&program, &ir).is_empty());
-    program
-        .summaries
-        .write()
-        .unwrap()
-        .get_mut(&0x1000)
-        .unwrap()
-        .narrow_return = true;
+    program.facts().summaries.insert(
+        0x1000,
+        Summary {
+            narrow_return: true,
+            ..Summary::default()
+        },
+    );
     assert_eq!(printable_signatures(&program, &ir).len(), 1);
 }
 
@@ -168,13 +159,8 @@ fn a_function_address_used_as_a_value_takes_the_declared_prototype() {
             sources: Vec::new(),
         },
     );
-    let program = declaring(image, declaration_for(AbiProfile::Aapcs64, 1));
-    let returning = |value| {
-        vec![Stmt::Ret {
-            value: Expr::bin(BinOp::Add, Expr::reg(1, 64), value),
-            at: None,
-        }]
-    };
+    let program = declaring(image, declaration_for(Convention::Aapcs64, 1));
+    let returning = |value| vec![Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(1, 64), value))];
     let found = |stmts| {
         printable_signatures(&program, &FunctionIr::single_block(Isa::AArch64, stmts))
             .into_keys()
@@ -193,7 +179,7 @@ fn a_function_address_used_as_a_value_takes_the_declared_prototype() {
 fn a_call_of_the_function_itself_needs_its_definition_to_match_the_declaration() {
     let program = declaring(
         Image::from_code(Isa::AArch64, 0, Vec::new()),
-        declaration_for(AbiProfile::Aapcs64, 1),
+        declaration_for(Convention::Aapcs64, 1),
     );
     let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call(vec![Expr::Const(1)])]);
     ir.addr = 0x1000;
@@ -271,7 +257,10 @@ mod declarations {
             definitions: Vec::new(),
             param_layouts: vec![Ok(layout.clone())],
             ret_layout: Ok(Some(layout.clone())),
-            abi_profile: Ok(AbiProfile::Aapcs64),
+            abi: Ok(vlk_types::types::Abi::new(
+                Convention::Aapcs64,
+                vlk_base::target::Format::Elf,
+            )),
             source: FunctionSource {
                 function,
                 parameters: vec![Some(root)],
@@ -313,7 +302,7 @@ mod declarations {
                     contains: Vec::new(),
                     size: 8,
                     alignment: Some(8),
-                    compatible_profiles: vec![AbiProfile::Aapcs64],
+                    compatible_with: vec![Convention::Aapcs64],
                 },
             );
         }
@@ -611,7 +600,7 @@ mod declarations {
         for isa in ["x86_64", "aarch64"] {
             for optimization in ["O0", "O2"] {
                 let program = Program::new(aggregate_fixture(isa, optimization));
-                let image = &program.image;
+                let image = program.image();
                 for name in AGGREGATE_FIXTURE_FUNCTIONS {
                     let address = aggregate_fixture_address(image, name);
                     let types = crate::lift::pairs32::function_types(&program, address)

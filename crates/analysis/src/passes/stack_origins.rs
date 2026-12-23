@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 pub type Origins = BTreeMap<u16, Option<i64>>;
 
@@ -43,9 +43,9 @@ pub fn contains_origin<Origin>(expr: &Expr, state: &BTreeMap<u16, Origin>) -> bo
 }
 
 pub fn transfer(stmt: &Stmt, state: &mut Origins) {
-    let assigned = match stmt {
-        Stmt::Assign { dest, value, .. } if dest.width == 64 => origin(value, state),
-        Stmt::Assign { value, .. } if contains_origin(value, state) => Some(None),
+    let assigned = match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } if dest.width == 64 => origin(value, state),
+        StmtKind::Assign { value, .. } if contains_origin(value, state) => Some(None),
         _ => None,
     };
     for register in vlk_ir::ir::visit::statement_writes(stmt) {
@@ -53,7 +53,7 @@ pub fn transfer(stmt: &Stmt, state: &mut Origins) {
             *origin = None;
         }
     }
-    if let Stmt::Assign { dest, .. } = stmt {
+    if let StmtKind::Assign { dest, .. } = &stmt.kind {
         if let Some(value) = assigned {
             state.insert(dest.index, value);
         } else {
@@ -65,7 +65,7 @@ pub fn transfer(stmt: &Stmt, state: &mut Origins) {
 pub fn origins(ir: &FunctionIr, entry: &Origins) -> Option<Vec<Option<Origins>>> {
     let mut entries = vec![None; ir.blocks.len()];
     entries[0] = Some(entry.clone());
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     let mut pending = VecDeque::from([0]);
     while let Some(block) = pending.pop_front() {
         let Some(mut state) = entries[block].clone() else {

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::process::Command;
 
 use vlk::eval;
-use vlk::ir::Stmt;
+use vlk::ir::StmtKind;
 use vlk::loader::ArmMode;
 use vlk::service::Binary;
 use vlk::target::Isa;
@@ -120,8 +120,6 @@ fn absolute_differences(left: u32, right: u32) -> u32 {
 
 #[test]
 fn extend_divide_bitfield_and_vfp_match_printed_c() {
-    let scratch = common::root().join("target/arm32-instructions");
-    std::fs::create_dir_all(&scratch).unwrap();
     let instructions = [
         "sxtb r0, r0",
         "sxth r0, r0",
@@ -190,22 +188,11 @@ fn extend_divide_bitfield_and_vfp_match_printed_c() {
                 instruction.replace("{it}", if mode == "thumb" { "it lt\n" } else { "" });
             writeln!(assembly, ".global case_{index}\n.type case_{index}, %function\ncase_{index}:\n{instruction}\nbx lr\n.size case_{index}, .-case_{index}").unwrap();
         }
-        let source = scratch.join(format!("{mode}.s"));
-        let object = scratch.join(format!("{mode}.o"));
-        std::fs::write(&source, assembly).unwrap();
-        let output = Command::new("clang")
-            .args(["--target=armv7a-linux-gnueabihf", "-c"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+        let mut binary = common::compiler::assembled(
+            "extend-divide-bitfield",
+            "armv7a-linux-gnueabihf",
+            &assembly,
         );
-        let mut binary = Binary::open(&object).unwrap();
         let mut code = String::from(HEADER);
         let mut checks = String::new();
         for index in 0..instructions.len() {
@@ -223,7 +210,10 @@ fn extend_divide_bitfield_and_vfp_match_printed_c() {
                 !ir.blocks
                     .iter()
                     .flat_map(|block| &block.stmts)
-                    .any(|stmt| matches!(stmt, Stmt::Unsupported { .. } | Stmt::BrifFlags { .. })),
+                    .any(|stmt| matches!(
+                        &stmt.kind,
+                        StmtKind::Unsupported { .. } | StmtKind::BrifFlags { .. }
+                    )),
                 "{mode} {name}: {}",
                 ir.render()
             );
@@ -329,8 +319,7 @@ fn extend_divide_bitfield_and_vfp_match_printed_c() {
                             clobbered: &[0, 1, 2, 3, 12, 14],
                         },
                         registers: &registers,
-                        memory: &[],
-                        step_limit: 1000,
+                        ..Default::default()
                     };
                     let result = eval::run(&ir, &setup);
                     assert!(
@@ -356,31 +345,11 @@ fn extend_divide_bitfield_and_vfp_match_printed_c() {
             }
         }
         writeln!(code, "int main(void) {{\n{checks}return 0;\n}}").unwrap();
-        let source = scratch.join(format!("{mode}.c"));
-        std::fs::write(&source, vlk::render::combine(&code)).unwrap();
-        for level in ["-O0", "-O2"] {
-            let executable = scratch.join(format!("{mode}{level}"));
-            let output = Command::new("clang")
-                .args([
-                    "-fwrapv",
-                    "-ffp-contract=off",
-                    "-fno-strict-aliasing",
-                    "-Werror=implicit-function-declaration",
-                    level,
-                ])
-                .arg(&source)
-                .arg("-o")
-                .arg(&executable)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let status = Command::new(&executable).status().unwrap();
-            assert!(status.success(), "{mode} {level}: {status}");
-        }
+        common::compiler::run_c_with(
+            "extend-divide-bitfield",
+            &["-ffp-contract=off"],
+            &vlk::render::combine(&code),
+        );
     }
 }
 
@@ -545,7 +514,7 @@ fn a_halfword_table_branch_prints_as_a_switch() {
         blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .all(|stmt| !matches!(stmt, Stmt::Unsupported { .. })),
+            .all(|stmt| !matches!(&stmt.kind, StmtKind::Unsupported { .. })),
     );
     let rendered = binary.decompile(report, None, None).unwrap();
     assert!(rendered.contains("switch ("), "{rendered}");

@@ -2,9 +2,6 @@ use super::*;
 
 #[test]
 fn vector_extremes_clear_upper_bits_and_preserve_saved_registers() {
-    let scratch = scratch_dir("arm64-vector-extremes");
-    let assembly = scratch.join("maximum.s");
-    let object = scratch.join("maximum.o");
     let mut source = String::from(".text\n");
     let shapes = [
         ("8b", "b", 8, 8),
@@ -28,16 +25,11 @@ fn vector_extremes_clear_upper_bits_and_preserve_saved_registers() {
         writeln!(source, ".globl maximum_{index}\n.type maximum_{index},@function\nmaximum_{index}:\nldr q0, [x0]\n{instruction} {scalar}0, v0.{lanes}\nstr q0, [x1]\numov w0, v0.{scalar}[0]\nret\n.size maximum_{index}, .-maximum_{index}").unwrap();
     }
     source.push_str(".globl preserved_maximum\n.type preserved_maximum,@function\npreserved_maximum:\nstp x19, x30, [sp, #-16]!\nmov x19, x2\nbl maximum_0\nmov x0, x19\nldp x19, x30, [sp], #16\nret\n.size preserved_maximum, .-preserved_maximum\n");
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=aarch64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
+    let mut binary = common::compiler::assembled(
+        "arm64-vector-extremes",
+        "aarch64-unknown-linux-gnu",
         &source,
     );
-    let mut binary = Binary::open(&object).unwrap();
     for (index, ((_, lane, replaces), (_, _, bits, count))) in forms.iter().enumerate() {
         let name = format!("maximum_{index}");
         let address = binary.find(&name).unwrap().addr;
@@ -76,21 +68,13 @@ if ((uint32_t){name}(&input, &output) != (uint{bits}_t)expected || (uint64_t)out
         "",
         "if ((uint32_t)preserved_maximum(0, 0, 0xabcdef12U) != 0xabcdef12U) __builtin_trap();",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
 fn printed_arm64_stores_preserve_the_incoming_result() {
-    let scratch = scratch_dir("arm64-preserved-result");
-    let source = scratch.join("results.s");
-    let object = scratch.join("results.o");
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=aarch64-unknown-linux-gnu", "-c"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object),
-        &source,
+    let mut binary = common::compiler::assembled(
+        "arm64-preserved-result",
+        "aarch64-unknown-linux-gnu",
         ".text
 .globl clear_byte
 .type clear_byte,@function
@@ -123,7 +107,6 @@ ret
 .size dead_epilogue, .-dead_epilogue
 ",
     );
-    let mut binary = Binary::open(&object).unwrap();
     let mut code = String::new();
     for name in ["clear_byte", "compare_store", "dead_epilogue"] {
         let address = binary.find(name).unwrap().addr;
@@ -148,21 +131,13 @@ ret
              if ((uint32_t)dead_epilogue(inputs[i]) != (uint32_t)inputs[i]) __builtin_trap();
          }",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
 fn constant_address_spills_are_rematerialized_across_frame_only_calls() {
-    let scratch = scratch_dir("arm64-constant-spill");
-    let assembly = scratch.join("spill.s");
-    let object = scratch.join("spill.o");
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=aarch64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
+    let mut binary = common::compiler::assembled(
+        "arm64-constant-spill",
+        "aarch64-unknown-linux-gnu",
         ".text
 .globl spill_helper
 .type spill_helper,@function
@@ -229,7 +204,6 @@ ret
 .size replaced_address, .-replaced_address
 ",
     );
-    let mut binary = Binary::open(&object).unwrap();
     let address = binary.find("spilled_address").unwrap().addr;
     let code = binary.decompile(address, None, None).unwrap();
     assert!(!code.contains("0x400000000"), "{code}");
@@ -262,21 +236,13 @@ ret
         munmap(other, 16384);
         munmap(page, 16384);",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
 fn a_full_call_argument_keeps_bits_also_used_by_a_narrow_argument() {
-    let scratch = scratch_dir("arm64-mixed-arguments");
-    let assembly = scratch.join("arguments.s");
-    let object = scratch.join("arguments.o");
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=aarch64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
+    let mut binary = common::compiler::assembled(
+        "arm64-mixed-arguments",
+        "aarch64-unknown-linux-gnu",
         ".text
 .globl mixed_arguments
 .type mixed_arguments,@function
@@ -297,7 +263,6 @@ ret
 .size consume_mixed, .-consume_mixed
 ",
     );
-    let mut binary = Binary::open(&object).unwrap();
     let address = binary.find("mixed_arguments").unwrap().addr;
     let printed = binary.decompile(address, None, None).unwrap();
     assert!(
@@ -316,5 +281,4 @@ ret
              if ((uint64_t)mixed_arguments(&values[i]) != expected) return 1;
          }",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }

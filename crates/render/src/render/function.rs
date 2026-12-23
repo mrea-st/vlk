@@ -1,12 +1,13 @@
 mod declarations;
 mod definitions;
 mod layouts;
+mod output;
 mod prototypes;
 mod register_names;
 mod signature;
 mod types;
 
-use definitions::{debug_definitions, drop_unused_structures, union_views};
+use definitions::{debug_definitions, union_views};
 pub use definitions::{element_size, structure_definition};
 use register_names::{
     debug_register_names, entry_names, exception_providers, function_reservations, machine_names,
@@ -24,13 +25,15 @@ use types::{
 };
 
 use super::{
-    CType, Ctx, Expr, FunctionIr, FunctionSymbols, FxHashMap, Locals, Node, Reference, Rendered,
-    SegmentBase, SegmentBaseRead, Stmt, Symbols, abi, calls, expr, globals, indent, naming,
-    narrow_registers, render_expr, render_nodes, stack_bytes, stack_pointer, type_of, variables,
+    CType, Call, Ctx, Expr, FunctionIr, FunctionSymbols, FxHashMap, Locals, Node, Reference,
+    Rendered, SegmentBase, SegmentBaseRead, Stmt, StmtKind, Symbols, abi, calls, expr, globals,
+    naming, narrow_registers, render_expr, render_nodes, stack_bytes, stack_pointer, type_of,
+    variables,
 };
 use vlk_prototypes::prototypes::headers::Platform;
 // A reviewed function names this path.
 use super::interface::Interface;
+use super::lines::Body;
 pub(super) use super::names::vacant_name;
 use vlk_ir::ir::MachineInstruction;
 use vlk_types::types::sanitize;
@@ -63,20 +66,19 @@ pub fn render_with_symbols(
     symbols: &FunctionSymbols<'_>,
     data_ranges: &[(u64, u64)],
 ) -> Rendered {
-    let mut rendered = render_unaligned(ir, references, symbols, data_ranges);
-    if symbols.addresses {
-        let mut plain_symbols = symbols.clone();
-        plain_symbols.addresses = false;
-        let plain = render_unaligned(ir, references, &plain_symbols, data_ranges);
-        rendered.code = super::addresses::reconcile(&plain.code, &rendered.code);
-        rendered.code = super::addresses::align(&rendered.code);
-        rendered.segment_bases = plain.segment_bases;
-        rendered.inline_functions = plain.inline_functions;
+    let mut rendered = render_unannotated(ir, references, symbols, data_ranges);
+    // The comments of calls printed as something else follow the function.
+    for text in symbols.call_comments.values().flatten() {
+        let comment = format!("/* {text} */");
+        if !rendered.code.contains(&comment) {
+            rendered.code.push_str(&comment);
+            rendered.code.push('\n');
+        }
     }
     rendered
 }
 
-fn render_unaligned(
+fn render_unannotated(
     ir: &FunctionIr,
     references: &[Reference],
     symbols: &FunctionSymbols<'_>,
@@ -259,7 +261,6 @@ struct Prepared {
     incoming: Option<stack_bytes::Plan>,
     float_entries: rustc_hash::FxHashSet<u16>,
     variadic: Option<super::variadic::Plan>,
-    classification: Option<(FunctionIr, Vec<Node>)>,
     /// The rewrites that made `folded`, for the checker.
     steps: Vec<vlk_analysis::passes::Step>,
 }
@@ -278,22 +279,26 @@ fn prepare(
         frame,
         steps,
     } = variant;
-    naming::roles::name_parameters(&mut folded, symbols);
+    let (mut nodes, structured) = super::structure::best_structure(&folded);
+    let mut structured = match structured {
+        std::borrow::Cow::Borrowed(_) => None,
+        std::borrow::Cow::Owned(structured) => Some(structured),
+    };
+    naming::roles::name_parameters(&mut folded, symbols, &nodes);
     for param in &mut folded.params {
         if let Some(name) = symbols.variable_names.get(&(folded.addr, param.index)) {
             param.name = name.clone();
         }
     }
     stack_bytes::protect_parameter_names(&mut folded);
+    if let Some(structured) = &mut structured {
+        structured.params.clone_from(&folded.params);
+        structured.stack_params.clone_from(&folded.stack_params);
+    }
     let variadic = super::variadic::plan(&folded, symbols);
     let logical = plan.map(|plan| abi::Plan::named(plan, &folded, symbols));
     let interface = Interface::new(&folded, logical.as_ref());
     let incoming = incoming.map(stack_bytes::Plan::new);
-    let (mut nodes, structured) = super::structure::best_structure(&folded);
-    let structured = match structured {
-        std::borrow::Cow::Borrowed(_) => None,
-        std::borrow::Cow::Owned(structured) => Some(structured),
-    };
     let ir = &folded;
     let structured_ir = structured.as_ref().unwrap_or(ir);
     let strings: FxHashMap<u64, &str> = references
@@ -317,8 +322,6 @@ fn prepare(
     let mut locals =
         super::locals::stack_locals_with_roles(ir, &frame, &variable_types, symbols, &roles);
     locals.bind_register_tops(original);
-    let classification =
-        super::structure::classify::capturing().then(|| (structured_ir.clone(), nodes.clone()));
     Prepared {
         nodes,
         trimmed_calls,
@@ -328,7 +331,6 @@ fn prepare(
         incoming,
         float_entries,
         variadic,
-        classification,
         structured,
         folded,
         steps,
@@ -361,17 +363,17 @@ impl Prepared {
                 }
             }
         };
-        let interface = Interface::new(&split, logical.as_ref());
         let prototypes = variables::prototypes(&split, symbols);
         let placement = match variables {
             Variables::Merged => super::initializers::Placement::Assignments,
             Variables::Split => super::initializers::Placement::Scoped,
         };
-        let variable_types = vlk_analysis::passes::printed_variables::types(
-            &mut split,
-            &prototypes,
-            interface.ret_type.precision(),
-        );
+        let returned = logical
+            .as_ref()
+            .map_or(&split.ret_type, abi::Plan::ret_type)
+            .precision();
+        let variable_types =
+            vlk_analysis::passes::printed_variables::types(&mut split, &prototypes, returned);
         if let Some(locations) = split_locations {
             super::structure::lower::coalesce_render_variables(
                 &mut split,
@@ -383,8 +385,9 @@ impl Prepared {
         let ir = &split;
         let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
         if let Some(logical) = &mut logical {
-            resolve_logical_names(logical, ir, &interface, &locals, &variable_types);
+            resolve_logical_names(logical, ir, &locals, &variable_types);
         }
+        let interface = Interface::new(ir, logical.as_ref());
         if let Some(incoming) = &mut incoming {
             name_incoming_bytes(incoming, ir, &interface, symbols, &locals, &variable_types);
         }
@@ -404,7 +407,6 @@ impl Prepared {
             PreparedBody {
                 nodes,
                 trimmed_calls: self.trimmed_calls.clone(),
-                classification: self.classification.clone(),
                 roles,
                 block_addresses: self.block_addresses.clone(),
                 landing_pads: self.folded.landing_pads.clone(),
@@ -425,7 +427,6 @@ struct EntryStorage<'a> {
 struct PreparedBody {
     nodes: Vec<Node>,
     trimmed_calls: Vec<(vlk_ir::ir::Stmt, vlk_ir::ir::Stmt)>,
-    classification: Option<(FunctionIr, Vec<Node>)>,
     block_addresses: rustc_hash::FxHashSet<u64>,
     landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
     roles: naming::roles::Roles,
@@ -444,7 +445,6 @@ fn render_with(
     let PreparedBody {
         mut nodes,
         trimmed_calls,
-        classification,
         roles,
         block_addresses,
         landing_pads,
@@ -482,7 +482,7 @@ fn render_with(
         logical,
     );
     locals.type_char_reloads(ir, &mut variable_types);
-    let mut machine_reserved = variable_reservations(
+    let (mut machine_reserved, variable_names) = variable_reservations(
         ir,
         interface,
         symbols,
@@ -523,6 +523,9 @@ fn render_with(
     );
     for (index, name) in &machine {
         names.insert(*index, name);
+    }
+    for (index, name) in &variable_names {
+        names.entry(*index).or_insert(name);
     }
     type_machine_integers(
         ir,
@@ -693,6 +696,7 @@ fn render_with(
         virtual_tables: super::virtual_calls::Tables::new(ir, symbols, &mut call_reserved),
         block_addresses,
         jump_provider: vacant_name("vlk_jump_target", &mut call_reserved),
+        condition_provider: vacant_name("vlk_unknown_condition", &mut call_reserved),
         isa: ir.isa,
         results,
         void_return: interface.ret_type == CType::Void,
@@ -701,14 +705,9 @@ fn render_with(
         names,
         landing_pads: landing_pads.into_iter().collect(),
         strings: referenced_strings(references),
-        slots: locals.slots,
-        parameter_addresses: locals.parameter_addresses,
-        parameter_reads: locals.parameter_reads,
-        local_parts: locals.parts,
-        frame_bounds: locals.bounds,
+        places: locals.places,
         call_returns_used: Default::default(),
         fused: Default::default(),
-        transfer_addresses: locals.transfer_addresses,
         address_locals,
         frame_origins,
         frame_addresses: Vec::new(),
@@ -722,12 +721,7 @@ fn render_with(
                     .stack_params
                     .iter()
                     .filter(|param| param.ty.is_pointer())
-                    .map(|param| {
-                        (
-                            param.name.clone(),
-                            param.ty.to_string().trim_end().to_owned(),
-                        )
-                    }),
+                    .map(|param| (param.name.clone(), param.ty.clone())),
             )
             .collect(),
         local_floats: local_floats(&locals.declarations)
@@ -782,7 +776,7 @@ fn render_with(
         declared: declared_registers,
         pointer_types: register_pointer_types(interface, &variable_types),
         return_pointer_type: (results == 0 && interface.ret_type.is_pointer())
-            .then(|| interface.ret_type.to_string().trim_end().to_owned()),
+            .then(|| interface.ret_type.clone()),
         return_type: interface.ret_type.to_string().trim_end().to_owned(),
         value_bits,
         read_once: Default::default(),
@@ -800,31 +794,28 @@ fn render_with(
     if let Some(provider) = &return_slot {
         super::locals::bind_return_slot(ir, provider, &mut ctx);
     }
-    let mut out = String::new();
-    out.push_str(&super::prelude::section(&super::go_values::definitions(
-        &go_groups,
-    )));
-    let helpers_at = out.len();
+    let mut output = output::Output {
+        groups: super::go_values::definitions(&go_groups),
+        ..Default::default()
+    };
     let name = ir
         .name
         .clone()
         .unwrap_or_else(|| format!("sub_{:x}", ir.addr));
-    out.push_str(&leading_comments(ir, references, &name, &ctx));
+    output.comments = leading_comments(ir, references, &name, &ctx);
     let name = symbols.functions.get(&ir.addr).cloned().unwrap_or(name);
-    // Each definition, to drop the ones nothing in the function names once
-    // it is written: folding values into their readers can leave a
-    // structure without its variable.
-    let mut definitions: Vec<(String, String)> = Vec::new();
-    let definitions_at = out.len();
-    for structure in &ir.structures {
-        let definition = structure_definition(
-            structure,
-            &ir.structures,
-            vlk_arch::arch::pointer_bytes(ir.isa),
-        );
-        out.push_str(&definition);
-        definitions.push((structure.name.clone(), definition));
-    }
+    output.structures = ir
+        .structures
+        .iter()
+        .map(|structure| {
+            let definition = structure_definition(
+                structure,
+                &ir.structures,
+                vlk_arch::arch::pointer_bytes(ir.isa),
+            );
+            (structure.name.clone(), definition)
+        })
+        .collect();
     if uses_machine_instruction(ir, |instruction| {
         matches!(
             instruction,
@@ -836,17 +827,14 @@ fn render_with(
                 | MachineInstruction::WriteFlags
         )
     }) {
-        out.push_str(&super::prelude::section(
-            "#include <cpuid.h>\n\n#include <x86intrin.h>\n\n",
-        ));
+        output.intrinsics = "#include <cpuid.h>\n\n#include <x86intrin.h>\n\n".to_owned();
     }
-    let prototypes_at = out.len();
     if uses_machine_instruction(ir, |instruction| {
         matches!(instruction, MachineInstruction::Xgetbv)
     }) {
-        out.push_str("__attribute__((target(\"xsave\")))\n");
+        output.attribute = "__attribute__((target(\"xsave\")))\n".to_owned();
     }
-    out.push_str(&definition_heading(
+    output.heading = definition_heading(
         ir,
         interface,
         symbols,
@@ -854,7 +842,7 @@ fn render_with(
         results,
         logical,
         &mut call_reserved,
-    ));
+    );
     let decls = locals.declarations;
     ctx.extended_values = super::extended_values::join(ir, &mut nodes);
     for high in ctx.extended_values.values() {
@@ -877,6 +865,8 @@ fn render_with(
     if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
         super::frame_registers::drop_unused_adjustments(&mut body, &stack_name);
     }
+    let mut lines = body;
+    let body = lines.text();
     let mentions = variables::Mentions::new(&body);
     let code_names: rustc_hash::FxHashSet<&str> = code_names(&body).collect();
     let segment_bases: Vec<_> = segment_bases
@@ -886,17 +876,16 @@ fn render_with(
     let stack_provider = (!ctx.names.contains_key(&stack_pointer(ir.isa))
         && mentions.contains(&stack_name))
     .then(|| vacant_name("vlk_entry_stack_pointer", &mut call_reserved));
-    let mut prototypes = prototypes::callees(&prototypes::Input {
+    output.prototypes = prototypes::callees(&prototypes::Input {
         ir,
         symbols,
         own: &own,
-        body: &body,
         mentions: &mentions,
         code_names: &code_names,
         taken: &ctx.taken.borrow(),
         call_returns_used: &ctx.call_returns_used.borrow(),
     });
-    prototypes.push_str(&provider_prototypes(
+    output.prototypes.push_str(&provider_prototypes(
         &Providers {
             stack: stack_provider.as_deref(),
             caller_argument: caller_argument.as_ref(),
@@ -908,22 +897,17 @@ fn render_with(
         &mentions,
         &code_names,
     ));
-    out.insert_str(prototypes_at, &super::prelude::section(&prototypes));
-    let tables = ctx.virtual_tables.declarations(&body);
-    out.insert_str(prototypes_at, &tables);
-    out.insert_str(
-        prototypes_at,
-        &super::prelude::section(&super::results::definitions(
-            ir,
-            results,
-            |address| {
-                let name = symbols.function_name(address);
-                code_names.contains(name.as_str())
-            },
-            ctx.call_outputs
-                .site_results()
-                .filter(|count| body.contains(&super::results::type_name(*count))),
-        )),
+    output.tables = ctx.virtual_tables.declarations(&body);
+    output.results = super::results::definitions(
+        ir,
+        results,
+        |address| {
+            let name = symbols.function_name(address);
+            code_names.contains(name.as_str())
+        },
+        ctx.call_outputs
+            .site_results()
+            .filter(|count| body.contains(&super::results::type_name(*count))),
     );
     let declarations::Declarations {
         text: mut declarations,
@@ -946,73 +930,77 @@ fn render_with(
         variable_types: &variable_types,
         decls: &decls,
     });
-    let mut initialized =
-        super::initializers::fold(&mut declarations, &body, candidates.into_iter(), placement);
+    super::initializers::fold(
+        &mut declarations,
+        &mut lines,
+        candidates.into_iter(),
+        placement,
+    );
     for group in &vector_groups {
-        initialized = initialized.replace(
-            &format!("struct vlk_vector {} = (struct vlk_vector){{", group.name),
-            &format!("struct vlk_vector {} = {{", group.name),
-        );
+        let declared = format!("struct vlk_vector {} = ", group.name);
+        for line in &mut lines.lines {
+            if let Some(value) = line.text.strip_prefix(&declared)
+                && let Some(value) = value.strip_prefix("(struct vlk_vector)")
+            {
+                line.text = format!("{declared}{value}");
+            }
+        }
     }
-    if declarations.trim().is_empty() {
-        declarations.clear();
+    if !declarations.trim().is_empty() {
+        output.declarations = declarations;
     }
-    out.push_str(&declarations);
-    out.push_str(&initialized);
-    out.push_str("}\n");
-    let mut out = drop_unused_structures(out, definitions);
-    let globals = ctx.globals.finish(&body, &mut out);
-    out.insert_str(definitions_at, &super::prelude::section(&globals));
-    let debug = debug_definitions(ir, &out, &ctx.arrays, &symbols.user_definitions);
-    out.insert_str(definitions_at, &debug);
-    let helpers = super::vector_helpers::definitions(ir, &out);
-    out.insert_str(helpers_at, &super::prelude::section(&helpers));
-    if names_x87_type(ir.isa, &out) {
-        out.insert_str(helpers_at, &super::prelude::section(X87_TYPE_CHECK));
-    }
-    if uses_machine_instruction(ir, |instruction| {
-        matches!(instruction, MachineInstruction::ArmPacGeneric)
-    }) {
-        out.insert_str(
-            0,
-            &super::prelude::section(super::machine::PACGA_DEFINITION),
-        );
-    }
-    if ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(stmt, Stmt::ExceptionReturn { .. }))
-    {
-        out.insert_str(
-            0,
-            &super::prelude::section(super::machine::EXCEPTION_RETURN_DEFINITION),
-        );
+    output.body = lines.text();
+    output.drop_unused_structures();
+    let (globals, accesses) = ctx.globals.finish(&body);
+    output.globals = globals;
+    output.declarations = accesses.written(&output.declarations);
+    output.body = accesses.written(&output.body);
+    output.debug_types = debug_definitions(ir, &output.text(), &ctx.arrays, symbols);
+    output.lanes = super::vector_helpers::definitions(ir, &output.text());
+    if names_x87_type(ir.isa, &output.text()) {
+        output.type_check = X87_TYPE_CHECK.to_owned();
     }
     if vector_groups
         .iter()
         .any(|group| mentions.contains(&group.name))
     {
-        out.insert_str(
-            0,
-            &super::prelude::section(super::vector_helpers::VALUE_DEFINITION),
-        );
+        output.machine.push_str(&super::prelude::section(
+            super::vector_helpers::VALUE_DEFINITION,
+        ));
     }
-    out.insert_str(
-        0,
-        &super::prelude::section(&super::float_conversions::definitions(ir, &out)),
-    );
-    out.insert_str(
-        0,
-        &super::support::definitions(&out, Platform::of(symbols.target_format)),
-    );
-    let rendered = Rendered {
+    if ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| matches!(&stmt.kind, StmtKind::ExceptionReturn))
+    {
+        output.machine.push_str(&super::prelude::section(
+            super::machine::EXCEPTION_RETURN_DEFINITION,
+        ));
+    }
+    if uses_machine_instruction(ir, |instruction| {
+        matches!(instruction, MachineInstruction::ArmPacGeneric)
+    }) {
+        output
+            .machine
+            .push_str(&super::prelude::section(super::machine::PACGA_DEFINITION));
+    }
+    output.conversions =
+        super::prelude::section(&super::float_conversions::definitions(ir, &output.text()));
+    let out = output.text();
+    let support = super::support::definitions(&out, Platform::of(symbols.target_format));
+    let variable_arguments = if variadic.is_some() {
+        super::prelude::section("#include <stdarg.h>\n")
+    } else {
+        String::new()
+    };
+    let mut code = super::prelude::combine_owned(format!("{variable_arguments}{support}{out}"));
+    if symbols.addresses {
+        code = super::lines::with_addresses(&code, &lines);
+    }
+    Rendered {
         inline_functions: ctx.inline_functions.take(),
-        code: super::prelude::combine(&if variadic.is_some() {
-            format!("{}{out}", super::prelude::section("#include <stdarg.h>\n"))
-        } else {
-            out
-        }),
+        code,
         segment_bases: segment_bases
             .into_iter()
             .map(|(segment, _, provider, _)| SegmentBaseRead {
@@ -1020,11 +1008,7 @@ fn render_with(
                 provider: provider.clone(),
             })
             .collect(),
-    };
-    if let Some((ir, nodes)) = classification {
-        super::structure::classify::record(&ir, &nodes, &rendered.code);
     }
-    rendered
 }
 
 /// The text of each referenced string that is not reached through a
@@ -1048,12 +1032,21 @@ fn type_exception_registers(ctx: &mut Ctx<'_>) {
 }
 
 fn bind_incoming_bytes(incoming: &stack_bytes::Plan, ctx: &mut Ctx<'_>) {
-    ctx.pointer_types
-        .insert(incoming.register(), "unsigned char *".to_owned());
+    ctx.pointer_types.insert(
+        incoming.register(),
+        CType::pointer_to(CType::Named("unsigned char".to_owned())),
+    );
     for &(offset, width) in &incoming.incoming.accesses {
-        let address = render_expr(&incoming.address(offset), ctx);
-        ctx.parameter_addresses
-            .insert((address.clone(), width), address);
+        let address = incoming.address(offset);
+        let text = render_expr(&address, ctx);
+        let Some(key) = super::places::key(&address, stack_pointer(ctx.isa)) else {
+            continue;
+        };
+        ctx.places.at(key).parts.push(super::places::Part {
+            width,
+            address: text,
+            read: None,
+        });
     }
 }
 
@@ -1099,10 +1092,9 @@ fn uses_machine_instruction(
     ir: &FunctionIr,
     wanted: impl Fn(&vlk_ir::ir::MachineInstruction) -> bool,
 ) -> bool {
-    ir.blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(stmt, Stmt::Machine { instruction, .. } if wanted(instruction)))
+    ir.blocks.iter().flat_map(|block| &block.stmts).any(
+        |stmt| matches!(&stmt.kind, StmtKind::Machine { instruction, .. } if wanted(instruction)),
+    )
 }
 
 /// The external functions and objects that stand for machine state the
@@ -1147,6 +1139,12 @@ fn provider_prototypes(
     if code_names.contains(ctx.jump_provider.as_str()) {
         prototypes.push_str(&format!("uint64_t {}(uint64_t);\n", ctx.jump_provider));
     }
+    if code_names.contains(ctx.condition_provider.as_str()) {
+        prototypes.push_str(&format!(
+            "int {}(const char *condition);\n",
+            ctx.condition_provider
+        ));
+    }
     for (_, _, provider, _) in providers.segment_bases {
         prototypes.push_str(&format!("uint64_t {provider}(void);\n"));
     }
@@ -1168,19 +1166,24 @@ fn render_body(
     decls: &[super::locals::Local],
     variable_types: &std::collections::BTreeMap<u16, CType>,
     vector_groups: &[super::vector_values::Group],
-) -> String {
-    if let Some(body) = super::string_functions::render(nodes, ctx) {
-        if ctx.symbols.addresses {
-            return super::addresses::summary_returns(&body, ir);
-        }
+) -> Body {
+    if let Some(text) = super::string_functions::render(nodes, ctx) {
+        let mut body = Body::default();
+        body.statement(0, &text, only_return(ir));
         return body;
     }
-    let mut body = String::new();
+    let mut body = Body::default();
     // A function that returns nothing needs no return at its end, unless a
     // label stands before it or `va_end` goes with it.
     if ctx.void_return
         && ctx.variadic.is_none()
-        && matches!(nodes.last(), Some(Node::Stmt(Stmt::Ret { .. })))
+        && matches!(
+            nodes.last(),
+            Some(Node::Stmt(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            }))
+        )
         && !matches!(nodes.iter().rev().nth(1), Some(Node::Label(_)))
     {
         nodes.pop();
@@ -1193,15 +1196,15 @@ fn render_body(
     let mut folded = nodes.clone();
     if super::locals::fold_values(ir, &mut folded, ctx) {
         let original_functions = ctx.inline_functions.take();
-        let mut candidate = String::new();
+        let mut candidate = Body::default();
         ctx.read_once = calls::read_once(&folded);
         {
             let _kept = ctx.memo.keep();
             render_nodes(&folded, 1, &mut candidate, ctx);
         }
-        if super::cost::casts(&candidate) <= super::cost::casts(&body)
-            && candidate.lines().count() <= body.lines().count()
-            && candidate.matches("goto ").count() <= body.matches("goto ").count()
+        if candidate.casts() <= body.casts()
+            && candidate.lines.len() <= body.lines.len()
+            && candidate.gotos() <= body.gotos()
         {
             body = candidate;
         } else {
@@ -1216,19 +1219,26 @@ fn render_body(
             .filter(|local| local.size == 0 && local.fields.is_empty() && local.views.is_empty())
             .map(|local| local.name.clone())
             .chain(variable_types.iter().filter_map(|(index, ty)| {
-                if ty.integer().is_none() && !ty.is_pointer()
-                    || matches!(ty, CType::Named(name)
-                        if name.split_whitespace().any(|word| word == "volatile"))
-                {
+                if ty.integer().is_none() && !ty.is_pointer() || ty.is_volatile() {
                     return None;
                 }
                 Some(ctx.register(*index, 64))
             })),
     );
-    if !vector_groups.is_empty() {
-        body = super::vector_values::whole_writes(&body, vector_groups);
-    }
+    super::vector_values::whole_writes(&mut body, vector_groups);
     body
+}
+
+/// The instruction every path of the function returns by.
+fn only_return(ir: &FunctionIr) -> Option<u64> {
+    let mut returns = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Ret { .. }))
+        .map(Stmt::origin);
+    let first = returns.next()??;
+    returns.all(|at| at == Some(first)).then_some(first)
 }
 
 pub fn code_mentions(text: &str, name: &str) -> bool {

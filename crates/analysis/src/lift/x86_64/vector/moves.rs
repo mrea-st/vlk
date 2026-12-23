@@ -1,0 +1,284 @@
+//! Moves of whole vectors, of their elements and of what is made of these.
+
+use super::super::{BinOp, Expr, Flags, Lifter, Mnemonic, OpKind, Operation, gpr, operand};
+use super::form::{Form, lane, low_bits, packed};
+use crate::lift::lanes::{complement, replicate};
+use vlk_ir::ir::Cond;
+use vlk_ir::ir::semantics::mask;
+
+pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
+    use Mnemonic::*;
+    let ins = form.ins;
+    let mnemonic = ins.mnemonic();
+    if let Some(bits) = whole(mnemonic) {
+        let values = form.read(1)?;
+        return if ins.op0_kind() == OpKind::Memory {
+            form.store(lifter, values, 8)
+        } else {
+            form.write(lifter, values, bits)
+        };
+    }
+    if let Some((from, to, signed)) = extension(mnemonic) {
+        return extend(form, lifter, from, to, signed);
+    }
+    if let Some((bits, slots)) = repeated(mnemonic) {
+        let element = if slots == 2 {
+            form.read_parts(1, 2)?
+        } else {
+            let element = form.element(1, (bits / 8) as u8)?;
+            vec![form.hold(lifter, replicate(element, bits as u8))]
+        };
+        let values = element.iter().cloned().cycle().take(form.parts).collect();
+        return form.write(lifter, values, bits);
+    }
+    // The others have no form with an opmask that is lifted.
+    if form.mask.is_some() {
+        return None;
+    }
+    match mnemonic {
+        Movd | Vmovd | Movq | Vmovq | Movss | Vmovss | Movsd | Vmovsd => scalar(
+            form,
+            lifter,
+            matches!(mnemonic, Movd | Vmovd | Movss | Vmovss),
+        ),
+        Movlps | Movlpd | Movhps | Movhpd | Vmovlps | Vmovlpd | Vmovhps | Vmovhpd => {
+            let part = usize::from(matches!(mnemonic, Movhps | Movhpd | Vmovhps | Vmovhpd));
+            if ins.op0_kind() == OpKind::Memory {
+                return form.store(lifter, vec![form.read(1)?.swap_remove(part)], 8);
+            }
+            let mut values = form.read(form.first)?;
+            values[part] = form.element(form.first + 1, 8)?;
+            form.write(lifter, values, 64)
+        }
+        Pinsrb | Vpinsrb => insert(form, lifter, 8),
+        Pinsrw | Vpinsrw => insert(form, lifter, 16),
+        Pinsrd | Vpinsrd => insert(form, lifter, 32),
+        Pinsrq | Vpinsrq => insert(form, lifter, 64),
+        Pextrb | Vpextrb => extract(form, lifter, 8),
+        Pextrw | Vpextrw => extract(form, lifter, 16),
+        Pextrd | Vpextrd | Extractps | Vextractps => extract(form, lifter, 32),
+        Pextrq | Vpextrq => extract(form, lifter, 64),
+        Vinserti128 | Vinsertf128 => {
+            let mut values = form.read(1)?;
+            let from = 2 * usize::from(ins.immediate8() & 1);
+            values.splice(from..from + 2, form.read_parts(2, 2)?);
+            form.write(lifter, values, 64)
+        }
+        Vextracti128 | Vextractf128 => {
+            let from = 2 * usize::from(ins.immediate8() & 1);
+            let values = form.read(1)?.drain(from..from + 2).collect();
+            if ins.op0_kind() == OpKind::Memory {
+                form.store(lifter, values, 8)
+            } else {
+                form.write(lifter, values, 64)
+            }
+        }
+        // Each 128-bit lane is one of the four of both sources, or zero.
+        Vperm2i128 | Vperm2f128 => {
+            let mut all = form.read(1)?;
+            all.extend(form.read(2)?);
+            let values = [0, 4].into_iter().flat_map(|shift| {
+                let field = usize::from(ins.immediate8() >> shift);
+                let from = 2 * (field & 3);
+                if field & 8 != 0 {
+                    vec![Expr::constant(0); 2]
+                } else {
+                    all[from..from + 2].to_vec()
+                }
+            });
+            form.write(lifter, values.collect(), 64)
+        }
+        // The sign of each lane, lowest first.
+        Pmovmskb | Vpmovmskb => signs(form, lifter, 8),
+        Movmskps | Vmovmskps => signs(form, lifter, 32),
+        Movmskpd | Vmovmskpd => signs(form, lifter, 64),
+        Ptest | Vptest => {
+            let (a, b) = (form.read(0)?, form.read(1)?);
+            test_bits(lifter, &a, &b);
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+/// The moves of a whole vector, by the lanes an opmask selects.
+fn whole(mnemonic: Mnemonic) -> Option<u32> {
+    use Mnemonic::*;
+    Some(match mnemonic {
+        Vmovdqu8 => 8,
+        Vmovdqu16 => 16,
+        Movups | Movaps | Movntps | Vmovups | Vmovaps | Vmovntps | Vmovdqu32 | Vmovdqa32 => 32,
+        Movupd | Movapd | Movntpd | Movdqu | Movdqa | Movntdq | Movntdqa | Lddqu | Vmovupd
+        | Vmovapd | Vmovntpd | Vmovdqu | Vmovdqa | Vmovntdq | Vmovntdqa | Vlddqu | Vmovdqu64
+        | Vmovdqa64 => 64,
+        _ => return None,
+    })
+}
+
+/// The lanes of an element, and the slots of it, in every place of the destination.
+fn repeated(mnemonic: Mnemonic) -> Option<(u32, usize)> {
+    use Mnemonic::*;
+    Some(match mnemonic {
+        Vpbroadcastb => (8, 1),
+        Vpbroadcastw => (16, 1),
+        Vpbroadcastd | Vbroadcastss => (32, 1),
+        Vpbroadcastq | Vbroadcastsd => (64, 1),
+        Vbroadcasti128 | Vbroadcastf128 => (64, 2),
+        _ => return None,
+    })
+}
+
+fn extension(mnemonic: Mnemonic) -> Option<(u32, u32, bool)> {
+    use Mnemonic::*;
+    Some(match mnemonic {
+        Pmovzxbw | Vpmovzxbw => (8, 16, false),
+        Pmovzxbd | Vpmovzxbd => (8, 32, false),
+        Pmovzxbq | Vpmovzxbq => (8, 64, false),
+        Pmovzxwd | Vpmovzxwd => (16, 32, false),
+        Pmovzxwq | Vpmovzxwq => (16, 64, false),
+        Pmovzxdq | Vpmovzxdq => (32, 64, false),
+        Pmovsxbw | Vpmovsxbw => (8, 16, true),
+        Pmovsxbd | Vpmovsxbd => (8, 32, true),
+        Pmovsxbq | Vpmovsxbq => (8, 64, true),
+        Pmovsxwd | Vpmovsxwd => (16, 32, true),
+        Pmovsxwq | Vpmovsxwq => (16, 64, true),
+        Pmovsxdq | Vpmovsxdq => (32, 64, true),
+        _ => return None,
+    })
+}
+
+fn extend(form: &Form, lifter: &mut Lifter, from: u32, to: u32, signed: bool) -> Option<()> {
+    let lanes = form.parts * (64 / to) as usize;
+    let bytes = lanes * from as usize / 8;
+    let source = match form.ins.op1_kind() {
+        OpKind::Memory if bytes >= 8 => form.read_parts(1, bytes / 8)?,
+        OpKind::Memory if form.mask.is_some() => return None,
+        OpKind::Memory => vec![form.element(1, bytes as u8)?],
+        _ => form.read_parts(1, bytes.div_ceil(8))?,
+    };
+    let lanes = (0..lanes)
+        .map(|index| {
+            let value = lane(&source, index, from);
+            if !signed {
+                return value;
+            }
+            let value = Expr::SignExtend {
+                value: Box::new(value),
+                width: (from / 8) as u8,
+            };
+            if to == 64 { value } else { low_bits(value, to) }
+        })
+        .collect();
+    form.write(lifter, packed(lanes, to), to)
+}
+
+/// One element of 32 or 64 bits from or to memory, a general register or the low bits
+/// of a vector.
+fn scalar(form: &Form, lifter: &mut Lifter, narrow: bool) -> Option<()> {
+    use Mnemonic::*;
+    let ins = form.ins;
+    let (bits, bytes) = if narrow { (32, 4) } else { (64, 8) };
+    let take = |index| {
+        let value = form.element(index, bytes)?;
+        Some(if narrow && ins.op_kind(index) == OpKind::Register {
+            low_bits(value, 32)
+        } else {
+            value
+        })
+    };
+    if form.destination().is_none() {
+        let value = take(1)?;
+        return if ins.op0_kind() == OpKind::Memory {
+            form.store(lifter, vec![value], bytes)
+        } else {
+            let (index, width) = gpr(ins.op0_register())?;
+            lifter.assign(index, width, value);
+            Some(())
+        };
+    }
+    // Between registers a move of a float keeps the first source's other bits; any
+    // other clears them.
+    let keeps = matches!(ins.mnemonic(), Movss | Vmovss | Movsd | Vmovsd)
+        && ins.op1_kind() == OpKind::Register;
+    if !keeps {
+        return form.write(lifter, vec![take(1)?, Expr::constant(0)], 64);
+    }
+    let value = take(form.first + 1)?;
+    form.write_low(lifter, value, bits)
+}
+
+fn insert(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
+    let index = form.first + 1;
+    let value = match form.ins.op_kind(index) {
+        OpKind::Memory => form.element(index, (bits / 8) as u8)?,
+        _ => operand(form.ins, index)?,
+    };
+    let mut values = form.read(form.first)?;
+    let place = u64::from(form.ins.immediate8()) & u64::from(128 / bits - 1);
+    let position = place * u64::from(bits);
+    let slot = &mut values[(position / 64) as usize];
+    *slot = if bits == 64 {
+        value
+    } else {
+        let shift = position % 64;
+        let kept = Expr::constant(!(mask(bits) << shift));
+        Expr::bin(
+            BinOp::Or,
+            Expr::bin(BinOp::And, slot.clone(), kept),
+            Expr::bin(BinOp::Shl, low_bits(value, bits), Expr::constant(shift)),
+        )
+    };
+    form.write(lifter, values, 64)
+}
+
+fn extract(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
+    let place = usize::from(form.ins.immediate8()) & (128 / bits - 1) as usize;
+    let value = lane(&form.read(1)?, place, bits);
+    if form.ins.op0_kind() == OpKind::Memory {
+        return form.store(lifter, vec![value], (bits / 8) as u8);
+    }
+    let (index, width) = gpr(form.ins.op0_register())?;
+    lifter.assign(index, width, value);
+    Some(())
+}
+
+fn signs(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
+    let value = form
+        .read(1)?
+        .into_iter()
+        .enumerate()
+        .map(|(part, slot)| {
+            let signs = Expr::apply(Operation::SignBits(bits as u8), vec![slot]);
+            let shift = part as u64 * u64::from(64 / bits);
+            Expr::bin(BinOp::Shl, signs, Expr::constant(shift))
+        })
+        .reduce(|all, signs| Expr::bin(BinOp::Or, all, signs))?;
+    let (index, width) = gpr(form.ins.op0_register())?;
+    lifter.assign(index, width, value);
+    Some(())
+}
+
+fn test_bits(lifter: &mut Lifter, a: &[Expr], b: &[Expr]) {
+    let none = |inverted| {
+        let value = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| {
+                let a = if inverted {
+                    complement(a.clone())
+                } else {
+                    a.clone()
+                };
+                Expr::bin(BinOp::And, a, b.clone())
+            })
+            .reduce(|a, b| Expr::bin(BinOp::Or, a, b))
+            .unwrap_or(Expr::constant(0));
+        Expr::truth(Cond::Eq, value, Expr::constant(0))
+    };
+    let byte = Expr::bin(
+        BinOp::Or,
+        none(true),
+        Expr::bin(BinOp::Shl, none(false), Expr::constant(6)),
+    );
+    lifter.set_flags(Flags::stored(byte, Some(Expr::constant(0))));
+}

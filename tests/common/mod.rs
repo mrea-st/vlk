@@ -6,10 +6,12 @@
 
 pub mod compiler;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Output};
+use std::process::{Command, Stdio};
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use vlk::service::Binary;
 
 /// The workspace root: the directory above the manifest that has the lock file.
 pub fn root() -> PathBuf {
@@ -171,6 +173,19 @@ const BUILDER_SOURCES: [&str; 7] = [
 /// waits for that build instead of starting its own. Each process gets its own
 /// copy, as tests write their scratch files beside the fixtures.
 pub fn built(script: &str, args: &[&str]) -> PathBuf {
+    static BUILT: std::sync::Mutex<BTreeMap<String, PathBuf>> =
+        std::sync::Mutex::new(BTreeMap::new());
+
+    let mut built = BUILT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    built
+        .entry(format!("{script} {}", args.join(" ")))
+        .or_insert_with(|| build(script, args))
+        .clone()
+}
+
+fn build(script: &str, args: &[&str]) -> PathBuf {
     use std::hash::{Hash as _, Hasher as _};
 
     let root = root();
@@ -238,7 +253,7 @@ fn read(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-fn hash_tree(path: &Path, hasher: &mut impl std::hash::Hasher) {
+pub fn hash_tree(path: &Path, hasher: &mut impl std::hash::Hasher) {
     use std::hash::Hash as _;
 
     if path.is_dir() {
@@ -286,12 +301,167 @@ pub fn fixture_group(fixture: &Path, image: &vlk::loader::Image) -> &'static str
     }
 }
 
-pub fn mcp_request(mut child: Child, request: &Value) -> Output {
+/// The binary of tests/fixtures named `name`.
+pub fn fixture(name: impl AsRef<Path>) -> Binary {
+    let path = fixtures_dir().join(name);
+    Binary::open(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The C printed for the function `name`.
+pub fn printed(binary: &mut Binary, name: &str) -> String {
+    let address = binary
+        .find(name)
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+        .addr;
+    binary
+        .decompile(address, None, None)
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
+/// What a script gives, which must not fail.
+pub fn script(code: &str) -> String {
+    let outcome = vlk::script::Engine::new()
+        .unwrap_or_else(|error| panic!("{error}"))
+        .run(code, None);
+    assert!(
+        outcome.error.is_none(),
+        "{code}\n{}: {}",
+        outcome.error.unwrap_or_default(),
+        outcome.output
+    );
+    outcome.output
+}
+
+/// A directory for the files of one test, of its own among those that run
+/// side by side. It goes with the value unless the test failed.
+pub struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+}
+
+pub fn scratch(name: &str) -> Scratch {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    let directory = root().join("target/tests").join(format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&directory)
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    Scratch(directory)
+}
+
+pub fn command_line() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_vlk"))
+}
+
+/// The answers of one MCP server to `requests`, in their order.
+pub fn mcp(requests: &[Value]) -> Vec<Value> {
+    let lines: Vec<String> = requests.iter().map(Value::to_string).collect();
+    let answers = mcp_lines(&lines);
+    let ids = |messages: &[Value]| -> Vec<Value> {
+        messages
+            .iter()
+            .map(|message| message["id"].clone())
+            .collect()
+    };
+    assert_eq!(ids(&answers), ids(requests));
+    answers
+}
+
+/// The answers of one MCP server to `lines` of its input.
+pub fn mcp_lines(lines: &[impl AsRef<[u8]>]) -> Vec<Value> {
     use std::io::Write as _;
 
-    writeln!(child.stdin.take().expect("piped MCP input"), "{request}")
-        .expect("writing MCP request");
-    child.wait_with_output().expect("MCP server shutdown")
+    let mut server = command_line()
+        .arg("--mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the MCP server starts");
+    let mut input = server.stdin.take().expect("piped input");
+    for line in lines {
+        input
+            .write_all(&[line.as_ref(), b"\n"].concat())
+            .expect("the request is written");
+    }
+    drop(input);
+    let output = server.wait_with_output().expect("the MCP server exits");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout)
+        .expect("UTF-8 answers")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a JSON-RPC answer"))
+        .collect()
+}
+
+/// A request that calls the MCP tool `name`.
+pub fn tool_call(id: usize, name: &str, arguments: &Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments}})
+}
+
+/// The text of a tool's answer.
+pub fn tool_text(answer: &Value) -> &str {
+    answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a text result: {answer}"))
+}
+
+/// Whether `program` can be started.
+pub fn tool_on_path(program: &str) -> bool {
+    Command::new(program).arg("--version").output().is_ok()
+}
+
+/// Compares what went wrong in each case with the `known` gaps, a case and
+/// its reason each: any other that fails is wrong, and so is a listed one
+/// that holds, or that no case names.
+pub fn only_known_gaps(known: &[(&str, &str)], outcomes: &[(String, Result<(), String>)]) {
+    let mut wrong = Vec::new();
+    for (case, outcome) in outcomes {
+        let listed = known.iter().find(|(name, _)| name == case);
+        match (outcome, listed) {
+            (Err(error), None) => wrong.push(format!("{case}: {error}")),
+            (Ok(()), Some((_, reason))) => {
+                wrong.push(format!("{case} holds, though listed as \"{reason}\""));
+            }
+            _ => {}
+        }
+    }
+    for (name, _) in known {
+        if !outcomes.iter().any(|(case, _)| case == name) {
+            wrong.push(format!("{name} is listed, but no case"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Whether `program` can be started for `what`. A test without it prints a
+/// skip line and passes, unless `VLK_REQUIRE_TOOLS` is set.
+pub fn tool_available(program: impl AsRef<std::ffi::OsStr>, what: &str) -> bool {
+    let program = program.as_ref();
+    let available = std::process::Command::new(program)
+        .arg("--version")
+        .output()
+        .is_ok();
+    if !available {
+        vlk_base::skip_test(format!("{what}: no {} on PATH", program.display()));
+    }
+    available
 }
 
 /// Whether an SMT solver can be run for `what`. A test without one prints a

@@ -4,7 +4,7 @@
 use super::definitions::{Definitions, Place};
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::visit::{children, children_mut};
-use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind};
 
 /// The nodes an expression may grow to: each half repeats the operands.
 const LARGEST: usize = 64;
@@ -93,11 +93,16 @@ fn step(ir: &mut FunctionIr) -> bool {
             let stmts = &ir.blocks[block].stmts;
             // The halves of one value read their operands together.
             let length = match (&stmts[position], stmts.get(position + 1)) {
-                (Stmt::Assign { value, .. }, Some(Stmt::Assign { value: next, .. }))
-                    if other(value).as_ref() == Some(next) =>
-                {
-                    2
-                }
+                (
+                    Stmt {
+                        kind: StmtKind::Assign { value, .. },
+                        ..
+                    },
+                    Some(Stmt {
+                        kind: StmtKind::Assign { value: next, .. },
+                        ..
+                    }),
+                ) if other(value).as_ref() == Some(next) => 2,
                 _ => 1,
             };
             let mut here = FxHashMap::default();

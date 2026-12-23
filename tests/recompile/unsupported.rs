@@ -31,7 +31,7 @@ fn printed_fixture_simd_and_flag_joins_preserve_results() {
             blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .all(|stmt| !matches!(stmt, Stmt::Unsupported { .. }))
+                .all(|stmt| !matches!(&stmt.kind, StmtKind::Unsupported { .. }))
         );
         for output in [0, 2, 18, 19, 50, 51] {
             let params = registers
@@ -45,7 +45,7 @@ fn printed_fixture_simd_and_flag_joins_preserve_results() {
             let mut ir = synthetic_ir(&format!("{name}_{output}"), params, CType::U64, vec![]);
             ir.blocks = blocks.clone();
             for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                if let Stmt::Ret { value, .. } = stmt {
+                if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                     *value = Expr::reg(output, 64);
                 }
             }
@@ -99,7 +99,7 @@ fn printed_reverse_string_copies_preserve_memory() {
         let mut ir = synthetic_ir(name, params, CType::U64, vec![]);
         ir.blocks = vlk::lift::lift(&program, 0, size, &Default::default()).unwrap();
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt::Ret { value, .. } = stmt {
+            if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 *value = Expr::constant(0);
             }
         }
@@ -189,7 +189,7 @@ fn printed_arm64_table_shift_and_aes_preserve_results() {
             blocks
                 .iter()
                 .flat_map(|b| &b.stmts)
-                .all(|s| !matches!(s, Stmt::Unsupported { .. }))
+                .all(|s| !matches!(&s.kind, StmtKind::Unsupported { .. }))
         );
         for output in [base, base + 1] {
             let params = registers
@@ -204,7 +204,7 @@ fn printed_arm64_table_shift_and_aes_preserve_results() {
             ir.isa = vlk::target::Isa::AArch64;
             ir.blocks = blocks.clone();
             for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                if let Stmt::Ret { value, .. } = stmt {
+                if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                     *value = Expr::reg(output, 64);
                 }
             }
@@ -368,7 +368,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
         ir.isa = vlk::target::Isa::AArch64;
         ir.blocks = vlk::lift::lift(&program, 0, size, &Default::default()).unwrap();
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt::Ret { value, .. } = stmt {
+            if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 *value = Expr::reg(result, 64);
             }
         }
@@ -465,10 +465,10 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
                 Expr::reg(base + output as u16, 64)
             };
             for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                if let Stmt::Ret {
+                if let StmtKind::Ret {
                     value: return_value,
                     ..
-                } = stmt
+                } = &mut stmt.kind
                 {
                     *return_value = value.clone();
                 }
@@ -493,11 +493,10 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
 #[test]
 fn printed_arm64_atomic_stack_addresses_have_pointer_operands() {
     let mut binary = Binary::open(&common::fixtures_dir().join("go_probe_arm64")).unwrap();
-    let returns = syntax::return_types(&vlk::render::callee_names(binary.program()));
     let code = binary.decompile(0x527d0, None, None).unwrap();
     assert!(code.contains("__atomic_compare_exchange_n"), "{code}");
     let scratch = scratch_dir("arm64-atomic-stack");
-    let error = syntax::check(&code, &scratch.join("function.c"), &returns);
+    let error = syntax::check(&code, &scratch.join("function.c"));
     assert!(error.is_none(), "{error:?}\n{code}");
 }
 
@@ -507,10 +506,7 @@ fn printed_arm64_entry_stack_pointer_uses_the_interpreter_frame() {
         "entry_stack",
         vec![],
         CType::U64,
-        vec![Stmt::Ret {
-            value: Expr::reg(31, 64),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::reg(31, 64))],
     );
     ir.isa = Isa::AArch64;
     let candidate = printed_candidate(ir, vec![vec![]]);
@@ -548,13 +544,10 @@ fn printed_aes_round_helpers_preserve_results() {
                 &format!("aes_round_{index}_{}", u8::from(high)),
                 params,
                 CType::U64,
-                vec![Stmt::Ret {
-                    value: Expr::apply(
-                        Operation::Aes { round, high },
-                        (0..4).map(|index| Expr::reg(index, 64)).collect(),
-                    ),
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::apply(
+                    Operation::Aes { round, high },
+                    (0..4).map(|index| Expr::reg(index, 64)).collect(),
+                ))],
             );
             let inputs = (0..64)
                 .map(|trial| {
@@ -584,7 +577,6 @@ fn printed_aes_round_helpers_preserve_results() {
 fn printed_arm64_machine_loads_share_recovered_stack_storage() {
     use vlk::ir::{MachineInstruction, RegRef, TEMP_BASE};
     for (index, instruction) in [
-        MachineInstruction::ArmLoadAcquire { width: 8 },
         MachineInstruction::ArmExclusive {
             load: true,
             width: 8,
@@ -601,48 +593,38 @@ fn printed_arm64_machine_loads_share_recovered_stack_storage() {
     .into_iter()
     .enumerate()
     {
-        let pair = index == 2;
+        let pair = index == 1;
         let address = Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const((-16i64) as u64));
         let mut ir = synthetic_ir(
             &format!("stack_machine_{index}"),
             vec![],
             CType::U64,
             vec![
-                Stmt::Store {
-                    addr: address.clone(),
-                    value: Expr::Const(42),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Store {
-                    addr: Expr::bin(BinOp::Add, address.clone(), Expr::Const(8)),
-                    value: Expr::Const(43),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Machine {
-                    at: None,
+                Stmt::store(address.clone(), Expr::Const(42), 8),
+                Stmt::store(
+                    Expr::bin(BinOp::Add, address.clone(), Expr::Const(8)),
+                    Expr::Const(43),
+                    8,
+                ),
+                Stmt::machine(
                     instruction,
-                    inputs: vec![address],
-                    outputs: (0..if pair { 2 } else { 1 })
+                    vec![address],
+                    (0..if pair { 2 } else { 1 })
                         .map(|offset| RegRef {
                             index: TEMP_BASE + offset,
                             width: 64,
                         })
                         .collect(),
-                },
-                Stmt::Ret {
-                    value: if pair {
-                        Expr::bin(
-                            BinOp::Add,
-                            Expr::reg(TEMP_BASE, 64),
-                            Expr::reg(TEMP_BASE + 1, 64),
-                        )
-                    } else {
-                        Expr::reg(TEMP_BASE, 64)
-                    },
-                    at: None,
-                },
+                ),
+                Stmt::ret(if pair {
+                    Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(TEMP_BASE, 64),
+                        Expr::reg(TEMP_BASE + 1, 64),
+                    )
+                } else {
+                    Expr::reg(TEMP_BASE, 64)
+                }),
             ],
         );
         ir.isa = Isa::AArch64;
@@ -668,19 +650,20 @@ fn printed_arm64_machine_memory_keeps_fixed_string_addresses() {
         vec![],
         CType::U64,
         vec![
-            Stmt::Machine {
-                at: None,
-                instruction: MachineInstruction::ArmLoadAcquire { width: 8 },
-                inputs: vec![Expr::Const(REGION)],
-                outputs: vec![RegRef {
+            Stmt::machine(
+                MachineInstruction::ArmExclusive {
+                    load: true,
+                    width: 8,
+                    pair: false,
+                    ordered: true,
+                },
+                vec![Expr::Const(REGION)],
+                vec![RegRef {
                     index: TEMP_BASE,
                     width: 64,
                 }],
-            },
-            Stmt::Ret {
-                value: Expr::reg(TEMP_BASE, 64),
-                at: None,
-            },
+            ),
+            Stmt::ret(Expr::reg(TEMP_BASE, 64)),
         ],
     );
     ir.isa = Isa::AArch64;

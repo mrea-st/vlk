@@ -1,26 +1,14 @@
 use crate::common;
 
-use std::process::Command;
-
-use vlk::service::Binary;
-
 /// A direct call in an object file to a function another module defines is named by
 /// its relocation's symbol, on each architecture whose calls carry one, and so is a
 /// jump to one that ends a function. An architecture
 /// the compiler on PATH has no target for is skipped.
 #[test]
 fn object_calls_to_outside_functions_are_named() {
-    let scratch = common::root().join("target/outside-calls");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let source = scratch.join("outside.c");
-    std::fs::write(
-        &source,
-        "int sink(int);\nint other(int, int);\n\
+    let source = "int sink(int);\nint other(int, int);\n\
          int twice(int x) { return sink(x + 1) + other(x, 2); }\n\
-         int last(int x) { return other(x, 3); }\n",
-    )
-    .unwrap();
-    let mut checked = 0;
+         int last(int x) { return other(x, 3); }\n";
     const MIPS: &[&str] = &["-fno-pic", "-mno-abicalls"];
     for (target, flags) in [
         ("x86_64-linux-gnu", &[][..]),
@@ -37,20 +25,12 @@ fn object_calls_to_outside_functions_are_named() {
         ("powerpc64le-linux-gnu", &["-fno-pic"]),
         ("powerpc64le-linux-gnu", &["-fPIC"]),
     ] {
-        let object = scratch.join(format!("outside.{target}{}.o", flags.concat()));
-        let compiled = Command::new("clang")
-            .arg(format!("--target={target}"))
-            .args(["-O1", "-c"])
-            .args(flags)
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output();
-        if !compiled.is_ok_and(|output| output.status.success()) {
-            vlk_base::skip_test(format!("{target}: no compiler for the target on PATH"));
+        let target_flag = format!("--target={target}");
+        let mut all = vec![target_flag.as_str(), "-O1"];
+        all.extend(flags);
+        let Some(mut binary) = common::compiler::object("outside-calls", &all, source) else {
             continue;
-        }
-        let mut binary = Binary::open(&object).unwrap();
+        };
         let address = binary.find("twice").unwrap().addr;
         let code = binary.decompile(address, None, None).unwrap();
         // Each call passes the registers set before it, or on i386 the
@@ -65,9 +45,7 @@ fn object_calls_to_outside_functions_are_named() {
         let code = binary.decompile(address, None, None).unwrap();
         assert!(code.contains("other("), "{target} {flags:?}:\n{code}");
         assert!(!code.contains("vlk_dynamic"), "{target} {flags:?}:\n{code}");
-        checked += 1;
     }
-    eprintln!("checked {checked} objects");
 }
 
 /// A reference in an object file to data, the object's own or another module's, is
@@ -78,16 +56,9 @@ fn object_calls_to_outside_functions_are_named() {
 /// where the code is.
 #[test]
 fn object_references_to_data_are_named() {
-    let scratch = common::root().join("target/outside-data");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let mut checked = 0;
-    for (defined, declaration) in [(false, "extern int counter;"), (true, "int counter;")] {
-        let source = scratch.join(format!("data.{defined}.c"));
-        std::fs::write(
-            &source,
-            format!("{declaration}\nint bump(int x) {{ counter += x; return counter; }}\n"),
-        )
-        .unwrap();
+    for declaration in ["extern int counter;", "int counter;"] {
+        let source =
+            format!("{declaration}\nint bump(int x) {{ counter += x; return counter; }}\n");
         for (target, flags, pic) in [
             ("x86_64-linux-gnu", &[][..]),
             ("i386-linux-gnu", &[]),
@@ -109,20 +80,12 @@ fn object_references_to_data_are_named() {
             if pic == "-fPIC" && target.starts_with("mips") {
                 continue;
             }
-            let object = scratch.join(format!("data.{defined}.{target}.{}{pic}.o", flags.join("")));
-            let compiled = Command::new("clang")
-                .arg(format!("--target={target}"))
-                .args(["-O1", pic, "-c"])
-                .args(flags)
-                .arg(&source)
-                .arg("-o")
-                .arg(&object)
-                .output();
-            if !compiled.is_ok_and(|output| output.status.success()) {
-                vlk_base::skip_test(format!("{target}: no compiler for the target on PATH"));
+            let target_flag = format!("--target={target}");
+            let mut all = vec![target_flag.as_str(), "-O1", pic];
+            all.extend(flags);
+            let Some(mut binary) = common::compiler::object("outside-data", &all, &source) else {
                 continue;
-            }
-            let mut binary = Binary::open(&object).unwrap();
+            };
             let address = binary.find("bump").unwrap().addr;
             let code = binary.decompile(address, None, None).unwrap();
             let body = &code[code.find("bump(").unwrap()..];
@@ -134,8 +97,6 @@ fn object_references_to_data_are_named() {
                 !body.contains("*(uint32_t *)"),
                 "{target} {flags:?} {pic}:\n{code}"
             );
-            checked += 1;
         }
     }
-    eprintln!("checked {checked} objects");
 }

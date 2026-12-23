@@ -16,12 +16,14 @@ serde_json = { version = "1.0.154", features = ["raw_value"] }
 vlk-analysis = { version = "0.3.0", path = "../analysis" }
 vlk-arch = { version = "0.3.0", path = "../arch" }
 vlk-base = { version = "0.3.0", path = "../base" }
-vlk-ir = { version = "0.3.0", path = "../ir" }
 vlk-loader = { version = "0.3.0", path = "../loader" }
-vlk-program = { version = "0.3.0", path = "../program" }
-vlk-smt = { version = "0.3.0", path = "../smt" }
 yaxpeax-arch = "0.3"
 yaxpeax-arm = "0.5.0"
+
+[dev-dependencies]
+vlk-ir = { version = "0.3.0", path = "../ir" }
+vlk-program = { version = "0.3.0", path = "../program" }
+vlk-smt = { version = "0.3.0", path = "../smt" }
 
 [lints]
 workspace = true

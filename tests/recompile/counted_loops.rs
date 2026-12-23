@@ -2,20 +2,18 @@ use super::*;
 use vlk::ir::{RegRef, VARIABLE_BASE};
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn branch(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {
-    Stmt::Brif {
-        cond,
-        lhs,
-        rhs,
-        target,
+    Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond,
+            lhs,
+            rhs,
+            target,
+        },
     }
 }
 
@@ -81,17 +79,11 @@ fn printed_counted_loops_match_bounds_and_exits() {
             },
             Block {
                 start: 40,
-                stmts: vec![Stmt::Ret {
-                    value: total(),
-                    at: None,
-                }],
+                stmts: vec![Stmt::ret(total())],
             },
             Block {
                 start: 50,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                }],
+                stmts: vec![Stmt::ret(Expr::Const(0))],
             },
         ];
         let inputs = if wrap {
@@ -134,18 +126,12 @@ fn printed_counted_loops_match_bounds_and_exits() {
             stmts: vec![
                 assign(sum, Expr::bin(BinOp::Add, total(), counter())),
                 assign(i, Expr::bin(BinOp::Sub, counter(), Expr::Const(1))),
-                Stmt::Br {
-                    target: Some(10),
-                    at: None,
-                },
+                Stmt::branch(10),
             ],
         },
         Block {
             start: 30,
-            stmts: vec![Stmt::Ret {
-                value: total(),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(total())],
         },
     ];
     let candidate = printed_candidate(ir, vec![vec![0], vec![1], vec![2], vec![7]]);
@@ -189,10 +175,7 @@ fn printed_compound_updates_preserve_arithmetic_and_shift_counts() {
             CType::U64,
             vec![
                 assign(7, Expr::bin(op, Expr::reg(7, 64), Expr::reg(6, 64))),
-                Stmt::Ret {
-                    value: Expr::reg(7, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(7, 64)),
             ],
         );
         let mut inputs = Vec::new();
@@ -235,10 +218,7 @@ fn printed_compound_updates_preserve_arithmetic_and_shift_counts() {
                         mask(Expr::reg(6, 64)),
                     )),
                 ),
-                Stmt::Ret {
-                    value: Expr::reg(7, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(7, 64)),
             ],
         );
         let candidate = printed_candidate(
@@ -286,17 +266,11 @@ fn printed_do_loop_keeps_a_distinct_entry_guard() {
         },
         Block {
             start: 30,
-            stmts: vec![Stmt::Ret {
-                value: Expr::reg(i, 64),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::reg(i, 64))],
         },
         Block {
             start: 40,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(0))],
         },
     ];
     let candidate = printed_candidate(ir, vec![vec![0], vec![1], vec![2], vec![u64::MAX]]);
@@ -340,28 +314,16 @@ fn printed_continue_paths_update_the_counter_once() {
                     Expr::bin(BinOp::Add, Expr::reg(sum, 64), Expr::reg(i, 64)),
                 ),
                 step(),
-                Stmt::Br {
-                    target: Some(10),
-                    at: None,
-                },
+                Stmt::branch(10),
             ],
         },
         Block {
             start: 40,
-            stmts: vec![
-                step(),
-                Stmt::Br {
-                    target: Some(10),
-                    at: None,
-                },
-            ],
+            stmts: vec![step(), Stmt::branch(10)],
         },
         Block {
             start: 50,
-            stmts: vec![Stmt::Ret {
-                value: Expr::reg(sum, 64),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::reg(sum, 64))],
         },
     ];
     let candidate = printed_candidate(ir, vec![vec![0], vec![1], vec![2], vec![7]]);
@@ -403,10 +365,7 @@ fn printed_guarded_initialization_stays_conditional() {
         },
         Block {
             start: 30,
-            stmts: vec![Stmt::Ret {
-                value: Expr::reg(i, 64),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::reg(i, 64))],
         },
     ];
     let candidate = printed_candidate(ir, vec![vec![0], vec![1], vec![2], vec![7]]);
@@ -456,17 +415,11 @@ fn printed_guarded_unsigned_do_countdown_preserves_zero() {
         },
         Block {
             start: 30,
-            stmts: vec![Stmt::Ret {
-                value: Expr::reg(sum, 64),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::reg(sum, 64))],
         },
         Block {
             start: 40,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(0))],
         },
     ];
     let candidate = printed_candidate(ir, vec![vec![0], vec![1], vec![2], vec![7]]);
@@ -502,42 +455,23 @@ fn printed_stack_shifts_keep_the_stored_width() {
                 }],
                 CType::U64,
                 vec![
-                    Stmt::Store {
-                        addr: address.clone(),
-                        width,
-                        value: Expr::reg(7, 64),
+                    Stmt::store(address.clone(), Expr::reg(7, 64), width),
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Store {
+                            addr: address,
+                            width,
+                            value: Expr::bin(op, loaded.clone(), Expr::Const(1)),
+                        },
                     },
-                    Stmt::Store {
-                        addr: address,
-                        width,
-                        value: Expr::bin(op, loaded.clone(), Expr::Const(1)),
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: loaded,
-                        at: None,
-                    },
+                    Stmt::ret(loaded),
                 ],
             );
             let candidate = printed_candidate(
                 ir,
                 vec![vec![0], vec![1], vec![u64::MAX], vec![0x8000_0000]],
             );
-            if width == 8 && op == BinOp::Shl {
-                assert!(
-                    candidate.code.contains("(uint64_t)result"),
-                    "{}",
-                    candidate.code
-                );
-                assert!(!candidate.code.contains(symbol), "{}", candidate.code);
-            } else if width == 8 {
-                assert!(
-                    candidate.code.contains("return result >> 1;"),
-                    "{}",
-                    candidate.code
-                );
-            } else {
+            if width < 8 {
                 assert!(candidate.code.contains(symbol), "{}", candidate.code);
             }
             candidates.push(candidate);

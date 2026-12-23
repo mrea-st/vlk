@@ -5,7 +5,7 @@
 //! after the other.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 const WORD: u64 = 0xffff_ffff;
 
@@ -26,7 +26,8 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         joined_words(expr).is_some() || vlk_ir::ir::visit::children(expr).into_iter().any(joins)
     }
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(stmt, Stmt::Store { width: 4, .. }) || stmt.operands().into_iter().any(joins)
+        matches!(&stmt.kind, StmtKind::Store { width: 4, .. })
+            || stmt.operands().into_iter().any(joins)
     }) {
         return false;
     }
@@ -42,7 +43,7 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
     let mut definitions = FxHashMap::default();
     let mut widths = FxHashMap::default();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, value, .. } = stmt {
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             definitions.insert(dest.index, (dest.width, value.clone()));
             let width = crate::analysis::value_width::value_width_in(value, &widths)
                 .min(u32::from(dest.width));
@@ -86,16 +87,16 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         .flat_map(|block| &block.stmts)
         .all(|stmt| {
             matches!(
-                stmt,
-                Stmt::Assign { .. }
-                    | Stmt::Store { .. }
-                    | Stmt::Brif { .. }
-                    | Stmt::BrifFlags { .. }
-                    | Stmt::Br { .. }
-                    | Stmt::Switch { .. }
-                    | Stmt::Ret { .. }
-            ) && match stmt {
-                Stmt::Store { addr, value, .. } => {
+                &stmt.kind,
+                StmtKind::Assign { .. }
+                    | StmtKind::Store { .. }
+                    | StmtKind::Brif { .. }
+                    | StmtKind::BrifFlags { .. }
+                    | StmtKind::Br { .. }
+                    | StmtKind::Switch { .. }
+                    | StmtKind::Ret { .. }
+            ) && match &stmt.kind {
+                StmtKind::Store { addr, value, .. } => {
                     !in_address(addr, stack) && !escapes(value, stack)
                 }
                 _ => stmt
@@ -108,12 +109,14 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
     for (block, stmts) in ssa.ir.blocks.iter().enumerate() {
         let mut written = Vec::new();
         for (index, stmt) in stmts.stmts.iter().enumerate() {
-            if let Stmt::Assign { dest, .. } = stmt {
+            if let StmtKind::Assign { dest, .. } = &stmt.kind {
                 defined.insert(dest.index, (block, index));
             }
             if writes_memory(stmt) {
-                let frame = match stmt {
-                    Stmt::Store { addr, .. } => !private_frame || reads(addr, stack),
+                let frame = match &stmt.kind {
+                    StmtKind::Store { addr, .. } => {
+                        !private_frame || vlk_ir::ir::visit::reads_register(addr, stack)
+                    }
                     _ => true,
                 };
                 written.push((index, frame));
@@ -121,7 +124,7 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         }
         writes.push(written);
     }
-    let words = Words {
+    let mut words = Words {
         definitions,
         widths,
         held,
@@ -137,7 +140,10 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         defined,
         writes,
         at: std::cell::Cell::new((0, 0)),
+        numbers: FxHashMap::default(),
+        known: std::cell::RefCell::default(),
     };
+    words.number_definitions(&ssa.ir);
     let mut changed = false;
     for (index, block) in ssa.ir.blocks.iter_mut().enumerate() {
         for (at, stmt) in block.stmts.iter_mut().enumerate() {
@@ -177,7 +183,22 @@ struct Words {
     arguments: Vec<(i64, u64)>,
     /// The block and statement a joined value is computed at.
     at: std::cell::Cell<(usize, usize)>,
+    /// The number of the low word of each value assigned at 32 bits or more.
+    numbers: FxHashMap<u16, u32>,
+    known: std::cell::RefCell<FxHashMap<LowWord, u32>>,
 }
+
+/// What a low word is, so that equal ones have one number.
+#[derive(PartialEq, Eq, Hash)]
+enum LowWord {
+    Operation(BinOp, u32, u32),
+    /// Any other value; one that loads, with the state of memory it reads.
+    Value(Expr, Option<Memory>),
+}
+
+/// Memory between two writes: the block, the writes before in it, and
+/// whether only those count that may change a stack argument.
+type Memory = (usize, usize, bool);
 
 /// The address `expr` computes, without its wrap to 32 bits: an object
 /// does not wrap around the end of memory. A register may hold more than
@@ -191,13 +212,6 @@ fn address(expr: &Expr) -> &Expr {
         } if **rhs == Expr::Const(WORD) && !matches!(lhs.as_ref(), Expr::Reg { .. }) => lhs,
         _ => expr,
     }
-}
-
-/// Whether `expr` reads the value `value`.
-fn reads(expr: &Expr, value: u16) -> bool {
-    let mut found = FxHashSet::default();
-    vlk_ir::ir::visit::expr_reads(expr, &mut found);
-    found.contains(&value)
 }
 
 /// Whether `expr` reads the value `value` other than to compute the
@@ -236,8 +250,8 @@ fn outside(access: &Expr, width: u8, addr: &Expr, bytes: u8) -> bool {
 
 /// Whether `stmt` leaves the `bytes` bytes at `addr` as they are.
 fn leaves(stmt: &Stmt, addr: &Expr, bytes: u8) -> bool {
-    match stmt {
-        Stmt::Store {
+    match &stmt.kind {
+        StmtKind::Store {
             addr: stored,
             width,
             ..
@@ -250,23 +264,10 @@ fn leaves(stmt: &Stmt, addr: &Expr, bytes: u8) -> bool {
 fn apart(stmt: &Stmt, addr: &Expr, bytes: u8) -> bool {
     leaves(stmt, addr, bytes)
         && stmt.operands().into_iter().all(|operand| {
-            loads(operand)
+            vlk_ir::ir::visit::loads(operand)
                 .iter()
                 .all(|(access, width)| outside(access, *width, addr, bytes))
         })
-}
-
-/// The address and width of every load in `expr`.
-fn loads(expr: &Expr) -> Vec<(&Expr, u8)> {
-    let mut found = Vec::new();
-    let mut pending = vec![expr];
-    while let Some(expr) = pending.pop() {
-        if let Expr::Load { addr, width, .. } = expr {
-            found.push((addr.as_ref(), *width));
-        }
-        pending.extend(vlk_ir::ir::visit::children(expr));
-    }
-    found
 }
 
 /// Whether `stmt` may change memory or not go on to the next statement:
@@ -274,14 +275,14 @@ fn loads(expr: &Expr) -> Vec<(&Expr, u8)> {
 /// unknown statement too.
 fn writes_memory(stmt: &Stmt) -> bool {
     !matches!(
-        stmt,
-        Stmt::Assign { .. }
-            | Stmt::Brif { .. }
-            | Stmt::BrifFlags { .. }
-            | Stmt::Br { .. }
-            | Stmt::BrIndirect { .. }
-            | Stmt::Switch { .. }
-            | Stmt::Ret { .. }
+        &stmt.kind,
+        StmtKind::Assign { .. }
+            | StmtKind::Brif { .. }
+            | StmtKind::BrifFlags { .. }
+            | StmtKind::Br { .. }
+            | StmtKind::BrIndirect { .. }
+            | StmtKind::Switch { .. }
+            | StmtKind::Ret { .. }
     )
 }
 
@@ -333,7 +334,7 @@ impl Words {
             search.whole(low, &terms)
         })?;
         let mut reads = FxHashSet::default();
-        vlk_ir::ir::visit::expr_reads(&whole, &mut reads);
+        vlk_ir::ir::visit::collect_reads(&whole, &mut reads);
         (joined && reads.iter().all(|value| self.held.contains(value))).then_some(whole)
     }
 
@@ -395,14 +396,10 @@ impl Words {
     /// where the joined value is computed, in one block.
     fn unchanged_since(&self, value: u16) -> bool {
         let (block, at) = self.at.get();
-        let argument = matches!(
-            self.definitions.get(&value),
-            Some((_, Expr::Load { addr, .. }))
-                if matches!(
-                    vlk_ir::ir::memory::split_offset(address(addr)).0,
-                    Expr::Reg { index, .. } if *index == self.stack
-                )
-        );
+        let argument = self
+            .definitions
+            .get(&value)
+            .is_some_and(|(_, value)| self.loads_argument(value));
         self.defined.get(&value).is_some_and(|&(defined, index)| {
             defined == block
                 && index < at
@@ -410,6 +407,25 @@ impl Words {
                     .iter()
                     .any(|&(write, frame)| (index..at).contains(&write) && (frame || !argument))
         })
+    }
+
+    /// Whether `value` is a load from the stack pointer on entry.
+    fn loads_argument(&self, value: &Expr) -> bool {
+        matches!(value, Expr::Load { addr, .. } if matches!(
+            vlk_ir::ir::memory::split_offset(address(addr)).0,
+            Expr::Reg { index, .. } if *index == self.stack
+        ))
+    }
+
+    /// The memory a load in `value` reads where the joined value is computed.
+    fn memory(&self, value: &Expr) -> Memory {
+        let (block, at) = self.at.get();
+        let argument = self.loads_argument(value);
+        let before = self.writes[block]
+            .iter()
+            .filter(|(write, frame)| *write < at && (*frame || !argument))
+            .count();
+        (block, before, argument)
     }
 
     /// Whether `value` is assigned before the statement `at` of `block`, or
@@ -424,8 +440,8 @@ impl Words {
     /// after one another into one store of the value, where the first is,
     /// when nothing between the two reads or changes memory.
     fn join_stores(&self, block: usize, stmts: &mut Vec<Stmt>) -> bool {
-        let word = |stmt: &Stmt| match stmt {
-            Stmt::Store {
+        let word = |stmt: &Stmt| match &stmt.kind {
+            StmtKind::Store {
                 addr,
                 value,
                 width: 4,
@@ -448,17 +464,20 @@ impl Words {
                 }
                 if let Some((second_addr, second_value)) = word(stmt) {
                     // The joined store writes both words where the first is,
-                    // and computes the second value there: nothing between
-                    // may touch the bytes it writes, nor change what the
-                    // second value loads, the first store included.
+                    // and computes the second value and address there: nothing
+                    // between may touch the bytes it writes, nor change what
+                    // those load, the first store included.
                     let between = &stmts[first + 1..second];
                     let moves = |addr: &Expr| {
                         between.iter().all(|stmt| apart(stmt, addr, 8))
-                            && loads(&second_value).iter().all(|(access, width)| {
-                                stmts[first..second]
-                                    .iter()
-                                    .all(|stmt| self.leaves(stmt, access, *width))
-                            })
+                            && vlk_ir::ir::visit::loads(&second_value)
+                                .iter()
+                                .chain(&vlk_ir::ir::visit::loads(&second_addr))
+                                .all(|(access, width)| {
+                                    stmts[first..second]
+                                        .iter()
+                                        .all(|stmt| self.leaves(stmt, access, *width))
+                                })
                     };
                     let ordered = [
                         (&first_addr, &first_value, &second_addr, &second_value),
@@ -483,8 +502,8 @@ impl Words {
                                 };
                             let value = self.whole_of(&low, high)?;
                             let mut reads = FxHashSet::default();
-                            vlk_ir::ir::visit::expr_reads(&value, &mut reads);
-                            vlk_ir::ir::visit::expr_reads(&addr, &mut reads);
+                            vlk_ir::ir::visit::collect_reads(&value, &mut reads);
+                            vlk_ir::ir::visit::collect_reads(&addr, &mut reads);
                             (reads
                                 .iter()
                                 .all(|read| self.defined_before(*read, block, first))
@@ -501,11 +520,13 @@ impl Words {
             }
             if let Some((second, addr, value)) = joined {
                 let at = stmts[first].origin();
-                stmts[first] = Stmt::Store {
+                stmts[first] = Stmt {
                     at,
-                    addr,
-                    value,
-                    width: 8,
+                    kind: StmtKind::Store {
+                        addr,
+                        value,
+                        width: 8,
+                    },
                 };
                 removed.push(second);
             }
@@ -528,7 +549,7 @@ impl Words {
         leaves(stmt, addr, width)
             || (argument
                 && self.private_frame
-                && matches!(stmt, Stmt::Store { addr, .. } if !reads(addr, self.stack)))
+                && matches!(&stmt.kind, StmtKind::Store { addr, .. } if !vlk_ir::ir::visit::reads_register(addr, self.stack)))
     }
 
     /// Whether the eight bytes at `addr` may be read as one value: they are
@@ -546,26 +567,64 @@ impl Words {
                 .all(|&(start, size)| start == offset && size == 8)
     }
 
+    fn number_definitions(&mut self, ir: &FunctionIr) {
+        for (block, stmts) in ir.blocks.iter().enumerate() {
+            for (at, stmt) in stmts.stmts.iter().enumerate() {
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+                    && (dest.width >= 32 || truth(value))
+                {
+                    self.at.set((block, at));
+                    let number = self.number(value);
+                    self.numbers.insert(dest.index, number);
+                }
+            }
+        }
+    }
+
+    /// The number of the low word of `expr`, the same for equal words.
+    fn number(&self, mut expr: &Expr) -> u32 {
+        while let Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } = expr
+        {
+            expr = match (lhs.as_ref(), rhs.as_ref()) {
+                (_, Expr::Const(WORD)) => lhs,
+                (Expr::Const(WORD), _) => rhs,
+                _ => break,
+            };
+        }
+        let word = match expr {
+            Expr::Reg { index, width } => match self.numbers.get(index) {
+                Some(number) if *width >= 32 || self.definitions[index].0 < 32 => return *number,
+                _ => LowWord::Value(
+                    Expr::reg(*index, if *width >= 32 { 64 } else { *width }),
+                    None,
+                ),
+            },
+            Expr::Const(value) => LowWord::Value(Expr::Const(value & WORD), None),
+            Expr::Bin { op, lhs, rhs } if word_operation(*op) => {
+                let (first, second) = (self.number(lhs), self.number(rhs));
+                if commutative(*op) && second < first {
+                    LowWord::Operation(*op, second, first)
+                } else {
+                    LowWord::Operation(*op, first, second)
+                }
+            }
+            _ => LowWord::Value(
+                expr.clone(),
+                vlk_ir::ir::visit::reads_memory(expr).then(|| self.memory(expr)),
+            ),
+        };
+        let mut known = self.known.borrow_mut();
+        let next = known.len() as u32;
+        *known.entry(word).or_insert(next)
+    }
+
     /// Whether `a` and `b` have the same low word.
     fn same(&self, a: &Expr, b: &Expr) -> bool {
-        let (a, b) = (self.view(a), self.view(b));
-        if a == b {
-            return true;
-        }
-        match (a, b) {
-            (
-                Expr::Bin { op, lhs, rhs },
-                Expr::Bin {
-                    op: other,
-                    lhs: other_lhs,
-                    rhs: other_rhs,
-                },
-            ) if op == other && word_operation(*op) => {
-                (self.same(lhs, other_lhs) && self.same(rhs, other_rhs))
-                    || (commutative(*op) && self.same(lhs, other_rhs) && self.same(rhs, other_lhs))
-            }
-            _ => false,
-        }
+        self.number(a) == self.number(b)
     }
 }
 

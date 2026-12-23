@@ -117,17 +117,11 @@ fn saved_virtual_target_is_not_reloaded_after_a_store() {
     let position = block
         .stmts
         .iter()
-        .position(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .unwrap();
-    block.stmts.insert(
-        position,
-        Stmt::Store {
-            addr: arg,
-            value: Expr::Const(0),
-            width: 8,
-            at: None,
-        },
-    );
+    block
+        .stmts
+        .insert(position, Stmt::store(arg, Expr::Const(0), 8));
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(code.contains("((uint64_t (*)())"), "{code}");
     let mut text = String::from(HEADER);
@@ -170,7 +164,7 @@ fn constructor_vtable_stores_resolve_calls_without_symbols() {
             for binary in [&mut named, &mut stripped] {
                 let ir = &binary.analysis(address, None).unwrap().ir;
                 assert!(ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-                    matches!(stmt, Stmt::Call { target: Some(found), via: Some(via), .. }
+                    matches!(&stmt.kind, StmtKind::Call(Call { target: Some(found), via: Some(via), .. })
                         if *found == target && via.table == vlk::ir::Table::Vtable && via.slot == slot)
                 }), "{arch}: {caller}");
             }

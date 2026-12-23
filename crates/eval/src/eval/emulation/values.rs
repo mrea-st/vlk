@@ -6,7 +6,8 @@ use super::{Runner, Stop};
 
 impl Runner<'_> {
     pub(super) fn register_fact(&self, register: u16, bits: u32) -> Result<Fact, Stop> {
-        let bits = if vlk_arch::arch::narrow_registers(self.program.image.isa).contains(&register) {
+        let bits = if vlk_arch::arch::narrow_registers(self.program.image().isa).contains(&register)
+        {
             bits.min(32)
         } else {
             bits
@@ -20,9 +21,22 @@ impl Runner<'_> {
         }
     }
 
+    /// Assigns a register; a Windows exception can take it back until the next
+    /// instruction begins.
+    pub(super) fn assign_register(&mut self, dest: RegRef, value: u64) {
+        if let Some(windows) = &mut self.windows {
+            windows.overwritten.push((
+                dest.index,
+                self.machine.registers.get(&dest.index).copied(),
+                self.facts.get(&dest.index).copied(),
+            ));
+        }
+        self.machine.assign(dest, value);
+    }
+
     pub(super) fn assign_fact(&mut self, dest: RegRef, fact: Fact) {
         let fact = fact.truncate(u32::from(dest.width));
-        self.machine.assign(dest, fact.ones);
+        self.assign_register(dest, fact.ones);
         if fact.singleton().is_some() {
             self.facts.remove(&dest.index);
         } else {
@@ -39,10 +53,7 @@ impl Runner<'_> {
                 width,
                 signed,
             } => {
-                let address = match self.eval(addr) {
-                    Ok(value) => value,
-                    Err(stop) => return Err(stop),
-                };
+                let address = self.eval(addr)?;
                 if self.recovery.is_some() {
                     return self.recovery_load(address, *width, *signed);
                 }
@@ -51,15 +62,11 @@ impl Runner<'_> {
                     width: *width,
                     signed: *signed,
                 };
-                match self.evaluate_concrete(&load) {
-                    Ok(value) => Ok(Fact::constant(value)),
-                    Err(stop) => Err(stop),
-                }
+                Ok(Fact::constant(self.evaluate_concrete(&load)?))
             }
-            Expr::SignExtend { value, width } => match self.value_fact(value) {
-                Ok(value) => Ok(value.sign_extend(u32::from(*width) * 8)),
-                Err(stop) => Err(stop),
-            },
+            Expr::SignExtend { value, width } => {
+                Ok(self.value_fact(value)?.sign_extend(u32::from(*width) * 8))
+            }
             Expr::Select {
                 cond,
                 lhs,
@@ -67,14 +74,8 @@ impl Runner<'_> {
                 then,
                 els,
             } => {
-                let left = match self.eval(lhs) {
-                    Ok(value) => value,
-                    Err(stop) => return Err(stop),
-                };
-                let right = match self.eval(rhs) {
-                    Ok(value) => value,
-                    Err(stop) => return Err(stop),
-                };
+                let left = self.eval(lhs)?;
+                let right = self.eval(rhs)?;
                 if super::super::holds(*cond, left, right, super::super::operand_width(lhs, rhs)) {
                     self.value_fact(then)
                 } else {
@@ -84,28 +85,16 @@ impl Runner<'_> {
             Expr::Apply { op, args } => {
                 let mut values = Vec::new();
                 for arg in args {
-                    match self.eval(arg) {
-                        Ok(value) => values.push(Expr::Const(value)),
-                        Err(stop) => return Err(stop),
-                    }
+                    values.push(Expr::Const(self.eval(arg)?));
                 }
-                match self.evaluate_concrete(&Expr::Apply {
+                Ok(Fact::constant(self.evaluate_concrete(&Expr::Apply {
                     op: *op,
                     args: values,
-                }) {
-                    Ok(value) => Ok(Fact::constant(value)),
-                    Err(stop) => Err(stop),
-                }
+                })?))
             }
             Expr::Bin { op, lhs, rhs } => {
-                let left = match self.value_fact(lhs) {
-                    Ok(value) => value,
-                    Err(stop) => return Err(stop),
-                };
-                let right = match self.value_fact(rhs) {
-                    Ok(value) => value,
-                    Err(stop) => return Err(stop),
-                };
+                let left = self.value_fact(lhs)?;
+                let right = self.value_fact(rhs)?;
                 let bits = if matches!(op, BinOp::Sar | BinOp::DivS | BinOp::ModS) {
                     super::super::operand_width(lhs, rhs) as u8
                 } else {

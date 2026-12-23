@@ -60,14 +60,8 @@ impl Runner<'_> {
             let Some(high) = at.checked_add(1) else {
                 return Err(Stop::Error("UTF-16 address overflows".to_owned()));
             };
-            let low = match self.read_byte(at) {
-                Ok(value) => value,
-                Err(stop) => return Err(stop),
-            };
-            let high = match self.read_byte(high) {
-                Ok(value) => value,
-                Err(stop) => return Err(stop),
-            };
+            let low = self.read_byte(at)?;
+            let high = self.read_byte(high)?;
             let unit = u16::from_le_bytes([low, high]);
             units.push(unit);
             if length == -1 && unit == 0 {
@@ -88,15 +82,9 @@ impl Runner<'_> {
                 return Ok(0);
             }
             return if name == "lstrlenW" {
-                match self.wide_units(args[0], -1) {
-                    Ok(units) => Ok((units.len() - 1) as u64),
-                    Err(stop) => Err(stop),
-                }
+                Ok((self.wide_units(args[0], -1)?.len() - 1) as u64)
             } else {
-                match self.bytes_at(args[0], None) {
-                    Ok(bytes) => Ok(bytes.len() as u64),
-                    Err(stop) => Err(stop),
-                }
+                Ok(self.bytes_at(args[0], None)?.len() as u64)
             };
         }
         let code_page = args[0] as u32;
@@ -130,17 +118,14 @@ impl Runner<'_> {
             return self.windows_failure(1004);
         }
         let bytes = if to_wide {
-            let mut input = match self.bytes_at(
+            let mut input = self.bytes_at(
                 args[2],
                 if length == -1 {
                     None
                 } else {
                     Some(length as usize)
                 },
-            ) {
-                Ok(bytes) => bytes,
-                Err(stop) => return Err(stop),
-            };
+            )?;
             if length == -1 {
                 input.push(0);
             }
@@ -160,10 +145,7 @@ impl Runner<'_> {
             }
             bytes
         } else {
-            let units = match self.wide_units(args[2], length) {
-                Ok(units) => units,
-                Err(stop) => return Err(stop),
-            };
+            let units = self.wide_units(args[2], length)?;
             let (text, invalid) = match String::from_utf16(&units) {
                 Ok(text) => (text, false),
                 Err(_) => (String::from_utf16_lossy(&units), true),
@@ -174,10 +156,8 @@ impl Runner<'_> {
                         "Windows ANSI conversion requires ASCII".to_owned(),
                     ));
                 }
-                if args[7] != 0
-                    && let Err(stop) = self.store_bytes(args[7], &0u32.to_le_bytes())
-                {
-                    return Err(stop);
+                if args[7] != 0 {
+                    self.store_bytes(args[7], &0u32.to_le_bytes())?;
                 }
             }
             let bytes = text.into_bytes();
@@ -197,9 +177,7 @@ impl Runner<'_> {
         if (capacity as usize) < count {
             return self.windows_failure(122);
         }
-        match self.store_bytes(args[4], &bytes) {
-            Ok(()) => Ok(count as u64),
-            Err(stop) => Err(stop),
-        }
+        self.store_bytes(args[4], &bytes)?;
+        Ok(count as u64)
     }
 }

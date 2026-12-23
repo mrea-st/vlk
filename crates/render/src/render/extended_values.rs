@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::structure::Node;
 use std::borrow::Cow;
 use vlk_ir::ir::visit::{children, for_each_write};
-use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind, VARIABLE_BASE};
 
 /// Joins the two assignments of each such pair into one, and returns the variable
 /// of the sign and exponent by that of the significand. Several of the latter may
@@ -53,11 +53,16 @@ pub(super) fn join(ir: &FunctionIr, nodes: &mut Vec<Node>) -> FxHashMap<u16, u16
 /// them neither set what the second reads nor use or set its variable.
 fn gather(nodes: &mut [Node]) {
     let assigned = |node: &Node| match node {
-        Node::Stmt(Stmt::Assign { dest, value, .. }) => Some((dest.index, value.clone())),
+        Node::Stmt(Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        }) => Some((dest.index, value.clone())),
         _ => None,
     };
     for at in 0..nodes.len() {
-        for_each_body_mut(&mut nodes[at], |body| gather(body));
+        for body in nodes[at].bodies_mut() {
+            gather(body);
+        }
         let Some((first, half)) = assigned(&nodes[at]) else {
             continue;
         };
@@ -73,14 +78,16 @@ fn gather(nodes: &mut [Node]) {
             if extended(&half, &value) || extended(&value, &half) {
                 if !read.contains(&dest)
                     && !set.contains(&dest)
-                    && !set.iter().any(|register| reads(&value, *register))
+                    && !set
+                        .iter()
+                        .any(|register| vlk_ir::ir::visit::reads_register(&value, *register))
                 {
                     nodes[at + 1..=next].rotate_right(1);
                 }
                 break;
             }
             set.push(dest);
-            vlk_ir::ir::visit::expr_reads(&value, &mut read);
+            vlk_ir::ir::visit::collect_reads(&value, &mut read);
         }
     }
 }
@@ -90,29 +97,44 @@ fn gather(nodes: &mut [Node]) {
 /// halves show themselves as those of one value.
 fn written<'a>(first: &'a Stmt, second: &'a Stmt) -> Option<([u16; 2], [&'a Expr; 2])> {
     if let (
-        Stmt::Assign {
-            dest, value: top, ..
+        Stmt {
+            kind: StmtKind::Assign {
+                dest, value: top, ..
+            },
+            ..
         },
-        Stmt::Assign { value, .. },
+        Stmt {
+            kind: StmtKind::Assign { value, .. },
+            ..
+        },
     ) = (first, second)
         && extended(value, top)
-        && !reads(value, dest.index)
+        && !vlk_ir::ir::visit::reads_register(value, dest.index)
     {
         return halves(second, first);
     }
-    halves(first, second).filter(|([low, _], [_, top])| !reads(top, *low))
+    halves(first, second)
+        .filter(|([low, _], [_, top])| !vlk_ir::ir::visit::reads_register(top, *low))
 }
 
 fn halves<'a>(significand: &'a Stmt, top: &'a Stmt) -> Option<([u16; 2], [&'a Expr; 2])> {
     let (
-        Stmt::Assign {
-            dest: low,
-            value: significand,
+        Stmt {
+            kind:
+                StmtKind::Assign {
+                    dest: low,
+                    value: significand,
+                    ..
+                },
             ..
         },
-        Stmt::Assign {
-            dest: high,
-            value: top,
+        Stmt {
+            kind:
+                StmtKind::Assign {
+                    dest: high,
+                    value: top,
+                    ..
+                },
             ..
         },
     ) = (significand, top)
@@ -124,12 +146,6 @@ fn halves<'a>(significand: &'a Stmt, top: &'a Stmt) -> Option<([u16; 2], [&'a Ex
         && low.index != high.index
         && low.index.min(high.index) >= VARIABLE_BASE)
         .then_some(([low.index, high.index], [significand, top]))
-}
-
-fn reads(expr: &Expr, register: u16) -> bool {
-    let mut reads = FxHashSet::default();
-    vlk_ir::ir::visit::expr_reads(expr, &mut reads);
-    reads.contains(&register)
 }
 
 fn written_at(nodes: &[Node], at: usize) -> Option<([u16; 2], [&Expr; 2])> {
@@ -198,7 +214,9 @@ fn shown(nodes: &[Node], tops: &mut FxHashSet<u16>) {
         {
             tops.insert(high);
         }
-        for_each_body(node, |body| shown(body, tops));
+        for body in node.bodies() {
+            shown(body, tops);
+        }
     }
 }
 
@@ -233,7 +251,9 @@ impl Pairs {
                     self.separate.insert(register);
                 });
             }
-            for_each_body(node, |body| self.collect(body));
+            for body in node.bodies() {
+                self.collect(body);
+            }
             at += 1;
         }
     }
@@ -284,7 +304,7 @@ fn mismatched(ir: &FunctionIr, joined: &FxHashMap<u16, u16>) -> FxHashSet<u16> {
             at += length;
         }
     };
-    let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
+    let successors = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors;
     let mut entries: Vec<Option<Last>> = vec![None; ir.blocks.len()];
     let mut work = Vec::new();
     if !ir.blocks.is_empty() {
@@ -403,22 +423,12 @@ impl Uses<'_> {
                 at += 2;
                 continue;
             }
-            match node {
-                Node::Stmt(stmt) => {
-                    for operand in stmt.operands() {
-                        self.expression(operand);
-                    }
-                }
-                Node::If { lhs, rhs, .. }
-                | Node::While { lhs, rhs, .. }
-                | Node::DoWhile { lhs, rhs, .. } => {
-                    self.expression(lhs);
-                    self.expression(rhs);
-                }
-                Node::Switch { index, .. } => self.expression(index),
-                _ => {}
+            for operand in node.operands() {
+                self.expression(operand);
             }
-            for_each_body(node, |body| self.nodes(body));
+            for body in node.bodies() {
+                self.nodes(body);
+            }
             at += 1;
         }
     }
@@ -486,52 +496,6 @@ impl Uses<'_> {
     }
 }
 
-fn for_each_body_mut(node: &mut Node, mut visit: impl FnMut(&mut Vec<Node>)) {
-    match node {
-        Node::If { then, els, .. } => {
-            visit(then);
-            visit(els);
-        }
-        Node::While { prefix, body, .. } => {
-            visit(prefix);
-            visit(body);
-        }
-        Node::DoWhile { body, .. } | Node::Forever { body } => visit(body),
-        Node::Switch { arms, default, .. } => {
-            for (_, body) in arms {
-                visit(body);
-            }
-            if let Some(body) = default {
-                visit(body);
-            }
-        }
-        Node::Stmt(_) | Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => {}
-    }
-}
-
-fn for_each_body(node: &Node, mut visit: impl FnMut(&[Node])) {
-    match node {
-        Node::If { then, els, .. } => {
-            visit(then);
-            visit(els);
-        }
-        Node::While { prefix, body, .. } => {
-            visit(prefix);
-            visit(body);
-        }
-        Node::DoWhile { body, .. } | Node::Forever { body } => visit(body),
-        Node::Switch { arms, default, .. } => {
-            for (_, body) in arms {
-                visit(body);
-            }
-            if let Some(body) = default {
-                visit(body);
-            }
-        }
-        Node::Stmt(_) | Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => {}
-    }
-}
-
 fn rewrite(nodes: &mut Vec<Node>, joined: &FxHashMap<u16, u16>) {
     let mut at = 0;
     while at < nodes.len() {
@@ -540,12 +504,18 @@ fn rewrite(nodes: &mut Vec<Node>, joined: &FxHashMap<u16, u16>) {
             .map(|([low, _], halves)| (low, halves.map(Expr::clone).to_vec()));
         if let Some((low, halves)) = whole {
             nodes.remove(at + 1);
-            if let Node::Stmt(Stmt::Assign { dest, value, .. }) = &mut nodes[at] {
+            if let Node::Stmt(Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            }) = &mut nodes[at]
+            {
                 dest.index = low;
                 *value = Expr::apply(Operation::LongDouble(2), halves);
             }
         }
-        for_each_body_mut(&mut nodes[at], |body| rewrite(body, joined));
+        for body in nodes[at].bodies_mut() {
+            rewrite(body, joined);
+        }
         at += 1;
     }
 }

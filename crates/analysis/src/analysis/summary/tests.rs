@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use vlk_base::target::Isa;
-use vlk_loader::loader::{Function, Image, Summary};
+use vlk_loader::loader::{Function, Image};
+use vlk_program::program::Summary;
 
 #[test]
 fn dependent_parts_run_once_after_all_their_callees() {
@@ -57,7 +58,7 @@ fn summary_body_splits_exception_boundaries_and_agrees_with_main_stack_recovery(
     let mut program = vlk_program::program::Program::new(image(&[
         0x94000010, 0xf90003ff, 0x14000002, 0xd503201f, 0xf94003e0, 0xd65f03c0,
     ]));
-    program.image.set_landing_pad(12, vec![(0, 4)]);
+    program.image_mut().set_landing_pad(12, vec![(0, 4)]);
     let summaries = |_| Summary::default();
     let blocks = super::body(&program, 0, &summaries).expect("summary body");
     for start in [4, 12, 16] {
@@ -69,7 +70,10 @@ fn summary_body_splits_exception_boundaries_and_agrees_with_main_stack_recovery(
     let first = &blocks[0];
     assert!(matches!(
         first.stmts.last(),
-        Some(vlk_ir::ir::Stmt::Call { .. })
+        Some(vlk_ir::ir::Stmt {
+            kind: vlk_ir::ir::StmtKind::Call(_),
+            ..
+        })
     ));
     let (summary, _, seen) =
         super::compute(&program, 0, &summaries, None, false, super::Typing::Typed);
@@ -92,7 +96,7 @@ fn summary_body_splits_exception_boundaries_and_agrees_with_main_stack_recovery(
     assert_eq!(signature.stack, vec![0]);
     assert_eq!(summary.stack, 1);
     let main =
-        super::super::lift_function(&program, &program.image.functions[&0]).expect("main lift");
+        super::super::lift_function(&program, &program.image().functions[&0]).expect("main lift");
     assert_eq!(
         main.ir
             .stack_params
@@ -101,7 +105,7 @@ fn summary_body_splits_exception_boundaries_and_agrees_with_main_stack_recovery(
             .collect::<Vec<_>>(),
         signature.stack
     );
-    program.image.set_landing_pad(12, vec![(0, 8)]);
+    program.image_mut().set_landing_pad(12, vec![(0, 8)]);
     let changed = super::body(&program, 0, &summaries).expect("different exception boundaries");
     assert!(!Arc::ptr_eq(&blocks, &changed));
     assert!(changed.iter().any(|block| block.start == 8));
@@ -114,20 +118,28 @@ fn summary_bodies_with_jump_tables_are_kept_while_their_lifts_are() {
     let program = vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
     let summaries = |_| Summary::default();
     let (addr, first) = program
-        .image
+        .image()
         .functions
         .keys()
         .find_map(|&addr| {
             let blocks = super::body(&program, addr, &summaries)?;
             blocks
                 .iter()
-                .any(|block| matches!(block.stmts.last(), Some(vlk_ir::ir::Stmt::Switch { .. })))
+                .any(|block| {
+                    matches!(
+                        block.stmts.last(),
+                        Some(vlk_ir::ir::Stmt {
+                            kind: vlk_ir::ir::StmtKind::Switch { .. },
+                            ..
+                        })
+                    )
+                })
                 .then_some((addr, blocks))
         })
         .expect("a function with a jump table");
     let again = super::body(&program, addr, &summaries).expect("kept body");
     assert!(Arc::ptr_eq(&first, &again));
-    program.lifts.clear();
+    program.facts().lifts.clear();
     let relifted = super::body(&program, addr, &summaries).expect("body lifted again");
     assert!(!Arc::ptr_eq(&first, &relifted));
     assert_eq!(format!("{first:?}"), format!("{relifted:?}"));
@@ -144,26 +156,14 @@ fn summaries_prepared_together_are_those_asked_for_one_by_one() {
         for &addr in one_by_one.image().functions.keys() {
             super::summary(one_by_one.program(), addr);
         }
-        let summaries = |binary: &vlk::service::Binary| {
-            let summaries = binary.program().summaries.read().expect("summaries lock");
-            summaries
-                .iter()
-                .map(|(addr, summary)| (*addr, *summary))
-                .collect::<std::collections::BTreeMap<_, _>>()
-        };
+        let summaries =
+            |binary: &vlk::service::Binary| binary.program().facts().summaries.entries();
         let kinds = |binary: &vlk::service::Binary| {
             let program = binary.program();
-            let addresses: Vec<u64> = program
-                .summaries
-                .read()
-                .expect("summaries lock")
-                .keys()
-                .copied()
-                .collect();
-            addresses
+            summaries(binary)
                 .into_iter()
-                .map(|addr| (addr, super::parameter_kinds(program, addr)))
-                .collect::<std::collections::BTreeMap<_, _>>()
+                .map(|(addr, _)| (addr, super::parameter_kinds(program, addr)))
+                .collect::<Vec<_>>()
         };
         // Batches drop the bodies, which the one-function-at-a-time
         // integration test compares in printed form on the other two.
@@ -220,8 +220,8 @@ fn main_and_summary_keep_metadata_for_an_outside_landing_pad() {
     let mut program = vlk_program::program::Program::new(image(&[
         0x94000010, 0xf90003ff, 0x14000002, 0xd503201f, 0xf94003e0, 0xd65f03c0,
     ]));
-    program.image.set_landing_pad(0x100, vec![(0, 4)]);
-    let pads = program.image.landing_pads_of(0..24);
+    program.image_mut().set_landing_pad(0x100, vec![(0, 4)]);
+    let pads = program.image().landing_pads_of(0..24);
     assert_eq!(pads, vec![(0x100, vec![(0, 4)])]);
     assert_eq!(
         super::super::exceptions::exception_starts(&pads, 0..24),
@@ -237,7 +237,7 @@ fn main_and_summary_keep_metadata_for_an_outside_landing_pad() {
     );
     let signature = seen.expect("summary with missing pad").signature;
     assert_eq!(signature.stack, vec![0]);
-    let main = super::super::lift_function(&program, &program.image.functions[&0])
+    let main = super::super::lift_function(&program, &program.image().functions[&0])
         .expect("main with missing pad");
     assert_eq!(
         main.ir
@@ -255,12 +255,12 @@ fn summary_signature_cache_checks_ranges_even_when_lift_targets_are_unchanged() 
         0x94000020, 0xf90003ff, 0x14000001, 0x9400001d, 0x14000003, 0xd503201f, 0x14000001,
         0xf94003e0, 0xd65f03c0,
     ]));
-    program.image.set_landing_pad(20, vec![(12, 16)]);
+    program.image_mut().set_landing_pad(20, vec![(12, 16)]);
     let summaries = |_| Summary::default();
     let (_, _, before) = super::compute(&program, 0, &summaries, None, false, super::Typing::Typed);
     let before = before.expect("late-call range");
     assert!(before.signature.stack.is_empty());
-    program.image.set_landing_pad(20, vec![(0, 16)]);
+    program.image_mut().set_landing_pad(20, vec![(0, 16)]);
     let (_, _, after) = super::compute(
         &program,
         0,
@@ -277,7 +277,7 @@ fn summary_signature_cache_checks_ranges_even_when_lift_targets_are_unchanged() 
 
 #[test]
 fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
-    use vlk_ir::ir::{BinOp, Expr, Stmt};
+    use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
     use vlk_types::types::Convention;
 
     let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -288,7 +288,7 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
     {
         let program = binary.program();
         assert_eq!(
-            crate::lift::convention_of(&program.image, callee),
+            crate::lift::convention_of(program, callee),
             Convention::GoAbi0
         );
         let summary = super::summary(program, callee);
@@ -296,20 +296,23 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
         assert_eq!(summary.stack_widths[0], 0);
         let lookup = |target| super::summary(program, target);
         let raw = super::body(program, callee, &lookup).expect("raw callee");
-        assert!(
-            raw.iter()
-                .any(|block| matches!(block.stmts.last(), Some(Stmt::BrIndirect { .. })))
-        );
+        assert!(raw.iter().any(|block| matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            })
+        )));
         let raw = super::body(program, caller, &lookup).expect("raw caller");
         let arguments = raw
             .iter()
             .flat_map(|block| &block.stmts)
-            .find_map(|stmt| match stmt {
-                Stmt::Call {
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Call(Call {
                     target: Some(target),
                     args: Some(args),
                     ..
-                } if *target == callee => Some(args),
+                }) if *target == callee => Some(args),
                 _ => None,
             })
             .expect("call arguments");
@@ -333,12 +336,12 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .find_map(|stmt| match stmt {
-            Stmt::Call {
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call {
                 target: Some(target),
                 args: Some(args),
                 ..
-            } if *target == callee => Some(args),
+            }) if *target == callee => Some(args),
             _ => None,
         })
         .expect("analyzed call arguments");
@@ -360,11 +363,12 @@ fn known_go_runtime_summaries() {
     use vlk_types::types::Registers;
     let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .join("tests/fixtures/go_probe");
-    let program = vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
-    assert!(program.image.go_argument_sizes.get().is_some());
-    let address = |name: &str| {
+    let mut program =
+        vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
+    assert!(program.image().go_argument_sizes.get().is_some());
+    let address = |program: &vlk_program::program::Program, name: &str| {
         program
-            .image
+            .image()
             .functions
             .iter()
             .find_map(|(&addr, function)| (function.name.as_deref() == Some(name)).then_some(addr))
@@ -395,10 +399,11 @@ fn known_go_runtime_summaries() {
         ("runtime.unlock2", 1, 0, None, false, Some(0), Some(1)),
         ("runtime.mcall", 1, 0, None, false, Some(0), None),
     ] {
-        program.summaries.write().expect("summaries lock").clear();
-        let addr = address(name);
+        // Nothing is known of the program again.
+        program.image_mut();
+        let addr = address(&program, name);
         let summary = super::summary(&program, addr);
-        let convention: Registers = crate::lift::convention_of(&program.image, addr)
+        let convention: Registers = crate::lift::convention_of(&program, addr)
             .clobbered()
             .iter()
             .copied()
@@ -414,7 +419,7 @@ fn known_go_runtime_summaries() {
         assert_eq!(summary.noreturn, noreturn, "{name}");
         assert!(!summary.narrow_return, "{name}");
         if let Some(computed) = computed {
-            let count = program.summaries.read().expect("summaries lock").len();
+            let count = program.facts().summaries.entries().len();
             assert_eq!(count, computed, "{name}");
         }
         if let Some(pointers) = pointers {
@@ -433,12 +438,11 @@ fn a_call_into_the_middle_of_a_function_is_summarized_alike_whether_asked_for_fi
         .join("tests/fixtures/go_probe_arm64");
     let summaries = |binary: &vlk::service::Binary| {
         let program = binary.program();
-        let summaries = program.summaries.read().expect("summaries lock");
         program
-            .image
+            .image()
             .functions
             .keys()
-            .map(|addr| (*addr, summaries.get(addr).copied()))
+            .map(|addr| (*addr, program.facts().summaries.get(*addr)))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     let cold = vlk::service::Binary::open(&path).expect("fixture");
@@ -446,7 +450,7 @@ fn a_call_into_the_middle_of_a_function_is_summarized_alike_whether_asked_for_fi
     let asked = vlk::service::Binary::open(&path).expect("fixture");
     let program = asked.program();
     let entries: std::collections::BTreeSet<u64> = program
-        .image
+        .image()
         .functions
         .keys()
         .flat_map(|&addr| super::callees(program, addr).2)
@@ -457,4 +461,33 @@ fn a_call_into_the_middle_of_a_function_is_summarized_alike_whether_asked_for_fi
     }
     super::prepare(program, None, super::Bodies::Dropped).expect("no deadline");
     assert_eq!(summaries(&cold), summaries(&asked));
+}
+
+/// Each function of a cycle of twelve hands its argument registers on to the next, and
+/// only the last reads x3: every one of them takes four arguments.
+#[test]
+fn an_argument_is_found_all_the_way_around_a_long_cycle() {
+    // add x0, x0, #1; b next
+    let mut words = [0x9100_0400, 0x1400_0001].repeat(11);
+    // cbz x3, 2f; b first; 2: ret
+    words.extend([0xb400_0043, 0x17ff_ffe9, 0xd65f_03c0]);
+    let mut image = image(&words);
+    let template = image.functions[&0].clone();
+    for index in 0..12 {
+        let addr = index * 8;
+        image.functions.insert(
+            addr,
+            Function {
+                addr,
+                size: Some(if index == 11 { 12 } else { 8 }),
+                ..template.clone()
+            },
+        );
+    }
+    let program = vlk_program::program::Program::new(image);
+    for index in 0..12 {
+        let summary = super::summary(&program, index * 8);
+        assert_eq!(summary.arity, Some(4), "function {index}");
+        assert!(!summary.noreturn, "function {index}");
+    }
 }

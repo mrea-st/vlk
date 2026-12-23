@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 
 use vlk_base::target::{Format, Isa};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Convention};
 
@@ -99,7 +99,7 @@ pub(super) fn recover_i386(
     if ir.blocks[0]
         .stmts
         .iter()
-        .filter(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .count()
         != 1
     {
@@ -161,15 +161,15 @@ pub(super) fn recover_i386(
     let mut registers = FxHashMap::default();
     let mut count = None;
     for stmt in &candidate.blocks[0].stmts {
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 let ty = value_type(value, &registers, &parameters, image, 8);
                 registers.remove(&dest.index);
                 if let Some(ty) = ty.filter(|_| dest.width >= 32) {
                     registers.insert(dest.index, ty);
                 }
             }
-            Stmt::Store { addr, width, .. } => {
+            StmtKind::Store { addr, width, .. } => {
                 if let Some(offset) = crate::passes::frame_slots::checked_frame_slot(
                     addr,
                     0,
@@ -186,12 +186,12 @@ pub(super) fn recover_i386(
                     return;
                 }
             }
-            Stmt::Call {
+            StmtKind::Call(Call {
                 target: None,
                 through: Some(through),
                 args: None,
                 ..
-            } => {
+            }) => {
                 let Some(CType::Pointer(function)) =
                     value_type(through, &registers, &parameters, image, 8)
                 else {
@@ -231,16 +231,16 @@ pub(super) fn recover_i386(
     let Some(position) = ir.blocks[0]
         .stmts
         .iter()
-        .position(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
     else {
         return;
     };
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         kind,
         convention,
         args,
         ..
-    } = &mut ir.blocks[0].stmts[position]
+    }) = &mut ir.blocks[0].stmts[position].kind
     else {
         return;
     };
@@ -251,18 +251,17 @@ pub(super) fn recover_i386(
         let sp = vlk_arch::arch::stack_pointer(image.isa);
         ir.blocks[0].stmts.insert(
             position + 1,
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: sp,
                     width: 64,
                 },
-                value: Expr::bin(
+                Expr::bin(
                     BinOp::And,
                     Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(cleanup as u64)),
                     Expr::Const(0xffff_ffff),
                 ),
-                at: None,
-            },
+            ),
         );
     }
 }
@@ -281,14 +280,14 @@ mod tests {
             .unwrap(),
         );
         let function = program
-            .image
+            .image()
             .functions
             .values()
             .find(|function| function.name.as_deref() == Some("_com_release"))
             .unwrap();
         let types =
-            vlk_loader::loader::dwarf::function_types(&program.image, function.addr).unwrap();
-        let mut original = FunctionIr::single_block(program.image.isa, Vec::new());
+            vlk_loader::loader::dwarf::function_types(program.image(), function.addr).unwrap();
+        let mut original = FunctionIr::single_block(program.image().isa, Vec::new());
         original.blocks = crate::lift::lift(
             &program,
             function.addr,
@@ -297,8 +296,8 @@ mod tests {
         )
         .unwrap();
         let mut recovered = original.clone();
-        recover_i386(&mut recovered, &program.image, Some(&types));
-        assert!(recovered.blocks[0].stmts.iter().any(|stmt| matches!(stmt, Stmt::Call { convention: Convention::Stdcall, args: Some(args), .. } if args.len() == 1)));
+        recover_i386(&mut recovered, program.image(), Some(&types));
+        assert!(recovered.blocks[0].stmts.iter().any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { convention: Convention::Stdcall, args: Some(args), .. }) if args.len() == 1)));
         for ty in [
             None,
             Some(CType::pointer_to(CType::Void)),
@@ -308,39 +307,38 @@ mod tests {
             let mut incomplete = types.clone();
             incomplete.params[0].1 = ty;
             let mut ir = original.clone();
-            recover_i386(&mut ir, &program.image, Some(&incomplete));
+            recover_i386(&mut ir, program.image(), Some(&incomplete));
             assert_eq!(ir.render(), original.render());
         }
         let mut fastcall = original.clone();
         fastcall.convention = Convention::Fastcall;
         let before = fastcall.render();
-        recover_i386(&mut fastcall, &program.image, Some(&types));
+        recover_i386(&mut fastcall, program.image(), Some(&types));
         assert_eq!(fastcall.render(), before);
         let mut dynamic = original.clone();
         dynamic.blocks[0].stmts.insert(
             0,
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: 4,
                     width: 64,
                 },
-                value: Expr::reg(0, 64),
-                at: None,
-            },
+                Expr::reg(0, 64),
+            ),
         );
         let before = dynamic.render();
-        recover_i386(&mut dynamic, &program.image, Some(&types));
+        recover_i386(&mut dynamic, program.image(), Some(&types));
         assert_eq!(dynamic.render(), before);
         let mut multiple = original;
         let call = multiple.blocks[0]
             .stmts
             .iter()
-            .find(|stmt| matches!(stmt, Stmt::Call { .. }))
+            .find(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
             .unwrap()
             .clone();
         multiple.blocks[0].stmts.insert(0, call);
         let before = multiple.render();
-        recover_i386(&mut multiple, &program.image, Some(&types));
+        recover_i386(&mut multiple, program.image(), Some(&types));
         assert_eq!(multiple.render(), before);
     }
 }

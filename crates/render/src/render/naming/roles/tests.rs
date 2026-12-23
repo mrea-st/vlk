@@ -4,34 +4,25 @@ use vlk_ir::ir::{BinOp, CallOutput, RegRef, VARIABLE_BASE};
 use vlk_types::types::{AbiIssue, CType, CallKind, DeclaredSignature, Param};
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn call(ir: &FunctionIr, target: u64, args: Vec<Expr>, dest: u16) -> Stmt {
-    Stmt::Call {
-        kind: CallKind::Invoke,
-        target: Some(target),
-        through: None,
-        convention: ir.convention,
-        args: Some(args),
-        floats_named: true,
-        outputs: vec![CallOutput {
-            register: ir.convention.results()[0],
-            dest: RegRef {
-                index: dest,
-                width: 64,
-            },
-        }],
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(args),
+            floats_named: true,
+            outputs: vec![CallOutput {
+                register: ir.convention.results()[0],
+                dest: RegRef {
+                    index: dest,
+                    width: 64,
+                },
+            }],
+            ..Call::new(CallKind::Invoke, ir.convention)
+        }),
     }
 }
 
@@ -59,10 +50,7 @@ fn known_calls_name_values_and_avoid_symbols() {
             index + 1,
             Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::reg(index, 64)),
         ),
-        Stmt::Ret {
-            value: Expr::reg(index + 1, 64),
-            at: None,
-        },
+        Stmt::ret(Expr::reg(index + 1, 64)),
     ];
     let mut symbols = Symbols::default();
     symbols.functions.insert(42, "strlen".into());
@@ -87,10 +75,7 @@ fn conflicting_call_arguments_use_first_name() {
     ir.blocks[0].stmts = vec![
         call(&ir, 42, vec![Expr::reg(7, 64)], VARIABLE_BASE),
         call(&ir, 43, vec![Expr::reg(7, 64)], VARIABLE_BASE + 1),
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
+        Stmt::ret(Expr::Const(0)),
     ];
     let mut symbols = Symbols::default();
     symbols.functions.insert(42, "strlen".into());
@@ -107,10 +92,7 @@ fn declared_and_library_prototypes_supply_parameter_names() {
     ir.blocks[0].stmts = vec![
         call(&ir, 42, vec![Expr::reg(7, 64)], VARIABLE_BASE),
         call(&ir, 43, vec![Expr::reg(8, 64)], VARIABLE_BASE + 1),
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
+        Stmt::ret(Expr::Const(0)),
     ];
     ir.callee_signatures.insert(42, signature("hFile"));
     let mut symbols = Symbols::default();
@@ -151,10 +133,7 @@ fn cpp_unused_and_bundled_prototypes_supply_parameter_names() {
             vec![Expr::reg(9, 64), Expr::reg(10, 64)],
             VARIABLE_BASE + 2,
         ),
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
+        Stmt::ret(Expr::Const(0)),
     ];
     let mut symbols = Symbols::default();
     symbols.functions.insert(42, "cpp_function".into());
@@ -226,10 +205,7 @@ fn prototype_names_reach_width_masked_arguments() {
             )],
             VARIABLE_BASE,
         ),
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
+        Stmt::ret(Expr::Const(0)),
     ];
     ir.callee_signatures.insert(42, signature("dwProcessId"));
     assert_eq!(
@@ -253,10 +229,7 @@ fn first_declared_parameter_name_wins_and_names_are_unique() {
             first + 2,
         ),
         call(&ir, 43, vec![Expr::reg(first, 64)], first + 3),
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
+        Stmt::ret(Expr::Const(0)),
     ];
     ir.callee_signatures.insert(
         42,
@@ -289,40 +262,27 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
         ir.blocks = vec![
             Block {
                 start: 0,
-                stmts: vec![
-                    assign(index, Expr::Const(0)),
-                    Stmt::Br {
-                        target: Some(10),
-                        at: None,
-                    },
-                ],
+                stmts: vec![assign(index, Expr::Const(0)), Stmt::branch(10)],
             },
             Block {
                 start: 10,
-                stmts: vec![Stmt::Brif {
-                    cond: Cond::Cc,
-                    lhs: Expr::reg(index, 64),
-                    rhs: Expr::Const(10),
-                    target: 30,
+                stmts: vec![Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Cc,
+                        lhs: Expr::reg(index, 64),
+                        rhs: Expr::Const(10),
+                        target: 30,
+                    },
                 }],
             },
             Block {
                 start: 20,
-                stmts: vec![
-                    assign(index, step),
-                    Stmt::Br {
-                        target: Some(10),
-                        at: None,
-                    },
-                ],
+                stmts: vec![assign(index, step), Stmt::branch(10)],
             },
             Block {
                 start: 30,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                }],
+                stmts: vec![Stmt::ret(Expr::Const(0))],
             },
         ];
         ir.params = vec![Param {
@@ -333,17 +293,18 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
         ir
     };
     let mut stepped = counting(Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::Const(1)));
-    name_parameters(&mut stepped, &Symbols::default());
+    let nodes = crate::render::structure::best_structure(&stepped).0;
+    name_parameters(&mut stepped, &Symbols::default(), &nodes);
     assert_eq!(stepped.params[0].name, "i");
 
-    // Written twice, by nothing that reads it: the loops are not
-    // found, and finding them would give no name either.
+    // Written twice, by nothing that reads it.
     let mut reset = counting(Expr::reg(8, 64));
     assert_eq!(
         infer(&reset, &Symbols::default()).register(index),
         infer_with_nodes(&reset, &Symbols::default(), &[]).register(index)
     );
-    name_parameters(&mut reset, &Symbols::default());
+    let nodes = crate::render::structure::best_structure(&reset).0;
+    name_parameters(&mut reset, &Symbols::default(), &nodes);
     assert_eq!(reset.params[0].name, "a0");
 }
 
@@ -444,17 +405,14 @@ fn pointer_stack_loop_values_do_not_receive_counter_names() {
         width: 8,
         signed: false,
     };
-    let init = Stmt::Store {
-        addr: addr.clone(),
-        width: 8,
-        value: Expr::reg(index, 64),
+    let init = Stmt::store(addr.clone(), Expr::reg(index, 64), 8);
+    let step = Stmt {
         at: None,
-    };
-    let step = Stmt::Store {
-        addr: addr.clone(),
-        width: 8,
-        value: Expr::bin(BinOp::Add, load(), Expr::Const(1)),
-        at: None,
+        kind: StmtKind::Store {
+            addr: addr.clone(),
+            width: 8,
+            value: Expr::bin(BinOp::Add, load(), Expr::Const(1)),
+        },
     };
     let looped = Node::While {
         prefix: Vec::new(),

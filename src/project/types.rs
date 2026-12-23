@@ -2,7 +2,7 @@ use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
 use crate::error::Result;
-use crate::types::{AbiIssue, AbiProfile, CType, DeclaredSignature, Definition, Member};
+use crate::types::{AbiIssue, CType, Convention, DeclaredSignature, Definition, Member};
 
 use super::{Project, Target, error};
 
@@ -61,11 +61,8 @@ impl Types {
             }
         }
         for entry in &project.annotations {
-            if let Target::Declaration { name } = &entry.target
-                && let Err(cause) =
-                    types.declaration(name, entry.text.as_deref().unwrap_or_default())
-            {
-                return Err(cause);
+            if let Target::Declaration { name } = &entry.target {
+                types.declaration(name, entry.text.as_deref().unwrap_or_default())?;
             }
         }
         Ok(types)
@@ -80,10 +77,7 @@ impl Types {
             ));
         }
         if let Some(base) = text.strip_suffix('*') {
-            let ty = match self.parse(base) {
-                Ok(ty) => ty,
-                Err(cause) => return Err(cause),
-            };
+            let ty = self.parse(base)?;
             let mut depth = 1;
             let mut target = &ty;
             while let CType::Pointer(inner) = target {
@@ -154,10 +148,7 @@ impl Types {
                 format!("expected a named scalar declaration: {text}"),
             ));
         }
-        match self.parse(text[..start].trim()) {
-            Ok(ty) => Ok((name.to_owned(), ty)),
-            Err(cause) => Err(cause),
-        }
+        Ok((name.to_owned(), self.parse(text[..start].trim())?))
     }
 
     pub fn signature(&self, text: &str) -> Result<DeclaredSignature> {
@@ -170,10 +161,7 @@ impl Types {
         let Some(params) = params.strip_suffix(')') else {
             return Err(error("invalid_signature", "signature must end with ')'"));
         };
-        let ret = match self.parse(ret) {
-            Ok(ty) => ty,
-            Err(cause) => return Err(cause),
-        };
+        let ret = self.parse(ret)?;
         if ret != CType::Void && !ret.is_pointer() && ret.integer().is_none() {
             return Err(error(
                 "unsupported_signature",
@@ -184,10 +172,7 @@ impl Types {
         let mut parsed = Vec::new();
         if !params.trim().is_empty() && params.trim() != "void" {
             for param in params.split(',') {
-                let (name, ty) = match self.parse_named_declaration(param) {
-                    Ok(param) => param,
-                    Err(cause) => return Err(cause),
-                };
+                let (name, ty) = self.parse_named_declaration(param)?;
                 if (!ty.is_pointer() && ty.integer().is_none()) || !names.insert(name.clone()) {
                     return Err(error(
                         "unsupported_signature",
@@ -245,10 +230,7 @@ impl Types {
     }
 
     fn typedef_declaration(&mut self, name: &str, alias: &str, emitted: String) -> Result<()> {
-        let (found, ty) = match self.parse_named_declaration(alias) {
-            Ok(value) => value,
-            Err(cause) => return Err(cause),
-        };
+        let (found, ty) = self.parse_named_declaration(alias)?;
         if found != name
             || self.known.contains_key(name)
             || !self.ordinary_names.insert(name.to_owned())
@@ -258,10 +240,7 @@ impl Types {
                 "typedef name is duplicate or does not match its key",
             ));
         }
-        let (size, align) = match self.layout(&ty) {
-            Ok(layout) => layout,
-            Err(cause) => return Err(cause),
-        };
+        let (size, align) = self.layout(&ty)?;
         self.known.insert(name.to_owned(), (ty, size, align));
         self.declarations.push(emitted);
         Ok(())
@@ -321,10 +300,7 @@ impl Types {
         let mut fields = Vec::new();
         let mut contains = Vec::new();
         for field in body.trim().trim_end_matches(';').split(';') {
-            let (field, ty) = match self.parse_named_declaration(field) {
-                Ok(value) => value,
-                Err(cause) => return Err(cause),
-            };
+            let (field, ty) = self.parse_named_declaration(field)?;
             if field.starts_with("gap_0x") {
                 return Err(error(
                     "invalid_declaration",
@@ -334,10 +310,7 @@ impl Types {
             if fields.contains(&field) {
                 return Err(error("invalid_declaration", "duplicate struct field"));
             }
-            let (size, align) = match self.layout(&ty) {
-                Ok(layout) => layout,
-                Err(cause) => return Err(cause),
-            };
+            let (size, align) = self.layout(&ty)?;
             let previous = offset;
             offset = match offset.checked_add(align - 1) {
                 Some(value) => value & !(align - 1),
@@ -391,7 +364,12 @@ impl Types {
             contains,
             size,
             alignment: Some(alignment),
-            compatible_profiles: vec![AbiProfile::SysV, AbiProfile::Win64, AbiProfile::Aapcs64],
+            compatible_with: vec![
+                Convention::SysV,
+                Convention::Win64,
+                Convention::Aapcs64,
+                Convention::AppleArm64,
+            ],
         });
         self.declarations.push(emitted);
         Ok(())

@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 
 use crate::passes::frame_slots::{block_entry_frame_offsets, frame_slot};
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
 type Values = Vec<(i64, u8, Expr)>;
 
@@ -17,8 +17,8 @@ pub(super) fn promote(ir: &mut FunctionIr) {
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| {
-            matches!(stmt, Stmt::Trap { .. } | Stmt::ExceptionReturn { .. })
-                || matches!(stmt, Stmt::Assign { dest, value, .. } if dest.index == sp
+            matches!(&stmt.kind, StmtKind::Trap | StmtKind::ExceptionReturn)
+                || matches!(&stmt.kind, StmtKind::Assign { dest, value, .. } if dest.index == sp
                     && (dest.width != 64 || !full_frame_register(value, sp) || super::stack_pointer_delta(value, sp).is_none()))
         })
     {
@@ -59,14 +59,23 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
         let exists = |target| ir.blocks.iter().any(|block| block.start == target);
         let unresolved = match block.stmts.last() {
             Some(
-                Stmt::Br {
-                    target: Some(target),
+                Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 }
-                | Stmt::Brif { target, .. }
-                | Stmt::BrifFlags { target, .. },
+                | Stmt {
+                    kind: StmtKind::Brif { target, .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::BrifFlags { target, .. },
+                    ..
+                },
             ) => !exists(*target),
-            Some(Stmt::Switch { cases, default, .. }) => {
+            Some(Stmt {
+                kind: StmtKind::Switch { cases, default, .. },
+                ..
+            }) => {
                 default.is_none_or(|target| !exists(target))
                     || cases.iter().any(|(_, target)| !exists(*target))
             }
@@ -94,11 +103,8 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
         };
         for stmt in &block.stmts {
             positions[index].push(frame);
-            let mut loads = Vec::new();
-            for operand in stmt.operands() {
-                super::collect_loads(operand, &mut loads);
-            }
-            if let Stmt::Store { addr, width, .. } = stmt {
+            let mut loads = vlk_ir::ir::visit::statement_loads(stmt);
+            if let StmtKind::Store { addr, width, .. } = &stmt.kind {
                 loads.push((addr, *width));
             }
             for (addr, width) in loads {
@@ -116,7 +122,7 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
                 }
             }
             if vlk_ir::ir::visit::statement_writes_register(stmt, sp) {
-                let Stmt::Assign { dest, value, .. } = stmt else {
+                let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                     return None;
                 };
                 if dest.width != 64 || !full_frame_register(value, sp) {
@@ -224,10 +230,7 @@ fn forward_or_promote_frame_values(ir: &mut FunctionIr, promotion: bool, promote
             continue;
         };
         for (stmt, frame) in block.stmts.iter_mut().zip(&positions[index]) {
-            let mut loads = Vec::new();
-            for operand in stmt.operands() {
-                super::collect_loads(operand, &mut loads);
-            }
+            let loads = vlk_ir::ir::visit::statement_loads(stmt);
             let pending: Vec<_> = loads
                 .iter()
                 .filter_map(|(addr, width)| {
@@ -247,8 +250,8 @@ fn forward_or_promote_frame_values(ir: &mut FunctionIr, promotion: bool, promote
                     Some((*width, (*addr).clone(), value))
                 })
                 .collect();
-            let comparison = match stmt {
-                Stmt::Brif { cond, lhs, rhs, .. } => Some((
+            let comparison = match &mut stmt.kind {
+                StmtKind::Brif { cond, lhs, rhs, .. } => Some((
                     *cond,
                     vlk_ir::ir::semantics::operand_width(lhs, rhs),
                     lhs.clone(),
@@ -260,7 +263,7 @@ fn forward_or_promote_frame_values(ir: &mut FunctionIr, promotion: bool, promote
                 super::forward_expr(operand, &pending, false);
             }
             if let Some((cond, width, before_lhs, before_rhs)) = comparison
-                && let Stmt::Brif { lhs, rhs, .. } = stmt
+                && let StmtKind::Brif { lhs, rhs, .. } = &mut stmt.kind
                 && !crate::passes::copies::comparison_preserved(cond, width, lhs, rhs)
             {
                 *lhs = before_lhs;
@@ -281,12 +284,9 @@ fn promote_slots(
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     // Unknown writes may reach the frame through an address we cannot resolve.
     if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        let mut loads = Vec::new();
-        for operand in stmt.operands() {
-            super::collect_loads(operand, &mut loads);
-        }
-        matches!(stmt, Stmt::Unsupported { .. })
-            || matches!(stmt, Stmt::Store { addr, .. } if frame_slot(addr, 0, sp).is_none())
+        let loads = vlk_ir::ir::visit::statement_loads(stmt);
+        matches!(&stmt.kind, StmtKind::Unsupported { .. })
+            || matches!(&stmt.kind, StmtKind::Store { addr, .. } if frame_slot(addr, 0, sp).is_none())
             || loads
                 .iter()
                 .any(|(addr, _)| frame_slot(addr, 0, sp).is_none())
@@ -332,7 +332,7 @@ fn promote_slots(
                     .iter()
                     .zip(&positions[index])
                     .any(|(stmt, frame)| {
-                        matches!(stmt, Stmt::Store { addr, width: bytes, .. }
+                        matches!(&stmt.kind, StmtKind::Store { addr, width: bytes, .. }
                         if *bytes == width && frame_slot(addr, *frame, sp) == Some(offset))
                     });
                 let exit = entry || stored;
@@ -351,10 +351,7 @@ fn promote_slots(
                 && !incoming[index].is_empty()
                 && incoming[index].iter().all(|from| initialized[*from]);
             for (stmt, frame) in block.stmts.iter().zip(&positions[index]) {
-                let mut loads = Vec::new();
-                for operand in stmt.operands() {
-                    super::collect_loads(operand, &mut loads);
-                }
+                let loads = vlk_ir::ir::visit::statement_loads(stmt);
                 if !defined
                     && loads.iter().any(|(addr, bytes)| {
                         *bytes == width && frame_slot(addr, *frame, sp) == Some(offset)
@@ -362,7 +359,7 @@ fn promote_slots(
                 {
                     return false;
                 }
-                if matches!(stmt, Stmt::Store { addr, width: bytes, .. }
+                if matches!(&stmt.kind, StmtKind::Store { addr, width: bytes, .. }
                     if *bytes == width && frame_slot(addr, *frame, sp) == Some(offset))
                 {
                     defined = true;
@@ -382,10 +379,7 @@ fn promote_slots(
     }
     for (index, block) in ir.blocks.iter_mut().enumerate() {
         for (stmt, frame) in block.stmts.iter_mut().zip(&positions[index]) {
-            let mut loads = Vec::new();
-            for operand in stmt.operands() {
-                super::collect_loads(operand, &mut loads);
-            }
+            let loads = vlk_ir::ir::visit::statement_loads(stmt);
             let pending: Vec<_> = loads
                 .iter()
                 .filter_map(|(addr, width)| {
@@ -407,23 +401,23 @@ fn promote_slots(
             for operand in stmt.operands_mut() {
                 super::forward_expr(operand, &pending, false);
             }
-            if let Stmt::Store {
-                addr,
-                value,
-                width,
+            if let Stmt {
                 at,
+                kind: StmtKind::Store { addr, value, width },
             } = stmt
                 && let Some((_, _, register)) = selected.iter().find(|(offset, bytes, _)| {
                     bytes == width && frame_slot(addr, *frame, sp) == Some(*offset)
                 })
             {
-                *stmt = Stmt::Assign {
-                    dest: vlk_ir::ir::RegRef {
-                        index: *register,
-                        width: width.saturating_mul(8),
-                    },
-                    value: crate::passes::copies::truncated(value, width.saturating_mul(8)),
+                *stmt = Stmt {
                     at: *at,
+                    kind: StmtKind::Assign {
+                        dest: vlk_ir::ir::RegRef {
+                            index: *register,
+                            width: width.saturating_mul(8),
+                        },
+                        value: crate::passes::copies::truncated(value, width.saturating_mul(8)),
+                    },
                 };
             }
         }
@@ -434,7 +428,7 @@ fn promote_slots(
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
     {
         for (variable, source) in &ir.variable_registers {
             if let Some((_, width, _)) = selected.iter().find(|(_, _, register)| register == source)
@@ -460,7 +454,7 @@ fn call_preserves_slot(
     sp: u16,
 ) -> bool {
     use vlk_ir::ir::memory::{CallReach, call_reach};
-    if !matches!(stmt, Stmt::Call { .. }) {
+    if !matches!(&stmt.kind, StmtKind::Call(_)) {
         return true;
     }
     match call_reach(stmt, ir.convention, |addr| {
@@ -485,9 +479,9 @@ pub(super) fn full_frame_register(expr: &Expr, sp: u16) -> bool {
 
 fn transfer(stmt: &Stmt, frame: i64, sp: u16, slots: &FxHashSet<(i64, u8)>, values: &mut Values) {
     invalidate(stmt, frame, sp, values);
-    let Stmt::Store {
+    let StmtKind::Store {
         addr, value, width, ..
-    } = stmt
+    } = &stmt.kind
     else {
         return;
     };
@@ -506,15 +500,15 @@ fn transfer(stmt: &Stmt, frame: i64, sp: u16, slots: &FxHashSet<(i64, u8)>, valu
 }
 
 fn invalidate(stmt: &Stmt, frame: i64, sp: u16, values: &mut Values) {
-    match stmt {
-        Stmt::Machine {
+    match &stmt.kind {
+        StmtKind::Machine {
             instruction:
                 vlk_ir::ir::MachineInstruction::ArmCacheZero
                 | vlk_ir::ir::MachineInstruction::ArmExclusive { .. },
             ..
         } => values.clear(),
-        Stmt::Call { .. } | Stmt::Unsupported { .. } => values.clear(),
-        Stmt::Store { addr, .. } => {
+        StmtKind::Call(_) | StmtKind::Unsupported { .. } => values.clear(),
+        StmtKind::Store { addr, .. } => {
             let Some(offset) = frame_slot(addr, frame, sp) else {
                 values.clear();
                 return;
@@ -528,6 +522,11 @@ fn invalidate(stmt: &Stmt, frame: i64, sp: u16, values: &mut Values) {
                         .checked_add(i64::from(*width))
                         .is_some_and(|end| end <= 0)
                 });
+            }
+            if let StmtKind::Machine { instruction, .. } = &stmt.kind
+                && instruction.uses_float_environment()
+            {
+                values.retain(|(_, _, value)| !crate::passes::read_once::floats(value));
             }
             let writes = vlk_ir::ir::visit::statement_writes(stmt);
             values.retain(|(_, _, value)| {

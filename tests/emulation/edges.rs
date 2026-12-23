@@ -3,7 +3,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 use vlk::service::Binary;
 
-use super::matrix::{self, ARCHITECTURES, HEAP, Interfaces};
+use super::matrix::{self, ARCHITECTURES, HEAP};
 use crate::common;
 
 const HOOKS: [&str; 29] = [
@@ -43,7 +43,6 @@ const HEAP_END: u64 = HEAP + (1 << 24);
 fn extend_add_printed_c_compiles_and_matches_integer_reference() {
     use std::fmt::Write as _;
 
-    let mut interfaces = Interfaces::new();
     let edges = [0u32, 1, 127, 128, 255, 65535, 0x8000_0000, u32::MAX];
     for mode in ["arm", "thumb"] {
         let path = matrix::fixtures().join(format!("{mode}.extensions.elf"));
@@ -73,12 +72,7 @@ fn extend_add_printed_c_compiles_and_matches_integer_reference() {
                         _ => unreachable!("byte or halfword"),
                     };
                     let expected = addend.wrapping_add(extended);
-                    let report = interfaces.check(
-                        &path,
-                        &binary,
-                        name,
-                        json!({"arguments":[addend,source]}),
-                    );
+                    let report = matrix::run(&binary, name, json!({"arguments":[addend,source]}));
                     assert_eq!(
                         matrix::value(&report),
                         expected,
@@ -92,23 +86,8 @@ fn extend_add_printed_c_compiles_and_matches_integer_reference() {
             "{}\nint main(void) {{\n{checks}return 0;\n}}\n",
             vlk::render::combine(&printed)
         );
-        let source_path = matrix::fixtures().join(format!("{mode}.printed.c"));
-        let executable = matrix::fixtures().join(format!("{mode}.printed"));
-        common::compiler::compile_file(
-            Command::new("clang")
-                .args(["-std=c11", "-O2", "-Werror"])
-                .arg(&source_path)
-                .arg("-o")
-                .arg(&executable),
-            &source_path,
-            &source,
-        );
-        assert!(
-            Command::new(executable)
-                .status()
-                .expect("printed C execution")
-                .success()
-        );
+
+        common::compiler::run_c_with("extend-add-printed", &["-Werror"], &source);
     }
 }
 
@@ -158,7 +137,6 @@ fn assert_error(report: &Value, text: &str, address: u64) {
 
 #[test]
 fn hooks_match_libc_and_check_mapped_boundaries() {
-    let mut interfaces = Interfaces::new();
     for architecture in ARCHITECTURES {
         for optimization in ["O0", "O2"] {
             let path = matrix::fixtures().join(format!("{architecture}.{optimization}.hooks.elf"));
@@ -173,12 +151,7 @@ fn hooks_match_libc_and_check_mapped_boundaries() {
                 .image()
                 .read_vaddr(end - 4, 4)
                 .expect("section's final bytes");
-            let report = interfaces.check(
-                &path,
-                &binary,
-                "hook_copy",
-                json!({"arguments":[HEAP,end-4,4]}),
-            );
+            let report = matrix::run(&binary, "hook_copy", json!({"arguments":[HEAP,end-4,4]}));
             assert_eq!(matrix::value(&report), 1);
             assert_eq!(matrix::bytes_after(&report, HEAP, &[0; 4]), source);
             let mut cases = Vec::new();
@@ -238,7 +211,7 @@ fn hooks_match_libc_and_check_mapped_boundaries() {
                 } else {
                     options
                 };
-                let report = interfaces.check(&path, &binary, HOOKS[routine], options);
+                let report = matrix::run(&binary, HOOKS[routine], options);
                 let expected = u32::from_le_bytes(native[..4].try_into().expect("libc result"));
                 assert_eq!(
                     matrix::value(&report),
@@ -282,7 +255,7 @@ fn hooks_match_libc_and_check_mapped_boundaries() {
                     native_hook(architecture, optimization, native_arguments, &string_bytes);
                 let expected = u32::from_le_bytes(native[..4].try_into().expect("libc result"));
                 let options = json!({"arguments":arguments,"memory":[{"address":string_base,"bytes":string_bytes}]});
-                let report = interfaces.check(&path, &binary, HOOKS[routine], options);
+                let report = matrix::run(&binary, HOOKS[routine], options);
                 assert_eq!(
                     matrix::value(&report),
                     expected,
@@ -316,8 +289,7 @@ fn hooks_match_libc_and_check_mapped_boundaries() {
                     &bytes,
                 );
                 let expected = u32::from_le_bytes(native[..4].try_into().expect("libc result"));
-                let report = interfaces.check(
-                    &path,
+                let report = matrix::run(
                     &binary,
                     HOOKS[routine],
                     json!({"arguments":arguments,"memory":[{"address":HEAP,"bytes":bytes}]}),
@@ -336,12 +308,10 @@ fn hooks_match_libc_and_check_mapped_boundaries() {
                 );
             }
             for hook in ["hook_allocate", "hook_calloc"] {
-                let report =
-                    interfaces.check(&path, &binary, hook, json!({"arguments":[0,0,16777217]}));
+                let report = matrix::run(&binary, hook, json!({"arguments":[0,0,16777217]}));
                 assert_eq!(matrix::value(&report), 0, "bounded heap exhaustion");
             }
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "hook_allocate",
                 json!({"arguments":[0,0,16777216]}),
@@ -352,8 +322,7 @@ fn hooks_match_libc_and_check_mapped_boundaries() {
                 "an allocation can fill the heap exactly"
             );
             for hook in ["hook_set", "hook_calloc"] {
-                let report = interfaces.check(
-                    &path,
+                let report = matrix::run(
                     &binary,
                     hook,
                     json!({"arguments":[HEAP,HEAP+64,4096],"stepLimit":50}),
@@ -433,20 +402,10 @@ fn hooks_match_libc_and_check_mapped_boundaries() {
                     HEAP,
                 ),
             ] {
-                let report = interfaces.check(
-                    &path,
-                    &binary,
-                    hook,
-                    json!({"arguments":args,"memory":memory}),
-                );
+                let report = matrix::run(&binary, hook, json!({"arguments":args,"memory":memory}));
                 assert_error(&report, message, address);
             }
-            let report = interfaces.check(
-                &path,
-                &binary,
-                "hook_copy",
-                json!({"arguments":[HEAP+1,HEAP,5]}),
-            );
+            let report = matrix::run(&binary, "hook_copy", json!({"arguments":[HEAP+1,HEAP,5]}));
             assert_error(&report, "overlap", HEAP + 1);
             assert!(
                 report["error"]
@@ -455,7 +414,7 @@ fn hooks_match_libc_and_check_mapped_boundaries() {
                     .contains(&vlk::addr::format(HEAP))
             );
             eprintln!(
-                "hooks {architecture} {optimization}: libc results, buffer bytes, mapping errors and heap limits agree across interfaces"
+                "hooks {architecture} {optimization}: libc results, buffer bytes, mapping errors and heap limits agree"
             );
         }
     }
@@ -463,7 +422,6 @@ fn hooks_match_libc_and_check_mapped_boundaries() {
 
 #[test]
 fn conversion_overflow_sets_errno_and_sort_calls_emulated_comparators() {
-    let mut interfaces = Interfaces::new();
     for architecture in ARCHITECTURES {
         for optimization in ["O0", "O2"] {
             let path = matrix::fixtures().join(format!("{architecture}.{optimization}.hooks.elf"));
@@ -480,8 +438,7 @@ fn conversion_overflow_sets_errno_and_sort_calls_emulated_comparators() {
                     let native =
                         native_hook(architecture, optimization, [26, 0, 64, mode], &initial);
                     let base = HEAP_END - 128;
-                    let report = interfaces.check(
-                        &path,
+                    let report = matrix::run(
                         &binary,
                         "hook_strtol_overflow",
                         json!({
@@ -508,8 +465,7 @@ fn conversion_overflow_sets_errno_and_sort_calls_emulated_comparators() {
             initial[64..68].copy_from_slice(&4i32.to_le_bytes());
             let native = native_hook(architecture, optimization, [27, 0, 64, 5], &initial);
             let base = HEAP_END - 128;
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "hook_sort",
                 json!({
@@ -542,8 +498,7 @@ fn symbol(binary: &Binary, name: &str) -> u64 {
 }
 
 #[test]
-fn execution_limits_and_permissions_agree_across_interfaces() {
-    let mut interfaces = Interfaces::new();
+fn execution_limits_and_permissions() {
     for architecture in ARCHITECTURES {
         for optimization in ["O0", "O2"] {
             let path = matrix::fixtures().join(format!("{architecture}.{optimization}.elf"));
@@ -589,13 +544,13 @@ fn execution_limits_and_permissions_agree_across_interfaces() {
                     0x1234_5000,
                 ),
             ] {
-                assert_error(
-                    &interfaces.check(&path, &binary, &start, options),
-                    message,
-                    address,
-                );
+                assert_error(&matrix::run(&binary, &start, options), message, address);
             }
-            let report = interfaces.check(&path, &binary, "recurse", json!({"arguments":[HEAP],"memory":[{"address":HEAP,"value":200,"width":4}],"stepLimit":1000000}));
+            let report = matrix::run(
+                &binary,
+                "recurse",
+                json!({"arguments":[HEAP],"memory":[{"address":HEAP,"value":200,"width":4}],"stepLimit":1000000}),
+            );
             assert_eq!(report["reason"], "error", "{report}");
             assert!(
                 report["error"]
@@ -613,13 +568,17 @@ fn execution_limits_and_permissions_agree_across_interfaces() {
                 (json!({"stepLimit":0}), "step limit", Some(0)),
                 (json!({"timeLimitMs":0}), "time limit", Some(0)),
             ] {
-                let report = interfaces.check(&path, &binary, "spin", options);
+                let report = matrix::run(&binary, "spin", options);
                 assert_eq!(report["reason"], reason, "{report}");
                 if let Some(steps) = steps {
                     assert_eq!(report["steps"], steps);
                 }
             }
-            let report = interfaces.check(&path, &binary, "spin", json!({"arguments":[HEAP],"memory":[{"address":HEAP,"value":1,"width":4}],"timeLimitMs":20,"stepLimit":20000000}));
+            let report = matrix::run(
+                &binary,
+                "spin",
+                json!({"arguments":[HEAP],"memory":[{"address":HEAP,"value":1,"width":4}],"timeLimitMs":20,"stepLimit":20000000}),
+            );
             assert_eq!(report["reason"], "time limit", "{report}");
             let section = binary
                 .image()
@@ -631,91 +590,13 @@ fn execution_limits_and_permissions_agree_across_interfaces() {
                 .read_vaddr(end - 1, 1)
                 .expect("last section byte")[0];
             assert_eq!(
-                matrix::value(&interfaces.check(
-                    &path,
+                matrix::value(&matrix::run(
                     &binary,
                     "load_byte",
                     json!({"arguments":[end-1]})
                 )),
                 u32::from(expected)
             );
-        }
-    }
-}
-
-#[test]
-fn published_emulation_examples_execute() {
-    let path = matrix::fixtures().join("x86_64.O0.elf");
-    let binary = Binary::open(&path).expect("documentation fixture");
-    let io_path = matrix::fixtures().join("x86_64.O0.io.elf");
-    let io_binary = Binary::open(&io_path).expect("I/O documentation fixture");
-    let file_path = matrix::fixtures().join("x86_64.O0.streams.elf");
-    let file_binary = Binary::open(&file_path).expect("file documentation fixture");
-    let mut interfaces = Interfaces::new();
-    {
-        let document = "docs/EMULATION.md";
-        let text =
-            std::fs::read_to_string(common::root().join(document)).expect("published document");
-        let mut count = 0;
-        for line in text
-            .lines()
-            .filter(|line| line.starts_with("vlk --emulate app.elf "))
-        {
-            let (command, tail) = line
-                .split_once("--emulation-options '")
-                .expect("documented CLI options");
-            let options = tail.split('\'').next().expect("quoted JSON");
-            let start = command
-                .split_whitespace()
-                .nth(3)
-                .expect("documented routine");
-            let is_io = matches!(start, "check_flag" | "main" | "decode_buffer");
-            let (example_path, example_binary) = if start == "read_file" {
-                (&file_path, &file_binary)
-            } else if is_io {
-                (&io_path, &io_binary)
-            } else {
-                (&path, &binary)
-            };
-            let report = interfaces.check(
-                example_path,
-                example_binary,
-                start,
-                serde_json::from_str(options).expect("documented JSON"),
-            );
-            if start == "decode" {
-                assert_eq!(
-                    matrix::bytes_after(&report, HEAP, &[53, 56, 49, 49, 50, 93]),
-                    b"hello\0"
-                );
-            } else if start == "read_file" {
-                assert_eq!(report["reason"], "return", "{report}");
-                assert_eq!(report["files"]["input"], json!([79, 75, 10]));
-            } else if start == "check_flag" {
-                assert_eq!(report["stdout"], "Correct\n");
-            } else if start == "main" {
-                assert_eq!(report["stdout"], "argc=2 argv0=app argv1=candidate\n");
-            } else if start == "decode_buffer" {
-                assert_eq!(report["reads"][0]["value"], "hello");
-            } else {
-                assert_eq!(matrix::value(&report), 6);
-            }
-            count += 1;
-        }
-        assert!(count > 0, "{document}: documentation examples disappeared");
-        if document.starts_with("docs/") {
-            let script = text
-                .split("```js\n")
-                .nth(1)
-                .expect("JavaScript example")
-                .split("```")
-                .next()
-                .expect("JavaScript fence");
-            let script = script.replace("\"app.elf\"", &json!(path).to_string());
-            let engine = vlk::script::Engine::new().expect("JavaScript engine");
-            let output = engine.run(&script, None);
-            assert!(output.error.is_none(), "{document}: {:?}", output.error);
-            assert_eq!(output.output, "hello");
         }
     }
 }

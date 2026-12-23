@@ -239,8 +239,8 @@ fn single_function_batch_reuses_only_the_single_request_summaries() {
         assert_eq!(results.remove(0).unwrap(), expected, "{fixture}");
         // The batch reuses the structures the single request shared, so it
         // summarizes no more than that request did, and alike.
-        let single = single.program().summaries.read().unwrap();
-        for (addr, summary) in batch.program().summaries.read().unwrap().iter() {
+        let single = &single.program().facts().summaries;
+        for (addr, summary) in batch.program().facts().summaries.entries() {
             assert_eq!(single.get(addr), Some(summary), "{fixture} {addr:#x}");
         }
     }

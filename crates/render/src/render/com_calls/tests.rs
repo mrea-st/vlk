@@ -1,4 +1,4 @@
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_smt::smt::Proofs;
 
 #[test]
@@ -23,14 +23,15 @@ fn com_vtable_target_substitution_smt() {
             let mut statements = Vec::new();
             for stmt in &ir.blocks[0].stmts {
                 match stmt {
-                    Stmt::Call {
-                        through: Some(through),
+                    Stmt {
+                        kind:
+                            StmtKind::Call(Call {
+                                through: Some(through),
+                                ..
+                            }),
                         ..
                     } => {
-                        statements.push(Stmt::Ret {
-                            value: through.clone(),
-                            at: None,
-                        });
+                        statements.push(Stmt::ret(through.clone()));
                         break;
                     }
                     other => statements.push(other.clone()),

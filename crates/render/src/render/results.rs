@@ -2,7 +2,7 @@
 //! a structure with one member for every value.
 
 use crate::render::interface::Interface;
-use vlk_ir::ir::{Expr, FunctionIr, Operation, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, Operation, StmtKind};
 use vlk_types::types::CType;
 
 /// More than one only when every return holds that many, and only under Go's register
@@ -17,7 +17,7 @@ pub(super) fn count(ir: &FunctionIr, interface: &Interface) -> usize {
     }
     let mut count = None;
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt::Ret { value, .. } = stmt else {
+        let StmtKind::Ret { value, .. } = &stmt.kind else {
             continue;
         };
         let held = match value {

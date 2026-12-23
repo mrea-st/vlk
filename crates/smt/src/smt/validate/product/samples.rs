@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_ir::ir::semantics::{fold, holds, mask, operand_width, scalar, sign_extend};
-use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt};
+use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
 
 use super::{Application, Candidate, NARROW_STACK};
 use crate::smt::validate::modeled;
@@ -61,7 +61,7 @@ pub(super) fn turned(
     }
     let before = watch.kept.clone();
     let index = vlk_ir::ir::cfg::index(&application.before);
-    let successors = vlk_ir::ir::cfg::block_successors(&application.before);
+    let successors = vlk_ir::ir::cfg::Cfg::normal(&application.before).successors;
     let extended = &application.result_extensions;
     for seed in 0..RUNS {
         let Some(start) = starting(application, seed) else {
@@ -133,16 +133,30 @@ pub(super) fn runnable(application: &Application) -> bool {
         block
             .stmts
             .iter()
-            .filter(|stmt| matches!(stmt, Stmt::Call { .. } | Stmt::Machine { .. }))
+            .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Machine { .. }))
             .collect()
     }
     let alike = |(old, new): (&Stmt, &Stmt)| match (old, new) {
-        (Stmt::Call { .. }, Stmt::Call { .. }) => {
-            old.call_clobbers() == new.call_clobbers() && super::run::keeps_outputs(old, new)
-        }
-        (Stmt::Machine { outputs: old, .. }, Stmt::Machine { outputs: new, .. }) => {
-            old.len() == new.len()
-        }
+        (
+            Stmt {
+                kind: StmtKind::Call(_),
+                ..
+            },
+            Stmt {
+                kind: StmtKind::Call(_),
+                ..
+            },
+        ) => old.call_clobbers() == new.call_clobbers() && super::run::keeps_outputs(old, new),
+        (
+            Stmt {
+                kind: StmtKind::Machine { outputs: old, .. },
+                ..
+            },
+            Stmt {
+                kind: StmtKind::Machine { outputs: new, .. },
+                ..
+            },
+        ) => old.len() == new.len(),
         _ => false,
     };
     application.before.len() == application.after.len()
@@ -360,7 +374,7 @@ impl<'a> Watch<'a> {
                     sides
                         .each_ref()
                         .map(|side| side.iter().map(place).collect()),
-                    super::candidates::loads(old) || super::candidates::loads(new),
+                    vlk_ir::ir::visit::reads_memory(old) || vlk_ir::ir::visit::reads_memory(new),
                 )
             })
             .collect();
@@ -664,10 +678,6 @@ pub(super) fn propagate(
     weakened
 }
 
-/// Whether both sides' states entering `block` meet the facts its queries take of every
-/// state there, as `run::run` states them: each side's stack pointer that far from one
-/// value on entry, in the narrow stack's range and aligned as on entry. A state that does
-/// not is none a query could give, and breaks no candidate.
 /// Whether the states keep every candidate in `invariants`, each one a run follows.
 fn holds_all(
     candidates: &[Candidate],
@@ -688,6 +698,10 @@ fn holds_all(
     })
 }
 
+/// Whether both sides' states entering `block` meet the facts its queries take of every
+/// state there, as `run::run` states them: each side's stack pointer that far from one
+/// value on entry, in the narrow stack's range and aligned as on entry. A state that does
+/// not is none a query could give, and breaks no candidate.
 fn meets_facts(application: &Application, block: usize, old: &State, new: &State) -> bool {
     let (sp, entries) = &application.stack_entries;
     let entered: Vec<Option<u64>> = [old, new]
@@ -814,14 +828,14 @@ pub(super) fn pointers(application: &Application) -> Vec<u16> {
                     crate::smt::validate::registers_read(operand, &mut read);
                     reads.extend(read.difference(&sets).copied().collect::<Vec<_>>());
                 }
-                if let Stmt::Assign { dest, .. } = stmt {
+                if let StmtKind::Assign { dest, .. } = &stmt.kind {
                     sets.insert(dest.index);
                 }
             }
             (reads, sets)
         })
         .unzip();
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
+    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
     let mut live = reads;
     loop {
         let mut grown = false;
@@ -862,7 +876,7 @@ pub(super) fn pointers(application: &Application) -> Vec<u16> {
     loop {
         let mut grown = false;
         for stmt in stmts() {
-            if let Stmt::Assign { dest, value, .. } = stmt {
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                 let more = sources(value, &from);
                 let held = from.entry(dest.index).or_default();
                 let before = held.len();
@@ -876,11 +890,11 @@ pub(super) fn pointers(application: &Application) -> Vec<u16> {
     }
     let mut pointers = BTreeSet::new();
     for stmt in stmts() {
-        let mut addresses = Vec::new();
-        for operand in stmt.operands() {
-            loaded_from(operand, &mut addresses);
-        }
-        if let Stmt::Store { addr, .. } = stmt {
+        let mut addresses: Vec<&Expr> = vlk_ir::ir::visit::statement_loads(stmt)
+            .into_iter()
+            .map(|(addr, _)| addr)
+            .collect();
+        if let StmtKind::Store { addr, .. } = &stmt.kind {
             addresses.push(addr);
         }
         for address in addresses {
@@ -888,16 +902,6 @@ pub(super) fn pointers(application: &Application) -> Vec<u16> {
         }
     }
     pointers.into_iter().take(POINTERS).collect()
-}
-
-/// The addresses of the loads in `expr`.
-fn loaded_from<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
-    if let Expr::Load { addr, .. } = expr {
-        out.push(addr);
-    }
-    for child in vlk_ir::ir::visit::children(expr) {
-        loaded_from(child, out);
-    }
 }
 
 /// The state both sides start the function in, with the facts that
@@ -980,19 +984,19 @@ fn run(
             undefined_values += 1;
             chosen(&[key[0], key[1], key[2], 4, number as u64, undefined_values])
         };
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 let value = state.evaluate(value, &mut undefined)?;
                 set(state, *dest, value);
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
                 let address = state.evaluate(addr, &mut undefined)?;
                 let value = state.evaluate(value, &mut undefined)?;
                 state.store(address, value, *width);
             }
-            Stmt::Call { .. } => {
+            StmtKind::Call(_) => {
                 // A changed register an output takes keeps its value, the
                 // output's destination taking the new one, as the product
                 // has the passes read a call.
@@ -1037,7 +1041,7 @@ fn run(
                 leave(state, &mut calls, made)?;
                 made += 1;
             }
-            Stmt::Machine { outputs, .. } => {
+            StmtKind::Machine { outputs, .. } => {
                 for (number, output) in outputs.iter().enumerate() {
                     let parts = [key[0], key[1], key[2], 6, made, number as u64];
                     set(state, *output, chosen(&parts));
@@ -1045,7 +1049,7 @@ fn run(
                 leave(state, &mut calls, made)?;
                 made += 1;
             }
-            Stmt::Brif {
+            StmtKind::Brif {
                 cond,
                 lhs,
                 rhs,
@@ -1062,11 +1066,8 @@ fn run(
                     return jump(*target);
                 }
             }
-            Stmt::Br {
-                target: Some(target),
-                ..
-            } => return jump(*target),
-            Stmt::Switch {
+            StmtKind::Br { target, .. } => return jump(*target),
+            StmtKind::Switch {
                 index: value,
                 cases,
                 default,

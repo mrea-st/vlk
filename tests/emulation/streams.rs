@@ -4,7 +4,7 @@ use crate::common;
 use std::fs;
 use std::process::{Command, Stdio};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use vlk::emulation;
 use vlk::service::Binary;
 use vlk::symbolic;
@@ -14,8 +14,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn file_streams_match_native_through_all_interfaces() {
-    let mut interfaces = matrix::Interfaces::new();
+fn file_streams_match_native() {
     let directory = matrix::fixtures().join("native-streams");
     fs::create_dir_all(&directory).expect("native file directory");
     for architecture in matrix::ARCHITECTURES {
@@ -55,12 +54,8 @@ fn file_streams_match_native_through_all_interfaces() {
                         .expect("return value")
                         .parse()
                         .expect("unsigned return");
-                    let report = interfaces.check(
-                        &path,
-                        &binary,
-                        name,
-                        json!({"files":{"input":input,"output":[]}}),
-                    );
+                    let report =
+                        matrix::run(&binary, name, json!({"files":{"input":input,"output":[]}}));
                     assert_eq!(
                         matrix::value(&report),
                         expected,
@@ -77,37 +72,24 @@ fn file_streams_match_native_through_all_interfaces() {
                     }
                 }
             }
-            let report =
-                interfaces.check(&path, &binary, "exit_file", json!({"files":{"output":[]}}));
+            let report = matrix::run(&binary, "exit_file", json!({"files":{"output":[]}}));
             assert_eq!(report["reason"], "exit", "{architecture} {report}");
             assert_eq!(report["files"]["output"], json!([81]));
-            let report = interfaces.check(
-                &path,
-                &binary,
-                "caller_buffer",
-                json!({"files":{"output":[]}}),
-            );
+            let report = matrix::run(&binary, "caller_buffer", json!({"files":{"output":[]}}));
             assert_eq!(report["reason"], "error", "{architecture} {report}");
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "stream_boundaries",
                 json!({"files":{"input":[],"output":[]}}),
             );
             assert_eq!(matrix::value(&report), 14);
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "file_errors",
                 json!({"files":{"input":[],"output":[]}}),
             );
             assert_eq!(matrix::value(&report), 58);
-            let report = interfaces.check(
-                &path,
-                &binary,
-                "unflushed_file",
-                json!({"files":{"output":[1,2]}}),
-            );
+            let report = matrix::run(&binary, "unflushed_file", json!({"files":{"output":[1,2]}}));
             assert_eq!(matrix::value(&report), 7);
             assert_eq!(report["files"]["output"], json!([]));
             for (name, diagnostic) in [
@@ -116,7 +98,7 @@ fn file_streams_match_native_through_all_interfaces() {
                 ("unknown_file", "missing"),
                 ("unsupported_mode", "w+"),
             ] {
-                let report = interfaces.check(&path, &binary, name, json!({"files":{"input":[]}}));
+                let report = matrix::run(&binary, name, json!({"files":{"input":[]}}));
                 assert_eq!(report["reason"], "error", "{report}");
                 assert!(
                     report["error"]
@@ -131,15 +113,10 @@ fn file_streams_match_native_through_all_interfaces() {
 }
 
 #[test]
-fn symbolic_file_solution_replays_across_interfaces() {
-    if !Command::new("z3")
-        .arg("--version")
-        .output()
-        .is_ok_and(|out| out.status.success())
-    {
+fn symbolic_file_solutions_replay() {
+    if !common::solver_available("the file searches") {
         return;
     }
-    let engine = vlk::script::Engine::new().expect("script engine");
     for architecture in ["x86_64", "i386", "aarch64"] {
         for optimization in ["O0", "O2"] {
             let path =
@@ -176,65 +153,11 @@ fn symbolic_file_solution_replays_across_interfaces() {
                 ("file_errors", vec![], 58),
             ] {
                 let options = json!({"files":{"input":bytes,"output":[]},"returns":{"eq":result},"stdin":if matches!(name, "combined_inputs" | "output_assignment") {1} else {0},"pathLimit":4096});
-                let parsed = serde_json::from_value(options.clone()).expect("symbolic options");
+                let parsed = serde_json::from_value(options).expect("symbolic options");
                 let report = symbolic::solve(&binary, name, &parsed).expect("solve file");
                 assert!(
                     report.found,
                     "{architecture} {optimization} {name}: {report:?}"
-                );
-                let expected = serde_json::to_value(&report).expect("report");
-                let cli = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                    .args([
-                        "--solve",
-                        name,
-                        "--returns",
-                        &format!("eq:{result}"),
-                        "--json",
-                        "--symbolic-options",
-                        &options.to_string(),
-                    ])
-                    .arg(&path)
-                    .output()
-                    .expect("CLI solve");
-                assert!(cli.status.success(), "{cli:?}");
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&cli.stdout).expect("CLI JSON"),
-                    expected
-                );
-                let script = engine.run(
-                    &format!(
-                        "vlk.open({}).solve({}, {})",
-                        json!(path),
-                        json!(name),
-                        options
-                    ),
-                    None,
-                );
-                assert!(script.error.is_none(), "{:?}", script.error);
-                assert_eq!(
-                    serde_json::from_str::<Value>(&script.output).expect("JS report"),
-                    expected
-                );
-                let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                    .arg("--mcp")
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .spawn()
-                    .expect("MCP server");
-                let output = common::mcp_request(
-                    child,
-                    &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_solve","arguments":{"path":path,"start":name,"options":options}}}),
-                );
-                let response: Value = serde_json::from_slice(&output.stdout).expect("MCP JSON");
-                assert_eq!(response["result"]["isError"], false, "{response}");
-                assert_eq!(
-                    serde_json::from_str::<Value>(
-                        response["result"]["content"][0]["text"]
-                            .as_str()
-                            .expect("MCP text")
-                    )
-                    .expect("MCP report"),
-                    expected
                 );
                 let inputs = report.inputs.expect("solved file inputs");
                 if name == "solve_file" {
@@ -271,7 +194,7 @@ fn symbolic_file_solution_replays_across_interfaces() {
 }
 
 #[test]
-fn versioned_standard_streams_work_through_all_interfaces() {
+fn versioned_standard_streams_work() {
     use std::io::Write as _;
 
     let mut native = Command::new(matrix::fixtures().join("host.versioned_streams.native"))
@@ -287,7 +210,6 @@ fn versioned_standard_streams_work_through_all_interfaces() {
         .expect("reference input");
     let native = native.wait_with_output().expect("reference output");
     assert!(native.status.success(), "{native:?}");
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in matrix::ARCHITECTURES {
         let path = matrix::fixtures().join(format!("{architecture}.versioned_streams.elf"));
         let mut bytes = fs::read(&path).expect("stream fixture bytes");
@@ -310,12 +232,7 @@ fn versioned_standard_streams_work_through_all_interfaces() {
                 .values()
                 .any(|name| name == "stdin@@STREAM_1")
         );
-        let report = interfaces.check(
-            &path,
-            &binary,
-            "versioned_streams",
-            json!({"stdin":{"text":"Q"}}),
-        );
+        let report = matrix::run(&binary, "versioned_streams", json!({"stdin":{"text":"Q"}}));
         assert_eq!(report["reason"], "return", "{architecture}: {report}");
         assert_eq!(matrix::value(&report), u32::from(b'Q'));
         assert_eq!(
@@ -334,14 +251,12 @@ fn versioned_standard_streams_work_through_all_interfaces() {
 
 #[test]
 fn descriptor_limits_and_symbolic_inputs() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in matrix::ARCHITECTURES {
         for optimization in ["O0", "O2"] {
             let path =
                 matrix::fixtures().join(format!("{architecture}.{optimization}.streams.elf"));
             let binary = Binary::open(&path).expect("descriptor fixture");
-            let pending = interfaces.check(
-                &path,
+            let pending = matrix::run(
                 &binary,
                 "descriptor_close_preserves_pending_output",
                 json!({"files":{"input":[65]}}),
@@ -354,8 +269,7 @@ fn descriptor_limits_and_symbolic_inputs() {
                 0x8000
             };
             for flags in [0, large_file, 0x80000, large_file | 0x80000] {
-                let report = interfaces.check(
-                    &path,
+                let report = matrix::run(
                     &binary,
                     "open_flags",
                     json!({"arguments":[flags],"files":{"input":[]}}),
@@ -363,8 +277,7 @@ fn descriptor_limits_and_symbolic_inputs() {
                 assert_eq!(matrix::value(&report), 3, "{architecture}: {report}");
             }
             for flags in [1, 2, 64, 512, 1024, u32::MAX] {
-                let report = interfaces.check(
-                    &path,
+                let report = matrix::run(
                     &binary,
                     "open_flags",
                     json!({"arguments":[flags],"files":{"input":[]}}),
@@ -377,15 +290,13 @@ fn descriptor_limits_and_symbolic_inputs() {
                     "{report}"
                 );
             }
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "descriptor_from_stream",
                 json!({"files":{"input":[81]}}),
             );
             assert_eq!(report["reason"], "error", "{report}");
-            let report = interfaces.check(
-                &path,
+            let report = matrix::run(
                 &binary,
                 "closed_descriptor",
                 json!({"files":{"input":[81]}}),

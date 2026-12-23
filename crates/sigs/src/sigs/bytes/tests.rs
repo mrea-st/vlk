@@ -61,7 +61,7 @@ fn call_entries_need_independent_naming_evidence() {
             Vec::new(),
         )]);
         let mut image = Image::from_code(isa, 0x1000, code.clone());
-        let function = Function {
+        let function = vlk_loader::loader::Function {
             addr: 0x1000,
             size: Some(size),
             size_estimated: true,
@@ -365,62 +365,6 @@ fn aarch64_literal_values_must_agree_in_read_only_data() {
     for (value, read_only, expected) in [(17, true, 1), (18, true, 0), (17, false, 0)] {
         let matches = identify(&image(value, read_only), &database, None, MatchScope::All).unwrap();
         assert_eq!(matches.len(), expected);
-    }
-}
-
-#[test]
-fn arm_exception_index_seeds_require_a_complete_signature() {
-    let mut leaf = 0xe2800001u32.to_le_bytes().repeat(9);
-    leaf.extend(0xe12fff1eu32.to_le_bytes());
-    let body = normalize(Isa::Arm32, &leaf, 0x1020, &FxHashSet::default()).unwrap();
-    let database = Database::new(vec![make_entry(
-        "leaf".to_owned(),
-        Isa::Arm32,
-        body,
-        Vec::new(),
-        Vec::new(),
-    )]);
-    let make_image = |valid: bool, first_word: u32| {
-        let mut bytes = vec![0; 32];
-        bytes.extend_from_slice(&leaf);
-        if !valid {
-            bytes[32] = 2;
-        }
-        bytes.extend(first_word.to_le_bytes());
-        bytes.extend(1u32.to_le_bytes());
-        let mut image = Image::from_code(Isa::Arm32, 0x1000, bytes);
-        image
-            .arm_modes
-            .insert(0x1000, vlk_loader::loader::ArmMode::Thumb);
-        image.sections[0].size = 72;
-        image.sections.push(vlk_loader::loader::Section {
-            name: ".ARM.exidx".to_owned(),
-            vaddr: 0x1048,
-            size: 8,
-            file_offset: Some(72),
-            file_size: 8,
-            executable: false,
-            loaded: true,
-            read_only: true,
-        });
-        image
-    };
-    let mut image = make_image(true, 0x7fffffd8);
-    let discovered = discover::arm32(&mut image, &database, None).unwrap();
-    assert_eq!(discovered, vec![0x1020]);
-    assert_eq!(image.arm_mode(0x1020), vlk_loader::loader::ArmMode::Arm);
-    assert_eq!(image.arm_mode(0x1048), vlk_loader::loader::ArmMode::Thumb);
-    for mut image in [
-        make_image(false, 0x7fffffd8),
-        make_image(true, 0xffff_ffd8),
-        make_image(true, 0x0000_1000),
-    ] {
-        assert!(
-            discover::arm32(&mut image, &database, None)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(image.functions.is_empty());
     }
 }
 

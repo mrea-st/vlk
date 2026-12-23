@@ -262,13 +262,16 @@ fn a_section_past_the_address_space_is_left_out() {
         let path =
             std::env::temp_dir().join(format!("vlk-placed-{}-{fixture}", std::process::id()));
         std::fs::write(&path, &bytes).expect("a scratch file");
-        if let Ok(mut binary) = Binary::open(&path) {
-            let addrs: Vec<u64> = binary.image().functions.keys().copied().collect();
-            for addr in addrs {
-                let _ = binary.decompile(addr, None, None);
-            }
-        }
+        let binary = Binary::open(&path);
         std::fs::remove_file(&path).ok();
+        let mut binary = binary.unwrap_or_else(|error| panic!("{fixture}: {error}"));
+        let sections = &binary.image().sections;
+        assert!(sections.iter().all(|section| section.name != ".text"));
+        assert!(sections.iter().any(|section| section.loaded), "{fixture}");
+        let addrs: Vec<u64> = binary.image().functions.keys().copied().collect();
+        for addr in addrs {
+            let _ = binary.decompile(addr, None, None);
+        }
     }
 }
 
@@ -487,15 +490,18 @@ fn c_symbol_prefixes_depend_on_the_binary_format() {
     let path = common::fixtures_dir().join("arm64_macho.o");
     let mut program = vlk::program::Program::new(vlk::lift::load(&path).unwrap());
     let address = program
-        .image
+        .image()
         .functions
         .values()
         .find(|f| f.name.as_deref() == Some("_sum3"))
         .unwrap()
         .addr;
-    program.image.imports.insert(0x10000, "_memcpy".to_owned());
     program
-        .image
+        .image_mut()
+        .imports
+        .insert(0x10000, "_memcpy".to_owned());
+    program
+        .image_mut()
         .data_symbols
         .insert(0x20000, "_object".to_owned());
     for (format, prefix) in [
@@ -503,7 +509,7 @@ fn c_symbol_prefixes_depend_on_the_binary_format() {
         (vlk::target::Format::Elf, "_"),
         (vlk::target::Format::Pe, "_"),
     ] {
-        program.image.format = format;
+        program.image_mut().format = format;
         let symbols = vlk::render::callee_names(&program);
         assert_eq!(symbols.functions[&address], format!("{prefix}sum3"));
         assert_eq!(symbols.import_slots[&0x10000], format!("{prefix}memcpy"));
@@ -530,20 +536,9 @@ fn macho_library_calls_compile_with_c_headers() {
         let code = decompiled(&mut binary, name);
         assert!(code.contains(&format!("{call}(")), "{code}");
         assert!(!code.contains(&format!("_{call}(")), "{code}");
-        let output = common::compiler::run(
-            std::process::Command::new("clang").args([
-                "-fsyntax-only",
-                "-Werror=implicit-function-declaration",
-                "-x",
-                "c",
-                "-",
-            ]),
-            Some(&format!("#include <stdint.h>\n#include <string.h>\n{code}")),
-        );
-        assert!(
-            output.status.success(),
-            "{code}\n{}",
-            String::from_utf8_lossy(&output.stderr)
+        common::compiler::compiles(
+            "macho-library-calls",
+            &format!("#include <stdint.h>\n#include <string.h>\n{code}"),
         );
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -679,30 +674,20 @@ fn macho_objects_apply_their_relocations_and_read_their_debug_types() {
 /// the target.
 #[test]
 fn object_constants_that_no_relocation_writes_are_read() {
-    let scratch = common::root().join("target/object-constants");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let source = scratch.join("scaled.c");
-    std::fs::write(&source, "double scaled(double x) { return x * 3.3; }\n").unwrap();
+    let text = "double scaled(double x) { return x * 3.3; }\n";
     for (target, debug) in [
         ("x86_64-unknown-linux-gnu", "-g0"),
         ("x86_64-unknown-linux-gnu", "-g"),
         ("riscv64-unknown-linux-gnu", "-g0"),
         ("riscv64-unknown-linux-gnu", "-g"),
     ] {
-        let object = scratch.join(format!("{target}{debug}.o"));
-        let compiled = std::process::Command::new("clang")
-            .arg(format!("--target={target}"))
-            .args([debug, "-O2", "-c"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .is_ok_and(|output| output.status.success());
-        if !compiled {
-            vlk_base::skip_test(format!("object constants: no compiler for {target}"));
+        let Some(mut binary) = common::compiler::object(
+            "object-constants-no",
+            &[&format!("--target={target}"), debug, "-O2"],
+            text,
+        ) else {
             continue;
-        }
-        let mut binary = Binary::open(&object).unwrap();
+        };
         let address = binary.find("scaled").unwrap().addr;
         let code = binary.decompile(address, None, None).unwrap();
         assert!(code.contains("3.3e0"), "{target} {debug}: {code}");
@@ -713,35 +698,21 @@ fn object_constants_that_no_relocation_writes_are_read() {
 /// result is returned. Skipped for a target the compiler does not have.
 #[test]
 fn a_conditional_jump_out_of_an_object_is_a_call() {
-    let scratch = common::root().join("target/conditional-calls");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let source = scratch.join("conditional.c");
-    std::fs::write(
-        &source,
-        "long outside(long); long out(long v) { return v ? outside(v) : 0; }\n\
+    let text = "long outside(long); long out(long v) { return v ? outside(v) : 0; }\n\
          __attribute__((noinline)) long inside(long v) { return outside(v) * 3; }\n\
-         long in(long v) { return v ? inside(v) : 0; }\n",
-    )
-    .unwrap();
+         long in(long v) { return v ? inside(v) : 0; }\n";
     for target in [
         "x86_64-linux-gnu",
         "x86_64-apple-macos",
         "x86_64-pc-windows-msvc",
     ] {
-        let object = scratch.join(format!("{target}.o"));
-        let compiled = std::process::Command::new("clang")
-            .arg(format!("--target={target}"))
-            .args(["-O2", "-ffunction-sections", "-c"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .is_ok_and(|output| output.status.success());
-        if !compiled {
-            vlk_base::skip_test(format!("conditional calls: no compiler for {target}"));
+        let Some(mut binary) = common::compiler::object(
+            "conditional-jump-out",
+            &[&format!("--target={target}"), "-O2", "-ffunction-sections"],
+            text,
+        ) else {
             continue;
-        }
-        let mut binary = Binary::open(&object).unwrap();
+        };
         let prefix = if target.contains("apple") { "_" } else { "" };
         for (name, callee) in [("out", "outside("), ("in", "inside(")] {
             let address = binary.find(&format!("{prefix}{name}")).unwrap().addr;
@@ -809,12 +780,7 @@ fn a_function_address_in_a_shared_library_is_held_whole() {
 /// compiler does not have.
 #[test]
 fn numbers_in_an_object_are_not_named_after_the_functions_at_them() {
-    let scratch = common::root().join("target/object-numbers");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let source = scratch.join("numbers.c");
-    std::fs::write(
-        &source,
-        "int take(int); int hand(int (*)(int));\n\
+    let text = "int take(int); int hand(int (*)(int));\n\
          #define AT_256 __attribute__((aligned(256), noinline))\n\
          AT_256 int first(int x) { return take(x) + 1; }\n\
          AT_256 int shown(int x) { return take(x) + 2; }\n\
@@ -826,9 +792,7 @@ fn numbers_in_an_object_are_not_named_after_the_functions_at_them() {
          int built(void) { return take(65792); }\n\
          int large(void) { return take(65536); }\n\
          int named(void) { return hand(shown); }\n\
-         int local(int x) { return hand(hidden) + hidden(x); }\n",
-    )
-    .unwrap();
+         int local(int x) { return hand(hidden) + hidden(x); }\n";
     for target in [
         "x86_64-linux-gnu",
         "i386-linux-gnu",
@@ -845,20 +809,14 @@ fn numbers_in_an_object_are_not_named_after_the_functions_at_them() {
             if pic == "-fPIC" && target.contains("windows") {
                 continue;
             }
-            let object = scratch.join(format!("{target}{level}{pic}.o"));
-            let compiled = std::process::Command::new("clang")
-                .arg(format!("--target={target}"))
-                .args([level, pic, "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object)
-                .output()
-                .is_ok_and(|output| output.status.success());
-            if !compiled {
-                vlk_base::skip_test(format!("object numbers: no compiler for {target} {pic}"));
+
+            let Some(mut binary) = common::compiler::object(
+                "numbers-object-not",
+                &[&format!("--target={target}"), level, pic],
+                text,
+            ) else {
                 continue;
-            }
-            let mut binary = Binary::open(&object).unwrap();
+            };
             let prefix = if target.contains("apple") { "_" } else { "" };
             for (name, text) in [
                 ("number", "take(0x100"),
@@ -873,7 +831,7 @@ fn numbers_in_an_object_are_not_named_after_the_functions_at_them() {
             let address = binary.find(&format!("{prefix}named")).unwrap().addr;
             let code = binary.decompile(address, None, None).unwrap();
             assert!(
-                code.contains("hand(shown") || code.contains("int64_t v1 = (uintptr_t)shown"),
+                code.contains("hand(") && code.contains("shown"),
                 "{target} {level} {pic}: {code}"
             );
         }

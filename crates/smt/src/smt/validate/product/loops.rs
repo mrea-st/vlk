@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::Candidate;
 use super::candidates::kept;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt, StmtKind};
 
 /// What one side does in the loop headed by one block.
 #[derive(Default)]
@@ -35,27 +35,14 @@ struct Side {
 impl Side {
     fn kept(&self, expr: &Expr) -> bool {
         let mut read = BTreeSet::new();
-        reads(expr, &mut read);
+        crate::smt::validate::registers_read(expr, &mut read);
         !vlk_ir::ir::visit::reads_memory(expr) && read.is_disjoint(&self.written)
-    }
-}
-
-fn reads(expr: &Expr, found: &mut BTreeSet<u16>) {
-    match expr {
-        Expr::Reg { index, .. } => {
-            found.insert(*index);
-        }
-        _ => {
-            for child in vlk_ir::ir::visit::children(expr) {
-                reads(child, found);
-            }
-        }
     }
 }
 
 /// The blocks each block branches to, and those that branch to it.
 fn predecessors(blocks: &[Block]) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
-    let successors = vlk_ir::ir::cfg::known_successors(blocks);
+    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
     let mut predecessors = vlk_ir::ir::cfg::predecessors(&successors);
     for entering in &mut predecessors {
         entering.dedup();
@@ -172,9 +159,9 @@ fn entry_values(
                 if !registers.contains(&register) || !settled.insert(register) {
                     continue;
                 }
-                if let Stmt::Assign { dest, value, .. } = stmt {
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                     let mut read = BTreeSet::new();
-                    reads(value, &mut read);
+                    crate::smt::validate::registers_read(value, &mut read);
                     if !vlk_ir::ir::visit::reads_memory(value)
                         && read.is_disjoint(&changed)
                         && !read.contains(&register)
@@ -212,12 +199,12 @@ fn side(blocks: &[Block], header: usize, body: &BTreeSet<usize>) -> Side {
                 }
             });
             if within
-                && let Stmt::Brif {
+                && let StmtKind::Brif {
                     cond: Cond::Eq | Cond::Ne,
                     lhs,
                     rhs,
                     ..
-                } = stmt
+                } = &stmt.kind
             {
                 side.tests.push((lhs.clone(), rhs.clone()));
             }
@@ -225,7 +212,12 @@ fn side(blocks: &[Block], header: usize, body: &BTreeSet<usize>) -> Side {
     }
     side.written = inside.keys().copied().collect();
     for (register, stmts) in &inside {
-        if let [Stmt::Assign { dest, value, .. }] = stmts.as_slice()
+        if let [
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            },
+        ] = stmts.as_slice()
             && let Some(constant) = step(value, *register, dest.width)
             && constant != 0
         {
@@ -233,7 +225,12 @@ fn side(blocks: &[Block], header: usize, body: &BTreeSet<usize>) -> Side {
         }
     }
     for (register, stmts) in &outside {
-        if let [Stmt::Assign { dest, value, .. }] = stmts.as_slice()
+        if let [
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            },
+        ] = stmts.as_slice()
             && !side.written.contains(register)
         {
             side.defined.insert(*register, (value.clone(), dest.width));

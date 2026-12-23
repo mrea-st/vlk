@@ -1,6 +1,6 @@
 //! Stores that write apart from one another may be made in any order.
 
-use vlk_ir::ir::{BinOp, Block, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind};
 
 use super::Application;
 use super::run::observable;
@@ -30,7 +30,7 @@ fn follow(old: &Block, new: &mut Block, pointer_bits: u32) -> bool {
         let end = start
             + new.stmts[start..]
                 .iter()
-                .take_while(|stmt| matches!(stmt, Stmt::Store { .. }))
+                .take_while(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
                 .count();
         if end > start + 1
             && commute(&new.stmts[start..end], pointer_bits)
@@ -59,8 +59,8 @@ fn follow(old: &Block, new: &mut Block, pointer_bits: u32) -> bool {
 /// For each original store in turn, a rewritten store of the same value
 /// and width: of several, the first not yet taken.
 fn matching(original: &[&Stmt], run: &[Stmt]) -> Option<Vec<usize>> {
-    let key = |stmt: &Stmt| match stmt {
-        Stmt::Store { value, width, .. } => Some((value.clone(), *width)),
+    let key = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Store { value, width, .. } => Some((value.clone(), *width)),
         _ => None,
     };
     let keys: Vec<_> = run.iter().map(key).collect::<Option<_>>()?;
@@ -81,16 +81,16 @@ fn commute(run: &[Stmt], pointer_bits: u32) -> bool {
     let mut base = None;
     let mut spans = Vec::with_capacity(run.len());
     for stmt in run {
-        let Stmt::Store {
+        let StmtKind::Store {
             addr, value, width, ..
-        } = stmt
+        } = &stmt.kind
         else {
             return false;
         };
         let Some((register, offset)) = place(addr) else {
             return false;
         };
-        if *base.get_or_insert(register) != register || reads_memory(value) {
+        if *base.get_or_insert(register) != register || vlk_ir::ir::visit::reads_memory(value) {
             return false;
         }
         spans.push((i128::from(offset), i128::from(offset) + i128::from(*width)));
@@ -120,11 +120,4 @@ fn place(addr: &Expr) -> Option<(u16, i64)> {
         }
         _ => None,
     }
-}
-
-fn reads_memory(expr: &Expr) -> bool {
-    matches!(expr, Expr::Load { .. })
-        || vlk_ir::ir::visit::children(expr)
-            .into_iter()
-            .any(reads_memory)
 }

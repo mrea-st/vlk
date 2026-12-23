@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::visit;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
 
 pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
@@ -16,8 +16,8 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
     let mut excluded = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let (writes, reads) = visit::statement_registers(stmt);
-        let copy = match stmt {
-            Stmt::Assign {
+        let copy = match &stmt.kind {
+            StmtKind::Assign {
                 dest,
                 value: Expr::Reg { index, width: 64 },
                 ..
@@ -41,7 +41,7 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
             }
         }
         excluded.extend(stmt.unnamed_call_reads());
-        if matches!(stmt, Stmt::Call { .. }) {
+        if matches!(&stmt.kind, StmtKind::Call(_)) {
             excluded.extend(reads);
         }
         excluded.extend(
@@ -54,12 +54,11 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
     if copies.is_empty() {
         return None;
     }
-    let reached = vlk_ir::ir::cfg::reached(ir);
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let mut incoming = vec![Vec::new(); ir.blocks.len()];
     let mut disconnected = FxHashSet::default();
     for (index, block) in ir.blocks.iter().enumerate() {
-        if !reached.contains(&block.start) {
+        if !cfg.reached()[index] {
             // Unreachable code can have an entry outside the modeled graph.
             for stmt in &block.stmts {
                 let (writes, reads) = visit::statement_registers(stmt);
@@ -68,7 +67,7 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
             }
             continue;
         }
-        for &next in &successors[index] {
+        for &next in &cfg.successors[index] {
             incoming[next].push(index);
         }
     }
@@ -127,11 +126,11 @@ fn transfer(stmt: &Stmt, copies: &FxHashMap<u16, u16>, available: &mut FxHashSet
     available.retain(|dest| {
         writes.binary_search(dest).is_err() && writes.binary_search(&copies[dest]).is_err()
     });
-    if let Stmt::Assign {
+    if let StmtKind::Assign {
         dest,
         value: Expr::Reg { index, width: 64 },
         ..
-    } = stmt
+    } = &stmt.kind
         && dest.width == 64
         && copies.get(&dest.index) == Some(index)
     {

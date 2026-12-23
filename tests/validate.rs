@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use vlk::service::OpenOptions;
 use vlk::service::{Binary, CacheLocation};
-use vlk::validate::product::{self, Application, Verdict};
+use vlk::validate::product::{self, Application, Assumption, Verdict};
 use vlk::validate::{self, Answer, Strategy};
 
 /// Solver work allowed for one query, independent of system load.
@@ -79,46 +79,53 @@ struct Sites {
     proved: usize,
     not_proved: usize,
     unknown: usize,
+    unsure: BTreeMap<&'static str, usize>,
     facts_held: usize,
     facts_refuted: usize,
     unchecked: BTreeMap<&'static str, usize>,
-    /// Proved applications by an assumption their check takes rather than proves.
-    assumed: BTreeMap<&'static str, usize>,
+    /// Proved applications by what their proof takes on trust.
+    assumed: BTreeMap<Assumption, usize>,
 }
 
 /// Decompiles every function of `fixture`, without the analysis cache: a
 /// cached analysis skips the passes it would check; and calls `each` after
-/// each function.
-fn decompile(fixture: &std::path::Path, each: &mut dyn FnMut()) {
+/// each function. Gives why the fixture did not open, or each function that did not
+/// decompile, with the reason.
+fn decompile(fixture: &std::path::Path, each: &mut dyn FnMut()) -> Vec<String> {
     let options = OpenOptions {
         cache: Some(CacheLocation::Enabled(false)),
         ..OpenOptions::default()
     };
-    if let Ok(mut binary) =
-        Binary::open_input(&common::fixtures_dir().join(fixture), None, &options)
-    {
-        let image = binary.image();
-        validate::constant_data(
-            image
-                .fixed_data()
-                .into_iter()
-                .map(|(start, bytes)| (start, bytes.to_vec()))
-                .collect(),
-        );
-        validate::loaded_sections(
-            image
-                .sections
-                .iter()
-                .filter(|section| section.loaded)
-                .map(|section| (section.vaddr, section.vaddr.saturating_add(section.size)))
-                .collect(),
-        );
-        let addresses: Vec<u64> = image.functions.keys().copied().collect();
-        for address in addresses {
-            let _ = binary.decompile(address, None, None);
-            each();
+    let path = common::fixtures_dir().join(fixture);
+    let mut binary = match Binary::open_input(&path, None, &options) {
+        Ok(binary) => binary,
+        Err(error) => return vec![format!("does not open: {error}")],
+    };
+    let image = binary.image();
+    validate::constant_data(
+        image
+            .fixed_data()
+            .into_iter()
+            .map(|(start, bytes)| (start, bytes.to_vec()))
+            .collect(),
+    );
+    validate::loaded_sections(
+        image
+            .sections
+            .iter()
+            .filter(|section| section.loaded)
+            .map(|section| (section.vaddr, section.vaddr.saturating_add(section.size)))
+            .collect(),
+    );
+    let addresses: Vec<u64> = image.functions.keys().copied().collect();
+    let mut failed = Vec::new();
+    for address in addresses {
+        if let Err(error) = binary.decompile(address, None, None) {
+            failed.push(format!("{address:#x} does not decompile: {error}"));
         }
+        each();
     }
+    failed
 }
 
 fn saved(directory: &std::path::Path, application: &Application) -> std::path::PathBuf {
@@ -148,8 +155,9 @@ fn saved_at(
 /// others when it reuses proofs, so the store holds what the checks ask.
 struct Kept {
     replies: std::sync::Arc<Replies>,
-    /// Applications proved by a build of the same checks, and the file of them.
-    proved: Mutex<FxHashSet<String>>,
+    /// Applications proved by a build of the same checks, with what their proofs take on
+    /// trust, and the file of them.
+    proved: Mutex<FxHashMap<String, BTreeSet<Assumption>>>,
     proved_file: Mutex<std::fs::File>,
     /// Whole checks left undecided by any build of the checks, with the solver and
     /// limits of this run; none when they are to be run again.
@@ -242,11 +250,17 @@ impl Kept {
                 replies.insert(key.to_owned(), (reply.to_owned(), false));
             }
         }
-        let proved: FxHashSet<String> = read(&proved_name)
+        let proved: FxHashMap<String, BTreeSet<Assumption>> = read(&proved_name)
             .iter()
             .flat_map(|lines| lines.lines())
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter_map(|kept| kept["proved"].as_str().map(str::to_owned))
+            .filter_map(|line| {
+                let kept: serde_json::Value = serde_json::from_str(line).ok()?;
+                let assumed = kept["assumed"].as_array()?.iter();
+                let assumed = assumed
+                    .map(|text| Assumption::named(text.as_str()?))
+                    .collect::<Option<_>>()?;
+                Some((kept["proved"].as_str()?.to_owned(), assumed))
+            })
             .collect();
         for entry in std::fs::read_dir(&directory)
             .expect("list target/validate-kept")
@@ -270,12 +284,9 @@ impl Kept {
         }
         let mut proved_file =
             std::fs::File::create(directory.join(&proved_name)).expect("open the proved checks");
-        for key in &proved {
-            std::io::Write::write_all(
-                &mut proved_file,
-                format!("{}\n", serde_json::json!({ "proved": key })).as_bytes(),
-            )
-            .expect("keep a proved check");
+        for (key, assumed) in &proved {
+            std::io::Write::write_all(&mut proved_file, proved_line(key, assumed).as_bytes())
+                .expect("keep a proved check");
         }
         let undecided_path = directory.join(&undecided_name);
         let retry = std::env::var("VLK_VALIDATE_RETRY").is_ok_and(|retry| !retry.is_empty());
@@ -325,15 +336,14 @@ impl Kept {
     /// An application's verdict, when a build of the same checks proved it, or a run ran
     /// out of time on it with no more time than `seconds` allows; any other is found
     /// again, for what it reports.
-    fn application(&self, key: &validate::Digest, seconds: Option<u64>) -> Option<Verdict> {
-        if self
-            .proved
-            .lock()
-            .expect("proved checks")
-            .contains(&hex(key))
-        {
+    fn application(
+        &self,
+        key: &validate::Digest,
+        seconds: Option<u64>,
+    ) -> Option<(Verdict, BTreeSet<Assumption>)> {
+        if let Some(assumed) = self.proved.lock().expect("proved checks").get(&hex(key)) {
             self.reused[2].fetch_add(1, Ordering::Relaxed);
-            return Some(Verdict::Proved);
+            return Some((Verdict::Proved, assumed.clone()));
         }
         let kept = self
             .undecided
@@ -350,7 +360,7 @@ impl Kept {
             reason: kept["reason"].as_str()?.to_owned(),
         };
         self.reused[1].fetch_add(1, Ordering::Relaxed);
-        Some(verdict)
+        Some((verdict, BTreeSet::new()))
     }
 
     /// Whether an earlier run proved the check in much of the time allowed, or left it
@@ -369,19 +379,23 @@ impl Kept {
     fn keep_application(
         &self,
         key: &validate::Digest,
-        verdict: &Verdict,
+        product::Check {
+            verdict, assumed, ..
+        }: &product::Check,
         seconds: Option<u64>,
         elapsed: f64,
     ) {
         if matches!(verdict, Verdict::Proved)
-            && self.proved.lock().expect("proved checks").insert(hex(key))
+            && self
+                .proved
+                .lock()
+                .expect("proved checks")
+                .insert(hex(key), assumed.clone())
+                .is_none()
         {
             let mut file = self.proved_file.lock().expect("proved checks");
-            std::io::Write::write_all(
-                &mut *file,
-                format!("{}\n", serde_json::json!({ "proved": hex(key) })).as_bytes(),
-            )
-            .expect("keep a proved check");
+            std::io::Write::write_all(&mut *file, proved_line(&hex(key), assumed).as_bytes())
+                .expect("keep a proved check");
         }
         let mut line = match (verdict, seconds) {
             (Verdict::Proved, _) => serde_json::json!({ "verdict": "proved" }),
@@ -504,6 +518,15 @@ fn a_check_marked_as_proved_is_not_carried_as_undecided() {
     }
 }
 
+/// The line that keeps the proof of the application under `key`.
+fn proved_line(key: &str, assumed: &BTreeSet<Assumption>) -> String {
+    let assumed: Vec<String> = assumed.iter().map(Assumption::to_string).collect();
+    format!(
+        "{}\n",
+        serde_json::json!({ "proved": key, "assumed": assumed })
+    )
+}
+
 fn proved_mark(key: &str) -> String {
     serde_json::json!({ "application": key, "verdict": "proved" }).to_string()
 }
@@ -518,7 +541,17 @@ struct Checked {
     /// The entry of the function the application rewrote.
     function: Option<u64>,
     verdict: Verdict,
-    assumptions: Vec<&'static str>,
+    assumed: BTreeSet<Assumption>,
+}
+
+fn named(verdict: &Verdict) -> &'static str {
+    match verdict {
+        Verdict::Proved => "proved",
+        Verdict::NotProved { .. } => "not proved",
+        Verdict::Unsure { .. } => "unsure",
+        Verdict::Unknown { .. } => "undecided",
+        Verdict::Unchecked(_) => "unchecked",
+    }
 }
 
 /// Ends the process when dropped by a panic.
@@ -545,20 +578,20 @@ fn check_one(
 ) -> Checked {
     let kept = kept.map(|kept| (kept, application.key()));
     if let Some((kept, key)) = &kept
-        && let Some(verdict) = kept.application(key, seconds)
+        && let Some((verdict, assumed)) = kept.application(key, seconds)
     {
         return Checked {
             site: application.site,
             index: application.index,
             function: application.before.first().map(|block| block.start),
             verdict,
-            assumptions: application.assumptions(),
+            assumed,
         };
     }
     let marked = kept.as_ref().is_some_and(|(kept, key)| kept.marked(key));
     let seconds = allowed(seconds, marked);
     let started = std::time::Instant::now();
-    let (verdict, stats) = product::check_measured(
+    let check = product::check_measured(
         application,
         RLIMIT,
         BOUNDED_RLIMIT,
@@ -566,8 +599,13 @@ fn check_one(
         kept.map(|(kept, _)| kept.replies.clone() as _).as_ref(),
     );
     if let Some((kept, key)) = &kept {
-        kept.keep_application(key, &verdict, seconds, started.elapsed().as_secs_f64());
+        kept.keep_application(key, &check, seconds, started.elapsed().as_secs_f64());
     }
+    let product::Check {
+        verdict,
+        assumed,
+        stats,
+    } = check;
     let line = format!(
         "{}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{:?}\t{:?}\t{:?}\t{}\t{}\n",
         application.tag,
@@ -581,14 +619,9 @@ fn check_one(
         stats.undecided,
         stats.seconds.map(|seconds| seconds.round()),
         stats.units,
-        match &verdict {
-            Verdict::Proved => "proved",
-            Verdict::NotProved { .. } => "not proved",
-            Verdict::Unknown { .. } => "undecided",
-            Verdict::Unchecked(_) => "unchecked",
-        }
+        named(&verdict)
     );
-    if let Verdict::NotProved { what, state } = &verdict {
+    if let Verdict::NotProved { what, state } | Verdict::Unsure { what, state, .. } = &verdict {
         std::fs::write(
             saved(directory, application),
             format!(
@@ -609,7 +642,7 @@ fn check_one(
         index: application.index,
         function: application.before.first().map(|block| block.start),
         verdict,
-        assumptions: application.assumptions(),
+        assumed,
     }
 }
 
@@ -910,15 +943,8 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 }
             }
         };
-        if share.index == 0 {
-            std::io::Write::write_all(
-                &mut verdicts,
-                format!("{tag}\t-\t-\t-\tvalidated\n").as_bytes(),
-            )
-            .expect("write the verdicts");
-        }
         validate::begin(&tag);
-        decompile(fixture, &mut || statement_checks(validate::collect()));
+        let failed = decompile(fixture, &mut || statement_checks(validate::collect()));
         statement_checks(validate::take());
         let local = local.as_secs();
         let wanted: BTreeSet<validate::ApplicationKey> = only
@@ -962,7 +988,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 validate::revisit(&tag, wanted.clone(), move |application| {
                     sender.send(application).expect("a worker takes it");
                 });
-                decompile(fixture, &mut || {});
+                let _ = decompile(fixture, &mut || {});
                 validate::take()
             });
             let mut checked = checked.into_inner().expect("verdicts");
@@ -973,7 +999,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 index,
                 function,
                 verdict,
-                assumptions,
+                assumed,
             } in checked
             {
                 found.insert(index);
@@ -982,12 +1008,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                     format!(
                         "{tag}\t{}\t{site}\t{index}\t{}\n",
                         function.map_or_else(|| "-".to_owned(), |entry| format!("0x{entry:x}")),
-                        match &verdict {
-                            Verdict::Proved => "proved",
-                            Verdict::NotProved { .. } => "not proved",
-                            Verdict::Unknown { .. } => "undecided",
-                            Verdict::Unchecked(_) => "unchecked",
-                        }
+                        named(&verdict)
                     )
                     .as_bytes(),
                 )
@@ -1002,12 +1023,18 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 match verdict {
                     Verdict::Proved => {
                         site.proved += 1;
-                        for assumption in assumptions {
+                        for assumption in assumed {
                             *site.assumed.entry(assumption).or_default() += 1;
                         }
                     }
                     Verdict::Unchecked(reason) => {
                         *site.unchecked.entry(reason).or_default() += 1;
+                    }
+                    Verdict::Unsure { reason, what, .. } => {
+                        *site.unsure.entry(reason).or_default() += 1;
+                        eprintln!(
+                            "UNSURE {site_name} in {tag} (application {index}): {what}: {reason}"
+                        );
                     }
                     Verdict::Unknown { what, reason } => {
                         site.unknown += 1;
@@ -1030,6 +1057,16 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 found, wanted,
                 "{tag}: decompiling again applied other passes"
             );
+        }
+        for failure in &failed {
+            writeln!(report, "{tag}: {failure}").expect("writing to a String");
+        }
+        if share.index == 0 && failed.is_empty() {
+            std::io::Write::write_all(
+                &mut verdicts,
+                format!("{tag}\t-\t-\t-\tvalidated\n").as_bytes(),
+            )
+            .expect("write the verdicts");
         }
         eprintln!(
             "{}/{} {tag}{share}: {statements} statement checks in {local}s, {} applications checked whole, \
@@ -1062,14 +1099,22 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
     for (site, tally) in &sites {
         eprintln!(
             "  {site}: {} statements proved, {} left to the whole-function check; \
-             applications: {} proved, {} not proved, {} undecided",
-            tally.statements, tally.deferred, tally.proved, tally.not_proved, tally.unknown
+             applications: {} proved, {} not proved, {} unsure, {} undecided",
+            tally.statements,
+            tally.deferred,
+            tally.proved,
+            tally.not_proved,
+            tally.unsure.values().sum::<usize>(),
+            tally.unknown
         );
         if tally.facts_held + tally.facts_refuted > 0 {
             eprintln!(
                 "    facts: {} hold, {} refuted",
                 tally.facts_held, tally.facts_refuted
             );
+        }
+        for (reason, count) in &tally.unsure {
+            eprintln!("    {count} applications the check is unsure of: {reason}");
         }
         for (reason, count) in &tally.unchecked {
             eprintln!("    {count} applications not checked: {reason}");
@@ -1081,10 +1126,122 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
     for ((site, reason), count) in &skipped {
         eprintln!("  {site}: {count} statements not compared one at a time: {reason}");
     }
+    let open: Open = sites
+        .iter()
+        .map(|(site, tally)| {
+            let counts = [
+                tally.unsure.values().sum(),
+                tally.unknown,
+                tally.unchecked.values().sum(),
+            ];
+            ((*site).to_owned(), counts)
+        })
+        .collect();
+    std::fs::write(common::root().join("target").join(OPEN), written(&open))
+        .expect("write the open applications");
+    if filter.is_none() && only.is_none() && std::env::var_os("VLK_VALIDATE_SHARD").is_none() {
+        report.push_str(&past_limits(&open));
+    }
     assert!(
         report.is_empty(),
-        "applications the check does not prove keep what the function does \
-         (a changed meaning, or a fact the inferred invariants miss):\n{report}"
+        "fixtures not decompiled, or applications the check does not prove keep what the \
+         function does (a changed meaning, or a fact the inferred invariants miss):\n{report}"
+    );
+}
+
+/// The applications of each pass that are neither proved nor refuted: those the check is
+/// unsure of, those left undecided and those not checked.
+type Open = BTreeMap<String, [usize; 3]>;
+
+/// The file under `target` a run writes them to.
+const OPEN: &str = "validate-open.tsv";
+/// The most of them there may be over all fixtures, under `tests`.
+const LIMITS: &str = "validate_limits.tsv";
+
+fn written(open: &Open) -> String {
+    let mut text = "pass\tunsure\tundecided\tunchecked\n".to_owned();
+    for (site, [unsure, undecided, unchecked]) in open {
+        if unsure + undecided + unchecked > 0 {
+            writeln!(text, "{site}\t{unsure}\t{undecided}\t{unchecked}")
+                .expect("writing to a String");
+        }
+    }
+    text
+}
+
+fn read_open(text: &str) -> Open {
+    text.lines()
+        .skip(1)
+        .map(|line| {
+            let mut columns = line.split('\t');
+            let site = columns.next().expect("a pass").to_owned();
+            let counts = [(); 3].map(|()| {
+                let count = columns.next().and_then(|count| count.parse().ok());
+                count.expect("a count")
+            });
+            (site, counts)
+        })
+        .collect()
+}
+
+/// The passes with more open applications than `tests/validate_limits.tsv` records.
+fn past_limits(open: &Open) -> String {
+    let path = common::root().join("tests").join(LIMITS);
+    let limits = read_open(&std::fs::read_to_string(path).expect("read the limits"));
+    let mut past = String::new();
+    for (site, counts) in open {
+        let limit = limits.get(site).copied().unwrap_or_default();
+        for ((count, limit), kind) in
+            counts
+                .iter()
+                .zip(limit)
+                .zip(["unsure", "undecided", "unchecked"])
+        {
+            if *count > limit {
+                writeln!(
+                    past,
+                    "{site}: {count} applications {kind}, at most {limit} recorded"
+                )
+                .expect("writing to a String");
+            }
+        }
+    }
+    past
+}
+
+/// The workflow gives in `VLK_VALIDATE_OPEN` the directory with every shard's count.
+#[test]
+fn the_open_applications_of_all_shards_are_within_their_limits() {
+    let Ok(directory) = std::env::var("VLK_VALIDATE_OPEN") else {
+        return;
+    };
+    let mut open = Open::new();
+    let mut shards = 0;
+    for entry in std::fs::read_dir(directory)
+        .expect("list the shards")
+        .flatten()
+    {
+        let text = std::fs::read_to_string(entry.path().join(OPEN)).expect("a shard's count");
+        shards += 1;
+        for (site, counts) in read_open(&text) {
+            let sum = open.entry(site).or_default();
+            for (sum, count) in sum.iter_mut().zip(counts) {
+                *sum += count;
+            }
+        }
+    }
+    assert_eq!(shards, workflow_shards());
+    let past = past_limits(&open);
+    assert!(past.is_empty(), "{past}\nall shards:\n{}", written(&open));
+}
+
+#[test]
+fn a_pass_with_more_open_applications_than_recorded_is_reported() {
+    let open = Open::from([("no pass".to_owned(), [0, 2, 0])]);
+    assert_eq!(read_open(&written(&open)), open);
+    assert_eq!(
+        past_limits(&open),
+        "no pass: 2 applications undecided, at most 0 recorded\n"
     );
 }
 
@@ -1197,9 +1354,10 @@ fn recorded_applications(fixture: &str) -> String {
         fingerprints.extend(recorded.fingerprints);
         unchecked.extend(recorded.unchecked);
     };
-    decompile(std::path::Path::new(fixture), &mut || {
+    let failed = decompile(std::path::Path::new(fixture), &mut || {
         gather(validate::collect());
     });
+    assert!(failed.is_empty(), "{failed:?}");
     gather(validate::take());
     let mut text = String::new();
     for (key, fingerprint) in &fingerprints {

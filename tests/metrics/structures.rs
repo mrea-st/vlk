@@ -192,14 +192,13 @@ fn stripped_structure_layouts_match_debug_information() {
     cases.sort();
     assert!(!cases.is_empty());
     let mut output = String::from(
-        "# fixture | metric | correct | wrong | missed\n# Access views compared with direct non-bit-field source members; aggregates are not flattened.\n# Access types and strides need not be declared source types and sizes.\n# Source metrics count only sourceFields/sourceSize; unknown facts count as missed.\n",
+        "# fixture | metric | correct | wrong | missed\n# Access views compared with direct non-bit-field source members; aggregates are not flattened.\n# Access types and strides need not be declared source types and sizes.\n",
     );
     for (case, extension) in cases {
         let expected = truth(&dir.join(format!("{case}.debug.{extension}")));
         let mut binary = Binary::open(&dir.join(format!("{case}.stripped.{extension}")))
             .expect("stripped fixture");
         let mut scores: [Counts; 4] = Default::default();
-        let mut source_scores: [Counts; 4] = Default::default();
         for (addr, function) in expected {
             let analysis = binary.analysis(addr, None).ok();
             let params: Vec<_> = analysis
@@ -228,15 +227,6 @@ fn stripped_structure_layouts_match_debug_information() {
                 };
                 compare(expected, layout, &mut scores);
                 if let Some(layout) = layout {
-                    let ir = &analysis.expect("analyzed").ir;
-                    let card_layout = vlk::card::StructureLayout::of(
-                        layout,
-                        &ir.structures,
-                        vlk::arch::pointer_bytes(ir.isa),
-                    );
-                    assert!(
-                        card_layout.source_fields.is_none() && card_layout.source_size.is_none()
-                    );
                     for difference in differences(expected, layout) {
                         writeln!(
                             output,
@@ -246,37 +236,23 @@ fn stripped_structure_layouts_match_debug_information() {
                         .expect("write difference");
                     }
                 }
-                compare(expected, None, &mut source_scores);
             }
         }
-        for (metrics, scores) in [
-            (
-                [
-                    "field offsets",
-                    "field widths",
-                    "field types",
-                    "element sizes",
-                ],
-                scores,
-            ),
-            (
-                [
-                    "source field offsets",
-                    "source field widths",
-                    "source field types",
-                    "source sizes",
-                ],
-                source_scores,
-            ),
-        ] {
-            for (metric, score) in metrics.iter().zip(scores) {
-                writeln!(
-                    output,
-                    "{case} | {metric} | {} | {} | {}",
-                    score.correct, score.wrong, score.missed
-                )
-                .expect("write score");
-            }
+        for (metric, score) in [
+            "field offsets",
+            "field widths",
+            "field types",
+            "element sizes",
+        ]
+        .iter()
+        .zip(scores)
+        {
+            writeln!(
+                output,
+                "{case} | {metric} | {} | {} | {}",
+                score.correct, score.wrong, score.missed
+            )
+            .expect("write score");
         }
     }
     if let Some(diff) = common::check_expected(

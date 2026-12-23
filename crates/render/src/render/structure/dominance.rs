@@ -4,12 +4,9 @@
 
 use rustc_hash::FxHashMap;
 
-use super::Node;
+use super::{MAX_DEPTH, Node};
 use vlk_ir::ir::cfg::Dominators;
-use vlk_ir::ir::{Block, FunctionIr, Stmt};
-
-/// Deeper dominator trees fall back to the other structurer.
-const MAX_DEPTH: usize = 1500;
+use vlk_ir::ir::{Block, FunctionIr, Stmt, StmtKind};
 
 pub(super) struct Graph<'a> {
     blocks: &'a [Block],
@@ -80,7 +77,7 @@ impl<'a> Graph<'a> {
         let blocks = &ir.blocks;
         let count = blocks.len();
         let index = vlk_ir::ir::cfg::index(blocks);
-        let successors = vlk_ir::ir::cfg::known_successors(blocks);
+        let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
         let (order, roots) = forest_order(&successors);
         let entry_reached = vlk_ir::ir::cfg::reach(&successors);
         let forest = forest_dominators(&successors, &roots);
@@ -122,7 +119,10 @@ impl<'a> Graph<'a> {
         let mut merge: Vec<bool> = forward.iter().map(|count| *count > 1).collect();
         // A branch on flags keeps its goto, so its target needs a place of its own.
         for block in blocks {
-            if let Some(Stmt::BrifFlags { target, .. }) = block.stmts.last()
+            if let Some(Stmt {
+                kind: StmtKind::BrifFlags { target, .. },
+                ..
+            }) = block.stmts.last()
                 && let Some(target) = index.get(target)
             {
                 merge[*target] = true;
@@ -258,7 +258,7 @@ impl<'a> Graph<'a> {
             && self.blocks[block]
                 .stmts
                 .iter()
-                .all(|stmt| matches!(stmt, Stmt::Trap { .. }))
+                .all(|stmt| matches!(&stmt.kind, StmtKind::Trap))
     }
 
     fn in_loop(&self, header: usize, block: usize) -> bool {
@@ -364,12 +364,15 @@ impl<'a> Graph<'a> {
         let mut out: Vec<Node> = rest.iter().cloned().map(Node::Stmt).collect();
         let fallthrough = (block + 1 < self.blocks.len()).then_some(block + 1);
         match last {
-            Some(Stmt::Brif {
-                cond,
-                lhs,
-                rhs,
-                target,
+            Some(Stmt {
                 at,
+                kind:
+                    StmtKind::Brif {
+                        cond,
+                        lhs,
+                        rhs,
+                        target,
+                    },
             }) => {
                 let Some(then) =
                     self.branch(block, self.index.get(target).copied(), *target, depth, *at)
@@ -394,20 +397,24 @@ impl<'a> Graph<'a> {
                     at: *at,
                 });
             }
-            Some(Stmt::Br {
-                target: Some(target),
+            Some(Stmt {
                 at,
+                kind: StmtKind::Br { target },
             }) => out.extend(
                 match self.branch(block, self.index.get(target).copied(), *target, depth, *at) {
                     Some(value) => value,
                     None => return None,
                 },
             ),
-            Some(Stmt::Switch {
-                index,
-                cases,
-                default,
+            Some(Stmt {
                 at,
+                kind:
+                    StmtKind::Switch {
+                        index,
+                        cases,
+                        default,
+                        open: false,
+                    },
             }) => {
                 let mut arms: Vec<(Vec<i64>, u64)> = Vec::new();
                 for (value, target) in cases {
@@ -454,13 +461,29 @@ impl<'a> Graph<'a> {
                 });
             }
             Some(
-                stmt @ (Stmt::Ret { .. }
-                | Stmt::Trap { .. }
-                | Stmt::ExceptionReturn { .. }
-                | Stmt::BrIndirect { .. }
-                | Stmt::Br { target: None, .. }),
+                stmt @ (Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                }),
             ) => out.push(Node::Stmt(stmt.clone())),
-            Some(stmt @ Stmt::BrifFlags { .. }) => {
+            Some(
+                stmt @ Stmt {
+                    kind: StmtKind::BrifFlags { .. },
+                    ..
+                },
+            ) => {
                 // Flags the lifter could not tie to a compare keep their jump.
                 out.push(Node::Stmt(stmt.clone()));
                 if let Some(next) = fallthrough {
@@ -502,8 +525,8 @@ impl<'a> Graph<'a> {
         for _ in 0..8 {
             match self.blocks[block].stmts.as_slice() {
                 [
-                    Stmt::Br {
-                        target: Some(target),
+                    Stmt {
+                        kind: StmtKind::Br { target, .. },
                         ..
                     },
                 ] => {
@@ -523,18 +546,30 @@ impl<'a> Graph<'a> {
     fn returns_only(&self, block: usize) -> bool {
         let stmts = &self.blocks[block].stmts;
         match stmts.last() {
-            Some(Stmt::Ret { .. }) => {
+            Some(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            }) => {
                 stmts.len() <= 4
                     && stmts[..stmts.len() - 1]
                         .iter()
-                        .all(|stmt| matches!(stmt, Stmt::Assign { .. }))
+                        .all(|stmt| matches!(&stmt.kind, StmtKind::Assign { .. }))
             }
-            Some(Stmt::Trap { .. }) => {
+            Some(Stmt {
+                kind: StmtKind::Trap,
+                ..
+            }) => {
                 stmts.len() <= 6
-                    && matches!(stmts.iter().rev().nth(1), Some(Stmt::Call { .. }))
+                    && matches!(
+                        stmts.iter().rev().nth(1),
+                        Some(Stmt {
+                            kind: StmtKind::Call(_),
+                            ..
+                        })
+                    )
                     && stmts[..stmts.len() - 2]
                         .iter()
-                        .all(|stmt| matches!(stmt, Stmt::Assign { .. }))
+                        .all(|stmt| matches!(&stmt.kind, StmtKind::Assign { .. }))
             }
             _ => false,
         }
@@ -547,7 +582,13 @@ impl<'a> Graph<'a> {
         self.immediate_dominators[target] == Some(from)
             && (!self.merge[target]
                 || (self.switch_cases
-                    && matches!(self.blocks[from].stmts.last(), Some(Stmt::Switch { .. }))))
+                    && matches!(
+                        self.blocks[from].stmts.last(),
+                        Some(Stmt {
+                            kind: StmtKind::Switch { .. },
+                            ..
+                        })
+                    )))
             && self.order[target] > self.order[from]
             && (self.absorbed.contains(&target)
                 || (self.hoisted(from, target).is_none()
@@ -565,9 +606,9 @@ impl<'a> Graph<'a> {
         at: Option<u64>,
     ) -> Option<Vec<Node>> {
         let jump = || {
-            vec![Node::Stmt(Stmt::Br {
-                target: Some(address),
+            vec![Node::Stmt(Stmt {
                 at,
+                kind: StmtKind::Br { target: address },
             })]
         };
         let Some(target) = target else {
@@ -623,8 +664,8 @@ fn next_after_node(nodes: &[Node], position: usize, next: &Next) -> Next {
     for node in &nodes[position + 1..] {
         match node {
             Node::Label(label) => labels.push(*label),
-            Node::Stmt(Stmt::Br {
-                target: Some(target),
+            Node::Stmt(Stmt {
+                kind: StmtKind::Br { target, .. },
                 ..
             }) => {
                 labels.push(*target);
@@ -688,9 +729,9 @@ fn resolve(nodes: &mut Vec<Node>, next: &Next, enclosing: &mut Vec<Enclosing>) {
             _ => None,
         };
         match &mut nodes[position] {
-            Node::Stmt(Stmt::Br {
-                target: Some(target),
+            Node::Stmt(Stmt {
                 at,
+                kind: StmtKind::Br { target },
             }) => match jump(*target, &after, enclosing, *at) {
                 Some(node) => nodes[position] = node,
                 None => {
@@ -766,8 +807,8 @@ fn leave_by_break(
     fn count(nodes: &[Node], counts: &mut FxHashMap<u64, usize>) {
         for node in nodes {
             match node {
-                Node::Stmt(Stmt::Br {
-                    target: Some(target),
+                Node::Stmt(Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 }) => *counts.entry(*target).or_default() += 1,
                 Node::If { then, els, .. } => {
@@ -781,9 +822,9 @@ fn leave_by_break(
     fn replace(nodes: &mut [Node], target: u64) {
         for node in nodes {
             match node {
-                Node::Stmt(Stmt::Br {
-                    target: Some(jump),
+                Node::Stmt(Stmt {
                     at,
+                    kind: StmtKind::Br { target: jump },
                 }) if *jump == target => *node = Node::Break { at: *at },
                 Node::If { then, els, .. } => {
                     replace(then, target);
@@ -835,9 +876,9 @@ fn jump(target: u64, after: &Next, enclosing: &[Enclosing], at: Option<u64>) -> 
             Some(Node::Break { at })
         }
         _ if innermost_loop == Some(target) => Some(Node::Continue { at }),
-        _ => Some(Node::Stmt(Stmt::Br {
-            target: Some(target),
+        _ => Some(Node::Stmt(Stmt {
             at,
+            kind: StmtKind::Br { target },
         })),
     }
 }
@@ -869,11 +910,26 @@ fn labels_in(nodes: &[Node], found: &mut Vec<u64>) {
 fn ends(nodes: &[Node]) -> bool {
     match nodes.last() {
         Some(Node::Stmt(
-            Stmt::Ret { .. }
-            | Stmt::Br { .. }
-            | Stmt::BrIndirect { .. }
-            | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. },
+            Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            }
+            | Stmt {
+                kind: StmtKind::Br { .. },
+                ..
+            }
+            | Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            }
+            | Stmt {
+                kind: StmtKind::Trap,
+                ..
+            }
+            | Stmt {
+                kind: StmtKind::ExceptionReturn,
+                ..
+            },
         ))
         | Some(Node::Break { .. })
         | Some(Node::Continue { .. }) => true,
@@ -1118,10 +1174,20 @@ fn do_while(body: &[Node]) -> Option<Node> {
 /// `while (c) { body }`: after statements that only compute, the body tests
 /// once whether to leave.
 fn while_loop(body: &[Node]) -> Option<Node> {
-    let Some(start) = body
-        .iter()
-        .position(|node| !matches!(node, Node::Stmt(Stmt::Assign { .. } | Stmt::Store { .. })))
-    else {
+    let Some(start) = body.iter().position(|node| {
+        !matches!(
+            node,
+            Node::Stmt(
+                Stmt {
+                    kind: StmtKind::Assign { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Store { .. },
+                    ..
+                }
+            )
+        )
+    }) else {
         return None;
     };
     let (prefix, rest) = body.split_at(start);
@@ -1209,10 +1275,15 @@ impl Graph<'_> {
         // other edges enter too.
         let switch_cases = switch_cases
             && (0..self.blocks.len()).any(|block| {
-                matches!(self.blocks[block].stmts.last(), Some(Stmt::Switch { .. }))
-                    && self.successors[block].iter().any(|target| {
-                        self.merge[*target] && self.immediate_dominators[*target] == Some(block)
+                matches!(
+                    self.blocks[block].stmts.last(),
+                    Some(Stmt {
+                        kind: StmtKind::Switch { .. },
+                        ..
                     })
+                ) && self.successors[block].iter().any(|target| {
+                    self.merge[*target] && self.immediate_dominators[*target] == Some(block)
+                })
             });
         Setting {
             every: absorb == Absorb::Every,

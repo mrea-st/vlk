@@ -149,20 +149,9 @@ fn encrypted_entry_code_is_recovered_for_each_linux_architecture() {
             .decompile(target_address, None, None)
             .expect("decompiling recovered function");
         assert!(printed.contains("return 42"), "{name}: {printed}");
-        let executable = directory.join(format!("{name}-printed-c"));
+
         let source = format!("{printed}\nint main(void) {{ return target() != 42; }}\n");
-        let compiled = common::compiler::run(
-            Command::new("clang")
-                .args(["-x", "c", "-o"])
-                .arg(&executable)
-                .arg("-"),
-            Some(&source),
-        );
-        assert!(compiled.status.success(), "{name}: {compiled:?}\n{printed}");
-        assert!(
-            Command::new(&executable).status().unwrap().success(),
-            "{name}"
-        );
+        common::compiler::run_c("encrypted-entry-code", &source);
 
         let dumped = directory.join(format!("{name}-unpacked.elf"));
         binary
@@ -274,6 +263,8 @@ fn packed_pe(directory: &Path, architecture: &str, start: &str) -> PathBuf {
         ("VirtualProtect", 16),
         ("VirtualAlloc", 16),
         ("GetTickCount", 0),
+        ("GetProcessHeap", 0),
+        ("HeapAlloc", 12),
     ] {
         if machine == "x86" {
             definition.push_str(&format!("_{name}@{bytes} EXPORTAS {name}\n"));
@@ -487,6 +478,89 @@ fn code_a_windows_program_runs_from_allocated_memory_is_followed() {
             .expect("decompiling the recovered function");
         assert!(printed.contains("+ 42"), "{architecture}: {printed}");
     }
+}
+
+#[test]
+fn data_a_windows_program_keeps_on_the_heap_does_not_prevent_recovery() {
+    let directory = directory("windows-heap");
+    for architecture in ["x86_64", "i386"] {
+        let input = packed_pe(&directory, architecture, "unpack_pe_heap.c");
+        let mut binary =
+            Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
+                .expect("unpacking the program");
+        let entry = binary
+            .unpacking()
+            .expect("unpack report")
+            .new_entry
+            .as_deref()
+            .and_then(vlk::addr::parse)
+            .expect("the recovered entry");
+        let printed = binary
+            .decompile(entry, None, None)
+            .expect("decompiling the recovered function");
+        assert!(
+            printed.contains("GetTickCount()") && printed.contains("+ 42"),
+            "{architecture}: {printed}"
+        );
+    }
+}
+
+#[test]
+fn a_program_that_calls_mprotect_through_syscall_is_recovered() {
+    let directory = directory("syscall");
+    let library = directory.join("libc.so");
+    let source = directory.join("libc.c");
+    fs::write(
+        &source,
+        "long syscall(long number, ...) { return number; }\n",
+    )
+    .expect("writing the library");
+    let arguments = |values: &[&str]| -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    };
+    compile_with_args(
+        &source,
+        "x86_64-unknown-linux-gnu",
+        "0",
+        &library,
+        &arguments(&["-shared", "-fPIC"]),
+    );
+    let input = directory.join("program.elf");
+    let result = Command::new("clang")
+        .args([
+            "-target",
+            "x86_64-unknown-linux-gnu",
+            "-fuse-ld=lld",
+            "-nostdlib",
+            "-no-pie",
+            "-Wl,-e,_start",
+        ])
+        .arg(fixture("unpack_syscall_x86_64.S"))
+        .arg(&library)
+        .arg("-o")
+        .arg(&input)
+        .output()
+        .expect("running clang and ld.lld");
+    assert!(result.status.success(), "{result:?}");
+    let target = Binary::open(&input)
+        .expect("opening the packed program")
+        .find("target")
+        .expect("the packed function")
+        .addr;
+    let mut binary = Binary::open_input(&input, None, &unpack_options(unpack::Options::default()))
+        .expect("unpacking the program");
+    let report = binary.unpacking().expect("unpack report");
+    assert_eq!(
+        report.new_entry.as_deref(),
+        Some(vlk::addr::format(target).as_str()),
+        "{report:?}"
+    );
+    assert!(
+        binary
+            .decompile(target, None, None)
+            .expect("decompiling the recovered function")
+            .contains("return 42")
+    );
 }
 
 #[test]

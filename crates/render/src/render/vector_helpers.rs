@@ -48,6 +48,7 @@ fn definition(op: Operation) -> Option<String> {
             return float_bits::extended(op);
         }
         Operation::Extended(op) => return float_bits::extended_operation(op),
+        Operation::FloatExtreme { .. } => return float_bits::extreme(op),
         Operation::ReciprocalEstimate { .. } => return float_bits::estimate(op),
         _ => {}
     }
@@ -106,7 +107,7 @@ fn definition(op: Operation) -> Option<String> {
 }
 
 /// The definitions of the operations on more than two halves, or on a
-/// constant: permutes, GF(2) affine maps, compression and lane masks.
+/// constant: permutes, lookups, GF(2) affine maps, compression and lane masks.
 fn table_definition(op: Operation) -> Option<String> {
     let name = name(op);
     let list = |prefix: &str, count: u8| {
@@ -132,6 +133,12 @@ fn table_definition(op: Operation) -> Option<String> {
                 64 - bits
             )
         }
+        Operation::Lookup { tables } => format!(
+            "static inline uint64_t {name}(uint64_t a, uint64_t outside, {}) {{\n    const uint64_t table[{tables}] = {{{}}};\n    uint64_t out = 0;\n    for (unsigned i = 0; i < 64; i += 8) {{\n        unsigned index = (a >> i) & 255;\n        uint64_t byte = index < {} ? table[index / 8] >> (index % 8 * 8) : outside >> i;\n        out |= (byte & 255) << i;\n    }}\n    return out;\n}}\n",
+            parameters("t", tables),
+            list("t", tables),
+            8 * u32::from(tables)
+        ),
         Operation::Gf2Affine(constant) => format!(
             "static inline uint64_t {name}(uint64_t a, uint64_t m) {{\n    uint64_t out = 0;\n    for (unsigned i = 0; i < 64; i += 8) {{\n        uint64_t x = (a >> i) & 255, y = 0;\n        for (unsigned bit = 0; bit < 8; ++bit) y |= (uint64_t)(__builtin_popcountll((m >> (8 * (7 - bit))) & x) & 1) << bit;\n        out |= (y ^ {constant}) << i;\n    }}\n    return out;\n}}\n"
         ),
@@ -148,6 +155,16 @@ fn table_definition(op: Operation) -> Option<String> {
                 64 - bits,
                 u32::from(parts) * per_part,
                 u32::from(position) * per_part
+            )
+        }
+        Operation::GatherBits | Operation::ScatterBits => {
+            let (from, to) = if op == Operation::GatherBits {
+                ("at", "low")
+            } else {
+                ("low", "at")
+            };
+            format!(
+                "static inline uint64_t {name}(uint64_t a, uint64_t mask) {{\n    uint64_t out = 0;\n    unsigned low = 0;\n    for (unsigned at = 0; at < 64; ++at) {{\n        if ((mask >> at) & 1) {{\n            out |= ((a >> {from}) & 1) << {to};\n            ++low;\n        }}\n    }}\n    return out;\n}}\n"
             )
         }
         Operation::Crc32 { castagnoli, bits } => {
@@ -191,6 +208,9 @@ fn lane_expression(lane: LaneOp, bits: u8) -> &'static str {
         LaneOp::ShiftVariableUnsigned => {
             "(int8_t)y >= BITS || (int8_t)y <= -BITS ? 0 : ((int8_t)y >= 0 ? x << (int8_t)y : x >> -(int8_t)y)"
         }
+        LaneOp::ShiftVariableSigned => {
+            "(int8_t)y >= BITS ? 0 : ((int8_t)y >= 0 ? x << (int8_t)y : (uint64_t)(sx >> (-(int8_t)y < BITS ? -(int8_t)y : BITS - 1)))"
+        }
         LaneOp::AddSaturatingSigned => {
             "sy > 0 && sx > high - sy ? high : (sy < 0 && sx < low - sy ? low : sx + sy)"
         }
@@ -221,10 +241,7 @@ mod tests {
             bits: 32,
         };
         let value = Expr::apply(op, vec![Expr::reg(7, 64), Expr::reg(6, 64)]);
-        let ir = FunctionIr::single_block(
-            vlk_base::target::Isa::X86_64,
-            vec![Stmt::Ret { value, at: None }],
-        );
+        let ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![Stmt::ret(value)]);
         let name = super::name(op);
         let definitions = super::definitions(&ir, &format!("return {name}(a0, a1);"));
         assert!(
@@ -252,6 +269,7 @@ mod tests {
             ShiftRight,
             ShiftRightSigned,
             ShiftVariableUnsigned,
+            ShiftVariableSigned,
             AddSaturatingSigned,
             AddSaturatingUnsigned,
             SubSaturatingSigned,

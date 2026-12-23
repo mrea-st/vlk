@@ -33,28 +33,20 @@ fn call_results_stay_before_memory_and_conditional_reads() {
             vec![],
             CType::U64,
             vec![
-                Stmt::Call {
-                    kind: vlk::types::CallKind::Invoke,
-                    target: Some(0x1000),
-                    through: None,
-                    convention: Convention::SysV,
-                    args: Some(vec![]),
-                    floats_named: false,
-                    outputs: vec![CallOutput {
+                call(
+                    Convention::SysV,
+                    Some(0x1000),
+                    Some(vec![]),
+                    vec![CallOutput {
                         register: 0,
                         dest: RegRef {
                             index: VARIABLE_BASE,
                             width: 64,
                         },
                     }],
-                    clobbers: Some(Registers::from_low(1)),
-                    via: None,
-                    pushed_args: 0,
-                    stack_depth: 0,
-                    argument_bytes: None,
-                    at: None,
-                },
-                Stmt::Ret { value, at: None },
+                    Some(Registers::from_low(1)),
+                ),
+                Stmt::ret(value),
             ],
         );
         let symbols = vlk::render::Symbols {
@@ -88,20 +80,12 @@ fn printed_small_parameter_spills_reuse_the_parameter() {
                 }],
                 CType::U64,
                 vec![
-                    Stmt::Store {
-                        addr: slot.clone(),
-                        value: Expr::reg(7, 64),
+                    Stmt::store(slot.clone(), Expr::reg(7, 64), bytes),
+                    Stmt::ret(Expr::Load {
+                        addr: Box::new(slot),
                         width: bytes,
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::Load {
-                            addr: Box::new(slot),
-                            width: bytes,
-                            signed,
-                        },
-                        at: None,
-                    },
+                        signed,
+                    }),
                 ],
             );
             // Keep the public parameter's type available to the renderer.
@@ -135,30 +119,21 @@ fn printed_small_spill_with_overlapping_store_keeps_its_bytes() {
             }],
             CType::U64,
             vec![
-                Stmt::Store {
-                    addr: slot.clone(),
-                    value: Expr::reg(7, 64),
-                    width: 2,
-                    at: None,
-                },
-                Stmt::Store {
-                    addr: Expr::bin(
+                Stmt::store(slot.clone(), Expr::reg(7, 64), 2),
+                Stmt::store(
+                    Expr::bin(
                         BinOp::Add,
                         Expr::reg(4, 64),
                         Expr::Const((offset + 1) as u64),
                     ),
-                    value: Expr::Const(0x56),
-                    width: 1,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(slot),
-                        width: 2,
-                        signed: false,
-                    },
-                    at: None,
-                },
+                    Expr::Const(0x56),
+                    1,
+                ),
+                Stmt::ret(Expr::Load {
+                    addr: Box::new(slot),
+                    width: 2,
+                    signed: false,
+                }),
             ],
         );
         let candidate = printed_candidate(
@@ -208,28 +183,20 @@ fn printed_single_use_call_arithmetic_keeps_width_and_effects() {
                 }],
                 CType::U64,
                 vec![
-                    Stmt::Call {
-                        kind: vlk::types::CallKind::Invoke,
-                        target: Some(0x1000),
-                        through: None,
-                        convention: Convention::SysV,
-                        args: Some(vec![Expr::reg(7, 64)]),
-                        floats_named: false,
-                        outputs: vec![CallOutput {
+                    call(
+                        Convention::SysV,
+                        Some(0x1000),
+                        Some(vec![Expr::reg(7, 64)]),
+                        vec![CallOutput {
                             register: 0,
                             dest: RegRef {
                                 index: VARIABLE_BASE,
                                 width,
                             },
                         }],
-                        clobbers: Some(Registers::from_low(1)),
-                        via: None,
-                        pushed_args: 0,
-                        stack_depth: 0,
-                        argument_bytes: None,
-                        at: None,
-                    },
-                    Stmt::Ret { value, at: None },
+                        Some(Registers::from_low(1)),
+                    ),
+                    Stmt::ret(value),
                 ],
             );
             let symbols = vlk::render::Symbols {
@@ -292,18 +259,13 @@ fn printed_frame_reads_stay_before_stores_that_change_their_bytes() {
         }],
         CType::U32,
         vec![
-            Stmt::Store {
-                addr: frame.clone(),
-                value: Expr::reg(7, 32),
-                width: 4,
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::store(frame.clone(), Expr::reg(7, 32), 4),
+            Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 32,
                 },
-                value: Expr::bin(
+                Expr::bin(
                     BinOp::And,
                     Expr::Load {
                         addr: Box::new(frame.clone()),
@@ -312,22 +274,13 @@ fn printed_frame_reads_stay_before_stores_that_change_their_bytes() {
                     },
                     Expr::Const(0x4c40ecca),
                 ),
-                at: None,
-            },
-            Stmt::Store {
-                addr: frame,
-                value: Expr::Const(1),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(VARIABLE_BASE, 32),
-                at: None,
-            },
+            ),
+            Stmt::store(frame, Expr::Const(1), 4),
+            Stmt::ret(Expr::reg(VARIABLE_BASE, 32)),
         ],
     );
     let original = ir.clone();
-    vlk::passes::copies::copy_propagate_guarded(&mut ir);
+    vlk::passes::copies::copy_propagate(&mut ir);
     let mut candidate = printed_candidate(
         ir,
         [0, 1, 2, 0x4c40ecca, u32::MAX]

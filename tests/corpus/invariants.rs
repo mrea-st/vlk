@@ -7,7 +7,7 @@ use rustc_hash::FxHashSet;
 use std::path::Path;
 
 use vlk::ir::visit;
-use vlk::ir::{FunctionIr, Stmt};
+use vlk::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk::loader::Function;
 use vlk::render::structure::{Node, structure_best};
 use vlk::service::Binary;
@@ -48,14 +48,7 @@ pub(crate) fn violations(
     let Some(text) = text else {
         return found;
     };
-    let name = fixture
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    // The runtimes of Go and Rust use registers and conventions printed C
-    // does not model.
-    let runtime = name.starts_with("go_") || name.starts_with("rust_");
-    if !runtime && without_strings(text).contains("/* undefined */") {
+    if without_strings(text).contains("/* undefined */") {
         found.push(format!("{label}: prints an undefined value"));
     }
     let analysis = binary
@@ -70,10 +63,6 @@ pub(crate) fn violations(
         found.push(format!(
             "{label}: the pseudo-C runs off the end without a return"
         ));
-    }
-    // Go's internal calling convention and runtime registers are not modeled.
-    if name.starts_with("go_") {
-        return found;
     }
     let mut unassigned: Vec<u16> = unassigned_reads(&analysis.ir, isa).into_iter().collect();
     unassigned.sort_unstable();
@@ -94,12 +83,25 @@ fn ir_runs_off_the_end(ir: &FunctionIr, reachable: &FxHashSet<usize>) -> bool {
         && !matches!(
             ir.blocks[last].stmts.last(),
             Some(
-                Stmt::Ret { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. }
-                    | Stmt::Br { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::Switch { .. }
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Br { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Switch { .. },
+                    ..
+                }
             )
         )
 }
@@ -119,14 +121,14 @@ fn falls_through(nodes: &[Node]) -> bool {
         Some(Node::Continue { .. }) => false,
         // A body that ends in a call ends in one that does not return.
         Some(Node::Stmt(stmt)) => !matches!(
-            stmt,
-            Stmt::Ret { .. }
-                | Stmt::Call { .. }
-                | Stmt::Trap { .. }
-                | Stmt::ExceptionReturn { .. }
-                | Stmt::Br { .. }
-                | Stmt::BrIndirect { .. }
-                | Stmt::Switch { .. }
+            &stmt.kind,
+            StmtKind::Ret { .. }
+                | StmtKind::Call(_)
+                | StmtKind::Trap
+                | StmtKind::ExceptionReturn
+                | StmtKind::Br { .. }
+                | StmtKind::BrIndirect { .. }
+                | StmtKind::Switch { .. }
         ),
         Some(Node::If { then, els, .. }) => falls_through(then) || falls_through(els),
         Some(Node::DoWhile { .. } | Node::While { .. }) => true,
@@ -155,20 +157,47 @@ fn reachable(ir: &FunctionIr) -> FxHashSet<usize> {
         }
         let next = index + 1;
         match ir.blocks[index].stmts.last() {
-            Some(Stmt::Br { target, .. }) => pending.extend(target.as_ref().and_then(position)),
-            Some(Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. }) => {
+            Some(Stmt {
+                kind: StmtKind::Br { target, .. },
+                ..
+            }) => pending.extend(position(target)),
+            Some(
+                Stmt {
+                    kind: StmtKind::Brif { target, .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::BrifFlags { target, .. },
+                    ..
+                },
+            ) => {
                 pending.extend(position(target));
                 pending.push(next);
             }
-            Some(Stmt::Switch { cases, default, .. }) => {
+            Some(Stmt {
+                kind: StmtKind::Switch { cases, default, .. },
+                ..
+            }) => {
                 pending.extend(cases.iter().filter_map(|(_, target)| position(target)));
                 pending.extend(default.as_ref().and_then(position));
             }
             Some(
-                Stmt::Ret { .. }
-                | Stmt::BrIndirect { .. }
-                | Stmt::Trap { .. }
-                | Stmt::ExceptionReturn { .. },
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                },
             ) => {}
             _ => pending.push(next),
         }
@@ -181,11 +210,21 @@ fn reachable(ir: &FunctionIr) -> FxHashSet<usize> {
 /// the constant a path left in its place.
 fn effect(stmt: &Stmt) -> String {
     match stmt {
-        Stmt::Ret { .. } => "return".to_owned(),
+        Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
+        } => "return".to_owned(),
         other => {
             let mut other = other.clone();
             match &mut other {
-                Stmt::Store { at, .. } | Stmt::Call { at, .. } => *at = None,
+                Stmt {
+                    at,
+                    kind: StmtKind::Store { .. },
+                }
+                | Stmt {
+                    at,
+                    kind: StmtKind::Call(_),
+                } => *at = None,
                 _ => {}
             }
             format!("{other:?}")
@@ -195,30 +234,36 @@ fn effect(stmt: &Stmt) -> String {
 
 #[test]
 fn effect_comparison_ignores_origins_and_retains_memory_operands() {
-    let original = Stmt::Store {
+    let original = Stmt {
         at: Some(0x10),
-        addr: vlk::ir::Expr::Const(0x1000),
-        value: vlk::ir::Expr::Const(7),
-        width: 4,
+        kind: StmtKind::Store {
+            addr: vlk::ir::Expr::Const(0x1000),
+            value: vlk::ir::Expr::Const(7),
+            width: 4,
+        },
     };
     let mut other = original.clone();
-    let Stmt::Store { at, .. } = &mut other else {
+    let Stmt {
+        at,
+        kind: StmtKind::Store { .. },
+    } = &mut other
+    else {
         panic!("a store");
     };
     *at = Some(0x20);
     assert_eq!(effect(&other), effect(&original));
-    let Stmt::Store { value, .. } = &mut other else {
+    let StmtKind::Store { value, .. } = &mut other.kind else {
         panic!("a store");
     };
     *value = vlk::ir::Expr::Const(8);
     assert_ne!(effect(&other), effect(&original));
-    let Stmt::Store { addr, value, .. } = &mut other else {
+    let StmtKind::Store { addr, value, .. } = &mut other.kind else {
         panic!("a store");
     };
     *value = vlk::ir::Expr::Const(7);
     *addr = vlk::ir::Expr::Const(0x2000);
     assert_ne!(effect(&other), effect(&original));
-    let Stmt::Store { addr, width, .. } = &mut other else {
+    let StmtKind::Store { addr, width, .. } = &mut other.kind else {
         panic!("a store");
     };
     *addr = vlk::ir::Expr::Const(0x1000);
@@ -265,14 +310,14 @@ fn dropped_effects(ir: &FunctionIr, nodes: &[Node], reachable: &FxHashSet<usize>
         .flat_map(|(_, block)| &block.stmts)
         .filter(|stmt| {
             matches!(
-                stmt,
-                Stmt::Store { .. }
-                    | Stmt::Call { .. }
-                    | Stmt::Machine { .. }
-                    | Stmt::Unsupported { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. }
-                    | Stmt::Ret { .. }
+                &stmt.kind,
+                StmtKind::Store { .. }
+                    | StmtKind::Call(_)
+                    | StmtKind::Machine { .. }
+                    | StmtKind::Unsupported { .. }
+                    | StmtKind::Trap
+                    | StmtKind::ExceptionReturn
+                    | StmtKind::Ret { .. }
             )
         })
         .map(effect)
@@ -305,7 +350,7 @@ fn without_strings(text: &str) -> String {
 /// with an unsupported instruction, which may write any register, is not checked.
 fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
     let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
-    if stmts().any(|stmt| matches!(stmt, Stmt::Unsupported { .. })) {
+    if stmts().any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })) {
         return FxHashSet::default();
     }
     let mut written: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
@@ -319,8 +364,8 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
     }
     let mut read = FxHashSet::default();
     for stmt in stmts() {
-        match stmt {
-            Stmt::Machine {
+        match &stmt.kind {
+            StmtKind::Machine {
                 inputs, outputs, ..
             } => {
                 written.extend(outputs.iter().map(|output| output.index));
@@ -328,29 +373,29 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
                     visit::collect_reads(input, &mut read);
                 }
             }
-            Stmt::Assign { dest, value, .. } => {
+            StmtKind::Assign { dest, value, .. } => {
                 written.insert(dest.index);
                 visit::collect_reads(value, &mut read);
             }
-            Stmt::Store { addr, value, .. } => {
+            StmtKind::Store { addr, value, .. } => {
                 visit::collect_reads(addr, &mut read);
                 visit::collect_reads(value, &mut read);
             }
-            Stmt::Brif { lhs, rhs, .. } => {
+            StmtKind::Brif { lhs, rhs, .. } => {
                 visit::collect_reads(lhs, &mut read);
                 visit::collect_reads(rhs, &mut read);
             }
-            Stmt::BrIndirect { target, .. } => visit::collect_reads(target, &mut read),
-            Stmt::Switch { index, .. } => visit::collect_reads(index, &mut read),
-            Stmt::Ret { value, .. } if ir.ret_type != CType::Void => {
+            StmtKind::BrIndirect { target, .. } => visit::collect_reads(target, &mut read),
+            StmtKind::Switch { index, .. } => visit::collect_reads(index, &mut read),
+            StmtKind::Ret { value, .. } if ir.ret_type != CType::Void => {
                 visit::collect_reads(value, &mut read)
             }
-            Stmt::Call {
+            StmtKind::Call(Call {
                 through,
                 args,
                 outputs,
                 ..
-            } => {
+            }) => {
                 written.extend(outputs.iter().map(|output| output.dest.index));
                 written.extend(
                     stmt.call_clobbers().into_iter().filter(|register| {
@@ -366,57 +411,24 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
                     visit::collect_reads(value, &mut read);
                 }
             }
-            Stmt::Ret { .. }
-            | Stmt::BrifFlags { .. }
-            | Stmt::Br { .. }
-            | Stmt::Unsupported { .. }
-            | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. } => {}
+            StmtKind::Ret { .. }
+            | StmtKind::BrifFlags { .. }
+            | StmtKind::Br { .. }
+            | StmtKind::Unsupported { .. }
+            | StmtKind::Trap
+            | StmtKind::ExceptionReturn => {}
         }
     }
-    let exempt: &[u16] = match isa {
-        // x8 the indirect result address, x19-x28 callee-saved, x29 frame,
-        // x30 link, 31 stack, v0-v7, which carry floating-point arguments,
-        // and the low halves of the callee-saved v8-v15.
-        Isa::AArch64 => &[
-            8, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
-            40, 41, 42, 43, 44, 45, 46, 47, 48, 50, 52, 54, 56, 58, 60, 62,
-        ],
-        // rax, whose al counts a variadic call's vector arguments and whose
-        // other bits a partial write keeps; rbx, rsp, rbp, r12-r15, the fs and
-        // gs segment bases, and xmm0-xmm7, which carry floating-point arguments.
-        Isa::X86_64 => &[
-            0, 3, 4, 5, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
-            31, 32, 33,
-        ],
-        Isa::Arm32 => &[4, 5, 6, 7, 8, 9, 10, 11, 13, 14],
-        Isa::I386 => &[0, 3, 4, 5, 6, 7, 16, 17],
-        // s0-s11, ra, sp, gp and tp; fa0-fa7, which carry floating-point
-        // arguments, and the callee-saved fs0-fs11.
-        Isa::RiscV32 | Isa::RiscV64 => &[
-            15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 40, 41, 42, 43, 44, 45,
-            46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
-        ],
-        // s0-s7, gp, sp, fp and ra.
-        Isa::Mips32 | Isa::Mips64 => &[16, 17, 18, 19, 20, 21, 22, 23, 27, 28, 29, 30],
-        // r14-r31, sp, r2, r13, lr, the summary overflow bit, which every
-        // comparison copies, f1-f8, which carry floating-point arguments,
-        // the callee-saved f14-f31 and cr2-cr4.
-        Isa::PowerPc => &[
-            11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
-            35, 37, 38, 39, 40, 41, 42, 43, 44, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
-            63, 64, 65, 66, 67, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87,
-        ],
-        // The same, with f9-f13, which also carry arguments under ELF v2.
-        Isa::PowerPc64 => &[
-            11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
-            35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
-            58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87,
-        ],
-        // The stack pointer.
-        Isa::Wasm32 => &[32],
-        Isa::Unsupported => &[],
+    // What a caller leaves in a register the convention keeps, or passes a
+    // float or the address of a result in. On x86, a partial write keeps the
+    // other bits of rax, whose al also counts a variadic call's vectors.
+    let convention = ir.convention;
+    let exempt = |register: &u16| {
+        !convention.clobbered().contains(register)
+            || convention.float_arguments().contains(register)
+            || convention.indirect_result() == Some(*register)
+            || matches!(isa, Isa::X86_64 | Isa::I386) && *register == vlk::arch::RETURN
     };
-    read.retain(|register| !written.contains(register) && !exempt.contains(register));
+    read.retain(|register| !written.contains(register) && !exempt(register));
     read
 }

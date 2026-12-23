@@ -1,14 +1,23 @@
+use super::Body;
+
 fn fold(
     declarations: &mut String,
     body: &str,
     candidates: impl Iterator<Item = (String, String)>,
 ) -> String {
-    super::fold(declarations, body, candidates, super::Placement::Scoped)
+    let mut body = Body::parsed(body);
+    super::fold(
+        declarations,
+        &mut body,
+        candidates,
+        super::Placement::Scoped,
+    );
+    body.text()
 }
 
 #[test]
 fn unused_constant_assignments_keep_addresses_reads_and_effects() {
-    let mut body = String::from(
+    let mut body = Body::parsed(
         "    unused = 0x1000;\n    used = 1;\n    keep(&used);\n    effect = call();\n    read = 2;\n    return read;\n",
     );
     super::drop_unused_constants(
@@ -17,6 +26,7 @@ fn unused_constant_assignments_keep_addresses_reads_and_effects() {
             .into_iter()
             .map(str::to_owned),
     );
+    let body = body.text();
     assert!(!body.contains("unused"));
     assert!(body.contains("used = 1;"));
     assert!(body.contains("effect = call();"));
@@ -25,7 +35,7 @@ fn unused_constant_assignments_keep_addresses_reads_and_effects() {
 
 #[test]
 fn additional_return_values_keep_their_initialization() {
-    let mut body = "    extra = 0;\n    return 1; /* also returns extra */\n".to_owned();
+    let mut body = Body::parsed("    extra = 0;\n    return 1; /* also returns extra */\n");
     let original = body.clone();
     super::drop_unused_constants(&mut body, std::iter::once("extra".to_owned()));
     assert_eq!(body, original);

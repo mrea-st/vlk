@@ -503,7 +503,7 @@ impl Reader<'_> {
                 contains: contains.into_iter().collect(),
                 size,
                 alignment: None,
-                compatible_profiles: Vec::new(),
+                compatible_with: Vec::new(),
             },
             members,
         })
@@ -542,7 +542,7 @@ pub fn shapes() -> Vec<Definition> {
                 contains: Vec::new(),
                 size: fields.len() as u64 * 8,
                 alignment: None,
-                compatible_profiles: Vec::new(),
+                compatible_with: Vec::new(),
             }
         })
         .collect()

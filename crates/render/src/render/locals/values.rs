@@ -3,8 +3,7 @@ use rustc_hash::FxHashSet;
 use crate::render::expr::Ctx;
 use crate::render::structure::Node;
 use vlk_ir::ir::visit;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
-use vlk_types::types::CType;
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 
 pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>, ctx: &Ctx<'_>) -> bool {
     if ir.blocks.iter().any(vlk_ir::ir::cfg::opaque)
@@ -16,7 +15,7 @@ pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>, ctx: &Ctx<
             .chain(ir.members.iter().map(|member| &member.ty))
             .chain(ir.debug_locals.iter().map(|local| &local.ty))
             .chain(ctx.symbols.variable_types.values())
-            .any(|ty| matches!(ty, CType::Named(name) if name.split_whitespace().any(|word| word == "volatile")))
+            .any(|ty| ty.is_volatile())
     {
         return false;
     }
@@ -27,33 +26,16 @@ pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>, ctx: &Ctx<
 
 fn walk(nodes: &mut Vec<Node>, ctx: &Ctx<'_>, once: &FxHashSet<u16>) -> bool {
     let mut changed = false;
-    for node in nodes.iter_mut() {
-        match node {
-            Node::If { then, els, .. } => {
-                changed |= walk(then, ctx, once);
-                changed |= walk(els, ctx, once);
-            }
-            Node::While { prefix, body, .. } => {
-                changed |= walk(prefix, ctx, once);
-                changed |= walk(body, ctx, once);
-            }
-            Node::DoWhile { body, .. } | Node::Forever { body } => {
-                changed |= walk(body, ctx, once);
-            }
-            Node::Switch { arms, default, .. } => {
-                for (_, body) in arms {
-                    changed |= walk(body, ctx, once);
-                }
-                if let Some(body) = default {
-                    changed |= walk(body, ctx, once);
-                }
-            }
-            _ => {}
-        }
+    for body in nodes.iter_mut().flat_map(Node::bodies_mut) {
+        changed |= walk(body, ctx, once);
     }
     let mut index = 0;
     while index + 1 < nodes.len() {
-        let Node::Stmt(Stmt::Assign { dest, value, .. }) = &nodes[index] else {
+        let Node::Stmt(Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        }) = &nodes[index]
+        else {
             index += 1;
             continue;
         };
@@ -76,8 +58,8 @@ fn walk(nodes: &mut Vec<Node>, ctx: &Ctx<'_>, once: &FxHashSet<u16>) -> bool {
         // Call arguments identify cached output bindings and must stay unchanged.
         if !visit::statement_reads_register(consumer, dest.index)
             || !matches!(
-                consumer,
-                Stmt::Assign { .. } | Stmt::Store { .. } | Stmt::Ret { .. }
+                &consumer.kind,
+                StmtKind::Assign { .. } | StmtKind::Store { .. } | StmtKind::Ret { .. }
             )
         {
             index += 1;
@@ -89,7 +71,7 @@ fn walk(nodes: &mut Vec<Node>, ctx: &Ctx<'_>, once: &FxHashSet<u16>) -> bool {
         } else {
             (same_type_copy(dest.index, value, ctx)
                 || unsigned_register(dest.index, ctx) && unsigned_value(value, ctx))
-                && vlk_analysis::passes::read_once::substitute(&mut consumer, *dest, value)
+                && vlk_analysis::passes::copies::substitute(&mut consumer, *dest, value)
         };
         if !replaced
             || consumer
@@ -108,9 +90,9 @@ fn walk(nodes: &mut Vec<Node>, ctx: &Ctx<'_>, once: &FxHashSet<u16>) -> bool {
 }
 
 fn load_into_store(stmt: &mut Stmt, dest: RegRef, load: &Expr, ctx: &Ctx<'_>) -> bool {
-    let Stmt::Store {
+    let StmtKind::Store {
         addr, value, width, ..
-    } = stmt
+    } = &mut stmt.kind
     else {
         return false;
     };

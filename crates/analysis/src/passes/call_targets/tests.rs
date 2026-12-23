@@ -20,30 +20,24 @@ fn a_table_pointer_dead_after_its_call_moves_into_the_target() {
         width: 8,
         signed: false,
     };
-    let load = |offset| Stmt::Assign {
-        at: None,
-        dest: RegRef {
-            index: slot,
-            width: 64,
-        },
-        value: table_entry(offset),
+    let load = |offset| {
+        Stmt::assign(
+            RegRef {
+                index: slot,
+                width: 64,
+            },
+            table_entry(offset),
+        )
     };
-    let call = |args: Option<Vec<Expr>>| Stmt::Call {
+    let call = |args: Option<Vec<Expr>>| Stmt {
         at: None,
-        kind: CallKind::Invoke,
-        target: None,
-        through: Some(Expr::reg(slot, 64)),
-        convention: Convention::Aapcs64,
-        args,
-        floats_named: false,
-        outputs: Vec::new(),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+        kind: StmtKind::Call(Call {
+            through: Some(Expr::reg(slot, 64)),
+            args,
+            ..Call::new(CallKind::Invoke, Convention::Aapcs64)
+        }),
     };
-    let ret = |value| Stmt::Ret { at: None, value };
+    let ret = |value| Stmt::ret(value);
     // The slot register is loaded again for a second call, and the last
     // value is returned, so only the first load moves.
     let mut ir = FunctionIr::single_block(
@@ -60,12 +54,54 @@ fn a_table_pointer_dead_after_its_call_moves_into_the_target() {
     let stmts = &ir.blocks[0].stmts;
     assert_eq!(stmts.len(), 4, "{stmts:?}");
     assert!(
-        matches!(&stmts[0], Stmt::Call { through: Some(through), .. }
+        matches!(&stmts[0].kind, StmtKind::Call(Call { through: Some(through), .. })
         if *through == table_entry(8))
     );
-    assert!(matches!(&stmts[1], Stmt::Assign { .. }));
+    assert!(matches!(&stmts[1].kind, StmtKind::Assign { .. }));
     assert!(
-        matches!(&stmts[2], Stmt::Call { through: Some(through), .. }
+        matches!(&stmts[2].kind, StmtKind::Call(Call { through: Some(through), .. })
         if *through == Expr::reg(slot, 64))
+    );
+}
+
+#[test]
+fn a_table_pointer_of_32_bits_moves_into_the_target() {
+    use vlk_ir::ir::{RegRef, VARIABLE_BASE};
+    use vlk_types::types::{CallKind, Convention};
+
+    let load = |addr| Expr::Load {
+        addr: Box::new(addr),
+        width: 4,
+        signed: false,
+    };
+    let object = || Expr::reg(VARIABLE_BASE + 1, 32);
+    let method = |table| load(Expr::bin(BinOp::Add, table, Expr::Const(8)));
+    let mut ir = FunctionIr::single_block(
+        vlk_base::target::Isa::I386,
+        vec![
+            Stmt::assign(
+                RegRef {
+                    index: VARIABLE_BASE,
+                    width: 32,
+                },
+                load(object()),
+            ),
+            Stmt {
+                at: None,
+                kind: StmtKind::Call(Call {
+                    through: Some(method(Expr::reg(VARIABLE_BASE, 32))),
+                    args: Some(vec![object()]),
+                    ..Call::new(CallKind::Invoke, Convention::Cdecl)
+                }),
+            },
+            Stmt::ret(Expr::Const(0)),
+        ],
+    );
+    inline_target_loads(&mut ir, |_, _| false);
+    let stmts = &ir.blocks[0].stmts;
+    assert!(
+        matches!(&stmts[0].kind, StmtKind::Call(Call { through: Some(through), .. })
+        if *through == method(load(object()))),
+        "{stmts:?}"
     );
 }

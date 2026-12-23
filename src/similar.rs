@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::deadline::passed;
 use crate::error::{Error, Result};
-use crate::ir::{Expr, FunctionIr, Stmt};
+use crate::ir::{Expr, FunctionIr, StmtKind};
 use crate::loader::Function;
 use crate::service::Binary;
 use crate::xrefs::Kind;
@@ -71,10 +71,7 @@ impl Index {
     pub(crate) fn build(binary: &mut Binary, deadline: Option<Instant>) -> Result<Self> {
         let mut calls = BTreeMap::<u64, Bag>::new();
         let mut strings = BTreeMap::<u64, Bag>::new();
-        let navigation = match binary.navigation(deadline) {
-            Ok(index) => index,
-            Err(error) => return Err(error),
-        };
+        let navigation = binary.navigation(deadline)?;
         let mut failures = navigation.failures.clone();
         for reference in &navigation.xrefs {
             if matches!(
@@ -102,9 +99,7 @@ impl Index {
             if !binary.image().has_code(function.addr) {
                 continue;
             }
-            if let Err(error) = passed(deadline) {
-                return Err(error);
-            }
+            passed(deadline)?;
             let analysis = match binary.analysis(function.addr, deadline) {
                 Ok(analysis) => analysis,
                 Err(Error::TimedOut) => return Err(Error::TimedOut),
@@ -127,9 +122,7 @@ impl Index {
             });
             entries.insert(function.addr, (function, features));
         }
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         failures.sort_by(|a, b| (a.function, &a.error).cmp(&(b.function, &b.error)));
         failures.dedup_by(|a, b| a.function == b.function && a.error == b.error);
         Ok(Self { entries, failures })
@@ -155,9 +148,7 @@ impl Index {
         let mut ranked = Vec::new();
         if limit != 0 {
             for (address, (_, candidate)) in &self.entries {
-                if let Err(error) = passed(deadline) {
-                    return Err(error);
-                }
+                passed(deadline)?;
                 if exclude == Some(*address) {
                     continue;
                 }
@@ -194,9 +185,7 @@ impl Index {
                 evidence,
             });
         }
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         Ok(Report {
             matches,
             failures: self.failures.clone(),
@@ -252,18 +241,18 @@ impl Features {
                 format!("degree:{},{}", incoming[at], successors[at].len()),
             );
             for statement in &block.stmts {
-                let operation = match statement {
-                    Stmt::Assign { .. } => "assign",
-                    Stmt::Store { .. } => "store",
-                    Stmt::Brif { .. } | Stmt::BrifFlags { .. } => "condition",
-                    Stmt::Br { .. } | Stmt::BrIndirect { .. } => "branch",
-                    Stmt::Switch { .. } => "switch",
-                    Stmt::Call { .. } => "call",
-                    Stmt::Ret { .. } => "return",
-                    Stmt::Trap { .. } => "trap",
-                    Stmt::ExceptionReturn { .. } => "eret",
-                    Stmt::Machine { .. } => "machine",
-                    Stmt::Unsupported { .. } => "unsupported",
+                let operation = match &statement.kind {
+                    StmtKind::Assign { .. } => "assign",
+                    StmtKind::Store { .. } => "store",
+                    StmtKind::Brif { .. } | StmtKind::BrifFlags { .. } => "condition",
+                    StmtKind::Br { .. } | StmtKind::BrIndirect { .. } => "branch",
+                    StmtKind::Switch { .. } => "switch",
+                    StmtKind::Call(_) => "call",
+                    StmtKind::Ret { .. } => "return",
+                    StmtKind::Trap => "trap",
+                    StmtKind::ExceptionReturn => "eret",
+                    StmtKind::Machine { .. } => "machine",
+                    StmtKind::Unsupported { .. } => "unsupported",
                 };
                 increment(&mut bags[4], operation.to_owned());
                 for operand in statement.operands() {
@@ -319,27 +308,19 @@ pub fn search(
     deadline: Option<Instant>,
 ) -> Result<Report> {
     let addr = source.image().code_address(addr);
-    if let Err(error) = source.analysis(addr, deadline) {
-        return Err(error);
-    }
-    let index = match source.similarity_index(deadline) {
-        Ok(index) => index,
-        Err(error) => return Err(error),
-    };
+    source.analysis(addr, deadline)?;
+    let index = source.similarity_index(deadline)?;
     let Some(features) = index.features(addr) else {
         return Err(Error::NoFunctionAt(addr));
     };
-    let index = match destination.similarity_index(deadline) {
-        Ok(index) => index,
-        Err(error) => return Err(error),
-    };
+    let index = destination.similarity_index(deadline)?;
     index.search(&features, None, limit, deadline)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::Block;
+    use crate::ir::{Block, Stmt};
     use crate::target::Isa;
 
     #[test]
@@ -361,17 +342,11 @@ mod tests {
         ir.blocks = vec![
             Block {
                 start: 100,
-                stmts: vec![Stmt::Br {
-                    target: Some(200),
-                    at: None,
-                }],
+                stmts: vec![Stmt::branch(200)],
             },
             Block {
                 start: 200,
-                stmts: vec![Stmt::Br {
-                    target: Some(100),
-                    at: None,
-                }],
+                stmts: vec![Stmt::branch(100)],
             },
         ];
         let original = Features::from_ir(&ir);
@@ -379,17 +354,11 @@ mod tests {
         ir.blocks = vec![
             Block {
                 start: 300,
-                stmts: vec![Stmt::Br {
-                    target: Some(400),
-                    at: None,
-                }],
+                stmts: vec![Stmt::branch(400)],
             },
             Block {
                 start: 400,
-                stmts: vec![Stmt::Br {
-                    target: Some(300),
-                    at: None,
-                }],
+                stmts: vec![Stmt::branch(300)],
             },
         ];
         assert_eq!(original.bags, Features::from_ir(&ir).bags);

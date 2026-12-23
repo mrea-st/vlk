@@ -2,9 +2,6 @@ use super::*;
 
 #[test]
 fn printed_x64_inputs_exclude_dead_reads_and_unused_call_positions() {
-    let scratch = scratch_dir("x64-inputs");
-    let assembly = scratch.join("inputs.s");
-    let object = scratch.join("inputs.o");
     let mut source = String::from(".text\n");
     for (name, body) in [
         ("last_input", "movl $0, %edx\nmovq %r8, %rax\nret"),
@@ -48,16 +45,7 @@ fn printed_x64_inputs_exclude_dead_reads_and_unused_call_positions() {
         )
         .unwrap();
     }
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=x86_64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
-        &source,
-    );
-    let mut binary = Binary::open(&object).unwrap();
+    let mut binary = common::compiler::assembled("x64-inputs", "x86_64-unknown-linux-gnu", &source);
     let last = binary.find("last_input").unwrap().addr;
     let partial = binary.find("partial_input").unwrap().addr;
     let symbols = vlk::render::Symbols {
@@ -107,15 +95,7 @@ fn printed_x64_inputs_exclude_dead_reads_and_unused_call_positions() {
         text.push_str(&code);
     }
     text.push_str("int main(void) { if (sets_inputs() != 8 || dead_inputs() != 7 || overwritten_inputs() != 19) return 1; for (uint64_t x = 0; x < 65536; ++x) { if (calls_partial(x) != (((x & ~UINT64_C(255)) | 7) + 256)) return 2; if ((uint32_t)inline_probe(x, UINT32_MAX) != (uint32_t)(x + UINT32_MAX)) return 3; uint16_t word = x; if (partial_word_address(&word) != (uint16_t)(word + 1)) return 4; } void *p = mmap((void *)UINT64_C(0x400000000), 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0); if (p == MAP_FAILED) return 5; volatile unsigned enter = 1; if (absolute_word_loop(enter) != 111) return 8; for (unsigned i = 0; i < 6; ++i) if (((uint16_t *)p)[i] != 6) return 6; for (unsigned i = 0; i < 4; ++i) absolute_stride(i); for (unsigned i = 0; i < 4; ++i) if (*(uint32_t *)((uint8_t *)p + i * 112) != 1) return 7; munmap(p, 4096); return 0; }\n");
-    let program = Program {
-        text,
-        ranges: Vec::new(),
-    };
-    for level in LEVELS {
-        let executable = build(&program, &scratch, level, &[]);
-        assert_eq!(run(&executable, ""), "", "{}", program.text);
-    }
-    std::fs::remove_dir_all(scratch).ok();
+    common::compiler::run_c("x64-inputs", &text);
 }
 
 #[test]
@@ -127,34 +107,26 @@ fn printed_nonzero_absolute_offsets_remain_integer_counters() {
         vec![],
         CType::U32,
         vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef { index, width: 64 },
-                value: Expr::Const(16),
-                at: None,
-            },
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(vlk::ir::RegRef { index, width: 64 }, Expr::Const(16)),
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: result,
                     width: 32,
                 },
-                value: Expr::Const(0),
-                at: None,
-            },
-            Stmt::Br {
-                target: Some(16),
-                at: None,
-            },
+                Expr::Const(0),
+            ),
+            Stmt::branch(16),
         ],
     );
     ir.blocks.push(Block {
         start: 16,
         stmts: vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: result,
                     width: 32,
                 },
-                value: Expr::bin(
+                Expr::bin(
                     BinOp::Xor,
                     Expr::reg(result, 32),
                     Expr::Load {
@@ -167,28 +139,25 @@ fn printed_nonzero_absolute_offsets_remain_integer_counters() {
                         signed: false,
                     },
                 ),
+            ),
+            Stmt::assign(
+                vlk::ir::RegRef { index, width: 64 },
+                Expr::bin(BinOp::Sub, Expr::reg(index, 64), Expr::Const(4)),
+            ),
+            Stmt {
                 at: None,
-            },
-            Stmt::Assign {
-                dest: vlk::ir::RegRef { index, width: 64 },
-                value: Expr::bin(BinOp::Sub, Expr::reg(index, 64), Expr::Const(4)),
-                at: None,
-            },
-            Stmt::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(index, 64),
-                rhs: Expr::Const((-8i64) as u64),
-                target: 16,
-                at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Ne,
+                    lhs: Expr::reg(index, 64),
+                    rhs: Expr::Const((-8i64) as u64),
+                    target: 16,
+                },
             },
         ],
     });
     ir.blocks.push(Block {
         start: 32,
-        stmts: vec![Stmt::Ret {
-            value: Expr::reg(result, 32),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::reg(result, 32))],
     });
     let candidate = printed_candidate(ir, vec![vec![]]);
     assert!(
@@ -204,19 +173,11 @@ fn printed_nonzero_absolute_offsets_remain_integer_counters() {
 
 #[test]
 fn printed_inputs_keep_wide_reads_before_narrow_register_reuse() {
-    let scratch = scratch_dir("wide-input-reuse");
-    let assembly = scratch.join("reuse.s");
-    let object = scratch.join("reuse.o");
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=x86_64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
+    let mut binary = common::compiler::assembled(
+        "wide-input-reuse",
+        "x86_64-unknown-linux-gnu",
         ".text\n.globl input_reuse\n.type input_reuse,@function\ninput_reuse:\nmovq %rdi, -8(%rsp)\nmovl $1, %edi\nmovq -8(%rsp), %rax\naddq %rdi, %rax\nret\n.size input_reuse, .-input_reuse\n",
     );
-    let mut binary = Binary::open(&object).unwrap();
     let address = binary.find("input_reuse").unwrap().addr;
     let analysis = binary.analysis(address, None).unwrap();
     assert!(!analysis.ir.params[0].ty.is_32_bit_int());
@@ -226,24 +187,15 @@ fn printed_inputs_keep_wide_reads_before_narrow_register_reuse() {
         "",
         "uint64_t values[] = {0, 0xfffffff8, UINT64_C(0x100000008), UINT64_MAX}; for (unsigned i = 0; i < 4; ++i) if ((uint64_t)input_reuse(values[i]) != values[i] + 1) return 1;",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
 fn printed_short_arrays_include_four_byte_initializers() {
-    let scratch = scratch_dir("short-array-initializers");
-    let assembly = scratch.join("array.s");
-    let object = scratch.join("array.o");
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=x86_64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
+    let mut binary = common::compiler::assembled(
+        "short-array-initializers",
+        "x86_64-unknown-linux-gnu",
         ".text\n.globl short_array\n.type short_array,@function\nshort_array:\npushq %rbp\nmovq %rsp, %rbp\nsubq $32, %rsp\nmovabsq $0x0004000400040004, %rax\nmovq %rax, -16(%rbp)\nmovl $0x00040004, -8(%rbp)\nmovw $4, -4(%rbp)\nmovswl -16(%rbp,%rdi,2), %eax\nleave\nret\n.size short_array, .-short_array\n",
     );
-    let mut binary = Binary::open(&object).unwrap();
     let address = binary.find("short_array").unwrap().addr;
     let code = binary.decompile(address, None, None).unwrap();
     syntax::run_printed(
@@ -251,5 +203,4 @@ fn printed_short_arrays_include_four_byte_initializers() {
         "",
         "for (unsigned i = 0; i < 7; ++i) if (short_array(i) != 4) return 1;",
     );
-    std::fs::remove_dir_all(scratch).ok();
 }

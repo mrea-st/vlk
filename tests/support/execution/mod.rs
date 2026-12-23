@@ -1,6 +1,7 @@
 //! Compiles printed C and runs it against the IR interpreter.
 
 pub mod cache;
+pub mod calls;
 pub mod oracle;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,14 +14,16 @@ use serde::{Deserialize, Serialize};
 
 use vlk::eval::trials;
 use vlk::eval::{self, Outcome};
-use vlk::ir::{BinOp, Expr, FunctionIr, Operation, Stmt};
+use vlk::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk::render::{SegmentBase, SegmentBaseRead};
 use vlk::service::Binary;
 use vlk::target::Isa;
 use vlk::types::{
-    AbiLocation, AbiPiece, AbiProfile, CType, Convention, DeclaredSignature, Passing,
-    RegisterClass, SignatureAbi, ValueAbi,
+    AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, Precision, RegisterClass,
+    SignatureAbi, ValueAbi,
 };
+
+use calls::Called;
 
 use crate::common;
 
@@ -33,7 +36,7 @@ pub fn compiler() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("clang"))
 }
-pub const FLAGS: [&str; 3] = ["-fwrapv", "-fno-strict-aliasing", "-w"];
+pub const FLAGS: [&str; 4] = ["-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", "-w"];
 
 /// What compiling a target's code on the host needs beyond `FLAGS`: a 32-bit
 /// target's structures keep its 4-byte pointers through the qualifier that
@@ -149,11 +152,41 @@ typedef int32_t i32;
 typedef int64_t i64;
 typedef uintptr_t usize;
 typedef intptr_t isize;
+static uint64_t vlk_seed, vlk_ordinal;
+static char vlk_notes[1 << 17];
+static size_t vlk_noted;
+static uint64_t vlk_hash(uint64_t seed, uint64_t key) {
+    uint64_t value = seed ^ (key * 0x9e3779b97f4a7c15ULL);
+    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
+    return value ^ (value >> 31);
+}
+static float vlk_f32(uint64_t bits) {
+    float value;
+    __builtin_memcpy(&value, &bits, sizeof value);
+    return value;
+}
+static double vlk_f64(uint64_t bits) {
+    double value;
+    __builtin_memcpy(&value, &bits, sizeof value);
+    return value;
+}
+static uint64_t vlk_f32_bits(float value) {
+    uint64_t bits = 0;
+    __builtin_memcpy(&bits, &value, sizeof value);
+    return bits;
+}
+static uint64_t vlk_f64_bits(double value) {
+    uint64_t bits;
+    __builtin_memcpy(&bits, &value, sizeof value);
+    return bits;
+}
 "#;
 
 /// Reads `c|r <function> <count> <arguments in hex>...` lines: `c` prints the arguments
 /// as the parameters' types hold them, extended to 64 bits; `r` calls the function and
-/// prints its result, a trap, another signal, or a timeout.
+/// prints its result and the calls it makes, a trap, another signal, or a timeout. `r`
+/// also takes the trial's seed.
 pub const DRIVER: &str = r#"
 static sigjmp_buf vlk_jump;
 static void vlk_signal(int sig) { siglongjmp(vlk_jump, sig); }
@@ -172,6 +205,9 @@ int main(void) {
     int k, n;
     while (scanf(" %c %d %d", &mode, &k, &n) == 3) {
         uint64_t a[16] = {0}, c[16] = {0};
+        if (mode == 'r') {
+            scanf("%" SCNx64, &vlk_seed);
+        }
         for (int i = 0; i < n && i < 16; i++) {
             scanf("%" SCNx64, &a[i]);
         }
@@ -183,12 +219,15 @@ int main(void) {
             printf("\n");
             continue;
         }
+        vlk_ordinal = 0;
+        vlk_noted = 0;
+        vlk_notes[0] = 0;
         int sig = sigsetjmp(vlk_jump, 1);
         if (sig == 0) {
             vlk_timer(200000);
             uint64_t r = vlk_call(k, a);
             vlk_timer(0);
-            printf("v %" PRIx64 "\n", r);
+            printf("v %" PRIx64 "%s\n", r, vlk_notes);
         } else {
             vlk_timer(0);
             if (sig == SIGILL || sig == SIGTRAP) {
@@ -205,24 +244,17 @@ int main(void) {
 }
 "#;
 
-/// `r` also takes the trial's seed. The region, and any page the code faults on, holds
+/// The region, and any page the code faults on, holds
 /// the bytes the interpreter's memory holds for the seed; a run also prints a checksum of
 /// the region.
 pub const MEMORY_DRIVER: &str = r#"
 #include <sys/mman.h>
 #include <unistd.h>
 static sigjmp_buf vlk_jump;
-static uint64_t vlk_seed;
 static volatile int vlk_unreachable;
 static uintptr_t vlk_pages[4096];
 static int vlk_page_count;
 static long vlk_page_size;
-static uint64_t vlk_hash(uint64_t seed, uint64_t key) {
-    uint64_t value = seed ^ (key * 0x9e3779b97f4a7c15ULL);
-    value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
-    return value ^ (value >> 31);
-}
 static void vlk_fill(uintptr_t start, uint64_t size) {
     for (uint64_t i = 0; i < size; i++) {
         ((volatile uint8_t *)start)[i] = (uint8_t)vlk_hash(vlk_seed, start + i);
@@ -300,6 +332,9 @@ int main(void) {
         }
         vlk_fill(REGION_START, REGION_BYTES);
         vlk_unreachable = 0;
+        vlk_ordinal = 0;
+        vlk_noted = 0;
+        vlk_notes[0] = 0;
         int sig = sigsetjmp(vlk_jump, 1);
         if (sig == 0) {
             vlk_prepare(k, vlk_seed);
@@ -310,7 +345,7 @@ int main(void) {
             for (uint64_t i = 0; i < REGION_BYTES; i++) {
                 sum = (sum ^ ((volatile uint8_t *)REGION_START)[i]) * 0x100000001b3ULL;
             }
-            printf("v %" PRIx64 " %" PRIx64 "\n", r, sum);
+            printf("v %" PRIx64 " %" PRIx64 "%s\n", r, sum, vlk_notes);
         } else {
             vlk_timer(0);
             if (vlk_unreachable) {
@@ -376,11 +411,7 @@ pub fn assert_comparison_runs(result: &Findings, count: usize, runs: usize) {
 /// must compile and behave the same. How many qualified, compiled and ran,
 /// and why the others were left out, goes to the report `name`.
 pub fn compare(mode: Mode, name: &str, floor: usize) {
-    if Command::new(compiler()).arg("--version").output().is_err() {
-        eprintln!(
-            "skipping: no `{}` to compile the pseudo-C with",
-            compiler().display()
-        );
+    if !common::tool_available(compiler(), name) {
         return;
     }
     let started = std::time::Instant::now();
@@ -481,6 +512,8 @@ pub struct Candidate {
     pub void: bool,
     /// Which of the values it returns in a structure is compared.
     pub member: usize,
+    /// The functions it calls, by the name the printed code gives each.
+    pub callees: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -614,7 +647,11 @@ pub fn function_candidates(
     function: &vlk::loader::Function,
     mode: Mode,
 ) -> Result<Vec<Candidate>, &'static str> {
-    if calls(binary.program(), function) {
+    // The comparison with the lifted code runs the calls of the others.
+    if calls(binary.program(), function)
+        && vlk::arch::pointer_bytes(binary.image().isa) == 8
+        && binary.image().byte_order() == Some(object::Endianness::Little)
+    {
         return Err("calls");
     }
     let analysis = binary
@@ -629,6 +666,7 @@ pub fn function_candidates(
         return Err("requires segment state");
     }
     let code = rendered.code;
+    let callees = calls::callees(binary, &ir, &code)?;
     // Register inputs outside the signature have no defined C value.
     // Inspect the IR so the exclusion does not depend on local names.
     let foreign = |index: u16| {
@@ -638,12 +676,12 @@ pub fn function_candidates(
             && machine_register(&vlk::ir::reg_name(ir.isa, index, 64))
     };
     if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        match stmt {
-            Stmt::Ret { .. } if ir.ret_type == CType::Void => false,
+        match &stmt.kind {
+            StmtKind::Ret { .. } if ir.ret_type == CType::Void => false,
             // A further result word left as it came in prints as
             // undefined: a run returning it returns another value with
             // another seed and is left out alone.
-            Stmt::Ret {
+            StmtKind::Ret {
                 value:
                     Expr::Apply {
                         op: Operation::Results,
@@ -652,7 +690,7 @@ pub fn function_candidates(
                 ..
             } => args.first().is_some_and(|first| {
                 let mut reads = rustc_hash::FxHashSet::default();
-                vlk::ir::visit::expr_reads(first, &mut reads);
+                vlk::ir::visit::collect_reads(first, &mut reads);
                 reads.into_iter().any(foreign)
             }),
             _ => vlk::ir::visit::statement_reads(stmt)
@@ -670,6 +708,9 @@ pub fn function_candidates(
                 .iter()
                 .enumerate()
                 .map(|(position, param)| {
+                    if let Some(precision) = param.ty.precision() {
+                        return float_input(precision, trial, position as u64);
+                    }
                     // A pointer points into the region, each its own part.
                     if param.ty.is_pointer() {
                         return region_start(image.isa) + 0x2000 + 0x2000 * (position as u64 % 6);
@@ -739,6 +780,7 @@ pub fn function_candidates(
         ir,
         code,
         inputs,
+        callees,
     }];
     // Each further value a structure of results holds compares as
     // the value the function returns.
@@ -748,7 +790,7 @@ pub fn function_candidates(
         let mut ir = first.ir.clone();
         let mut held = true;
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let Stmt::Ret { value, .. } = stmt {
+            if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 match value {
                     Expr::Apply {
                         op: Operation::Results,
@@ -772,10 +814,20 @@ pub fn function_candidates(
             inputs: first.inputs.clone(),
             void: false,
             member,
+            callees: first.callees.clone(),
         });
     }
     candidates.extend(further);
     Ok(candidates)
+}
+
+/// The bits of a float argument for one trial.
+fn float_input(precision: Precision, trial: u64, position: u64) -> u64 {
+    let pick = oracle::FLOATS[eval::hash(trial, position) as usize % oracle::FLOATS.len()];
+    match precision {
+        Precision::Single => u64::from((pick as f32).to_bits()),
+        Precision::Double => pick.to_bits(),
+    }
 }
 
 /// Whether the function's code calls another function, which analysis
@@ -789,10 +841,10 @@ pub fn calls(program: &vlk::program::Program, function: &vlk::loader::Function) 
     blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| match stmt {
-            Stmt::Call { target, .. } => !target.is_some_and(|target| {
+        .any(|stmt| match &stmt.kind {
+            StmtKind::Call(Call { target, .. }) => !target.is_some_and(|target| {
                 program
-                    .image
+                    .image()
                     .functions
                     .get(&target)
                     .and_then(|callee| callee.name.as_deref())
@@ -818,7 +870,11 @@ pub fn returned_members(code: &str) -> usize {
 
 pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(), &'static str> {
     let memory = mode == Mode::Memory;
-    let value = |ty: &CType| integer(ty) || (memory && ty.is_pointer());
+    let value = |ty: &CType| {
+        integer(ty)
+            || matches!(ty.to_string().as_str(), "float" | "double")
+            || (memory && ty.is_pointer())
+    };
     if let Some(ret) = std::iter::once(&ir.ret_type)
         .chain(ir.declared_signature.iter().map(|signature| &signature.ret))
         .find(|ty| !value(ty) && !(memory && **ty == CType::Void))
@@ -826,7 +882,7 @@ pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(),
         return Err(if *ret == CType::Void {
             "returns nothing"
         } else {
-            "returns no integer"
+            "returns neither an integer nor a float"
         });
     }
     // The printed code runs on this host, which reads the bytes of a value
@@ -848,7 +904,7 @@ pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(),
         )
         .all(value)
     {
-        return Err("takes an argument that is no integer");
+        return Err("takes an argument that is neither an integer nor a float");
     }
     if ir.params.len() > 16 {
         return Err("takes more than 16 arguments");
@@ -857,36 +913,36 @@ pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(),
         return Err("refers to data");
     }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Store { .. } if !memory => return Err("accesses memory"),
+        match &stmt.kind {
+            StmtKind::Store { .. } if !memory => return Err("accesses memory"),
             // The host's addresses do not fit the four bytes such a store
             // writes, so the printed code cannot keep one there.
-            Stmt::Store {
+            StmtKind::Store {
                 value, width: 4, ..
             } if vlk::arch::pointer_bytes(ir.isa) == 4 && frame_address(ir, value) => {
                 return Err("keeps the address of a local in memory");
             }
-            Stmt::Store { .. } => {}
-            Stmt::Call { .. } => return Err("calls"),
-            Stmt::BrIndirect { .. } => return Err("jumps indirectly"),
-            Stmt::Machine {
+            StmtKind::Store { .. } => {}
+            StmtKind::BrIndirect { .. } => return Err("jumps indirectly"),
+            StmtKind::Machine {
                 instruction: vlk::ir::MachineInstruction::Atomic { .. },
                 ..
             } if !memory => return Err("accesses memory"),
-            Stmt::Machine {
+            StmtKind::Machine {
                 instruction: vlk::ir::MachineInstruction::Atomic { .. },
                 ..
             } => {}
-            Stmt::Machine { .. } => return Err("requires an external machine-state source"),
-            Stmt::Unsupported { .. } => return Err("has an unsupported instruction"),
-            Stmt::BrifFlags { .. } => return Err("branches on flags"),
-            Stmt::Assign { .. }
-            | Stmt::Brif { .. }
-            | Stmt::Br { .. }
-            | Stmt::Switch { .. }
-            | Stmt::Ret { .. }
-            | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. } => {}
+            StmtKind::Machine { .. } => return Err("requires an external machine-state source"),
+            StmtKind::Unsupported { .. } => return Err("has an unsupported instruction"),
+            StmtKind::BrifFlags { .. } => return Err("branches on flags"),
+            StmtKind::Assign { .. }
+            | StmtKind::Call(_)
+            | StmtKind::Brif { .. }
+            | StmtKind::Br { .. }
+            | StmtKind::Switch { .. }
+            | StmtKind::Ret { .. }
+            | StmtKind::Trap
+            | StmtKind::ExceptionReturn => {}
         }
         for operand in stmt.operands() {
             if let Err(reason) = pure(operand, memory) {
@@ -924,10 +980,10 @@ pub fn touches_memory(stmt: &Stmt) -> bool {
             Expr::Apply { args, .. } => args.iter().any(loads),
         }
     }
-    matches!(stmt, Stmt::Store { .. })
+    matches!(&stmt.kind, StmtKind::Store { .. })
         || matches!(
-            stmt,
-            Stmt::Machine {
+            &stmt.kind,
+            StmtKind::Machine {
                 instruction: vlk::ir::MachineInstruction::Atomic { .. },
                 ..
             }
@@ -953,14 +1009,13 @@ pub fn pure(expr: &Expr, memory: bool) -> Result<(), &'static str> {
             .and(pure(then, memory))
             .and(pure(els, memory)),
         Expr::Apply { op, args } => match op {
-            Operation::CountLeadingZeros(_)
-            | Operation::CountTrailingZeros(_)
-            | Operation::PopCount(_)
-            | Operation::ReverseBits(_)
-            | Operation::WideDivide { .. }
-            // The values of a return; the first is what the run compares.
-            | Operation::Results => args.iter().try_for_each(|arg| pure(arg, memory)),
-            _ => Err("computes on floats or vectors"),
+            Operation::LongDouble(_)
+            | Operation::ExtendSignificand(_)
+            | Operation::ExtendTop(_)
+            | Operation::RoundExtended(_)
+            | Operation::Extended(_) => Err("computes on 80-bit floats"),
+            Operation::VaList => Err("reads further arguments"),
+            _ => args.iter().try_for_each(|arg| pure(arg, memory)),
         },
     }
 }
@@ -992,9 +1047,9 @@ pub struct Findings {
 
 #[derive(Clone, PartialEq)]
 pub enum ExecutionOutcome {
-    /// The result, and the region's checksum after the run in the memory
-    /// pass.
-    Value(u64, Option<u64>),
+    /// The result, the region's checksum after the run in the memory pass,
+    /// and the calls.
+    Value(u64, Option<u64>, Vec<Called>),
     Other(String),
 }
 
@@ -1008,6 +1063,7 @@ pub enum ExpectedOutcome {
 pub struct Interpretation {
     pub outcome: ExpectedOutcome,
     pub checksum: Option<u64>,
+    pub calls: Vec<Called>,
 }
 
 pub struct Expected {
@@ -1016,6 +1072,7 @@ pub struct Expected {
     pub arguments: Vec<u64>,
     pub outcome: ExpectedOutcome,
     pub checksum: Option<u64>,
+    pub calls: Vec<Called>,
 }
 
 /// Compiles each group at both optimization levels and compares every run.
@@ -1219,6 +1276,7 @@ pub fn check_batch(
                     trial: trial as u64,
                     arguments,
                     checksum: interpreted.checksum,
+                    calls: interpreted.calls,
                     outcome: interpreted.outcome,
                 }),
                 Err(reason) => *result.skipped.entry(reason).or_default() += 1,
@@ -1230,13 +1288,14 @@ pub fn check_batch(
     let execution_started = std::time::Instant::now();
     let mut requests = String::new();
     for run in &expected {
-        let seed = (mode == Mode::Memory).then_some(run.trial);
-        requests.push_str(&request_run(run.function, seed, &run.arguments));
+        requests.push_str(&request_run(run.function, run.trial, &run.arguments));
     }
     let expectations: Vec<_> = expected
         .iter()
         .map(|run| match &run.outcome {
-            ExpectedOutcome::Return { value } => format!("value {value:x} {:?}", run.checksum),
+            ExpectedOutcome::Return { value } => {
+                format!("value {value:x} {:?} {:?}", run.checksum, run.calls)
+            }
             ExpectedOutcome::Trap => "trap".to_owned(),
         })
         .collect();
@@ -1301,12 +1360,11 @@ pub fn check_batch(
             .iter()
             .map(|(level, ran)| format!("{} at {level}", describe(ran, mask(candidate))))
             .collect();
-        let wanted = match (&run.outcome, run.checksum) {
-            (ExpectedOutcome::Return { value }, None) => format!("0x{:x}", value & mask(candidate)),
-            (ExpectedOutcome::Return { value }, Some(sum)) => {
-                format!("0x{:x} and memory {sum:x}", value & mask(candidate))
+        let wanted = match run.outcome {
+            ExpectedOutcome::Return { value } => {
+                describe_value(value & mask(candidate), run.checksum, &run.calls)
             }
-            _ => "a trap".to_owned(),
+            ExpectedOutcome::Trap => "a trap".to_owned(),
         };
         result.lines.push(format!(
             "{}: trial {} ({}): pseudo-C gives {}, IR gives {wanted} ({})",
@@ -1344,14 +1402,14 @@ pub fn project_result(
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         used.extend(vlk::ir::visit::statement_reads(stmt));
         used.extend(stmt.call_clobbers());
-        match stmt {
-            Stmt::Assign { dest, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, .. } => {
                 used.insert(dest.index);
             }
-            Stmt::Call { outputs, .. } => {
+            StmtKind::Call(Call { outputs, .. }) => {
                 used.extend(outputs.iter().map(|output| output.dest.index));
             }
-            Stmt::Unsupported { .. } => return Err("cannot project an unsupported statement"),
+            StmtKind::Unsupported { .. } => return Err("cannot project an unsupported statement"),
             _ => {}
         }
     }
@@ -1370,7 +1428,7 @@ pub fn project_result(
     for block in &mut projected.blocks {
         let mut statements = Vec::new();
         for stmt in std::mem::take(&mut block.stmts) {
-            let Stmt::Ret { value, .. } = stmt else {
+            let StmtKind::Ret { value } = stmt.kind else {
                 statements.push(stmt);
                 continue;
             };
@@ -1387,24 +1445,20 @@ pub fn project_result(
             }
             // Keep every operand evaluation, including faults in another piece.
             for (index, value) in values.into_iter().enumerate() {
-                statements.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                statements.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: temporaries[index],
                         width: 64,
                     },
                     value,
-                    at: None,
-                });
+                ));
             }
             let value = Expr::reg(temporaries[selected], 64);
-            statements.push(Stmt::Ret {
-                value: if bytes == 8 {
-                    value
-                } else {
-                    Expr::bin(BinOp::And, value, Expr::Const((1u64 << (8 * bytes)) - 1))
-                },
-                at: None,
-            });
+            statements.push(Stmt::ret(if bytes == 8 {
+                value
+            } else {
+                Expr::bin(BinOp::And, value, Expr::Const((1u64 << (8 * bytes)) - 1))
+            }));
             returns += 1;
         }
         block.stmts = statements;
@@ -1451,10 +1505,10 @@ pub fn aggregate_candidates(
         value.validate().expect("a valid object ABI");
     }
     for ((_, ty), value) in signature.params.iter().zip(&abi.arguments) {
-        assert_aggregate_definition(&ir, ty, value, abi.profile);
+        assert_aggregate_definition(&ir, ty, value, abi.convention);
     }
     if let Some(result) = &abi.result {
-        assert_aggregate_definition(&ir, &signature.ret, result, abi.profile);
+        assert_aggregate_definition(&ir, &signature.ret, result, abi.convention);
     }
     let result = abi.result.as_ref().expect("an observable returned object");
     let direct = match &result.passing {
@@ -1501,7 +1555,7 @@ pub fn aggregate_candidates(
             .iter()
             .flat_map(|block| &block.stmts)
             .find_map(|stmt| {
-                let Stmt::Ret { value, .. } = stmt else {
+                let StmtKind::Ret { value, .. } = &stmt.kind else {
                     return None;
                 };
                 Some(match value {
@@ -1531,7 +1585,7 @@ pub fn aggregate_candidates(
             .iter_mut()
             .flat_map(|block| &mut block.stmts)
         {
-            if let Stmt::Ret { value, .. } = stmt {
+            if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 if direct.is_none() {
                     *value = Expr::Load {
                         addr: Box::new(Expr::Const(AGGREGATE_RESULT + slice.offset)),
@@ -1560,6 +1614,7 @@ pub fn aggregate_candidates(
             inputs: inputs.clone(),
             void: false,
             member: 0,
+            callees: BTreeMap::new(),
         });
     }
     assert!(!candidates.is_empty(), "the result needs defined bits");
@@ -1570,7 +1625,7 @@ pub fn assert_aggregate_definition(
     ir: &FunctionIr,
     ty: &CType,
     value: &ValueAbi,
-    profile: AbiProfile,
+    profile: Convention,
 ) {
     if !value.aggregate {
         return;
@@ -1595,7 +1650,7 @@ pub fn assert_aggregate_definition(
             .find(|definition| definition.name == name)
             .unwrap_or_else(|| panic!("missing nested definition for {name}"));
         assert!(
-            definition.compatible_profiles.contains(&profile),
+            definition.compatible_with.contains(&profile),
             "{name}: {profile:?}"
         );
         names.extend(definition.contains.iter().cloned());
@@ -1759,20 +1814,21 @@ pub fn interpretations(
             candidate.code.contains("/* target entry stack pointer */"),
         ),
         candidate.params.len(),
-        candidate.void,
+        (candidate.void, &candidate.callees, &candidate.code),
     );
     cache::Cache::expectations().get_or_compute("interpret", &input, || {
         let mut interpreted = Vec::new();
         let trials = arguments.iter().enumerate();
         for (trial, arguments) in trials {
             let trial = trial as u64;
-            let outcome = match interpret(fixture, candidate, trial, arguments, mode) {
-                Ok(outcome) => outcome,
-                Err(reason) => {
-                    interpreted.push(Err(reason.to_owned()));
-                    continue;
-                }
-            };
+            let (outcome, calls) =
+                match interpret_noting(fixture, candidate, trial, arguments, mode) {
+                    Ok(ran) => ran,
+                    Err(reason) => {
+                        interpreted.push(Err(reason.to_owned()));
+                        continue;
+                    }
+                };
             let checksum =
                 (mode == Mode::Memory).then(|| region_checksum(&outcome, trial, candidate.ir.isa));
             let outcome = match outcome {
@@ -1783,7 +1839,11 @@ pub fn interpretations(
                     continue;
                 }
             };
-            interpreted.push(Ok(Interpretation { outcome, checksum }));
+            interpreted.push(Ok(Interpretation {
+                outcome,
+                checksum,
+                calls,
+            }));
         }
         interpreted
     })
@@ -1796,6 +1856,17 @@ pub fn interpret(
     arguments: &[u64],
     mode: Mode,
 ) -> Result<Outcome, &'static str> {
+    interpret_noting(fixture, candidate, trial, arguments, mode).map(|(outcome, _)| outcome)
+}
+
+/// The outcome, and the calls as the printed code gives them.
+fn interpret_noting(
+    fixture: &Fixture,
+    candidate: &Candidate,
+    trial: u64,
+    arguments: &[u64],
+    mode: Mode,
+) -> Result<(Outcome, Vec<Called>), &'static str> {
     if arguments.len() != candidate.params.len() {
         return Err("the driver gave no arguments");
     }
@@ -1876,7 +1947,7 @@ pub fn interpret(
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp))
+                .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp))
         {
             return Err("requires an unnormalized target frame");
         }
@@ -1893,7 +1964,15 @@ pub fn interpret(
         relocated = Some(ir);
     }
     let ir = relocated.as_ref().unwrap_or(&candidate.ir);
-    let outcome = eval::run(ir, &setup);
+    let run = |setup: &eval::Setup<'_>| {
+        let mut noted = calls::Noted::new(candidate, ir, trial);
+        let outcome = eval::run_with_data(ir, setup, &eval::Data::new(Vec::new()), &mut noted);
+        (outcome, noted)
+    };
+    let (outcome, noted) = run(&setup);
+    if noted.local {
+        return Err("passes the address of a local");
+    }
     if let Outcome::Unknown(reason) = outcome {
         return Err(reason);
     }
@@ -1901,13 +1980,16 @@ pub fn interpret(
         seed: OTHER_SEED + trial,
         ..setup
     };
-    if !same_outcome(&outcome, &eval::run(ir, &reseeded), candidate) {
+    if !same_outcome(&outcome, &run(&reseeded).0, candidate) {
         return Err("reads a register that is not a parameter");
     }
-    Ok(outcome)
+    Ok((outcome, noted.calls))
 }
 
 pub fn mask(candidate: &Candidate) -> u64 {
+    if candidate.ir.ret_type.precision() == Some(Precision::Single) {
+        return 0xffff_ffff;
+    }
     match trials::return_bits(&candidate.ir.ret_type) {
         Some(bits) if bits < 64 => (1 << bits) - 1,
         _ => u64::MAX,
@@ -1944,21 +2026,50 @@ pub fn same_outcome(a: &Outcome, b: &Outcome, candidate: &Candidate) -> bool {
 
 pub fn agrees(ran: &ExecutionOutcome, run: &Expected, candidate: &Candidate) -> bool {
     match (ran, &run.outcome) {
-        (ExecutionOutcome::Value(value, sum), ExpectedOutcome::Return { value: wanted }) => {
-            (candidate.void || value & mask(candidate) == wanted & mask(candidate))
+        (ExecutionOutcome::Value(value, sum, calls), ExpectedOutcome::Return { value: wanted }) => {
+            (candidate.void
+                || (value ^ wanted) & mask(candidate) == 0
+                || candidate.ir.ret_type.precision().is_some_and(|precision| {
+                    let bits = if precision == Precision::Single {
+                        32
+                    } else {
+                        64
+                    };
+                    same_float(*value, *wanted, bits)
+                }))
                 && *sum == run.checksum
+                && calls::same(calls, &run.calls)
         }
         (ExecutionOutcome::Other(text), ExpectedOutcome::Trap) => text == "trap",
         _ => false,
     }
 }
 
+/// Whether both are a float that is no number: which one an operation gives
+/// depends on the processor.
+fn same_float(a: u64, b: u64, bits: u32) -> bool {
+    let nan = |value: u64| match bits {
+        32 => f32::from_bits(value as u32).is_nan(),
+        64 => f64::from_bits(value).is_nan(),
+        _ => false,
+    };
+    nan(a) && nan(b)
+}
+
+fn describe_value(value: u64, checksum: Option<u64>, calls: &[Called]) -> String {
+    let mut text = format!("0x{value:x}");
+    if let Some(sum) = checksum {
+        write!(text, " and memory {sum:x}").expect("writing to a String");
+    }
+    if !calls.is_empty() {
+        write!(text, " and the calls{}", calls::shown(calls)).expect("writing to a String");
+    }
+    text
+}
+
 pub fn describe(ran: &ExecutionOutcome, mask: u64) -> String {
     match ran {
-        ExecutionOutcome::Value(value, None) => format!("0x{:x}", value & mask),
-        ExecutionOutcome::Value(value, Some(sum)) => {
-            format!("0x{:x} and memory {sum:x}", value & mask)
-        }
+        ExecutionOutcome::Value(value, sum, calls) => describe_value(value & mask, *sum, calls),
         ExecutionOutcome::Other(text) => text.clone(),
     }
 }
@@ -1966,11 +2077,11 @@ pub fn describe(ran: &ExecutionOutcome, mask: u64) -> String {
 pub fn parse_execution_outcome(line: &str) -> ExecutionOutcome {
     match line.strip_prefix("v ") {
         Some(words) => {
-            let mut words = words
-                .split_whitespace()
-                .map(|word| u64::from_str_radix(word, 16).expect("a hex value"));
-            let value = words.next().expect("a value");
-            ExecutionOutcome::Value(value, words.next())
+            let mut words = words.split_whitespace().peekable();
+            let hex = |word: &str| u64::from_str_radix(word, 16).expect("a hex value");
+            let value = hex(words.next().expect("a value"));
+            let sum = words.next_if(|word| !word.starts_with('@')).map(hex);
+            ExecutionOutcome::Value(value, sum, calls::parse(words))
         }
         None => ExecutionOutcome::Other(line.to_owned()),
     }
@@ -1993,11 +2104,8 @@ pub fn region_checksum(outcome: &Outcome, trial: u64, isa: Isa) -> u64 {
     })
 }
 
-pub fn request_run(index: usize, seed: Option<u64>, arguments: &[u64]) -> String {
-    let mut line = format!("r {index} {}", arguments.len());
-    if let Some(seed) = seed {
-        write!(line, " {seed:x}").expect("writing to a String");
-    }
+pub fn request_run(index: usize, seed: u64, arguments: &[u64]) -> String {
+    let mut line = format!("r {index} {} {seed:x}", arguments.len());
     for value in arguments {
         write!(line, " {value:x}").expect("writing to a String");
     }
@@ -2101,6 +2209,7 @@ pub fn build(source: &Program, scratch: &Path, level: &str, compiler_args: &[&st
         .arg("-o")
         .arg(&output)
         .arg(&path)
+        .arg("-lm")
         .args(compiler_args)
         .output()
         .unwrap_or_else(|error| panic!("{}: {error}", compiler().display()));
@@ -2238,7 +2347,7 @@ pub fn bound_candidate(
         code = replace_c_identifier(&code, &dependency.provider, &name);
         providers.push((name, dependency.segment));
     }
-    (code, providers)
+    (calls::bound(candidate, code, index), providers)
 }
 
 pub fn bound_globals(code: &str) -> String {
@@ -2470,7 +2579,7 @@ pub fn program(
         .map_or(Isa::Unsupported, |candidate| candidate.ir.isa);
     let region = region_start(isa);
     let frame = frame_base(isa);
-    let mut text = String::from(HEADER);
+    let mut text = format!("{HEADER}{}", calls::support());
     let frame_providers: BTreeSet<_> = alive
         .iter()
         .flat_map(|&index| {
@@ -2586,6 +2695,8 @@ pub fn program(
             .iter()
             .enumerate()
             .map(|(position, ty)| match mode {
+                _ if ty == "float" => format!("vlk_f32(a[{position}])"),
+                _ if ty == "double" => format!("vlk_f64(a[{position}])"),
                 Mode::Registers => format!("a[{position}]"),
                 Mode::Memory if ty.trim_end().ends_with('*') => {
                     format!("(void *)(uintptr_t)a[{position}]")
@@ -2605,7 +2716,12 @@ pub fn program(
                 candidate.member
             )
         } else {
-            writeln!(text, "    case {index}: return (uint64_t){call};")
+            let convert = match candidate.ir.ret_type.precision() {
+                Some(Precision::Single) => "vlk_f32_bits",
+                Some(Precision::Double) => "vlk_f64_bits",
+                None => "(uint64_t)",
+            };
+            writeln!(text, "    case {index}: return {convert}({call});")
         }
         .expect("writing to a String");
     }
@@ -2624,11 +2740,12 @@ pub fn program(
             continue;
         }
         for (position, ty) in candidates[index].params.iter().enumerate() {
-            write!(
-                text,
-                " c[{position}] = (uint64_t)(int64_t)({ty})a[{position}];"
-            )
-            .expect("writing to a String");
+            let value = match ty.as_str() {
+                "float" => format!("(uint32_t)a[{position}]"),
+                "double" => format!("a[{position}]"),
+                _ => format!("(uint64_t)(int64_t)({ty})a[{position}]"),
+            };
+            write!(text, " c[{position}] = {value};").expect("writing to a String");
         }
         text.push_str(" break;\n");
     }
@@ -2872,13 +2989,13 @@ pub fn scratch_dir(pass: &str) -> PathBuf {
 
 pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
     let profile = match (ir.isa, ir.convention) {
-        (Isa::AArch64, Convention::Aapcs64) => AbiProfile::Aapcs64,
-        (Isa::X86_64, Convention::SysV) => AbiProfile::SysV,
+        (Isa::AArch64, Convention::Aapcs64) => Convention::Aapcs64,
+        (Isa::X86_64, Convention::SysV) => Convention::SysV,
         (
             Isa::I386,
             Convention::Cdecl | Convention::Stdcall | Convention::Fastcall | Convention::Thiscall,
-        ) => AbiProfile::SysV,
-        (Isa::X86_64, Convention::Win64) => AbiProfile::Win64,
+        ) => Convention::SysV,
+        (Isa::X86_64, Convention::Win64) => Convention::Win64,
         _ => return None,
     };
     let bytes = vlk::arch::pointer_bytes(ir.isa);
@@ -2932,6 +3049,8 @@ pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
         alignment: u64::from(bytes),
         defined_bits: vec![(0, u64::from(bytes) * 8)],
         passing: Passing::Direct(vec![AbiPiece {
+            low: 0,
+            copy: None,
             location,
             object_offset: 0,
             bytes: u64::from(bytes),
@@ -2956,7 +3075,7 @@ pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
         ret: ir.ret_type.clone(),
         variadic: false,
         abi: Ok(SignatureAbi {
-            profile,
+            convention: profile,
             arguments: ir
                 .params
                 .iter()
@@ -2970,6 +3089,8 @@ pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
                             alignment: u64::from(bytes),
                             defined_bits: vec![(0, param.size * 8)],
                             passing: Passing::Direct(vec![AbiPiece {
+                                low: 0,
+                                copy: None,
                                 location: AbiLocation::Stack(param.offset),
                                 object_offset: 0,
                                 bytes: param.size,

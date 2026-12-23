@@ -27,6 +27,13 @@ for compiler in g++ clang++; do
         done
     done
 done
+# The two Apple instruction sets lay out a string differently.
+if [ "$(uname -s)" = Darwin ] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+    for opt in 0 2; do
+        clang++ -arch x86_64 -O"$opt" -g -fno-stack-protector \
+            "$source_dir/cxx_streams.cpp" -o "$out/x86_64-clang++-libc++-abi1-O$opt"
+    done
+fi
 if command -v aarch64-linux-gnu-g++ >/dev/null && command -v qemu-aarch64 >/dev/null; then
     for abi in 0 1; do
         for opt in 0 2; do

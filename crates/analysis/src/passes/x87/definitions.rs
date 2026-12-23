@@ -3,7 +3,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::visit::{collect_reads, for_each_write, statement_writes_register};
-use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, RegRef, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 
 /// A statement, by its block and its position there.
 pub(super) type Place = (usize, usize);
@@ -35,17 +35,17 @@ impl Definitions {
                 for_each_write(stmt, |register| {
                     *writes.entry(register).or_default() += 1;
                 });
-                if let Stmt::Machine {
+                if let StmtKind::Machine {
                     instruction: MachineInstruction::X87Word { .. },
                     outputs,
                     ..
-                } = stmt
+                } = &stmt.kind
                 {
                     for output in outputs {
                         *words.entry(output.index).or_default() += 1;
                     }
                 }
-                if let Stmt::Assign { dest, value, .. } = stmt {
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                     let definition = Definition {
                         dest: *dest,
                         value: value.clone(),
@@ -58,7 +58,8 @@ impl Definitions {
         single.retain(|register, _| writes.get(register) == Some(&1));
         words.retain(|register, count| writes.get(register) == Some(count));
         let mut predecessors = vec![Vec::new(); ir.blocks.len()];
-        for (block, next) in vlk_ir::ir::cfg::block_successors(&ir.blocks)
+        for (block, next) in vlk_ir::ir::cfg::Cfg::normal(&ir.blocks)
+            .successors
             .into_iter()
             .enumerate()
         {
@@ -91,11 +92,11 @@ impl Definitions {
             !stmts.iter().any(|stmt| {
                 memory
                     && !matches!(
-                        stmt,
-                        Stmt::Assign { .. }
-                            | Stmt::Br { .. }
-                            | Stmt::Brif { .. }
-                            | Stmt::Machine {
+                        &stmt.kind,
+                        StmtKind::Assign { .. }
+                            | StmtKind::Br { .. }
+                            | StmtKind::Brif { .. }
+                            | StmtKind::Machine {
                                 instruction: MachineInstruction::X87Word { .. },
                                 ..
                             }

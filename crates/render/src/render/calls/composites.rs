@@ -1,19 +1,23 @@
-//! Calls of 32-bit ARM functions that take or return a structure or union
-//! by value: the call passes each such value as the words its storage
+//! Calls of functions that take or return a structure or union by value:
+//! the call passes each such value as the words its storage
 //! holds, which the printed call gathers back into the value.
 
+use super::outputs;
 use crate::render::expr::Ctx;
-use vlk_ir::ir::{CallOutput, Expr, Stmt};
+use crate::render::int::{ALL, Int, Printed};
+use vlk_analysis::analysis::layouts::Leaf;
+use vlk_ir::ir::{Call, CallOutput, Expr, Stmt, StmtKind};
 use vlk_types::types::{
-    AbiLocation, AbiPiece, CType, DeclaredSignature, Passing, ValueAbi, type_of,
+    AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing, RegisterClass, ValueAbi,
+    type_of,
 };
 
 pub(super) fn signature<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a DeclaredSignature> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target: Some(target),
         through: None,
         ..
-    } = call
+    }) = &call.kind
     else {
         return None;
     };
@@ -38,7 +42,7 @@ pub(super) fn scalar_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<Option<
     let Some(result) = &abi.result else {
         return Some(None);
     };
-    if result.aggregate {
+    if result.aggregate || result.size > 8 {
         return Some(None);
     }
     let Passing::Direct(pieces) = &result.passing else {
@@ -63,11 +67,11 @@ pub(super) fn arguments<'a>(
     scalar: &dyn Fn(&Expr, &CType) -> String,
     ctx: &Ctx<'_>,
 ) -> Option<(Option<&'a Expr>, Vec<String>)> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         args: Some(values),
         convention,
         ..
-    } = call
+    }) = &call.kind
     else {
         return None;
     };
@@ -83,29 +87,37 @@ pub(super) fn arguments<'a>(
     let mut printed = Vec::new();
     for ((_, ty), value) in signature.params.iter().zip(&abi.arguments) {
         let Passing::Direct(pieces) = &value.passing else {
-            return None;
+            let address = crate::render::argument(values.next()?, ctx);
+            printed.push(format!("*({} *)({address})", ty.to_string().trim_end()));
+            continue;
         };
-        if !value.aggregate {
+        if !value.aggregate && value.size <= 8 {
             printed.push(scalar(values.next()?, ty));
             continue;
         }
         let words: Vec<&Expr> = (0..pieces.len())
             .map(|_| values.next())
             .collect::<Option<_>>()?;
-        printed.push(aggregate(ty, value, pieces, &words, ctx));
+        printed.push(aggregate(ty, value, pieces, &words, abi.convention, ctx));
     }
     values.next().is_none().then_some((address, printed))
 }
 
 /// Whether a call passes the address of the result memory last: in a
 /// register of its own, which calls list after the arguments.
-fn last_address(pointer: &AbiLocation, convention: vlk_types::types::Convention) -> bool {
+fn last_address(pointer: &AbiLocation, convention: Convention) -> bool {
     matches!(pointer, AbiLocation::Register(register) if convention.indirect_result() == Some(*register))
 }
 
-/// The bytes of each word: four, or eight for a double register.
-fn word_bytes(pieces: &[AbiPiece]) -> u64 {
-    if pieces.iter().any(|piece| piece.bytes > 4) {
+/// The bytes of each word: four, or eight for a double register or where a
+/// big-endian 64-bit register holds the bytes of a structure from its top.
+fn word_bytes(pieces: &[AbiPiece], convention: Convention, big_endian: bool) -> u64 {
+    if pieces.iter().any(|piece| {
+        piece.bytes > 4
+            || big_endian
+                && convention != Convention::Aapcs32
+                && piece.class != Some(RegisterClass::Simd)
+    }) {
         8
     } else {
         4
@@ -119,9 +131,10 @@ fn aggregate(
     value: &ValueAbi,
     pieces: &[AbiPiece],
     words: &[&Expr],
+    convention: Convention,
     ctx: &Ctx<'_>,
 ) -> String {
-    let word = word_bytes(pieces);
+    let word = word_bytes(pieces, convention, ctx.ir.big_endian);
     if let Some(leaves) =
         vlk_analysis::analysis::layouts::leaves(&ctx.ir.members, ty, &value.defined_bits)
     {
@@ -232,18 +245,21 @@ pub(super) fn returned(
     signature: &DeclaredSignature,
     text: &str,
     used: &[&CallOutput],
-    assign: &dyn Fn(&CallOutput, String) -> String,
+    assign: &dyn Fn(&CallOutput, Printed) -> String,
     ctx: &Ctx<'_>,
 ) -> Option<String> {
     let abi = signature.abi.as_ref().ok()?;
-    let result = abi.result.as_ref().filter(|value| value.aggregate)?;
+    let result = abi
+        .result
+        .as_ref()
+        .filter(|value| value.aggregate || value.size > 8)?;
     let ty = &signature.ret;
     if let Passing::Indirect { .. } = result.passing {
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             args: Some(values),
             convention,
             ..
-        } = call
+        }) = &call.kind
         else {
             return None;
         };
@@ -256,6 +272,16 @@ pub(super) fn returned(
             values.first()?
         };
         let address = crate::render::argument(address, ctx);
+        // The callee returns the address of its result too.
+        if let [output] = used {
+            let name = &ctx.call_outputs.temporary;
+            let pointer = CType::pointer_to(ty.clone());
+            return Some(format!(
+                "{{\n    {} = ({pointer})({address});\n    *{name} = {text};\n    {}\n}}",
+                crate::render::declaration(&pointer, name),
+                assign(output, outputs::declared(name.clone(), &pointer)),
+            ));
+        }
         if let Some((local, _)) = ctx
             .local_structures
             .get(&address)
@@ -284,7 +310,64 @@ pub(super) fn returned(
     if used.is_empty() {
         return Some(format!("{text};"));
     }
-    let word = word_bytes(pieces);
+    let leaves = vlk_analysis::analysis::layouts::leaves(&ctx.ir.members, ty, &result.defined_bits)
+        .unwrap_or_default();
+    let named: Option<Vec<_>> = used
+        .iter()
+        .map(|output| {
+            let mut held = pieces
+                .iter()
+                .filter(|piece| piece.location == AbiLocation::Register(output.register));
+            let (piece, None) = (held.next()?, held.next()) else {
+                return None;
+            };
+            let leaf = leaves
+                .iter()
+                .find(|leaf| leaf.offset == piece.object_offset && leaf.width == piece.bytes)?;
+            // A big-endian register holds a narrow integer from its top.
+            if leaf.ty.precision().is_none() && ctx.ir.big_endian && leaf.width < 8 {
+                return None;
+            }
+            Some((*output, leaf))
+        })
+        .collect();
+    if let Some(named) = named {
+        let member = |output: &CallOutput, leaf: &Leaf, value: &str| {
+            // A PowerPC register holds a float as a double.
+            let double = CType::Named("double".to_owned());
+            let ty = if ctx.isa.powerpc() && leaf.ty.precision().is_some() {
+                &double
+            } else {
+                &leaf.ty
+            };
+            assign(
+                output,
+                outputs::declared(format!("{value}.{}", leaf.path), ty),
+            )
+        };
+        if let [(output, leaf)] = named.as_slice() {
+            return Some(member(output, leaf, text));
+        }
+        let name = &ctx.call_outputs.temporary;
+        let lines: Vec<_> = named
+            .iter()
+            .map(|(output, leaf)| format!("    {}\n", member(output, leaf, name)))
+            .collect();
+        return Some(format!(
+            "{{\n    {} = {text};\n{}}}",
+            crate::render::declaration(ty, name),
+            lines.concat()
+        ));
+    }
+    // Only a member tells the float a PowerPC register holds as a double.
+    if ctx.isa.powerpc()
+        && pieces
+            .iter()
+            .any(|piece| piece.class == Some(RegisterClass::Simd) && piece.bytes < 8)
+    {
+        return None;
+    }
+    let word = word_bytes(pieces, abi.convention, ctx.ir.big_endian);
     let unsigned = type_of(word as u8, false);
     let name = &ctx.call_outputs.temporary;
     let mut lines = vec![
@@ -292,13 +375,14 @@ pub(super) fn returned(
         format!(
             "    union {{ {} words[{}]; {}; }} {name} = {{ .value = {text} }};",
             unsigned,
-            pieces.len(),
+            result.size.div_ceil(word),
             crate::render::declaration(ty, "value"),
         ),
     ];
     for output in used {
         let mut parts = Vec::new();
-        for (index, piece) in pieces.iter().enumerate() {
+        for piece in pieces {
+            let index = piece.object_offset / word;
             let AbiLocation::Register(register) = piece.location else {
                 return None;
             };
@@ -306,16 +390,24 @@ pub(super) fn returned(
             if holder != output.register {
                 continue;
             }
-            parts.push(if high {
-                format!("(uint64_t){name}.words[{index}] << 32")
-            } else {
-                format!("{name}.words[{index}]")
-            });
+            // A float is in the low bits of its register whatever the order.
+            let unused = (word - piece.bytes) * 8;
+            parts.push(
+                if ctx.ir.big_endian && unused != 0 && piece.class == Some(RegisterClass::Simd) {
+                    format!("{name}.words[{index}] >> {unused}")
+                } else if high {
+                    format!("(uint64_t){name}.words[{index}] << 32")
+                } else {
+                    format!("{name}.words[{index}]")
+                },
+            );
         }
         if parts.is_empty() {
             return None;
         }
-        lines.push(format!("    {}", assign(output, parts.join(" | "))));
+        let strength = if parts.len() > 1 { 4 } else { 9 };
+        let joined = Printed::new(parts.join(" | "), Int::U64, ALL, strength);
+        lines.push(format!("    {}", assign(output, joined)));
     }
     lines.push("}".to_owned());
     Some(lines.join("\n"))

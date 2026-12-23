@@ -12,7 +12,7 @@ fn windows_aggregate_results_preserve_every_field() {
         let ir = binary.analysis(address, None).unwrap().ir.clone();
         let signature = ir.declared_signature.as_ref().unwrap();
         let abi = signature.abi.as_ref().unwrap();
-        assert_eq!(abi.profile, AbiProfile::Win64);
+        assert_eq!(abi.convention, Convention::Win64);
         assert!(matches!(
             abi.result.as_ref().unwrap().passing,
             Passing::Indirect {
@@ -110,7 +110,7 @@ fn windows_stack_arguments_and_probes_preserve_results() {
                     !ir.blocks
                         .iter()
                         .flat_map(|block| &block.stmts)
-                        .any(|stmt| matches!(stmt, Stmt::Call { .. }))
+                        .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
                 );
                 let code = binary.decompile(address, None, None).unwrap();
                 assert!(!code.contains("__chkstk"), "{code}");

@@ -20,18 +20,14 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, ResultExtensions, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, ResultExtensions, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::Extension;
 
 /// The argument registers the debug information's declaration of the
 /// function in `ir` gives integer types its convention extends.
 pub(super) fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extension> {
-    if ir
-        .convention
-        .argument_extension(&SHORT, image.format)
-        .is_none()
-    {
+    if ir.convention.argument_extension(&SHORT).is_none() {
         return BTreeMap::new();
     }
     let Some(types) = vlk_loader::loader::dwarf::function_types(image, ir.addr) else {
@@ -41,7 +37,7 @@ pub(super) fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extension> 
         .into_iter()
         .filter(|(_, param)| ir.convention.arguments().contains(&param.index))
         .filter_map(|(_, param)| {
-            let extension = ir.convention.argument_extension(&param.ty, image.format)?;
+            let extension = ir.convention.argument_extension(&param.ty)?;
             Some((param.index, extension))
         })
         .collect()
@@ -60,7 +56,7 @@ pub(super) fn narrow_stack_reads(image: &Image, ir: &mut FunctionIr) {
         .into_iter()
         .filter_map(|(offset, size, ty)| {
             let width = u8::try_from(size.checked_mul(8)?).ok()?;
-            let extension = ir.convention.slot_extension(&ty, width, image.format)?;
+            let extension = ir.convention.slot_extension(&ty, width)?;
             Some(Slot {
                 offset,
                 size: size as i64,
@@ -79,13 +75,19 @@ pub(super) fn narrow_stack_reads(image: &Image, ir: &mut FunctionIr) {
     let mut kept = vec![true; slots.len()];
     each_statement(&mut ir.blocks, &entries, sp, |stmt, frame| {
         let (written, handed_out): (Option<(i64, i64)>, Vec<&Expr>) = match &*stmt {
-            Stmt::Store {
-                addr, width, value, ..
+            Stmt {
+                kind: StmtKind::Store {
+                    addr, width, value, ..
+                },
+                ..
             } => (
                 frame.offset(addr).map(|at| (at, i64::from(*width))),
                 vec![value],
             ),
-            Stmt::Assign { .. } => (None, Vec::new()),
+            Stmt {
+                kind: StmtKind::Assign { .. },
+                ..
+            } => (None, Vec::new()),
             other => (None, other.operands().into_iter().collect()),
         };
         let handed_out = handed_out
@@ -213,12 +215,15 @@ pub(super) fn results(image: &Image, ir: &FunctionIr) -> ResultExtensions {
     let mut seen = rustc_hash::FxHashSet::default();
     let mut through_registers = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt::Call {
-            target,
-            through,
-            convention,
+        let Stmt {
             at,
-            ..
+            kind:
+                StmtKind::Call(Call {
+                    target,
+                    through,
+                    convention,
+                    ..
+                }),
         } = stmt
         else {
             continue;
@@ -288,8 +293,8 @@ fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign {
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign {
                 dest,
                 value: Expr::Reg { index, width },
                 ..
@@ -299,11 +304,14 @@ fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap
         .collect();
     let mut found = BTreeMap::new();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt::Call {
-            through: Some(Expr::Reg { index, width }),
-            convention,
+        let Stmt {
             at: Some(at),
-            ..
+            kind:
+                StmtKind::Call(Call {
+                    through: Some(Expr::Reg { index, width }),
+                    convention,
+                    ..
+                }),
         } = stmt
         else {
             continue;
@@ -361,12 +369,12 @@ pub(crate) fn assume(ir: &mut FunctionIr) {
         let assigned = crate::ssa::demanded_bits(&ssa, Some(&[]), &FxHashMap::default());
         let mut changed = false;
         for stmt in ssa.ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            let demands: Vec<u32> = match stmt {
-                Stmt::Assign { dest, .. } => {
+            let demands: Vec<u32> = match &mut stmt.kind {
+                StmtKind::Assign { dest, .. } => {
                     let needed = assigned.get(&dest.index).copied().unwrap_or(0);
                     vec![(64 - needed.leading_zeros()).min(u32::from(dest.width))]
                 }
-                Stmt::Store { width, .. } => vec![64, u32::from(*width) * 8],
+                StmtKind::Store { width, .. } => vec![64, u32::from(*width) * 8],
                 _ => Vec::new(),
             };
             for (position, operand) in stmt.operands_mut().into_iter().enumerate() {
@@ -516,10 +524,7 @@ fn extend_reads(expr: &mut Expr, demanded: u32, extended: &FxHashMap<u16, Extens
             op: BinOp::Shl,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(count) if *count < 64) => {
-            let Expr::Const(count) = rhs.as_ref() else {
-                unreachable!()
-            };
+        } if let Expr::Const(count @ ..64) = rhs.as_ref() => {
             extend_reads(lhs, demanded.saturating_sub(*count as u32), extended)
         }
         Expr::SignExtend { value, width } => {

@@ -4,7 +4,7 @@ use super::{
 };
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::stack_pointer;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind};
 
 pub(crate) fn settle_i386(ir: &mut FunctionIr) {
     crate::passes::checked("passes::frame_slots::settle_i386", ir, settle_unchecked)
@@ -119,8 +119,8 @@ fn settle_unchecked(ir: &mut FunctionIr) {
                 remove_redundant_32_bit_mask(operand, sp);
                 fold_addresses(operand, frame, sp);
             }
-            let alias = match stmt {
-                Stmt::Assign { dest, value, .. } if dest.index != sp => {
+            let alias = match &mut stmt.kind {
+                StmtKind::Assign { dest, value, .. } if dest.index != sp => {
                     frame_slot(value, frame, sp).map(|offset| (dest.index, offset))
                 }
                 _ => None,
@@ -131,7 +131,7 @@ fn settle_unchecked(ir: &mut FunctionIr) {
             if let Some((register, offset)) = alias {
                 aliases.insert(register, offset);
             }
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &mut stmt.kind
                 && dest.index == sp
             {
                 let next = match (frame_slot(value, frame, sp), stack.step(frame, value)) {
@@ -149,7 +149,10 @@ fn settle_unchecked(ir: &mut FunctionIr) {
                 };
                 frame = next;
             }
-            if matches!(stmt, Stmt::Unsupported { .. } | Stmt::Machine { .. }) {
+            if matches!(
+                &mut stmt.kind,
+                StmtKind::Unsupported { .. } | StmtKind::Machine { .. }
+            ) {
                 aliases.clear();
             }
         }
@@ -162,7 +165,7 @@ fn settle_unchecked(ir: &mut FunctionIr) {
             return false;
         };
         for stmt in &block.stmts {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.index == sp
             {
                 let Some(next) = frame_slot(value, frame, sp) else {

@@ -8,10 +8,10 @@ pub fn function_types(image: &Image, address: u64) -> Option<FunctionTypes> {
     let Some(mut types) = super::function_types(image, address) else {
         return None;
     };
-    if types.abi_profile.is_ok() {
+    if types.abi.is_ok() {
         return Some(types);
     }
-    let Ok(profile) = vlk_types::types::abi::profile(image.isa, image.format) else {
+    let Ok(abi) = image.platform_abi() else {
         return None;
     };
     let Ok(dwarf) = Dwarf::load(|id| -> Result<EndianSlice<'_, RunTimeEndian>, ()> {
@@ -95,7 +95,7 @@ pub fn function_types(image: &Image, address: u64) -> Option<FunctionTypes> {
             types.ret = Some(ret);
             types.ret_layout = Ok(Some(layout));
             types.ret_aggregate_size = None;
-            types.abi_profile = Ok(profile);
+            types.abi = Ok(abi);
             return Some(types);
         }
     }

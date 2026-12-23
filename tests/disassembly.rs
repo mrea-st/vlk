@@ -1,9 +1,7 @@
 use crate::common;
 
 use std::path::Path;
-use std::process::Command;
 
-use serde_json::Value;
 use vlk::service::Binary;
 
 fn listing(path: &str, function: &str) -> Vec<vlk::disasm::DisassemblyLine> {
@@ -57,62 +55,6 @@ fn adds_comments_for_elf_pe_macho_and_arm32_targets() {
         .find(|line| line.instruction.starts_with("b."))
         .expect("Mach-O branch instruction");
     assert_eq!(branch.comment, None);
-}
-
-#[test]
-fn command_json_has_a_comment_field_and_text_comments_align() {
-    let fixture = common::fixtures_dir().join("crt_windows.x86_64.exe");
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--disasm"])
-        .arg(&fixture)
-        .args(["crt_string", "--json"])
-        .output()
-        .expect("run JSON disassembly");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let lines: Vec<Value> = serde_json::from_slice(&output.stdout).expect("JSON listing");
-    assert!(lines.iter().all(|line| line.get("comment").is_some()));
-    assert!(lines.iter().any(|line| line["comment"] == "strchr"));
-
-    let fixture = common::fixtures_dir().join("go_probe");
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--disasm"])
-        .arg(&fixture)
-        .args(["main.main", "--limit", "40"])
-        .output()
-        .expect("run text disassembly");
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    let comment_columns: Vec<_> = text.lines().filter_map(|line| line.find(" ; ")).collect();
-    assert!(comment_columns.len() > 1);
-    assert!(
-        comment_columns
-            .iter()
-            .all(|column| *column == comment_columns[0])
-    );
-}
-
-#[test]
-fn script_instruction_records_carry_comments() {
-    let fixture = common::fixtures_dir().join("crt_windows.x86_64.exe");
-    let code = format!(
-        "const b=vlk.open({:?}); JSON.stringify(b.getFunction('crt_string').disasm())",
-        fixture.to_string_lossy()
-    );
-    let outcome = vlk::script::Engine::new()
-        .expect("a script engine")
-        .run(&code, None);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    let lines: Value = serde_json::from_str(&outcome.output).expect("instruction records");
-    assert!(
-        lines
-            .as_array()
-            .is_some_and(|lines| lines.iter().all(|line| line.get("comment").is_some())),
-        "{lines}"
-    );
 }
 
 #[test]

@@ -20,13 +20,15 @@ fn bound() -> Expr {
 }
 
 fn set(value: Expr, at: Option<u64>) -> Stmt {
-    Stmt::Assign {
+    Stmt {
         at,
-        dest: RegRef {
-            index: COUNTER,
-            width: 64,
+        kind: StmtKind::Assign {
+            dest: RegRef {
+                index: COUNTER,
+                width: 64,
+            },
+            value,
         },
-        value,
     }
 }
 
@@ -42,20 +44,19 @@ fn stepped() -> Stmt {
 }
 
 fn branch(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {
-    Stmt::Brif {
+    Stmt {
         at: None,
-        cond,
-        lhs,
-        rhs,
-        target,
+        kind: StmtKind::Brif {
+            cond,
+            lhs,
+            rhs,
+            target,
+        },
     }
 }
 
 fn jump(target: u64) -> Stmt {
-    Stmt::Br {
-        at: None,
-        target: Some(target),
-    }
+    Stmt::branch(target)
 }
 
 /// Blocks at addresses 0, 1, ... in order.
@@ -78,10 +79,7 @@ fn counted_to(entry: Vec<Stmt>) -> FunctionIr {
         entry,
         vec![set(Expr::Const(0), None)],
         vec![stepped(), branch(Cond::Ne, counter(), bound(), 2)],
-        vec![Stmt::Ret {
-            at: None,
-            value: counter(),
-        }],
+        vec![Stmt::ret(counter())],
     ])
 }
 
@@ -101,10 +99,7 @@ fn a_counter_that_goes_on_only_below_a_bound_never_wraps() {
     let after = function(vec![
         vec![set(Expr::Const(0), None)],
         vec![stepped(), branch(Cond::Lt, word(), bound(), 1)],
-        vec![Stmt::Ret {
-            at: None,
-            value: counter(),
-        }],
+        vec![Stmt::ret(counter())],
     ]);
     assert!(exact(&after));
     // A test before the step, at the top of each pass.
@@ -112,20 +107,14 @@ fn a_counter_that_goes_on_only_below_a_bound_never_wraps() {
         vec![set(Expr::Const(0), None)],
         vec![branch(Cond::Ge, word(), bound(), 3)],
         vec![stepped(), jump(1)],
-        vec![Stmt::Ret {
-            at: None,
-            value: counter(),
-        }],
+        vec![Stmt::ret(counter())],
     ]);
     assert!(exact(&before));
     // Unsigned, the bound may be past the largest signed value.
     let unsigned = function(vec![
         vec![set(Expr::Const(0), None)],
         vec![stepped(), branch(Cond::Cc, word(), bound(), 1)],
-        vec![Stmt::Ret {
-            at: None,
-            value: counter(),
-        }],
+        vec![Stmt::ret(counter())],
     ]);
     assert!(!exact(&unsigned));
     // Compared in 64 bits, a bound past the largest 32-bit signed value
@@ -133,10 +122,7 @@ fn a_counter_that_goes_on_only_below_a_bound_never_wraps() {
     let wide = function(vec![
         vec![set(Expr::Const(0), None)],
         vec![stepped(), branch(Cond::Lt, counter(), bound(), 1)],
-        vec![Stmt::Ret {
-            at: None,
-            value: counter(),
-        }],
+        vec![Stmt::ret(counter())],
     ]);
     assert!(!exact(&wide));
 }
@@ -154,10 +140,7 @@ fn a_counter_written_twice_in_a_pass_is_not_bounded() {
             ),
             branch(Cond::Ne, counter(), bound(), 2),
         ],
-        vec![Stmt::Ret {
-            at: None,
-            value: counter(),
-        }],
+        vec![Stmt::ret(counter())],
     ]);
     assert!(!exact(&twice));
 }

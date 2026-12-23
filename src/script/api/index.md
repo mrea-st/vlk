@@ -39,9 +39,8 @@ See [input formats and limits](../../../docs/INPUT.md).
 `card().structureLayouts` contains inferred structure tags, hexadecimal field
 offsets, C access types, access widths, minimum observed sizes and known array
 strides. `elementSize` is null when the stride is unknown.
-`sourceFields` and `sourceSize` remain null for inferred layouts: an access
-width, C storage type or stride alone does not prove a source declaration. Overlapping entries
-describe access views and do not establish a source union. `structures` retains
+An access width, C storage type or stride alone does not prove a source
+declaration. Overlapping entries describe access views and do not establish a source union. `structures` retains
 the generated C declarations. See `docs/STRUCTURES.md` for measurement scope.
 
 Open ELF, PE/COFF, Mach-O or WebAssembly files. A universal Mach-O file opens the slice for this

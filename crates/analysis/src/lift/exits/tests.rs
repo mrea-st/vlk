@@ -3,7 +3,7 @@ use rustc_hash::FxHashSet;
 use crate::lift::lift;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{Block, FunctionIr, Stmt};
+use vlk_ir::ir::{Block, Call, FunctionIr, StmtKind};
 use vlk_loader::loader::{Function, Image};
 
 fn image(isa: Isa, code: Vec<u8>, functions: &[(u64, u64)]) -> Image {
@@ -26,7 +26,7 @@ fn image(isa: Isa, code: Vec<u8>, functions: &[(u64, u64)]) -> Image {
 }
 
 fn lifted(program: &vlk_program::program::Program) -> Vec<Block> {
-    let size = program.image.functions[&0].size.expect("sized");
+    let size = program.image().functions[&0].size.expect("sized");
     lift(program, 0, size, &FxHashSet::default()).expect("lifts")
 }
 
@@ -34,8 +34,8 @@ fn calls(blocks: &[Block]) -> Vec<Option<u64>> {
     blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Call { target, .. } => Some(*target),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call { target, .. }) => Some(*target),
             _ => None,
         })
         .collect()

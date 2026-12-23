@@ -8,6 +8,8 @@ use std::borrow::Cow;
 pub struct FunctionSymbols<'symbols> {
     symbols: &'symbols Symbols,
     pub addresses: bool,
+    /// Comments printed after the call an instruction makes.
+    pub call_comments: std::collections::BTreeMap<u64, Vec<String>>,
     pub(super) function_parameters: Cow<'symbols, FxHashMap<u64, Vec<vlk_types::types::CType>>>,
     pub(super) function_orders: Cow<'symbols, FxHashMap<u64, Vec<vlk_analysis::analysis::Passed>>>,
     pub(super) function_returns: Cow<'symbols, FxHashMap<u64, vlk_types::types::CType>>,
@@ -21,6 +23,7 @@ impl<'symbols> FunctionSymbols<'symbols> {
         Self {
             symbols,
             addresses: false,
+            call_comments: Default::default(),
             function_parameters: Cow::Borrowed(&symbols.function_parameters),
             function_orders: Cow::Borrowed(&symbols.function_orders),
             function_returns: Cow::Borrowed(&symbols.function_returns),
@@ -86,8 +89,6 @@ pub struct Symbols {
     pub function_orders: FxHashMap<u64, Vec<vlk_analysis::analysis::Passed>>,
     /// Go runtime parameter types used to infer pointer values stored on the stack.
     pub runtime_parameters: FxHashMap<u64, Vec<vlk_types::types::CType>>,
-    /// Candidate export names attached to an indirect call expression.
-    pub api_hash_comments: FxHashMap<(u64, vlk_ir::ir::Expr), String>,
     pub user_definitions: FxHashSet<String>,
     pub unnamed_functions: FxHashSet<u64>,
     /// Functions in Thumb code, which a pointer reaches with the low bit set.
@@ -101,6 +102,8 @@ pub struct Symbols {
     pub variadic_functions: FxHashMap<u64, usize>,
     /// The object format of a target of known byte order.
     pub target_format: Option<vlk_base::target::Format>,
+    /// The records the library of the target declares.
+    pub library_records: vlk_prototypes::prototypes::LibraryRecords,
     /// Target-specific declarations of imported functions, keyed by printed name.
     pub library_prototypes: FxHashMap<String, vlk_prototypes::prototypes::Prototype>,
     pub functions: FxHashMap<u64, String>,

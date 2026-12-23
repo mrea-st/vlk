@@ -8,19 +8,22 @@ use super::super::Lifter;
 use super::decode;
 use vlk_arch::arch::arm32::{GE, Q};
 use vlk_base::target::Isa;
-use vlk_ir::ir::Stmt;
+use vlk_ir::ir::StmtKind;
 use vlk_loader::loader::Image;
 use vlk_smt::smt::{self, Proofs};
 
 /// The registers after the instruction, each as a term over r0 to r15, the
 /// GE mask in r16 and the Q flag in r17.
 fn lifted(word: u32) -> BTreeMap<u16, String> {
-    let image = Image::from_code(Isa::Arm32, 0, vec![0; 4]);
+    let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, vec![0; 4]));
+    let image = program.image();
     let mut lifter = Lifter {
-        image: &image,
+        program: &program,
+        image,
         out: crate::lift::Emitter::pending(None),
-        float_flags: super::super::FloatFlags::Slot,
+        float_compared: false,
         float_control: super::super::FloatControl::Unwritten,
+        guarded: false,
         extra: Vec::new(),
     };
     decode(word, false)
@@ -28,7 +31,7 @@ fn lifted(word: u32) -> BTreeMap<u16, String> {
         .execute(&mut lifter);
     let mut registers = BTreeMap::new();
     for statement in &lifter.out.stmts {
-        let Stmt::Assign { dest, value, .. } = statement else {
+        let StmtKind::Assign { dest, value, .. } = &statement.kind else {
             panic!("{statement:?}");
         };
         let term = smt::value(value, &registers).term;

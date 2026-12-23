@@ -4,11 +4,7 @@ use vlk_ir::ir::{Block, FunctionIr, RegRef};
 use vlk_types::types::{CType, Param};
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn load(addr: Expr) -> Expr {
@@ -152,10 +148,7 @@ fn scan(isa: Isa, pointer: bool) -> FunctionIr {
                         Expr::Const(0)
                     },
                 ),
-                Stmt::Br {
-                    target: Some(10),
-                    at: None,
-                },
+                Stmt::branch(10),
             ],
         },
         Block {
@@ -163,21 +156,20 @@ fn scan(isa: Isa, pointer: bool) -> FunctionIr {
             stmts: vec![
                 assign(4, load(address)),
                 assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::Const(1))),
-                Stmt::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(4, 64),
-                    rhs: Expr::Const(0),
-                    target: 10,
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Ne,
+                        lhs: Expr::reg(4, 64),
+                        rhs: Expr::Const(0),
+                        target: 10,
+                    },
                 },
             ],
         },
         Block {
             start: 20,
-            stmts: vec![Stmt::Ret {
-                value: Expr::bin(BinOp::Sub, result, Expr::Const(1)),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::bin(BinOp::Sub, result, Expr::Const(1)))],
         },
     ];
     ir
@@ -240,12 +232,7 @@ fn different_steps_results_reads_and_writes_keep_the_loop() {
     for kind in 0..10 {
         let mut ir = scan(Isa::X86_64, false);
         match kind {
-            0 => {
-                ir.blocks[2].stmts = vec![Stmt::Ret {
-                    value: Expr::reg(3, 64),
-                    at: None,
-                }]
-            }
+            0 => ir.blocks[2].stmts = vec![Stmt::ret(Expr::reg(3, 64))],
             1 => {
                 ir.blocks[1].stmts[1] =
                     assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::Const(2)))
@@ -254,42 +241,36 @@ fn different_steps_results_reads_and_writes_keep_the_loop() {
                 ir.blocks[1].stmts[1] =
                     assign(3, Expr::bin(BinOp::Sub, Expr::reg(3, 64), Expr::Const(1)))
             }
-            3 => ir.blocks[1].stmts.insert(
-                0,
-                Stmt::Store {
-                    addr: Expr::reg(2, 64),
-                    value: Expr::Const(0),
-                    width: 1,
-                    at: None,
-                },
-            ),
+            3 => ir.blocks[1]
+                .stmts
+                .insert(0, Stmt::store(Expr::reg(2, 64), Expr::Const(0), 1)),
             4 => ir.blocks[1]
                 .stmts
                 .insert(0, assign(5, load(Expr::reg(2, 64)))),
             5 => {
-                let Stmt::Assign {
+                let StmtKind::Assign {
                     value: Expr::Load { width, .. },
                     ..
-                } = &mut ir.blocks[1].stmts[0]
+                } = &mut ir.blocks[1].stmts[0].kind
                 else {
                     unreachable!()
                 };
                 *width = 2;
             }
             6 => {
-                let Stmt::Assign { dest, .. } = &mut ir.blocks[1].stmts[1] else {
+                let StmtKind::Assign { dest, .. } = &mut ir.blocks[1].stmts[1].kind else {
                     unreachable!()
                 };
                 dest.width = 32;
             }
             7 => {
-                let Stmt::Brif { cond, .. } = &mut ir.blocks[1].stmts[2] else {
+                let StmtKind::Brif { cond, .. } = &mut ir.blocks[1].stmts[2].kind else {
                     unreachable!()
                 };
                 *cond = Cond::Eq;
             }
             8 => {
-                let Stmt::Assign { dest, .. } = &mut ir.blocks[1].stmts[0] else {
+                let StmtKind::Assign { dest, .. } = &mut ir.blocks[1].stmts[0].kind else {
                     unreachable!()
                 };
                 dest.width = 8;

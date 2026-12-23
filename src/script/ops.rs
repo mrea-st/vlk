@@ -354,10 +354,7 @@ pub fn handle(
             start,
             options,
         } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
             crate::symbolic::explore(binary, &start, &options).map(|report| json!(report))
         }
         Request::Solve {
@@ -365,10 +362,7 @@ pub fn handle(
             start,
             options,
         } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
             crate::symbolic::solve(binary, &start, &options).map(|report| json!(report))
         }
         Request::BranchFeasibility {
@@ -376,10 +370,7 @@ pub fn handle(
             start,
             options,
         } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
             crate::symbolic::branch_feasibility(binary, &start, &options)
                 .map(|report| json!(report))
         }
@@ -388,20 +379,13 @@ pub fn handle(
             start,
             options,
         } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
-            match crate::emulation::run(binary, &start, &options, deadline) {
-                Ok(report) => Ok(json!(report)),
-                Err(error) => Err(error),
-            }
+            let binary = bin.open(session)?;
+            Ok(json!(crate::emulation::run(
+                binary, &start, &options, deadline
+            )?))
         }
         Request::Navigate { bin, query } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
             crate::xrefs::query::run(binary, query, deadline)
         }
         Request::Similar {
@@ -428,7 +412,7 @@ pub fn handle(
             cache,
             unpack,
         } => {
-            let binary = match session.open_input_with_signatures(
+            let binary = session.open_input_with_signatures(
                 &path,
                 project.as_deref(),
                 &crate::service::OpenOptions {
@@ -439,10 +423,7 @@ pub fn handle(
                     unpack,
                 },
                 &signature_options,
-            ) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            )?;
             let image = binary.image();
             Ok(json!({
                 "id": { "path": binary.path(), "arch": arch, "member": member, "raw": binary.input_options().raw, "cache": cache, "unpack": binary.input_options().unpack, "signatureOptions": signature_options },
@@ -458,53 +439,23 @@ pub fn handle(
             }))
         }
         Request::SaveUnpacked { bin, path } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
-            match binary.image().save_unpacked(&path) {
-                Ok(()) => Ok(json!({"saved": path})),
-                Err(error) => Err(error),
-            }
+            let binary = bin.open(session)?;
+            binary.image().save_unpacked(&path)?;
+            Ok(json!({"saved": path}))
         }
         Request::LibraryType { bin, name } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
             Ok(json!(crate::prototypes::record(&name, binary.image())))
         }
         Request::Classes { bin } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
             Ok(json!(binary.image().classes()))
         }
-        Request::Sections { bin } => Ok(json!(
-            match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            }
-            .image()
-            .sections
-        )),
-        Request::Functions { bin } => Ok(json!(
-            match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            }
-            .functions()
-        )),
+        Request::Sections { bin } => Ok(json!(bin.open(session)?.image().sections)),
+        Request::Functions { bin } => Ok(json!(bin.open(session)?.functions())),
         Request::Find { bin, target } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
-            let addr = match binary.find(&target) {
-                Ok(function) => function.addr,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
+            let addr = binary.find(&target)?.addr;
             Ok(json!(
                 binary
                     .functions()
@@ -513,19 +464,9 @@ pub fn handle(
             ))
         }
         Request::Card { bin, addr, budget } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
-            let address = match parse(&addr) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let card = match binary.card(address, budget.unwrap_or(DEFAULT_BUDGET), None, deadline)
-            {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
+            let address = parse(&addr)?;
+            let card = binary.card(address, budget.unwrap_or(DEFAULT_BUDGET), None, deadline)?;
             Ok(json!(card))
         }
         Request::Decompile {
@@ -534,20 +475,11 @@ pub fn handle(
             decode_strings,
             addresses,
         } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
             binary.set_string_decoding(decode_strings);
             binary.set_instruction_addresses(addresses);
-            let address = match parse(&addr) {
-                Ok(address) => address,
-                Err(error) => return Err(error),
-            };
-            match binary.decompile(address, None, deadline) {
-                Ok(code) => Ok(json!(code)),
-                Err(error) => Err(error),
-            }
+            let address = parse(&addr)?;
+            Ok(json!(binary.decompile(address, None, deadline)?))
         }
         Request::DecompileMany {
             bin,
@@ -555,46 +487,23 @@ pub fn handle(
             show_addresses,
         } => decompile_many(session, bin, addresses, show_addresses, deadline),
         Request::Disasm { bin, addr, limit } => {
-            let binary = match bin.open(session) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let address = match parse(&addr) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let lines = match binary.disasm(address, limit.unwrap_or(usize::MAX)) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
+            let address = parse(&addr)?;
+            let lines = binary.disasm(address, limit.unwrap_or(usize::MAX))?;
             Ok(json!(lines))
         }
         Request::Ir { bin, addr } => {
-            let analysis = match analysis(session, &bin, &addr, deadline) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if let Err(error) = passed(deadline) {
-                return Err(error);
-            }
+            let analysis = analysis(session, &bin, &addr, deadline)?;
+            passed(deadline)?;
             Ok(json!(analysis.ir.render()))
         }
         Request::Signature { bin, addr } => {
-            let binary = match bin.open(session) {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
-            let address = match parse(&addr) {
-                Ok(address) => address,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
+            let address = parse(&addr)?;
             binary.signature(address, deadline)
         }
         Request::References { bin, addr } => {
-            let analysis = match analysis(session, &bin, &addr, deadline) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let analysis = analysis(session, &bin, &addr, deadline)?;
             Ok(analysis
                 .references
                 .iter()
@@ -611,58 +520,29 @@ pub fn handle(
         }
         Request::Strings { bin, addr, decode } => strings(session, bin, addr, decode, deadline),
         Request::ShapeHash { bin, addr } => {
-            let binary = match bin.open(session) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let address = match parse(&addr) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let hash = match binary.shape_hash(address, deadline) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
+            let address = parse(&addr)?;
+            let hash = binary.shape_hash(address, deadline)?;
             Ok(json!(hash))
         }
         Request::BuildSignatures { bin } => {
             if bin.arch().is_some() || bin.options().raw.is_some() {
-                let binary = match bin.open(session) {
-                    Ok(binary) => binary,
-                    Err(error) => return Err(error),
-                };
-                return match binary.build_signatures(deadline) {
-                    Ok(result) => Ok(
-                        json!({ "database": result.database, "failures": failures(&result.failures) }),
-                    ),
-                    Err(error) => Err(error),
-                };
+                let binary = bin.open(session)?;
+                let result = binary.build_signatures(deadline)?;
+                return Ok(
+                    json!({ "database": result.database, "failures": failures(&result.failures) }),
+                );
             }
-            let database = match crate::sigs::build(&bin, deadline) {
-                Ok(database) => database,
-                Err(error) => return Err(error),
-            };
+            let database = crate::sigs::build(&bin, deadline)?;
             Ok(json!({ "database": database, "failures": [] }))
         }
         Request::Identify { bin, signatures } => {
             let database = match signatures {
-                Value::String(path) => match Database::load(path.as_ref()) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                },
-                value => match Database::from_json(value) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                },
+                Value::String(path) => Database::load(path.as_ref())?,
+                value => Database::from_json(value)?,
             };
-            let binary = match bin.open(session) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let identification = match binary.identify(&database, deadline) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
+            let binary = bin.open(session)?;
+            let identification = binary.identify(&database, deadline)?;
             Ok(json!({
                 "matches": identification.matches.iter().map(|matched| json!({
                     "addr": addr::format(matched.addr),
@@ -686,14 +566,8 @@ fn analysis<'a>(
     text: &str,
     deadline: Option<std::time::Instant>,
 ) -> Result<&'a crate::analysis::Analysis> {
-    let addr = match parse(text) {
-        Ok(addr) => addr,
-        Err(error) => return Err(error),
-    };
-    let binary: &'a mut Binary = match bin.open(session) {
-        Ok(binary) => binary,
-        Err(error) => return Err(error),
-    };
+    let addr = parse(text)?;
+    let binary: &'a mut Binary = bin.open(session)?;
     binary.analysis(addr, deadline)
 }
 
@@ -715,20 +589,14 @@ fn decompile_many(
     show_addresses: bool,
     deadline: Option<std::time::Instant>,
 ) -> Result<Value> {
-    let binary = match bin.open(session) {
-        Ok(binary) => binary,
-        Err(error) => return Err(error),
-    };
+    let binary = bin.open(session)?;
     binary.set_string_decoding(true);
     binary.set_instruction_addresses(show_addresses);
     let addresses = match addresses {
         Some(addresses) => {
             let mut parsed = Vec::with_capacity(addresses.len());
             for address in addresses {
-                match parse(&address) {
-                    Ok(address) => parsed.push(address),
-                    Err(error) => return Err(error),
-                }
+                parsed.push(parse(&address)?)
             }
             parsed
         }
@@ -742,10 +610,7 @@ fn decompile_many(
                 .collect()
         }
     };
-    let results = match binary.decompile_many(&addresses, None, deadline) {
-        Ok(results) => results,
-        Err(error) => return Err(error),
-    };
+    let results = binary.decompile_many(&addresses, None, deadline)?;
     let mut output = Vec::with_capacity(results.len());
     for (addr, result) in addresses.into_iter().zip(results) {
         output.push(match result {
@@ -763,23 +628,11 @@ fn strings(
     decode: bool,
     deadline: Option<std::time::Instant>,
 ) -> Result<Value> {
-    let mut strings = match analysis(session, &bin, &addr, deadline) {
-        Ok(analysis) => analysis.strings(),
-        Err(error) => return Err(error),
-    };
+    let mut strings = analysis(session, &bin, &addr, deadline)?.strings();
     if decode {
-        let address = match parse(&addr) {
-            Ok(address) => address,
-            Err(error) => return Err(error),
-        };
-        let binary = match bin.open(session) {
-            Ok(binary) => binary,
-            Err(error) => return Err(error),
-        };
-        let decoded = match binary.decoded_strings_at(address, deadline) {
-            Ok(decoded) => decoded,
-            Err(error) => return Err(error),
-        };
+        let address = parse(&addr)?;
+        let binary = bin.open(session)?;
+        let decoded = binary.decoded_strings_at(address, deadline)?;
         for string in decoded {
             if !strings.contains(&string.text) {
                 strings.push(string.text.clone());

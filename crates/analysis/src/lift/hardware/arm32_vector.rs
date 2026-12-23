@@ -389,14 +389,14 @@ fn lift(words: &[u32], thumb: bool) -> FunctionIr {
     let size = bytes.len() as u64;
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, bytes));
     program
-        .image
+        .image_mut()
         .arm_modes
         .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
     ir.blocks = super::super::arm32::lift(
         &program,
         0,
-        program.image.read_vaddr(0, size).unwrap(),
+        program.image().read_vaddr(0, size).unwrap(),
         &FxHashSet::default(),
         &|_| Default::default(),
     )

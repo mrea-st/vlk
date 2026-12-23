@@ -275,9 +275,13 @@ fn register_only(instruction: &a64::Instruction) -> bool {
 fn instruction(seed: u64) -> Option<(u32, a64::Instruction)> {
     let bits = hash(seed, 1) as u32;
     let word = match hash(seed, 2) % 6 {
-        // Advanced SIMD on vectors, and on scalars.
-        4 => (bits & !(0b1111 << 25 | 1 << 31)) | (0b0111 << 25),
-        5 => (bits & !(0b11 << 30 | 0b1111 << 25)) | (0b01 << 30 | 0b1111 << 25),
+        // Advanced SIMD on vectors, and on scalars, with the destination and the first
+        // source among the registers a case may use.
+        4 => (bits & !(0b1111 << 25 | 1 << 31 | 0b11 << 8 | 0b11 << 3)) | (0b0111 << 25),
+        5 => {
+            (bits & !(0b11 << 30 | 0b1111 << 25 | 0b11 << 8 | 0b11 << 3))
+                | (0b01 << 30 | 0b1111 << 25)
+        }
         0 => (bits & !(0b111 << 26)) | (0b100 << 26),
         1 => (bits & !(0b111 << 25)) | (0b101 << 25),
         // Scalar floating point: data processing and conversions, and the
@@ -977,6 +981,26 @@ fn table_shift_and_aes_results_match_the_processor() {
         0x0e00_7020,
         0x4e28_4820,
         0x4e28_6800,
+        0x4e28_5820, // aesd v0.16b, v1.16b
+        0x4e28_7820, // aesimc v0.16b, v1.16b
+        0x4e02_0020, // tbl v0.16b, {v1.16b}, v2.16b
+        0x4e02_6060, // tbl v0.16b, {v3.16b-v6.16b}, v2.16b
+        0x4e02_1020, // tbx v0.16b, {v1.16b}, v2.16b
+        0x4ee2_4420, // sshl v0.2d, v1.2d, v2.2d
+        0x4e22_4420, // sshl v0.16b, v1.16b, v2.16b
+        0x6ea2_b420, // sqrdmulh v0.4s, v1.4s, v2.4s
+        0x4f42_c020, // sqdmulh v0.8h, v1.8h, v2.h[0]
+        0x0fa2_c820, // sqdmulh v0.2s, v1.2s, v2.s[3]
+        0x4f42_d020, // sqrdmulh v0.8h, v1.8h, v2.h[0]
+        0x4e82_9420, // sdot v0.4s, v1.16b, v2.16b
+        0x6e82_9420, // udot v0.4s, v1.16b, v2.16b
+        0x4f82_e020, // sdot v0.4s, v1.16b, v2.4b[0]
+        0x0f0f_9420, // sqshrn v0.8b, v1.8h, #1
+        0x4f0f_9c20, // sqrshrn2 v0.16b, v1.8h, #1
+        0x2f0f_8420, // sqshrun v0.8b, v1.8h, #1
+        0x2f0f_8c20, // sqrshrun v0.8b, v1.8h, #1
+        0x2f0f_9420, // uqshrn v0.8b, v1.8h, #1
+        0x2f0f_9c20, // uqrshrn v0.8b, v1.8h, #1
     ] {
         let ir = lift_words(&[word, RET]).expect("SIMD lift");
         assert!(unsupported(&ir).is_none(), "{}", ir.render());
@@ -1007,6 +1031,78 @@ fn table_shift_and_aes_results_match_the_processor() {
                     state[VECTORS + usize::from(index - vlk_arch::arch::aarch64::V0)],
                     "{word:08x}, seed {seed}, register {index}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn float_extremes_match_the_processor() {
+    const VALUES: [f64; 6] = [0.0, -0.0, 1.5, -2.0, f64::INFINITY, f64::NAN];
+    /// Signaling NaNs, as a double and as two singles.
+    const SIGNALING: [u64; 2] = [0x7ff4_0000_0000_0001, 0x7fa0_0001_ffa0_0001];
+    let page = Page::new();
+    let doubles = VALUES.map(f64::to_bits);
+    let singles = VALUES.map(|value| u64::from((value as f32).to_bits()) * 0x1_0000_0001);
+    let values: Vec<u64> = doubles
+        .into_iter()
+        .chain(singles)
+        .chain(SIGNALING)
+        .collect();
+    // fmax, fmin, fmaxnm and fminnm of d0, s0, v0.2d, v0.4s and v0.2s from v1 and v2.
+    for word in [
+        0x1e62_4820,
+        0x1e62_5820,
+        0x1e62_6820,
+        0x1e62_7820,
+        0x1e22_4820,
+        0x1e22_5820,
+        0x1e22_6820,
+        0x1e22_7820,
+        0x4e62_f420,
+        0x4ee2_f420,
+        0x4e62_c420,
+        0x4ee2_c420,
+        0x4e22_f420,
+        0x4ea2_f420,
+        0x4e22_c420,
+        0x4ea2_c420,
+        0x0e22_f420,
+        0x0ea2_f420,
+        0x0e22_c420,
+        0x0ea2_c420,
+    ] {
+        let ir = lift_words(&[word, RET]).expect("lifts");
+        assert!(unsupported(&ir).is_none(), "{word:08x}: {}", ir.render());
+        for a in &values {
+            for b in &values {
+                let mut state = [0; 46];
+                state[VECTORS + 2..VECTORS + 6].copy_from_slice(&[*a, *b, *b, *a]);
+                let registers: Vec<_> = (0..6)
+                    .map(|half| {
+                        (
+                            vlk_arch::arch::aarch64::V0 + half as u16,
+                            state[VECTORS + half],
+                        )
+                    })
+                    .collect();
+                assert!(page.run(&[word], &mut state), "{word:08x}");
+                let (after, _) =
+                    eval::state_after(&ir, &super::setup(&registers)).expect("evaluation");
+                for half in 0..2 {
+                    let register = vlk_arch::arch::aarch64::V0 + half as u16;
+                    let (lifted, processor) = (after[&register], state[VECTORS + half]);
+                    let lanes = |value: u64| [value & 0xffff_ffff, value >> 32];
+                    let same = same_float_bits(lifted, processor)
+                        || lanes(lifted)
+                            .into_iter()
+                            .zip(lanes(processor))
+                            .all(|(a, b)| same_float_bits(a, b));
+                    assert!(
+                        same,
+                        "{word:08x} of {a:#x} and {b:#x}: {lifted:#x}, processor {processor:#x}"
+                    );
+                }
             }
         }
     }

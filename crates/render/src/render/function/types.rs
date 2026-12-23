@@ -1,6 +1,6 @@
 use super::{
-    CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, MemberIndex, Stmt, abi, expr, naming,
-    stack_bytes, stack_pointer, union_views,
+    CType, Call, FunctionIr, FunctionSymbols, FxHashMap, Locals, MemberIndex, StmtKind, abi, expr,
+    naming, stack_bytes, stack_pointer, union_views,
 };
 use crate::render::interface::Interface;
 
@@ -32,14 +32,14 @@ pub(super) fn capture_declaration(interface: &Interface, register: u16) -> Optio
 pub(super) fn register_pointer_types(
     interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
-) -> FxHashMap<u16, String> {
+) -> FxHashMap<u16, CType> {
     interface
         .params
         .iter()
         .map(|param| (param.index, &param.ty))
         .chain(variable_types.iter().map(|(index, ty)| (*index, ty)))
         .filter(|(_, ty)| ty.is_pointer())
-        .map(|(index, ty)| (index, ty.to_string().trim_end().to_owned()))
+        .map(|(index, ty)| (index, ty.clone()))
         .collect()
 }
 
@@ -107,7 +107,7 @@ fn replaced(
         for stmt in block.stmts.iter().rev() {
             let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
             for register in writes {
-                let unnamed = matches!(stmt, Stmt::Call { outputs, .. }
+                let unnamed = matches!(&stmt.kind, StmtKind::Call(Call { outputs, .. })
                     if outputs.iter().all(|output| output.dest.index != register));
                 if parameters.contains(&register) && (!unnamed || live.contains(&register)) {
                     found.insert(register);
@@ -257,16 +257,7 @@ pub(super) fn plain_char_names(
     locals: &Locals,
 ) -> rustc_hash::FxHashSet<String> {
     // `char` alone, which is neither `signed char` nor `unsigned char`.
-    let plain_char = |ty: &CType| match ty {
-        CType::Pointer(target) => match target.as_ref() {
-            CType::Named(name) => name
-                .split_whitespace()
-                .filter(|word| !matches!(*word, "const" | "volatile"))
-                .eq(["char"]),
-            _ => false,
-        },
-        _ => false,
-    };
+    let plain_char = |ty: &CType| matches!(ty, CType::Pointer(target) if target.is_plain_char());
     let mut plain_chars: rustc_hash::FxHashSet<String> = interface
         .params
         .iter()
@@ -295,7 +286,7 @@ pub(super) fn plain_char_names(
 
 pub(super) fn local_pointer_types(
     locals: &[super::super::locals::Local],
-) -> FxHashMap<String, String> {
+) -> FxHashMap<String, CType> {
     locals
         .iter()
         .flat_map(|local| local.named())
@@ -303,7 +294,7 @@ pub(super) fn local_pointer_types(
             let Some(ty) = local.ty.as_ref().filter(|ty| ty.is_pointer()) else {
                 return None;
             };
-            Some((local.name.clone(), ty.to_string().trim_end().to_owned()))
+            Some((local.name.clone(), ty.clone()))
         })
         .collect()
 }
@@ -508,9 +499,9 @@ pub(super) fn machine_registers(
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         written.extend(vlk_ir::ir::visit::statement_writes(stmt));
         for value in stmt.operands() {
-            vlk_ir::ir::visit::expr_reads(value, &mut used);
+            vlk_ir::ir::visit::collect_reads(value, &mut used);
         }
-        if let Stmt::Assign { dest, .. } = stmt {
+        if let StmtKind::Assign { dest, .. } = &stmt.kind {
             used.insert(dest.index);
         }
         used.extend(stmt.call_outputs().iter().map(|output| output.dest.index));
@@ -560,8 +551,7 @@ pub(super) fn declared(ty: &CType, param: bool) -> Option<expr::Declared> {
             signed,
             param,
             integer: true,
-            truth: matches!(ty, CType::Named(name)
-                if name.split_whitespace().any(|word| matches!(word, "bool" | "_Bool"))),
+            truth: ty.is_bool(),
         }),
         None => ty.is_pointer().then_some(expr::Declared {
             bits: 64,

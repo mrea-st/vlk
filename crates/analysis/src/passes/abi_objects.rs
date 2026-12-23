@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::stack_origins::{address, contains_origin};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_types::types::Extension;
 
 #[derive(Clone, Copy)]
 pub enum Source {
@@ -21,6 +22,9 @@ pub struct Object {
     pub source: Source,
     pub output: bool,
     pub defined_bits: Vec<(u64, u64)>,
+    /// How the caller fills the rest of the word a narrower value on the
+    /// stack is passed in.
+    pub extension: Option<Extension>,
 }
 
 /// The variable that holds an object's address.
@@ -127,10 +131,7 @@ pub fn prepare(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>> 
         return Some(Vec::new());
     }
     super::checked("passes::abi_objects::prepare", ir, |ir| {
-        let mut prepared = ir.clone();
-        let bindings = prepare_inner(&mut prepared, objects)?;
-        *ir = prepared;
-        Some(bindings)
+        prepare_inner(ir, objects)
     })
 }
 
@@ -186,38 +187,25 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
     let Some(entries) = block_entries(ir, &entry) else {
         return None;
     };
+    narrow_loads(ir, objects, &entries, &entry);
     let Some(_) = validate_object_initialization(ir, objects, &entries, &entry) else {
         return None;
     };
-    let mut used: BTreeSet<u16> = ir.params.iter().map(|param| param.index).collect();
-    used.extend(ir.variable_registers.keys());
-    used.extend(ir.variable_registers.values());
-    used.extend(ir.value_types.keys());
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        used.extend(writes);
-        used.extend(reads);
-    }
-    let mut next = used
-        .last()
-        .copied()
-        .unwrap_or(vlk_ir::ir::VARIABLE_BASE)
-        .max(vlk_ir::ir::VARIABLE_BASE);
-    let mut bindings = Vec::new();
-    for object in objects {
-        next = match next.checked_add(1) {
-            Some(value) => value,
-            None => return None,
-        };
-        bindings.push(Binding {
-            register: next,
-            offset: object.offset,
-        });
-    }
-    for (index, block) in ir.blocks.iter_mut().enumerate() {
+    let mut variables = ir.unused_variables();
+    let bindings: Vec<Binding> = objects
+        .iter()
+        .map(|object| {
+            Some(Binding {
+                register: variables.next()?,
+                offset: object.offset,
+            })
+        })
+        .collect::<Option<_>>()?;
+    let mut rewritten = Vec::new();
+    for (index, block) in ir.blocks.iter().enumerate() {
         let mut state = entries[index].clone().unwrap_or_else(|| entry.clone());
         let mut stmts = Vec::new();
-        for mut stmt in std::mem::take(&mut block.stmts) {
+        for mut stmt in block.stmts.iter().cloned() {
             let Some(remove) = rewrite_statement(&mut stmt, &state, sp, objects, &bindings) else {
                 return None;
             };
@@ -226,29 +214,82 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
                 stmts.push(stmt);
             }
         }
+        rewritten.push(stmts);
+    }
+    for (block, stmts) in ir.blocks.iter_mut().zip(rewritten) {
         block.stmts = stmts;
     }
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa) * 8;
-    let entry_stmts = bindings
-        .iter()
-        .zip(objects)
-        .map(|(binding, object)| Stmt::Assign {
-            dest: RegRef {
+    let entry_stmts = bindings.iter().zip(objects).map(|(binding, object)| {
+        Stmt::assign(
+            RegRef {
                 index: binding.register,
                 width: 64,
             },
-            value: match object.source {
+            match object.source {
                 Source::Register(register) => Expr::reg(register, pointer),
                 Source::Stack(offset) => address(sp, offset),
             },
-            at: None,
-        });
+        )
+    });
     ir.blocks[0].stmts.splice(0..0, entry_stmts);
     Some(bindings)
 }
 
+/// Reads a narrow value from its own bytes where the body reads the whole
+/// word the caller extended it to.
+fn narrow_loads(ir: &mut FunctionIr, objects: &[Object], entries: &[Option<State>], entry: &State) {
+    fn narrow(expr: &mut Expr, state: &State, words: &[(i64, i64, u8, bool)]) {
+        if let Expr::Load {
+            addr,
+            width: width @ 8,
+            signed,
+        } = expr
+            && let Some(Origin::Stack(at)) = origin(addr, state)
+            && let Some(&(_, start, size, extended)) = words.iter().find(|word| word.0 == at)
+        {
+            if start != at {
+                let below = std::mem::replace(addr.as_mut(), Expr::Const(0));
+                **addr = Expr::bin(BinOp::Add, below, Expr::Const((start - at) as u64));
+            }
+            *width = size;
+            *signed = extended;
+            return;
+        }
+        for child in vlk_ir::ir::visit::children_mut(expr) {
+            narrow(child, state, words);
+        }
+    }
+    let words: Vec<_> = objects
+        .iter()
+        .filter_map(|object| {
+            let (extension, Source::Stack(start)) = (object.extension?, object.source) else {
+                return None;
+            };
+            Some((
+                start.div_euclid(8) * 8,
+                start,
+                object.size as u8,
+                extension.signed,
+            ))
+        })
+        .collect();
+    if words.is_empty() {
+        return;
+    }
+    for (index, block) in ir.blocks.iter_mut().enumerate() {
+        let mut state = entries[index].clone().unwrap_or_else(|| entry.clone());
+        for stmt in &mut block.stmts {
+            for value in stmt.operands_mut() {
+                narrow(value, &state, &words);
+            }
+            transfer(stmt, &mut state);
+        }
+    }
+}
+
 fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     let mut entries = vec![None; ir.blocks.len()];
     entries[0] = Some(entry.clone());
     let mut pending = VecDeque::from([0]);
@@ -258,10 +299,9 @@ fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
         };
         for stmt in &ir.blocks[index].stmts {
             if matches!(
-                stmt,
-                Stmt::Unsupported { .. } | Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
-            ) || (matches!(stmt, Stmt::Call { .. }) && !state.narrow)
-            {
+                &stmt.kind,
+                StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. }
+            ) {
                 return None;
             }
             transfer(stmt, &mut state);
@@ -310,16 +350,16 @@ fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
 }
 
 fn transfer(stmt: &Stmt, state: &mut State) {
-    if let Stmt::Call { .. } = stmt {
+    if let StmtKind::Call(_) = &stmt.kind {
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
             state.remove(&register);
         });
         state.slots.clear();
         return;
     }
-    if let Stmt::Store {
+    if let StmtKind::Store {
         addr, value, width, ..
-    } = stmt
+    } = &stmt.kind
     {
         match origin(addr, state) {
             Some(Origin::Stack(offset)) => {
@@ -344,7 +384,7 @@ fn transfer(stmt: &Stmt, state: &mut State) {
         }
         return;
     }
-    if let Stmt::Assign { dest, value, .. } = stmt {
+    if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
         let value = if dest.width == 64 {
             origin(value, state)
         } else if state.narrow && dest.width == 32 {
@@ -440,8 +480,8 @@ fn rewrite_statement(
     objects: &[Object],
     bindings: &[Binding],
 ) -> Option<bool> {
-    match stmt {
-        Stmt::Assign { dest, value, .. } => {
+    match &mut stmt.kind {
+        StmtKind::Assign { dest, value, .. } => {
             if let Some(address) = origin(value, state) {
                 if !(dest.width == 64 || (state.narrow && dest.width == 32))
                     || address == Origin::Unknown
@@ -457,7 +497,7 @@ fn rewrite_statement(
                 return None;
             };
         }
-        Stmt::Store {
+        StmtKind::Store {
             addr, value, width, ..
         } => {
             // An address kept in a slot of the frame is read back as where
@@ -482,7 +522,7 @@ fn rewrite_statement(
                 return None;
             };
         }
-        Stmt::Ret { value, .. } => {
+        StmtKind::Ret { value, .. } => {
             if let Some(Origin::Object {
                 index,
                 offset: 0,
@@ -498,11 +538,11 @@ fn rewrite_statement(
             }
         }
         // A call may take a frame address, never that of an object.
-        Stmt::Call {
+        StmtKind::Call(Call {
             args: Some(args),
             through,
             ..
-        } if state.narrow => {
+        }) => {
             for value in args.iter_mut().chain(through.as_mut()) {
                 let Some(_) = rewrite_argument(value, state, sp, objects, bindings) else {
                     return None;
@@ -510,12 +550,11 @@ fn rewrite_statement(
             }
         }
         // One whose arguments are unknown may read any register.
-        Stmt::Call { args: None, .. }
-            if state.narrow && state.keys().all(|register| *register == sp) => {}
-        Stmt::Call { .. }
-        | Stmt::Unsupported { .. }
-        | Stmt::BrIndirect { .. }
-        | Stmt::Br { target: None, .. } => return None,
+        StmtKind::Call(Call { args: None, .. }) if state.keys().all(|register| *register == sp) => {
+        }
+        StmtKind::Call(_) | StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. } => {
+            return None;
+        }
         _ => {
             for value in stmt.operands_mut() {
                 let Some(_) = rewrite_value(value, state, sp, objects, bindings) else {
@@ -648,7 +687,7 @@ fn validate_object_initialization(
         }
     }
     let empty = vec![Vec::new(); objects.len()];
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let successors = vlk_ir::ir::cfg::Cfg::of(ir).successors;
     let mut entries: Vec<Option<WrittenBitRanges>> = vec![None; ir.blocks.len()];
     entries[0] = Some(empty.clone());
     let mut pending = VecDeque::from([0]);
@@ -691,7 +730,7 @@ fn validate_object_initialization(
                     return None;
                 };
             }
-            if matches!(stmt, Stmt::Ret { .. }) {
+            if matches!(&stmt.kind, StmtKind::Ret { .. }) {
                 for (index, object) in objects
                     .iter()
                     .enumerate()
@@ -755,7 +794,7 @@ fn record_store(
     objects: &[Object],
     written: &mut WrittenBitRanges,
 ) -> Option<()> {
-    if let Stmt::Store { addr, width, .. } = stmt
+    if let StmtKind::Store { addr, width, .. } = &stmt.kind
         && let Some((index, offset)) = (match object_access(addr, *width, state, objects) {
             Some(value) => value,
             None => return None,

@@ -20,7 +20,6 @@ JSON.stringify(b.getFunction("0x201180").card().structureLayouts)
 | `elementSize` | Observed array stride in bytes, or `null`. |
 | `minimumSize` | End of the last observed field, without trailing padding. |
 | `fields` | Access views with hexadecimal `offset`, C `type` and byte `size`. |
-| `sourceFields`, `sourceSize` | Declared members and size; always `null` for inferred layouts. |
 
 The card's `structures` field holds C declarations; those from debug information are kept
 apart from inferred layouts.
@@ -88,5 +87,4 @@ widths, types and element sizes per configuration, with every disagreement by fu
 offset. It scores direct non-bit-field members of structures that pointer parameters point
 to; nested aggregates are not flattened, and source unions and by-value aggregates are not
 scored. A missing layout or unknown stride counts as missed, an extra field as wrong, and a
-signedness difference as a wrong type. Separate source metrics measure only `sourceFields`
-and `sourceSize`, where unknown counts as missed.
+signedness difference as a wrong type.

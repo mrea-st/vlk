@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 /// Drops the stack protector's guard copy on entry and its check before each return,
@@ -9,7 +9,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
     use vlk_ir::ir::Expr;
     let fails = |block: &vlk_ir::ir::Block| {
         block.stmts.iter().any(|stmt| {
-            matches!(stmt, Stmt::Call { target: Some(target), .. }
+            matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. })
                 if image.functions.get(target).and_then(|function| function.name.as_deref())
                     .is_some_and(|name| name.trim_start_matches('_') == "stack_chk_fail"))
         })
@@ -35,11 +35,15 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
     let mut guarded: Vec<(Expr, Expr)> = Vec::new();
     for index in 0..ir.blocks.len() {
         let next = ir.blocks.get(index + 1).map(|block| block.start);
-        let Some(Stmt::Brif {
-            cond,
-            lhs,
-            rhs,
-            target,
+        let Some(Stmt {
+            kind:
+                StmtKind::Brif {
+                    cond,
+                    lhs,
+                    rhs,
+                    target,
+                    ..
+                },
             ..
         }) = ir.blocks[index].stmts.last()
         else {
@@ -60,10 +64,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
         let Some(continues) = continues else {
             continue;
         };
-        *ir.blocks[index].stmts.last_mut().expect("a branch") = Stmt::Br {
-            target: Some(continues),
-            at: None,
-        };
+        *ir.blocks[index].stmts.last_mut().expect("a branch") = Stmt::branch(continues);
         guarded.push((copy, guard));
     }
     if guarded.is_empty() {
@@ -71,7 +72,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
     }
     for block in &mut ir.blocks {
         block.stmts.retain(|stmt| {
-            !matches!(stmt, Stmt::Store { addr, value, .. }
+            !matches!(&stmt.kind, StmtKind::Store { addr, value, .. }
             if guarded.iter().any(|(copy, guard)| {
                 matches!(copy, Expr::Load { addr: slot, .. } if slot.as_ref() == addr)
                     && guard == value
@@ -79,7 +80,8 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
         });
     }
     loop {
-        let reached: FxHashSet<usize> = vlk_ir::ir::cfg::block_successors(&ir.blocks)
+        let reached: FxHashSet<usize> = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks)
+            .successors
             .into_iter()
             .flatten()
             .collect();

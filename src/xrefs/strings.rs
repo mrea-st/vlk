@@ -18,29 +18,21 @@ pub(super) fn strings(image: &Image) -> Vec<StringLiteral> {
 }
 
 pub(super) fn at(image: &Image, address: u64) -> Option<String> {
-    let Some(section) = image.sections.iter().find(|section| {
+    let section = image.sections.iter().find(|section| {
         section.loaded
             && (!section.executable || image.format == crate::target::Format::Raw)
             && address >= section.vaddr
             && address < section.vaddr.saturating_add(section.size)
-    }) else {
-        return None;
-    };
-    let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
-        return None;
-    };
+    })?;
+    let bytes = image.read_vaddr(section.vaddr, section.size)?;
     at_bytes(bytes, section.vaddr, address, &section.name)
 }
 
 pub(super) fn at_bytes(bytes: &[u8], base: u64, address: u64, section: &str) -> Option<String> {
     const WINDOW: usize = 200;
 
-    let Some(relative) = address.checked_sub(base) else {
-        return None;
-    };
-    let Ok(offset) = usize::try_from(relative) else {
-        return None;
-    };
+    let relative = address.checked_sub(base)?;
+    let offset = usize::try_from(relative).ok()?;
     if offset >= bytes.len() {
         return None;
     }
@@ -52,9 +44,7 @@ pub(super) fn at_bytes(bytes: &[u8], base: u64, address: u64, section: &str) -> 
         return None;
     }
     let end = offset.saturating_add(WINDOW).min(bytes.len());
-    let Some(bytes) = bytes.get(offset..end) else {
-        return None;
-    };
+    let bytes = bytes.get(offset..end)?;
     let mut literals = Vec::new();
     extract(bytes, address, section, &mut literals);
     literals

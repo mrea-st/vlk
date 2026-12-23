@@ -43,15 +43,12 @@ pub fn execute(cli: Cli) -> Result<Value> {
 }
 
 pub(crate) fn execute_cached(mut cli: Cli, digest: &mut Option<String>) -> Result<Value> {
-    cli.binary = match fs::canonicalize(&cli.binary) {
-        Ok(binary) => binary,
-        Err(cause) => return Err(super::io(&cli.binary, cause)),
-    };
+    cli.binary = fs::canonicalize(&cli.binary).map_err(|cause| super::io(&cli.binary, cause))?;
     let destination = cli
         .project
         .unwrap_or_else(|| super::member_path(&cli.binary, cli.member.as_deref()));
-    if cli.raw.is_some()
-        && let Err(error) = crate::service::Binary::open_input(
+    if cli.raw.is_some() {
+        crate::service::Binary::open_input(
             &cli.binary,
             Some(&destination),
             &crate::service::OpenOptions {
@@ -61,13 +58,11 @@ pub(crate) fn execute_cached(mut cli: Cli, digest: &mut Option<String>) -> Resul
                 raw: cli.raw.clone(),
                 unpack: None,
             },
-        )
-    {
-        return Err(error);
+        )?;
     }
     match cli.command {
         Command::Origins { function } => {
-            let mut binary = match crate::service::Binary::open_input(
+            let mut binary = crate::service::Binary::open_input(
                 &cli.binary,
                 Some(&destination),
                 &crate::service::OpenOptions {
@@ -77,53 +72,30 @@ pub(crate) fn execute_cached(mut cli: Cli, digest: &mut Option<String>) -> Resul
                     raw: cli.raw.clone(),
                     unpack: None,
                 },
-            ) {
-                Ok(binary) => binary,
-                Err(cause) => return Err(cause),
-            };
-            let address = match binary.find(&function) {
-                Ok(function) => function.addr,
-                Err(cause) => return Err(cause),
-            };
-            match binary.analysis(address, None) {
-                Ok(analysis) => Ok(json!(super::origins(&analysis.ir))),
-                Err(cause) => Err(cause),
-            }
+            )?;
+            let address = binary.find(&function)?.addr;
+            Ok(json!(super::origins(&binary.analysis(address, None)?.ir)))
         }
         Command::Set { json: text } => {
-            let annotation: Annotation = match serde_json::from_str(&text) {
-                Ok(value) => value,
-                Err(cause) => return Err(error("project_json", cause.to_string())),
-            };
+            let annotation: Annotation = serde_json::from_str(&text)
+                .map_err(|cause| error("project_json", cause.to_string()))?;
             super::update_cached(&cli.binary, &destination, digest, |project| {
-                if let Err(error) = project.set_raw_mapping(cli.raw.as_ref()) {
-                    return Err(error);
-                }
+                project.set_raw_mapping(cli.raw.as_ref())?;
                 project.set(annotation);
                 Ok(json!({"ok": true}))
             })
         }
         Command::Remove { target } => {
-            let target = match parse_target(&target) {
-                Ok(value) => value,
-                Err(cause) => return Err(cause),
-            };
+            let target = parse_target(&target)?;
             super::update_cached(&cli.binary, &destination, digest, |project| {
-                if let Err(error) = project.set_raw_mapping(cli.raw.as_ref()) {
-                    return Err(error);
-                }
+                project.set_raw_mapping(cli.raw.as_ref())?;
                 Ok(json!({"removed": project.remove(&target)}))
             })
         }
         Command::Import { file } => {
-            let text = match fs::read(&file) {
-                Ok(text) => text,
-                Err(cause) => return Err(super::io(&file, cause)),
-            };
-            let mut imported: Project = match serde_json::from_slice(&text) {
-                Ok(value) => value,
-                Err(cause) => return Err(error("project_json", cause.to_string())),
-            };
+            let text = fs::read(&file).map_err(|cause| super::io(&file, cause))?;
+            let mut imported: Project = serde_json::from_slice(&text)
+                .map_err(|cause| error("project_json", cause.to_string()))?;
             if let Some(raw) = &cli.raw {
                 if imported.raw.as_ref().is_some_and(|mapping| mapping != raw) {
                     return Err(error(
@@ -134,38 +106,26 @@ pub(crate) fn execute_cached(mut cli: Cli, digest: &mut Option<String>) -> Resul
                 imported.raw = Some(raw.clone());
             }
             super::update_cached(&cli.binary, &destination, digest, |project| {
-                if let Err(error) = project.set_raw_mapping(cli.raw.as_ref()) {
-                    return Err(error);
-                }
+                project.set_raw_mapping(cli.raw.as_ref())?;
                 *project = imported;
                 Ok(json!({"ok": true}))
             })
         }
         command => {
-            let project = match super::load_at(&cli.binary, &destination, digest) {
-                Ok(value) => value,
-                Err(cause) => return Err(cause),
-            };
+            let project = super::load_at(&cli.binary, &destination, digest)?;
             match command {
                 Command::List => Ok(json!(project.map(|p| p.annotations).unwrap_or_default())),
                 Command::Get { target } => {
-                    let target = match parse_target(&target) {
-                        Ok(value) => value,
-                        Err(cause) => return Err(cause),
-                    };
+                    let target = parse_target(&target)?;
                     Ok(json!(project.as_ref().and_then(|p| p.get(&target))))
                 }
                 Command::Export => match project {
                     Some(mut project) => {
-                        if let Err(error) = project.set_raw_mapping(cli.raw.as_ref()) {
-                            return Err(error);
-                        }
+                        project.set_raw_mapping(cli.raw.as_ref())?;
                         Ok(json!(project))
                     }
                     None => super::update_cached(&cli.binary, &destination, digest, |project| {
-                        if let Err(error) = project.set_raw_mapping(cli.raw.as_ref()) {
-                            return Err(error);
-                        }
+                        project.set_raw_mapping(cli.raw.as_ref())?;
                         Ok(json!(project))
                     }),
                 },

@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt};
+use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) enum Statement {
@@ -11,16 +11,13 @@ pub(super) enum Statement {
 }
 
 pub(super) fn comparable_statement(stmt: &Stmt) -> Option<Statement> {
-    match stmt {
-        Stmt::Assign { dest, value, .. } => Some(Statement::Assign(*dest, value.clone())),
-        Stmt::Store {
+    match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } => Some(Statement::Assign(*dest, value.clone())),
+        StmtKind::Store {
             addr, value, width, ..
         } => Some(Statement::Store(addr.clone(), value.clone(), *width)),
-        Stmt::Ret { value, .. } => Some(Statement::Return(value.clone())),
-        Stmt::Br {
-            target: Some(target),
-            ..
-        } => Some(Statement::Branch(*target)),
+        StmtKind::Ret { value, .. } => Some(Statement::Return(value.clone())),
+        StmtKind::Br { target, .. } => Some(Statement::Branch(*target)),
         _ => None,
     }
 }
@@ -28,32 +25,55 @@ pub(super) fn comparable_statement(stmt: &Stmt) -> Option<Statement> {
 pub(super) fn same_statement(left: &Stmt, right: &Stmt) -> bool {
     match (left, right) {
         (
-            Stmt::Assign { dest, value, .. },
-            Stmt::Assign {
-                dest: other_dest,
-                value: other_value,
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            },
+            Stmt {
+                kind:
+                    StmtKind::Assign {
+                        dest: other_dest,
+                        value: other_value,
+                        ..
+                    },
                 ..
             },
         ) => dest == other_dest && value == other_value,
         (
-            Stmt::Store {
-                addr, value, width, ..
+            Stmt {
+                kind: StmtKind::Store {
+                    addr, value, width, ..
+                },
+                ..
             },
-            Stmt::Store {
-                addr: other_addr,
-                value: other_value,
-                width: other_width,
+            Stmt {
+                kind:
+                    StmtKind::Store {
+                        addr: other_addr,
+                        value: other_value,
+                        width: other_width,
+                        ..
+                    },
                 ..
             },
         ) => width == other_width && addr == other_addr && value == other_value,
-        (Stmt::Ret { value, .. }, Stmt::Ret { value: other, .. }) => value == other,
         (
-            Stmt::Br {
-                target: Some(target),
+            Stmt {
+                kind: StmtKind::Ret { value, .. },
                 ..
             },
-            Stmt::Br {
-                target: Some(other),
+            Stmt {
+                kind: StmtKind::Ret { value: other, .. },
+                ..
+            },
+        ) => value == other,
+        (
+            Stmt {
+                kind: StmtKind::Br { target, .. },
+                ..
+            },
+            Stmt {
+                kind: StmtKind::Br { target: other, .. },
                 ..
             },
         ) => target == other,
@@ -65,20 +85,30 @@ pub(super) fn same_statement(left: &Stmt, right: &Stmt) -> bool {
 /// exception regions stay at their original addresses.
 pub(in crate::render) fn merged(ir: &FunctionIr) -> Option<FunctionIr> {
     if !ir.landing_pads.is_empty()
-        || ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            matches!(
-                stmt,
-                Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
-            )
-        })
+        || ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
         || !matches!(
             ir.blocks.last().and_then(|block| block.stmts.last()),
             Some(
-                Stmt::Ret { .. }
-                    | Stmt::Br { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. }
-                    | Stmt::Switch { .. }
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Br { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Switch { .. },
+                    ..
+                }
             )
         )
     {
@@ -93,11 +123,13 @@ pub(in crate::render) fn merged(ir: &FunctionIr) -> Option<FunctionIr> {
         if !matches!(
             block.stmts.last(),
             Some(
-                Stmt::Ret { .. }
-                    | Stmt::Br {
-                        target: Some(_),
-                        ..
-                    }
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Br { .. },
+                    ..
+                }
             )
         ) {
             continue;
@@ -110,7 +142,7 @@ pub(in crate::render) fn merged(ir: &FunctionIr) -> Option<FunctionIr> {
             };
             // Only the final statement may transfer control.
             if position + 1 < block.stmts.len()
-                && matches!(stmt, Stmt::Ret { .. } | Stmt::Br { .. })
+                && matches!(&stmt.kind, StmtKind::Ret { .. } | StmtKind::Br { .. })
             {
                 break;
             }
@@ -138,24 +170,13 @@ pub(in crate::render) fn merged(ir: &FunctionIr) -> Option<FunctionIr> {
     let mut used = vec![false; ir.blocks.len()];
     // Unresolved direct targets must not become edges to a new block.
     let mut next = ir.blocks.iter().map(|block| block.start).max().unwrap_or(0);
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Br {
-                target: Some(target),
-                ..
-            }
-            | Stmt::Brif { target, .. }
-            | Stmt::BrifFlags { target, .. } => next = next.max(*target),
-            Stmt::Switch { cases, default, .. } => {
-                for (_, target) in cases {
-                    next = next.max(*target);
-                }
-                if let Some(target) = default {
-                    next = next.max(*target);
-                }
-            }
-            _ => {}
-        }
+    for target in ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(Stmt::targets)
+    {
+        next = next.max(*target);
     }
     let mut changed = false;
     for group in groups {
@@ -182,10 +203,7 @@ pub(in crate::render) fn merged(ir: &FunctionIr) -> Option<FunctionIr> {
         for (block, position) in members {
             used[block] = true;
             merged.blocks[block].stmts.truncate(position);
-            merged.blocks[block].stmts.push(Stmt::Br {
-                target: Some(address),
-                at: None,
-            });
+            merged.blocks[block].stmts.push(Stmt::branch(address));
         }
         merged.blocks.push(Block {
             start: address,
@@ -211,18 +229,14 @@ mod tests {
             .map(|start| Block {
                 start,
                 stmts: vec![
-                    Stmt::Assign {
-                        dest: RegRef {
+                    Stmt::assign(
+                        RegRef {
                             index: 0,
                             width: 64,
                         },
-                        value: Expr::Const(19),
-                        at: None,
-                    },
-                    Stmt::Ret {
-                        value: Expr::reg(0, 64),
-                        at: None,
-                    },
+                        Expr::Const(19),
+                    ),
+                    Stmt::ret(Expr::reg(0, 64)),
                 ],
             })
             .collect();
@@ -233,24 +247,17 @@ mod tests {
     fn constants_and_successors_must_match() {
         let mut ir = exits();
         assert!(merged(&ir).is_some());
-        ir.blocks[1].stmts[0] = Stmt::Assign {
-            dest: RegRef {
+        ir.blocks[1].stmts[0] = Stmt::assign(
+            RegRef {
                 index: 0,
                 width: 64,
             },
-            value: Expr::Const(20),
-            at: None,
-        };
+            Expr::Const(20),
+        );
         assert!(merged(&ir).is_none());
         ir.blocks[1].stmts[0] = ir.blocks[0].stmts[0].clone();
-        ir.blocks[0].stmts[1] = Stmt::Br {
-            target: Some(100),
-            at: None,
-        };
-        ir.blocks[1].stmts[1] = Stmt::Br {
-            target: Some(200),
-            at: None,
-        };
+        ir.blocks[0].stmts[1] = Stmt::branch(100);
+        ir.blocks[1].stmts[1] = Stmt::branch(200);
         assert!(merged(&ir).is_none());
     }
 
@@ -268,17 +275,14 @@ mod tests {
     fn new_blocks_do_not_capture_external_branches() {
         let mut ir = exits();
         for block in &mut ir.blocks {
-            block.stmts[1] = Stmt::Br {
-                target: Some(21),
-                at: None,
-            };
+            block.stmts[1] = Stmt::branch(21);
         }
         let merged = merged(&ir).unwrap();
         assert!(merged.blocks.iter().all(|block| block.start != 21));
         assert!(matches!(
             merged.blocks.last().unwrap().stmts.last(),
-            Some(Stmt::Br {
-                target: Some(21),
+            Some(Stmt {
+                kind: StmtKind::Br { target: 21, .. },
                 ..
             })
         ));

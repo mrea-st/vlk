@@ -1,28 +1,49 @@
-use super::{DIRECTION, Lifter, stack_adjust};
+use super::{DIRECTION, Lifter, Write, load_at, stack_adjust};
 use crate::lift::flags::Flags;
 use iced_x86::Mnemonic;
-use vlk_arch::arch::x86::{RAX, RDX, RSP};
+use vlk_arch::arch::x86::{RAX, RBX, RCX, RDX, RSP};
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, Stmt};
 
 pub(super) const OUTPUT: u16 = vlk_ir::ir::temporaries::X86_OUTPUTS;
 
-pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) {
+/// The processor's flags register, for flags no instruction here set.
+pub(super) fn read_flags(lifter: &mut Lifter<'_>) -> Expr {
+    let inputs = vec![Expr::constant(0), Expr::constant(0)];
+    let [flags] = run(lifter, MachineInstruction::ReadFlags, inputs);
+    flags
+}
+
+/// The instructions that ask the processor for something.
+pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) -> Option<()> {
     let bytes = match mnemonic {
         Mnemonic::Pushf | Mnemonic::Popf => 2,
         Mnemonic::Pushfd | Mnemonic::Popfd => 4,
         _ => 8,
     };
-    let (instruction, inputs, count) = match mnemonic {
-        Mnemonic::Cpuid => (
-            MachineInstruction::Cpuid,
-            vec![Lifter::read_reg(RAX, 32), Lifter::read_reg(1, 32)],
-            4,
-        ),
-        Mnemonic::Xgetbv => (MachineInstruction::Xgetbv, vec![Lifter::read_reg(1, 32)], 1),
-        Mnemonic::Rdtsc => (MachineInstruction::Rdtsc, vec![], 1),
-        Mnemonic::Rdtscp => (MachineInstruction::Rdtscp, vec![], 2),
+    match mnemonic {
+        Mnemonic::Cpuid => {
+            let inputs = vec![Lifter::read_reg(RAX, 32), Lifter::read_reg(RCX, 32)];
+            let outputs = run::<4>(lifter, MachineInstruction::Cpuid, inputs);
+            for (register, output) in [RAX, RBX, RCX, RDX].into_iter().zip(outputs) {
+                lifter.assign(register, 32, output);
+            }
+        }
+        Mnemonic::Xgetbv => {
+            let inputs = vec![Lifter::read_reg(RCX, 32)];
+            let [value] = run(lifter, MachineInstruction::Xgetbv, inputs);
+            split(lifter, value);
+        }
+        Mnemonic::Rdtsc => {
+            let [value] = run(lifter, MachineInstruction::Rdtsc, Vec::new());
+            split(lifter, value);
+        }
+        Mnemonic::Rdtscp => {
+            let [value, processor] = run(lifter, MachineInstruction::Rdtscp, Vec::new());
+            split(lifter, value);
+            lifter.assign(RCX, 32, processor);
+        }
         Mnemonic::Pushf | Mnemonic::Pushfd | Mnemonic::Pushfq => {
-            let mut mask = 1 << 10;
+            let mut known = 1 << 10;
             let mut bits = Expr::bin(BinOp::Shl, Expr::reg(DIRECTION, 64), Expr::constant(10));
             if let Some(flags) = &lifter.out.flags.pending {
                 for (test, bit) in [
@@ -34,105 +55,54 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) {
                     (lifter.test(Cond::Vs), 11),
                 ] {
                     if let Some(value) = test.select(Expr::constant(1 << bit), Expr::constant(0)) {
-                        mask |= 1 << bit;
+                        known |= 1 << bit;
                         bits = Expr::bin(BinOp::Or, bits, value);
                     }
                 }
             }
-            (
-                MachineInstruction::ReadFlags,
-                vec![Expr::constant(mask), bits],
-                1,
-            )
+            let inputs = vec![Expr::constant(known), bits];
+            let [flags] = run(lifter, MachineInstruction::ReadFlags, inputs);
+            stack_adjust(lifter, -i64::from(bytes));
+            lifter.out.store(Lifter::read_reg(RSP, 64), flags, bytes);
         }
-        Mnemonic::Popf | Mnemonic::Popfd | Mnemonic::Popfq => (
-            MachineInstruction::WriteFlags,
-            vec![Expr::Load {
-                addr: Box::new(Lifter::read_reg(RSP, 64)),
-                width: bytes,
-                signed: false,
-            }],
-            1,
-        ),
-        _ => return,
-    };
-    for offset in 0..count {
-        lifter
-            .out
-            .preserve(crate::lift::Write::Register(OUTPUT + offset, None));
+        Mnemonic::Popf | Mnemonic::Popfd | Mnemonic::Popfq => {
+            let inputs = vec![load_at(Lifter::read_reg(RSP, 64), bytes)];
+            let [flags] = run(lifter, MachineInstruction::WriteFlags, inputs);
+            stack_adjust(lifter, i64::from(bytes));
+            let bit = |bit| {
+                let shifted = Expr::bin(BinOp::Shr, flags.clone(), Expr::constant(bit));
+                Expr::bin(BinOp::And, shifted, Expr::constant(1))
+            };
+            lifter.set_flags(Flags::stored(flags.clone(), Some(bit(11))));
+            lifter.assign(DIRECTION, 64, bit(10));
+        }
+        _ => return None,
     }
-    lifter.out.stmts.push(Stmt::Machine {
-        at: None,
+    Some(())
+}
+
+fn run<const N: usize>(
+    lifter: &mut Lifter<'_>,
+    instruction: MachineInstruction,
+    inputs: Vec<Expr>,
+) -> [Expr; N] {
+    let registers: [u16; N] = std::array::from_fn(|offset| OUTPUT + offset as u16);
+    for register in registers {
+        lifter.out.preserve(Write::Register(register, None));
+    }
+    lifter.out.stmts.push(Stmt::machine(
         instruction,
         inputs,
-        outputs: (0..count)
-            .map(|offset| RegRef {
-                index: OUTPUT + offset,
-                width: 64,
-            })
-            .collect(),
-    });
-    let output = |offset| Expr::reg(OUTPUT + offset, 64);
-    match instruction {
-        MachineInstruction::Atomic { .. }
-        | MachineInstruction::ArmSystem { .. }
-        | MachineInstruction::RiscvCsr { .. }
-        | MachineInstruction::MipsFloatControl { .. }
-        | MachineInstruction::ArmFloatStatus { .. }
-        | MachineInstruction::RiscvRounded { .. }
-        | MachineInstruction::ArmBarrier { .. }
-        | MachineInstruction::ArmLoadAcquire { .. }
-        | MachineInstruction::ArmExclusive { .. }
-        | MachineInstruction::ArmCacheZero
-        | MachineInstruction::ArmPacGeneric
-        | MachineInstruction::X87Word { .. }
-        | MachineInstruction::VaStart(_)
-        | MachineInstruction::VaArg(_) => unreachable!(),
-        MachineInstruction::Cpuid => {
-            for (offset, register) in [RAX, 3, 1, RDX].into_iter().enumerate() {
-                lifter.assign(register, 32, output(offset as u16));
-            }
-        }
-        MachineInstruction::Xgetbv | MachineInstruction::Rdtsc | MachineInstruction::Rdtscp => {
-            lifter.assign(RAX, 32, output(0));
-            lifter.assign(
-                RDX,
-                32,
-                Expr::bin(BinOp::Shr, output(0), Expr::constant(32)),
-            );
-            if instruction == MachineInstruction::Rdtscp {
-                lifter.assign(1, 32, output(1));
-            }
-        }
-        MachineInstruction::ReadFlags => {
-            stack_adjust(lifter, -i64::from(bytes));
-            lifter.out.preserve(crate::lift::Write::Memory);
-            lifter.out.stmts.push(Stmt::Store {
-                addr: Lifter::read_reg(RSP, 64),
-                value: output(0),
-                width: bytes,
-                at: None,
-            });
-        }
-        MachineInstruction::WriteFlags => {
-            stack_adjust(lifter, i64::from(bytes));
-            let overflow = Expr::bin(
-                BinOp::And,
-                Expr::bin(BinOp::Shr, output(0), Expr::constant(11)),
-                Expr::constant(1),
-            );
-            lifter.set_flags(Flags::stored(output(0), Some(overflow)));
-            lifter.assign(
-                DIRECTION,
-                64,
-                Expr::bin(
-                    BinOp::And,
-                    Expr::bin(BinOp::Shr, output(0), Expr::constant(10)),
-                    Expr::constant(1),
-                ),
-            );
-        }
-    }
+        registers.map(|index| RegRef { index, width: 64 }).to_vec(),
+    ));
+    registers.map(|register| Expr::reg(register, 64))
+}
+
+/// Puts the halves of `value` in edx and eax.
+fn split(lifter: &mut Lifter<'_>, value: Expr) {
+    let high = Expr::bin(BinOp::Shr, value.clone(), Expr::constant(32));
+    lifter.assign(RAX, 32, value);
+    lifter.assign(RDX, 32, high);
 }
 
 #[cfg(test)]

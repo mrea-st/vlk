@@ -1,6 +1,6 @@
 use super::{returns_32, specialize_widths};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, FunctionIr, Operation, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::Convention;
 
 fn two_outputs() -> Stmt {
@@ -13,38 +13,28 @@ fn two_outputs() -> Stmt {
         output.dest.index = VARIABLE_BASE + index as u16;
     }
     outputs.reverse();
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::Aapcs64,
-        args: Some(Vec::new()),
-        floats_named: true,
-        clobbers: Some([0, 1].into_iter().collect()),
-        outputs,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            clobbers: Some([0, 1].into_iter().collect()),
+            outputs,
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
+        }),
     }
 }
 
 #[test]
 fn a_secondary_only_call_is_not_a_narrow_primary() {
     let mut call = two_outputs();
-    if let Stmt::Call { outputs, .. } = &mut call {
+    if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
         outputs.retain(|output| output.register == 1);
     }
     let blocks = vec![Block {
         start: 0,
-        stmts: vec![
-            call,
-            Stmt::Ret {
-                value: Expr::reg(VARIABLE_BASE + 1, 64),
-                at: None,
-            },
-        ],
+        stmts: vec![call, Stmt::ret(Expr::reg(VARIABLE_BASE + 1, 64))],
     }];
     assert!(!returns_32(&blocks, &|_| true));
 }
@@ -55,20 +45,17 @@ fn specializing_a_primary_keeps_secondary_bits_and_provenance() {
         Isa::AArch64,
         vec![
             two_outputs(),
-            Stmt::Ret {
-                value: Expr::Apply {
-                    op: Operation::Results,
-                    args: vec![
-                        Expr::bin(
-                            vlk_ir::ir::BinOp::And,
-                            Expr::reg(VARIABLE_BASE, 64),
-                            Expr::Const(0xffff_ffff),
-                        ),
-                        Expr::reg(VARIABLE_BASE + 1, 64),
-                    ],
-                },
-                at: None,
-            },
+            Stmt::ret(Expr::Apply {
+                op: Operation::Results,
+                args: vec![
+                    Expr::bin(
+                        vlk_ir::ir::BinOp::And,
+                        Expr::reg(VARIABLE_BASE, 64),
+                        Expr::Const(0xffff_ffff),
+                    ),
+                    Expr::reg(VARIABLE_BASE + 1, 64),
+                ],
+            }),
         ],
     );
     let registers_used_only_at_32_bits = specialize_widths(&mut ir, &|_| true);
@@ -84,11 +71,7 @@ fn specializing_a_primary_keeps_secondary_bits_and_provenance() {
     );
 }
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: vlk_ir::ir::RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value)
 }
 
 fn word(value: Expr) -> Expr {
@@ -116,45 +99,43 @@ fn a_variable_of_extended_words_becomes_a_32_bit_variable() {
                 count,
                 word(Expr::bin(BinOp::Add, Expr::reg(count, 64), Expr::Const(1))),
             ),
-            Stmt::Store {
-                addr: Expr::reg(1, 64),
-                value: Expr::reg(count, 64),
-                width: 4,
+            Stmt::store(Expr::reg(1, 64), Expr::reg(count, 64), 4),
+            Stmt {
                 at: None,
-            },
-            Stmt::Brif {
-                cond: Cond::Lt,
-                lhs: Expr::reg(count, 64),
-                rhs: Expr::reg(limit, 64),
-                target: 1,
-                at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Lt,
+                    lhs: Expr::reg(count, 64),
+                    rhs: Expr::reg(limit, 64),
+                    target: 1,
+                },
             },
         ],
     });
     ir.blocks.push(Block {
         start: 2,
-        stmts: vec![Stmt::Ret {
-            value: Expr::reg(count, 64),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::reg(count, 64))],
     });
     let words = super::narrow_extended_words(&mut ir);
     assert_eq!(words, [count, limit].into_iter().collect());
     let narrow = |index| Expr::reg(index, 32);
     let stmts: Vec<&Stmt> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
     assert!(
-        matches!(stmts[0], Stmt::Assign { dest, value: Expr::Const(0xffff_ffff), .. }
+        matches!(&stmts[0].kind, StmtKind::Assign { dest, value: Expr::Const(0xffff_ffff), .. }
         if dest.width == 32)
     );
-    assert!(matches!(stmts[1], Stmt::Assign { dest, value, .. }
-        if dest.width == 32 && *value == Expr::reg(0, 64)));
-    assert!(matches!(stmts[2], Stmt::Assign { dest, value, .. }
+    assert!(
+        matches!(&stmts[1].kind, StmtKind::Assign { dest, value, .. }
+        if dest.width == 32 && *value == Expr::reg(0, 64))
+    );
+    assert!(
+        matches!(&stmts[2].kind, StmtKind::Assign { dest, value, .. }
         if dest.width == 32
-            && *value == Expr::bin(BinOp::Add, narrow(count), Expr::Const(1))));
-    assert!(matches!(stmts[3], Stmt::Store { value, .. } if *value == narrow(count)));
-    assert!(matches!(stmts[4], Stmt::Brif { lhs, rhs, .. }
+            && *value == Expr::bin(BinOp::Add, narrow(count), Expr::Const(1)))
+    );
+    assert!(matches!(&stmts[3].kind, StmtKind::Store { value, .. } if *value == narrow(count)));
+    assert!(matches!(&stmts[4].kind, StmtKind::Brif { lhs, rhs, .. }
         if *lhs == narrow(count) && *rhs == narrow(limit)));
-    assert!(matches!(stmts[5], Stmt::Ret { value, .. } if *value == word(narrow(count))));
+    assert!(matches!(&stmts[5].kind, StmtKind::Ret { value, .. } if *value == word(narrow(count))));
 }
 
 #[test]
@@ -184,18 +165,14 @@ fn a_variable_that_may_hold_more_than_a_word_is_left_alone() {
             Expr::bin(BinOp::Add, Expr::reg(mixed, 64), Expr::Const(1)),
         ),
         assign(register, word(Expr::reg(copy, 64))),
-        Stmt::Machine {
-            at: None,
-            instruction: vlk_ir::ir::MachineInstruction::Rdtsc,
-            inputs: vec![Expr::reg(register, 64)],
-            outputs: Vec::new(),
-        },
+        Stmt::machine(
+            vlk_ir::ir::MachineInstruction::Rdtsc,
+            vec![Expr::reg(register, 64)],
+            Vec::new(),
+        ),
         // A machine register may hold anything on entry.
         assign(2, word(Expr::reg(0, 64))),
-        Stmt::Ret {
-            value: Expr::reg(mixed, 64),
-            at: None,
-        },
+        Stmt::ret(Expr::reg(mixed, 64)),
     ];
     let mut ir = FunctionIr::single_block(Isa::RiscV64, stmts.clone());
     assert!(super::narrow_extended_words(&mut ir).is_empty());
@@ -210,18 +187,22 @@ fn a_comparison_with_a_value_no_word_holds_stays_wide() {
         Isa::RiscV64,
         vec![
             assign(variable, word(Expr::reg(0, 64))),
-            Stmt::Brif {
-                cond: Cond::Cc,
-                lhs: Expr::reg(variable, 64),
-                rhs: Expr::Const(0x8000_0000),
-                target: 0,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Cc,
+                    lhs: Expr::reg(variable, 64),
+                    rhs: Expr::Const(0x8000_0000),
+                    target: 0,
+                },
             },
         ],
     );
     super::narrow_extended_words(&mut ir);
-    assert!(matches!(&ir.blocks[0].stmts[1], Stmt::Brif { lhs, rhs, .. }
-        if *lhs == word(Expr::reg(variable, 32)) && *rhs == Expr::Const(0x8000_0000)));
+    assert!(
+        matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Brif { lhs, rhs, .. }
+        if *lhs == word(Expr::reg(variable, 32)) && *rhs == Expr::Const(0x8000_0000))
+    );
 }
 
 #[test]
@@ -236,10 +217,7 @@ fn a_low_byte_written_over_a_narrow_value_in_the_block_returns_32_bits() {
         ),
         Expr::reg(1, 64),
     );
-    let ret = Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    };
+    let ret = Stmt::ret(Expr::reg(0, 64));
     let narrow = vec![Block {
         start: 0,
         stmts: vec![

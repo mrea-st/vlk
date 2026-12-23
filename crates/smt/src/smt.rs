@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::process::{Command, Stdio};
 
-use vlk_ir::ir::Stmt;
 use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation};
+use vlk_ir::ir::{Stmt, StmtKind};
 
 #[cfg(test)]
 mod agreement_tests;
@@ -265,6 +265,14 @@ fn operation(op: Operation, args: &[Value]) -> String {
                         let count = signed(&b, 8);
                         let negative = binary("bvslt", &count, &constant(0));
                         format!("(ite {negative} (bvlshr {a} (bvneg {count})) (bvshl {a} {count}))")
+                    }
+                    LaneOp::ShiftVariableSigned => {
+                        let count = signed(&b, 8);
+                        let negative = binary("bvslt", &count, &constant(0));
+                        let value = signed(&a, bits);
+                        format!(
+                            "(ite {negative} (bvashr {value} (bvneg {count})) (bvshl {a} {count}))"
+                        )
                     }
                     // The exact sum or difference, two bits wider than a
                     // 64-bit lane so that an unsigned sum stays positive,
@@ -639,15 +647,15 @@ pub fn returned(statements: &[vlk_ir::ir::Stmt]) -> Value {
     let mut registers = BTreeMap::new();
     let mut defined = Vec::new();
     for statement in statements {
-        match statement {
-            vlk_ir::ir::Stmt::Assign {
+        match &statement.kind {
+            vlk_ir::ir::StmtKind::Assign {
                 dest, value: expr, ..
             } => {
                 let assigned = value(expr, &registers);
                 defined.push(assigned.defined);
                 registers.insert(dest.index, low(&assigned.term, u32::from(dest.width)));
             }
-            vlk_ir::ir::Stmt::Ret { value: expr, .. } => {
+            vlk_ir::ir::StmtKind::Ret { value: expr, .. } => {
                 let result = value(expr, &registers);
                 defined.push(result.defined);
                 return Value {
@@ -784,14 +792,31 @@ impl Proofs {
         if before.len() == after.len()
             && before.iter().zip(after).all(|(a, b)| match (a, b) {
                 (
-                    Stmt::Assign {
-                        dest: a, value: x, ..
+                    Stmt {
+                        kind:
+                            StmtKind::Assign {
+                                dest: a, value: x, ..
+                            },
+                        ..
                     },
-                    Stmt::Assign {
-                        dest: b, value: y, ..
+                    Stmt {
+                        kind:
+                            StmtKind::Assign {
+                                dest: b, value: y, ..
+                            },
+                        ..
                     },
                 ) => a == b && x == y,
-                (Stmt::Ret { value: a, .. }, Stmt::Ret { value: b, .. }) => a == b,
+                (
+                    Stmt {
+                        kind: StmtKind::Ret { value: a, .. },
+                        ..
+                    },
+                    Stmt {
+                        kind: StmtKind::Ret { value: b, .. },
+                        ..
+                    },
+                ) => a == b,
                 _ => false,
             })
         {

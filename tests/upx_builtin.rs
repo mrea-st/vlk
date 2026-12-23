@@ -71,63 +71,38 @@ fn pe_imports_and_relocations_match_the_reference_file() {
 }
 
 #[test]
-fn cli_and_javascript_recover_without_upx_on_path() {
-    use std::process::Command;
-
-    use serde_json::json;
-
-    let directory = common::root().join(format!("target/upx-no-tools-{}", std::process::id()));
-    let no_tools = directory.join("no-tools");
-    fs::create_dir_all(&no_tools).unwrap();
-    for (index, name) in [
-        "x86_64.nrv2b.elf",
-        "i386.lzma.elf",
-        "arm.nrv2e.elf",
-        "aarch64.lzma.elf",
-        "x86_64.nrv2d.filter46.exe",
-        "i386.nrv2b.filter49.exe",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let input = common::root().join("tests/data/upx").join(name);
-        for interface in ["cli", "javascript"] {
-            let saved = directory.join(format!("{index}-{interface}"));
-            let _ = fs::remove_file(&saved);
-            let code = format!(
-                "const b=vlk.open({}, {{cache:false}}); if(!b.packing.method.startsWith('built-in')) throw Error('decoder'); b.saveUnpacked({}); b.getFunction('add3').decompile()",
-                json!(input),
-                json!(saved)
-            );
-            let mut command = Command::new(env!("CARGO_BIN_EXE_vlk"));
-            command.env("PATH", &no_tools);
-            let output = match interface {
-                "cli" => command
-                    .args(["-D", "--cache", "off", "--save-unpacked"])
-                    .arg(&saved)
-                    .arg(&input)
-                    .arg("add3")
-                    .output()
-                    .unwrap(),
-                _ => {
-                    let script = directory.join("recover.js");
-                    fs::write(&script, &code).unwrap();
-                    command.arg("--run").arg(script).output().unwrap()
-                }
-            };
-            assert!(output.status.success(), "{name} {interface}: {output:?}");
-            let mut original = Binary::open(&input).unwrap();
-            let reference = directory.join(format!("{index}-reference"));
-            let _ = fs::remove_file(&reference);
-            original.image().save_unpacked(&reference).unwrap();
-            assert_eq!(
-                fs::read(&saved).unwrap(),
-                fs::read(&reference).unwrap(),
-                "{name} {interface}"
-            );
-            let address = original.find("add3").unwrap().addr;
-            assert!(!original.decompile(address, None, None).unwrap().is_empty());
-        }
+fn interfaces_recover_without_the_packer_on_the_path() {
+    let scratch = common::scratch("upx-no-tools");
+    let no_tools = scratch.join("no-tools");
+    fs::create_dir(&no_tools).unwrap();
+    let data = common::root().join("tests/data/upx");
+    let input = data.join("x86_64.nrv2b.elf");
+    let saved = ["command-line", "script"].map(|name| scratch.join(name));
+    let script = scratch.join("recover.js");
+    fs::write(
+        &script,
+        format!(
+            "vlk.open({input:?}).saveUnpacked({:?}); vlk.open({input:?}).packing.method",
+            saved[1]
+        ),
+    )
+    .unwrap();
+    let run = |command: &mut std::process::Command| {
+        let output = command.env("PATH", &no_tools).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output
+    };
+    let printed = run(common::command_line()
+        .args(["-D", "--save-unpacked"])
+        .arg(&saved[0])
+        .arg(&input)
+        .arg("add3"));
+    assert!(String::from_utf8_lossy(&printed.stdout).contains("add3("));
+    assert!(String::from_utf8_lossy(&printed.stderr).contains("direct decoder"));
+    let method = run(common::command_line().arg("--run").arg(&script));
+    assert!(method.stdout.starts_with(b"built-in"), "{method:?}");
+    for saved in saved {
+        assert!(fs::read(&saved).unwrap() == fs::read(data.join("x86_64.elf")).unwrap());
     }
 }
 

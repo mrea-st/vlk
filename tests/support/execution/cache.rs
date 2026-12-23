@@ -63,6 +63,19 @@ pub fn compiler_identity() -> Option<String> {
     ))
 }
 
+/// The sources that decide what the interpreter gives a function: itself,
+/// the crates it is built on, and the harness that chooses the inputs.
+const INTERPRETER: [&str; 8] = [
+    "crates/eval/src",
+    "crates/analysis/src/lift/pairs32",
+    "crates/analysis/src/lift/pairs32.rs",
+    "crates/ir/src",
+    "crates/arch/src",
+    "crates/types/src",
+    "crates/base/src",
+    "tests/support/execution",
+];
+
 pub const MAX_CACHE_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
 
@@ -146,24 +159,23 @@ impl Cache {
     }
 
     pub fn expectations() -> Self {
-        // Bump this version whenever interpreter behavior changes. Source checks also
-        // invalidate local edits made without a version bump.
-        const INTERPRETER_VERSION: u32 = 1;
         static SOURCE: OnceLock<u64> = OnceLock::new();
         let context =
             if std::env::var_os("VLK_RECOMPILE_NO_CACHE").is_some_and(|value| value == "1") {
                 None
             } else {
                 Some(format!(
-                    "expectations {INTERPRETER_VERSION} {:016x}",
-                    *SOURCE.get_or_init(|| hash(&format!(
-                        "{}{}{}{}{}",
-                        include_str!("../../../crates/eval/src/eval.rs"),
-                        include_str!("../../../crates/ir/src/ir/semantics.rs"),
-                        include_str!("../../../crates/eval/src/eval/trials.rs"),
-                        include_str!("mod.rs"),
-                        include_str!("cache.rs"),
-                    )))
+                    "expectations {:016x}",
+                    *SOURCE.get_or_init(|| {
+                        let mut hasher = DefaultHasher::new();
+                        for directory in INTERPRETER {
+                            crate::common::hash_tree(
+                                &crate::common::root().join(directory),
+                                &mut hasher,
+                            );
+                        }
+                        hasher.finish()
+                    })
                 ))
             };
         Self {

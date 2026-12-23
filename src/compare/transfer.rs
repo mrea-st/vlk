@@ -173,12 +173,9 @@ fn target(
         Target::Declaration { .. } => return Some(source.clone()),
         Target::Classification { .. } | Target::Comment { .. } => return None,
     };
-    let Some(pair) = pairs
+    let pair = pairs
         .iter()
-        .find(|pair| left.entries[pair.first].function.addr == address)
-    else {
-        return None;
-    };
+        .find(|pair| left.entries[pair.first].function.addr == address)?;
     let first_entry = &left.entries[pair.first];
     let second_entry = &right.entries[pair.second];
     let destination = second_entry.function.addr;
@@ -206,16 +203,11 @@ fn target(
             }
             let mut storage = storage.clone();
             if let Storage::Definition { block, .. } = &mut storage {
-                let Some(index) = first_entry
+                let index = first_entry
                     .block_starts
                     .iter()
-                    .position(|start| start == block)
-                else {
-                    return None;
-                };
-                let Some(start) = second_entry.block_starts.get(index) else {
-                    return None;
-                };
+                    .position(|start| start == block)?;
+                let start = second_entry.block_starts.get(index)?;
                 *block = *start;
             }
             let mapped = if matches!(source, Target::Parameter { .. }) {
@@ -256,10 +248,8 @@ pub(super) fn carry(
             "annotation transfer requires distinct binaries and project files",
         ));
     }
-    let source = match project::load_at(first.path(), first.project_path(), &mut None) {
-        Ok(Some(project)) => project,
-        Ok(None) => return Ok(Report::default()),
-        Err(error) => return Err(error),
+    let Some(source) = project::load_at(first.path(), first.project_path(), &mut None)? else {
+        return Ok(Report::default());
     };
     let globals = globals(left, right, pairs);
     let raw = second.input_options().raw.clone();
@@ -268,9 +258,7 @@ pub(super) fn carry(
         second.project_path(),
         &mut None,
         |destination| {
-            if let Err(error) = destination.set_raw_mapping(raw.as_ref()) {
-                return Err(error);
-            }
+            destination.set_raw_mapping(raw.as_ref())?;
             let mut report = Report::default();
             let conflicting_types = source.annotations.iter().any(|annotation| {
                 matches!(annotation.target, Target::Declaration { .. })
@@ -279,9 +267,7 @@ pub(super) fn carry(
                         .is_some_and(|existing| existing != annotation)
             });
             for annotation in &source.annotations {
-                if let Err(error) = passed(deadline) {
-                    return Err(error);
-                }
+                passed(deadline)?;
                 let mapped = target(&annotation.target, left, right, pairs, &globals);
                 let reason = match &mapped {
                     None => Some("no unambiguous compatible target"),
@@ -325,9 +311,7 @@ pub(super) fn carry(
                     reason: "matching target is unannotated",
                 });
             }
-            if let Err(error) = passed(deadline) {
-                return Err(error);
-            }
+            passed(deadline)?;
             Ok(report)
         },
     )

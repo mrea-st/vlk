@@ -1,251 +1,165 @@
 use super::{
-    BinOp, Expr, Instruction, Lifter, Operand, RegRef, SizeCode, Stmt, Write, a64, destination,
-    lift_alu, memory, relative_target,
+    BinOp, Expr, Instruction, Lifter, Operand, RegRef, SizeCode, Stmt, Write, a64, memory,
+    register_width,
 };
 use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
 
-/// A retry loop containing only a load, pure update, exclusive store and
-/// retry has the same observable memory effect as one atomic update.
-/// Other exclusive sequences retain their monitor operations.
-pub(in crate::lift) fn recover_atomic_loops(
-    image: &vlk_loader::loader::Image,
-    blocks: &mut [vlk_ir::ir::Block],
-) {
-    use a64::Opcode as O;
-    let starts: rustc_hash::FxHashSet<_> = blocks.iter().map(|block| block.start).collect();
-    for block in blocks {
-        if !matches!(
-            block.stmts.first(),
-            Some(Stmt::Machine {
-                instruction: MachineInstruction::ArmExclusive { load: true, .. },
-                ..
-            })
-        ) {
-            continue;
-        }
-        let Some(next) = block.start.checked_add(16) else {
-            continue;
-        };
-        if (1..4).any(|offset| starts.contains(&(block.start + offset * 4))) {
-            continue;
-        }
-        let Some(bytes) = image.read_vaddr(block.start, 16) else {
-            continue;
-        };
-        let (decoded, error) = super::decode(bytes, block.start);
-        if error.is_some() || decoded.len() != 4 {
-            continue;
-        }
-        let load = &decoded[0].instruction;
-        let update = &decoded[1].instruction;
-        let store = &decoded[2].instruction;
-        let retry = &decoded[3].instruction;
-        let (width, acquire) = match load.opcode {
-            O::LDXR => (0, false),
-            O::LDAXR => (0, true),
-            O::LDXRB => (1, false),
-            O::LDAXRB => (1, true),
-            O::LDXRH => (2, false),
-            O::LDAXRH => (2, true),
-            _ => continue,
-        };
-        let (store_width, release) = match store.opcode {
-            O::STXR => (0, false),
-            O::STLXR => (0, true),
-            O::STXRB => (1, false),
-            O::STLXRB => (1, true),
-            O::STXRH => (2, false),
-            O::STLXRH => (2, true),
-            _ => continue,
-        };
-        if width != store_width
-            || load.operands[1] != store.operands[2]
-            || retry.opcode != O::CBNZ
-            || destination(retry.operands[0]).is_none_or(|retry| {
-                destination(store.operands[0])
-                    .is_none_or(|status| retry.index != status.index || retry.width < status.width)
-            })
-            || relative_target(retry.operands[1], decoded[3].pc) != Some(block.start)
-            || !matches!(block.stmts.last(), Some(Stmt::Brif { target, .. }) if *target == block.start)
-        {
-            continue;
-        }
-        let (Some(old), Some(new), Some(status)) = (
-            destination(load.operands[0]),
-            destination(update.operands[0]),
-            destination(store.operands[0]),
-        ) else {
-            continue;
-        };
-        if update.operands[1] != load.operands[0]
-            || update.operands[0] != store.operands[1]
-            || old.width != new.width
-            || status.index == old.index
-            || status.index == new.index
-        {
-            continue;
-        }
-        let (op, binary) = match update.opcode {
-            O::ADD => (AtomicOp::Add, BinOp::Add),
-            O::SUB => (AtomicOp::Sub, BinOp::Sub),
-            O::AND => (AtomicOp::And, BinOp::And),
-            O::ORR => (AtomicOp::Or, BinOp::Or),
-            O::EOR => (AtomicOp::Xor, BinOp::Xor),
-            _ => continue,
-        };
-        if update.operands[3] != Operand::Nothing {
-            continue;
-        }
-        let mut lifter = Lifter::new(image, block.start);
-        let Some(mem) = memory::memory(load.operands[1], 64) else {
-            continue;
-        };
-        let Some(argument) = lifter.operand(update.operands[2], new.width) else {
-            continue;
-        };
-        let changed = [old.index, new.index, status.index];
-        let mut reads = rustc_hash::FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(&mem.address, &mut reads);
-        vlk_ir::ir::visit::collect_reads(&argument, &mut reads);
-        if changed.iter().any(|reg| reads.contains(reg)) {
-            continue;
-        }
-        let width = if width == 0 { old.width / 8 } else { width };
-        let ordering = match (acquire, release) {
-            (false, false) => Ordering::Relaxed,
-            (true, false) => Ordering::Acquire,
-            (false, true) => Ordering::Release,
-            (true, true) => Ordering::AcqRel,
-        };
-        let output = RegRef {
-            index: vlk_ir::ir::temporaries::AARCH64_ATOMIC,
-            width: width * 8,
-        };
-        lifter.out.stmts.push(Stmt::Machine {
-            at: None,
-            instruction: MachineInstruction::Atomic {
-                op,
-                width,
-                ordering,
-            },
-            inputs: vec![mem.address, argument],
-            outputs: vec![output],
-        });
-        lifter.assign(old, Expr::reg(output.index, output.width));
-        lift_alu(&mut lifter, update.operands, binary, false);
-        lifter.assign(status, Expr::constant(0));
-        lifter.out.stmts.push(Stmt::Br {
-            target: Some(next),
-            at: None,
-        });
-        block.stmts = lifter.out.stmts;
-    }
-}
-
-pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
-    use a64::Opcode as O;
-    let (op, bytes, acquire_release) = match ins.opcode {
-        O::LDADD(acquire_release) => (AtomicOp::Add, 0, acquire_release),
-        O::LDADDB(acquire_release) => (AtomicOp::Add, 1, acquire_release),
-        O::LDADDH(acquire_release) => (AtomicOp::Add, 2, acquire_release),
-        O::LDCLR(acquire_release) => (AtomicOp::And, 0, acquire_release),
-        O::LDCLRB(acquire_release) => (AtomicOp::And, 1, acquire_release),
-        O::LDCLRH(acquire_release) => (AtomicOp::And, 2, acquire_release),
-        O::LDSET(acquire_release) => (AtomicOp::Or, 0, acquire_release),
-        O::LDSETB(acquire_release) => (AtomicOp::Or, 1, acquire_release),
-        O::LDSETH(acquire_release) => (AtomicOp::Or, 2, acquire_release),
-        O::LDEOR(acquire_release) => (AtomicOp::Xor, 0, acquire_release),
-        O::LDEORB(acquire_release) => (AtomicOp::Xor, 1, acquire_release),
-        O::LDEORH(acquire_release) => (AtomicOp::Xor, 2, acquire_release),
-        O::SWP(acquire_release) => (AtomicOp::Exchange, 0, acquire_release),
-        O::SWPB(acquire_release) => (AtomicOp::Exchange, 1, acquire_release),
-        O::SWPH(acquire_release) => (AtomicOp::Exchange, 2, acquire_release),
-        O::CAS(acquire_release) => (AtomicOp::CompareExchange, 0, acquire_release),
-        O::CASB(acquire_release) => (AtomicOp::CompareExchange, 1, acquire_release),
-        O::CASH(acquire_release) => (AtomicOp::CompareExchange, 2, acquire_release),
-        O::LDAR => (AtomicOp::Load, 0, 2),
-        O::LDARB => (AtomicOp::Load, 1, 2),
-        O::LDARH => (AtomicOp::Load, 2, 2),
-        O::STLR | O::STLUR => (AtomicOp::Store, 0, 1),
-        O::STLRB | O::STLURB => (AtomicOp::Store, 1, 1),
-        O::STLRH | O::STLURH => (AtomicOp::Store, 2, 1),
-        _ => return false,
-    };
-    let ops = ins.operands;
-    let Operand::Register(size, index) = ops[0] else {
-        lifter.out.stmts.push(Stmt::unsupported("atomic register"));
-        return true;
-    };
-    let first = RegRef {
-        index,
-        width: if size == SizeCode::X { 64 } else { 32 },
-    };
-    let width = if bytes == 0 { first.width / 8 } else { bytes };
-    let simple = matches!(op, AtomicOp::Load | AtomicOp::Store);
-    let Some(mem) = memory::memory(ops[if simple { 1 } else { 2 }], width * 8) else {
-        lifter.out.stmts.push(Stmt::unsupported("atomic address"));
-        return true;
-    };
-    let Some(mut source) = lifter.operand(ops[0], width * 8) else {
-        lifter.out.stmts.push(Stmt::unsupported("atomic source"));
-        return true;
-    };
-    let result = if simple || op == AtomicOp::CompareExchange {
-        destination(ops[0])
-    } else {
-        destination(ops[1])
-    };
-    let mut acquire = acquire_release & 2 != 0;
-    // The acquire bit is ignored when the RMW result is discarded.
-    if !simple && op != AtomicOp::CompareExchange && matches!(ops[1], Operand::Register(_, 31)) {
-        acquire = false;
-    }
-    let ordering = match (acquire, acquire_release & 1 != 0) {
+/// The order of an access with acquire or release semantics or both. A load
+/// with both, as an update has, is not moved before an earlier store with them:
+/// the order C calls sequentially consistent, which plain acquire loads and
+/// release stores of the architecture have too, but for `ldapr`.
+pub(in crate::lift) fn ordering(acquires_and_releases: (bool, bool)) -> Ordering {
+    match acquires_and_releases {
         (false, false) => Ordering::Relaxed,
         (true, false) => Ordering::Acquire,
         (false, true) => Ordering::Release,
-        (true, true) => Ordering::AcqRel,
+        (true, true) => Ordering::SeqCst,
+    }
+}
+
+/// `casp`: the two words at an address compared with a pair of registers, which take
+/// them, and replaced by another pair where they are equal.
+fn compare_exchange_pair(lifter: &mut Lifter, ins: &Instruction, ordering: Ordering) -> Option<()> {
+    let (Operand::RegisterPair(size, expected), Operand::RegisterPair(_, desired)) =
+        (ins.operands[0], ins.operands[1])
+    else {
+        return None;
     };
-    if op == AtomicOp::And {
-        source = Expr::bin(BinOp::Xor, source, Expr::constant(u64::MAX));
+    let bits = if size == SizeCode::X { 64 } else { 32 };
+    let mut inputs = vec![memory::memory(ins.operands[2])?.address];
+    for part in [0, 1] {
+        for first in [desired, expected] {
+            inputs.push(lifter.operand(Operand::Register(size, first + part), bits)?);
+        }
     }
-    let mut inputs = vec![mem.address];
-    if op == AtomicOp::CompareExchange {
-        let Some(desired) = lifter.operand(ops[1], width * 8) else {
-            lifter
-                .out
-                .stmts
-                .push(Stmt::unsupported("atomic replacement"));
-            return true;
-        };
-        inputs.extend([desired, source]);
-    } else if op != AtomicOp::Load {
-        inputs.push(source);
-    }
-    let output = RegRef {
-        index: vlk_ir::ir::temporaries::AARCH64_ATOMIC,
-        width: width * 8,
+    let output = |part| RegRef {
+        index: vlk_ir::ir::temporaries::AARCH64_OUTPUTS + part,
+        width: bits,
     };
     lifter.out.preserve(Write::Memory);
-    lifter.out.preserve(Write::Register(output.index, None));
-    lifter.out.stmts.push(Stmt::Machine {
-        at: None,
-        instruction: MachineInstruction::Atomic {
-            op,
-            width,
+    for part in [0, 1] {
+        lifter
+            .out
+            .preserve(Write::Register(output(part).index, None));
+    }
+    lifter.out.stmts.push(Stmt::machine(
+        MachineInstruction::Atomic {
+            op: AtomicOp::CompareExchange,
+            width: bits / 4,
             ordering,
         },
         inputs,
-        outputs: if op == AtomicOp::Store {
-            vec![]
-        } else {
-            vec![output]
-        },
-    });
-    if op != AtomicOp::Store
-        && let Some(dest) = result
-    {
-        lifter.assign(dest, Expr::reg(output.index, output.width));
+        vec![output(0), output(1)],
+    ));
+    for part in [0, 1] {
+        let result = Expr::reg(output(part).index, bits);
+        lifter.put(Operand::Register(size, expected + part), result)?;
     }
-    true
+    Some(())
+}
+
+/// The operation, the bytes it accesses (none for as many as the register has), and
+/// its ordering bits: release, and acquire above it.
+pub(super) fn atomic(opcode: a64::Opcode) -> Option<(AtomicOp, Option<u8>, u8)> {
+    use a64::Opcode as O;
+    let (op, bytes, order) = match opcode {
+        O::LDADD(order) => (AtomicOp::Add, 0, order),
+        O::LDADDB(order) => (AtomicOp::Add, 1, order),
+        O::LDADDH(order) => (AtomicOp::Add, 2, order),
+        O::LDCLR(order) => (AtomicOp::And, 0, order),
+        O::LDCLRB(order) => (AtomicOp::And, 1, order),
+        O::LDCLRH(order) => (AtomicOp::And, 2, order),
+        O::LDSET(order) => (AtomicOp::Or, 0, order),
+        O::LDSETB(order) => (AtomicOp::Or, 1, order),
+        O::LDSETH(order) => (AtomicOp::Or, 2, order),
+        O::LDEOR(order) => (AtomicOp::Xor, 0, order),
+        O::LDEORB(order) => (AtomicOp::Xor, 1, order),
+        O::LDEORH(order) => (AtomicOp::Xor, 2, order),
+        O::LDSMAX(order) => (AtomicOp::Max, 0, order),
+        O::LDSMAXB(order) => (AtomicOp::Max, 1, order),
+        O::LDSMAXH(order) => (AtomicOp::Max, 2, order),
+        O::LDSMIN(order) => (AtomicOp::Min, 0, order),
+        O::LDSMINB(order) => (AtomicOp::Min, 1, order),
+        O::LDSMINH(order) => (AtomicOp::Min, 2, order),
+        O::LDUMAX(order) => (AtomicOp::MaxUnsigned, 0, order),
+        O::LDUMAXB(order) => (AtomicOp::MaxUnsigned, 1, order),
+        O::LDUMAXH(order) => (AtomicOp::MaxUnsigned, 2, order),
+        O::LDUMIN(order) => (AtomicOp::MinUnsigned, 0, order),
+        O::LDUMINB(order) => (AtomicOp::MinUnsigned, 1, order),
+        O::LDUMINH(order) => (AtomicOp::MinUnsigned, 2, order),
+        O::SWP(order) => (AtomicOp::Exchange, 0, order),
+        O::SWPB(order) => (AtomicOp::Exchange, 1, order),
+        O::SWPH(order) => (AtomicOp::Exchange, 2, order),
+        O::CAS(order) => (AtomicOp::CompareExchange, 0, order),
+        O::CASB(order) => (AtomicOp::CompareExchange, 1, order),
+        O::CASH(order) => (AtomicOp::CompareExchange, 2, order),
+        O::LDAR => (AtomicOp::Load, 0, 3),
+        O::LDARB => (AtomicOp::Load, 1, 3),
+        O::LDARH => (AtomicOp::Load, 2, 3),
+        O::LDAPR | O::LDAPUR => (AtomicOp::Load, 0, 2),
+        O::LDAPRB | O::LDAPURB => (AtomicOp::Load, 1, 2),
+        O::LDAPRH | O::LDAPURH => (AtomicOp::Load, 2, 2),
+        O::STLR | O::STLUR => (AtomicOp::Store, 0, 3),
+        O::STLRB | O::STLURB => (AtomicOp::Store, 1, 3),
+        O::STLRH | O::STLURH => (AtomicOp::Store, 2, 3),
+        O::CASP(order) => (AtomicOp::CompareExchange, 0, order),
+        _ => return None,
+    };
+    Some((op, (bytes != 0).then_some(bytes), order))
+}
+
+pub(super) fn lift(
+    lifter: &mut Lifter,
+    ins: &Instruction,
+    (op, bytes, order): (AtomicOp, Option<u8>, u8),
+) -> Option<()> {
+    let ops = ins.operands;
+    let (mut acquire, release) = (order & 2 != 0, order & 1 != 0);
+    if matches!(ops[0], Operand::RegisterPair(..)) {
+        return compare_exchange_pair(lifter, ins, ordering((acquire, release)));
+    }
+    let width = bytes.unwrap_or(register_width(ops[0])? / 8);
+    let bits = width * 8;
+    let source = lifter.operand(ops[0], bits)?;
+    // Loads and stores name one register; the others write their result to the
+    // second, but for a compare-exchange, whose second is the replacement.
+    let (address, result, operands) = match op {
+        AtomicOp::Load => (ops[1], Some(ops[0]), vec![]),
+        AtomicOp::Store => (ops[1], None, vec![source]),
+        AtomicOp::CompareExchange => {
+            let desired = lifter.operand(ops[1], bits)?;
+            (ops[2], Some(ops[0]), vec![desired, source])
+        }
+        _ => {
+            // The acquire bit is ignored when the result is discarded.
+            acquire &= !matches!(ops[1], Operand::Register(_, 31));
+            // `ldclr` clears the bits the source has.
+            let source = match op {
+                AtomicOp::And => Expr::bin(BinOp::Xor, source, Expr::constant(u64::MAX)),
+                _ => source,
+            };
+            (ops[2], Some(ops[1]), vec![source])
+        }
+    };
+    let mut inputs = vec![memory::memory(address)?.address];
+    inputs.extend(operands);
+    let output = RegRef {
+        index: vlk_ir::ir::temporaries::AARCH64_ATOMIC,
+        width: bits,
+    };
+    lifter.out.preserve(Write::Memory);
+    lifter.out.preserve(Write::Register(output.index, None));
+    lifter.out.stmts.push(Stmt::machine(
+        MachineInstruction::Atomic {
+            op,
+            width,
+            ordering: ordering((acquire, release)),
+        },
+        inputs,
+        result.map(|_| output).into_iter().collect(),
+    ));
+    match result {
+        Some(result) => lifter.put(result, Expr::reg(output.index, bits)),
+        None => Some(()),
+    }
 }

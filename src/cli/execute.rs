@@ -19,15 +19,8 @@ fn compare_binaries(
     carry_annotations: bool,
     signature_options: &vlk::service::SignatureOptions,
 ) -> Result<vlk::compare::Report> {
-    let mut first = match crate::open_binary(path, project, input_options, signature_options) {
-        Ok(binary) => binary,
-        Err(error) => return Err(error),
-    };
-    let mut second =
-        match crate::open_binary(other, other_project, input_options, signature_options) {
-            Ok(binary) => binary,
-            Err(error) => return Err(error),
-        };
+    let mut first = crate::open_binary(path, project, input_options, signature_options)?;
+    let mut second = crate::open_binary(other, other_project, input_options, signature_options)?;
     vlk::compare::compare(&mut first, &mut second, carry_annotations, None)
 }
 
@@ -58,30 +51,14 @@ pub(crate) fn run(
             limit,
             json: as_json,
         } => {
-            let mut binary =
-                match crate::open_binary(&path, project, input_options, signature_options) {
-                    Ok(binary) => binary,
-                    Err(error) => return Err(error),
-                };
-            let addr = match binary.find(&target) {
-                Ok(function) => function.addr,
-                Err(error) => return Err(error),
-            };
+            let mut binary = crate::open_binary(&path, project, input_options, signature_options)?;
+            let addr = binary.find(&target)?.addr;
             let report = if let Some(other) = other {
                 let mut destination =
-                    match crate::open_binary(&other, None, input_options, signature_options) {
-                        Ok(binary) => binary,
-                        Err(error) => return Err(error),
-                    };
-                match vlk::similar::search(&mut binary, addr, &mut destination, limit, None) {
-                    Ok(report) => report,
-                    Err(error) => return Err(error),
-                }
+                    crate::open_binary(&other, None, input_options, signature_options)?;
+                vlk::similar::search(&mut binary, addr, &mut destination, limit, None)?
             } else {
-                match binary.similar(addr, limit, None) {
-                    Ok(report) => report,
-                    Err(error) => return Err(error),
-                }
+                binary.similar(addr, limit, None)?
             };
             if as_json {
                 println!("{}", json!(report));
@@ -127,22 +104,12 @@ pub(crate) fn run(
             options_json,
         } => {
             let mut options = *options;
-            let binary = match crate::open_binary(&path, project, input_options, signature_options)
-            {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = crate::open_binary(&path, project, input_options, signature_options)?;
             if let Some(text) = options_json {
-                options = match overlay_options(&text, options) {
-                    Ok(options) => options,
-                    Err(error) => return Err(error),
-                };
+                options = overlay_options(&text, options)?;
             }
             if opaque {
-                let report = match vlk::symbolic::branch_feasibility(&*binary, &start, &options) {
-                    Ok(report) => report,
-                    Err(error) => return Err(error),
-                };
+                let report = vlk::symbolic::branch_feasibility(&*binary, &start, &options)?;
                 println!("{:#}", json!(report));
                 return Ok(ExitCode::SUCCESS);
             }
@@ -151,16 +118,11 @@ pub(crate) fn run(
             } else {
                 vlk::symbolic::explore(&*binary, &start, &options)
             };
-            let report = match result {
-                Ok(report) => report,
-                Err(error) => return Err(error),
-            };
+            let report = result?;
             if json {
                 println!("{:#}", json!(report));
             } else {
-                if let Err(error) = print_exploration(&report) {
-                    return Err(error);
-                }
+                print_exploration(&report)?;
             }
             return Ok(if report.found {
                 ExitCode::SUCCESS
@@ -174,24 +136,13 @@ pub(crate) fn run(
             options,
             json,
         } => {
-            let binary = match crate::open_binary(&path, project, input_options, signature_options)
-            {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = crate::open_binary(&path, project, input_options, signature_options)?;
             let options: vlk::emulation::Options = match options {
-                Some(text) => match serde_json::from_str(&text) {
-                    Ok(options) => options,
-                    Err(error) => {
-                        return Err(Error::Emulation(format!("invalid options: {error}")));
-                    }
-                },
+                Some(text) => serde_json::from_str(&text)
+                    .map_err(|error| Error::Emulation(format!("invalid options: {error}")))?,
                 None => vlk::emulation::Options::default(),
             };
-            let report = match vlk::emulation::run(&*binary, &start, &options, None) {
-                Ok(report) => report,
-                Err(error) => return Err(error),
-            };
+            let report = vlk::emulation::run(&*binary, &start, &options, None)?;
             if json {
                 println!("{:#}", json!(report));
             } else {
@@ -206,37 +157,22 @@ pub(crate) fn run(
             );
         }
         Command::Navigation { path, query } => {
-            let mut binary =
-                match crate::open_binary(&path, project, input_options, signature_options) {
-                    Ok(binary) => binary,
-                    Err(error) => return Err(error),
-                };
-            match vlk::xrefs::query::run(&mut binary, query, None) {
-                Ok(value) => {
-                    use std::io::Write;
-                    // A listing has millions of lines, and standard output
-                    // writes each line on its own.
-                    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-                    writeln!(out, "{value:#}")
-                        .and_then(|()| out.flush())
-                        .expect("failed printing to stdout");
-                }
-                Err(error) => return Err(error),
-            }
+            let mut binary = crate::open_binary(&path, project, input_options, signature_options)?;
+            use std::io::Write;
+            let value = vlk::xrefs::query::run(&mut binary, query, None)?;
+            // A listing has millions of lines, and standard output
+            // writes each line on its own.
+            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+            writeln!(out, "{value:#}")
+                .and_then(|()| out.flush())
+                .expect("failed printing to stdout");
         }
         Command::Iocs {
             path,
             json: as_json,
         } => {
-            let mut binary =
-                match crate::open_binary(&path, project, input_options, signature_options) {
-                    Ok(binary) => binary,
-                    Err(error) => return Err(error),
-                };
-            let indicators = match binary.iocs(None) {
-                Ok(indicators) => indicators,
-                Err(error) => return Err(error),
-            };
+            let mut binary = crate::open_binary(&path, project, input_options, signature_options)?;
+            let indicators = binary.iocs(None)?;
             if as_json {
                 println!(
                     "{}",
@@ -248,11 +184,7 @@ pub(crate) fn run(
         }
 
         Command::Functions { path, limit, json } => {
-            let binary = match crate::open_binary(&path, project, input_options, signature_options)
-            {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = crate::open_binary(&path, project, input_options, signature_options)?;
             if json {
                 cli_output::print_functions_json(&binary, limit);
             } else {
@@ -260,19 +192,11 @@ pub(crate) fn run(
             }
         }
         Command::Classes { path } => {
-            let binary = match crate::open_binary(&path, project, input_options, signature_options)
-            {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = crate::open_binary(&path, project, input_options, signature_options)?;
             println!("{:#}", json!(binary.image().classes()));
         }
         Command::Sections { path } => {
-            let binary = match crate::open_binary(&path, project, input_options, signature_options)
-            {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
+            let binary = crate::open_binary(&path, project, input_options, signature_options)?;
             cli_output::print_sections(&binary);
         }
         Command::Card {
@@ -280,19 +204,9 @@ pub(crate) fn run(
             function,
             budget,
         } => {
-            let mut binary =
-                match crate::open_binary(&path, project, input_options, signature_options) {
-                    Ok(binary) => binary,
-                    Err(error) => return Err(error),
-                };
-            let addr = match binary.find(&function) {
-                Ok(found) => found.addr,
-                Err(error) => return Err(error),
-            };
-            let card = match binary.card(addr, budget, None, None) {
-                Ok(card) => card,
-                Err(error) => return Err(error),
-            };
+            let mut binary = crate::open_binary(&path, project, input_options, signature_options)?;
+            let addr = binary.find(&function)?.addr;
+            let card = binary.card(addr, budget, None, None)?;
             println!("{:#}", json!(card));
         }
         Command::Decompile {
@@ -301,17 +215,10 @@ pub(crate) fn run(
             addresses,
             json,
         } => {
-            let mut binary =
-                match crate::open_binary(&path, project, input_options, signature_options) {
-                    Ok(binary) => binary,
-                    Err(error) => return Err(error),
-                };
+            let mut binary = crate::open_binary(&path, project, input_options, signature_options)?;
             binary.set_string_decoding(decode_strings);
             binary.set_instruction_addresses(addresses || json);
-            let addresses = match decompile_addresses(&binary, &functions, json) {
-                Ok(addresses) => addresses,
-                Err(error) => return Err(error),
-            };
+            let addresses = decompile_addresses(&binary, &functions, json)?;
             return Ok(decompile_functions(
                 &mut binary,
                 &addresses,
@@ -326,19 +233,9 @@ pub(crate) fn run(
             limit,
             json: as_json,
         } => {
-            let binary = match crate::open_binary(&path, project, input_options, signature_options)
-            {
-                Ok(binary) => binary,
-                Err(error) => return Err(error),
-            };
-            let addr = match binary.find(&function) {
-                Ok(found) => found.addr,
-                Err(error) => return Err(error),
-            };
-            let listing = match binary.disasm(addr, limit.unwrap_or(usize::MAX)) {
-                Ok(listing) => listing,
-                Err(error) => return Err(error),
-            };
+            let binary = crate::open_binary(&path, project, input_options, signature_options)?;
+            let addr = binary.find(&function)?.addr;
+            let listing = binary.disasm(addr, limit.unwrap_or(usize::MAX))?;
             if as_json {
                 println!("{}", json!(listing));
                 return Ok(ExitCode::SUCCESS);
@@ -354,41 +251,20 @@ pub(crate) fn run(
             }
         }
         Command::Ir { path, function } => {
-            let mut binary =
-                match crate::open_binary(&path, project, input_options, signature_options) {
-                    Ok(binary) => binary,
-                    Err(error) => return Err(error),
-                };
-            let addr = match binary.find(&function) {
-                Ok(found) => found.addr,
-                Err(error) => return Err(error),
-            };
-            let code = match binary.analysis(addr, None) {
-                Ok(analysis) => analysis.ir.render(),
-                Err(error) => return Err(error),
-            };
+            let mut binary = crate::open_binary(&path, project, input_options, signature_options)?;
+            let addr = binary.find(&function)?.addr;
+            let code = binary.analysis(addr, None)?.ir.render();
             cli_output::print_code(&binary, addr, &function, &code, Language::Ir);
         }
         Command::BuildSignatures { path, output } => {
             let database = if input_options.arch.is_some() || input_options.raw.is_some() {
                 let mut binary =
-                    match crate::open_binary(&path, project, input_options, signature_options) {
-                        Ok(binary) => binary,
-                        Err(error) => return Err(error),
-                    };
-                match binary.build_signatures(None) {
-                    Ok(result) => result.database,
-                    Err(error) => return Err(error),
-                }
+                    crate::open_binary(&path, project, input_options, signature_options)?;
+                binary.build_signatures(None)?.database
             } else {
-                match vlk::sigs::build(&path, None) {
-                    Ok(database) => database,
-                    Err(error) => return Err(error),
-                }
+                vlk::sigs::build(&path, None)?
             };
-            if let Err(error) = write_json(&output, &json!(database)) {
-                return Err(error);
-            }
+            write_json(&output, &json!(database))?;
             eprintln!(
                 "{}",
                 Terminal::stderr().success(&format!(
@@ -399,28 +275,17 @@ pub(crate) fn run(
             );
         }
         Command::Identify { path, limit } => {
-            let mut binary =
-                match crate::open_binary(&path, project, input_options, signature_options) {
-                    Ok(binary) => binary,
-                    Err(error) => return Err(error),
-                };
-            let identification = match binary.identify(&Database::new(Vec::new()), None) {
-                Ok(identification) => identification,
-                Err(error) => return Err(error),
-            };
+            let mut binary = crate::open_binary(&path, project, input_options, signature_options)?;
+            let identification = binary.identify(&Database::new(Vec::new()), None)?;
             cli_output::print_identification(&binary, &identification, limit);
         }
         Command::Run { script } => return run_script(script),
         Command::Mcp => {
-            if let Err(error) = mcp::serve() {
-                return Err(error);
-            }
+            mcp::serve()?;
         }
         Command::McpInstall { config } => println!("{}", mcp::install(&config)?),
         Command::Serve => {
-            if let Err(error) = vlk::serve::serve() {
-                return Err(error);
-            }
+            vlk::serve::serve()?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -452,14 +317,9 @@ fn print_similar(report: &vlk::similar::Report) {
 /// Reads symbolic options from `text` and lets the options given on the command
 /// line replace the ones that they set.
 fn overlay_options(text: &str, options: vlk::symbolic::Options) -> Result<vlk::symbolic::Options> {
-    let mut parsed: vlk::symbolic::Options = match serde_json::from_str(text) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            return Err(vlk::error::Error::Symbolic(format!(
-                "invalid symbolic options: {error}"
-            )));
-        }
-    };
+    let mut parsed: vlk::symbolic::Options = serde_json::from_str(text).map_err(|error| {
+        vlk::error::Error::Symbolic(format!("invalid symbolic options: {error}"))
+    })?;
     if options.returns.is_some() {
         parsed.returns = options.returns;
     }
@@ -615,19 +475,11 @@ fn print_symbolic_bytes(label: &str, bytes: &[u8]) {
 }
 
 fn run_script(script: std::path::PathBuf) -> Result<ExitCode> {
-    let code = match std::fs::read_to_string(&script) {
-        Ok(code) => code,
-        Err(source) => {
-            return Err(Error::Io {
-                path: script,
-                source,
-            });
-        }
-    };
-    let engine = match script::Engine::new() {
-        Ok(engine) => engine,
-        Err(error) => return Err(error),
-    };
+    let code = std::fs::read_to_string(&script).map_err(|source| Error::Io {
+        path: script,
+        source,
+    })?;
+    let engine = script::Engine::new()?;
     let outcome = engine.run(&code, None);
     if !outcome.output.is_empty() {
         println!("{}", outcome.output);

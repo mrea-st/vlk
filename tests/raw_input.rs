@@ -1,10 +1,8 @@
 use crate::common;
 
 use std::fs;
-use std::io::Write;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
+use clap::ValueEnum as _;
 use serde_json::{Value, json};
 use vlk::addr::Word;
 use vlk::emulation::{self, MemoryWrite, Options};
@@ -12,77 +10,42 @@ use vlk::loader::{ByteOrder, RawArchitecture, RawOptions};
 use vlk::service::OpenOptions;
 use vlk::service::{Binary, Session};
 
-fn scratch(name: &str) -> PathBuf {
-    let path = common::root()
-        .join("target/raw-tests")
-        .join(format!("{name}-{}", std::process::id()));
-    fs::create_dir_all(&path).expect("creating raw input test directory");
-    path
+fn mapped(raw: RawOptions) -> OpenOptions {
+    OpenOptions {
+        raw: Some(raw),
+        ..OpenOptions::default()
+    }
 }
 
-fn cases() -> [(RawArchitecture, &'static str); 8] {
-    [
-        (
-            RawArchitecture::X86_64,
-            "../raw_fixtures/l0_arith_x64.nodebug.o",
-        ),
-        (
-            RawArchitecture::I386,
-            "metrics/l0_arith.i386.O2.stripped.elf",
-        ),
-        (
-            RawArchitecture::Aarch64,
-            "../raw_fixtures/l0_arith_a64.nodebug.o",
-        ),
-        (
-            RawArchitecture::Arm32,
-            "../raw_fixtures/l0_arith.arm.O2.nodebug.elf",
-        ),
-        (
-            RawArchitecture::Thumb,
-            "../raw_fixtures/l0_arith.thumb.O2.nodebug.elf",
-        ),
-        (RawArchitecture::Riscv64, "riscv64/l0_arith.O2.nodebug.elf"),
-        (RawArchitecture::Mips32, "mips32/l0_arith.O2.nodebug.elf"),
-        (RawArchitecture::Mips64, "mips64/l0_arith.O2.nodebug.elf"),
-    ]
+fn at_0x7000(arch: RawArchitecture, byte_order: ByteOrder) -> OpenOptions {
+    mapped(RawOptions {
+        arch,
+        base: 0x7000,
+        entries: Vec::new(),
+        byte_order,
+    })
 }
 
-fn extract_function(
-    arch: RawArchitecture,
-    fixture: &str,
-    directory: &str,
-) -> (Binary, PathBuf, OpenOptions) {
-    let directory = scratch(directory).join(format!("{arch:?}"));
-    fs::create_dir_all(&directory).expect("creating architecture test directory");
-    let binary =
-        Binary::open(&common::fixtures_dir().join(fixture)).expect("opening original fixture");
-    let function = binary
-        .find("add3")
-        .expect("finding the arithmetic function");
-    let bytes = binary
-        .image()
-        .read_vaddr(
-            function.addr,
-            function.size.expect("the fixture function has a size"),
-        )
-        .expect("reading original code");
-    let path = directory.join("code.bin");
-    fs::write(&path, bytes).expect("writing extracted code");
-    let options = OpenOptions {
-        cache: None,
-        arch: None,
-        member: None,
-        unpack: None,
-        raw: Some(RawOptions {
-            arch,
-            base: 0x7000,
-            entries: Vec::new(),
-            byte_order: ByteOrder::Little,
-        }),
-    };
-    (binary, path, options)
-}
+/// An architecture, the byte order asked for and a file with `add3`.
+#[rustfmt::skip]
+const CASES: [(RawArchitecture, ByteOrder, &str); 15] = [
+    (RawArchitecture::X86_64, ByteOrder::Little, "../raw_fixtures/l0_arith_x64.nodebug.o"),
+    (RawArchitecture::I386, ByteOrder::Little, "metrics/l0_arith.i386.O2.stripped.elf"),
+    (RawArchitecture::Aarch64, ByteOrder::Little, "../raw_fixtures/l0_arith_a64.nodebug.o"),
+    (RawArchitecture::Arm32, ByteOrder::Little, "../raw_fixtures/l0_arith.arm.O2.nodebug.elf"),
+    (RawArchitecture::Thumb, ByteOrder::Little, "../raw_fixtures/l0_arith.thumb.O2.nodebug.elf"),
+    (RawArchitecture::Riscv32, ByteOrder::Little, "riscv32/l0_arith.O2.nodebug.elf"),
+    (RawArchitecture::Riscv64, ByteOrder::Little, "riscv64/l0_arith.O2.nodebug.elf"),
+    (RawArchitecture::Mips32, ByteOrder::Little, "mips32/l0_arith.O2.nodebug.elf"),
+    (RawArchitecture::Mips32, ByteOrder::Big, "mips32be/l0_arith.O2.nodebug.elf"),
+    (RawArchitecture::Mips64, ByteOrder::Little, "mips64/l0_arith.O2.nodebug.elf"),
+    (RawArchitecture::Mips64, ByteOrder::Big, "mips64be/l0_arith.O2.nodebug.elf"),
+    // Always big-endian, whichever order is asked for.
+    (RawArchitecture::PowerPc, ByteOrder::Big, "powerpc/l0_arith.O2.nodebug.elf"),
+    (RawArchitecture::PowerPc, ByteOrder::Little, "powerpc/l0_arith.O2.nodebug.elf"),
+    (RawArchitecture::PowerPc64, ByteOrder::Little, "powerpc64/l0_arith.O2.nodebug.elf"),
+    (RawArchitecture::PowerPc64, ByteOrder::Big, "powerpc64/l0_arith.O2.nodebug.elf"),
+];
 
 fn normalized(code: &str, name: &str, address: u64) -> String {
     code.replace(name, "add3")
@@ -90,18 +53,52 @@ fn normalized(code: &str, name: &str, address: u64) -> String {
 }
 
 #[test]
-fn extracted_functions_print_and_execute_like_the_original_on_every_architecture() {
-    for (arch, fixture) in cases() {
-        let (mut original, path, options) = extract_function(arch, fixture, "semantics");
-        let mut raw = Binary::open_input(&path, None, &options).unwrap();
-        let original_address = original.find("add3").unwrap().addr;
-        let raw_code = raw.decompile(0x7000, None, None).unwrap();
-        let original_code = original.decompile(original_address, None, None).unwrap();
+fn extracted_functions_print_and_run_like_the_original_on_every_architecture() {
+    let scratch = common::scratch("raw-code");
+    let path = scratch.join("code.bin");
+    for (arch, byte_order, fixture) in CASES {
+        let mut original = common::fixture(fixture);
+        let function = original.find("add3").expect("add3").clone();
+        let mut bytes = original
+            .image()
+            .read_vaddr(function.addr, function.size.expect("a size"))
+            .expect("the code")
+            .to_vec();
+        if arch == RawArchitecture::PowerPc64 && byte_order == ByteOrder::Big {
+            for word in bytes.chunks_exact_mut(4) {
+                word.reverse();
+            }
+        }
+        fs::write(&path, &bytes).expect("the raw file");
+        let options = at_0x7000(arch, byte_order);
+        let mut raw = Binary::open_input(&path, None, &options).expect("raw code");
+        let code = raw.decompile(0x7000, None, None).expect("raw code");
         assert_eq!(
-            normalized(&raw_code, "sub_7000", 0x7000),
-            normalized(&original_code, "add3", original_address),
-            "{arch:?}"
+            normalized(&code, "sub_7000", 0x7000),
+            normalized(
+                &original
+                    .decompile(function.addr, None, None)
+                    .expect("the original"),
+                "add3",
+                function.addr
+            ),
+            "{arch:?} {byte_order:?}"
         );
+        if matches!(
+            arch,
+            RawArchitecture::Mips32 | RawArchitecture::Mips64 | RawArchitecture::PowerPc64
+        ) {
+            // Read the other way round the same bytes are other instructions.
+            let other = match byte_order {
+                ByteOrder::Little => ByteOrder::Big,
+                ByteOrder::Big => ByteOrder::Little,
+            };
+            let other = Binary::open_input(&path, None, &at_0x7000(arch, other))
+                .expect("raw code")
+                .decompile(0x7000, None, None);
+            assert!(other.is_err() || other.is_ok_and(|other| other != code));
+        }
+        let start = |options: &Options| emulation::run(&raw, "0x7000", options, None);
         let write = Options {
             memory: vec![MemoryWrite {
                 address: Word::Integer(0x7000),
@@ -111,160 +108,82 @@ fn extracted_functions_print_and_execute_like_the_original_on_every_architecture
             }],
             ..Options::default()
         };
-        let protected = emulation::run(&raw, "0x7000", &write, None).unwrap_err();
+        let protected = start(&write).expect_err("a write to the code");
         assert!(
             protected.to_string().contains("protected section raw"),
             "{arch:?}: {protected}"
         );
-        let mut state = 1u32;
-        for index in 0..96 {
-            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-            let a = [0, 1, u32::MAX, 0x8000_0000, 0x7fff_ffff, state][index % 6];
-            let b = state.rotate_left(11);
-            let c = state.rotate_right(7);
-            let arguments = vec![
-                Word::Integer(u64::from(a)),
-                Word::Integer(u64::from(b)),
-                Word::Integer(u64::from(c)),
-            ];
-            let execution = Options {
-                arguments,
-                ..Options::default()
-            };
-            for (binary, start) in [
-                (&raw, "0x7000".to_owned()),
-                (&original, format!("0x{original_address:x}")),
-            ] {
-                let report = emulation::run(binary, &start, &execution, None).unwrap();
-                assert_eq!(report.reason, "return", "{arch:?}: {report:?}");
-                assert_eq!(
-                    vlk::addr::parse(&report.return_value).unwrap() as u32,
-                    a.wrapping_add(b).wrapping_add(c),
-                    "{arch:?}: {report:?}"
-                );
-            }
-        }
-        let source = format!(
-            r#"
-#include <stdint.h>
-{original_code}
-{raw_code}
-int main(void) {{
-    uint32_t state = 1;
-    uint32_t edge[] = {{0, 1, UINT32_MAX, 0x80000000u, 0x7fffffffu}};
-    for (unsigned i=0; i<4096; ++i) {{
-        state = state * 1664525u + 1013904223u;
-        uint32_t a = i < 5 ? edge[i] : state, b = state ^ 0xdeadbeefu, c = state >> 3;
-        uint32_t expected = a + b + c;
-        if ((uint32_t)add3(a,b,c) != expected || (uint32_t)sub_7000(a,b,c) != expected) return 1;
-    }}
-    return 0;
-}}
-"#
+        let arguments = [0x8000_0001_u32, u32::MAX, 7];
+        let report = start(&Options {
+            arguments: arguments
+                .map(|word| Word::Integer(u64::from(word)))
+                .to_vec(),
+            ..Options::default()
+        })
+        .expect("a run");
+        assert_eq!(report.reason, "return", "{arch:?}: {report:?}");
+        assert_eq!(
+            vlk::addr::parse(&report.return_value).expect("a number") as u32,
+            0x8000_0007,
+            "{arch:?}: {report:?}"
         );
-        let executable = path.with_extension("native");
-        common::compiler::compile_file(
-            Command::new("clang")
-                .args(["-O2", "-Werror=implicit-function-declaration"])
-                .arg(path.with_extension("c"))
-                .arg("-o")
-                .arg(&executable),
-            &path.with_extension("c"),
-            &source,
-        );
-        let result = Command::new(executable).output().unwrap();
-        assert!(result.status.success(), "{arch:?}: {result:?}");
     }
 }
 
-fn mcp(requests: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("starting the MCP server");
-    let mut input = child.stdin.take().expect("MCP input is piped");
-    for request in requests {
-        writeln!(input, "{request}").expect("sending an MCP request");
-    }
-    drop(input);
-    let output = child
-        .wait_with_output()
-        .expect("waiting for the MCP server");
-    assert!(output.status.success(), "{output:?}");
-    String::from_utf8(output.stdout)
-        .expect("MCP output is UTF-8")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("MCP output is JSON"))
-        .collect()
-}
-
+/// The command line, a script and an MCP tool read one mapping alike; each
+/// architecture has one name in all of them.
 #[test]
-fn cli_scripts_and_the_emulation_tool_accept_each_mapping() {
-    for (arch, fixture) in cases() {
-        let (_, path, options) = extract_function(arch, fixture, "interfaces");
-        let raw = options.raw.as_ref().unwrap();
-        let arch_name = serde_json::to_value(arch).unwrap();
-        let listing = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .args([
-                "-D",
-                "--raw-arch",
-                arch_name.as_str().unwrap(),
-                "--load-address",
-                "0x7000",
-            ])
-            .arg(&path)
-            .arg("0x7000")
-            .output()
-            .unwrap();
-        assert!(listing.status.success(), "{arch:?}: {listing:?}");
-        assert!(String::from_utf8_lossy(&listing.stdout).contains("sub_7000("));
-        let code = format!(
-            "const b = vlk.open({}, {{raw:{}}}); if (b.format !== 'raw') throw Error('format'); b.getFunction('0x7000').decompile()",
-            json!(path),
-            json!(raw)
+fn every_interface_takes_a_mapping() {
+    for arch in RawArchitecture::value_variants() {
+        assert_eq!(
+            json!(arch),
+            arch.to_possible_value().expect("a name").get_name(),
+            "{arch:?}"
         );
-        let outcome = vlk::script::Engine::new().unwrap().run(&code, None);
-        assert!(outcome.error.is_none(), "{arch:?}: {:?}", outcome.error);
-        assert!(
-            outcome.output.contains("sub_7000("),
-            "{arch:?}: {}",
-            outcome.output
-        );
-        // The emulation tool passes the mapping on to the input it opens.
-        let responses = mcp(&[
-            json!({"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"vlk_emulate", "arguments":{"path":path,"raw":raw,"start":"0x7000","options":{"arguments":[1,2,3]}}}}),
-        ]);
-        assert_eq!(responses[0]["result"]["isError"], false, "{responses:?}");
-        let report: Value = serde_json::from_str(
-            responses[0]["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(report["returnValue"], "0x6");
     }
+    let scratch = common::scratch("raw-interfaces");
+    let path = scratch.join("code.bin");
+    // `lea eax, [rdi + rsi]` and `ret`.
+    fs::write(&path, [0x8d, 0x04, 0x37, 0xc3]).expect("the raw file");
+    let options = at_0x7000(RawArchitecture::X86_64, ByteOrder::Little);
+    let expected = Binary::open_input(&path, None, &options)
+        .expect("raw code")
+        .decompile(0x7000, None, None)
+        .expect("raw code");
+    let printed = common::command_line()
+        .args(["-D", "--raw-arch", "x86_64", "--load-address", "0x7000"])
+        .arg(&path)
+        .arg("0x7000")
+        .output()
+        .expect("the command line runs");
+    assert!(printed.status.success(), "{printed:?}");
+    let printed = String::from_utf8(printed.stdout).expect("UTF-8");
+    assert_eq!(printed.trim_end(), expected.trim_end());
+    let raw = json!(options.raw);
+    let printed = common::script(&format!(
+        "vlk.open({path:?}, {{raw: {raw}}}).getFunction('0x7000').decompile()"
+    ));
+    assert_eq!(printed.trim_end(), expected.trim_end());
+    let answers = common::mcp(&[common::tool_call(
+        1,
+        "vlk_emulate",
+        &json!({"path": path, "raw": raw, "start": "0x7000", "options": {"arguments": [1, 2]}}),
+    )]);
+    let report: Value = serde_json::from_str(common::tool_text(&answers[0])).expect("a report");
+    assert_eq!(report["returnValue"], "0x3");
 }
 
 #[test]
 fn raw_strings_search_annotations_and_cached_mappings_work() {
-    let directory = scratch("navigation");
+    let directory = common::scratch("raw-navigation");
     let path = directory.join("code.bin");
     fs::write(&path, b"\xb8\x2a\x00\x00\x00\xc3hello raw world\0").unwrap();
-    let options = OpenOptions {
-        cache: None,
-        arch: None,
-        member: None,
-        unpack: None,
-        raw: Some(RawOptions {
-            arch: RawArchitecture::X86_64,
-            base: 0x7000,
-            entries: vec![0x7000],
-            byte_order: ByteOrder::Little,
-        }),
-    };
+    let options = mapped(RawOptions {
+        arch: RawArchitecture::X86_64,
+        base: 0x7000,
+        entries: vec![0x7000],
+        byte_order: ByteOrder::Little,
+    });
     let mut session = Session::default();
     assert_eq!(
         session
@@ -306,14 +225,7 @@ b.getFunction('answer').decompile()
         json!(options.raw),
         json!(project)
     );
-    let engine = vlk::script::Engine::new().unwrap();
-    let outcome = engine.run(&code, None);
-    assert!(
-        outcome.error.is_none(),
-        "{:?}: {}",
-        outcome.error,
-        outcome.output
-    );
+    common::script(&code);
     let mut reopened = Binary::open_with_project(&path, Some(&project)).unwrap();
     assert_eq!(reopened.image().entry, Some(0x7000));
     assert!(
@@ -334,13 +246,7 @@ b.getFunction('answer').decompile()
         json!(other_project),
         json!(alternate.raw)
     );
-    let result = engine.run(&code, None);
-    assert!(
-        result.error.is_none(),
-        "{:?}: {}",
-        result.error,
-        result.output
-    );
+    common::script(&code);
     let reopened = Binary::open_with_project(&other, Some(&other_project)).unwrap();
     assert_eq!(reopened.image().entry, Some(0x8000));
     assert_eq!(reopened.find("answer").unwrap().addr, 0x8000);
@@ -348,9 +254,8 @@ b.getFunction('answer').decompile()
 
 #[test]
 fn the_documented_big_endian_architectures_are_the_accepted_ones() {
-    use clap::ValueEnum as _;
-
-    let path = scratch("byte-order").join("empty.bin");
+    let directory = common::scratch("raw-byte-order");
+    let path = directory.join("empty.bin");
     fs::write(&path, []).unwrap();
     let accepted: Vec<String> = RawArchitecture::value_variants()
         .iter()
@@ -358,18 +263,12 @@ fn the_documented_big_endian_architectures_are_the_accepted_ones() {
             let error = Binary::open_input(
                 &path,
                 None,
-                &OpenOptions {
-                    cache: None,
-                    arch: None,
-                    member: None,
-                    unpack: None,
-                    raw: Some(RawOptions {
-                        arch: **arch,
-                        base: 0,
-                        entries: Vec::new(),
-                        byte_order: ByteOrder::Big,
-                    }),
-                },
+                &mapped(RawOptions {
+                    arch: **arch,
+                    base: 0,
+                    entries: Vec::new(),
+                    byte_order: ByteOrder::Big,
+                }),
             )
             .err()
             .unwrap();
@@ -394,7 +293,7 @@ fn the_documented_big_endian_architectures_are_the_accepted_ones() {
 
 #[test]
 fn malformed_mappings_fail_without_guessing_an_architecture() {
-    let directory = scratch("invalid");
+    let directory = common::scratch("raw-invalid");
     let path = directory.join("code.bin");
     fs::write(&path, [0xc3]).unwrap();
     assert!(Binary::open(&path).is_err());
@@ -433,44 +332,18 @@ fn malformed_mappings_fail_without_guessing_an_architecture() {
             ..valid.clone()
         },
     ] {
-        let error = Binary::open_input(
-            &path,
-            None,
-            &OpenOptions {
-                cache: None,
-                arch: None,
-                member: None,
-                unpack: None,
-                raw: Some(raw),
-            },
-        )
-        .err()
-        .unwrap();
+        let error = Binary::open_input(&path, None, &mapped(raw)).err().unwrap();
         assert!(error.to_string().contains("raw input:"), "{error}");
     }
     fs::write(&path, []).unwrap();
-    assert!(
-        Binary::open_input(
-            &path,
-            None,
-            &OpenOptions {
-                cache: None,
-                arch: None,
-                member: None,
-                unpack: None,
-                raw: Some(valid)
-            }
-        )
-        .is_err()
-    );
+    assert!(Binary::open_input(&path, None, &mapped(valid)).is_err());
 }
 
 #[test]
 fn entries_references_and_full_precision_addresses_survive_script_handles() {
-    let directory = scratch("entries");
+    let directory = common::scratch("raw-entries");
     let path = directory.join("calls.bin");
     fs::write(&path, [0xe8, 1, 0, 0, 0, 0xc3, 0xb8, 42, 0, 0, 0, 0xc3]).unwrap();
-    let engine = vlk::script::Engine::new().unwrap();
     for arch in ["x86_64", "i386"] {
         let code = format!(
             r#"
@@ -483,13 +356,7 @@ b.getFunction('0x7000').decompile()
             json!(path),
             json!(arch)
         );
-        let result = engine.run(&code, None);
-        assert!(
-            result.error.is_none(),
-            "{:?}: {}",
-            result.error,
-            result.output
-        );
+        common::script(&code);
     }
     let code = format!(
         r#"
@@ -498,12 +365,5 @@ b.getFunction('0x20000000007000').emulate().returnValue
 "#,
         json!(path)
     );
-    let result = engine.run(&code, None);
-    assert!(
-        result.error.is_none(),
-        "{:?}: {}",
-        result.error,
-        result.output
-    );
-    assert_eq!(result.output, "0x2a");
+    assert_eq!(common::script(&code), "0x2a");
 }

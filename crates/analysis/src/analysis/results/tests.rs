@@ -1,12 +1,12 @@
 use super::{Fate, fate};
-use vlk_ir::ir::{Block, Expr, RegRef, Stmt};
+use vlk_ir::ir::{Block, Call, Expr, RegRef, Stmt, StmtKind};
 
 fn after_call(rest: Vec<Stmt>) -> Fate {
     let blocks = vec![Block {
         start: 0,
         stmts: rest,
     }];
-    let successors = vlk_ir::ir::cfg::block_successors(&blocks);
+    let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
     fate(
         &blocks,
         &successors,
@@ -16,12 +16,18 @@ fn after_call(rest: Vec<Stmt>) -> Fate {
     )
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
+fn target_of(call: &Stmt) -> u64 {
+    match &call.kind {
+        StmtKind::Call(Call {
+            target: Some(target),
+            ..
+        }) => *target,
+        _ => 0,
     }
+}
+
+fn assign(index: u16, value: Expr) -> Stmt {
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 #[test]
@@ -33,7 +39,7 @@ fn a_go_function_returns_as_many_values_as_its_callers_read() {
         let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
         let further = |name: &str| {
             let address = program
-                .image
+                .image()
                 .functions
                 .values()
                 .find(|function| function.name.as_deref() == Some(name))
@@ -77,16 +83,15 @@ fn a_register_compared_with_itself_is_not_read() {
 
 #[test]
 fn results_count_while_every_path_to_a_return_sets_them() {
-    let returns = || Stmt::Ret {
-        value: Expr::reg(0, 64),
+    let returns = || Stmt::ret(Expr::reg(0, 64));
+    let branch = |target| Stmt {
         at: None,
-    };
-    let branch = |target| Stmt::Brif {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: Expr::reg(0, 64),
-        rhs: Expr::Const(0),
-        target,
-        at: None,
+        kind: StmtKind::Brif {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: Expr::reg(0, 64),
+            rhs: Expr::Const(0),
+            target,
+        },
     };
     let blocks = vec![
         Block {
@@ -126,17 +131,13 @@ fn results_count_while_every_path_to_a_return_sets_them() {
 
 #[test]
 fn explicit_return_assignment_is_not_an_incidental_result() {
-    let ret = Stmt::Ret {
-        value: Expr::reg(vlk_arch::arch::RETURN, 64),
-        at: None,
-    };
+    let ret = Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64));
     let result = assign(vlk_arch::arch::RETURN, Expr::reg(8, 64));
-    let store = Stmt::Store {
-        addr: Expr::Const(0x2000),
-        value: Expr::reg(vlk_arch::arch::RETURN, 64),
-        width: 8,
-        at: None,
-    };
+    let store = Stmt::store(
+        Expr::Const(0x2000),
+        Expr::reg(vlk_arch::arch::RETURN, 64),
+        8,
+    );
     let block = |stmts| [Block { start: 0, stmts }];
     assert!(super::returns_value(&block(vec![
         result.clone(),
@@ -153,24 +154,22 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
         ret.clone()
     ])));
     assert!(!super::returns_value(&block(vec![ret.clone()])));
-    let call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: vlk_types::types::Convention::Aapcs64,
-        args: Some(Vec::new()),
-        floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            vlk_types::types::Convention::Aapcs64,
-            vlk_base::target::Isa::AArch64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                None,
+            ),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
     };
     assert!(!super::returns_value(&block(vec![
         result.clone(),
@@ -182,10 +181,7 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
 
 #[test]
 fn a_result_is_read_only_before_the_register_is_written() {
-    let ret = Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    };
+    let ret = Stmt::ret(Expr::reg(0, 64));
     assert_eq!(
         after_call(vec![assign(3, Expr::reg(0, 64)), ret.clone()]),
         Fate::Read
@@ -199,29 +195,28 @@ fn a_result_is_read_only_before_the_register_is_written() {
 
 #[test]
 fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
-    let mut call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: vlk_types::types::Convention::SysV,
-        args: Some(Vec::new()),
-        floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            vlk_types::types::Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            Some(Default::default()),
-        ),
-        clobbers: Some(Default::default()),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let mut call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                Some(Default::default()),
+            ),
+            clobbers: Some(Default::default()),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::SysV,
+            )
+        }),
     };
     assert_eq!(super::event(&call), None);
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         outputs, clobbers, ..
-    } = &mut call
+    }) = &mut call.kind
     else {
         unreachable!()
     };
@@ -234,9 +229,9 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
         },
     }];
     assert_eq!(super::event(&call), Some(Fate::Unused));
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         outputs, clobbers, ..
-    } = &mut call
+    }) = &mut call.kind
     else {
         unreachable!()
     };
@@ -254,29 +249,21 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
 #[test]
 fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
     use vlk_types::types::Convention;
-    let returns = || Stmt::Ret {
-        value: Expr::reg(vlk_arch::arch::RETURN, 64),
-        at: None,
-    };
+    let returns = || Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64));
     let sets = || assign(vlk_arch::arch::RETURN, Expr::Const(1));
-    let call = |target| Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(target),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(Vec::new()),
-        floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = |target| Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     };
     let undefined = || {
         assign(
@@ -292,12 +279,14 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
         vec![
             Block {
                 start: 0,
-                stmts: vec![Stmt::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(7, 64),
-                    rhs: Expr::Const(0),
-                    target: 0x20,
+                stmts: vec![Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: vlk_ir::ir::Cond::Eq,
+                        lhs: Expr::reg(7, 64),
+                        rhs: Expr::Const(0),
+                        target: 0x20,
+                    },
                 }],
             },
             Block {
@@ -313,7 +302,7 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
     let block = |stmts| vec![Block { start: 0, stmts }];
     // 0x1000 returns a value, 0x2000 returns nothing, of 0x3000 nothing is
     // known, and 0x4000 never returns.
-    let mut callee = |target| match target {
+    let mut callee = |call: &Stmt| match target_of(call) {
         0x1000 => Some(1),
         0x2000 => Some(0),
         _ => None,
@@ -333,14 +322,11 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
         ),
         (
             "a return of a value of its own",
-            block(vec![Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(7, 64)),
-                    width: 4,
-                    signed: false,
-                },
-                at: None,
-            }]),
+            block(vec![Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(7, 64)),
+                width: 4,
+                signed: false,
+            })]),
             Convention::SysV,
             false,
         ),
@@ -348,14 +334,11 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
             "a return of what a call that returns nothing left",
             block(vec![
                 call(0x2000),
-                Stmt::Ret {
-                    value: Expr::bin(
-                        vlk_ir::ir::BinOp::And,
-                        Expr::reg(vlk_arch::arch::RETURN, 64),
-                        Expr::Const(0xff),
-                    ),
-                    at: None,
-                },
+                Stmt::ret(Expr::bin(
+                    vlk_ir::ir::BinOp::And,
+                    Expr::reg(vlk_arch::arch::RETURN, 64),
+                    Expr::Const(0xff),
+                )),
             ]),
             Convention::SysV,
             true,
@@ -428,7 +411,7 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
             &[vlk_arch::arch::RETURN],
             taken,
             &mut callee,
-            &mut |target| target == 0x4000,
+            &mut |call| target_of(call) == 0x4000,
         );
         assert_eq!(set == 0, unset, "{name}");
     }
@@ -439,30 +422,25 @@ fn a_go_result_holds_only_what_a_callee_returns_there() {
     // Go passes results in the argument registers: two arguments are two
     // registers set on entry, and a call leaves its callee's results.
     let registers = [0, 3, 1];
-    let call = |target| Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(target),
-        through: None,
-        convention: vlk_types::types::Convention::GoAmd64,
-        args: Some(Vec::new()),
-        floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            vlk_types::types::Convention::GoAmd64,
-            vlk_base::target::Isa::X86_64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = |target| Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::GoAmd64,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::GoAmd64,
+            )
+        }),
     };
-    let returns = Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    };
-    let mut callee = |target| match target {
+    let returns = Stmt::ret(Expr::reg(0, 64));
+    let mut callee = |call: &Stmt| match target_of(call) {
         0x1000 => Some(0),
         0x2000 => Some(2),
         _ => None,
@@ -486,6 +464,22 @@ fn a_go_result_holds_only_what_a_callee_returns_there() {
     );
 }
 
+/// The second result register holds nothing where a function ends in a call
+/// of an import that returns one value, though a caller hands it on.
+#[test]
+fn a_function_that_ends_in_an_import_returns_what_the_import_does() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/rust_probe_stripped");
+    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+    for allocates in [0x15000, 0x15020, 0x2aba0] {
+        assert_eq!(
+            super::further_results(&program, allocates),
+            0,
+            "{allocates:#x}"
+        );
+    }
+}
+
 #[test]
 fn a_go_method_returns_the_results_its_type_lists() {
     let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -494,7 +488,7 @@ fn a_go_method_returns_the_results_its_type_lists() {
     let program = binary.program();
     let function = |name: &str| {
         program
-            .image
+            .image()
             .functions
             .values()
             .find(|function| function.name.as_deref() == Some(name))
@@ -505,14 +499,14 @@ fn a_go_method_returns_the_results_its_type_lists() {
     for name in ["runtime.errorString.Error", "runtime.(*errorString).Error"] {
         let addr = function(name);
         assert_eq!(
-            super::stated_results(&program.image, addr),
+            super::stated_results(program.image(), addr),
             Some(2),
             "{name}"
         );
         assert_eq!(super::further_results(program, addr), 1, "{name}");
     }
     assert_eq!(
-        super::stated_results(&program.image, function("main.main")),
+        super::stated_results(program.image(), function("main.main")),
         None
     );
 }

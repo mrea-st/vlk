@@ -1,335 +1,139 @@
+/// Memory a function returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Allocation {
-    Fresh,
-    Reallocated,
+pub struct Allocation {
+    /// Whether it takes the place of memory the function is given.
+    pub reallocated: bool,
+    pub size: SizeRule,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SizeRule {
     Argument(usize),
     Product(usize, usize),
     Unknown,
 }
+
+/// The arguments that point to memory of the size another argument gives.
 pub struct Buffer {
     pub arguments: &'static [usize],
     pub size_argument: usize,
 }
+
 pub struct Naming {
     pub parameters: &'static [&'static str],
     pub result: Option<&'static str>,
 }
+
 pub struct Effects {
     pub buffer: Option<Buffer>,
     pub allocation: Option<Allocation>,
-    pub result_size: SizeRule,
     pub naming: Option<Naming>,
 }
+
 pub fn lookup(name: &str) -> Option<&'static Effects> {
     EFFECTS
         .iter()
         .find_map(|(symbol, effects)| (*symbol == name).then_some(effects))
 }
-const PATTERN: Effects = Effects {
-    buffer: Some(Buffer {
-        arguments: &[0],
-        size_argument: 2,
-    }),
-    allocation: None,
-    result_size: SizeRule::Argument(0),
-    naming: None,
-};
 
-const ALLOCATE: Effects = Effects {
-    buffer: None,
-    allocation: Some(Allocation::Fresh),
-    result_size: SizeRule::Argument(0),
-    naming: None,
-};
+impl Effects {
+    const NONE: Self = Self {
+        buffer: None,
+        allocation: None,
+        naming: None,
+    };
+
+    const fn names(
+        self,
+        parameters: &'static [&'static str],
+        result: Option<&'static str>,
+    ) -> Self {
+        Self {
+            naming: Some(Naming { parameters, result }),
+            ..self
+        }
+    }
+}
+
+/// The first `arguments` point to as many bytes as the third says.
+const fn accesses(arguments: &'static [usize]) -> Effects {
+    Effects {
+        buffer: Some(Buffer {
+            arguments,
+            size_argument: 2,
+        }),
+        ..Effects::NONE
+    }
+}
+
+const fn allocates(size: SizeRule) -> Effects {
+    Effects {
+        allocation: Some(Allocation {
+            reallocated: false,
+            size,
+        }),
+        ..Effects::NONE
+    }
+}
+
+const fn reallocates(size: usize) -> Effects {
+    Effects {
+        allocation: Some(Allocation {
+            reallocated: true,
+            size: SizeRule::Argument(size),
+        }),
+        ..Effects::NONE
+    }
+}
+
+const NEW: Effects = allocates(SizeRule::Argument(0));
 
 const EFFECTS: &[(&str, Effects)] = &[
-    (
-        "strlen",
-        Effects {
-            buffer: None,
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["s"],
-                result: Some("len"),
-            }),
-        },
-    ),
-    (
-        "strnlen",
-        Effects {
-            buffer: None,
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["s", "n"],
-                result: Some("len"),
-            }),
-        },
-    ),
+    ("strlen", Effects::NONE.names(&["s"], Some("len"))),
+    ("strnlen", Effects::NONE.names(&["s", "n"], Some("len"))),
     (
         "memcpy",
-        Effects {
-            buffer: Some(Buffer {
-                arguments: &[0, 1],
-                size_argument: 2,
-            }),
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["dst", "src", "n"],
-                result: None,
-            }),
-        },
+        accesses(&[0, 1]).names(&["dst", "src", "n"], None),
     ),
     (
         "memmove",
-        Effects {
-            buffer: Some(Buffer {
-                arguments: &[0, 1],
-                size_argument: 2,
-            }),
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["dst", "src", "n"],
-                result: None,
-            }),
-        },
+        accesses(&[0, 1]).names(&["dst", "src", "n"], None),
     ),
-    (
-        "memset",
-        Effects {
-            buffer: Some(Buffer {
-                arguments: &[0],
-                size_argument: 2,
-            }),
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["dst", "c", "n"],
-                result: None,
-            }),
-        },
-    ),
-    (
-        "strcmp",
-        Effects {
-            buffer: None,
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["s1", "s2"],
-                result: None,
-            }),
-        },
-    ),
-    (
-        "strncmp",
-        Effects {
-            buffer: None,
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["s1", "s2", "n"],
-                result: None,
-            }),
-        },
-    ),
-    (
-        "malloc",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["size"],
-                result: Some("p"),
-            }),
-        },
-    ),
+    ("memset", accesses(&[0]).names(&["dst", "c", "n"], None)),
+    ("strcmp", Effects::NONE.names(&["s1", "s2"], None)),
+    ("strncmp", Effects::NONE.names(&["s1", "s2", "n"], None)),
+    ("malloc", NEW.names(&["size"], Some("p"))),
     (
         "calloc",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Product(0, 1),
-            naming: Some(Naming {
-                parameters: &["n", "size"],
-                result: Some("buf"),
-            }),
-        },
+        allocates(SizeRule::Product(0, 1)).names(&["n", "size"], Some("buf")),
     ),
     (
         "realloc",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Reallocated),
-            result_size: SizeRule::Argument(1),
-            naming: Some(Naming {
-                parameters: &["ptr", "size"],
-                result: Some("buf"),
-            }),
-        },
+        reallocates(1).names(&["ptr", "size"], Some("buf")),
     ),
-    (
-        "free",
-        Effects {
-            buffer: None,
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["ptr"],
-                result: None,
-            }),
-        },
-    ),
-    (
-        "open",
-        Effects {
-            buffer: None,
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["path", "flags"],
-                result: Some("fd"),
-            }),
-        },
-    ),
-    (
-        "read",
-        Effects {
-            buffer: None,
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["fd", "buf", "n"],
-                result: Some("n"),
-            }),
-        },
-    ),
-    (
-        "write",
-        Effects {
-            buffer: None,
-            allocation: None,
-            result_size: SizeRule::Argument(0),
-            naming: Some(Naming {
-                parameters: &["fd", "buf", "n"],
-                result: Some("n"),
-            }),
-        },
-    ),
-    ("memset_pattern16", PATTERN),
-    ("memset_pattern8", PATTERN),
-    ("memset_pattern4", PATTERN),
-    ("rust_alloc", ALLOCATE),
-    ("rust_alloc_zeroed", ALLOCATE),
-    ("rdl_alloc", ALLOCATE),
-    ("rdl_alloc_zeroed", ALLOCATE),
-    ("runtime.mallocgc", ALLOCATE),
-    (
-        "runtime.newobject",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Unknown,
-            naming: None,
-        },
-    ),
-    (
-        "Znwm",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Argument(0),
-            naming: None,
-        },
-    ),
-    (
-        "Znam",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Argument(0),
-            naming: None,
-        },
-    ),
-    (
-        "Znwj",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Argument(0),
-            naming: None,
-        },
-    ),
-    (
-        "Znaj",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Argument(0),
-            naming: None,
-        },
-    ),
-    (
-        "operator new(unsigned long)",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Argument(0),
-            naming: None,
-        },
-    ),
-    (
-        "operator new[](unsigned long)",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Argument(0),
-            naming: None,
-        },
-    ),
-    (
-        "operator new(unsigned int)",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Argument(0),
-            naming: None,
-        },
-    ),
-    (
-        "operator new[](unsigned int)",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Fresh),
-            result_size: SizeRule::Argument(0),
-            naming: None,
-        },
-    ),
-    (
-        "rust_realloc",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Reallocated),
-            result_size: SizeRule::Argument(3),
-            naming: None,
-        },
-    ),
-    (
-        "rdl_realloc",
-        Effects {
-            buffer: None,
-            allocation: Some(Allocation::Reallocated),
-            result_size: SizeRule::Argument(3),
-            naming: None,
-        },
-    ),
+    ("free", Effects::NONE.names(&["ptr"], None)),
+    ("open", Effects::NONE.names(&["path", "flags"], Some("fd"))),
+    ("read", Effects::NONE.names(&["fd", "buf", "n"], Some("n"))),
+    ("write", Effects::NONE.names(&["fd", "buf", "n"], Some("n"))),
+    ("memset_pattern16", accesses(&[0])),
+    ("memset_pattern8", accesses(&[0])),
+    ("memset_pattern4", accesses(&[0])),
+    ("rust_alloc", NEW),
+    ("rust_alloc_zeroed", NEW),
+    ("rdl_alloc", NEW),
+    ("rdl_alloc_zeroed", NEW),
+    ("rust_realloc", reallocates(3)),
+    ("rdl_realloc", reallocates(3)),
+    ("runtime.mallocgc", NEW),
+    ("runtime.newobject", allocates(SizeRule::Unknown)),
+    ("Znwm", NEW),
+    ("Znam", NEW),
+    ("Znwj", NEW),
+    ("Znaj", NEW),
+    ("operator new(unsigned long)", NEW),
+    ("operator new[](unsigned long)", NEW),
+    ("operator new(unsigned int)", NEW),
+    ("operator new[](unsigned int)", NEW),
 ];
 
 #[cfg(test)]

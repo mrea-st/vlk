@@ -10,15 +10,12 @@ impl Runner<'_> {
     fn invalid_file(&mut self, error: u32) -> Result<u64, Stop> {
         self.set_last_error(error);
         Ok(vlk_ir::ir::semantics::mask(
-            u32::from(vlk_arch::arch::pointer_bytes(self.program.image.isa)) * 8,
+            u32::from(vlk_arch::arch::pointer_bytes(self.program.image().isa)) * 8,
         ))
     }
 
     fn windows_open_file(&mut self, name: &str, args: &[u64]) -> Result<u64, Stop> {
-        let path = match self.windows_string(args[0], name.ends_with('W')) {
-            Ok(path) => path,
-            Err(stop) => return Err(stop),
-        };
+        let path = self.windows_string(args[0], name.ends_with('W'))?;
         if path.is_empty() {
             return self.invalid_file(3);
         }
@@ -158,10 +155,8 @@ impl Runner<'_> {
             self.windows_state_mut().file_handles.remove(&args[0]);
             return Ok(1);
         }
-        if args[3] != 0
-            && let Err(stop) = self.store_bytes(args[3], &0u32.to_le_bytes())
-        {
-            return Err(stop);
+        if args[3] != 0 {
+            self.store_bytes(args[3], &0u32.to_le_bytes())?;
         }
         if standard.is_none() && !file {
             return self.windows_failure(6);
@@ -195,14 +190,10 @@ impl Runner<'_> {
         }
         let count;
         if reading {
-            if let Err(stop) = self.check_memory_range(args[1], length, /* write */ true) {
-                return Err(stop);
-            }
+            self.check_memory_range(args[1], length, /* write */ true)?;
             let mut bytes = Vec::new();
             for _ in 0..length {
-                if let Err(stop) = self.tick() {
-                    return Err(stop);
-                }
+                self.tick()?;
                 let byte = if file {
                     match self.files.read_descriptor(args[0]) {
                         Ok(byte) => byte,
@@ -215,15 +206,10 @@ impl Runner<'_> {
                 bytes.push(byte);
             }
             count = bytes.len() as u32;
-            if let Err(stop) = self.store_bytes(args[1], &bytes) {
-                return Err(stop);
-            }
+            self.store_bytes(args[1], &bytes)?;
         } else {
             let bytes = if name == "WriteConsoleW" {
-                let units = match self.wide_units(args[1], length as i32) {
-                    Ok(units) => units,
-                    Err(stop) => return Err(stop),
-                };
+                let units = self.wide_units(args[1], length as i32)?;
                 match String::from_utf16(&units) {
                     Ok(text) => text.into_bytes(),
                     Err(_) => {
@@ -233,10 +219,7 @@ impl Runner<'_> {
                     }
                 }
             } else {
-                match self.bytes_at(args[1], Some(length as usize)) {
-                    Ok(bytes) => bytes,
-                    Err(stop) => return Err(stop),
-                }
+                self.bytes_at(args[1], Some(length as usize))?
             };
             if name == "WriteConsoleA" && !bytes.is_ascii() {
                 return Err(Stop::Error("WriteConsoleA requires ASCII".to_owned()));
@@ -248,14 +231,12 @@ impl Runner<'_> {
                 if let Err(error) = self.files.flush(args[0]) {
                     return Err(Stop::Error(error));
                 }
-            } else if let Err(stop) = self.emit(standard.expect("standard output handle"), &bytes) {
-                return Err(stop);
+            } else {
+                self.emit(standard.expect("standard output handle"), &bytes)?;
             }
             count = length as u32;
         }
-        match self.store_bytes(args[3], &count.to_le_bytes()) {
-            Ok(()) => Ok(1),
-            Err(stop) => Err(stop),
-        }
+        self.store_bytes(args[3], &count.to_le_bytes())?;
+        Ok(1)
     }
 }

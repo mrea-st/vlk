@@ -5,8 +5,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, Stmt};
-use vlk_loader::loader::{Image, NameSource};
+use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
+use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
 pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
@@ -46,29 +46,22 @@ pub(crate) fn stated_results(image: &Image, addr: u64) -> Option<usize> {
 }
 
 fn further(program: &Program, addr: u64, passes: u8) -> usize {
-    let image = &program.image;
+    let image = program.image();
     if let Some(results) = stated_results(image, addr) {
         return results.saturating_sub(1);
     }
-    let known = program
-        .further_results
-        .lock()
-        .expect("result lock")
-        .get(&(addr, passes))
-        .copied();
-    if let Some(known) = known {
-        return known;
-    }
-    let (found, returned) = read_further_results(program, addr, passes);
-    let mut cache = program.further_results.lock().expect("result lock");
-    cache.insert((addr, passes), found);
-    // With no caller returning them, following more of them finds the same.
-    if !returned {
-        for passes in 0..=PASSED_ON {
-            cache.insert((addr, passes), found);
-        }
-    }
-    found
+    let facts = &program.facts().further_results;
+    facts.get((addr, passes)).unwrap_or_else(|| {
+        let (found, returned) = read_further_results(program, addr, passes);
+        // With no caller returning them, following more of them finds the same.
+        let settled = if returned {
+            passes..=passes
+        } else {
+            0..=PASSED_ON
+        };
+        facts.extend(settled.map(|passes| ((addr, passes), found)));
+        found
+    })
 }
 
 /// The functions `ir` calls directly that return a float, with its type.
@@ -77,7 +70,7 @@ pub(crate) fn callee_float_returns(
     program: &Program,
     ir: &vlk_ir::ir::FunctionIr,
 ) -> std::collections::BTreeMap<u64, vlk_types::types::CType> {
-    let image = &program.image;
+    let image = program.image();
     let mut found = std::collections::BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let Some(target) = crate::lift::called(image, stmt) else {
@@ -103,14 +96,14 @@ pub fn callee_results(
     program: &Program,
     ir: &vlk_ir::ir::FunctionIr,
 ) -> std::collections::BTreeMap<u64, usize> {
-    let image = &program.image;
+    let image = program.image();
     let mut found = std::collections::BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             target: Some(target),
             through: None,
             ..
-        } = stmt
+        }) = &stmt.kind
             && !found.contains_key(target)
             && crate::lift::language_convention(image, *target).several_results()
         {
@@ -137,9 +130,7 @@ fn declared(image: &Image, addr: u64) -> bool {
     let Some(function) = image.functions.get(&addr) else {
         return true;
     };
-    function
-        .sources
-        .contains(&vlk_loader::loader::NameSource::Plt)
+    function.is_import_stub()
         || vlk_loader::loader::dwarf::function_types(image, addr)
             .is_some_and(|types| types.ret.is_some())
         || function
@@ -150,10 +141,10 @@ fn declared(image: &Image, addr: u64) -> bool {
 
 /// The result registers past the first that the function may return a
 /// value in. A register the function returns with unchanged is no result
-/// of it, unless it is an argument, which it may return as it got it.
+/// of it; only the first may be, as an argument it returns as it got it.
 fn further_result_registers(
     convention: vlk_types::types::Convention,
-    summary: &vlk_loader::loader::Summary,
+    summary: &vlk_program::program::Summary,
 ) -> Vec<u16> {
     let go = convention.go_registers();
     convention
@@ -165,6 +156,7 @@ fn further_result_registers(
             summary
                 .clobbers
                 .is_none_or(|clobbers| clobbers.contains(*register))
+                || (*position == 0 && convention.arguments().first() == Some(register))
                 || (go && summary.arity.is_some_and(|arity| *position < arity))
         })
         .map(|(_, register)| register)
@@ -202,22 +194,22 @@ impl ResultReads<'_> {
                 // A write barrier reads none of them and writes
                 // only where it leaves its buffer.
                 let barrier = matches!(
-                    stmt,
-                    Stmt::Call { convention, .. } if convention.go_write_barrier()
+                    &stmt.kind,
+                    StmtKind::Call(Call { convention, .. }) if convention.go_write_barrier()
                 );
                 // Another call writes them all; a return passes on those the caller
                 // returns. A callee takes from here the arguments it reads, which
                 // for Go are those its arguments list. Elsewhere they are found
                 // from its body, so another call to the function itself would
                 // only repeat what is being decided.
-                if let Stmt::Call {
+                if let StmtKind::Call(Call {
                     target: Some(callee),
                     through: None,
                     convention,
                     ..
-                } = stmt
+                }) = &stmt.kind
                     && (if convention.go_registers() {
-                        vlk_loader::loader::go::argument_registers(&self.program.image, *callee)
+                        vlk_loader::loader::go::argument_registers(self.program.image(), *callee)
                             .is_some()
                     } else {
                         *callee != self.addr
@@ -237,11 +229,11 @@ impl ResultReads<'_> {
                         }
                     }
                 }
-                let passed = match stmt {
-                    Stmt::Call { .. } if barrier => None,
-                    Stmt::Call { .. } | Stmt::Unsupported { .. } => Some(0),
-                    Stmt::Ret { .. } if !self.passed_on => Some(0),
-                    Stmt::Ret { .. } => {
+                let passed = match &stmt.kind {
+                    StmtKind::Call(_) if barrier => None,
+                    StmtKind::Call(_) | StmtKind::Unsupported { .. } => Some(0),
+                    StmtKind::Ret { .. } if !self.passed_on => Some(0),
+                    StmtKind::Ret { .. } => {
                         self.returned = true;
                         match self.passes.checked_sub(1) {
                             Some(passes) => Some(further(self.program, caller, passes) + 1),
@@ -268,7 +260,7 @@ impl ResultReads<'_> {
                 // Writing part of a register keeps bits nobody
                 // reads; so does a bit scan, which leaves it as
                 // it was only where the code makes no use of it.
-                if let Stmt::Assign { dest, value, .. } = stmt
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                     && (partial_write_of(value, dest.index)
                         || super::signature::scan_source(value, dest.index).is_some())
                 {
@@ -307,7 +299,7 @@ impl ResultReads<'_> {
 }
 
 fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, bool) {
-    let image = &program.image;
+    let image = program.image();
     let convention = crate::lift::language_convention(image, addr);
     if !convention.several_results() {
         return (0, false);
@@ -323,9 +315,9 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
     let summary = if go {
         Some(super::summary::summary(program, addr))
     } else {
-        super::summary::known(program, addr)
+        program.facts().summaries.get(addr)
     };
-    let ruled_out = |summary: &vlk_loader::loader::Summary| {
+    let ruled_out = |summary: &vlk_program::program::Summary| {
         summary.noreturn || further_result_registers(convention, summary).is_empty()
     };
     if summary.as_ref().is_some_and(ruled_out) {
@@ -357,8 +349,8 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
         &own,
         &registers,
         taken,
-        &mut |target| returned::callee_results(program, target, &mut active).0,
-        &mut |target| returned::never_returns(program, target),
+        &mut |call| returned::callee_results(program, call, &mut active).0,
+        &mut |call| returned::never_returns(program, call),
     )
     .saturating_sub(1);
     // A caller that returns without reading it tells less: there the
@@ -385,10 +377,10 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
         let Some(blocks) = body(program, caller) else {
             continue;
         };
-        let successors = vlk_ir::ir::cfg::known_successors(&blocks);
+        let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
         for (first, block) in blocks.iter().enumerate() {
             for (at, stmt) in block.stmts.iter().enumerate() {
-                if matches!(stmt, Stmt::Call { target: Some(target), convention, .. }
+                if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), convention, .. })
                     if *target == addr && convention.several_results())
                 {
                     search.follow(caller, &blocks, &successors, first, at + 1);
@@ -477,8 +469,8 @@ pub(crate) fn returns_unset(
         blocks,
         &registers[..1],
         taken.min(1),
-        &mut |target| returned::callee_results(program, target, &mut active).0,
-        &mut |target| returned::never_returns(program, target),
+        &mut |call| returned::callee_results(program, call, &mut active).0,
+        &mut |call| returned::never_returns(program, call),
     ) == 0
 }
 
@@ -496,126 +488,109 @@ enum Fate {
     reason = "Shared blocks retain Vec ownership so an unshared lift can be taken without cloning its blocks."
 )]
 pub(super) fn body(program: &Program, addr: u64) -> Option<std::sync::Arc<Vec<Block>>> {
-    let image = &program.image;
+    let image = program.image();
     let Some(value) = image.functions.get(&addr) else {
         return None;
     };
-    if value.sources.contains(&NameSource::Plt) {
+    if value.is_import_stub() {
         return None;
     }
-    super::summary::body(program, addr, &|_| vlk_loader::loader::Summary::default())
+    super::summary::body(program, addr, &|_| vlk_program::program::Summary::default())
 }
 
 /// Whether some caller of `addr` reads its result, and whether the answer
 /// leaned on a function still being decided, which `active` holds; such an
 /// answer is not kept.
 fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bool) {
-    if let Some(known) = program.result_reads.lock().expect("result lock").get(&addr) {
-        return (*known, false);
-    }
     // A cycle of calls passing the result on reads it only if something
     // outside the cycle does.
-    if !active.insert(addr) {
-        return (false, true);
-    }
-    let mut provisional = false;
-    let mut read = false;
-    for &caller in callers(program, addr).iter() {
-        let Some(blocks) = body(program, caller) else {
-            read = true;
-            break;
-        };
-        let successors = vlk_ir::ir::cfg::block_successors(&blocks);
-        let mut returned = false;
-        for (index, block) in blocks.iter().enumerate() {
-            for (position, stmt) in block.stmts.iter().enumerate() {
-                if let Stmt::Call {
-                    target: Some(target),
-                    ..
-                } = stmt
-                    && *target == addr
-                {
-                    match fate(
-                        &blocks,
-                        &successors,
-                        index,
-                        position + 1,
-                        &mut FxHashMap::default(),
-                    ) {
-                        Fate::Read => read = true,
-                        Fate::Returned => returned = true,
-                        Fate::Unused => {}
+    program
+        .facts()
+        .result_reads
+        .decide(addr, active, false, |active| {
+            let mut provisional = false;
+            let mut read = false;
+            for &caller in callers(program, addr).iter() {
+                let Some(blocks) = body(program, caller) else {
+                    read = true;
+                    break;
+                };
+                let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
+                let mut returned = false;
+                for (index, block) in blocks.iter().enumerate() {
+                    for (position, stmt) in block.stmts.iter().enumerate() {
+                        if let StmtKind::Call(Call {
+                            target: Some(target),
+                            ..
+                        }) = &stmt.kind
+                            && *target == addr
+                        {
+                            match fate(
+                                &blocks,
+                                &successors,
+                                index,
+                                position + 1,
+                                &mut FxHashMap::default(),
+                            ) {
+                                Fate::Read => read = true,
+                                Fate::Returned => returned = true,
+                                Fate::Unused => {}
+                            }
+                        }
+                    }
+                }
+                if read {
+                    break;
+                }
+                // A result passed on to the caller's return is read when the caller
+                // returns a value: an explicit assignment, one its own callers read,
+                // or, without callers, any value its body leaves in the register.
+                // A caller declared to return a float or nothing returns no value in
+                // the register.
+                let declared_other =
+                    vlk_loader::loader::dwarf::function_types(program.image(), caller)
+                        .and_then(|types| types.ret)
+                        .is_some_and(|ret| {
+                            ret == vlk_types::types::CType::Void || ret.precision().is_some()
+                        });
+                if returned && !declared_other {
+                    let returns_value = if returns_value(&blocks) {
+                        true
+                    } else if callers(program, caller).is_empty() {
+                        writes_result(&blocks)
+                    } else {
+                        let (value, leaned) = reads(program, caller, active);
+                        provisional |= leaned;
+                        value
+                    };
+                    if returns_value {
+                        read = true;
+                        break;
                     }
                 }
             }
-        }
-        if read {
-            break;
-        }
-        // A result passed on to the caller's return is read when the caller
-        // returns a value: an explicit assignment, one its own callers read,
-        // or, without callers, any value its body leaves in the register.
-        // A caller declared to return a float or nothing returns no value in
-        // the register.
-        let declared_other = vlk_loader::loader::dwarf::function_types(&program.image, caller)
-            .and_then(|types| types.ret)
-            .is_some_and(|ret| ret == vlk_types::types::CType::Void || ret.precision().is_some());
-        if returned && !declared_other {
-            let returns_value = if returns_value(&blocks) {
-                true
-            } else if callers(program, caller).is_empty() {
-                writes_result(&blocks)
-            } else {
-                let (value, leaned) = reads(program, caller, active);
-                provisional |= leaned;
-                value
-            };
-            if returns_value {
-                read = true;
-                break;
-            }
-        }
-    }
-    active.remove(&addr);
-    if read || !provisional {
-        program
-            .result_reads
-            .lock()
-            .expect("result lock")
-            .insert(addr, read);
-    }
-    (read, provisional && !read)
+            (read, provisional && !read)
+        })
 }
 
 /// The functions that call or jump to the one at `addr`, in order.
 pub fn callers(program: &Program, addr: u64) -> std::sync::Arc<[u64]> {
-    if let Some(found) = program.callers.read().expect("callers lock").get(&addr) {
-        return found.clone();
-    }
-    let image = &program.image;
-    let index = program.branches_to.get_or_init(|| branches(image));
-    let mut out: Vec<u64> = index
-        .get(&addr)
-        .into_iter()
-        .flatten()
-        .filter_map(|site| {
-            let Some((start, function)) = image.functions.range(..=*site).next_back() else {
-                return None;
-            };
-            let size = function.size.unwrap_or(super::UNKNOWN_SIZE);
-            (*site < start.saturating_add(size)).then_some(*start)
-        })
-        .filter(|caller| *caller != addr)
-        .collect();
-    out.sort_unstable();
-    out.dedup();
-    let out: std::sync::Arc<[u64]> = out.into();
-    program
-        .callers
-        .write()
-        .expect("callers lock")
-        .insert(addr, out.clone());
-    out
+    program.facts().callers.get_or(addr, || {
+        let image = program.image();
+        let index = program.facts().branches_to.get_or_init(|| branches(image));
+        let callers: std::collections::BTreeSet<u64> = index
+            .get(&addr)
+            .into_iter()
+            .flatten()
+            .filter_map(|site| {
+                let (start, function) = image.functions.range(..=*site).next_back()?;
+                let size = function.size.unwrap_or(super::UNKNOWN_SIZE);
+                (*site < start.saturating_add(size)).then_some(*start)
+            })
+            .filter(|caller| *caller != addr)
+            .collect();
+        callers.into_iter().collect()
+    })
 }
 
 fn branches(image: &Image) -> FxHashMap<u64, Vec<u64>> {
@@ -712,6 +687,21 @@ fn branches(image: &Image) -> FxHashMap<u64, Vec<u64>> {
                 {
                     out.entry(target).or_default().push(site);
                 }
+                for (word, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                    // lw or ld of t9 from the table of addresses, before a
+                    // call through it.
+                    let instruction = image.value(chunk) as u32;
+                    if let Some(table) = image.global_pointer
+                        && matches!(instruction >> 16, 0x8f99 | 0xdf99)
+                        && let slot = table.wrapping_add_signed(i64::from(instruction as i16))
+                        && let Some(vlk_loader::loader::Pointer::Address(target)) =
+                            image.read_pointer(slot)
+                        && image.functions.contains_key(&target)
+                    {
+                        let site = section.vaddr + word as u64 * 4;
+                        out.entry(target).or_default().push(site);
+                    }
+                }
             }
             Isa::PowerPc | Isa::PowerPc64 => {
                 for (site, target) in crate::lift::powerpc::direct_transfers(
@@ -750,8 +740,8 @@ fn branches(image: &Image) -> FxHashMap<u64, Vec<u64>> {
 
 fn writes_result(blocks: &[Block]) -> bool {
     blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(stmt, Stmt::Assign { dest, .. } if dest.index == RETURN)
-            || matches!(stmt, Stmt::Call { .. })
+        matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == RETURN)
+            || matches!(&stmt.kind, StmtKind::Call(_))
     })
 }
 
@@ -760,7 +750,15 @@ fn writes_result(blocks: &[Block]) -> bool {
 fn returns_value(blocks: &[Block]) -> bool {
     let predecessors = vlk_ir::ir::cfg::Cfg::normal(blocks).predecessors;
     let mut pending: Vec<_> = (0..blocks.len())
-        .filter(|index| matches!(blocks[*index].stmts.last(), Some(Stmt::Ret { .. })))
+        .filter(|index| {
+            matches!(
+                blocks[*index].stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
+            )
+        })
         .map(|index| (index, false))
         .collect();
     let mut seen = FxHashSet::default();
@@ -770,12 +768,12 @@ fn returns_value(blocks: &[Block]) -> bool {
         }
         let mut defined = false;
         for stmt in blocks[index].stmts.iter().rev() {
-            if matches!(stmt, Stmt::Ret { .. }) {
+            if matches!(&stmt.kind, StmtKind::Ret { .. }) {
                 continue;
             }
             let (written, read) = vlk_ir::ir::visit::statement_registers(stmt);
             if written.contains(&RETURN) {
-                if matches!(stmt, Stmt::Assign { value, .. }
+                if matches!(&stmt.kind, StmtKind::Assign { value, .. }
                     if !used || matches!(value, Expr::Const(_)))
                 {
                     return true;
@@ -824,7 +822,18 @@ fn fate(
     if successors[index].is_empty()
         && !matches!(
             blocks[index].stmts.last(),
-            Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } | Stmt::Ret { .. })
+            Some(
+                Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }
+            )
         )
     {
         return Fate::Read;
@@ -833,8 +842,8 @@ fn fate(
 }
 
 fn first_argument(stmt: &Stmt) -> u16 {
-    match stmt {
-        Stmt::Call { convention, .. } => {
+    match &stmt.kind {
+        StmtKind::Call(Call { convention, .. }) => {
             convention.arguments().first().copied().unwrap_or(u16::MAX)
         }
         _ => u16::MAX,
@@ -848,7 +857,10 @@ fn event(stmt: &Stmt) -> Option<Fate> {
         read.contains(&RETURN)
     };
     match stmt {
-        Stmt::Assign { dest, value, .. } if dest.index == RETURN => {
+        Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        } if dest.index == RETURN => {
             // A write of the low bits keeps the rest without reading it.
             if let Expr::Bin { lhs, rhs, .. } = value
                 && let Expr::Bin { lhs: kept, .. } = lhs.as_ref()
@@ -862,13 +874,32 @@ fn event(stmt: &Stmt) -> Option<Fate> {
                 Fate::Unused
             })
         }
-        Stmt::Ret { .. } => Some(Fate::Returned),
-        Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } => Some(Fate::Unused),
-        Stmt::Unsupported { .. } => Some(Fate::Read),
+        Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
+        } => Some(Fate::Returned),
+        Stmt {
+            kind: StmtKind::Trap,
+            ..
+        }
+        | Stmt {
+            kind: StmtKind::ExceptionReturn,
+            ..
+        } => Some(Fate::Unused),
+        Stmt {
+            kind: StmtKind::Unsupported { .. },
+            ..
+        } => Some(Fate::Read),
         // A call whose arguments are unknown may take the result as one,
         // where the return register is also the first argument.
-        Stmt::Call { args: None, .. } if RETURN == first_argument(stmt) => Some(Fate::Read),
-        Stmt::Call { .. } => {
+        Stmt {
+            kind: StmtKind::Call(Call { args: None, .. }),
+            ..
+        } if RETURN == first_argument(stmt) => Some(Fate::Read),
+        Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        } => {
             let (written, read) = vlk_ir::ir::visit::statement_registers(stmt);
             if read.contains(&RETURN) {
                 Some(Fate::Read)
@@ -886,6 +917,7 @@ fn event(stmt: &Stmt) -> Option<Fate> {
     }
 }
 
+pub(crate) mod left;
 mod returned;
 
 #[cfg(test)]

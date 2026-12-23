@@ -56,10 +56,7 @@ impl Project {
             ));
         }
 
-        let types = match Types::new(self) {
-            Ok(types) => types,
-            Err(cause) => return Err(cause),
-        };
+        let types = Types::new(self)?;
         for name in &types.ordinary_names {
             if symbols
                 .functions
@@ -103,28 +100,22 @@ impl Project {
             .iter()
             .filter(|entry| !matches!(entry.target, Target::Signature { .. }));
         for entry in signatures.chain(others) {
-            let ty = match entry.c_type.as_deref().map(|ty| types.parse(ty)) {
-                Some(Ok(ty)) => Some(ty),
-                Some(Err(cause)) => return Err(cause),
-                None => None,
-            };
+            let ty = entry
+                .c_type
+                .as_deref()
+                .map(|ty| types.parse(ty))
+                .transpose()?;
             match &entry.target {
                 Target::Function { address } => {
-                    if let Some(name) = &entry.name
-                        && let Err(cause) = rename_function(name, *address, &types, ir, symbols)
-                    {
-                        return Err(cause);
+                    if let Some(name) = &entry.name {
+                        rename_function(name, *address, &types, ir, symbols)?;
                     }
                 }
                 Target::Global { address } => {
-                    if let Err(cause) = annotate_global(entry, ty, *address, &types, ir, symbols) {
-                        return Err(cause);
-                    }
+                    annotate_global(entry, ty, *address, &types, ir, symbols)?;
                 }
                 Target::Parameter { function, storage } if *function == ir.addr => {
-                    if let Err(cause) = annotate_parameter(entry, ty, storage, ir, symbols) {
-                        return Err(cause);
-                    }
+                    annotate_parameter(entry, ty, storage, ir, symbols)?;
                 }
                 Target::Local { function, storage } if *function == ir.addr => {
                     let annotated = match storage {
@@ -133,20 +124,16 @@ impl Project {
                         }
                         _ => annotate_register_local(entry, ty, storage, ir, symbols),
                     };
-                    if let Err(cause) = annotated {
-                        return Err(cause);
-                    }
+                    annotated?;
                 }
                 Target::Signature { function } => {
-                    if let Err(cause) = signatures::apply(
+                    signatures::apply(
                         &types,
                         entry.text.as_deref().unwrap_or_default(),
                         function,
                         ir,
                         symbols,
-                    ) {
-                        return Err(cause);
-                    }
+                    )?;
                 }
                 _ => {}
             }
@@ -213,13 +200,13 @@ impl Project {
     }
 
     pub(crate) fn declarations(&self) -> Result<String> {
-        match Types::new(self) {
-            Ok(types) if types.declarations.is_empty() => Ok(String::new()),
-            Ok(types) => Ok(crate::render::project_section(
-                &types.declarations.join("\n"),
-            )),
-            Err(cause) => Err(cause),
+        let types = Types::new(self)?;
+        if types.declarations.is_empty() {
+            return Ok(String::new());
         }
+        Ok(crate::render::project_section(
+            &types.declarations.join("\n"),
+        ))
     }
 }
 
@@ -311,6 +298,7 @@ pub(crate) fn scalar_parameters(ir: &FunctionIr) -> Result<Vec<(String, CType)>>
             crate::types::Convention::SysV
                 | crate::types::Convention::Win64
                 | crate::types::Convention::Aapcs64
+                | crate::types::Convention::AppleArm64
                 | crate::types::Convention::Lp64
                 | crate::types::Convention::N64
         )
@@ -452,10 +440,7 @@ fn annotate_global(
         symbols.renamed();
     }
     if let Some(ty) = ty {
-        let (size, _) = match types.layout(&ty) {
-            Ok(size) => size,
-            Err(cause) => return Err(cause),
-        };
+        let (size, _) = types.layout(&ty)?;
         ir.debug_globals.retain(|(old, _, _)| *old != address);
         ir.debug_globals.push((address, ty, size));
     }
@@ -553,10 +538,7 @@ fn annotate_stack_local(
     let Some(ty) = ty else {
         return Ok(());
     };
-    let (size, _) = match types.layout(&ty) {
-        Ok(size) => size,
-        Err(cause) => return Err(cause),
-    };
+    let (size, _) = types.layout(&ty)?;
     if !locals
         .iter()
         .any(|(slot, _, _, available)| *slot == offset && *available == size)
@@ -598,10 +580,7 @@ fn annotate_register_local(
     ir: &FunctionIr,
     symbols: &mut Symbols,
 ) -> Result<()> {
-    let index = match resolve_local_storage(ir, storage) {
-        Ok(index) => index,
-        Err(cause) => return Err(cause),
-    };
+    let index = resolve_local_storage(ir, storage)?;
     if let Some(name) = &entry.name {
         symbols
             .variable_names

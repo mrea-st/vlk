@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use super::FrameAccess;
 use crate::passes::frame_slots::frame_slot;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 /// An offset from an escaped frame pointer can cross any inferred slot boundary.
 pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i64>]) -> bool {
@@ -51,8 +51,8 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i
                 }
                 pending.extend(vlk_ir::ir::visit::children(value));
             }
-            let assigned = match stmt {
-                Stmt::Assign { dest, value, .. } if dest.index != sp => {
+            let assigned = match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } if dest.index != sp => {
                     based(value, &pointers)
                         || frame.is_some_and(|frame| {
                             frame_slot(value, frame, sp).is_some_and(|at| at < 0)
@@ -60,13 +60,13 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i
                 }
                 _ => false,
             };
-            if matches!(stmt, Stmt::Call { .. } | Stmt::Unsupported { .. }) {
+            if matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. }) {
                 exceptional.extend(&pointers);
             }
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 pointers.remove(&register);
             });
-            if assigned && let Stmt::Assign { dest, .. } = stmt {
+            if assigned && let StmtKind::Assign { dest, .. } = &stmt.kind {
                 pointers.insert(dest.index);
             }
             frame = super::frame_after(stmt, frame, sp);
@@ -118,7 +118,7 @@ pub(super) fn extend(
         for stmt in &block.stmts {
             let before = frame;
             frame = super::frame_after(stmt, frame, sp);
-            let Stmt::Assign { dest, value, .. } = stmt else {
+            let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                 invalid.extend(vlk_ir::ir::visit::statement_writes(stmt));
                 continue;
             };
@@ -160,7 +160,7 @@ pub(super) fn extend(
             }
         };
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Store { addr, .. } = stmt {
+            if let StmtKind::Store { addr, .. } = &stmt.kind {
                 inspect(addr);
             }
             for operand in super::frame_operands(stmt) {
@@ -190,7 +190,7 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> FxHashMap<i64, i64> {
     let mut extents = FxHashMap::default();
     let mut indexed = false;
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Store { addr, .. } = stmt {
+        if let StmtKind::Store { addr, .. } = &stmt.kind {
             indexed |= super::offset_local(addr, sp).is_some();
         }
         let mut pending = super::frame_operands(stmt);
@@ -261,8 +261,16 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> FxHashMap<i64, i64> {
                             .or_insert(end);
                     }
                 };
-            if let (Stmt::Store { addr, width, .. }, Stmt::Store { addr: renamed, .. }) =
-                (stmt, renamed)
+            if let (
+                Stmt {
+                    kind: StmtKind::Store { addr, width, .. },
+                    ..
+                },
+                Stmt {
+                    kind: StmtKind::Store { addr: renamed, .. },
+                    ..
+                },
+            ) = (stmt, renamed)
             {
                 inspect(addr, renamed, *width, &mut extents);
             }

@@ -29,29 +29,20 @@ pub fn member_path(binary: &Path, member: Option<&str>) -> PathBuf {
 
 fn hash(binary: &Path) -> Result<String> {
     use sha2::Digest;
-    let bytes = match fs::read(binary) {
-        Ok(bytes) => bytes,
-        Err(cause) => return Err(io(binary, cause)),
-    };
+    let bytes = fs::read(binary).map_err(|cause| io(binary, cause))?;
     Ok(crate::loader::hex(&Sha256::digest(&bytes)))
 }
 
 fn initialize_digest(binary: &Path, digest: &mut Option<String>) -> Result<()> {
     if digest.is_none() {
-        *digest = Some(match hash(binary) {
-            Ok(value) => value,
-            Err(cause) => return Err(cause),
-        });
+        *digest = Some(hash(binary)?);
     }
     Ok(())
 }
 
 /// A missing sidecar is an empty project. An existing, invalid sidecar is an error.
 pub fn load(binary: &Path) -> Result<Option<Project>> {
-    let binary = match fs::canonicalize(binary) {
-        Ok(binary) => binary,
-        Err(cause) => return Err(io(binary, cause)),
-    };
+    let binary = fs::canonicalize(binary).map_err(|cause| io(binary, cause))?;
     load_at(&binary, &path(&binary), &mut None)
 }
 
@@ -70,16 +61,10 @@ pub(crate) fn load_at(
         Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(cause) => return Err(io(project_path, cause)),
     };
-    let project: Project = match serde_json::from_slice(&bytes) {
-        Ok(project) => project,
-        Err(cause) => return Err(error("project_json", cause.to_string())),
-    };
-    if let Err(cause) = project.validate() {
-        return Err(cause);
-    }
-    if let Err(cause) = initialize_digest(binary, digest) {
-        return Err(cause);
-    }
+    let project: Project =
+        serde_json::from_slice(&bytes).map_err(|cause| error("project_json", cause.to_string()))?;
+    project.validate()?;
+    initialize_digest(binary, digest)?;
     if Some(&project.binary_sha256) != digest.as_ref() {
         return Err(error(
             "binary_mismatch",
@@ -92,10 +77,7 @@ pub(crate) fn load_at(
 /// All cooperating writers lock the binary's stable inode, then read, modify, and rename.
 /// Readers see either complete version; no lock file is needed beside the single sidecar.
 pub fn update<T>(binary: &Path, change: impl FnOnce(&mut Project) -> Result<T>) -> Result<T> {
-    let binary = match fs::canonicalize(binary) {
-        Ok(binary) => binary,
-        Err(cause) => return Err(io(binary, cause)),
-    };
+    let binary = fs::canonicalize(binary).map_err(|cause| io(binary, cause))?;
     update_at(&binary, &path(&binary), change)
 }
 
@@ -113,50 +95,32 @@ pub(crate) fn update_cached<T>(
     digest: &mut Option<String>,
     change: impl FnOnce(&mut Project) -> Result<T>,
 ) -> Result<T> {
-    let binary = match fs::canonicalize(binary) {
-        Ok(path) => path,
-        Err(cause) => return Err(io(binary, cause)),
-    };
-    let lock = match File::open(&binary) {
-        Ok(file) => file,
-        Err(cause) => return Err(io(&binary, cause)),
-    };
-    if let Err(cause) = lock.lock() {
-        return Err(io(&binary, cause));
-    }
-    let mut project = match load_at(&binary, destination, digest) {
-        Ok(Some(project)) => project,
-        Ok(None) => Project {
+    let binary = fs::canonicalize(binary).map_err(|cause| io(binary, cause))?;
+    let lock = File::open(&binary).map_err(|cause| io(&binary, cause))?;
+    lock.lock().map_err(|cause| io(&binary, cause))?;
+    let mut project = match load_at(&binary, destination, digest)? {
+        Some(project) => project,
+        None => Project {
             raw: None,
             version: 1,
             binary_sha256: {
-                if let Err(cause) = initialize_digest(&binary, digest) {
-                    return Err(cause);
-                }
+                initialize_digest(&binary, digest)?;
                 digest.clone().expect("the binary hash was initialized")
             },
             annotations: Vec::new(),
         },
-        Err(cause) => return Err(cause),
     };
     let digest = project.binary_sha256.clone();
-    let value = match change(&mut project) {
-        Ok(value) => value,
-        Err(cause) => return Err(cause),
-    };
+    let value = change(&mut project)?;
     if project.binary_sha256 != digest {
         return Err(error(
             "binary_mismatch",
             "imported project belongs to another binary",
         ));
     }
-    if let Err(cause) = project.validate() {
-        return Err(cause);
-    }
-    let bytes = match serde_json::to_vec_pretty(&project) {
-        Ok(bytes) => bytes,
-        Err(cause) => return Err(error("project_json", cause.to_string())),
-    };
+    project.validate()?;
+    let bytes = serde_json::to_vec_pretty(&project)
+        .map_err(|cause| error("project_json", cause.to_string()))?;
     let mut temporary = destination.as_os_str().to_owned();
     temporary.push(format!(
         ".{}.{}.tmp",
@@ -164,14 +128,11 @@ pub(crate) fn update_cached<T>(
         NEXT_TEMPORARY_FILE_ID.fetch_add(1, Ordering::Relaxed)
     ));
     let temporary = PathBuf::from(temporary);
-    let mut file = match OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temporary)
-    {
-        Ok(file) => file,
-        Err(cause) => return Err(io(&temporary, cause)),
-    };
+        .map_err(|cause| io(&temporary, cause))?;
     use std::io::Write;
     let result = file
         .write_all(&bytes)

@@ -44,7 +44,7 @@ pub(super) fn name(op: Operation) -> Option<String> {
     Some(format!(
         "vlk_{}int{bits}_from_{}{rounding}{results}",
         if signed { "" } else { "u" },
-        float_type(from)
+        from.name()
     ))
 }
 
@@ -97,16 +97,13 @@ fn definition(name: &str, op: Operation) -> String {
     };
     let (least, greatest) = valid_inputs(op);
     let converted = match rounding_function(rounding) {
-        Some(function) => format!(
-            "{function}{}(x)",
-            if from == Precision::Single { "f" } else { "" }
-        ),
+        Some(function) => format!("{function}{}(x)", from.suffix()),
         None => "x".to_owned(),
     };
     let guard = name.to_uppercase();
     format!(
         "#ifndef {guard}\n#define {guard}\nstatic inline {integer} {name}({} x) {{\n    if (x != x) return {};\n    if (x < {}) return {};\n    if (x > {}) return {};\n    return ({integer}){converted};\n}}\n#endif\n\n",
-        float_type(from),
+        from.name(),
         limit(invalid.nan),
         literal(least, from),
         limit(invalid.below),
@@ -115,16 +112,9 @@ fn definition(name: &str, op: Operation) -> String {
     )
 }
 
-fn float_type(precision: Precision) -> &'static str {
-    match precision {
-        Precision::Single => "float",
-        Precision::Double => "double",
-    }
-}
-
 /// The C function rounding as the conversion does before a cast truncates,
 /// nothing for truncation itself.
-fn rounding_function(rounding: Rounding) -> Option<&'static str> {
+pub(super) fn rounding_function(rounding: Rounding) -> Option<&'static str> {
     match rounding {
         Rounding::TowardZero => None,
         Rounding::NearestEven => Some("rint"),

@@ -1,6 +1,6 @@
 use super::{
-    CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, SegmentBase, Stmt, abi, declared, expr,
-    naming, sanitize, stack_bytes,
+    CType, Call, FunctionIr, FunctionSymbols, FxHashMap, Locals, SegmentBase, StmtKind, abi,
+    declared, expr, naming, sanitize, stack_bytes,
 };
 use crate::render::interface::Interface;
 use crate::render::names::{vacant_name, variable_name};
@@ -10,12 +10,14 @@ use crate::render::names::{vacant_name, variable_name};
 pub(super) fn resolve_logical_names(
     logical: &mut abi::Plan,
     ir: &FunctionIr,
-    interface: &Interface,
     locals: &Locals,
     variable_types: &std::collections::BTreeMap<u16, CType>,
 ) {
-    let params: rustc_hash::FxHashSet<_> =
-        interface.params.iter().map(|param| param.index).collect();
+    let params: rustc_hash::FxHashSet<_> = logical
+        .entry_params()
+        .iter()
+        .map(|param| param.index)
+        .collect();
     let mut reserved: rustc_hash::FxHashSet<String> = locals
         .declarations
         .iter()
@@ -33,6 +35,7 @@ pub(super) fn resolve_logical_names(
             reserved.insert(vlk_ir::ir::reg_name(ir.isa, register, 32));
         }
     }
+    let ret = logical.ret_type().clone();
     logical.resolve_names(
         reserved,
         variable_types
@@ -45,7 +48,7 @@ pub(super) fn resolve_logical_names(
                     .filter_map(|local| local.ty.as_ref()),
             )
             .chain(ir.members.iter().map(|member| &member.ty))
-            .chain(std::iter::once(&interface.ret_type))
+            .chain(std::iter::once(&ret))
             .map(ToString::to_string),
     );
 }
@@ -258,7 +261,8 @@ pub(super) fn entry_names<'a>(
 }
 
 /// The names a new variable of the function may not take: those of its
-/// parameters, locals and registers, its own name and the words of its types.
+/// parameters, locals and registers, its own name and the words of its types. With them,
+/// a name for each variable whose usual one is among the others.
 pub(super) fn variable_reservations<'a>(
     ir: &FunctionIr,
     interface: &Interface,
@@ -267,7 +271,7 @@ pub(super) fn variable_reservations<'a>(
     locals: &Locals,
     variable_types: &std::collections::BTreeMap<u16, CType>,
     logical: Option<&abi::Plan>,
-) -> super::super::names::Names<'a> {
+) -> (super::super::names::Names<'a>, Vec<(u16, String)>) {
     let mut machine_reserved = super::super::names::Names::over(
         [
             &symbols.reserved_names,
@@ -291,11 +295,6 @@ pub(super) fn variable_reservations<'a>(
                     .stack_params
                     .iter()
                     .map(|param| param.name.clone()),
-            )
-            .chain(
-                variable_types
-                    .keys()
-                    .map(|index| vlk_ir::ir::reg_name(ir.isa, *index, 64)),
             ),
     );
     if let Some(logical) = logical {
@@ -310,7 +309,16 @@ pub(super) fn variable_reservations<'a>(
             .unwrap_or_else(|| format!("sub_{:x}", ir.addr)),
     ));
     machine_reserved.extend(type_reservations(interface, variable_types, locals));
-    machine_reserved
+    let (free, taken): (Vec<_>, Vec<_>) = variable_types
+        .keys()
+        .map(|index| (*index, vlk_ir::ir::reg_name(ir.isa, *index, 64)))
+        .partition(|(_, name)| !machine_reserved.contains(name));
+    machine_reserved.extend(free.into_iter().map(|(_, name)| name));
+    let renamed = taken
+        .into_iter()
+        .map(|(index, name)| (index, vacant_name(&name, &mut machine_reserved)))
+        .collect();
+    (machine_reserved, renamed)
 }
 
 /// The source names of the variables that are the only one held in a
@@ -437,16 +445,19 @@ pub(super) fn function_reservations(
             .or_else(|| ir.name.clone())
             .unwrap_or_else(|| format!("sub_{:x}", ir.addr)),
     ));
-    reserved.extend(ir.blocks.iter().flat_map(|block| &block.stmts).filter_map(
-        |stmt| match stmt {
-            Stmt::Call {
-                target: Some(target),
-                through: None,
-                ..
-            } if !symbols.functions.contains_key(target) => Some(format!("sub_{target:x}")),
-            _ => None,
-        },
-    ));
+    reserved.extend(
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Call(Call {
+                    target: Some(target),
+                    through: None,
+                    ..
+                }) if !symbols.functions.contains_key(target) => Some(format!("sub_{target:x}")),
+                _ => None,
+            }),
+    );
     reserved.extend(type_reservations(interface, variable_types, locals));
     reserved
 }
@@ -467,7 +478,7 @@ pub(super) fn name_segment_bases(
     ) {
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             for value in stmt.operands() {
-                vlk_ir::ir::visit::expr_reads(value, &mut reads);
+                vlk_ir::ir::visit::collect_reads(value, &mut reads);
             }
         }
     }

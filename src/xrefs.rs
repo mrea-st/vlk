@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::deadline::passed;
 use crate::error::Result;
-use crate::ir::{Expr, Stmt};
+use crate::ir::{Call, Expr, Stmt, StmtKind};
 use crate::loader::Image;
 use crate::program::Program;
 use crate::types::CallKind;
@@ -123,10 +123,8 @@ impl Index {
         function: &crate::loader::Function,
         deadline: Option<Instant>,
     ) -> Result<Self> {
-        let image = &program.image;
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        let image = program.image();
+        passed(deadline)?;
         let mut index = Self::default();
         let blocks = match crate::analysis::navigation::blocks(program, function) {
             Ok(blocks) => blocks,
@@ -152,12 +150,12 @@ impl Index {
                     })
                 };
                 add_call_references(stmt, image, &values, &mut add);
-                if let Stmt::Switch { cases, default, .. } = stmt {
+                if let StmtKind::Switch { cases, default, .. } = &stmt.kind {
                     for target in cases.iter().map(|(_, target)| target).chain(default) {
                         add(*target, Kind::JumpTable);
                     }
                 }
-                if let Stmt::Store { addr, value, .. } = stmt {
+                if let StmtKind::Store { addr, value, .. } = &stmt.kind {
                     let addr = crate::analysis::navigation::resolve(addr, &values);
                     add_expression_references(&addr, Kind::Write, image, &mut add);
                     add_expression_references(
@@ -179,22 +177,18 @@ impl Index {
                 crate::analysis::navigation::advance(stmt, &mut values);
             }
         }
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         Ok(index)
     }
 
     pub(crate) fn build(program: &Program, deadline: Option<Instant>) -> Result<Self> {
-        let image = &program.image;
-        if crate::parallel::threads() > 1
-            && let Err(error) = crate::analysis::summary::prepare(
+        let image = program.image();
+        if crate::parallel::threads() > 1 {
+            crate::analysis::summary::prepare(
                 program,
                 deadline,
                 crate::analysis::summary::Bodies::Kept,
-            )
-        {
-            return Err(error);
+            )?;
         }
         let mut index = Self::default();
         let functions: Vec<_> = image
@@ -206,20 +200,14 @@ impl Index {
             Self::function(program, function, deadline)
         });
         for result in results {
-            match result {
-                Ok(mut function) => {
-                    index.xrefs.append(&mut function.xrefs);
-                    index.failures.append(&mut function.failures);
-                }
-                Err(error) => return Err(error),
-            }
+            let mut function = result?;
+            index.xrefs.append(&mut function.xrefs);
+            index.failures.append(&mut function.failures);
         }
         // Every function was lifted for this; what is decompiled later
         // lifts again.
-        program.lifts.clear();
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        program.facts().lifts.clear();
+        passed(deadline)?;
         index.xrefs.sort();
         index.xrefs.dedup();
         for (at, xref) in index.xrefs.iter().enumerate() {
@@ -236,9 +224,7 @@ impl Index {
                 .map(|at| index.xrefs[*at].clone())
                 .collect();
         }
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        passed(deadline)?;
         Ok(index)
     }
 
@@ -351,13 +337,13 @@ fn add_call_references(
     values: &rustc_hash::FxHashMap<u16, Expr>,
     add: &mut impl FnMut(u64, Kind),
 ) {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target,
         kind,
         through,
         via,
         ..
-    } = stmt
+    }) = &stmt.kind
     else {
         return;
     };

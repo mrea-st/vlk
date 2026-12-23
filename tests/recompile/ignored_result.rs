@@ -79,8 +79,8 @@ fn check_result(debug: bool) {
                     clobbered: ir.convention.clobbered(),
                 },
                 registers: &registers,
-                memory: &[],
                 step_limit: trials::STEP_LIMIT,
+                ..Default::default()
             },
         );
         let Outcome::Return {
@@ -97,14 +97,7 @@ fn check_result(debug: bool) {
         writeln!(source, "effects = 0; if ((uint32_t)returned_byte({value}) != UINT32_C({expected}) || effects != 1) return 1;").expect("formatting into a String cannot fail");
     }
     source.push_str("return 0;\n}\n");
-    let program = Program {
-        text: source,
-        ranges: Vec::new(),
-    };
-    for level in LEVELS {
-        let executable = build(&program, &scratch, level, &[]);
-        assert_eq!(run(&executable, ""), "");
-    }
+    common::compiler::run_c(&format!("ignored-result-{debug}"), &source);
     std::fs::remove_dir_all(scratch).ok();
 }
 
@@ -112,11 +105,9 @@ fn check_result(debug: bool) {
 fn a_second_result_word_left_unset_is_no_argument() {
     // One way out returns without the value word, as an absent option has
     // none; the register it would be in is no argument for that.
-    let scratch = scratch_dir("unset-result-word");
-    let source = scratch.join("option.c");
-    let object = scratch.join("option.o");
-    std::fs::write(
-        &source,
+    let Some(mut binary) = common::compiler::object(
+        "unset-result-word",
+        &["--target=x86_64-unknown-linux-gnu", "-O2", "-ffreestanding"],
         "struct option { long some; long value; };\n\
          __attribute__((noinline)) struct option find(const long *items, long count) {\n\
          struct option found;\n\
@@ -129,22 +120,9 @@ fn a_second_result_word_left_unset_is_no_argument() {
          struct option found = find(items, count);\n\
          return found.some ? found.value : -1;\n\
          }\n",
-    )
-    .expect("the generated test files must be writable");
-    let compiled = Command::new(compiler())
-        .args([
-            "--target=x86_64-unknown-linux-gnu",
-            "-O2",
-            "-ffreestanding",
-            "-c",
-        ])
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .output()
-        .expect("the test compiler must be executable");
-    assert!(compiled.status.success(), "{compiled:?}");
-    let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+    ) else {
+        return;
+    };
     let addresses: Vec<u64> = ["find", "first_big"]
         .iter()
         .map(|name| {

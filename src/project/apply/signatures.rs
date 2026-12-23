@@ -1,6 +1,6 @@
 use super::scalar_parameters;
 use crate::error::Result;
-use crate::ir::{FunctionIr, Stmt};
+use crate::ir::{Call, FunctionIr, StmtKind};
 use crate::project::error;
 use crate::project::types::Types;
 use crate::render::Symbols;
@@ -12,10 +12,7 @@ pub(super) fn apply(
     ir: &mut FunctionIr,
     symbols: &mut Symbols,
 ) -> Result<()> {
-    let signature = match types.signature(text) {
-        Ok(signature) => signature,
-        Err(cause) => return Err(cause),
-    };
+    let signature = types.signature(text)?;
     if *function == ir.addr {
         if ir.ret_type.is_sse_float()
             || ir.params.iter().any(|p| p.ty.is_sse_float())
@@ -24,6 +21,7 @@ pub(super) fn apply(
                 crate::types::Convention::SysV
                     | crate::types::Convention::Win64
                     | crate::types::Convention::Aapcs64
+                    | crate::types::Convention::AppleArm64
                     | crate::types::Convention::Lp64
                     | crate::types::Convention::N64
             )
@@ -33,10 +31,7 @@ pub(super) fn apply(
                 "override requires an integer/pointer scalar ABI",
             ));
         }
-        let parameters = match scalar_parameters(ir) {
-            Ok(parameters) => parameters,
-            Err(cause) => return Err(cause),
-        };
+        let parameters = scalar_parameters(ir)?;
         if signature.params.len() != parameters.len()
             || ir.variadic
             || ir
@@ -78,13 +73,13 @@ pub(super) fn apply(
     }
     let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
     for stmt in statements {
-        if let Stmt::Call {
+        if let StmtKind::Call(Call {
             target: Some(target),
             through: None,
             args,
             convention,
             ..
-        } = stmt
+        }) = &stmt.kind
             && target == function
             && (args
                 .as_ref()

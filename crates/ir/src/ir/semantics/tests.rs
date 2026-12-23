@@ -188,3 +188,14 @@ fn aes_rounds_match_the_published_example() {
         0xc5a3_91ef_6b31_7f95_d410_637b_72a5_93d0
     );
 }
+
+#[test]
+fn mixed_aes_columns_match_the_published_ones_and_their_inverse() {
+    let columns = [0x4553_13db_5c22_0af2u64, 0x0101_0101_c6c6_c6c6];
+    let mixed = [0xbca1_4d8e_9d58_dc9fu64, 0x0101_0101_c6c6_c6c6];
+    let mix = |round, state: [u64; 2]| {
+        [false, true].map(|high| apply(Operation::Aes { round, high }, &[state[0], state[1], 0, 0]))
+    };
+    assert_eq!(mix(AesRound::MixColumns, columns), mixed);
+    assert_eq!(mix(AesRound::InverseMixColumns, mixed), columns);
+}

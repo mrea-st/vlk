@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use crate::ir::{BinOp, Expr, Stmt};
+use crate::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 
 /// The ordered terms of a sum, splitting subtraction only of constants.
 pub fn sum_terms<'e>(expr: &'e Expr, negative: bool, out: &mut Vec<(&'e Expr, bool)>) {
@@ -44,6 +44,35 @@ pub fn children(expr: &Expr) -> impl IntoIterator<Item = &Expr> {
         Expr::Reg { .. } | Expr::Const(_) => ([none; 4], 0, &[]),
     };
     operands.into_iter().take(count).chain(args)
+}
+
+/// Whether `expr` nests more than `levels` operations and operands in one another.
+pub fn deeper_than(expr: &Expr, levels: usize) -> bool {
+    levels == 0
+        || children(expr)
+            .into_iter()
+            .any(|child| deeper_than(child, levels - 1))
+}
+
+/// The address and the width in bytes of each load in `expr`, a load before
+/// those in its own address.
+pub fn loads(expr: &Expr) -> Vec<(&Expr, u8)> {
+    fn add<'a>(expr: &'a Expr, found: &mut Vec<(&'a Expr, u8)>) {
+        if let Expr::Load { addr, width, .. } = expr {
+            found.push((addr, *width));
+        }
+        for child in children(expr) {
+            add(child, found);
+        }
+    }
+    let mut found = Vec::new();
+    add(expr, &mut found);
+    found
+}
+
+/// The [`loads`] of what `stmt` evaluates; where it stores is none.
+pub fn statement_loads(stmt: &Stmt) -> Vec<(&Expr, u8)> {
+    stmt.operands().into_iter().flat_map(loads).collect()
 }
 
 pub fn count_register(expr: &Expr, register: u16) -> usize {
@@ -123,63 +152,33 @@ pub fn collect_reads(expr: &Expr, out: &mut rustc_hash::FxHashSet<u16>) {
 /// Calls `read` with each register `expr` reads, once for each time it
 /// names the register.
 pub fn for_each_expr_read(expr: &Expr, read: &mut impl FnMut(u16)) {
-    match expr {
-        Expr::Reg { index, .. } => read(*index),
-        Expr::Const(_) => {}
-        Expr::Bin { lhs, rhs, .. } => {
-            for_each_expr_read(lhs, read);
-            for_each_expr_read(rhs, read);
-        }
-        Expr::Load { addr, .. } => for_each_expr_read(addr, read),
-        Expr::SignExtend { value, .. } => for_each_expr_read(value, read),
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
-            for_each_expr_read(lhs, read);
-            for_each_expr_read(rhs, read);
-            for_each_expr_read(then, read);
-            for_each_expr_read(els, read);
-        }
-        Expr::Apply { args, .. } => {
-            for arg in args {
-                for_each_expr_read(arg, read);
-            }
-        }
+    if let Expr::Reg { index, .. } = expr {
+        read(*index);
+    }
+    for child in children(expr) {
+        for_each_expr_read(child, read);
     }
 }
 
+/// Whether `expr` reads `register`.
+pub fn reads_register(expr: &Expr, register: u16) -> bool {
+    count_register(expr, register) != 0
+}
+
 pub fn replace_reads(stmt: &mut Stmt, values: &[(u16, Expr)]) {
-    let replace = |expr: &mut Expr| *expr = substitute_values(expr.clone(), values);
-    match stmt {
-        Stmt::Machine { inputs, .. } => {
-            for input in inputs {
-                replace(input);
-            }
-        }
-        Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => replace(value),
-        Stmt::Store { addr, value, .. } => {
-            replace(addr);
-            replace(value);
-        }
-        Stmt::Brif { lhs, rhs, .. } => {
-            replace(lhs);
-            replace(rhs);
-        }
-        Stmt::BrIndirect { target, .. } => replace(target),
-        Stmt::Switch { index, .. } => replace(index),
-        Stmt::Call { through, args, .. } => {
-            if let Some(through) = through {
-                replace(through);
-            }
-            for arg in args.iter_mut().flatten() {
-                replace(arg);
-            }
-        }
-        _ => {}
+    for operand in stmt.operands_mut() {
+        *operand = substitute_values(operand.clone(), values);
+    }
+}
+
+/// The low `width` bits of `value`, as a register that holds it is read.
+fn read_at(value: &Expr, width: u8) -> Expr {
+    let mask = crate::ir::semantics::mask(u32::from(width));
+    match value {
+        Expr::Reg { index, width: held } => Expr::reg(*index, width.min(*held)),
+        Expr::Const(value) => Expr::Const(value & mask),
+        _ if crate::ir::semantics::width(value) <= u32::from(width) => value.clone(),
+        _ => Expr::bin(crate::ir::BinOp::And, value.clone(), Expr::Const(mask)),
     }
 }
 
@@ -187,7 +186,7 @@ pub fn replace_reads(stmt: &mut Stmt, values: &[(u16, Expr)]) {
 pub fn substitute_values(expr: Expr, values: &[(u16, Expr)]) -> Expr {
     match expr {
         Expr::Reg { index, width } => match values.iter().find(|(reg, _)| *reg == index) {
-            Some((_, value)) => value.clone(),
+            Some((_, value)) => read_at(value, width),
             None => Expr::Reg { index, width },
         },
         Expr::Const(value) => Expr::Const(value),
@@ -239,18 +238,30 @@ pub fn statement_reads(stmt: &Stmt) -> FxHashSet<u16> {
     reads
 }
 
+/// The registers `stmt` sets to values of its own, with the bits it sets.
+pub fn statement_destinations(stmt: &Stmt) -> Vec<super::RegRef> {
+    match &stmt.kind {
+        StmtKind::Machine { outputs, .. } => outputs.clone(),
+        StmtKind::Assign { dest, .. } => vec![*dest],
+        StmtKind::Call(Call { outputs, .. }) => outputs.iter().map(|output| output.dest).collect(),
+        _ => Vec::new(),
+    }
+}
+
 pub fn statement_destinations_mut(stmt: &mut Stmt) -> Vec<&mut super::RegRef> {
-    match stmt {
-        Stmt::Machine { outputs, .. } => outputs.iter_mut().collect(),
-        Stmt::Assign { dest, .. } => vec![dest],
-        Stmt::Call { outputs, .. } => outputs.iter_mut().map(|output| &mut output.dest).collect(),
+    match &mut stmt.kind {
+        StmtKind::Machine { outputs, .. } => outputs.iter_mut().collect(),
+        StmtKind::Assign { dest, .. } => vec![dest],
+        StmtKind::Call(Call { outputs, .. }) => {
+            outputs.iter_mut().map(|output| &mut output.dest).collect()
+        }
         _ => Vec::new(),
     }
 }
 
 /// The registers `stmt` writes, ascending and each once.
 pub fn statement_writes(stmt: &Stmt) -> Vec<u16> {
-    if let Stmt::Assign { dest, .. } = stmt {
+    if let StmtKind::Assign { dest, .. } = &stmt.kind {
         return vec![dest.index];
     }
     use vlk_types::types::Registers;
@@ -274,15 +285,15 @@ pub fn statement_writes(stmt: &Stmt) -> Vec<u16> {
 /// Calls `write` with each register `stmt` writes; one it writes in two
 /// ways comes twice.
 pub fn for_each_write(stmt: &Stmt, mut write: impl FnMut(u16)) {
-    match stmt {
-        Stmt::Machine { outputs, .. } => outputs.iter().for_each(|dest| write(dest.index)),
-        Stmt::Assign { dest, .. } => write(dest.index),
-        Stmt::Call {
+    match &stmt.kind {
+        StmtKind::Machine { outputs, .. } => outputs.iter().for_each(|dest| write(dest.index)),
+        StmtKind::Assign { dest, .. } => write(dest.index),
+        StmtKind::Call(Call {
             outputs,
             convention,
             clobbers,
             ..
-        } => {
+        }) => {
             for output in outputs {
                 write(output.dest.index);
             }
@@ -302,7 +313,7 @@ pub fn for_each_write(stmt: &Stmt, mut write: impl FnMut(u16)) {
         }
         // An unmodeled instruction may leave changed the registers it names,
         // or any machine register when they are not known.
-        Stmt::Unsupported { writes: named, .. } => match named {
+        StmtKind::Unsupported { writes: named, .. } => match named {
             Some(named) => named.iter().copied().for_each(write),
             None => vlk_arch::arch::machine_registers().for_each(write),
         },
@@ -313,15 +324,15 @@ pub fn for_each_write(stmt: &Stmt, mut write: impl FnMut(u16)) {
 /// Whether `stmt` writes `register`: what [`statement_writes`] holds, asked
 /// of one register without building the set.
 pub fn statement_writes_register(stmt: &Stmt, register: u16) -> bool {
-    match stmt {
-        Stmt::Machine { outputs, .. } => outputs.iter().any(|dest| dest.index == register),
-        Stmt::Assign { dest, .. } => dest.index == register,
-        Stmt::Call {
+    match &stmt.kind {
+        StmtKind::Machine { outputs, .. } => outputs.iter().any(|dest| dest.index == register),
+        StmtKind::Assign { dest, .. } => dest.index == register,
+        StmtKind::Call(Call {
             outputs,
             convention,
             clobbers,
             ..
-        } => {
+        }) => {
             outputs.iter().any(|output| output.dest.index == register)
                 || (!outputs.iter().any(|output| output.register == register)
                     && match clobbers {
@@ -329,7 +340,7 @@ pub fn statement_writes_register(stmt: &Stmt, register: u16) -> bool {
                         None => convention.clobbered().contains(&register),
                     })
         }
-        Stmt::Unsupported { writes: named, .. } => match named {
+        StmtKind::Unsupported { writes: named, .. } => match named {
             Some(named) => named.contains(&register),
             None => vlk_arch::arch::machine_registers().contains(&register),
         },
@@ -367,8 +378,8 @@ pub fn named_wide_x86_registers<'a>(
     let mut reads = FxHashSet::default();
     for stmt in stmts {
         if !matches!(
-            stmt,
-            Stmt::Call { .. } | Stmt::Unsupported { writes: None, .. }
+            &stmt.kind,
+            StmtKind::Call(_) | StmtKind::Unsupported { writes: None, .. }
         ) {
             for_each_write(stmt, |register| {
                 if wide.contains(&register) {
@@ -392,7 +403,7 @@ pub fn collect_statement_reads(stmt: &Stmt, reads: &mut rustc_hash::FxHashSet<u1
     for_each_operand_read(stmt, &mut |register| {
         reads.insert(register);
     });
-    if let Stmt::Call { .. } = stmt {
+    if let StmtKind::Call(_) = &stmt.kind {
         reads.extend(stmt.unnamed_call_reads());
         reads.extend(
             stmt.preserved_output_sources()
@@ -406,7 +417,7 @@ pub fn collect_statement_reads(stmt: &Stmt, reads: &mut rustc_hash::FxHashSet<u1
 /// `stmt`; one the statement reads in more than one way comes more than once.
 pub fn for_each_read(stmt: &Stmt, mut read: impl FnMut(u16)) {
     for_each_operand_read(stmt, &mut read);
-    if let Stmt::Call { .. } = stmt {
+    if let StmtKind::Call(_) = &stmt.kind {
         for register in stmt.unnamed_call_reads() {
             read(register);
         }
@@ -427,32 +438,8 @@ pub fn statement_reads_register(stmt: &Stmt, register: u16) -> bool {
 /// The registers the expressions of `stmt` read, without what a call reads
 /// unnamed.
 fn for_each_operand_read(stmt: &Stmt, read: &mut impl FnMut(u16)) {
-    match stmt {
-        Stmt::Machine { inputs, .. } => {
-            for input in inputs {
-                for_each_expr_read(input, read);
-            }
-        }
-        Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => for_each_expr_read(value, read),
-        Stmt::Store { addr, value, .. } => {
-            for_each_expr_read(addr, read);
-            for_each_expr_read(value, read);
-        }
-        Stmt::Brif { lhs, rhs, .. } => {
-            for_each_expr_read(lhs, read);
-            for_each_expr_read(rhs, read);
-        }
-        Stmt::BrIndirect { target, .. } => for_each_expr_read(target, read),
-        Stmt::Switch { index, .. } => for_each_expr_read(index, read),
-        Stmt::Call { through, args, .. } => {
-            if let Some(through) = through {
-                for_each_expr_read(through, read);
-            }
-            for arg in args.iter().flatten() {
-                for_each_expr_read(arg, read);
-            }
-        }
-        _ => {}
+    for operand in stmt.operands() {
+        for_each_expr_read(operand, read);
     }
 }
 
@@ -491,17 +478,13 @@ pub fn unused_temporaries(ir: &super::FunctionIr) -> Vec<u16> {
         .collect()
 }
 
-pub fn expr_reads(expr: &Expr, reads: &mut rustc_hash::FxHashSet<u16>) {
-    collect_reads(expr, reads);
-}
-
 pub fn assignment_at(statements: &[Stmt], position: usize) -> Option<(crate::ir::RegRef, &Expr)> {
     statements.get(position).and_then(assignment)
 }
 
 pub fn assignment(stmt: &Stmt) -> Option<(crate::ir::RegRef, &Expr)> {
-    match stmt {
-        Stmt::Assign { dest, value, .. } => Some((*dest, value)),
+    match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } => Some((*dest, value)),
         _ => None,
     }
 }

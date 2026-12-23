@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashSet;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, cfg, visit};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind, cfg, visit};
 use vlk_types::types::{CType, Precision};
 
 use super::signature::Prototypes;
@@ -16,12 +16,10 @@ mod tests;
 /// names where it goes.
 #[must_use]
 pub fn splits(ir: &FunctionIr) -> bool {
-    !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(
-            stmt,
-            Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
-        )
-    })
+    !ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
 }
 
 /// Splits the variables of `lowered`, the structured code of `original` as blocks, one
@@ -103,8 +101,8 @@ fn drop_counter_types(ir: &mut FunctionIr) {
     let mut started = FxHashSet::default();
     let mut other = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Assign { dest, value, .. } => match value {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => match value {
                 Expr::Const(value) if *value != 0 && !ir.addresses.contains(value) => {
                     started.insert(dest.index);
                 }
@@ -116,10 +114,10 @@ fn drop_counter_types(ir: &mut FunctionIr) {
                     (Expr::Reg { index, .. }, Expr::Const(_)) if *index == dest.index) => {}
                 _ => {
                     other.insert(dest.index);
-                    visit::expr_reads(value, &mut other);
+                    visit::collect_reads(value, &mut other);
                 }
             },
-            Stmt::Brif { lhs, rhs, .. }
+            StmtKind::Brif { lhs, rhs, .. }
                 if matches!((lhs, rhs), (Expr::Reg { .. }, Expr::Const(_))) => {}
             _ => {
                 let (writes, reads) = visit::statement_registers(stmt);
@@ -179,7 +177,7 @@ fn drop_empty_paths(ir: &mut FunctionIr, locations: &mut [(usize, usize)]) {
             pending.push(block);
         }
     }
-    let successors = cfg::all_successors(ir);
+    let successors = cfg::Cfg::of(ir).successors;
     while let Some(block) = pending.pop() {
         if kept[block] {
             continue;
@@ -206,16 +204,12 @@ fn drop_empty_paths(ir: &mut FunctionIr, locations: &mut [(usize, usize)]) {
     });
 }
 
-fn exception_statement(stmt: &Stmt) -> String {
-    let mut stmt = stmt.clone();
-    stmt.set_origin(None);
-    format!("{stmt:?}")
-}
-
 fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
     if original.landing_pads.is_empty() {
         return;
     }
+    let throws =
+        |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. });
     // Structured order is not address order. Give the analysis blocks ordered
     // addresses and translate the protected calls along with their handlers.
     let addresses: rustc_hash::FxHashMap<u64, u64> = lowered
@@ -224,61 +218,46 @@ fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
         .enumerate()
         .map(|(index, block)| (block.start, index as u64))
         .collect();
-    let mut lowered_sites: rustc_hash::FxHashMap<String, Vec<usize>> =
-        rustc_hash::FxHashMap::default();
+    let mut positions: rustc_hash::FxHashMap<String, Vec<u64>> = rustc_hash::FxHashMap::default();
     for (position, block) in lowered.blocks.iter().enumerate() {
-        for stmt in &block.stmts {
-            if matches!(stmt, Stmt::Call { .. } | Stmt::Unsupported { .. }) {
-                let positions = lowered_sites.entry(exception_statement(stmt)).or_default();
-                if positions.last() != Some(&position) {
-                    positions.push(position);
-                }
-            }
+        for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
+            positions
+                .entry(format!("{stmt:?}"))
+                .or_default()
+                .push(position as u64);
         }
     }
     let mut sites: std::collections::BTreeMap<u64, std::collections::BTreeSet<(u64, u64)>> =
         std::collections::BTreeMap::new();
-    let all_edges = cfg::all_edges(&original.blocks, &original.landing_pads);
-    for (block, edges) in original.blocks.iter().zip(all_edges) {
-        if edges.exceptional.is_empty() {
-            continue;
-        }
-        let mut positions: Vec<usize> = block
-            .stmts
-            .iter()
-            .filter(|stmt| matches!(stmt, Stmt::Call { .. } | Stmt::Unsupported { .. }))
-            .filter_map(|stmt| lowered_sites.get(&exception_statement(stmt)))
-            .flatten()
-            .copied()
-            .collect();
-        positions.sort_unstable();
-        positions.dedup();
-        for handler in edges.exceptional {
-            let Some(pad) = addresses.get(&original.blocks[handler].start) else {
-                continue;
-            };
-            sites.entry(*pad).or_default().extend(
-                positions
-                    .iter()
-                    .map(|position| (*position as u64, position.saturating_add(1) as u64)),
-            );
+    for (index, block) in original.blocks.iter().enumerate() {
+        for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
+            let protecting = original.landing_pads.iter().filter(|(_, sites)| {
+                cfg::unwinds_into(&original.blocks, index, stmt.origin(), sites)
+            });
+            for (pad, _) in protecting {
+                if let Some(pad) = addresses.get(pad)
+                    && let Some(positions) = positions.get(&format!("{stmt:?}"))
+                {
+                    sites
+                        .entry(*pad)
+                        .or_default()
+                        .extend(positions.iter().map(|position| (*position, position + 1)));
+                }
+            }
         }
     }
     for block in &mut lowered.blocks {
         block.start = addresses[&block.start];
         for stmt in &mut block.stmts {
-            match stmt {
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                }
-                | Stmt::Brif { target, .. }
-                | Stmt::BrifFlags { target, .. } => {
+            match &mut stmt.kind {
+                StmtKind::Br { target, .. }
+                | StmtKind::Brif { target, .. }
+                | StmtKind::BrifFlags { target, .. } => {
                     if let Some(address) = addresses.get(target) {
                         *target = *address;
                     }
                 }
-                Stmt::Switch { cases, default, .. } => {
+                StmtKind::Switch { cases, default, .. } => {
                     for (_, target) in cases {
                         if let Some(address) = addresses.get(target) {
                             *target = *address;

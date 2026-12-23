@@ -698,11 +698,11 @@ fn parse_return_condition(text: &str) -> Result<vlk::symbolic::ReturnCondition, 
     };
     let word = vlk::addr::Word::Text(value.into());
     if value.starts_with('-') {
-        if let Err(error) = value.parse::<i64>() {
-            return Err(format!("invalid signed return constant: {error}"));
-        }
-    } else if let Err(error) = crate::parse_address(value) {
-        return Err(error);
+        value
+            .parse::<i64>()
+            .map_err(|error| format!("invalid signed return constant: {error}"))?;
+    } else {
+        crate::parse_address(value)?;
     }
     use vlk::symbolic::ReturnCondition;
     match operator {

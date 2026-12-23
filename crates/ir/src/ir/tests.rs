@@ -30,25 +30,21 @@ fn an_atomic_operation_leaves_its_result_in_memory() {
 
 #[test]
 fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
-    use super::{Convention, Registers, Stmt, fallback_call_outputs};
-    let mut call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(Vec::new()),
-        floats_named: true,
-        outputs: fallback_call_outputs(
-            Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            Some([2].into_iter().collect()),
-        ),
-        clobbers: Some([2].into_iter().collect()),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    use super::{Call, Convention, Registers, Stmt, StmtKind, fallback_call_outputs};
+    let mut call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                Some([2].into_iter().collect()),
+            ),
+            clobbers: Some([2].into_iter().collect()),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     };
     assert_eq!(
         call.call_outputs()
@@ -173,58 +169,4 @@ fn a_product_with_zero_is_zero_unless_the_other_factor_may_fault() {
         Expr::bin(BinOp::Mul, Expr::Const(0), loaded),
         Expr::Bin { .. }
     ));
-}
-
-#[test]
-fn registers_without_32_bit_names_read_as_casts() {
-    use vlk_base::target::Isa;
-    assert_eq!(super::reg_name(Isa::X86_64, 9, 32), "r9d");
-    assert_eq!(super::reg_name(Isa::X86_64, 20, 32), "(uint32_t)xmm1");
-}
-
-#[test]
-fn a_frame_of_32_bit_addresses_is_kept_where_they_are_followed_at_32_bits() {
-    use super::memory::frame_kept;
-    use super::{Block, RegRef, Stmt};
-    const SP: u16 = 4;
-    let esp = || Expr::reg(SP, 32);
-    let slot = || Expr::bin(BinOp::Add, esp(), Expr::Const(4));
-    let blocks = [Block {
-        start: 0,
-        stmts: vec![
-            Stmt::Assign {
-                at: None,
-                dest: RegRef {
-                    index: SP,
-                    width: 32,
-                },
-                value: Expr::bin(BinOp::Sub, esp(), Expr::Const(8)),
-            },
-            Stmt::Store {
-                at: None,
-                addr: slot(),
-                value: Expr::reg(0, 32),
-                width: 4,
-            },
-            Stmt::Ret {
-                at: None,
-                value: Expr::Load {
-                    addr: Box::new(slot()),
-                    width: 4,
-                    signed: false,
-                },
-            },
-        ],
-    }];
-    assert!(frame_kept(&blocks, SP, true));
-    // Read as 64-bit addresses, the stack pointer set at 32 bits is no longer followed.
-    assert!(!frame_kept(&blocks, SP, false));
-    let mut handed_on = blocks;
-    handed_on[0].stmts[1] = Stmt::Store {
-        at: None,
-        addr: Expr::Const(0x1000),
-        value: slot(),
-        width: 4,
-    };
-    assert!(!frame_kept(&handed_on, SP, true));
 }

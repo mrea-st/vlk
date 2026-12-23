@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use crate::analysis::typing::SignEvidence;
 use crate::analysis::widths::Narrow;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::{CType, Precision};
 
 /// Keep layout inference untyped; choose byte pointers only for the final expressions.
@@ -50,8 +50,8 @@ pub fn variable_types(
     let mut integer_copies = FxHashSet::default();
     let literal_offsets = literal_offsets(ir);
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Assign {
+        match &stmt.kind {
+            StmtKind::Assign {
                 dest,
                 value:
                     Expr::Bin {
@@ -62,14 +62,16 @@ pub fn variable_types(
             } if dest.width >= 32 => {
                 uses.wrapping.insert(dest.index);
             }
-            Stmt::Ret { value, .. } if ir.ret_type.integer().is_some_and(|(_, signed)| signed) => {
+            StmtKind::Ret { value, .. }
+                if ir.ret_type.integer().is_some_and(|(_, signed)| signed) =>
+            {
                 if let Some(index) = copied(value) {
                     uses.signed_context.insert(index);
                 }
             }
-            Stmt::Call {
+            StmtKind::Call(Call {
                 args: Some(args), ..
-            } => {
+            }) => {
                 for argument in args {
                     if let Some(index) = copied(argument) {
                         uses.signed_context.insert(index);
@@ -79,24 +81,42 @@ pub fn variable_types(
             _ => {}
         }
         match stmt {
-            Stmt::Assign {
-                dest,
-                value: Expr::Reg { width: 64, .. },
+            Stmt {
+                kind:
+                    StmtKind::Assign {
+                        dest,
+                        value: Expr::Reg { width: 64, .. },
+                        ..
+                    },
                 ..
             } if dest.width == 64 => {}
-            Stmt::Store { value, .. } => integer_reads(value, &mut integer_copies),
-            Stmt::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::Atomic { .. },
-                inputs,
+            Stmt {
+                kind: StmtKind::Store { value, .. },
+                ..
+            } => integer_reads(value, &mut integer_copies),
+            Stmt {
+                kind:
+                    StmtKind::Machine {
+                        instruction: vlk_ir::ir::MachineInstruction::Atomic { .. },
+                        inputs,
+                        ..
+                    },
                 ..
             } => {
                 for value in inputs.iter().skip(1) {
                     integer_reads(value, &mut integer_copies);
                 }
             }
-            Stmt::Ret { .. } if ir.ret_type.is_pointer() => {}
-            Stmt::Ret {
-                value: Expr::Reg { width: 64, .. },
+            Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            } if ir.ret_type.is_pointer() => {}
+            Stmt {
+                kind:
+                    StmtKind::Ret {
+                        value: Expr::Reg { width: 64, .. },
+                        ..
+                    },
                 ..
             } if ir.ret_type.integer().is_some_and(|(bits, _)| bits == 64) => {}
             other => {
@@ -105,11 +125,11 @@ pub fn variable_types(
                 }
             }
         }
-        match stmt {
-            Stmt::Assign { dest, value, .. } => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
                 uses.seen.insert(dest.index);
                 let mut dependencies = FxHashSet::default();
-                vlk_ir::ir::visit::expr_reads(value, &mut dependencies);
+                vlk_ir::ir::visit::collect_reads(value, &mut dependencies);
                 uses.dependencies
                     .entry(dest.index)
                     .or_default()
@@ -151,14 +171,14 @@ pub fn variable_types(
                     uses.bits.insert(dest.index);
                 }
             }
-            Stmt::Store { addr, width, .. } => uses.address(addr, *width),
-            Stmt::Ret { value, .. } => {
+            StmtKind::Store { addr, width, .. } => uses.address(addr, *width),
+            StmtKind::Ret { value, .. } => {
                 if let (Some(precision), Some(source)) = (float_return, copied(value)) {
                     uses.float(source, precision);
                 }
             }
             // `va_arg` gives a value of the C type it names, not raw bits.
-            Stmt::Machine {
+            StmtKind::Machine {
                 instruction: vlk_ir::ir::MachineInstruction::VaArg(arg),
                 outputs,
                 ..
@@ -172,7 +192,7 @@ pub fn variable_types(
                     }
                 }
             }
-            Stmt::Machine {
+            StmtKind::Machine {
                 instruction,
                 inputs,
                 outputs,
@@ -190,7 +210,7 @@ pub fn variable_types(
                     uses.floats.insert(output.index, None);
                 }
             }
-            Stmt::Call { .. } => {
+            StmtKind::Call(_) => {
                 uses.seen
                     .extend(stmt.call_outputs().iter().map(|output| output.dest.index));
             }
@@ -259,13 +279,7 @@ pub fn variable_types(
             continue;
         }
         let ty = if let Some(Some(precision)) = uses.floats.get(&index) {
-            CType::Named(
-                match precision {
-                    Precision::Single => "float",
-                    Precision::Double => "double",
-                }
-                .to_owned(),
-            )
+            CType::Named(precision.name().to_owned())
         } else if let Some(widths) = uses.addresses.get(&index)
             && !uses.arithmetic.contains(&index)
             && (!narrow.contains(&index) || recovered_pointer(ir, index))
@@ -381,8 +395,8 @@ fn named_signs(ir: &FunctionIr, mut named: FxHashMap<u16, bool>) -> FxHashMap<u1
     }
     let mut sources: FxHashMap<u16, Vec<Option<u16>>> = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let source = match stmt {
-            Stmt::Assign { value, .. } => copied(value),
+        let source = match &stmt.kind {
+            StmtKind::Assign { value, .. } => copied(value),
             _ => None,
         };
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
@@ -489,7 +503,10 @@ fn compared_pointers(
     }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         match stmt {
-            Stmt::Assign { dest, value, .. } => {
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            } => {
                 let entry = found.entry(dest.index).or_default();
                 if address(value) {
                     entry.addresses = true;
@@ -503,7 +520,7 @@ fn compared_pointers(
                 }
             }
         }
-        if let Stmt::Brif { cond, lhs, rhs, .. } = stmt {
+        if let StmtKind::Brif { cond, lhs, rhs, .. } = &stmt.kind {
             compare(*cond, lhs, rhs, &mut found);
         }
         for operand in stmt.operands() {
@@ -531,7 +548,11 @@ fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
         .iter()
         .flat_map(|block| &block.stmts)
         .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, index));
-    let Some(Stmt::Assign { dest, value, .. }) = assignments.next() else {
+    let Some(Stmt {
+        kind: StmtKind::Assign { dest, value, .. },
+        ..
+    }) = assignments.next()
+    else {
         return None;
     };
     if dest.width != 64 || assignments.next().is_some() {
@@ -614,8 +635,8 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
     let mut known: FxHashSet<u16> = statements()
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign {
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign {
                 dest,
                 value: Expr::Const(value),
                 ..
@@ -624,7 +645,8 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
         })
         .collect();
     if known.is_empty()
-        || statements().any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp))
+        || statements()
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp))
     {
         return known;
     }
@@ -635,8 +657,8 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
     loop {
         let before = known.len() + slots.len();
         for stmt in statements() {
-            match stmt {
-                Stmt::Store {
+            match &stmt.kind {
+                StmtKind::Store {
                     addr,
                     value: Expr::Reg { index, width: 64 },
                     width: 8,
@@ -644,14 +666,14 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
                 } if frame(addr) && known.contains(index) => {
                     slots.insert(addr.clone());
                 }
-                Stmt::Assign {
+                StmtKind::Assign {
                     dest,
                     value: Expr::Load { addr, width: 8, .. },
                     ..
                 } if slots.contains(addr.as_ref()) => {
                     known.insert(dest.index);
                 }
-                Stmt::Assign {
+                StmtKind::Assign {
                     dest,
                     value: Expr::Reg { index, .. },
                     ..
@@ -749,8 +771,8 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
         for value in stmt.operands() {
             field_reads(value, &field_value, &mut note);
         }
-        match stmt {
-            Stmt::Store {
+        match &stmt.kind {
+            StmtKind::Store {
                 addr, value, width, ..
             } => {
                 if let Some((key, ty)) = read_through(addr, *width, &field_value) {
@@ -772,7 +794,7 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
                     }
                 }
             }
-            Stmt::Assign { dest, value, .. } => {
+            StmtKind::Assign { dest, value, .. } => {
                 if let Expr::Load { addr, width: 8, .. } = value
                     && dest.width == 64
                     && let Some(key) = field(addr)
@@ -781,11 +803,11 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
                     note(key, Some(ty));
                 }
             }
-            Stmt::Call {
+            StmtKind::Call(Call {
                 target: Some(target),
                 args: Some(args),
                 ..
-            } => {
+            }) => {
                 let Some(signature) = ir.callee_signatures.get(target) else {
                     continue;
                 };
@@ -798,7 +820,7 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
                     }
                 }
             }
-            Stmt::Machine { inputs, .. } => {
+            StmtKind::Machine { inputs, .. } => {
                 if let Some(key) = inputs.first().and_then(&field) {
                     note(key, None);
                 }
@@ -866,8 +888,8 @@ fn loaded_fields(
     let mut loaded: FxHashMap<u16, Option<(String, u64)>> =
         ir.params.iter().map(|param| (param.index, None)).collect();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let key = match stmt {
-            Stmt::Assign {
+        let key = match &stmt.kind {
+            StmtKind::Assign {
                 dest,
                 value: Expr::Load { addr, width: 8, .. },
                 ..
@@ -904,8 +926,10 @@ fn held_fields(
         .collect();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
-            let value = match stmt {
-                Stmt::Assign { dest, value, .. } if dest.index == register && dest.width == 64 => {
+            let value = match &stmt.kind {
+                StmtKind::Assign { dest, value, .. }
+                    if dest.index == register && dest.width == 64 =>
+                {
                     match value {
                         Expr::Load { addr, width: 8, .. } => {
                             field(addr).map_or(Value::Other, Value::Field)
@@ -1254,7 +1278,7 @@ impl Uses {
     }
 
     fn address(&mut self, addr: &Expr, width: u8) {
-        vlk_ir::ir::visit::expr_reads(addr, &mut self.address_values);
+        vlk_ir::ir::visit::collect_reads(addr, &mut self.address_values);
         if let Some(base) = base(addr) {
             self.addresses.entry(base).or_default().push(width);
         }
@@ -1277,8 +1301,8 @@ impl Uses {
             }
             Expr::Bin { op, lhs, rhs } => {
                 if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-                    vlk_ir::ir::visit::expr_reads(lhs, &mut self.wrapping);
-                    vlk_ir::ir::visit::expr_reads(rhs, &mut self.wrapping);
+                    vlk_ir::ir::visit::collect_reads(lhs, &mut self.wrapping);
+                    vlk_ir::ir::visit::collect_reads(rhs, &mut self.wrapping);
                 }
                 let upper = match (op, rhs.as_ref()) {
                     (BinOp::Shr | BinOp::Sar, Expr::Const(shift)) => (32..64).contains(shift),
@@ -1423,10 +1447,7 @@ mod tests {
         ] {
             let ir = FunctionIr::single_block(
                 vlk_base::target::Isa::Arm32,
-                vec![Stmt::Ret {
-                    value: Expr::bin(BinOp::Or, float.clone(), upper),
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::bin(BinOp::Or, float.clone(), upper))],
             );
             let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
             assert_ne!(
@@ -1434,13 +1455,7 @@ mod tests {
                 Some("float")
             );
         }
-        let ir = FunctionIr::single_block(
-            vlk_base::target::Isa::Arm32,
-            vec![Stmt::Ret {
-                value: float,
-                at: None,
-            }],
-        );
+        let ir = FunctionIr::single_block(vlk_base::target::Isa::Arm32, vec![Stmt::ret(float)]);
         let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
         assert_eq!(types[&value].to_string(), "float");
     }
@@ -1454,26 +1469,24 @@ mod tests {
             let ir = FunctionIr::single_block(
                 vlk_base::target::Isa::Mips32,
                 vec![
-                    Stmt::Machine {
-                        at: None,
-                        instruction: vlk_ir::ir::MachineInstruction::VaArg(
-                            vlk_ir::ir::va_list::Arg {
-                                layout: vlk_ir::ir::va_list::Layout::Pointer { word: 4 },
-                                float: false,
-                                width: 4,
-                                signed,
-                            },
-                        ),
-                        inputs: vec![Expr::reg(4, 32)],
-                        outputs: vec![vlk_ir::ir::RegRef {
+                    Stmt::machine(
+                        vlk_ir::ir::MachineInstruction::VaArg(vlk_ir::ir::va_list::Arg {
+                            layout: vlk_ir::ir::va_list::Layout::Pointer { word: 4 },
+                            float: false,
+                            width: 4,
+                            signed,
+                        }),
+                        vec![Expr::reg(4, 32)],
+                        vec![vlk_ir::ir::RegRef {
                             index: value,
                             width: 32,
                         }],
-                    },
-                    Stmt::Ret {
-                        value: Expr::bin(BinOp::Add, Expr::reg(value, 32), Expr::reg(5, 32)),
-                        at: None,
-                    },
+                    ),
+                    Stmt::ret(Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(value, 32),
+                        Expr::reg(5, 32),
+                    )),
                 ],
             );
             let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
@@ -1496,11 +1509,7 @@ mod tests {
             VARIABLE_BASE + 2,
             VARIABLE_BASE + 3,
         );
-        let assign = |index, value| Stmt::Assign {
-            dest: vlk_ir::ir::RegRef { index, width: 32 },
-            value,
-            at: None,
-        };
+        let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 32 }, value);
         let sum = [copy, second, mixed]
             .into_iter()
             .map(|index| Expr::reg(index, 32))
@@ -1509,28 +1518,24 @@ mod tests {
         let ir = FunctionIr::single_block(
             vlk_base::target::Isa::Mips32,
             vec![
-                Stmt::Machine {
-                    at: None,
-                    instruction: vlk_ir::ir::MachineInstruction::VaArg(vlk_ir::ir::va_list::Arg {
+                Stmt::machine(
+                    vlk_ir::ir::MachineInstruction::VaArg(vlk_ir::ir::va_list::Arg {
                         layout: vlk_ir::ir::va_list::Layout::Pointer { word: 4 },
                         float: false,
                         width: 4,
                         signed: true,
                     }),
-                    inputs: vec![Expr::reg(4, 32)],
-                    outputs: vec![vlk_ir::ir::RegRef {
+                    vec![Expr::reg(4, 32)],
+                    vec![vlk_ir::ir::RegRef {
                         index: read,
                         width: 32,
                     }],
-                },
+                ),
                 assign(copy, Expr::reg(read, 32)),
                 assign(second, Expr::reg(copy, 32)),
                 assign(mixed, Expr::reg(read, 32)),
                 assign(mixed, Expr::reg(5, 32)),
-                Stmt::Ret {
-                    value: sum,
-                    at: None,
-                },
+                Stmt::ret(sum),
             ],
         );
         let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
@@ -1546,20 +1551,21 @@ mod tests {
         let (p, end) = (7, VARIABLE_BASE);
         let typed = |also: Vec<Stmt>| {
             let mut stmts = vec![
-                Stmt::Assign {
-                    dest: vlk_ir::ir::RegRef {
+                Stmt::assign(
+                    vlk_ir::ir::RegRef {
                         index: end,
                         width: 64,
                     },
-                    value: Expr::bin(BinOp::Add, Expr::reg(p, 64), Expr::Const(16)),
+                    Expr::bin(BinOp::Add, Expr::reg(p, 64), Expr::Const(16)),
+                ),
+                Stmt {
                     at: None,
-                },
-                Stmt::Brif {
-                    cond: vlk_ir::ir::Cond::Ne,
-                    lhs: Expr::reg(p, 64),
-                    rhs: Expr::reg(end, 64),
-                    target: 0,
-                    at: None,
+                    kind: StmtKind::Brif {
+                        cond: vlk_ir::ir::Cond::Ne,
+                        lhs: Expr::reg(p, 64),
+                        rhs: Expr::reg(end, 64),
+                        target: 0,
+                    },
                 },
             ];
             stmts.extend(also);
@@ -1572,10 +1578,7 @@ mod tests {
             variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped)[&end].clone()
         };
         assert_eq!(typed(Vec::new()), CType::pointer_to(CType::I32));
-        let counted = Stmt::Ret {
-            value: Expr::bin(BinOp::Shr, Expr::reg(end, 64), Expr::Const(2)),
-            at: None,
-        };
+        let counted = Stmt::ret(Expr::bin(BinOp::Shr, Expr::reg(end, 64), Expr::Const(2)));
         assert!(!typed(vec![counted]).is_pointer());
     }
 
@@ -1609,12 +1612,7 @@ mod tests {
                 vlk_base::target::Isa::X86_64,
                 stored
                     .iter()
-                    .map(|(variable, _)| Stmt::Store {
-                        addr: Expr::reg(7, 64),
-                        value: Expr::reg(*variable, 64),
-                        width: 8,
-                        at: None,
-                    })
+                    .map(|(variable, _)| Stmt::store(Expr::reg(7, 64), Expr::reg(*variable, 64), 8))
                     .collect(),
             );
             ir.params.push(vlk_types::types::Param {
@@ -1643,31 +1641,25 @@ mod tests {
             width: 8,
             signed: false,
         };
-        let load = |index| Stmt::Assign {
-            dest: vlk_ir::ir::RegRef { index, width: 64 },
-            value: field(),
+        let load = |index| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, field());
+        let call = Stmt {
             at: None,
-        };
-        let call = Stmt::Call {
-            kind: vlk_types::types::CallKind::Invoke,
-            target: Some(0x1000),
-            through: None,
-            convention: vlk_types::types::Convention::SysV,
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: vec![vlk_ir::ir::CallOutput {
-                register: 0,
-                dest: vlk_ir::ir::RegRef {
-                    index: 0,
-                    width: 64,
-                },
-            }],
-            clobbers: None,
-            via: None,
-            pushed_args: 0,
-            stack_depth: 0,
-            argument_bytes: None,
-            at: None,
+            kind: StmtKind::Call(Call {
+                target: Some(0x1000),
+                args: Some(Vec::new()),
+                floats_named: true,
+                outputs: vec![vlk_ir::ir::CallOutput {
+                    register: 0,
+                    dest: vlk_ir::ir::RegRef {
+                        index: 0,
+                        width: 64,
+                    },
+                }],
+                ..Call::new(
+                    vlk_types::types::CallKind::Invoke,
+                    vlk_types::types::Convention::SysV,
+                )
+            }),
         };
         let variable = VARIABLE_BASE;
         let mut ir = FunctionIr::single_block(
@@ -1695,11 +1687,7 @@ mod tests {
 
     #[test]
     fn a_web_holding_a_pointer_field_null_and_its_copies_takes_the_field_type() {
-        let assign = |index, value| Stmt::Assign {
-            dest: vlk_ir::ir::RegRef { index, width: 64 },
-            value,
-            at: None,
-        };
+        let assign = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
         let field = Expr::Load {
             addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8))),
             width: 8,

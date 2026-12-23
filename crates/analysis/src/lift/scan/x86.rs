@@ -116,6 +116,9 @@ pub(super) fn function_starts(bytes: &[u8], base: u64, bitness: u32) -> Vec<u64>
                     || is_padding(bytes, base, instruction.next_ip(), bitness);
             }
             FlowControl::Return => closed = true,
+            // `hlt` goes on after an interrupt that `sti` lets in.
+            _ if instruction.mnemonic() == Mnemonic::Hlt
+                && previous.is_some_and(|previous| previous.mnemonic() == Mnemonic::Sti) => {}
             // A trap or halt ends a function, as after a call that does not
             // return.
             _ if matches!(

@@ -53,15 +53,14 @@ fn printed_atomic_tests_preserve_width_order_and_old_values() {
                             ty: CType::pointer_to(CType::int(width, false)),
                         }],
                         CType::U64,
-                        vec![Stmt::Machine {
-                            at: None,
-                            instruction: MachineInstruction::Atomic {
+                        vec![Stmt::machine(
+                            MachineInstruction::Atomic {
                                 op,
                                 width,
                                 ordering,
                             },
-                            inputs: vec![Expr::reg(7, 64), Expr::Const(0x103), Expr::Const(1)],
-                            outputs: if op == AtomicOp::Store {
+                            vec![Expr::reg(7, 64), Expr::Const(0x103), Expr::Const(1)],
+                            if op == AtomicOp::Store {
                                 vec![]
                             } else {
                                 vec![RegRef {
@@ -69,43 +68,36 @@ fn printed_atomic_tests_preserve_width_order_and_old_values() {
                                     width: width * 8,
                                 }]
                             },
-                        }],
+                        )],
                     );
                     if op == AtomicOp::Store {
-                        ir.blocks[0].stmts.push(Stmt::Ret {
-                            value: Expr::Const(0),
-                            at: None,
-                        });
+                        ir.blocks[0].stmts.push(Stmt::ret(Expr::Const(0)));
                     } else {
-                        ir.blocks[0].stmts.push(Stmt::Brif {
-                            cond: Cond::Eq,
-                            lhs: result.clone(),
-                            rhs: Expr::Const(1),
-                            target: 0x20,
+                        ir.blocks[0].stmts.push(Stmt {
                             at: None,
+                            kind: StmtKind::Brif {
+                                cond: Cond::Eq,
+                                lhs: result.clone(),
+                                rhs: Expr::Const(1),
+                                target: 0x20,
+                            },
                         });
                         ir.blocks.extend([
                             Block {
                                 start: 0x10,
-                                stmts: vec![Stmt::Ret {
-                                    value: if keep_old {
-                                        result.clone()
-                                    } else {
-                                        Expr::Const(0)
-                                    },
-                                    at: None,
-                                }],
+                                stmts: vec![Stmt::ret(if keep_old {
+                                    result.clone()
+                                } else {
+                                    Expr::Const(0)
+                                })],
                             },
                             Block {
                                 start: 0x20,
-                                stmts: vec![Stmt::Ret {
-                                    value: if keep_old {
-                                        Expr::bin(BinOp::Add, result, Expr::Const(1000))
-                                    } else {
-                                        Expr::Const(1000)
-                                    },
-                                    at: None,
-                                }],
+                                stmts: vec![Stmt::ret(if keep_old {
+                                    Expr::bin(BinOp::Add, result, Expr::Const(1000))
+                                } else {
+                                    Expr::Const(1000)
+                                })],
                             },
                         ]);
                     }
@@ -134,6 +126,7 @@ fn printed_atomic_tests_preserve_width_order_and_old_values() {
                     }
                     text.push_str(&code);
                     let mask = u64::MAX >> (64 - width * 8);
+                    let signed = |value: u64| (value << (64 - width * 8)) as i64;
                     for old in [0, 1, 2, mask, mask >> 1] {
                         let desired = 0x103 & mask;
                         let new = match op {
@@ -151,12 +144,22 @@ fn printed_atomic_tests_preserve_width_order_and_old_values() {
                                     old
                                 }
                             }
-                            AtomicOp::Min
-                            | AtomicOp::Max
-                            | AtomicOp::MinUnsigned
-                            | AtomicOp::MaxUnsigned => {
-                                op.extreme(old, desired, u32::from(width) * 8).unwrap()
+                            AtomicOp::Min => {
+                                if signed(old) < signed(desired) {
+                                    old
+                                } else {
+                                    desired
+                                }
                             }
+                            AtomicOp::Max => {
+                                if signed(old) > signed(desired) {
+                                    old
+                                } else {
+                                    desired
+                                }
+                            }
+                            AtomicOp::MinUnsigned => old.min(desired),
+                            AtomicOp::MaxUnsigned => old.max(desired),
                         };
                         let returned = if op == AtomicOp::Store {
                             0
@@ -196,42 +199,37 @@ fn printed_compare_exchange_keeps_a_wider_expected_test() {
             }],
             CType::U64,
             vec![
-                Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::Atomic {
+                Stmt::machine(
+                    MachineInstruction::Atomic {
                         op: AtomicOp::CompareExchange,
                         width: 1,
                         ordering: Ordering::AcqRel,
                     },
-                    inputs: vec![Expr::reg(7, 64), Expr::Const(3), Expr::Const(expected)],
-                    outputs: vec![RegRef {
+                    vec![Expr::reg(7, 64), Expr::Const(3), Expr::Const(expected)],
+                    vec![RegRef {
                         index: TEMP_BASE,
                         width: 8,
                     }],
-                },
-                Stmt::Brif {
-                    cond: Cond::Ne,
-                    lhs: Expr::reg(TEMP_BASE, 64),
-                    rhs: Expr::Const(expected),
-                    target: 0x20,
+                ),
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Ne,
+                        lhs: Expr::reg(TEMP_BASE, 64),
+                        rhs: Expr::Const(expected),
+                        target: 0x20,
+                    },
                 },
             ],
         );
         ir.blocks.extend([
             Block {
                 start: 0x10,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                }],
+                stmts: vec![Stmt::ret(Expr::Const(0))],
             },
             Block {
                 start: 0x20,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(1),
-                    at: None,
-                }],
+                stmts: vec![Stmt::ret(Expr::Const(1))],
             },
         ]);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
@@ -260,17 +258,15 @@ fn printed_compare_exchange_keeps_a_wider_expected_test() {
             }],
             CType::U64,
             vec![
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: TEMP_BASE,
                         width: 64,
                     },
-                    value: Expr::Const(5),
-                    at: None,
-                },
-                Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::Atomic {
+                    Expr::Const(5),
+                ),
+                Stmt::machine(
+                    MachineInstruction::Atomic {
                         op: if shared_comparison {
                             AtomicOp::Add
                         } else {
@@ -279,43 +275,39 @@ fn printed_compare_exchange_keeps_a_wider_expected_test() {
                         width: 8,
                         ordering: Ordering::SeqCst,
                     },
-                    inputs: vec![Expr::reg(7, 64), Expr::reg(TEMP_BASE, 64), Expr::Const(1)],
-                    outputs: vec![RegRef {
+                    vec![Expr::reg(7, 64), Expr::reg(TEMP_BASE, 64), Expr::Const(1)],
+                    vec![RegRef {
                         index: TEMP_BASE,
                         width: 64,
                     }],
-                },
-                Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::reg(TEMP_BASE, 64),
-                    rhs: if shared_comparison {
-                        Expr::Load {
-                            addr: Box::new(Expr::reg(7, 64)),
-                            width: 8,
-                            signed: false,
-                        }
-                    } else {
-                        Expr::Const(1)
-                    },
-                    target: 0x20,
+                ),
+                Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(TEMP_BASE, 64),
+                        rhs: if shared_comparison {
+                            Expr::Load {
+                                addr: Box::new(Expr::reg(7, 64)),
+                                width: 8,
+                                signed: false,
+                            }
+                        } else {
+                            Expr::Const(1)
+                        },
+                        target: 0x20,
+                    },
                 },
             ],
         );
         ir.blocks.extend([
             Block {
                 start: 0x10,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                }],
+                stmts: vec![Stmt::ret(Expr::Const(0))],
             },
             Block {
                 start: 0x20,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(1),
-                    at: None,
-                }],
+                stmts: vec![Stmt::ret(Expr::Const(1))],
             },
         ]);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);

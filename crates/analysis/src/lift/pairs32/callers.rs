@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 use vlk_program::program::Program;
 use vlk_program::program::pairs32::{CallEvidence, Calls};
 use vlk_types::types::Convention;
@@ -233,7 +233,7 @@ fn pair(low: Value, high: Value) -> Option<Object> {
 }
 
 pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
-    let image = &program.image;
+    let image = program.image();
     let Some(observed) = collect(program, target) else {
         return Evidence::default();
     };
@@ -299,7 +299,7 @@ pub(super) fn reads_high_result(program: &Program, target: u64) -> bool {
 /// arguments in, or with `result` returns its result in: alone, and as
 /// halves of double registers.
 fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> (u8, u8) {
-    let image = &program.image;
+    let image = program.image();
     let declaration = match super::declared_types(image, address) {
         Some((params, ret)) => Some(vlk_program::program::pairs32::Declaration {
             params,
@@ -337,7 +337,7 @@ fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> 
         }
     } else if let Some(locations) = super::locations(
         image.isa,
-        crate::lift::convention_of(image, address),
+        crate::lift::convention_of(program, address),
         abi,
         &declaration.params,
         None,
@@ -354,10 +354,8 @@ fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> 
 /// What a function begins with: the stack pointer at its frame, and the
 /// 64-bit objects the debug information or the declared parameters place
 /// in registers, in the frame or at fixed addresses.
-fn entry_state(
-    image: &vlk_loader::loader::Image,
-    function: &vlk_loader::loader::Function,
-) -> State {
+fn entry_state(program: &Program, function: &vlk_loader::loader::Function) -> State {
+    let image = program.image();
     let high_first = super::high_first(image);
     let mut entry = State {
         high_first,
@@ -379,10 +377,10 @@ fn entry_state(
         }
     }
     if let Some((params, _)) = super::declared_types(image, function.addr)
-        && let convention = crate::lift::convention_of(image, function.addr)
+        && let convention = crate::lift::convention_of(program, function.addr)
         && convention.splits_wide_arguments()
         && let Some(locations) = super::call_locations(
-            image,
+            program,
             Some(function.addr),
             convention,
             crate::lift::soft_float::float_abi_at(image, function.addr),
@@ -408,7 +406,7 @@ fn entry_state(
                 }
                 super::Location::Split(..)
                 | super::Location::Float(_)
-                | super::Location::Leading(_) => {}
+                | super::Location::Whole(_) => {}
             }
         }
     }
@@ -481,12 +479,12 @@ fn float_reads(
             if steps > 512 {
                 return;
             }
-            let (written, read) = match stmt {
-                Stmt::Assign { dest, value, .. } => super::vfp::written(dest.index, value),
+            let (written, read) = match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } => super::vfp::written(dest.index, value),
                 _ => (0, &Expr::Const(0)),
             };
             let mut found = super::vfp::reads(read);
-            if !matches!(stmt, Stmt::Assign { .. }) {
+            if !matches!(&stmt.kind, StmtKind::Assign { .. }) {
                 for operand in stmt.operands() {
                     let (singles, doubles) = super::vfp::reads(operand);
                     found = (found.0 | singles, found.1 | doubles);
@@ -495,8 +493,8 @@ fn float_reads(
             reads.singles |= found.0 as u8 & left;
             reads.doubles |= found.1 as u8 & left;
             left &= !(written as u8);
-            match stmt {
-                Stmt::Call { target, .. } => {
+            match &stmt.kind {
+                StmtKind::Call(Call { target, .. }) => {
                     if let Some(target) = target
                         && left != 0
                     {
@@ -504,13 +502,13 @@ fn float_reads(
                     }
                     left = 0;
                 }
-                Stmt::Ret { .. } => {
+                StmtKind::Ret { .. } => {
                     if left != 0 {
                         reads.returned.push((caller, left));
                     }
                     left = 0;
                 }
-                Stmt::Unsupported { .. } | Stmt::Machine { .. } => left = 0,
+                StmtKind::Unsupported { .. } | StmtKind::Machine { .. } => left = 0,
                 _ => {}
             }
             if left == 0 {
@@ -540,16 +538,17 @@ enum Word {
 /// The words a call reads as the arguments its target's declaration takes:
 /// both words of a pair, as the declaration names no order of them.
 fn declared_argument_words(
-    image: &vlk_loader::loader::Image,
+    program: &Program,
     target: u64,
     kind: vlk_types::types::CallKind,
     convention: Convention,
 ) -> Vec<Word> {
+    let image = program.image();
     let Some((params, _)) = super::declared_types(image, target) else {
         return Vec::new();
     };
     let abi = crate::lift::soft_float::float_abi_at(image, target);
-    let Some(locations) = super::call_locations(image, Some(target), convention, abi, &params)
+    let Some(locations) = super::call_locations(program, Some(target), convention, abi, &params)
     else {
         return Vec::new();
     };
@@ -576,7 +575,7 @@ fn declared_argument_words(
                     words.extend(offset.checked_add(4).and_then(stack));
                 }
             }
-            super::Location::Float(_) | super::Location::Leading(_) => {}
+            super::Location::Float(_) | super::Location::Whole(_) => {}
         }
     }
     words
@@ -584,16 +583,15 @@ fn declared_argument_words(
 
 /// What the calls of `target` show, from the functions that call it.
 fn collect(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
-    if let Some(found) = program
+    program
+        .facts()
         .word_pairs
         .callers
-        .lock()
-        .expect("caller evidence")
-        .get(&target)
-    {
-        return found.clone();
-    }
-    let image = &program.image;
+        .get_or(target, || merged_calls(program, target))
+}
+
+fn merged_calls(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
+    let image = program.image();
     let callers = crate::analysis::results::callers(program, target);
     let mut found: Option<CallEvidence> = None;
     let mut complete = true;
@@ -618,9 +616,10 @@ fn collect(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
         merged.floats.passed.extend(&evidence.floats.passed);
         merged.floats.returned.extend(&evidence.floats.returned);
     }
-    let found = found.map(|mut evidence| {
+    found.map(|mut evidence| {
         evidence.high_result = high_result(program, target, &mut FxHashSet::default());
         let unowned = program
+            .facts()
             .branches_to
             .get()
             .and_then(|index| index.get(&target))
@@ -635,21 +634,14 @@ fn collect(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
                         .is_none_or(|size| size == 0 || *site >= start.saturating_add(size))
                 })
             });
-        if (super::register_words(crate::lift::convention_of(image, target)) > 0 && !complete)
+        if (super::register_words(crate::lift::convention_of(program, target)) > 0 && !complete)
             || unowned
             || !observed
         {
             evidence.pairs = 0;
         }
         Arc::new(evidence)
-    });
-    program
-        .word_pairs
-        .callers
-        .lock()
-        .expect("caller evidence")
-        .insert(target, found.clone());
-    found
+    })
 }
 
 /// Whether code reads the second result word of a call of `target`, or
@@ -669,27 +661,15 @@ fn high_result(program: &Program, target: u64, seen: &mut FxHashSet<u64>) -> boo
 
 /// What the calls in the function at `address` show of their targets.
 fn calls(program: &Program, address: u64) -> Arc<Calls> {
-    if let Some(found) = program
-        .word_pairs
-        .calls
-        .lock()
-        .expect("call evidence")
-        .get(&address)
-    {
-        return found.clone();
-    }
-    let found = Arc::new(lifted_calls(program, address));
     program
+        .facts()
         .word_pairs
         .calls
-        .lock()
-        .expect("call evidence")
-        .insert(address, found.clone());
-    found
+        .get_or(address, || Arc::new(lifted_calls(program, address)))
 }
 
 fn lifted_calls(program: &Program, address: u64) -> Calls {
-    let image = &program.image;
+    let image = program.image();
     let mut out = Calls {
         complete: true,
         ..Calls::default()
@@ -698,10 +678,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
         out.complete = false;
         return out;
     };
-    if function
-        .sources
-        .contains(&vlk_loader::loader::NameSource::Plt)
-    {
+    if function.is_import_stub() {
         return out;
     }
     let Some(size) = function.size.filter(|size| *size > 0 && *size <= 0x20000) else {
@@ -710,7 +687,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
     };
     let Ok(blocks) =
         super::super::lift_unpaired(program, function.addr, size, &FxHashSet::default(), &|_| {
-            vlk_loader::loader::Summary::default()
+            vlk_program::program::Summary::default()
         })
     else {
         out.complete = false;
@@ -719,62 +696,80 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
     if blocks.is_empty()
         || blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             matches!(
-                stmt,
-                Stmt::Unsupported { .. }
-                    | Stmt::Machine { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::Br { target: None, .. }
+                &stmt.kind,
+                StmtKind::Unsupported { .. }
+                    | StmtKind::Machine { .. }
+                    | StmtKind::BrIndirect { .. }
             )
         })
     {
         out.complete = false;
     }
     let high_first = super::high_first(image);
-    let entry = entry_state(image, function);
+    let entry = entry_state(program, function);
     // Only a complete straight-line body authorizes parameter changes. Branches can hide
     // another call or a store between the two loads.
     let complete = blocks.len() == 1
-        && blocks
-            .first()
-            .is_some_and(|block| matches!(block.stmts.last(), Some(Stmt::Ret { .. })))
+        && blocks.first().is_some_and(|block| {
+            matches!(
+                block.stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
+            )
+        })
         && !blocks[0].stmts.iter().any(|stmt| {
             matches!(
-                stmt,
-                Stmt::Unsupported { .. } | Stmt::Machine { .. } | Stmt::BrIndirect { .. }
+                &stmt.kind,
+                StmtKind::Unsupported { .. }
+                    | StmtKind::Machine { .. }
+                    | StmtKind::BrIndirect { .. }
             )
         });
     let vfp = image.isa == Isa::Arm32
         && crate::lift::soft_float::float_abi_at(image, function.addr).in_registers(8);
-    let successors = vfp.then(|| vlk_ir::ir::cfg::known_successors(&blocks));
+    let successors = vfp.then(|| vlk_ir::ir::cfg::Cfg::normal(&blocks).successors);
     for (index, block) in blocks.iter().enumerate() {
         let mut state = entry.clone();
         for (position, stmt) in block.stmts.iter().enumerate() {
             state.serial += 1;
             match stmt {
-                Stmt::Assign { dest, value, .. } => {
+                Stmt {
+                    kind: StmtKind::Assign { dest, value, .. },
+                    ..
+                } => {
                     let value = state.eval(value, &mut out.high_results);
                     use_result(value, state.high_first, &mut out.high_results);
                     state.registers.insert(dest.index, value);
                 }
-                Stmt::Store {
-                    addr, value, width, ..
+                Stmt {
+                    kind:
+                        StmtKind::Store {
+                            addr, value, width, ..
+                        },
+                    ..
                 } => {
                     let address = state.eval(addr, &mut out.high_results);
                     let value = state.eval(value, &mut out.high_results);
                     use_result(value, state.high_first, &mut out.high_results);
                     state.store(address, value, *width);
                 }
-                Stmt::Call {
-                    target,
-                    kind,
-                    convention,
+                Stmt {
+                    kind:
+                        StmtKind::Call(Call {
+                            target,
+                            kind,
+                            convention,
+                            ..
+                        }),
                     ..
                 } => {
                     let Some(target) = target else {
                         state = State::default();
                         continue;
                     };
-                    for word in declared_argument_words(image, *target, *kind, *convention) {
+                    for word in declared_argument_words(program, *target, *kind, *convention) {
                         let value = match word {
                             Word::Register(register) => state.register(register),
                             Word::Stack(offset) => state.load(
@@ -829,7 +824,10 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                         );
                     }
                 }
-                Stmt::Ret { .. } => {
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                } => {
                     if let Value::Word(Object::Result(target, _), true) =
                         state.register(super::result_registers(image).1)
                     {
@@ -844,7 +842,14 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                         }
                     }
                 }
-                Stmt::Unsupported { .. } | Stmt::Machine { .. } => {
+                Stmt {
+                    kind: StmtKind::Unsupported { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Machine { .. },
+                    ..
+                } => {
                     state = State::default();
                 }
                 other => {

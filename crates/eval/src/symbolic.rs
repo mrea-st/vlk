@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::eval::symbolic::{State, Step, Term};
+pub use crate::eval::symbolic::{State, Step, Stop, Term};
 pub use solver::{Solver, invalid};
 
 /// A memory range whose bytes become independent symbolic inputs.
@@ -122,10 +122,7 @@ pub fn explore(
     start: &str,
     options: &Options,
 ) -> vlk_base::error::Result<Report> {
-    let state = match State::new(binary, start, options) {
-        Ok(state) => state,
-        Err(error) => return Err(error),
-    };
+    let state = State::new(binary, start, options)?;
     state.explore(binary, options)
 }
 
@@ -157,10 +154,7 @@ impl ReturnCondition {
                 ))),
             };
         }
-        match word.value() {
-            Ok(value) => Ok((cond, value)),
-            Err(error) => Err(error),
-        }
+        Ok((cond, word.value()?))
     }
 }
 /// Finds inputs satisfying a condition on the outermost function's return value.
@@ -202,10 +196,7 @@ pub fn branch_feasibility(
     start: &str,
     options: &Options,
 ) -> vlk_base::error::Result<FeasibilityReport> {
-    let state = match State::new(binary, start, options) {
-        Ok(state) => state,
-        Err(error) => return Err(error),
-    };
+    let state = State::new(binary, start, options)?;
     state.branch_feasibility(binary, options)
 }
 
@@ -219,15 +210,14 @@ fn return_constant<'de, D: serde::Deserializer<'de>>(
         Signed(i64),
         Text(String),
     }
-    match Constant::deserialize(deserializer) {
-        Ok(Constant::Unsigned(value)) => Ok(vlk_base::addr::Word::Integer(value)),
-        Ok(Constant::Signed(value)) if value > -(1i64 << 53) => {
+    match Constant::deserialize(deserializer)? {
+        Constant::Unsigned(value) => Ok(vlk_base::addr::Word::Integer(value)),
+        Constant::Signed(value) if value > -(1i64 << 53) => {
             Ok(vlk_base::addr::Word::Text(value.to_string()))
         }
-        Ok(Constant::Signed(_)) => Err(serde::de::Error::custom(
+        Constant::Signed(_) => Err(serde::de::Error::custom(
             "use a string for return constants below -2^53 + 1",
         )),
-        Ok(Constant::Text(text)) => Ok(vlk_base::addr::Word::Text(text)),
-        Err(error) => Err(error),
+        Constant::Text(text) => Ok(vlk_base::addr::Word::Text(text)),
     }
 }

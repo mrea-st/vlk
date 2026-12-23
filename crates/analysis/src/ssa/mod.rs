@@ -19,7 +19,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Dominators, live_in};
 use vlk_ir::ir::visit::statement_registers;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt, VALUE_BASE};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VALUE_BASE};
 
 /// The predecessor standing for the call into the function.
 pub const ENTRY: usize = usize::MAX;
@@ -63,7 +63,7 @@ impl Ssa {
 }
 
 fn named(expr: &Expr, out: &mut FxHashSet<u16>) {
-    vlk_ir::ir::visit::expr_reads(expr, out);
+    vlk_ir::ir::visit::collect_reads(expr, out);
 }
 
 fn explicit_reads(stmt: &Stmt) -> FxHashSet<u16> {
@@ -287,12 +287,12 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 let writes = vlk_ir::ir::visit::statement_writes(stmt);
                 // A call reads its argument registers whether or not it also
                 // names one, as the address it calls through.
-                let unnamed: Vec<u16> = match &*stmt {
-                    Stmt::Call {
+                let unnamed: Vec<u16> = match &stmt.kind {
+                    StmtKind::Call(Call {
                         convention,
                         through,
                         ..
-                    } => {
+                    }) => {
                         let mut sources = stmt.unnamed_call_reads();
                         // A register the call reads besides its arguments that holds the
                         // address it calls through is read too once a variable holds the
@@ -411,14 +411,14 @@ fn undefine_clobbered_reads_unchecked(ir: &mut FunctionIr) {
     let vfp = ir.isa == vlk_base::target::Isa::Arm32 && ir.float_abi.in_registers(8);
     if !ir.convention.go_registers() && !vfp {
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Ret {
+            if let StmtKind::Ret {
                 value:
                     Expr::Apply {
                         op: vlk_ir::ir::Operation::Results,
                         args,
                     },
                 ..
-            } = stmt
+            } = &stmt.kind
             {
                 unset.extend(args.iter().skip(1).filter_map(|value| match value {
                     Expr::Reg { index, .. }
@@ -436,7 +436,7 @@ fn undefine_clobbered_reads_unchecked(ir: &mut FunctionIr) {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Call { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
     {
         return;
     }
@@ -449,7 +449,7 @@ fn undefine_clobbered_reads_unchecked(ir: &mut FunctionIr) {
         .collect();
     for (&(block, position), defined) in &ssa.implicit_writes {
         let stmt = &ssa.ir.blocks[block].stmts[position];
-        let Stmt::Call { .. } = stmt else {
+        let StmtKind::Call(_) = &stmt.kind else {
             continue;
         };
         let results: Vec<u16> = stmt
@@ -503,18 +503,18 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
     }
     // The function a call reaches directly or through the slot of an import.
     let variadic = |stmt: &Stmt| {
-        let name = match stmt {
-            Stmt::Call {
+        let name = match &stmt.kind {
+            StmtKind::Call(Call {
                 target: Some(target),
                 ..
-            } => image
+            }) => image
                 .functions
                 .get(target)
                 .and_then(|function| function.name.as_deref()),
-            Stmt::Call {
+            StmtKind::Call(Call {
                 through: Some(through),
                 ..
-            } => vlk_prototypes::prototypes::import_name(image, through),
+            }) => vlk_prototypes::prototypes::import_name(image, through),
             _ => None,
         };
         let Some(name) = name else {
@@ -528,11 +528,9 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
         }
         Some(prototype)
     };
-    let pending = ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(stmt, Stmt::Call { args: None, .. }) && variadic(stmt).is_some());
+    let pending = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })) && variadic(stmt).is_some()
+    });
     if !pending {
         return;
     }
@@ -545,12 +543,12 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
             let Some(prototype) = variadic(stmt) else {
                 continue;
             };
-            let Stmt::Call {
+            let StmtKind::Call(Call {
                 kind,
                 args: args @ None,
                 convention,
                 ..
-            } = stmt
+            }) = &mut stmt.kind
             else {
                 continue;
             };
@@ -609,9 +607,9 @@ pub fn propagate_constants(ir: &mut FunctionIr) {
     propagate_constants_in_form(ir);
 }
 
-/// [`propagate_constants`], returning the SSA form of `ir` where that
-/// changed nothing.
-pub(crate) fn propagate_constants_in_form(ir: &mut FunctionIr) -> Option<Ssa> {
+/// [`propagate_constants`], returning whether that changed `ir`, and its SSA form where
+/// it did not.
+fn propagate_constants_in_form(ir: &mut FunctionIr) -> (bool, Option<Ssa>) {
     crate::passes::checked(
         "ssa::propagate_constants",
         ir,
@@ -619,13 +617,43 @@ pub(crate) fn propagate_constants_in_form(ir: &mut FunctionIr) -> Option<Ssa> {
     )
 }
 
-fn propagate_constants_unchecked(ir: &mut FunctionIr) -> Option<Ssa> {
-    let mut ssa = build(ir)?;
+fn propagate_constants_unchecked(ir: &mut FunctionIr) -> (bool, Option<Ssa>) {
+    let Some(mut ssa) = build(ir) else {
+        return (false, None);
+    };
     if sccp::propagate(&mut ssa) {
         *ir = lower(&ssa);
-        return None;
+        return (true, None);
     }
-    Some(ssa)
+    (false, Some(ssa))
+}
+
+/// What [`propagate_facts`] changed.
+pub struct Facts {
+    pub changed: bool,
+    /// The conditional branches that are none any more.
+    pub branches: usize,
+}
+
+/// Settles the values and the branches that constants and ranges decide.
+pub fn propagate_facts(ir: &mut FunctionIr) -> Facts {
+    let conditional = |ir: &FunctionIr| {
+        let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+        stmts
+            .filter(|stmt| matches!(&stmt.kind, StmtKind::Brif { .. }))
+            .count()
+    };
+    let before = conditional(ir);
+    let (constants, ssa) = {
+        vlk_base::timing::scope!("ssa::constants");
+        propagate_constants_in_form(ir)
+    };
+    vlk_base::timing::scope!("ssa::ranges");
+    let ranges = ranges::simplify_with(ir, ssa).any();
+    Facts {
+        changed: constants || ranges,
+        branches: before.saturating_sub(conditional(ir)),
+    }
 }
 
 /// Leaves SSA form by giving every value its register back. Correct as long
@@ -664,14 +692,18 @@ fn take_results_directly_unchecked(ir: &mut FunctionIr) {
         let mut position = 0;
         while position < block.stmts.len() {
             position += 1;
-            if !matches!(block.stmts[position - 1], Stmt::Call { .. }) {
+            if !matches!(&block.stmts[position - 1].kind, StmtKind::Call(_)) {
                 continue;
             }
             let position = position - 1;
             let mut next = position + 1;
-            while let Some(Stmt::Assign {
-                dest,
-                value: Expr::Reg { index, width: 64 },
+            while let Some(Stmt {
+                kind:
+                    StmtKind::Assign {
+                        dest,
+                        value: Expr::Reg { index, width: 64 },
+                        ..
+                    },
                 ..
             }) = block.stmts.get(next)
             {

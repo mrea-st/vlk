@@ -1,12 +1,12 @@
-use super::body::indent;
+use super::lines::Body;
 use super::{Ctx, Node, render_expr, render_stmt};
-use vlk_ir::ir::{BinOp, Cond, Expr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, RegRef, Stmt, StmtKind};
 
 #[cfg(test)]
 mod tests;
 
 fn advanced_register(stmt: &Stmt, size: u64) -> Option<RegRef> {
-    let Stmt::Assign { dest, value, .. } = stmt else {
+    let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return None;
     };
     if dest.width == 64
@@ -25,19 +25,26 @@ pub(super) fn render(
     preceding: &[Node],
     depth: usize,
     ctx: &Ctx<'_>,
-) -> Option<String> {
-    let Stmt::Assign {
+) -> Option<Body> {
+    let StmtKind::Assign {
         dest: count,
         value: initial,
         ..
-    } = init
+    } = &init.kind
     else {
         return None;
     };
     if count.width != 64 || test != (Cond::Ne, &Expr::reg(count.index, 64), &Expr::Const(0)) {
         return None;
     }
-    let Some((Node::Stmt(Stmt::Assign { dest, value, .. }), rest)) = body.split_last() else {
+    let Some((
+        Node::Stmt(Stmt {
+            kind: StmtKind::Assign { dest, value, .. },
+            ..
+        }),
+        rest,
+    )) = body.split_last()
+    else {
         return None;
     };
     let decrement = Expr::bin(BinOp::Sub, Expr::reg(count.index, 64), Expr::Const(1));
@@ -47,11 +54,9 @@ pub(super) fn render(
         return None;
     }
     let Some((
-        Node::Stmt(Stmt::Store {
-            addr,
-            value,
-            width,
+        Node::Stmt(Stmt {
             at,
+            kind: StmtKind::Store { addr, value, width },
         }),
         steps,
     )) = rest.split_first()
@@ -205,7 +210,7 @@ struct Replacement<'a> {
 /// Prints the call that replaces the loop and the statements that leave
 /// its registers as the loop does; a count that is no constant keeps its
 /// assignment and guards the call.
-fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) -> String {
+fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) -> Body {
     let Replacement {
         init,
         count,
@@ -216,7 +221,7 @@ fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) 
         pointers,
         at,
     } = replacement;
-    let mut out = String::new();
+    let mut out = Body::default();
     if n != Some(0) {
         ctx.inline_functions
             .borrow_mut()
@@ -233,49 +238,29 @@ fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) 
             });
     }
     if n.is_none() {
-        indent(depth, &mut out);
-        out.push_str(&render_stmt(init, ctx));
-        out.push('\n');
+        out.statement(depth, &render_stmt(init, ctx), init.origin());
     }
     let inner = if n.is_none() {
-        indent(depth, &mut out);
-        out.push_str(&format!(
-            "if ({} != 0) {{\n",
-            render_expr(&Expr::reg(count.index, 64), ctx)
-        ));
+        let count = render_expr(&Expr::reg(count.index, 64), ctx);
+        out.line(depth, format!("if ({count} != 0) {{"), None);
         depth + 1
     } else {
         depth
     };
     if n != Some(0) {
-        indent(inner, &mut out);
-        out.push_str(&call);
-        out.push('\n');
-        super::addresses::append(&mut out, at, ctx.symbols.addresses);
+        out.line(inner, call, at);
         for pointer in pointers {
-            let stmt = Stmt::Assign {
-                dest: pointer,
-                value: Expr::bin(BinOp::Add, Expr::reg(pointer.index, 64), bytes.clone()),
-                at: None,
-            };
-            indent(inner, &mut out);
-            out.push_str(&render_stmt(&stmt, ctx));
-            out.push('\n');
+            let stmt = Stmt::assign(
+                pointer,
+                Expr::bin(BinOp::Add, Expr::reg(pointer.index, 64), bytes.clone()),
+            );
+            out.statement(inner, &render_stmt(&stmt, ctx), None);
         }
     }
     if n.is_none() {
-        indent(depth, &mut out);
-        out.push_str("}\n");
+        out.line(depth, "}", None);
     }
-    indent(depth, &mut out);
-    out.push_str(&render_stmt(
-        &Stmt::Assign {
-            dest: count,
-            value: Expr::Const(0),
-            at: None,
-        },
-        ctx,
-    ));
-    out.push('\n');
+    let last = Stmt::assign(count, Expr::Const(0));
+    out.statement(depth, &render_stmt(&last, ctx), None);
     out
 }

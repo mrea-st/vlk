@@ -5,15 +5,17 @@
 use vlk_arch::arch::x86::{X87_FLOATS, st};
 use vlk_ir::ir::semantics::apply;
 use vlk_ir::ir::temporaries::X86_HELD;
-use vlk_ir::ir::{Block, Expr, ExtendedOp, FunctionIr, Operation, RegRef, Stmt};
+use vlk_ir::ir::{Block, Expr, ExtendedOp, FunctionIr, Operation, RegRef, Stmt, StmtKind, cfg};
 use vlk_types::types::Precision;
 
 mod comparisons;
 mod definitions;
 mod halves;
+mod unread;
 
 pub use comparisons::settle_comparisons;
 pub use halves::join_halves;
+pub(crate) use unread::drop_unread;
 
 /// The register stack, then the places its values are held in while an
 /// instruction writes it.
@@ -37,14 +39,9 @@ fn read_floats_unchecked(ir: &mut FunctionIr) {
         return;
     }
     let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
-    if !statements()
-        .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if place(dest.index).is_some()))
-        || statements().any(|stmt| {
-            matches!(
-                stmt,
-                Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
-            )
-        })
+    if !statements().any(
+        |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if place(dest.index).is_some()),
+    ) || statements().any(|stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. }))
     {
         return;
     }
@@ -69,14 +66,13 @@ fn read_floats_unchecked(ir: &mut FunctionIr) {
             stmts.extend([stmt, second]);
             for precision in PRECISIONS {
                 if let Some(value) = written.float(precision, &state) {
-                    stmts.push(Stmt::Assign {
-                        dest: RegRef {
+                    stmts.push(Stmt::assign(
+                        RegRef {
                             index: float(written.place, precision),
                             width: 64,
                         },
                         value,
-                        at: None,
-                    });
+                    ));
                 }
             }
             state[written.place] = written.floats(&state);
@@ -91,63 +87,51 @@ pub(crate) fn top_at_ends(blocks: &[Block], isa: vlk_base::target::Isa) -> Vec<[
     if vlk_arch::arch::x87_registers(isa).is_empty() {
         return vec![[false; 2]; blocks.len()];
     }
-    entries(blocks, &[])
+    cfg::leaving(&mut floats(blocks), blocks, entries(blocks, &[]))
         .into_iter()
-        .zip(blocks)
-        .map(|(entry, block)| entry.map_or([false; 2], |entry| through(entry, &block.stmts)[0]))
+        .map(|state| state.map_or([false; 2], |state| state[0]))
         .collect()
 }
 
-/// `state` after `stmts`.
-fn through(mut state: State, stmts: &[Stmt]) -> State {
-    let mut at = 0;
-    while let Some(stmt) = stmts.get(at) {
-        match stmts.get(at + 1).and_then(|next| Written::by(stmt, next)) {
-            Some(written) => {
-                state[written.place] = written.floats(&state);
-                at += 2;
+/// What the places hold, a pair of statements that write one being one write.
+fn floats(blocks: &[Block]) -> impl cfg::Forward<State = State> {
+    cfg::analysis(
+        |state: &mut State, at, stmt| {
+            let stmts = &blocks[at.block].stmts;
+            let before = at.position.checked_sub(1).map(|before| &stmts[before]);
+            if let Some(written) = before.and_then(|before| Written::by(before, stmt)) {
+                state[written.place] = written.floats(state);
+            } else if stmts
+                .get(at.position + 1)
+                .is_none_or(|next| Written::by(stmt, next).is_none())
+            {
+                forget(stmt, state);
             }
-            None => {
-                forget(stmt, &mut state);
-                at += 1;
-            }
-        }
-    }
-    state
+        },
+        |known, other| {
+            let joined = std::array::from_fn(|place| {
+                std::array::from_fn(|precision| known[place][precision] && other[place][precision])
+            });
+            cfg::replace(known, joined)
+        },
+    )
 }
 
 /// What each block is entered with; nothing for one no path reaches.
-fn entries(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)]) -> Vec<Option<State>> {
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
-    let mut entries: Vec<Option<State>> = vec![None; blocks.len()];
-    let mut work = Vec::new();
-    for (index, block) in blocks.iter().enumerate() {
-        if index == 0 || landing_pads.iter().any(|(pad, _)| *pad == block.start) {
-            entries[index] = Some(UNKNOWN);
-            work.push(index);
-        }
-    }
-    while let Some(index) = work.pop() {
-        let state = through(
-            entries[index].expect("a block reached"),
-            &blocks[index].stmts,
-        );
-        for &next in &successors[index] {
-            let joined = match entries[next] {
-                None => state,
-                Some(held) => std::array::from_fn(|place| {
-                    std::array::from_fn(|precision| {
-                        held[place][precision] && state[place][precision]
-                    })
-                }),
-            };
-            if entries[next] != Some(joined) {
-                entries[next] = Some(joined);
-                work.push(next);
-            }
-        }
-    }
-    entries
+fn entries(blocks: &[Block], landing_pads: &cfg::LandingPads) -> Vec<Option<State>> {
+    let starts = blocks
+        .iter()
+        .enumerate()
+        .filter(|(index, block)| {
+            *index == 0 || landing_pads.iter().any(|(pad, _)| *pad == block.start)
+        })
+        .map(|(index, _)| (index, UNKNOWN));
+    cfg::forward(
+        &mut floats(blocks),
+        blocks,
+        &cfg::Cfg::normal(blocks),
+        starts,
+    )
 }
 
 /// The place `register` is part of, and whether it is the sign and exponent.
@@ -182,14 +166,22 @@ struct Written {
 impl Written {
     fn by(first: &Stmt, second: &Stmt) -> Option<Self> {
         let (
-            Stmt::Assign {
-                dest: low,
-                value: significand,
+            Stmt {
+                kind:
+                    StmtKind::Assign {
+                        dest: low,
+                        value: significand,
+                        ..
+                    },
                 ..
             },
-            Stmt::Assign {
-                dest: high,
-                value: top,
+            Stmt {
+                kind:
+                    StmtKind::Assign {
+                        dest: high,
+                        value: top,
+                        ..
+                    },
                 ..
             },
         ) = (first, second)
@@ -235,7 +227,7 @@ impl Written {
         // The value is read again after both registers are written.
         if let Source::Float(_, value) = &source {
             let mut reads = rustc_hash::FxHashSet::default();
-            vlk_ir::ir::visit::expr_reads(value, &mut reads);
+            vlk_ir::ir::visit::collect_reads(value, &mut reads);
             if reads.contains(&low.index) || reads.contains(&high.index) {
                 return None;
             }

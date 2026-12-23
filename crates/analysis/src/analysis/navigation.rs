@@ -3,11 +3,11 @@
 use rustc_hash::FxHashMap;
 use vlk_base::error::LiftError;
 use vlk_ir::ir::{Block, Expr};
-use vlk_loader::loader::{Function, Image, Summary};
-use vlk_program::program::Program;
+use vlk_loader::loader::{Function, Image};
+use vlk_program::program::{Program, Summary};
 
 pub fn blocks(program: &Program, function: &Function) -> Result<Vec<Block>, LiftError> {
-    let image = &program.image;
+    let image = program.image();
     let size = function.size.unwrap_or(super::UNKNOWN_SIZE);
     let extent = function.addr..function.addr.saturating_add(size);
     let pads = image.landing_pads_of(extent.clone());
@@ -57,8 +57,8 @@ fn resolve_in_place(expr: &mut Expr, values: &rustc_hash::FxHashMap<u16, Expr>) 
 }
 
 pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<u16, Expr>) {
-    let assigned = match stmt {
-        vlk_ir::ir::Stmt::Assign { dest, value, .. } if dest.width >= 32 => {
+    let assigned = match &stmt.kind {
+        vlk_ir::ir::StmtKind::Assign { dest, value, .. } if dest.width >= 32 => {
             let mut value = resolve(value, values);
             if dest.width == 32 {
                 value = Expr::bin(vlk_ir::ir::BinOp::And, value, Expr::Const(u32::MAX as u64));
@@ -79,26 +79,20 @@ pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<u16, Expr>) {
 /// Only constants that agree on every incoming path reach a block. Exception
 /// entries receive unknown registers, independently of their normal predecessors.
 pub fn constants(blocks: &[Block], image: &Image) -> Vec<FxHashMap<u16, Expr>> {
-    let mut successors = vlk_ir::ir::cfg::block_successors(blocks);
-    for (block, next) in blocks.iter().zip(&mut successors) {
-        if matches!(
-            block.stmts.last(),
-            Some(vlk_ir::ir::Stmt::Call {
-                kind: vlk_types::types::CallKind::Tail,
-                ..
-            })
-        ) {
-            next.clear();
-        }
-    }
     let starts = blocks
         .iter()
         .enumerate()
         .filter(|(at, block)| *at == 0 || image.landing_pads.contains_key(&block.start))
         .map(|(at, _)| (at, FxHashMap::default()));
-    vlk_ir::ir::cfg::forward_meet(blocks, &successors, starts, |_, _, stmt, values| {
-        advance(stmt, values)
-    })
+    vlk_ir::ir::cfg::forward(
+        &mut vlk_ir::ir::cfg::analysis(
+            |values: &mut FxHashMap<u16, Expr>, _, stmt| advance(stmt, values),
+            vlk_ir::ir::cfg::agree,
+        ),
+        blocks,
+        &vlk_ir::ir::cfg::Cfg::normal(blocks),
+        starts,
+    )
     .into_iter()
     .map(Option::unwrap_or_default)
     .collect()

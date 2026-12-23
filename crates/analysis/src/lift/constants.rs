@@ -1,6 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::{Block, Expr, Stmt};
+use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 pub(super) type Known = FxHashMap<u16, u64>;
@@ -154,14 +154,21 @@ pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) ->
 /// write the slot.
 pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules) {
     match stmt {
-        Stmt::Assign {
-            dest, value: read, ..
+        Stmt {
+            kind: StmtKind::Assign {
+                dest, value: read, ..
+            },
+            ..
         } if (rules.saved.contains(&dest.index) || rules.fixed.contains(&dest.index))
             && frame_load(rules.frame, read)
             && value(known, read, image, rules).is_none() => {}
-        Stmt::Assign {
-            dest,
-            value: assigned,
+        Stmt {
+            kind:
+                StmtKind::Assign {
+                    dest,
+                    value: assigned,
+                    ..
+                },
             ..
         } => {
             if rules.folds
@@ -185,10 +192,14 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
                 known.taken.remove(&dest.index);
             }
         }
-        Stmt::Store {
-            addr,
-            value: stored,
-            width,
+        Stmt {
+            kind:
+                StmtKind::Store {
+                    addr,
+                    value: stored,
+                    width,
+                    ..
+                },
             ..
         } if rules.folds => match slot(rules.frame, addr, image) {
             Some(slot) => {
@@ -204,10 +215,14 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
             None if value(known, addr, image, rules).is_none() => known.forget_taken(),
             None => {}
         },
-        Stmt::Call {
-            convention,
-            clobbers,
-            outputs,
+        Stmt {
+            kind:
+                StmtKind::Call(Call {
+                    convention,
+                    clobbers,
+                    outputs,
+                    ..
+                }),
             ..
         } => {
             known.registers.retain(|register, _| {
@@ -323,11 +338,11 @@ pub(super) fn entries(
     if let Some(Some(first)) = ends.first() {
         for (&(register, offset), value) in &first.slots {
             let moved = later().any(|stmt| {
-                matches!(stmt, Stmt::Assign { dest, value, .. }
+                matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
                     if dest.index == register && !frame_load(rules.frame, value))
             });
             let stored = later().any(|stmt| {
-                matches!(stmt, Stmt::Store { addr, .. }
+                matches!(&stmt.kind, StmtKind::Store { addr, .. }
                     if slot(rules.frame, addr, image) == Some((register, offset)))
             });
             let reached = ends.iter().flatten().any(|known| {

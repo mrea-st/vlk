@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
 use vlk_arch::arch::pointer_bytes;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Member, Structure};
 
 mod members;
@@ -45,8 +45,8 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, .. } => Some(dest.index),
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, .. } => Some(dest.index),
             _ => None,
         })
         .collect();
@@ -220,7 +220,7 @@ fn stepped_variables(ir: &FunctionIr) -> FxHashSet<u16> {
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| {
-            let Stmt::Assign { dest, value, .. } = stmt else {
+            let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                 return None;
             };
             let mut reads = FxHashSet::default();
@@ -251,11 +251,11 @@ fn pointer_variables(ir: &FunctionIr, touches: &[MemoryAccess]) -> Vec<u16> {
     loop {
         let mut changed = false;
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Assign {
+            if let StmtKind::Assign {
                 dest,
                 value: Expr::Reg { index, width },
                 ..
-            } = stmt
+            } = &stmt.kind
                 && dest.width == bits
                 && *width == bits
                 && *index >= vlk_ir::ir::VARIABLE_BASE
@@ -521,10 +521,9 @@ fn adjusted_layout(ir: &mut FunctionIr, base: u16, scans: &mut Scans) -> Option<
     }
     if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
-            stmt,
-            Stmt::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::ArmLoadAcquire { .. }
-                    | vlk_ir::ir::MachineInstruction::ArmExclusive { .. }
+            &stmt.kind,
+            StmtKind::Machine {
+                instruction: vlk_ir::ir::MachineInstruction::ArmExclusive { .. }
                     | vlk_ir::ir::MachineInstruction::ArmCacheZero,
                 ..
             }
@@ -608,13 +607,13 @@ fn copy_sources(ir: &FunctionIr, frame: &FrameSlots) -> CopySources {
     let bits = pointer_bits(ir);
     let mut definitions: BTreeMap<u16, Vec<Option<u16>>> = BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let source = match stmt {
-            Stmt::Assign {
+        let source = match &stmt.kind {
+            StmtKind::Assign {
                 dest,
                 value: Expr::Reg { index, width },
                 ..
             } if dest.width == bits && *width == bits => Some(*index),
-            Stmt::Assign { dest, value, .. } if dest.width == bits => frame
+            StmtKind::Assign { dest, value, .. } if dest.width == bits => frame
                 .loaded(value)
                 .and_then(|slot| frame.held.get(&slot).copied()),
             _ => None,
@@ -678,7 +677,7 @@ fn only_offset(ir: &FunctionIr, register: u16) -> bool {
 pub fn index_constants(ir: &FunctionIr) -> FxHashMap<u16, u64> {
     let mut assigned: FxHashMap<u16, Option<u64>> = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let Stmt::Assign { dest, value, .. } = stmt else {
+        let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             continue;
         };
         let constant = (dest.width == pointer_bits(ir) && vlk_ir::ir::is_temp(dest.index))
@@ -751,7 +750,7 @@ fn memory_accesses_of(ir: &FunctionIr) -> Vec<MemoryAccess> {
         true
     };
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Brif {
+        if let StmtKind::Brif {
             cond:
                 vlk_ir::ir::Cond::Lt
                 | vlk_ir::ir::Cond::Le
@@ -760,7 +759,7 @@ fn memory_accesses_of(ir: &FunctionIr) -> Vec<MemoryAccess> {
             lhs,
             rhs,
             ..
-        } = stmt
+        } = &stmt.kind
         {
             for operand in [lhs, rhs] {
                 if !signed_load(operand, &mut touches) {
@@ -769,7 +768,7 @@ fn memory_accesses_of(ir: &FunctionIr) -> Vec<MemoryAccess> {
             }
             continue;
         }
-        if let Stmt::Assign {
+        if let StmtKind::Assign {
             dest,
             value:
                 Expr::Load {
@@ -778,7 +777,7 @@ fn memory_accesses_of(ir: &FunctionIr) -> Vec<MemoryAccess> {
                     signed: false,
                 },
             ..
-        } = stmt
+        } = &stmt.kind
             && u32::from(dest.width) == u32::from(*width) * 8
             && signs.signed.contains(&dest.index)
             && !signs.unsigned.contains(&dest.index)
@@ -792,7 +791,7 @@ fn memory_accesses_of(ir: &FunctionIr) -> Vec<MemoryAccess> {
             loads(addr, &mut touches);
             continue;
         }
-        if let Stmt::Store { addr, width, .. } = stmt {
+        if let StmtKind::Store { addr, width, .. } = &stmt.kind {
             touches.push(MemoryAccess {
                 addr: addr.clone(),
                 width: *width,
@@ -800,11 +799,11 @@ fn memory_accesses_of(ir: &FunctionIr) -> Vec<MemoryAccess> {
                 hidden: 0,
             });
         }
-        if let Stmt::Machine {
+        if let StmtKind::Machine {
             instruction: vlk_ir::ir::MachineInstruction::Atomic { width, .. },
             inputs,
             ..
-        } = stmt
+        } = &stmt.kind
             && let Some(addr) = inputs.first()
         {
             touches.push(MemoryAccess {
@@ -826,8 +825,8 @@ fn layout(ir: &FunctionIr, aliases: &[u16], touches: &[MemoryAccess]) -> Option<
     let pointer = pointer_bytes(ir.isa);
     let spilled = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
-            stmt,
-            Stmt::Store {
+            &stmt.kind,
+            StmtKind::Store {
                 value: Expr::Reg { index, width: bits },
                 width,
                 ..
@@ -971,9 +970,9 @@ impl FrameSlots {
                 for operand in stmt.operands() {
                     loads(operand, &mut addresses);
                 }
-                if let Stmt::Store {
+                if let StmtKind::Store {
                     addr, value, width, ..
-                } = stmt
+                } = &stmt.kind
                 {
                     addresses.push(addr);
                     if let Some(start) = frame_offset(addr, bases) {
@@ -1150,7 +1149,7 @@ fn parameter_loads(ir: &FunctionIr) -> FxHashMap<&Expr, usize> {
         for operand in stmt.operands() {
             addresses(operand, &mut loads);
         }
-        if let Stmt::Store { addr, width, .. } = stmt
+        if let StmtKind::Store { addr, width, .. } = &stmt.kind
             && let Some(start) = offset(addr)
         {
             writes.push((start, start.saturating_add(i64::from(*width))));
@@ -1180,7 +1179,7 @@ fn declare_stack_parameters(ir: &mut FunctionIr) {
     let loads = parameter_loads(ir);
     let mut found: BTreeMap<usize, Option<CType>> = BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, value, .. } = stmt
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && let Expr::Load { addr, width, .. } = value
             && *width == pointer
             && let Some(at) = loads.get(&**addr)
@@ -1423,12 +1422,12 @@ pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16,
     // None for a variable whose definitions differ.
     let mut held: BTreeMap<u16, Option<CType>> = BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Assign {
+        match &stmt.kind {
+            StmtKind::Assign {
                 value: Expr::Const(0),
                 ..
             } => {}
-            Stmt::Assign { dest, value, .. } => {
+            StmtKind::Assign { dest, value, .. } => {
                 if holds_pointer(dest.width, bits)
                     && let Some(terms) = moved_by(value, dest.index, bits)
                 {
@@ -1614,7 +1613,7 @@ fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMa
         .collect();
     let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
     let source = |(block, position): (usize, usize)| {
-        let Stmt::Assign { dest, value, .. } = &ir.blocks[block].stmts[position] else {
+        let StmtKind::Assign { dest, value, .. } = &ir.blocks[block].stmts[position].kind else {
             return None;
         };
         holds_pointer(dest.width, bits)
@@ -1623,8 +1622,8 @@ fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMa
     };
     let null = |(block, position): (usize, usize)| {
         matches!(
-            ir.blocks[block].stmts[position],
-            Stmt::Assign {
+            &ir.blocks[block].stmts[position].kind,
+            StmtKind::Assign {
                 value: Expr::Const(0),
                 ..
             }
@@ -1641,8 +1640,8 @@ fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMa
     };
     let mut links: Vec<(u16, HeldAt<'_>)> = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Assign { dest, value, .. } if holds_pointer(dest.width, bits) => {
+        match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if holds_pointer(dest.width, bits) => {
                 if let Some(place) = HeldAt::by(value, bits) {
                     if let HeldAt::Register(from) = place
                         && open(from)
@@ -1654,7 +1653,7 @@ fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMa
                     }
                 }
             }
-            Stmt::Store {
+            StmtKind::Store {
                 addr,
                 value: Expr::Reg { index, width },
                 width: stored,
@@ -2249,8 +2248,8 @@ impl Writes {
         let mut others: FxHashSet<u16> = FxHashSet::default();
         let mut atomic = false;
         for (at, stmt) in stmts() {
-            match stmt {
-                Stmt::Store {
+            match &stmt.kind {
+                StmtKind::Store {
                     addr, value, width, ..
                 } => {
                     let register = match value {
@@ -2262,7 +2261,7 @@ impl Writes {
                         *known = None;
                     }
                 }
-                Stmt::Assign { dest, .. } => {
+                StmtKind::Assign { dest, .. } => {
                     if dest.width == pointer * 8 {
                         values.entry(dest.index).or_default().push(at);
                     } else {
@@ -2271,8 +2270,8 @@ impl Writes {
                 }
                 _ => {
                     atomic |= matches!(
-                        stmt,
-                        Stmt::Machine {
+                        &stmt.kind,
+                        StmtKind::Machine {
                             instruction: vlk_ir::ir::MachineInstruction::Atomic { .. },
                             ..
                         }
@@ -2290,18 +2289,18 @@ impl Writes {
         } else if atomic {
             stored.retain(|addr, _| crate::passes::memory::private_address(addr, 8, sp));
         }
-        stored.retain(|_, (_, register)| register.is_some());
+        let stored: FxHashMap<_, _> = stored
+            .into_iter()
+            .filter_map(|(addr, (at, register))| Some((addr, (at, register?))))
+            .collect();
         let mut slots: FxHashMap<u16, Vec<Position>> = FxHashMap::default();
         for (at, register) in stored.values() {
-            slots
-                .entry(register.expect("a register"))
-                .or_default()
-                .push(*at);
+            slots.entry(*register).or_default().push(*at);
         }
         let mut register_sums: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
         let mut slot_sums: FxHashMap<Position, Vec<u16>> = FxHashMap::default();
         for (_, stmt) in stmts() {
-            let Stmt::Assign { dest, value, .. } = stmt else {
+            let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                 continue;
             };
             if !values.contains_key(&dest.index) {
@@ -2344,8 +2343,8 @@ fn holders<'ir>(
         direct: direct.then_some(param),
         slots: slots
             .iter()
-            .filter_map(|at| match stmt(*at) {
-                Stmt::Store { addr, .. } => Some(addr),
+            .filter_map(|at| match &stmt(*at).kind {
+                StmtKind::Store { addr, .. } => Some(addr),
                 _ => None,
             })
             .collect(),
@@ -2376,8 +2375,8 @@ fn holders<'ir>(
         for register in registers {
             let splits: Option<Vec<AddressParts>> = writes.values[&register]
                 .iter()
-                .map(|at| match stmt(*at) {
-                    Stmt::Assign { value, .. } => holders.split(value),
+                .map(|at| match &stmt(*at).kind {
+                    StmtKind::Assign { value, .. } => holders.split(value),
                     _ => None,
                 })
                 .collect();
@@ -2485,14 +2484,14 @@ fn inline_indexes(ir: &FunctionIr, holders: &PointerSources<'_>) -> Option<Vec<v
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             *writes.entry(register).or_default() += 1;
         }
-        if let Stmt::Assign { dest, .. } = stmt {
+        if let StmtKind::Assign { dest, .. } = &stmt.kind {
             *assigns.entry(dest.index).or_default() += 1;
         }
     }
     let mut indexes: FxHashMap<u16, (Expr, u64, (usize, usize))> = FxHashMap::default();
     for (at, block) in ir.blocks.iter().enumerate() {
         for (position, stmt) in block.stmts.iter().enumerate() {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.index >= vlk_ir::ir::VARIABLE_BASE
                 && writes.get(&dest.index) == Some(&1)
                 && let Some((index, scale)) = index_scale(value)
@@ -2519,11 +2518,11 @@ fn inline_indexes(ir: &FunctionIr, holders: &PointerSources<'_>) -> Option<Vec<v
                     .all(|register| !reads.contains(register))
                     && !(memory
                         && matches!(
-                            stmt,
-                            Stmt::Store { .. }
-                                | Stmt::Call { .. }
-                                | Stmt::Unsupported { .. }
-                                | Stmt::Machine { .. }
+                            &stmt.kind,
+                            StmtKind::Store { .. }
+                                | StmtKind::Call(_)
+                                | StmtKind::Unsupported { .. }
+                                | StmtKind::Machine { .. }
                         ))
             });
         }

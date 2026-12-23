@@ -107,7 +107,7 @@ fn swapped(register: Register) -> Register {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_ir::ir::Stmt;
+    use vlk_ir::ir::{Stmt, StmtKind};
     use vlk_smt::smt::Proofs;
 
     fn make_body(bytes: Vec<u8>) -> Body {
@@ -165,11 +165,8 @@ mod tests {
             let blocks = vlk_analysis::lift::lift(&program, 0, size, &Default::default()).unwrap();
             assert_eq!(blocks.len(), 1);
             let mut statements = blocks[0].stmts.clone();
-            statements.retain(|statement| !matches!(statement, Stmt::Ret { .. }));
-            statements.push(Stmt::Ret {
-                value: vlk_ir::ir::Expr::reg(0, 64),
-                at: None,
-            });
+            statements.retain(|statement| !matches!(&statement.kind, StmtKind::Ret { .. }));
+            statements.push(Stmt::ret(vlk_ir::ir::Expr::reg(0, 64)));
             statements
         };
         let mut proofs = Proofs::default();

@@ -1,0 +1,142 @@
+use std::fmt;
+
+/// What a proof takes of the callers, the callees or the machine and does not show, recorded
+/// where the check relies on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Assumption {
+    /// No caller found in the binary reads more of the result than the rewritten side
+    /// returns.
+    UnreadResult,
+    /// The same of a function without a caller in the binary that shows what it reads.
+    UnseenCallers,
+    /// The caller aligns the stack as the convention has it.
+    AlignedStack,
+    /// A function that rounds its stack pointer works the same from any alignment on entry.
+    AnyAlignment,
+    /// On a 32-bit architecture the stack lies clear of both ends of the address space.
+    StackPlace,
+    /// The frame shares no byte with the loaded sections of the binary.
+    StackOutsideSections,
+    /// The caller extends a narrow argument as the convention has it.
+    ExtendedArgument,
+    /// The declaration takes every argument the function reads.
+    DeclaredArguments,
+    /// A scratch register that carries no argument has no meaningful value on entry.
+    MeaninglessScratch,
+    /// A callee returns a 32-bit value, as its summary has it.
+    NarrowCallee,
+    /// A callee extends a narrow result as the convention has it.
+    ExtendedResult,
+    /// A callee takes no result address, as its summary has it.
+    NoResultAddress,
+    /// A call takes no argument in scratch it passes by.
+    PassedByScratch,
+    /// A call passes no vector argument in registers that hold vector data.
+    VectorScratch,
+    /// A callee writes its caller's frame only up to its stack arguments.
+    KeptFrame,
+    /// No address computed from the frame or handed out reaches a callee-save slot.
+    UnaddressedSaves,
+    /// A callee of unknown arguments takes no saved register as a stack argument.
+    UnpassedSaves,
+    /// The same of the frame pointer Go saves.
+    UnpassedFramePointer,
+    /// The same of the return address.
+    UnpassedReturnAddress,
+    /// No variable argument lies in the list it is read through.
+    ApartArguments,
+    /// A load has no effect: it neither faults nor reaches a device.
+    PlainLoads,
+    /// Nothing outside the function sees a store before its block writes over it.
+    UnseenStores,
+    /// A division by zero faults, and what follows it never runs.
+    FaultingDivision,
+    /// The binary's constant data is never written.
+    ConstantData,
+}
+
+impl Assumption {
+    pub const ALL: [Self; 24] = [
+        Self::UnreadResult,
+        Self::UnseenCallers,
+        Self::AlignedStack,
+        Self::AnyAlignment,
+        Self::StackPlace,
+        Self::StackOutsideSections,
+        Self::ExtendedArgument,
+        Self::DeclaredArguments,
+        Self::MeaninglessScratch,
+        Self::NarrowCallee,
+        Self::ExtendedResult,
+        Self::NoResultAddress,
+        Self::PassedByScratch,
+        Self::VectorScratch,
+        Self::KeptFrame,
+        Self::UnaddressedSaves,
+        Self::UnpassedSaves,
+        Self::UnpassedFramePointer,
+        Self::UnpassedReturnAddress,
+        Self::ApartArguments,
+        Self::PlainLoads,
+        Self::UnseenStores,
+        Self::FaultingDivision,
+        Self::ConstantData,
+    ];
+
+    /// The assumption [`fmt::Display`] writes as `text`.
+    #[must_use]
+    pub fn named(text: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|assumption| assumption.text() == text)
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::UnreadResult => "no caller in the binary reads more of the result",
+            Self::UnseenCallers => "a caller not seen reads no more of the result",
+            Self::AlignedStack => "the caller aligns the stack as the convention has it",
+            Self::AnyAlignment => {
+                "a function that rounds its stack pointer works the same from any alignment on entry"
+            }
+            Self::StackPlace => "the stack lies clear of both ends of a 32-bit address space",
+            Self::StackOutsideSections => "the frame lies outside the binary's loaded sections",
+            Self::ExtendedArgument => "the caller extends a narrow argument",
+            Self::DeclaredArguments => "the declaration takes every argument the function reads",
+            Self::MeaninglessScratch => {
+                "a scratch register that carries no argument has no meaningful value on entry"
+            }
+            Self::NarrowCallee => "a callee's summary: it returns a 32-bit value",
+            Self::ExtendedResult => "a callee extends a narrow result",
+            Self::NoResultAddress => "a callee's summary: it takes no result address",
+            Self::PassedByScratch => "a call takes no argument in scratch it passes by",
+            Self::VectorScratch => {
+                "a call passes no vector argument in registers that hold vector data"
+            }
+            Self::KeptFrame => "a callee writes the caller's frame only up to its stack arguments",
+            Self::UnaddressedSaves => {
+                "no address computed from the frame or handed out reaches a callee-save slot"
+            }
+            Self::UnpassedSaves => {
+                "a callee of unknown arguments takes no saved register as a stack argument"
+            }
+            Self::UnpassedFramePointer => {
+                "a callee of unknown arguments takes no saved Go frame pointer as a stack argument"
+            }
+            Self::UnpassedReturnAddress => {
+                "a callee of unknown arguments takes no saved return address as a stack argument"
+            }
+            Self::ApartArguments => "no variable argument lies in the list it is read through",
+            Self::PlainLoads => "a load added or removed has no effect",
+            Self::UnseenStores => "nothing outside the function sees a store written over",
+            Self::FaultingDivision => "a division by zero faults",
+            Self::ConstantData => "constant data is never written",
+        }
+    }
+}
+
+impl fmt::Display for Assumption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text())
+    }
+}

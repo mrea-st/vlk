@@ -1,6 +1,6 @@
 use super::{Ssa, build, lower};
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 
 /// A store needs its width, a mask its bits, and the low bits of a sum, product or
 /// bitwise operation only the operands' bits up to the highest one needed. Anything
@@ -39,10 +39,7 @@ pub(crate) fn demanded_bits(
                     walk(lhs, needed, demand, precise);
                     walk(rhs, needed, demand, precise);
                 }
-                BinOp::Shr if precise && matches!(rhs.as_ref(), Expr::Const(_)) => {
-                    let Expr::Const(count) = rhs.as_ref() else {
-                        unreachable!()
-                    };
+                BinOp::Shr if precise && let Expr::Const(count) = rhs.as_ref() => {
                     walk(lhs, needed << (count & 63), demand, precise);
                 }
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl => {
@@ -76,10 +73,9 @@ pub(crate) fn demanded_bits(
                 walk(then, needed, demand, precise);
                 walk(els, needed, demand, precise);
             }
-            Expr::Apply { op, args } if precise && op.argument_precision().is_some() => {
-                let bits = op.argument_precision().expect("a floating operand").bits();
+            Expr::Apply { op, args } if precise && let Some(operands) = op.argument_precision() => {
                 for arg in args {
-                    walk(arg, mask(u32::from(bits)), demand, precise);
+                    walk(arg, mask(u32::from(operands.bits())), demand, precise);
                 }
             }
             _ => {
@@ -103,8 +99,12 @@ pub(crate) fn demanded_bits(
         });
         for (position, stmt) in positioned_statements {
             match stmt {
-                Stmt::Store {
-                    addr, value, width, ..
+                Stmt {
+                    kind:
+                        StmtKind::Store {
+                            addr, value, width, ..
+                        },
+                    ..
                 } => {
                     walk(addr, u64::MAX, &mut next, precise);
                     let needed = stores
@@ -113,7 +113,10 @@ pub(crate) fn demanded_bits(
                         .unwrap_or_else(|| mask(u32::from(*width) * 8));
                     walk(value, needed, &mut next, precise);
                 }
-                Stmt::Assign { dest, value, .. } => {
+                Stmt {
+                    kind: StmtKind::Assign { dest, value, .. },
+                    ..
+                } => {
                     let needed = demand.get(&dest.index).copied().unwrap_or(0);
                     walk(
                         value,
@@ -122,7 +125,12 @@ pub(crate) fn demanded_bits(
                         precise,
                     );
                 }
-                Stmt::Ret { value, .. } if returns.is_some_and(|masks| !masks.is_empty()) => {
+                Stmt {
+                    kind: StmtKind::Ret { value, .. },
+                    ..
+                } if let Some(masks) = returns
+                    && !masks.is_empty() =>
+                {
                     let values = match value {
                         Expr::Apply {
                             op: vlk_ir::ir::Operation::Results,
@@ -130,7 +138,7 @@ pub(crate) fn demanded_bits(
                         } => args.as_slice(),
                         value => std::slice::from_ref(value),
                     };
-                    for (value, needed) in values.iter().zip(returns.expect("return masks")) {
+                    for (value, needed) in values.iter().zip(masks) {
                         walk(value, *needed, &mut next, precise);
                     }
                 }
@@ -152,7 +160,7 @@ pub(crate) fn demanded_bits(
             let abi = stmt.unnamed_call_reads();
             let sources = stmt.preserved_output_sources();
             for (register, value) in reads {
-                let needed = if !matches!(stmt, Stmt::Call { .. }) || abi.contains(register) {
+                let needed = if !matches!(&stmt.kind, StmtKind::Call(_)) || abi.contains(register) {
                     u64::MAX
                 } else {
                     sources
@@ -188,8 +196,8 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
             // through them; any other may read the frame below its own.
             .any(|stmt| {
                 matches!(
-                    stmt,
-                    Stmt::Call { args: None, .. } | Stmt::Unsupported { .. }
+                    &stmt.kind,
+                    StmtKind::Call(Call { args: None, .. }) | StmtKind::Unsupported { .. }
                 )
             })
     {
@@ -233,7 +241,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
             return None;
         };
         for (at, stmt) in body.stmts.iter().enumerate() {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.index == sp
             {
                 if dest.width != 64 {
@@ -245,7 +253,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
                 frame = next;
                 continue;
             }
-            if let Stmt::Store { addr, width, .. } = stmt {
+            if let StmtKind::Store { addr, width, .. } = &stmt.kind {
                 let Some((start, end)) = range(addr, *width, frame, sp) else {
                     return None;
                 };
@@ -299,28 +307,23 @@ fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
         return false;
     }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        match stmt {
-            Stmt::Unsupported { .. }
-            | Stmt::BrIndirect { .. }
-            | Stmt::BrifFlags { .. }
-            | Stmt::Br { target: None, .. } => return false,
-            Stmt::Br {
-                target: Some(target),
-                ..
-            }
-            | Stmt::Brif { target, .. }
+        match &stmt.kind {
+            StmtKind::Unsupported { .. }
+            | StmtKind::BrIndirect { .. }
+            | StmtKind::BrifFlags { .. } => return false,
+            StmtKind::Br { target, .. } | StmtKind::Brif { target, .. }
                 if !starts.contains(target) =>
             {
                 return false;
             }
-            Stmt::Switch { cases, default, .. }
+            StmtKind::Switch { cases, default, .. }
                 if default.is_none()
                     || cases.iter().any(|(_, target)| !starts.contains(target))
                     || default.is_some_and(|target| !starts.contains(&target)) =>
             {
                 return false;
             }
-            Stmt::Ret { value, .. } if !returns.is_empty() => {
+            StmtKind::Ret { value, .. } if !returns.is_empty() => {
                 let count = match value {
                     Expr::Apply {
                         op: vlk_ir::ir::Operation::Results,
@@ -396,8 +399,8 @@ pub fn narrow_partial_writes(ir: &mut FunctionIr) {
 fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
-            stmt,
-            Stmt::Assign {
+            &stmt.kind,
+            StmtKind::Assign {
                 value: Expr::Bin {
                     op: vlk_ir::ir::BinOp::Or | vlk_ir::ir::BinOp::And,
                     ..
@@ -411,8 +414,8 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
     // An unmodeled instruction or an unknown jump may read any bit.
     if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
-            stmt,
-            Stmt::Unsupported { .. } | Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
+            &stmt.kind,
+            StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. }
         )
     }) {
         return;
@@ -423,7 +426,7 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
     let demand = demanded_bits(&ssa, Some(&[]), &FxHashMap::default());
     let mut changed = false;
     for stmt in ssa.ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        let Stmt::Assign { dest, value, .. } = stmt else {
+        let StmtKind::Assign { dest, value, .. } = &mut stmt.kind else {
             continue;
         };
         let needed = demand.get(&dest.index).copied().unwrap_or(0);

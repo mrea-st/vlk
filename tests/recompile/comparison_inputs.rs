@@ -2,16 +2,9 @@ use super::*;
 
 #[test]
 fn printed_narrow_results_keep_wide_comparisons_and_preserved_arguments() {
-    let scratch = scratch_dir("comparison-inputs");
-    let assembly = scratch.join("inputs.s");
-    let object = scratch.join("inputs.o");
-    common::compiler::compile_file(
-        Command::new(compiler())
-            .args(["--target=aarch64-unknown-linux-gnu", "-c"])
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object),
-        &assembly,
+    let mut binary = common::compiler::assembled(
+        "comparison-inputs",
+        "aarch64-unknown-linux-gnu",
         r#"
 .text
 .globl compare_wide
@@ -105,7 +98,6 @@ only_third:
 .size only_third, .-only_third
 "#,
     );
-    let mut binary = Binary::open(&object).unwrap();
     let address = binary.find("compare_wide").unwrap().addr;
     let ir = &binary.analysis(address, None).unwrap().ir;
     assert_eq!(ir.params[0].ty.integer().unwrap().0, 64);
@@ -154,5 +146,4 @@ only_third:
         "static int32_t changes_first_two(void) {{ return 9; }}\nstatic uint64_t only_third(uint64_t a, uint64_t b, uint64_t c) {{ (void)a; (void)b; return c; }}\n{code}"
     );
     syntax::run_printed(&code, "", "if(calls_third()!=42) return 1;");
-    std::fs::remove_dir_all(scratch).ok();
 }

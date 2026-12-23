@@ -1,7 +1,7 @@
 use super::{FrameAccess, Local, frame_after, scalar_storage_size};
 use rustc_hash::FxHashMap;
 use vlk_analysis::passes::frame_slots::frame_slot;
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{AbiLocation, CType, Passing, Structure};
 
 /// Types as the structure a callee returns in memory each frame local that
@@ -20,8 +20,8 @@ pub(super) fn apply(
         let mut frame = frames.get(position).copied().flatten();
         for stmt in &block.stmts {
             if let Some(frame) = frame {
-                match stmt {
-                    Stmt::Call { args, .. } => {
+                match &stmt.kind {
+                    StmtKind::Call(Call { args, .. }) => {
                         let result = returned(ir, stmt);
                         let args = args.as_deref().unwrap_or_default();
                         for (index, arg) in args.iter().enumerate() {
@@ -40,7 +40,7 @@ pub(super) fn apply(
                             }
                         }
                     }
-                    Stmt::Store { addr, .. } => {
+                    StmtKind::Store { addr, .. } => {
                         if let Some(slot) = frame_slot(addr, frame, sp) {
                             written.push(slot);
                         }
@@ -125,12 +125,12 @@ pub(super) fn apply(
 /// The structure a call returns in the memory it passes last, if it calls
 /// a function the program declares so.
 fn returned<'a>(ir: &'a FunctionIr, stmt: &Stmt) -> Option<&'a Structure> {
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target: Some(target),
         through: None,
         convention,
         ..
-    } = stmt
+    }) = &stmt.kind
     else {
         return None;
     };

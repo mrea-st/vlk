@@ -290,33 +290,12 @@ fn compare_reference(
     };
     bound = replace_c_identifier(&bound, "main", "printed_main");
     writeln!(bound, "int reference_check(const unsigned char *);\nint main(void) {{\nunsigned char input[32] = {{0}};\nconst char examples[][5] = {{\"FLAG\", \"face\", \"FACE\", \"\", \"0000\", \"FFFF\"}};\nfor (unsigned trial=0; trial<1030; ++trial) {{\nfor (unsigned i=0; i<4; ++i) input[i] = trial < 6 ? (unsigned char)examples[trial][i] : (uint8_t)((trial * 0x1234567U) >> (i*8));\nif ((uint32_t)check({argument}) != (uint32_t)reference_check(input)) return 1;\n}} return 0; }}").expect("writing to a String");
-    let path = directory.join("execution.c");
-    std::fs::write(&path, bound).expect("execution source");
-    for level in LEVELS {
-        let executable = directory.join(format!("execution{level}"));
-        let output = Command::new(compiler())
-            .args(["-fwrapv", "-fno-strict-aliasing"])
-            .arg(level)
-            .arg("-Werror=incompatible-pointer-types")
-            .arg(&path)
-            .arg(&reference)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .expect("execution compiler starts");
-        assert!(
-            output.status.success(),
-            "{}: {}",
-            fixture.display(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            Command::new(executable)
-                .status()
-                .expect("execution starts")
-                .success(),
-            "{} {level}",
-            fixture.display()
-        );
-    }
+    common::compiler::run_c_with(
+        "crackme-check",
+        &[
+            "-Werror=incompatible-pointer-types",
+            reference.to_str().expect("a UTF-8 path"),
+        ],
+        &bound,
+    );
 }

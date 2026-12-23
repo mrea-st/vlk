@@ -134,7 +134,7 @@ const LIFTS_DROPPED_EVERY: usize = 512;
 const NEIGHBORS: usize = 8;
 
 pub(super) fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
-    let image = &program.image;
+    let image = program.image();
     let addr = analysis.ir.addr;
     let ir = &analysis.ir;
     let pointer = |register| {
@@ -152,13 +152,13 @@ pub(super) fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
     let mut required = std::collections::BTreeSet::new();
     let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
     for stmt in statements {
-        let crate::ir::Stmt::Call {
+        let crate::ir::StmtKind::Call(crate::ir::Call {
             target: Some(target),
             through: None,
             args: Some(args),
             outputs,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             continue;
         };
@@ -344,13 +344,13 @@ fn calls(ir: &crate::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            crate::ir::Stmt::Call {
+        .filter_map(|stmt| match &stmt.kind {
+            crate::ir::StmtKind::Call(crate::ir::Call {
                 target: Some(target),
                 through: None,
                 args: Some(_),
                 ..
-            } => Some(*target),
+            }) => Some(*target),
             _ => None,
         })
 }
@@ -421,13 +421,13 @@ fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>
     apply_returns(analysis, parameters);
     let mut structures = Vec::new();
     for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let crate::ir::Stmt::Call {
+        if let crate::ir::StmtKind::Call(crate::ir::Call {
             target: Some(target),
             through: None,
             args: Some(args),
             convention,
             ..
-        } = stmt
+        }) = &stmt.kind
             && let Some(placed) = parameters.get(target)
             && *convention == placed.convention
             && args.len() == placed.types.len()
@@ -464,13 +464,13 @@ fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>
 /// those return, where it is nothing or an integer.
 fn apply_returns(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>) {
     for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let crate::ir::Stmt::Call {
+        if let crate::ir::StmtKind::Call(crate::ir::Call {
             target: Some(target),
             through: None,
             args: Some(args),
             convention,
             ..
-        } = stmt
+        }) = &stmt.kind
             && let Some(placed) = parameters.get(target)
             && *convention == placed.convention
             && args.len() == placed.types.len()
@@ -533,7 +533,7 @@ pub(super) fn share_parameters(
 /// memory the caller passes: the callees that take such memory, those they
 /// pass it on to, and the callers of each.
 fn result_dependencies(program: &Program, functions: &[Analysis], root: u64) -> Vec<u64> {
-    let image = &program.image;
+    let image = program.image();
     if image.isa != crate::target::Isa::AArch64 || image.go_code(root) {
         return Vec::new();
     }
@@ -591,28 +591,20 @@ pub(super) fn shared(
     root: Analysis,
     mut other: impl FnMut(u64) -> Result<Option<Analysis>>,
 ) -> Result<Analysis> {
-    let image = &program.image;
+    let image = program.image();
     let addr = root.ir.addr;
     let neighbors = neighbors(program, &root);
     let dependencies = super::declarations::dependencies(program, &root);
     let mut functions = vec![root];
     for neighbor in neighbors {
-        match other(neighbor) {
-            Ok(Some(analysis)) => functions.push(analysis),
-            Ok(None) => {}
-            Err(error) => return Err(error),
-        }
+        functions.extend(other(neighbor)?);
     }
     functions.sort_by_key(|analysis| analysis.ir.addr);
     for address in dependencies {
         if functions.iter().any(|analysis| analysis.ir.addr == address) {
             continue;
         }
-        match other(address) {
-            Ok(Some(analysis)) => functions.push(analysis),
-            Ok(None) => {}
-            Err(error) => return Err(error),
-        }
+        functions.extend(other(address)?);
     }
     let mut asked = FxHashSet::default();
     loop {
@@ -627,11 +619,7 @@ pub(super) fn shared(
             if functions.iter().any(|analysis| analysis.ir.addr == address) {
                 continue;
             }
-            match other(address) {
-                Ok(Some(analysis)) => functions.push(analysis),
-                Ok(None) => {}
-                Err(error) => return Err(error),
-            }
+            functions.extend(other(address)?);
         }
     }
     crate::analysis::indirect_result::settle(program, &mut functions, addr);
@@ -643,7 +631,7 @@ pub(super) fn shared(
                     function.sources.contains(&crate::loader::NameSource::Plt)
                 })
         },
-        &|address| crate::lift::pairs32::listed_as_declared(image, address),
+        &|address| crate::lift::pairs32::listed_as_declared(program, address),
     );
     crate::analysis::declarations::recover(program, &mut functions);
     Ok(functions
@@ -660,11 +648,9 @@ fn original(
     request: &Request<'_>,
     addr: u64,
 ) -> Result<Arc<Result<Analysis, LiftError>>> {
-    let image = &program.image;
+    let image = program.image();
     let held = request.originals;
-    if let Err(error) = passed(request.deadline) {
-        return Err(error);
-    }
+    passed(request.deadline)?;
     if let Some(analysis) = held
         .lock()
         .expect("analysis cache lock")
@@ -687,7 +673,7 @@ fn original(
             };
             // What asks for the function from here on reads its analysis; the few
             // questions callers still ask of its body lift it again.
-            program.lifts.forget_function(addr);
+            program.facts().lifts.forget_function(addr);
             analyzed
         }
     };
@@ -695,9 +681,7 @@ fn original(
         request.sharing.apply(&mut analysis.ir);
         analysis
     });
-    if let Err(error) = passed(request.deadline) {
-        return Err(error);
-    }
+    passed(request.deadline)?;
     let mut held = held.lock().expect("analysis cache lock");
     if !held.keeps(addr) {
         return Ok(Arc::new(analyzed));
@@ -749,12 +733,8 @@ impl Binary {
         deadline: Option<Instant>,
         program: bool,
     ) -> Result<Vec<Result<String>>> {
-        if let Err(error) = self.refresh_project() {
-            return Err(error);
-        }
-        if let Err(error) = passed(deadline) {
-            return Err(error);
-        }
+        self.refresh_project()?;
+        passed(deadline)?;
         if addresses.is_empty() {
             return Ok(Vec::new());
         }
@@ -762,34 +742,21 @@ impl Binary {
             return Ok(vec![self.decompile(addresses[0], signatures, deadline)]);
         }
         let identified: FxHashMap<_, _> = match signatures {
-            Some(database) => match self.identify(database, deadline) {
-                Ok(result) => result
-                    .matches
-                    .into_iter()
-                    .map(|matched| (matched.addr, matched.matched))
-                    .collect(),
-                Err(error) => return Err(error),
-            },
+            Some(database) => self
+                .identify(database, deadline)?
+                .matches
+                .into_iter()
+                .map(|matched| (matched.addr, matched.matched))
+                .collect(),
             None => FxHashMap::default(),
         };
-        let overrides = match self.project_signatures(deadline) {
-            Ok(overrides) => overrides,
-            Err(error) => return Err(error),
-        };
-        if let Err(error) = self.prepare_summaries(deadline) {
-            return Err(error);
-        }
-        let spill = match Spill::new() {
-            Ok(spill) => spill,
-            Err(error) => return Err(error),
-        };
+        let overrides = self.project_signatures(deadline)?;
+        self.prepare_summaries(deadline)?;
+        let spill = Spill::new()?;
         let kept = addresses.len() <= KEPT_ANALYSES;
         let held = self.held_sharing();
         let (made_sharing, made) =
-            match self.share_program(addresses, Some((&spill, kept)), held.is_none(), deadline) {
-                Ok(shared) => shared,
-                Err(error) => return Err(error),
-            };
+            self.share_program(addresses, Some((&spill, kept)), held.is_none(), deadline)?;
         let sharing = match held {
             Some(sharing) => sharing,
             None => {
@@ -805,7 +772,7 @@ impl Binary {
                 Wanted::new(
                     addresses
                         .iter()
-                        .map(|&addr| self.program.image.code_address(addr)),
+                        .map(|&addr| self.program.image().code_address(addr)),
                     |addr| analysis::results::callers(&self.program, addr),
                 )
             }),
@@ -820,15 +787,12 @@ impl Binary {
                 deadline,
             };
             if program {
-                match self.render_program(addresses, &request) {
-                    Ok(results) => results,
-                    Err(error) => return Err(error),
-                }
+                self.render_program(addresses, &request)?
             } else {
                 let finished = AtomicUsize::new(0);
                 crate::parallel::map(addresses, |&addr| {
                     self.drop_lifts(&finished);
-                    let addr = self.program.image.code_address(addr);
+                    let addr = self.program.image().code_address(addr);
                     let result = self.render_one(addr, &request);
                     originals
                         .lock()
@@ -919,13 +883,9 @@ impl Binary {
         if let Some(sharing) = self.held_sharing() {
             return Ok(sharing);
         }
-        if let Err(error) = self.prepare_summaries(deadline) {
-            return Err(error);
-        }
-        let sharing = match self.share_program(&[], None, true, deadline) {
-            Ok((sharing, _)) => Arc::new(sharing.expect("the structures were shared")),
-            Err(error) => return Err(error),
-        };
+        self.prepare_summaries(deadline)?;
+        let (sharing, _) = self.share_program(&[], None, true, deadline)?;
+        let sharing = Arc::new(sharing.expect("the structures were shared"));
         self.keep_sharing(&sharing);
         self.sharing = Some((Arc::clone(&sharing), true));
         Ok(sharing)
@@ -943,16 +903,14 @@ impl Binary {
         summarized: bool,
         deadline: Option<Instant>,
     ) -> Result<(Option<Sharing>, Made)> {
-        let image = &self.program.image;
+        let image = self.program.image();
         let made = Mutex::new(Vec::new());
         // Only a pass that keeps no analyses goes on from the summaries an interrupted
         // one made.
         let resumed = summarized && stored.is_none();
         let summarize =
             |addr: u64, around: bool, kept_here: bool| -> Result<(Option<Summary>, Vec<u64>)> {
-                if let Err(error) = passed(deadline) {
-                    return Err(error);
-                }
+                passed(deadline)?;
                 if resumed
                     && let Some(summary) =
                         self.summaries.lock().expect("summaries lock").remove(&addr)
@@ -973,7 +931,7 @@ impl Binary {
                         // What asks for the function from here on reads its
                         // analysis; the few questions callers still ask of its
                         // body lift it again.
-                        self.program.lifts.forget_function(addr);
+                        self.program.facts().lifts.forget_function(addr);
                         std::borrow::Cow::Owned(analyzed)
                     }
                 };
@@ -991,9 +949,7 @@ impl Binary {
                 let Some((spill, kept)) = stored.filter(|_| kept_here) else {
                     return Ok(found);
                 };
-                if let Err(error) = spill.store(addr, &analyzed) {
-                    return Err(error);
-                }
+                spill.store(addr, &analyzed)?;
                 if kept && let std::borrow::Cow::Owned(analyzed) = analyzed {
                     made.lock().expect("analyses lock").push((addr, analyzed));
                 }
@@ -1068,7 +1024,7 @@ impl Binary {
     /// analysis goes once its function is rendered, so that a large
     /// request holds only those of the functions still waiting for callees.
     fn render_program(&self, addresses: &[u64], request: &Request<'_>) -> Result<Vec<Rendered>> {
-        let image = &self.program.image;
+        let image = self.program.image();
         let code: Vec<u64> = addresses
             .iter()
             .map(|&addr| image.code_address(addr))
@@ -1117,7 +1073,7 @@ impl Binary {
                         .then(|| {
                             placed_parameters(
                                 &analysis.ir,
-                                crate::lift::pairs32::listed_as_declared(image, addr),
+                                crate::lift::pairs32::listed_as_declared(&self.program, addr),
                             )
                         })
                         .flatten();
@@ -1175,26 +1131,18 @@ impl Binary {
     fn drop_lifts(&self, finished: &AtomicUsize) {
         if finished.fetch_add(1, Ordering::Relaxed) % LIFTS_DROPPED_EVERY == LIFTS_DROPPED_EVERY - 1
         {
-            self.program.lifts.clear();
+            self.program.facts().lifts.clear();
         }
     }
 
     /// The analysis of `addr` after it shared what it shares with the
     /// functions around it.
     fn shared_one(&self, addr: u64, request: &Request<'_>) -> Result<Analysis> {
-        let root = match original(&self.program, request, addr) {
-            Ok(root) => root,
-            Err(error) => return Err(error),
-        };
-        let root = match root.as_ref() {
-            Ok(root) => root,
-            Err(source) => {
-                return Err(Error::Lift {
-                    addr,
-                    source: source.clone(),
-                });
-            }
-        };
+        let root = original(&self.program, request, addr)?;
+        let root = (*root).as_ref().map_err(|source| Error::Lift {
+            addr,
+            source: source.clone(),
+        })?;
         shared(&self.program, root.clone(), |address| {
             original(&self.program, request, address)
                 .map(|analysis| analysis.as_ref().as_ref().ok().cloned())
@@ -1202,10 +1150,8 @@ impl Binary {
     }
 
     fn render_one(&self, addr: u64, request: &Request<'_>) -> Rendered {
-        match self.shared_one(addr, request) {
-            Ok(analysis) => self.render_shared(addr, &analysis, None, request),
-            Err(error) => Err(error),
-        }
+        let analysis = self.shared_one(addr, request)?;
+        self.render_shared(addr, &analysis, None, request)
     }
 
     /// Renders the shared analysis of `addr`, with its calls to the
@@ -1220,12 +1166,7 @@ impl Binary {
         let decoded_strings = if self.string_decoding {
             match self.decoded_strings.get(&addr) {
                 Some(strings) => strings.clone(),
-                None => {
-                    match crate::string_decoding::recover(&self.program, addr, request.deadline) {
-                        Ok(strings) => strings,
-                        Err(error) => return Err(error),
-                    }
-                }
+                None => crate::string_decoding::recover(&self.program, addr, request.deadline)?,
             }
         } else {
             Vec::new()
@@ -1235,16 +1176,15 @@ impl Binary {
             apply_parameters(&mut typed, parameters);
             typed
         });
-        match self.render_analysis(
-            typed.as_ref().unwrap_or(analysis),
-            request.overrides,
-            request.identified.get(&addr).map(String::as_str),
-            &decoded_strings,
-            request.deadline,
-        ) {
-            Ok(rendered) => Ok(rendered.code),
-            Err(error) => Err(error),
-        }
+        Ok(self
+            .render_analysis(
+                typed.as_ref().unwrap_or(analysis),
+                request.overrides,
+                request.identified.get(&addr).map(String::as_str),
+                &decoded_strings,
+                request.deadline,
+            )?
+            .code)
     }
 }
 

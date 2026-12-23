@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind};
 
 #[cfg(test)]
 mod tests;
@@ -10,9 +11,21 @@ mod tests;
 type Polynomial = BTreeMap<Vec<u8>, u64>;
 
 fn accumulate(polynomial: &mut Polynomial, factors: Vec<u8>, coefficient: u64) {
-    let entry = polynomial.entry(factors).or_default();
-    *entry = entry.wrapping_add(coefficient);
-    polynomial.retain(|_, coefficient| *coefficient != 0);
+    match polynomial.entry(factors) {
+        Entry::Vacant(entry) => {
+            if coefficient != 0 {
+                entry.insert(coefficient);
+            }
+        }
+        Entry::Occupied(mut entry) => {
+            let sum = entry.get().wrapping_add(coefficient);
+            if sum == 0 {
+                entry.remove();
+            } else {
+                entry.insert(sum);
+            }
+        }
+    }
 }
 
 fn collect_supported_registers(
@@ -300,42 +313,15 @@ pub(super) fn simplify(ir: &mut FunctionIr) -> usize {
 
 fn simplify_unchecked(ir: &mut FunctionIr) -> usize {
     let mut changed = 0;
-    for block in &mut ir.blocks {
-        for stmt in &mut block.stmts {
-            match stmt {
-                Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => {
-                    changed += rewrite(value, /* preserve_width */ false)
-                }
-                Stmt::Store { addr, value, .. } => {
-                    changed += rewrite(addr, /* preserve_width */ false);
-                    changed += rewrite(value, /* preserve_width */ false);
-                }
-                Stmt::Brif { lhs, rhs, .. } => {
-                    changed += rewrite(lhs, /* preserve_width */ true);
-                    changed += rewrite(rhs, /* preserve_width */ true);
-                }
-                Stmt::BrIndirect { target, .. } => {
-                    changed += rewrite(target, /* preserve_width */ false)
-                }
-                Stmt::Switch { index, .. } => {
-                    changed += rewrite(index, /* preserve_width */ false)
-                }
-                Stmt::Call { through, args, .. } => {
-                    if let Some(through) = through {
-                        changed += rewrite(through, /* preserve_width */ false);
-                    }
-                    for arg in args.iter_mut().flatten() {
-                        changed += rewrite(arg, /* preserve_width */ false);
-                    }
-                }
-                // Machine operations may infer signed input widths.
-                Stmt::Machine { inputs, .. } => {
-                    for input in inputs {
-                        changed += rewrite(input, /* preserve_width */ true);
-                    }
-                }
-                _ => {}
-            }
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        // A comparison, and a machine operation, may take the width of its
+        // operands from them.
+        let preserve_width = matches!(
+            &mut stmt.kind,
+            StmtKind::Brif { .. } | StmtKind::Machine { .. }
+        );
+        for operand in stmt.operands_mut() {
+            changed += rewrite(operand, preserve_width);
         }
     }
     changed

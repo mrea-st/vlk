@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Expr, FLAG_OPERANDS, RegRef, Stmt};
+use vlk_ir::ir::{Block, Expr, FLAG_OPERANDS, RegRef, Stmt, StmtKind};
 
 use super::{constants, flags};
 
@@ -142,7 +142,7 @@ fn carry_conditions(
         !blocks[index]
             .stmts
             .iter()
-            .any(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
             && exit
                 .flags
                 .as_ref()
@@ -179,13 +179,13 @@ pub(super) fn flag_predecessors(blocks: &[Block]) -> Vec<Vec<usize>> {
 /// Whether a block reads flags its own code did not set: a branch on them,
 /// or a select, setcc or carry left unsupported for want of them.
 fn reads_unknown_flags(block: &Block) -> bool {
-    block.stmts.iter().any(|stmt| match stmt {
-        Stmt::BrifFlags { .. }
-        | Stmt::Machine {
+    block.stmts.iter().any(|stmt| match &stmt.kind {
+        StmtKind::BrifFlags { .. }
+        | StmtKind::Machine {
             instruction: vlk_ir::ir::MachineInstruction::ReadFlags,
             ..
         } => true,
-        Stmt::Unsupported { text, .. } => {
+        StmtKind::Unsupported { text, .. } => {
             text.contains("without compare") || text.contains("not modelled")
         }
         _ => false,
@@ -298,7 +298,8 @@ fn known_flag_entries(
     predecessors: &[Vec<usize>],
     available: impl Fn(usize, &Exit) -> bool,
 ) -> Vec<bool> {
-    let reachable = vlk_ir::ir::cfg::reach(&vlk_ir::ir::cfg::block_successors(blocks));
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    let reachable = cfg.reached();
     let mut known: Vec<_> = blocks
         .iter()
         .enumerate()
@@ -378,12 +379,12 @@ pub(super) fn finish_block(
             .iter()
             .position(|stmt| {
                 matches!(
-                    stmt,
-                    Stmt::Br { .. }
-                        | Stmt::Brif { .. }
-                        | Stmt::BrifFlags { .. }
-                        | Stmt::Switch { .. }
-                        | Stmt::BrIndirect { .. }
+                    &stmt.kind,
+                    StmtKind::Br { .. }
+                        | StmtKind::Brif { .. }
+                        | StmtKind::BrifFlags { .. }
+                        | StmtKind::Switch { .. }
+                        | StmtKind::BrIndirect { .. }
                 )
             })
             .unwrap_or(stmts.len());
@@ -391,11 +392,7 @@ pub(super) fn finish_block(
             at..at,
             [(CONDITION_BYTE, byte), (CONDITION_OVERFLOW, overflow)]
                 .into_iter()
-                .map(|(index, value)| Stmt::Assign {
-                    dest: RegRef { index, width: 64 },
-                    value,
-                    at: None,
-                }),
+                .map(|(index, value)| Stmt::assign(RegRef { index, width: 64 }, value)),
         );
     }
     if carried.exporters.contains(&start)
@@ -405,24 +402,40 @@ pub(super) fn finish_block(
         let (_, values) = flags.carried();
         let at = match stmts.last() {
             Some(
-                Stmt::Br { .. }
-                | Stmt::Brif { .. }
-                | Stmt::BrifFlags { .. }
-                | Stmt::Switch { .. }
-                | Stmt::BrIndirect { .. },
+                Stmt {
+                    kind: StmtKind::Br { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Brif { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::BrifFlags { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::Switch { .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                },
             ) => stmts.len() - 1,
             _ => stmts.len(),
         };
         let passes = vlk_ir::ir::FLAG_CARRIED
             .into_iter()
             .zip(values)
-            .map(|(slot, value)| Stmt::Assign {
-                dest: RegRef {
-                    index: slot,
-                    width: 64,
-                },
-                value,
-                at: None,
+            .map(|(slot, value)| {
+                Stmt::assign(
+                    RegRef {
+                        index: slot,
+                        width: 64,
+                    },
+                    value,
+                )
             });
         stmts.splice(at..at, passes);
     }
@@ -436,32 +449,34 @@ pub(super) fn finish_block(
             .iter()
             .position(|stmt| {
                 matches!(
-                    stmt,
-                    Stmt::Br { .. }
-                        | Stmt::Brif { .. }
-                        | Stmt::BrifFlags { .. }
-                        | Stmt::Switch { .. }
-                        | Stmt::BrIndirect { .. }
+                    &stmt.kind,
+                    StmtKind::Br { .. }
+                        | StmtKind::Brif { .. }
+                        | StmtKind::BrifFlags { .. }
+                        | StmtKind::Switch { .. }
+                        | StmtKind::BrIndirect { .. }
                 )
             })
             .unwrap_or(stmts.len());
         stmts.insert(
             at,
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: ZERO_CARRIED,
                     width: 64,
                 },
                 value,
-                at: None,
-            },
+            ),
         );
     }
     exits.insert(
         start,
         Exit {
             flags: exit,
-            touched: touched || stmts.iter().any(|stmt| matches!(stmt, Stmt::Call { .. })),
+            touched: touched
+                || stmts
+                    .iter()
+                    .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_))),
         },
     );
     Block { start, stmts }
@@ -480,7 +495,7 @@ pub(super) fn drop_unread_compare_operands(blocks: &mut [Block]) {
     }
     for block in blocks.iter_mut() {
         block.stmts.retain(|stmt| {
-            !matches!(stmt, Stmt::Assign { dest, .. }
+            !matches!(&stmt.kind, StmtKind::Assign { dest, .. }
                 if FLAG_OPERANDS.contains(&dest.index) && !read.contains(&dest.index))
         });
     }
@@ -488,49 +503,42 @@ pub(super) fn drop_unread_compare_operands(blocks: &mut [Block]) {
         vlk_ir::ir::temporaries::STRING_FLAGS,
         vlk_ir::ir::temporaries::STRING_OVERFLOW,
     ];
-    if !blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if saved.contains(&dest.index)))
-    {
+    if !blocks.iter().flat_map(|block| &block.stmts).any(
+        |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if saved.contains(&dest.index)),
+    ) {
         return;
     }
     let bits = |contains: &dyn Fn(&u16) -> bool| {
         u8::from(contains(&saved[0])) | (u8::from(contains(&saved[1])) << 1)
     };
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
-    let mut incoming = vec![0u8; blocks.len()];
-    let mut outgoing = incoming.clone();
-    loop {
-        let mut changed = false;
-        for index in (0..blocks.len()).rev() {
-            let mut live = 0;
-            for &next in &successors[index] {
-                live |= incoming[next];
-            }
-            outgoing[index] = live;
-            for stmt in blocks[index].stmts.iter().rev() {
-                let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-                live = (live & !bits(&|register| writes.contains(register)))
-                    | bits(&|register| reads.contains(register));
-            }
-            changed |= incoming[index] != live;
-            incoming[index] = live;
-        }
-        if !changed {
-            break;
-        }
-    }
-    for (block, mut live) in blocks.iter_mut().zip(outgoing) {
+    let step = |stmt: &Stmt, live: u8| {
+        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
+        (live & !bits(&|register| writes.contains(register)))
+            | bits(&|register| reads.contains(register))
+    };
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    let leaving = |entries: &[u8], index: usize| {
+        cfg.successors[index]
+            .iter()
+            .fold(0, |live, next| live | entries[*next])
+    };
+    let entries = vlk_ir::ir::cfg::backward(&cfg, &0, |index, known, live| {
+        *live = blocks[index]
+            .stmts
+            .iter()
+            .rev()
+            .fold(leaving(known, index), |live, stmt| step(stmt, live));
+    });
+    for (index, block) in blocks.iter_mut().enumerate() {
+        let mut live = leaving(&entries, index);
         let mut kept = Vec::new();
         for stmt in block.stmts.drain(..).rev() {
-            if matches!(&stmt, Stmt::Assign { dest, .. } if saved.contains(&dest.index) && live & (1 << (dest.index - saved[0])) == 0)
+            if matches!(&stmt.kind, StmtKind::Assign { dest, .. }
+                if saved.contains(&dest.index) && live & (1 << (dest.index - saved[0])) == 0)
             {
                 continue;
             }
-            let (writes, reads) = vlk_ir::ir::visit::statement_registers(&stmt);
-            live = (live & !bits(&|register| writes.contains(register)))
-                | bits(&|register| reads.contains(register));
+            live = step(&stmt, live);
             kept.push(stmt);
         }
         kept.reverse();

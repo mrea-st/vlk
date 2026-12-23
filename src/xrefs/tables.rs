@@ -8,18 +8,9 @@ use crate::error::Result;
 use crate::service::Binary;
 
 pub(crate) fn detect(binary: &mut Binary, deadline: Option<Instant>) -> Result<Value> {
-    let data = match crate::tables::data(binary.image(), deadline) {
-        Ok(data) => data,
-        Err(error) => return Err(error),
-    };
-    let immediates = match super::constants::all(binary.image(), deadline) {
-        Ok(values) => values,
-        Err(error) => return Err(error),
-    };
-    let index = match binary.navigation(deadline) {
-        Ok(index) => index,
-        Err(error) => return Err(error),
-    };
+    let data = crate::tables::data(binary.image(), deadline)?;
+    let immediates = super::constants::all(binary.image(), deadline)?;
+    let index = binary.navigation(deadline)?;
     let mut matches = Vec::new();
     for matched in data {
         let functions: BTreeSet<_> = index
@@ -60,8 +51,6 @@ pub(crate) fn detect(binary: &mut Binary, deadline: Option<Instant>) -> Result<V
             matches.push(json!({ "name": pattern.name, "addr": crate::addr::format(address), "size": pattern.bytes.len(), "section": Value::Null, "byteOrder": Value::Null, "kind": "immediates", "functions": [crate::addr::format(*function)] }));
         }
     }
-    if let Err(error) = passed(deadline) {
-        return Err(error);
-    }
+    passed(deadline)?;
     Ok(json!({ "matches": matches, "failures": index.failures }))
 }

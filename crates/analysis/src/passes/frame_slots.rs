@@ -7,7 +7,7 @@ use vlk_arch::arch::stack_pointer;
 
 use crate::passes::{copies, frame};
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CallKind, EntryAlignment};
 
 /// What a frame displacement is followed with: the stack pointer, what is
@@ -167,7 +167,7 @@ fn restore_from_copies_unchecked(ir: &mut FunctionIr) {
             };
             let mut copies: FxHashMap<u16, i64> = FxHashMap::default();
             for stmt in &mut block.stmts {
-                if let Stmt::Assign { dest, value, .. } = stmt
+                if let StmtKind::Assign { dest, value, .. } = &mut stmt.kind
                     && dest.index == sp
                 {
                     if stack.step(frame, value) == Step::Other
@@ -187,8 +187,8 @@ fn restore_from_copies_unchecked(ir: &mut FunctionIr) {
                     }
                     continue;
                 }
-                let copied = match stmt {
-                    Stmt::Assign { dest, value, .. } if dest.width >= address => {
+                let copied = match &mut stmt.kind {
+                    StmtKind::Assign { dest, value, .. } if dest.width >= address => {
                         displacement(value, frame, sp, address, &copies).map(|at| (dest.index, at))
                     }
                     _ => None,
@@ -228,7 +228,7 @@ fn address_escapes(ir: &FunctionIr, frames: &[Option<i64>]) -> bool {
             continue;
         };
         for stmt in &block.stmts {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.index == sp
             {
                 if let Step::Moves(next) = stack.step(frame, value) {
@@ -238,7 +238,10 @@ fn address_escapes(ir: &FunctionIr, frames: &[Option<i64>]) -> bool {
             }
             let operands: Vec<&Expr> = match stmt {
                 // The address a store writes is no escape; what it stores may be.
-                Stmt::Store { addr, value, .. } => {
+                Stmt {
+                    kind: StmtKind::Store { addr, value, .. },
+                    ..
+                } => {
                     if frame_slot(addr, frame, sp).is_some() {
                         vec![value]
                     } else {
@@ -262,7 +265,7 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
     let sp = stack.sp;
     let fp = if ir.isa == vlk_base::target::Isa::Arm32
         && ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            matches!(stmt, Stmt::Assign { dest, value, .. } if dest.index == 7 && frame_slot(value, 0, sp).is_some())
+            matches!(&stmt.kind, StmtKind::Assign { dest, value, .. } if dest.index == 7 && frame_slot(value, 0, sp).is_some())
         }) {
         7
     } else {
@@ -273,7 +276,7 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
         return false;
     }
     fn adjustment(stmt: &Stmt, fp: u16) -> Option<i64> {
-        let Stmt::Assign { dest, value, .. } = stmt else {
+        let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             return None;
         };
         if dest.index != fp {
@@ -311,14 +314,14 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
             continue;
         };
         for (position, stmt) in block.stmts.iter().enumerate() {
-            match stmt {
-                Stmt::Assign { dest, value, .. } if dest.index == fp => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } if dest.index == fp => {
                     if let Some(base) = frame_slot(value, frame, sp) {
                         setup = Some((index, position, base));
                         break 'find;
                     }
                 }
-                Stmt::Assign { dest, value, .. } if dest.index == sp => {
+                StmtKind::Assign { dest, value, .. } if dest.index == sp => {
                     match stack.step(frame, value) {
                         Step::Moves(next) => frame = next,
                         Step::Unknown => continue 'find,
@@ -335,7 +338,7 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
     // The frame pointer means the frame only in blocks the setup dominates. A
     // landing pad holds the frame pointer of the calls that unwind into it, so each
     // call's block leads to its landing pad here.
-    let mut successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
+    let mut successors = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors;
     let starts = vlk_ir::ir::cfg::index(&ir.blocks);
     for (pad, sites) in &ir.landing_pads {
         let Some(&pad) = starts.get(pad) else {
@@ -369,24 +372,35 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
             {
                 continue;
             }
-            if matches!(block.stmts.last(), Some(Stmt::Ret { .. }))
-                && adjustment(stmt, fp).is_some()
+            if matches!(
+                block.stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
+            ) && adjustment(stmt, fp).is_some()
             {
                 continue;
             }
             let restores = matches!(
-                stmt,
-                Stmt::Assign {
+                &stmt.kind,
+                StmtKind::Assign {
                     value: Expr::Load { .. },
                     ..
                 }
-            ) || matches!(stmt, Stmt::Assign { value: Expr::Bin { op: BinOp::And, lhs, rhs }, .. }
+            ) || matches!(&stmt.kind, StmtKind::Assign { value: Expr::Bin { op: BinOp::And, lhs, rhs }, .. }
                 if vlk_arch::arch::pointer_bytes(ir.isa) == 4
                     && matches!(lhs.as_ref(), Expr::Load { width: 4, signed: false, .. })
                     && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
             );
             let restores = restores
-                && matches!(block.stmts.last(), Some(Stmt::Ret { .. }))
+                && matches!(
+                    block.stmts.last(),
+                    Some(Stmt {
+                        kind: StmtKind::Ret { .. },
+                        ..
+                    })
+                )
                 && block.stmts[position + 1..]
                     .iter()
                     .all(|later| !vlk_ir::ir::visit::statement_reads_register(later, fp));
@@ -403,7 +417,7 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
             continue;
         };
         for stmt in &block.stmts {
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && dest.index == sp
             {
                 match stack.step(frame, value) {
@@ -439,7 +453,7 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
                 };
                 base = next;
             }
-            if let Stmt::Assign { dest, value, .. } = stmt
+            if let StmtKind::Assign { dest, value, .. } = &mut stmt.kind
                 && dest.index == sp
                 && let Step::Moves(next) = stack.step(frame, value)
             {
@@ -470,16 +484,16 @@ pub(crate) fn canonical_frame(ir: &FunctionIr, frames: &[Option<i64>]) -> bool {
             continue;
         };
         for stmt in &block.stmts {
-            match stmt {
+            match &stmt.kind {
                 // A store through any other pointer leaves the frame alone.
-                Stmt::Store { addr, value, .. } => {
+                StmtKind::Store { addr, value, .. } => {
                     if !uses_stack_pointer_only_in_frame_addresses(addr, frame, sp)
                         || !uses_stack_pointer_only_in_frame_addresses(value, frame, sp)
                     {
                         return false;
                     }
                 }
-                Stmt::Assign { dest, value, .. } => {
+                StmtKind::Assign { dest, value, .. } => {
                     if dest.index == sp {
                         match stack.step(frame, value) {
                             Step::Moves(next) => frame = next,
@@ -491,36 +505,36 @@ pub(crate) fn canonical_frame(ir: &FunctionIr, frames: &[Option<i64>]) -> bool {
                         return false;
                     }
                 }
-                Stmt::Brif { lhs, rhs, .. } => {
+                StmtKind::Brif { lhs, rhs, .. } => {
                     if !uses_stack_pointer_only_in_frame_addresses(lhs, frame, sp)
                         || !uses_stack_pointer_only_in_frame_addresses(rhs, frame, sp)
                     {
                         return false;
                     }
                 }
-                Stmt::Switch { index, .. } => {
+                StmtKind::Switch { index, .. } => {
                     if !uses_stack_pointer_only_in_frame_addresses(index, frame, sp) {
                         return false;
                     }
                 }
-                Stmt::BrIndirect { target, .. } => {
+                StmtKind::BrIndirect { target, .. } => {
                     if !uses_stack_pointer_only_in_frame_addresses(target, frame, sp) {
                         return false;
                     }
                 }
-                Stmt::Ret { value, .. }
+                StmtKind::Ret { value, .. }
                     if !uses_stack_pointer_only_in_frame_addresses(value, frame, sp) =>
                 {
                     return false;
                 }
-                Stmt::Machine { inputs, .. }
+                StmtKind::Machine { inputs, .. }
                     if inputs.iter().any(|expr| {
                         !uses_stack_pointer_only_in_frame_addresses(expr, frame, sp)
                     }) =>
                 {
                     return false;
                 }
-                Stmt::Call { through, args, .. }
+                StmtKind::Call(Call { through, args, .. })
                     if through.iter().chain(args.iter().flatten()).any(|expr| {
                         !uses_stack_pointer_only_in_frame_addresses(expr, frame, sp)
                     }) =>
@@ -582,12 +596,12 @@ pub(crate) fn rewrite_frame(ir: &mut FunctionIr, frames: &[Option<i64>]) {
             continue;
         };
         for stmt in &mut block.stmts {
-            match stmt {
-                Stmt::Store { addr, value, .. } => {
+            match &mut stmt.kind {
+                StmtKind::Store { addr, value, .. } => {
                     rewrite_expr_frame(addr, frame, sp);
                     rewrite_expr_frame(value, frame, sp);
                 }
-                Stmt::Assign { dest, value, .. } => {
+                StmtKind::Assign { dest, value, .. } => {
                     if dest.index == sp {
                         if let Step::Moves(next) = stack.step(frame, value) {
                             frame = next;
@@ -597,25 +611,25 @@ pub(crate) fn rewrite_frame(ir: &mut FunctionIr, frames: &[Option<i64>]) {
                     }
                     rewrite_expr_frame(value, frame, sp);
                 }
-                Stmt::Brif { lhs, rhs, .. } => {
+                StmtKind::Brif { lhs, rhs, .. } => {
                     rewrite_expr_frame(lhs, frame, sp);
                     rewrite_expr_frame(rhs, frame, sp);
                 }
-                Stmt::Switch { index: value, .. }
-                | Stmt::BrIndirect { target: value, .. }
-                | Stmt::Ret { value, .. } => rewrite_expr_frame(value, frame, sp),
-                Stmt::Machine { inputs, .. } => {
+                StmtKind::Switch { index: value, .. }
+                | StmtKind::BrIndirect { target: value, .. }
+                | StmtKind::Ret { value, .. } => rewrite_expr_frame(value, frame, sp),
+                StmtKind::Machine { inputs, .. } => {
                     for value in inputs {
                         rewrite_expr_frame(value, frame, sp);
                     }
                 }
-                Stmt::Call {
+                StmtKind::Call(Call {
                     through,
                     args,
                     pushed_args,
                     stack_depth,
                     ..
-                } => {
+                }) => {
                     for value in through.iter_mut().chain(args.iter_mut().flatten()) {
                         rewrite_expr_frame(value, frame, sp);
                     }
@@ -629,7 +643,7 @@ pub(crate) fn rewrite_frame(ir: &mut FunctionIr, frames: &[Option<i64>]) {
         }
         block
             .stmts
-            .retain(|stmt| !matches!(stmt, Stmt::Assign { dest, value, .. } if dest.index == sp && stack.step(0, value) != Step::Other));
+            .retain(|stmt| !matches!(&stmt.kind, StmtKind::Assign { dest, value, .. } if dest.index == sp && stack.step(0, value) != Step::Other));
     }
     ir.frame_bottom = bottom;
 }
@@ -747,8 +761,8 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
     for (block, code) in ir.blocks.iter().enumerate() {
         let end = ir.blocks.get(block + 1).map_or(u64::MAX, |next| next.start);
         for (position, stmt) in code.stmts.iter().enumerate() {
-            if !matches!(stmt, Stmt::Call { kind, .. } if *kind != CallKind::Tail)
-                && !matches!(stmt, Stmt::Unsupported { .. })
+            if !matches!(&stmt.kind, StmtKind::Call(Call { kind, .. }) if *kind != CallKind::Tail)
+                && !matches!(&stmt.kind, StmtKind::Unsupported { .. })
             {
                 continue;
             }
@@ -774,7 +788,7 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
                 if frame == i64::MIN {
                     break;
                 }
-                if let Stmt::Assign { dest, value, .. } = stmt
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                     && dest.index == sp
                 {
                     match stack.step(frame, value) {
@@ -785,7 +799,7 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
                 }
             }
             if frame != i64::MIN
-                && let Stmt::Call { pushed_args, .. } = &ir.blocks[block].stmts[call]
+                && let StmtKind::Call(Call { pushed_args, .. }) = &ir.blocks[block].stmts[call].kind
             {
                 frame = frame.wrapping_add_unsigned(*pushed_args);
             }
@@ -811,7 +825,7 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
                 if exit == i64::MIN {
                     break;
                 }
-                if let Stmt::Assign { dest, value, .. } = stmt
+                if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                     && dest.index == sp
                 {
                     match stack.step(exit, value) {
@@ -823,7 +837,14 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
             }
             let mut successors: Vec<usize> = Vec::new();
             match block.stmts.last() {
-                Some(Stmt::Brif { target, .. }) | Some(Stmt::BrifFlags { target, .. }) => {
+                Some(Stmt {
+                    kind: StmtKind::Brif { target, .. },
+                    ..
+                })
+                | Some(Stmt {
+                    kind: StmtKind::BrifFlags { target, .. },
+                    ..
+                }) => {
                     if let Some(target) = index.get(target) {
                         successors.push(*target);
                     }
@@ -831,7 +852,10 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
                         successors.push(position + 1);
                     }
                 }
-                Some(Stmt::Switch { cases, default, .. }) => {
+                Some(Stmt {
+                    kind: StmtKind::Switch { cases, default, .. },
+                    ..
+                }) => {
                     for (_, target) in cases {
                         if let Some(target) = index.get(target) {
                             successors.push(*target);
@@ -843,17 +867,32 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
                         successors.push(*target);
                     }
                 }
-                Some(Stmt::Br {
-                    target: Some(target),
+                Some(Stmt {
+                    kind: StmtKind::Br { target, .. },
                     ..
                 }) => {
                     if let Some(target) = index.get(target) {
                         successors.push(*target);
                     }
                 }
-                Some(Stmt::Ret { .. })
-                | Some(Stmt::BrIndirect { .. })
-                | Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. }) => {}
+                Some(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                })
+                | Some(Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                })
+                | Some(
+                    Stmt {
+                        kind: StmtKind::Trap,
+                        ..
+                    }
+                    | Stmt {
+                        kind: StmtKind::ExceptionReturn,
+                        ..
+                    },
+                ) => {}
                 _ => {
                     if position + 1 < ir.blocks.len() {
                         successors.push(position + 1);

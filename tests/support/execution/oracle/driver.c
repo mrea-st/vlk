@@ -38,6 +38,7 @@ extern const uint64_t vlk_result_keys[4];
 #define VLK_PAGES 4096
 #define VLK_CALLS 1024
 #define VLK_STRING 256
+#define VLK_WORDS 256
 #define VLK_OUTPUT (1 << 22)
 #define VLK_SPANS 4096
 /* The stack a run finds filled, and the one its faults are handled on. */
@@ -259,13 +260,14 @@ static int vlk_image_page(uintptr_t page, int *read_only) {
 /* Prints the bytes a value points to when it points into this program, as
    a string literal or a constant table of the printed code does: they stand
    for the image's constant data at the address the interpreter has. */
-static void vlk_pointee(const char *tag, uint64_t value) {
+static void vlk_pointee(const char *tag, uint64_t place, uint64_t value) {
     Dl_info info;
     if (value == 0 || !dladdr((const void *)(uintptr_t)value, &info) ||
         info.dli_fbase != vlk_program_base) {
         return;
     }
     vlk_text(tag);
+    vlk_hex(place);
     vlk_text(" ");
     for (int at = 0; at < 64; at++) {
         uint8_t byte = ((const volatile uint8_t *)(uintptr_t)value)[at];
@@ -320,8 +322,7 @@ static void vlk_record_call(vlk_context *context) {
     }
     vlk_text("\n");
     for (int i = 0; i < 8; i++) {
-        char tag[4] = {'p', ' ', (char)('0' + i), 0};
-        vlk_pointee(tag, vlk_integer_argument(context, i));
+        vlk_pointee("p", (uint64_t)i, vlk_integer_argument(context, i));
     }
     struct vlk_callee callee = vlk_callee_at(target);
     for (int i = 0; i < 8; i++) {
@@ -417,11 +418,15 @@ static void vlk_written(void) {
             vlk_text("w");
             vlk_hex(page + at);
             vlk_text(" ");
+            long start = at;
             while (at < vlk_page_size && ((uint8_t *)page)[at] != vlk_initial(page + at)) {
                 vlk_byte(((uint8_t *)page)[at]);
                 at++;
             }
             vlk_text("\n");
+            for (long word = start & ~7L; word < at; word += 8) {
+                vlk_pointee("m", page + word, *(uint64_t *)(page + word));
+            }
         }
     }
 }
@@ -483,7 +488,7 @@ static void vlk_run(unsigned long long (*entry)(const unsigned long long *),
     vlk_text("v");
     vlk_hex(value);
     vlk_text("\n");
-    vlk_pointee("q", value);
+    vlk_pointee("q", 0, value);
 }
 
 int main(int argc, char **argv) {
@@ -539,8 +544,8 @@ int main(int argc, char **argv) {
     }
     uint64_t entry, count;
     while (scanf(" r %" SCNx64 " %" SCNx64 " %" SCNx64, &entry, &vlk_seed, &count) == 3) {
-        unsigned long long arguments[32] = {0};
-        for (uint64_t i = 0; i < count && i < 32; i++) {
+        unsigned long long arguments[VLK_WORDS] = {0};
+        for (uint64_t i = 0; i < count && i < VLK_WORDS; i++) {
             if (scanf(" %llx", &arguments[i]) != 1) {
                 return 2;
             }

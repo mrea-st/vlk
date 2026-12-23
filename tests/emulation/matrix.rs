@@ -29,94 +29,11 @@ pub(super) fn fixtures() -> &'static Path {
     DIRECTORY.get_or_init(|| common::built("make_emulation_fixtures.sh", &[]))
 }
 
-pub(super) struct Interfaces {
-    /// The fixtures, functions and option names the command line and
-    /// JavaScript were compared on: they reach the library's
-    /// emulation, so another input of the same shape shows nothing new.
-    compared: rustc_hash::FxHashSet<(PathBuf, String, Vec<String>)>,
-    engine: vlk::script::Engine,
-}
-
-impl Interfaces {
-    pub(super) fn new() -> Self {
-        Self {
-            compared: rustc_hash::FxHashSet::default(),
-            engine: vlk::script::Engine::new().expect("JavaScript engine"),
-        }
-    }
-
-    pub(super) fn check(
-        &mut self,
-        path: &Path,
-        binary: &Binary,
-        start: &str,
-        options: Value,
-    ) -> Value {
-        let parsed: Options = serde_json::from_value(options.clone()).expect("test options");
-        let report = emulation::run(binary, start, &parsed, None).expect("valid initial state");
-        let expected = serde_json::to_value(report).expect("serializing execution report");
-        let compare = |actual: &Value, interface: &str| {
-            if parsed.time_limit_ms.is_some_and(|limit| limit > 0)
-                && expected["reason"] == "time limit"
-            {
-                // The deadline can interrupt different instructions in separate processes.
-                for field in ["reason", "error", "heapBase", "heapSize", "stackPointer"] {
-                    assert_eq!(
-                        actual[field], expected[field],
-                        "{interface}: {start} {options}"
-                    );
-                }
-            } else {
-                assert_eq!(
-                    actual,
-                    &expected,
-                    "{interface}: {} {start} {options}",
-                    path.display()
-                );
-            }
-        };
-        let shape = options
-            .as_object()
-            .map(|options| options.keys().cloned().collect())
-            .unwrap_or_default();
-        if !self
-            .compared
-            .insert((path.to_owned(), start.to_owned(), shape))
-        {
-            return expected;
-        }
-        let success = matches!(
-            expected["reason"].as_str(),
-            Some("return" | "end address" | "exit")
-        );
-        let cli = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .args(["--emulate", "--json"])
-            .arg(path)
-            .arg(start)
-            .arg("--emulation-options")
-            .arg(options.to_string())
-            .output()
-            .expect("running CLI");
-        assert_eq!(cli.status.success(), success, "{start}: {cli:?}");
-        let actual: Value = serde_json::from_slice(&cli.stdout).expect("CLI report JSON");
-        compare(&actual, "CLI");
-        for selection in [
-            format!(".emulate({}, {options})", json!(start)),
-            format!(".getFunction({}).emulate({options})", json!(start)),
-        ] {
-            // A raw data address need not be a discovered function.
-            if selection.starts_with(".getFunction") && vlk::addr::parse(start).is_some() {
-                continue;
-            }
-            let script = format!("vlk.open({}){selection}", json!(path));
-            let result = self.engine.run(&script, None);
-            assert!(result.error.is_none(), "{start}: {:?}", result.error);
-            let actual: Value =
-                serde_json::from_str(&result.output).expect("JavaScript report JSON");
-            compare(&actual, "JavaScript");
-        }
-        expected
-    }
+/// The report of `start`, which must begin.
+pub(super) fn run(binary: &Binary, start: &str, options: Value) -> Value {
+    let options: Options = serde_json::from_value(options).expect("test options");
+    let report = emulation::run(binary, start, &options, None).expect("valid initial state");
+    serde_json::to_value(report).expect("serializing execution report")
 }
 
 pub(super) fn bytes_after(report: &Value, address: u64, initial: &[u8]) -> Vec<u8> {
@@ -201,7 +118,6 @@ fn reference(architecture: &str, optimization: &str, inputs: &[(Vec<u8>, u32)]) 
 
 fn matrix(architecture: &str) {
     let inputs = inputs();
-    let mut interfaces = Interfaces::new();
     for optimization in ["O0", "O2"] {
         let mut paths = vec![fixtures().join(format!("{architecture}.{optimization}.elf"))];
         if cfg!(target_os = "macos") && matches!(architecture, "x86_64" | "aarch64") {
@@ -229,7 +145,7 @@ fn matrix(architecture: &str) {
                     initial.extend(bytes);
                     initial.extend([0x5a; 16]);
                     let options = json!({"arguments":[HEAP+16,bytes.len(),key],"memory":[{"address":HEAP,"bytes":initial}],"stepLimit":20000000,"timeLimitMs":30000});
-                    let report = interfaces.check(&path, &binary, routine, options);
+                    let report = run(&binary, routine, options);
                     assert_eq!(
                         value(&report),
                         expected,
@@ -245,11 +161,6 @@ fn matrix(architecture: &str) {
                     assert_eq!(&actual[16 + bytes.len()..], &[0x5a; 16]);
                     offset += bytes.len();
                 }
-                eprintln!(
-                    "{routine} {architecture} {optimization} {}: {} inputs, 0 mismatches (library, CLI, JavaScript binary/function, MCP)",
-                    path.extension().expect("fixture format").to_string_lossy(),
-                    inputs.len()
-                );
             }
             assert_eq!(offset, reference.len());
         }

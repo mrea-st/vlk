@@ -12,8 +12,9 @@ fn virtual_target_substitution_smt() {
             crate::render::tests::fixture_function(&format!("cpp_virtual_{arch}.elf"), "any_area");
         let mut after = before.clone();
         let symbols = super::super::callee_names(&program);
+        let function_symbols = FunctionSymbols::new(&symbols);
         vlk_analysis::passes::call_targets::inline_target_loads(&mut after, |ir, call| {
-            keeps_target(ir, call, &symbols)
+            keeps_target(ir, call, &function_symbols)
         });
         assert_eq!(
             after.blocks[0].stmts.len() + 1,
@@ -23,14 +24,15 @@ fn virtual_target_substitution_smt() {
             let mut statements = Vec::new();
             for stmt in &ir.blocks[0].stmts {
                 match stmt {
-                    Stmt::Call {
-                        through: Some(through),
+                    Stmt {
+                        kind:
+                            StmtKind::Call(Call {
+                                through: Some(through),
+                                ..
+                            }),
                         ..
                     } => {
-                        statements.push(Stmt::Ret {
-                            value: through.clone(),
-                            at: None,
-                        });
+                        statements.push(Stmt::ret(through.clone()));
                         break;
                     }
                     other => statements.push(other.clone()),

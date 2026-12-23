@@ -1,6 +1,6 @@
 use crate::lift::pairs32::stack_word;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_loader::loader::dwarf::FunctionTypes;
 use vlk_program::program::Program;
@@ -53,7 +53,7 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
         definitions: Vec::new(),
         param_layouts: Vec::new(),
         ret_layout: Ok(None),
-        abi_profile: Err(AbiIssue::UnknownLayout),
+        abi: Err(AbiIssue::UnknownLayout),
         source: FunctionSource {
             function: TypeSource { unit: 0, die: 0 },
             parameters: Vec::new(),
@@ -61,7 +61,7 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
         },
     };
     super::super::realigned::choose_alignment(&mut ir);
-    super::place_arguments(&mut ir, &program.image, Some(&types));
+    super::place_arguments(&mut ir, program.image(), Some(&types));
     ir.blocks
         .into_iter()
         .flat_map(|block| block.stmts)
@@ -82,20 +82,19 @@ fn call(named: Convention, code: &[&[u8]]) -> (Convention, Option<Vec<Expr>>, u6
     let stmts = placed(Isa::I386, Convention::Cdecl, function, code.concat());
     let at = stmts
         .iter()
-        .position(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .expect("a call");
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         convention, args, ..
-    } = &stmts[at]
+    }) = &stmts[at].kind
     else {
         unreachable!();
     };
     // The callee's move has no address of its own.
     let removed = match &stmts[at + 1] {
-        Stmt::Assign {
-            dest,
-            value,
+        Stmt {
             at: None,
+            kind: StmtKind::Assign { dest, value },
         } if dest.index == vlk_arch::arch::stack_pointer(Isa::I386) => {
             match super::unmasked(value) {
                 Expr::Bin { rhs, .. } => match rhs.as_ref() {
@@ -191,8 +190,8 @@ fn a_64_bit_value_takes_two_registers_of_a_call_through_a_pointer() {
     );
     let (args, outputs) = stmts
         .iter()
-        .find_map(|stmt| match stmt {
-            Stmt::Call { args, outputs, .. } => Some((args.clone(), outputs)),
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call { args, outputs, .. }) => Some((args.clone(), outputs)),
             _ => None,
         })
         .expect("a call");

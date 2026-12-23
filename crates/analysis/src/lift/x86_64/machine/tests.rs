@@ -3,7 +3,7 @@ use std::process::Command;
 
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, MachineInstruction, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, MachineInstruction, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Param};
 
@@ -13,8 +13,11 @@ fn lift(code: &[u8], result: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
     ir.blocks = crate::lift::lift(&program, 0, code.len() as u64, &FxHashSet::default()).unwrap();
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        assert!(!matches!(stmt, Stmt::Unsupported { .. }), "{stmt:?}");
-        if let Stmt::Ret { value, .. } = stmt {
+        assert!(
+            !matches!(&mut stmt.kind, StmtKind::Unsupported { .. }),
+            "{stmt:?}"
+        );
+        if let StmtKind::Ret { value, .. } = &mut stmt.kind {
             *value = result.clone();
         }
     }
@@ -76,7 +79,9 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         MachineInstruction::Rdtscp => vec![0x9876_5432_fedc_ba98, 0xffff_ffff_8123_4567],
         MachineInstruction::ReadFlags => vec![0x30002],
         MachineInstruction::WriteFlags => vec![inputs[0] & 0xcd5 | 0x202],
-        MachineInstruction::Atomic { .. } => panic!("atomic access does not use external state"),
+        MachineInstruction::Atomic { .. }
+        | MachineInstruction::Fence(_)
+        | MachineInstruction::X86Fence { .. } => panic!("memory order is no external state"),
         MachineInstruction::X87Word { .. } => vec![0x37f],
         MachineInstruction::VaStart(_) | MachineInstruction::VaArg(_) => {
             panic!("argument lists are plain statements")
@@ -87,7 +92,6 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         | MachineInstruction::ArmFloatStatus { .. }
         | MachineInstruction::RiscvRounded { .. }
         | MachineInstruction::ArmBarrier { .. }
-        | MachineInstruction::ArmLoadAcquire { .. }
         | MachineInstruction::ArmExclusive { .. }
         | MachineInstruction::ArmCacheZero
         | MachineInstruction::ArmPacGeneric => panic!("AArch64 instruction in x86 test"),

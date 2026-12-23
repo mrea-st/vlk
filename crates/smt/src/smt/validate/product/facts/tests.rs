@@ -10,11 +10,7 @@ fn r(index: u16) -> Expr {
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        at: None,
-        dest: RegRef { index, width: 64 },
-        value,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn frame(offset: u64) -> Expr {
@@ -22,29 +18,17 @@ fn frame(offset: u64) -> Expr {
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width: 8,
-    }
+    Stmt::store(addr, value, 8)
 }
 
 fn call(args: Option<Vec<Expr>>) -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x2000),
-        through: None,
-        convention: Convention::SysV,
-        args,
-        floats_named: false,
-        outputs: Vec::new(),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            args,
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     }
 }
 
@@ -57,10 +41,7 @@ fn load(addr: Expr) -> Expr {
 }
 
 fn ret() -> Stmt {
-    Stmt::Ret {
-        at: None,
-        value: Expr::Const(0),
-    }
+    Stmt::ret(Expr::Const(0))
 }
 
 fn one(stmts: Vec<Stmt>) -> Vec<Block> {
@@ -111,10 +92,7 @@ fn a_frame_address_handed_on_escapes() {
         one(vec![call(Some(vec![masked])), ret()]),
         // A call of unknown arguments reads rdi.
         one(vec![assign(7, frame(8)), call(None), ret()]),
-        one(vec![Stmt::Ret {
-            at: None,
-            value: frame(8),
-        }]),
+        one(vec![Stmt::ret(frame(8))]),
     ] {
         assert!(!frame_private(&blocks, &[], SP), "{blocks:?}");
     }
@@ -127,12 +105,14 @@ fn a_frame_address_on_one_way_into_a_block_escapes_there() {
             start: 0x10,
             stmts: vec![
                 assign(7, frame(8)),
-                Stmt::Brif {
+                Stmt {
                     at: None,
-                    cond: Cond::Eq,
-                    lhs: r(2),
-                    rhs: Expr::Const(0),
-                    target: 0x30,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: r(2),
+                        rhs: Expr::Const(0),
+                        target: 0x30,
+                    },
                 },
             ],
         },
@@ -169,7 +149,7 @@ fn scratch_a_call_passes_by_is_found_from_the_convention() {
     assert!(scratch_reads(&counted, &[], vlk_base::target::Isa::X86_64).is_empty());
     // AArch64's x8 the call names as an argument, as the result address passed last.
     let mut named = call(Some(vec![r(0), r(8)]));
-    if let Stmt::Call { convention, .. } = &mut named {
+    if let StmtKind::Call(Call { convention, .. }) = &mut named.kind {
         *convention = Convention::Aapcs64;
     }
     let blocks = one(vec![assign(8, frame(8)), named, ret()]);
@@ -198,12 +178,14 @@ fn a_vector_loaded_in_another_block_is_no_float_argument() {
     let loaded = |high: u64| vec![assign(18, load(frame(16))), assign(19, load(frame(high)))];
     let branched = |first: Vec<Stmt>, pad: bool| {
         let mut entry = first;
-        entry.push(Stmt::Brif {
+        entry.push(Stmt {
             at: None,
-            cond: Cond::Eq,
-            lhs: r(1),
-            rhs: Expr::Const(0),
-            target: 0x30,
+            kind: StmtKind::Brif {
+                cond: Cond::Eq,
+                lhs: r(1),
+                rhs: Expr::Const(0),
+                target: 0x30,
+            },
         });
         let blocks = vec![
             Block {
@@ -246,12 +228,14 @@ fn what_a_call_leaves_in_a_float_argument_register_is_no_float_argument() {
         let blocks = vec![
             Block {
                 start: 0x10,
-                stmts: vec![Stmt::Brif {
+                stmts: vec![Stmt {
                     at: None,
-                    cond: Cond::Eq,
-                    lhs: r(1),
-                    rhs: Expr::Const(0),
-                    target: 0x28,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: r(1),
+                        rhs: Expr::Const(0),
+                        target: 0x28,
+                    },
                 }],
             },
             Block {
@@ -259,10 +243,7 @@ fn what_a_call_leaves_in_a_float_argument_register_is_no_float_argument() {
                 stmts: vec![
                     assign(18, load(frame(16))),
                     assign(19, load(frame(24))),
-                    Stmt::Br {
-                        at: None,
-                        target: Some(0x30),
-                    },
+                    Stmt::branch(0x30),
                 ],
             },
             Block {
@@ -283,7 +264,7 @@ fn what_a_call_leaves_in_a_float_argument_register_is_no_float_argument() {
     );
     // One that returns a value in it hands that on.
     let mut returning = call(Some(Vec::new()));
-    if let Stmt::Call { outputs, .. } = &mut returning {
+    if let StmtKind::Call(Call { outputs, .. }) = &mut returning.kind {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 18,
             dest: vlk_ir::ir::RegRef {
@@ -303,12 +284,14 @@ fn a_vector_count_the_function_tests_before_a_branch_is_no_argument() {
     // arguments, which reads al besides them.
     let branched = |tested: bool| {
         let mut entry = vec![assign(0, load(Expr::Const(0x9000)))];
-        entry.push(Stmt::Brif {
+        entry.push(Stmt {
             at: None,
-            cond: Cond::Eq,
-            lhs: if tested { r(0) } else { r(1) },
-            rhs: Expr::Const(0),
-            target: 0x20,
+            kind: StmtKind::Brif {
+                cond: Cond::Eq,
+                lhs: if tested { r(0) } else { r(1) },
+                rhs: Expr::Const(0),
+                target: 0x20,
+            },
         });
         let blocks = vec![
             Block {
@@ -337,7 +320,11 @@ fn a_vector_count_the_function_tests_before_a_branch_is_no_argument() {
 #[test]
 fn a_frame_address_a_landing_pad_hands_on_escapes() {
     let mut throwing = call(Some(Vec::new()));
-    if let Stmt::Call { at, .. } = &mut throwing {
+    if let Stmt {
+        at,
+        kind: StmtKind::Call(_),
+    } = &mut throwing
+    {
         *at = Some(0x10);
     }
     let blocks = vec![

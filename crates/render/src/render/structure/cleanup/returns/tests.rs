@@ -2,7 +2,7 @@ use super::*;
 use crate::render::structure::equivalence::assert_equivalent;
 use crate::render::structure::lower;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr};
 
 fn guard(then: Vec<Node>, els: Vec<Node>) -> Node {
     Node::If {
@@ -16,9 +16,9 @@ fn guard(then: Vec<Node>, els: Vec<Node>) -> Node {
 }
 
 fn increment() -> Node {
-    Node::Stmt(Stmt::Store {
-        addr: Expr::reg(1, 64),
-        value: Expr::bin(
+    Node::Stmt(Stmt::store(
+        Expr::reg(1, 64),
+        Expr::bin(
             BinOp::Add,
             Expr::Load {
                 addr: Box::new(Expr::reg(1, 64)),
@@ -27,9 +27,8 @@ fn increment() -> Node {
             },
             Expr::Const(1),
         ),
-        width: 8,
-        at: None,
-    })
+        8,
+    ))
 }
 
 #[test]
@@ -44,28 +43,19 @@ fn return_continuations_preserve_values_and_memory() {
                     vec![guard(body, vec![increment()])]
                 };
             }
-            let mut before = vec![guard(
-                vec![Node::Stmt(Stmt::Br {
-                    target: Some(10),
-                    at: None,
-                })],
-                Vec::new(),
-            )];
+            let mut before = vec![guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new())];
             before.extend(body);
             before.push(increment());
-            before.push(Node::Stmt(Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(1, 64)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            }));
+            before.push(Node::Stmt(Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(1, 64)),
+                width: 8,
+                signed: false,
+            })));
             let mut after = before.clone();
             inline_return_tails(&mut after);
             assert!(matches!(&after[0], Node::If { then, .. }
-                    if matches!(then.as_slice(), [Node::Stmt(Stmt::Store { .. }),
-                        Node::Stmt(Stmt::Store { .. }), Node::Stmt(Stmt::Ret { .. })])));
+                    if matches!(then.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Store { .. }, .. }),
+                        Node::Stmt(Stmt { kind: StmtKind::Store { .. }, .. }), Node::Stmt(Stmt { kind: StmtKind::Ret { .. }, .. })])));
             assert_equivalent(
                 &format!("return continuation depth {depth} else {in_else}"),
                 &before,
@@ -104,65 +94,50 @@ fn return_continuations_stop_at_loops_and_switch_cases() {
         },
     ] {
         let mut nodes = vec![
-            Node::Stmt(Stmt::Br {
-                target: Some(10),
-                at: None,
-            }),
+            Node::Stmt(Stmt::branch(10)),
             construct,
-            Node::Stmt(Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }),
+            Node::Stmt(Stmt::ret(Expr::Const(0))),
         ];
         inline_return_tails(&mut nodes);
-        assert!(matches!(nodes[0], Node::Stmt(Stmt::Br { .. })));
+        assert!(matches!(
+            nodes[0],
+            Node::Stmt(Stmt {
+                kind: StmtKind::Br { .. },
+                ..
+            })
+        ));
     }
 }
 
 #[test]
 fn return_continuations_keep_the_total_copy_bound() {
     let tail = vec![Node::Label(10), increment()];
-    let mut nodes = vec![
-        Node::Stmt(Stmt::Br {
-            target: Some(10),
-            at: None,
-        }),
-        guard(tail, Vec::new()),
-    ];
+    let mut nodes = vec![Node::Stmt(Stmt::branch(10)), guard(tail, Vec::new())];
     nodes.extend(std::iter::repeat_with(increment).take(TAIL_STATEMENTS));
-    nodes.push(Node::Stmt(Stmt::Ret {
-        value: Expr::Const(0),
-        at: None,
-    }));
+    nodes.push(Node::Stmt(Stmt::ret(Expr::Const(0))));
     inline_return_tails(&mut nodes);
-    assert!(matches!(nodes[0], Node::Stmt(Stmt::Br { .. })));
+    assert!(matches!(
+        nodes[0],
+        Node::Stmt(Stmt {
+            kind: StmtKind::Br { .. },
+            ..
+        })
+    ));
 }
 
 #[test]
 fn cleanup_chains_preserve_values_and_memory() {
     for conditional in [false, true] {
-        let jump = Node::Stmt(Stmt::Br {
-            target: Some(20),
-            at: None,
-        });
+        let jump = Node::Stmt(Stmt::branch(20));
         let mut before = vec![
-            guard(
-                vec![Node::Stmt(Stmt::Br {
-                    target: Some(10),
-                    at: None,
-                })],
-                Vec::new(),
-            ),
+            guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new()),
             Node::Label(20),
             increment(),
-            Node::Stmt(Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(1, 64)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            }),
+            Node::Stmt(Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(1, 64)),
+                width: 8,
+                signed: false,
+            })),
             Node::Label(10),
             increment(),
         ];
@@ -175,7 +150,7 @@ fn cleanup_chains_preserve_values_and_memory() {
         let Node::If { then, .. } = &after[0] else {
             panic!("the entry remains conditional");
         };
-        assert!(super::super::ends(then, false), "{after:#?}");
+        assert!(super::super::leaves(then), "{after:#?}");
         assert!(!format!("{then:?}").contains("Br {"), "{after:#?}");
         assert_equivalent(
             &format!("cleanup chain conditional {conditional}"),
@@ -188,12 +163,7 @@ fn cleanup_chains_preserve_values_and_memory() {
 
 #[test]
 fn cleanup_chains_keep_cycles_and_oversized_expansions() {
-    let branch = |target| {
-        Node::Stmt(Stmt::Br {
-            target: Some(target),
-            at: None,
-        })
-    };
+    let branch = |target| Node::Stmt(Stmt::branch(target));
     let mut cycle = vec![branch(10), Node::Label(10), increment(), branch(10)];
     let original = format!("{cycle:?}");
     inline_return_tails(&mut cycle);
@@ -202,10 +172,7 @@ fn cleanup_chains_keep_cycles_and_oversized_expansions() {
     let mut nodes = vec![branch(10), Node::Label(20)];
     nodes.extend(std::iter::repeat_with(increment).take(TAIL_STATEMENTS));
     nodes.extend([
-        Node::Stmt(Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        }),
+        Node::Stmt(Stmt::ret(Expr::Const(0))),
         Node::Label(10),
         increment(),
         branch(20),
@@ -213,8 +180,8 @@ fn cleanup_chains_keep_cycles_and_oversized_expansions() {
     inline_return_tails(&mut nodes);
     assert!(matches!(
         nodes[0],
-        Node::Stmt(Stmt::Br {
-            target: Some(10),
+        Node::Stmt(Stmt {
+            kind: StmtKind::Br { target: 10, .. },
             ..
         })
     ));
@@ -222,26 +189,22 @@ fn cleanup_chains_keep_cycles_and_oversized_expansions() {
     let mut scalar = vec![
         branch(10),
         Node::Label(20),
-        Node::Stmt(Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        }),
+        Node::Stmt(Stmt::ret(Expr::Const(0))),
         Node::Label(10),
-        Node::Stmt(Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+        Node::Stmt(Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: 0,
                 width: 64,
             },
-            value: Expr::Const(0),
-            at: None,
-        }),
+            Expr::Const(0),
+        )),
         branch(20),
     ];
     inline_return_tails(&mut scalar);
     assert!(matches!(
         scalar[0],
-        Node::Stmt(Stmt::Br {
-            target: Some(10),
+        Node::Stmt(Stmt {
+            kind: StmtKind::Br { target: 10, .. },
             ..
         })
     ));
@@ -251,13 +214,7 @@ fn cleanup_chains_keep_cycles_and_oversized_expansions() {
 fn partial_forward_exits_preserve_values_and_memory() {
     for depth in 1..=3 {
         for in_else in [false, true] {
-            let mut branch = vec![
-                increment(),
-                Node::Stmt(Stmt::Br {
-                    target: Some(40),
-                    at: None,
-                }),
-            ];
+            let mut branch = vec![increment(), Node::Stmt(Stmt::branch(40))];
             for bit in 0..depth {
                 let (then, els) = if in_else {
                     (Vec::new(), branch)
@@ -278,14 +235,11 @@ fn partial_forward_exits_preserve_values_and_memory() {
                 increment(),
                 Node::Label(40),
                 increment(),
-                Node::Stmt(Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(Expr::reg(1, 64)),
-                        width: 8,
-                        signed: false,
-                    },
-                    at: None,
-                }),
+                Node::Stmt(Stmt::ret(Expr::Load {
+                    addr: Box::new(Expr::reg(1, 64)),
+                    width: 8,
+                    signed: false,
+                })),
             ]);
             let mut after = before.clone();
             super::super::fold_forward_exits(&mut after);
@@ -304,13 +258,7 @@ fn partial_forward_exits_preserve_values_and_memory() {
 fn partial_forward_exits_keep_labels_and_the_copy_bound() {
     let branch = || {
         guard(
-            vec![guard(
-                vec![Node::Stmt(Stmt::Br {
-                    target: Some(40),
-                    at: None,
-                })],
-                Vec::new(),
-            )],
+            vec![guard(vec![Node::Stmt(Stmt::branch(40))], Vec::new())],
             Vec::new(),
         )
     };
@@ -375,23 +323,14 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
             },
         ];
         let mut nodes = vec![
-            guard(
-                vec![Node::Stmt(Stmt::Br {
-                    target: Some(10),
-                    at: None,
-                })],
-                Vec::new(),
-            ),
+            guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new()),
             guard(vec![Node::Label(10), increment()], vec![increment()]),
             increment(),
-            Node::Stmt(Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(1, 64)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            }),
+            Node::Stmt(Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(1, 64)),
+                width: 8,
+                signed: false,
+            })),
         ];
         inline_return_tails(&mut nodes);
         let code = crate::render::render(&lower::lower(&ir, &nodes), &[], &Default::default(), &[]);
@@ -399,40 +338,26 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         source.push_str(&code);
         ir.name = Some(format!("unwind_cleanup_{index}"));
         let call = |target, args| {
-            Node::Stmt(Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(target),
-                through: None,
-                convention: ir.convention,
-                args: Some(args),
-                floats_named: true,
-                outputs: Vec::new(),
-                clobbers: Some(Default::default()),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            Node::Stmt(Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(target),
+                    args: Some(args),
+                    floats_named: true,
+                    clobbers: Some(Default::default()),
+                    ..Call::new(vlk_types::types::CallKind::Invoke, ir.convention)
+                }),
             })
         };
         let mut unwind = vec![
-            guard(
-                vec![Node::Stmt(Stmt::Br {
-                    target: Some(10),
-                    at: None,
-                })],
-                Vec::new(),
-            ),
+            guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new()),
             Node::Label(20),
             call(0x1000, vec![Expr::reg(1, 64), Expr::Const(2)]),
             call(0x2000, vec![Expr::reg(1, 64)]),
-            Node::Stmt(Stmt::Trap { at: None }),
+            Node::Stmt(Stmt::trap()),
             Node::Label(10),
             call(0x1000, vec![Expr::reg(1, 64), Expr::Const(1)]),
-            Node::Stmt(Stmt::Br {
-                target: Some(20),
-                at: None,
-            }),
+            Node::Stmt(Stmt::branch(20)),
         ];
         inline_return_tails(&mut unwind);
         let symbols = crate::render::Symbols {
@@ -459,29 +384,17 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         source.push_str(&code);
         ir.name = Some(format!("cleanup_chain_{index}"));
         let mut chain = vec![
-            guard(
-                vec![Node::Stmt(Stmt::Br {
-                    target: Some(10),
-                    at: None,
-                })],
-                Vec::new(),
-            ),
+            guard(vec![Node::Stmt(Stmt::branch(10))], Vec::new()),
             Node::Label(20),
             increment(),
-            Node::Stmt(Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(1, 64)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            }),
+            Node::Stmt(Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(1, 64)),
+                width: 8,
+                signed: false,
+            })),
             Node::Label(10),
             increment(),
-            Node::Stmt(Stmt::Br {
-                target: Some(20),
-                at: None,
-            }),
+            Node::Stmt(Stmt::branch(20)),
         ];
         inline_return_tails(&mut chain);
         let code = crate::render::render(&lower::lower(&ir, &chain), &[], &Default::default(), &[]);
@@ -489,45 +402,24 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         source.push_str(&code);
         ir.name = Some(format!("cleanup_layout_{index}"));
         let mut layout = vec![
-            guard(
-                vec![Node::Stmt(Stmt::Br {
-                    target: Some(40),
-                    at: None,
-                })],
-                Vec::new(),
-            ),
+            guard(vec![Node::Stmt(Stmt::branch(40))], Vec::new()),
             increment(),
-            Node::Stmt(Stmt::Br {
-                target: Some(60),
-                at: None,
-            }),
+            Node::Stmt(Stmt::branch(60)),
             Node::Label(20),
-            Node::Stmt(Stmt::Br {
-                target: Some(40),
-                at: None,
-            }),
+            Node::Stmt(Stmt::branch(40)),
             Node::Label(30),
-            Node::Stmt(Stmt::Br {
-                target: Some(60),
-                at: None,
-            }),
+            Node::Stmt(Stmt::branch(60)),
             Node::Label(40),
         ];
         layout.extend(std::iter::repeat_with(increment).take(8));
         layout.extend([
-            Node::Stmt(Stmt::Br {
-                target: Some(60),
-                at: None,
-            }),
+            Node::Stmt(Stmt::branch(60)),
             Node::Label(60),
-            Node::Stmt(Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(1, 64)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            }),
+            Node::Stmt(Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(1, 64)),
+                width: 8,
+                signed: false,
+            })),
         ]);
         let code =
             crate::render::render(&lower::lower(&ir, &layout), &[], &Default::default(), &[]);
@@ -544,27 +436,15 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         let mut forward = vec![
             test(
                 1,
-                vec![
-                    test(
-                        2,
-                        vec![Node::Stmt(Stmt::Br {
-                            target: Some(10),
-                            at: None,
-                        })],
-                    ),
-                    increment(),
-                ],
+                vec![test(2, vec![Node::Stmt(Stmt::branch(10))]), increment()],
             ),
             Node::Label(10),
             increment(),
-            Node::Stmt(Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(1, 64)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            }),
+            Node::Stmt(Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(1, 64)),
+                width: 8,
+                signed: false,
+            })),
         ];
         super::super::fold_forward_exits(&mut forward);
         let code =
@@ -579,24 +459,18 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
                     2,
                     vec![
                         call(0x1000, vec![Expr::reg(1, 64), Expr::Const(1)]),
-                        Node::Stmt(Stmt::Br {
-                            target: Some(40),
-                            at: None,
-                        }),
+                        Node::Stmt(Stmt::branch(40)),
                     ],
                 )],
             ),
             call(0x1000, vec![Expr::reg(1, 64), Expr::Const(2)]),
             Node::Label(40),
             call(0x1000, vec![Expr::reg(1, 64), Expr::Const(3)]),
-            Node::Stmt(Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(1, 64)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            }),
+            Node::Stmt(Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(1, 64)),
+                width: 8,
+                signed: false,
+            })),
         ];
         super::super::fold_forward_exits(&mut partial);
         let code = crate::render::render(&lower::lower(&ir, &partial), &[], &symbols, &[]);
@@ -675,14 +549,13 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
 fn nested_label_invalidates_constants_after_the_branch() {
     let variable = vlk_ir::ir::VARIABLE_BASE;
     let mut nodes = vec![
-        Node::Stmt(Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
+        Node::Stmt(Stmt::assign(
+            vlk_ir::ir::RegRef {
                 index: variable,
                 width: 64,
             },
-            value: Expr::Const(7),
-            at: None,
-        }),
+            Expr::Const(7),
+        )),
         Node::If {
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
@@ -691,33 +564,29 @@ fn nested_label_invalidates_constants_after_the_branch() {
             els: Vec::new(),
             at: None,
         },
-        Node::Stmt(Stmt::Ret {
-            value: Expr::reg(variable, 64),
-            at: None,
-        }),
+        Node::Stmt(Stmt::ret(Expr::reg(variable, 64))),
     ];
     return_known_constants(&mut nodes);
-    assert!(matches!(nodes.last(), Some(Node::Stmt(Stmt::Ret {
+    assert!(
+        matches!(nodes.last(), Some(Node::Stmt(Stmt { kind: StmtKind::Ret {
             value: Expr::Reg { index, .. },
             ..
-        })) if *index == variable));
+        }, .. })) if *index == variable)
+    );
 }
 
 #[test]
 fn conditional_jump_inlines_a_closed_return_tree() {
-    let return_node = || {
-        Node::Stmt(Stmt::Ret {
-            value: Expr::Const(1),
-            at: None,
-        })
-    };
+    let return_node = || Node::Stmt(Stmt::ret(Expr::Const(1)));
     let mut nodes = vec![
-        Node::Stmt(Stmt::Brif {
-            cond: Cond::Eq,
-            lhs: Expr::reg(0, 64),
-            rhs: Expr::Const(0),
-            target: 10,
+        Node::Stmt(Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Eq,
+                lhs: Expr::reg(0, 64),
+                rhs: Expr::Const(0),
+                target: 10,
+            },
         }),
         return_node(),
         Node::Label(10),
@@ -738,10 +607,7 @@ fn conditional_jump_inlines_a_closed_return_tree() {
 #[test]
 fn return_tree_with_an_internal_label_is_not_copied() {
     let mut nodes = vec![
-        Node::Stmt(Stmt::Br {
-            target: Some(10),
-            at: None,
-        }),
+        Node::Stmt(Stmt::branch(10)),
         Node::Label(10),
         Node::If {
             cond: Cond::Eq,
@@ -751,11 +617,14 @@ fn return_tree_with_an_internal_label_is_not_copied() {
             els: Vec::new(),
             at: None,
         },
-        Node::Stmt(Stmt::Ret {
-            value: Expr::Const(1),
-            at: None,
-        }),
+        Node::Stmt(Stmt::ret(Expr::Const(1))),
     ];
     inline_return_tails(&mut nodes);
-    assert!(matches!(nodes[0], Node::Stmt(Stmt::Br { .. })));
+    assert!(matches!(
+        nodes[0],
+        Node::Stmt(Stmt {
+            kind: StmtKind::Br { .. },
+            ..
+        })
+    ));
 }

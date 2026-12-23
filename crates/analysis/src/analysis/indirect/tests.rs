@@ -81,7 +81,7 @@ fn stored_code_addresses_use_the_target_pointer_width() {
     ] {
         let size = code.len() as u64;
         let mut program = vlk_program::program::Program::new(Image::from_code(isa, 0x80, code));
-        program.image.functions.insert(
+        program.image_mut().functions.insert(
             0x80,
             Function {
                 addr: 0x80,
@@ -101,48 +101,35 @@ fn stored_code_addresses_use_the_target_pointer_width() {
                     Expr::reg(vlk_arch::arch::stack_pointer(isa), 64),
                     Expr::Const(offset),
                 );
-                let mut stmts = vec![Stmt::Store {
-                    addr: slot.clone(),
-                    value: Expr::Const(0x80),
-                    width,
-                    at: None,
-                }];
+                let mut stmts = vec![Stmt::store(slot.clone(), Expr::Const(0x80), width)];
                 if overlap {
-                    stmts.push(Stmt::Store {
-                        addr: slot.clone(),
-                        value: Expr::reg(3, 64),
-                        width: 1,
-                        at: None,
-                    });
+                    stmts.push(Stmt::store(slot.clone(), Expr::reg(3, 64), 1));
                 }
                 stmts.push(crate::lift::call_through(
                     vlk_types::types::CallKind::Invoke,
-                    &program.image,
+                    program.image(),
                     Expr::Load {
                         addr: Box::new(slot),
                         width,
                         signed: false,
                     },
                 ));
-                stmts.push(Stmt::Ret {
-                    value: Expr::reg(0, 64),
-                    at: None,
-                });
+                stmts.push(Stmt::ret(Expr::reg(0, 64)));
                 let mut blocks = [Block { start: 0, stmts }];
                 resolve(&mut blocks, &[], &program);
                 let call = blocks[0]
                     .stmts
                     .iter()
-                    .find(|stmt| matches!(stmt, Stmt::Call { .. }))
+                    .find(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
                     .unwrap();
                 assert_eq!(
                     matches!(
-                        call,
-                        Stmt::Call {
+                        &call.kind,
+                        StmtKind::Call(Call {
                             target: Some(0x80),
                             through: None,
                             ..
-                        }
+                        })
                     ),
                     !overlap,
                     "{isa:?}: {call:?}"
@@ -225,8 +212,8 @@ fn pointer_factory_to(
     code[0x80..0x80 + target.len()].copy_from_slice(&target);
     code.extend_from_slice(&0x80u64.to_le_bytes());
     let mut program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
-    program.image.sections[0].size = 0x90;
-    program.image.sections.push(Section {
+    program.image_mut().sections[0].size = 0x90;
+    program.image_mut().sections.push(Section {
         name: ".rodata".to_owned(),
         vaddr: 0x1000,
         size: 8,
@@ -241,7 +228,7 @@ fn pointer_factory_to(
         (0x40, factory.len(), "factory"),
         (0x80, target.len(), "target"),
     ] {
-        program.image.functions.insert(
+        program.image_mut().functions.insert(
             addr,
             Function {
                 addr,
@@ -291,7 +278,7 @@ fn constant_factory(isa: Isa, value: u32) -> Vec<u8> {
 fn overflowing_vtable_symbols_are_ignored() {
     let (mut program, _) = pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
     program
-        .image
+        .image_mut()
         .data_symbols
         .insert(u64::MAX - 7, "_ZTV5Shape".into());
     assert!(vtables(&program).is_empty());
@@ -301,19 +288,21 @@ fn overflowing_vtable_symbols_are_ignored() {
 fn a_resolved_tail_call_stays_a_tail_call() {
     let (program, mut blocks) =
         pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
-    let Some(Stmt::Call { kind, .. }) =
-        blocks
-            .iter_mut()
-            .flat_map(|block| &mut block.stmts)
-            .find(|stmt| {
-                matches!(
-                    stmt,
-                    Stmt::Call {
-                        through: Some(_),
-                        ..
-                    }
-                )
-            })
+    let Some(Stmt {
+        kind: StmtKind::Call(Call { kind, .. }),
+        ..
+    }) = blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.stmts)
+        .find(|stmt| {
+            matches!(
+                &stmt.kind,
+                StmtKind::Call(Call {
+                    through: Some(_),
+                    ..
+                })
+            )
+        })
     else {
         panic!("an indirect call");
     };
@@ -322,12 +311,12 @@ fn a_resolved_tail_call_stays_a_tail_call() {
     let resolved = blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .find_map(|stmt| match stmt {
-            Stmt::Call {
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call {
                 kind,
                 target: Some(0x80),
                 ..
-            } => Some(*kind),
+            }) => Some(*kind),
             _ => None,
         });
     assert_eq!(resolved, Some(vlk_types::types::CallKind::Tail));
@@ -344,11 +333,11 @@ fn returned_pointer_factories_resolve_their_exact_callee() {
                 .flat_map(|block| &block.stmts)
                 .find(|stmt| {
                     matches!(
-                        stmt,
-                        Stmt::Call {
+                        &stmt.kind,
+                        StmtKind::Call(Call {
                             target: Some(0x40),
                             ..
-                        }
+                        })
                     )
                 })
                 .map(|stmt| format!("{stmt:?}"))
@@ -357,15 +346,15 @@ fn returned_pointer_factories_resolve_their_exact_callee() {
             let calls: Vec<_> = blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .filter(|stmt| matches!(stmt, Stmt::Call { .. }))
+                .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
                 .collect();
             assert_eq!(calls.len(), 2);
             assert_eq!(format!("{:?}", calls[0]), factory_before);
-            let Stmt::Call {
+            let StmtKind::Call(Call {
                 target: Some(0x80),
                 via: Some(via),
                 ..
-            } = calls[1]
+            }) = &calls[1].kind
             else {
                 panic!("{isa:?}: {calls:?}");
             };
@@ -382,17 +371,16 @@ fn returned_pointer_factories_resolve_their_exact_callee() {
 fn go_function_value_factories_keep_the_existing_table_provenance() {
     let (mut program, _) =
         pointer_factory(Isa::X86_64, true, constant_factory(Isa::X86_64, 0x1000));
-    program.image.go = true;
-    for function in program.image.functions.values_mut() {
+    program.image_mut().go = true;
+    for function in program.image_mut().functions.values_mut() {
         function
             .sources
             .push(vlk_loader::loader::NameSource::Pclntab);
     }
-    program.lifts = Default::default();
     let blocks = crate::lift::lift_shared(
         &program,
         0,
-        program.image.functions[&0].size.unwrap(),
+        program.image().functions[&0].size.unwrap(),
         &|_| Default::default(),
     )
     .expect("Go caller lifts");
@@ -401,15 +389,15 @@ fn go_function_value_factories_keep_the_existing_table_provenance() {
     let calls: Vec<_> = blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter(|stmt| matches!(stmt, Stmt::Call { .. }))
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .collect();
     assert_eq!(calls.len(), 2);
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         target: Some(0x80),
         convention: Convention::GoAmd64,
         via: Some(via),
         ..
-    } = calls[1]
+    }) = &calls[1].kind
     else {
         panic!("{calls:?}");
     };
@@ -431,7 +419,7 @@ fn a_factory_returns_a_constant_only_where_every_path_agrees_on_immutable_data()
     absolute.extend_from_slice(&0x1000u64.to_le_bytes());
     absolute.push(0xc3);
     fn factory(program: &mut vlk_program::program::Program) -> &mut Function {
-        program.image.functions.get_mut(&0x40).unwrap()
+        program.image_mut().functions.get_mut(&0x40).unwrap()
     }
     let keep: Tweak = |_| {};
     type Row = (&'static str, bool, Vec<u8>, Tweak, Option<u64>);
@@ -516,21 +504,21 @@ fn a_factory_returns_a_constant_only_where_every_path_agrees_on_immutable_data()
             "a writable word is loaded",
             false,
             absolute.clone(),
-            |program| program.image.sections[1].read_only = false,
+            |program| program.image_mut().sections[1].read_only = false,
             None,
         ),
         (
             "a word past its section is loaded",
             false,
             absolute,
-            |program| program.image.sections[1].size = 7,
+            |program| program.image_mut().sections[1].size = 7,
             None,
         ),
         (
             "the table the returned address is in is writable",
             true,
             constant(0x1000),
-            |program| program.image.sections[1].read_only = false,
+            |program| program.image_mut().sections[1].read_only = false,
             None,
         ),
         (
@@ -577,12 +565,12 @@ fn a_factory_returns_a_constant_only_where_every_path_agrees_on_immutable_data()
         resolve(&mut caller, &[], &program);
         let resolved = caller.iter().flat_map(|block| &block.stmts).any(|stmt| {
             matches!(
-                stmt,
-                Stmt::Call {
+                &stmt.kind,
+                StmtKind::Call(Call {
                     target: Some(0x80),
                     through: None,
                     ..
-                }
+                })
             )
         });
         assert_eq!(resolved, expected.is_some(), "{name}");
@@ -595,24 +583,22 @@ fn a_factory_returns_a_constant_only_where_every_path_agrees_on_immutable_data()
 fn constant_return_cfg_checks_every_exit_and_return() {
     use vlk_ir::ir::Cond;
     let (program, _) = pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
-    let assign = Stmt::Assign {
-        dest: RegRef {
+    let assign = Stmt::assign(
+        RegRef {
             index: 0,
             width: 64,
         },
-        value: Expr::Const(0x80),
+        Expr::Const(0x80),
+    );
+    let ret = Stmt::ret(Expr::reg(0, 64));
+    let branch = Stmt {
         at: None,
-    };
-    let ret = Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    };
-    let branch = Stmt::Brif {
-        cond: Cond::Ne,
-        lhs: Expr::reg(7, 64),
-        rhs: Expr::Const(0),
-        target: 0x48,
-        at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            lhs: Expr::reg(7, 64),
+            rhs: Expr::Const(0),
+            target: 0x48,
+        },
     };
     let valid = vec![
         Block {
@@ -630,55 +616,46 @@ fn constant_return_cfg_checks_every_exit_and_return() {
     ];
     assert_eq!(returned_from(&program, 0x40, 0x50, 0, &valid), Some(0x80));
     for last in [
-        Stmt::Br {
-            target: None,
+        Stmt::branch(0x40),
+        Stmt::branch(0x46),
+        Stmt::branch(0x80),
+        Stmt::jump(Expr::reg(7, 64)),
+        Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Ne,
+                lhs: Expr::reg(7, 64),
+                rhs: Expr::Const(0),
+                target: 0x46,
+            },
         },
-        Stmt::Br {
-            target: Some(0x40),
+        Stmt::branch_on_flags(Cond::Ne, 0x46),
+        Stmt {
             at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(7, 64),
+                cases: vec![(0, 0x44)],
+                default: None,
+                open: false,
+            },
         },
-        Stmt::Br {
-            target: Some(0x46),
+        Stmt {
             at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(7, 64),
+                cases: vec![(0, 0x46)],
+                default: Some(0x48),
+                open: false,
+            },
         },
-        Stmt::Br {
-            target: Some(0x80),
+        Stmt {
             at: None,
-        },
-        Stmt::BrIndirect {
-            target: Expr::reg(7, 64),
-            at: None,
-        },
-        Stmt::Brif {
-            cond: Cond::Ne,
-            lhs: Expr::reg(7, 64),
-            rhs: Expr::Const(0),
-            target: 0x46,
-            at: None,
-        },
-        Stmt::BrifFlags {
-            cond: Cond::Ne,
-            target: 0x46,
-            at: None,
-        },
-        Stmt::Switch {
-            index: Expr::reg(7, 64),
-            cases: vec![(0, 0x44)],
-            default: None,
-            at: None,
-        },
-        Stmt::Switch {
-            index: Expr::reg(7, 64),
-            cases: vec![(0, 0x46)],
-            default: Some(0x48),
-            at: None,
-        },
-        Stmt::Switch {
-            index: Expr::reg(7, 64),
-            cases: vec![(0, 0x44)],
-            default: Some(0x46),
-            at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(7, 64),
+                cases: vec![(0, 0x44)],
+                default: Some(0x46),
+                open: false,
+            },
         },
     ] {
         let mut blocks = valid.clone();
@@ -690,19 +667,18 @@ fn constant_return_cfg_checks_every_exit_and_return() {
         );
     }
     let mut trap = valid.clone();
-    trap[2].stmts = vec![Stmt::Trap { at: None }];
+    trap[2].stmts = vec![Stmt::trap()];
     assert_eq!(returned_from(&program, 0x40, 0x50, 0, &trap), Some(0x80));
     let mut conflict = valid.clone();
     conflict[2].stmts.insert(
         0,
-        Stmt::Assign {
-            dest: RegRef {
+        Stmt::assign(
+            RegRef {
                 index: 0,
                 width: 64,
             },
-            value: Expr::Const(0x1000),
-            at: None,
-        },
+            Expr::Const(0x1000),
+        ),
     );
     assert_eq!(returned_from(&program, 0x40, 0x50, 0, &conflict), None);
     let mut unreached = valid;
@@ -713,7 +689,7 @@ fn constant_return_cfg_checks_every_exit_and_return() {
     assert_eq!(returned_from(&program, 0x40, 0x50, 0, &unreached), None);
     for stmts in [
         vec![assign],
-        vec![Stmt::Trap { at: None }],
+        vec![Stmt::trap()],
         vec![],
         vec![ret.clone(), ret],
     ] {
@@ -735,42 +711,38 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
         returns: Some(Default::default()),
     };
     let changed = Some([0, 2].into_iter().collect());
-    let mut call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x40),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(vec![Expr::reg(7, 64)]),
-        floats_named: true,
-        outputs: vec![
-            CallOutput {
-                register: 2,
-                dest: RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-            },
-            CallOutput {
-                register: 0,
-                dest: RegRef {
-                    index: 3,
-                    width: 64,
-                },
-            },
-            CallOutput {
-                register: 3,
-                dest: RegRef {
-                    index: 0,
-                    width: 64,
-                },
-            },
-        ],
-        clobbers: changed,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let mut call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x40),
+            args: Some(vec![Expr::reg(7, 64)]),
+            floats_named: true,
+            outputs: vec![
+                CallOutput {
+                    register: 2,
+                    dest: RegRef {
+                        index: VARIABLE_BASE,
+                        width: 64,
+                    },
+                },
+                CallOutput {
+                    register: 0,
+                    dest: RegRef {
+                        index: 3,
+                        width: 64,
+                    },
+                },
+                CallOutput {
+                    register: 3,
+                    dest: RegRef {
+                        index: 0,
+                        width: 64,
+                    },
+                },
+            ],
+            clobbers: changed,
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     };
     for _ in 0..2 {
         let mut state = State::entry();
@@ -782,7 +754,7 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
             state.reg(VARIABLE_BASE),
             Value::Sym(Base::Def(0, 0, u32::MAX - 2), 0)
         );
-        let Stmt::Call { outputs, .. } = &mut call else {
+        let StmtKind::Call(Call { outputs, .. }) = &mut call.kind else {
             unreachable!()
         };
         outputs.reverse();
@@ -797,9 +769,9 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
     let mut state = State::entry();
     tracker.step(&mut state, &call, (0, 0));
     assert_eq!(state.reg(VARIABLE_BASE + 1), Value::Unknown);
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         outputs, clobbers, ..
-    } = &mut call
+    }) = &mut call.kind
     else {
         unreachable!()
     };
@@ -813,11 +785,11 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
     state.regs.insert(0, Value::Const(0x3456, None));
     tracker.step(&mut state, &call, (0, 1));
     assert_eq!(state.reg(VARIABLE_BASE + 1), Value::Const(0x3456, None));
-    let Stmt::Call {
+    let StmtKind::Call(Call {
         convention,
         clobbers,
         ..
-    } = &mut call
+    }) = &mut call.kind
     else {
         unreachable!()
     };
@@ -842,7 +814,7 @@ fn returned_pointer_facts_do_not_cross_register_clobbers() {
     };
     let factory = crate::lift::call(
         vlk_types::types::CallKind::Invoke,
-        &program.image,
+        &program,
         &|_| Default::default(),
         Some(0x40),
         0,
@@ -861,32 +833,30 @@ fn returned_pointer_facts_do_not_cross_register_clobbers() {
     let mut assigned = state.clone();
     tracker.step(
         &mut assigned,
-        &Stmt::Assign {
-            dest: RegRef {
+        &Stmt::assign(
+            RegRef {
                 index: 0,
                 width: 64,
             },
-            value: Expr::reg(7, 64),
-            at: None,
-        },
+            Expr::reg(7, 64),
+        ),
         (0, 1),
     );
     assert!(decide(&tracker, &assigned, &load(0), (0, 2), None).is_none());
     tracker.step(
         &mut state,
-        &Stmt::Assign {
-            dest: RegRef {
+        &Stmt::assign(
+            RegRef {
                 index: 3,
                 width: 64,
             },
-            value: Expr::reg(0, 64),
-            at: None,
-        },
+            Expr::reg(0, 64),
+        ),
         (0, 1),
     );
     let unknown = crate::lift::call(
         vlk_types::types::CallKind::Invoke,
-        &program.image,
+        &program,
         &|_| Default::default(),
         None,
         0,
@@ -905,56 +875,45 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
     let (program, _) = pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
     let factory = crate::lift::call(
         vlk_types::types::CallKind::Invoke,
-        &program.image,
+        &program,
         &|_| Default::default(),
         Some(0x40),
         0,
     );
     let indirect = crate::lift::call_through(
         vlk_types::types::CallKind::Invoke,
-        &program.image,
+        program.image(),
         Expr::reg(0, 64),
     );
-    let ret = Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    };
+    let ret = Stmt::ret(Expr::reg(0, 64));
     let blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 16,
+            stmts: vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Ne,
+                    lhs: Expr::reg(7, 64),
+                    rhs: Expr::Const(0),
+                    target: 16,
+                },
             }],
         },
         Block {
             start: 8,
-            stmts: vec![
-                factory.clone(),
-                Stmt::Br {
-                    target: Some(24),
-                    at: None,
-                },
-            ],
+            stmts: vec![factory.clone(), Stmt::branch(24)],
         },
         Block {
             start: 16,
             stmts: vec![
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: 0,
                         width: 64,
                     },
-                    value: Expr::Const(0x1234),
-                    at: None,
-                },
-                Stmt::BrIndirect {
-                    target: Expr::reg(6, 64),
-                    at: None,
-                },
+                    Expr::Const(0x1234),
+                ),
+                Stmt::jump(Expr::reg(6, 64)),
             ],
         },
         Block {
@@ -963,30 +922,25 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
         },
     ];
     for exit in [
-        Stmt::BrIndirect {
-            target: Expr::reg(6, 64),
+        Stmt::jump(Expr::reg(6, 64)),
+        Stmt::branch(0x80),
+        Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: Cond::Ne,
+                lhs: Expr::reg(7, 64),
+                rhs: Expr::Const(0),
+                target: 0x80,
+            },
         },
-        Stmt::Br {
-            target: None,
+        Stmt {
             at: None,
-        },
-        Stmt::Br {
-            target: Some(0x80),
-            at: None,
-        },
-        Stmt::Brif {
-            cond: Cond::Ne,
-            lhs: Expr::reg(7, 64),
-            rhs: Expr::Const(0),
-            target: 0x80,
-            at: None,
-        },
-        Stmt::Switch {
-            index: Expr::reg(7, 64),
-            cases: vec![(0, 24)],
-            default: None,
-            at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(7, 64),
+                cases: vec![(0, 24)],
+                default: None,
+                open: false,
+            },
         },
     ] {
         let mut caller = blocks.clone();
@@ -994,49 +948,42 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
         assert!(!closed_normal_flow(&caller, Edges::Any));
         resolve(&mut caller, &[], &program);
         assert!(matches!(
-            caller[3].stmts[0],
-            Stmt::Call {
+            &caller[3].stmts[0].kind,
+            StmtKind::Call(Call {
                 target: None,
                 through: Some(_),
                 ..
-            }
+            })
         ));
     }
     let mut known_join = blocks;
-    known_join[2].stmts[1] = Stmt::Br {
-        target: Some(24),
-        at: None,
-    };
+    known_join[2].stmts[1] = Stmt::branch(24);
     assert!(closed_normal_flow(&known_join, Edges::Any));
     resolve(&mut known_join, &[], &program);
     assert!(matches!(
-        known_join[3].stmts[0],
-        Stmt::Call {
+        &known_join[3].stmts[0].kind,
+        StmtKind::Call(Call {
             target: None,
             through: Some(_),
             ..
-        }
+        })
     ));
 
     let mut looped = vec![
         Block {
             start: 0,
-            stmts: vec![
-                factory,
-                Stmt::Br {
-                    target: Some(8),
-                    at: None,
-                },
-            ],
+            stmts: vec![factory, Stmt::branch(8)],
         },
         Block {
             start: 8,
-            stmts: vec![Stmt::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(7, 64),
-                rhs: Expr::Const(0),
-                target: 8,
+            stmts: vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Ne,
+                    lhs: Expr::reg(7, 64),
+                    rhs: Expr::Const(0),
+                    target: 8,
+                },
             }],
         },
         Block {
@@ -1047,49 +994,42 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
     assert!(closed_normal_flow(&looped, Edges::Any));
     resolve(&mut looped, &[], &program);
     assert!(matches!(
-        looped[2].stmts[0],
-        Stmt::Call {
+        &looped[2].stmts[0].kind,
+        StmtKind::Call(Call {
             target: Some(0x80),
             ..
-        }
+        })
     ));
     let mut missing_return = looped.clone();
     missing_return[2].stmts.pop();
     assert!(!closed_normal_flow(&missing_return, Edges::Any));
     let mut early_terminator = looped;
-    early_terminator[1].stmts.push(Stmt::Assign {
-        dest: RegRef {
+    early_terminator[1].stmts.push(Stmt::assign(
+        RegRef {
             index: 0,
             width: 64,
         },
-        value: Expr::Const(0x80),
-        at: None,
-    });
+        Expr::Const(0x80),
+    ));
     assert!(!closed_normal_flow(&early_terminator, Edges::Any));
 }
 
 #[test]
 fn returned_pointer_facts_do_not_flow_through_exception_edges() {
     let (program, _) = pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
-    let ret = Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    };
+    let ret = Stmt::ret(Expr::reg(0, 64));
     let mut blocks = vec![
         Block {
             start: 0,
             stmts: vec![
                 crate::lift::call(
                     vlk_types::types::CallKind::Invoke,
-                    &program.image,
+                    &program,
                     &|_| Default::default(),
                     Some(0x40),
                     0,
                 ),
-                Stmt::Br {
-                    target: Some(16),
-                    at: None,
-                },
+                Stmt::branch(16),
             ],
         },
         Block {
@@ -1097,7 +1037,7 @@ fn returned_pointer_facts_do_not_flow_through_exception_edges() {
             stmts: vec![
                 crate::lift::call_through(
                     vlk_types::types::CallKind::Invoke,
-                    &program.image,
+                    program.image(),
                     Expr::reg(0, 64),
                 ),
                 ret.clone(),
@@ -1112,25 +1052,25 @@ fn returned_pointer_facts_do_not_flow_through_exception_edges() {
     assert!(closed_normal_flow(&blocks, Edges::Any));
     resolve(&mut blocks, &pads, &program);
     assert!(matches!(
-        blocks[1].stmts[0],
-        Stmt::Call {
+        &blocks[1].stmts[0].kind,
+        StmtKind::Call(Call {
             target: None,
             through: Some(_),
             ..
-        }
+        })
     ));
     blocks[1].stmts[0] = crate::lift::call_through(
         vlk_types::types::CallKind::Invoke,
-        &program.image,
+        program.image(),
         Expr::Const(0x80),
     );
     resolve(&mut blocks, &pads, &program);
     assert!(matches!(
-        blocks[1].stmts[0],
-        Stmt::Call {
+        &blocks[1].stmts[0].kind,
+        StmtKind::Call(Call {
             target: Some(0x80),
             ..
-        }
+        })
     ));
 }
 
@@ -1145,24 +1085,20 @@ fn indirect_tracking_uses_output_provenance_and_preserved_snapshots() {
         returns: None,
     };
     let changed = Some([2].into_iter().collect());
-    let mut call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(Vec::new()),
-        floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            changed,
-        ),
-        clobbers: changed,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let mut call = Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                changed,
+            ),
+            clobbers: changed,
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
     };
     call.call_outputs_mut()[0].dest.index = VARIABLE_BASE;
     let mut state = State::entry();
@@ -1176,7 +1112,7 @@ fn indirect_tracking_uses_output_provenance_and_preserved_snapshots() {
         Value::Sym(Base::Def(0, 3, u32::MAX - 2), 0)
     );
 
-    let Stmt::Call { outputs, .. } = &mut call else {
+    let StmtKind::Call(Call { outputs, .. }) = &mut call.kind else {
         unreachable!()
     };
     *outputs = vec![
@@ -1215,25 +1151,31 @@ fn code_after_a_resolved_call_that_does_not_return_is_dropped() {
         .find(|block| {
             block.stmts.iter().any(|stmt| {
                 matches!(
-                    stmt,
-                    Stmt::Call {
+                    &stmt.kind,
+                    StmtKind::Call(Call {
                         target: Some(0x80),
                         ..
-                    }
+                    })
                 )
             })
         })
         .expect("the resolved call");
-    assert!(matches!(block.stmts.last(), Some(Stmt::Trap { .. })));
+    assert!(matches!(
+        block.stmts.last(),
+        Some(Stmt {
+            kind: StmtKind::Trap,
+            ..
+        })
+    ));
     let [.., call, _] = block.stmts.as_slice() else {
         panic!("a call and a trap");
     };
     assert!(matches!(
-        call,
-        Stmt::Call {
+        &call.kind,
+        StmtKind::Call(Call {
             target: Some(0x80),
             ..
-        }
+        })
     ));
     let (program, mut blocks) =
         pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
@@ -1242,13 +1184,13 @@ fn code_after_a_resolved_call_that_does_not_return_is_dropped() {
         blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Ret { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Ret { .. }))
     );
     assert!(
         !blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Trap { .. }))
+            .any(|stmt| matches!(&stmt.kind, StmtKind::Trap))
     );
 }
 
@@ -1260,43 +1202,30 @@ fn every_call_block_of_a_protected_range_flows_into_its_landing_pad() {
     let call = || {
         crate::lift::call(
             vlk_types::types::CallKind::Invoke,
-            &program.image,
+            &program,
             &|_| Default::default(),
             Some(0x40),
             0,
         )
     };
-    let ret = Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    };
+    let ret = Stmt::ret(Expr::reg(0, 64));
     let mut blocks = vec![
         Block {
             start: 0,
-            stmts: vec![
-                call(),
-                Stmt::Br {
-                    target: Some(8),
-                    at: None,
-                },
-            ],
+            stmts: vec![call(), Stmt::branch(8)],
         },
         Block {
             start: 8,
             stmts: vec![
-                Stmt::Assign {
-                    dest: RegRef {
+                Stmt::assign(
+                    RegRef {
                         index: 3,
                         width: 64,
                     },
-                    value: Expr::Const(0x80),
-                    at: None,
-                },
+                    Expr::Const(0x80),
+                ),
                 call(),
-                Stmt::Br {
-                    target: Some(24),
-                    at: None,
-                },
+                Stmt::branch(24),
             ],
         },
         Block {
@@ -1304,7 +1233,7 @@ fn every_call_block_of_a_protected_range_flows_into_its_landing_pad() {
             stmts: vec![
                 crate::lift::call_through(
                     vlk_types::types::CallKind::Invoke,
-                    &program.image,
+                    program.image(),
                     Expr::reg(3, 64),
                 ),
                 ret.clone(),
@@ -1319,12 +1248,12 @@ fn every_call_block_of_a_protected_range_flows_into_its_landing_pad() {
     resolve(&mut blocks, &pads, &program);
     assert!(
         matches!(
-            blocks[2].stmts[0],
-            Stmt::Call {
+            &blocks[2].stmts[0].kind,
+            StmtKind::Call(Call {
                 target: None,
                 through: Some(_),
                 ..
-            }
+            })
         ),
         "{:?}",
         blocks[2].stmts[0]
@@ -1340,8 +1269,8 @@ fn table_slots_are_pointer_sized_words_on_32_bit_targets() {
         code.extend_from_slice(&word.to_le_bytes());
     }
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::I386, 0, code));
-    program.image.sections[0].size = 0x40;
-    program.image.sections.push(Section {
+    program.image_mut().sections[0].size = 0x40;
+    program.image_mut().sections.push(Section {
         name: ".rodata".to_owned(),
         vaddr: 0x1000,
         size: 0x20,
@@ -1352,7 +1281,7 @@ fn table_slots_are_pointer_sized_words_on_32_bit_targets() {
         read_only: true,
     });
     for addr in [0x10, 0x20] {
-        program.image.functions.insert(
+        program.image_mut().functions.insert(
             addr,
             Function {
                 addr,
@@ -1366,7 +1295,7 @@ fn table_slots_are_pointer_sized_words_on_32_bit_targets() {
         );
     }
     program
-        .image
+        .image_mut()
         .data_symbols
         .insert(0x1000, "_ZTV5Shape".into());
     assert!(vtables(&program).contains(&0x1008));
@@ -1377,7 +1306,7 @@ fn table_slots_are_pointer_sized_words_on_32_bit_targets() {
     assert_eq!((method.table, method.slot), (Table::TraitObject, 0));
     // In an image with Go code, only Go code calls through a function
     // value; C linked in calls through a plain pointer.
-    program.image.go = true;
+    program.image_mut().go = true;
     assert_eq!(
         via(&program, Some((0x1010, 0)), true).table,
         Table::FuncValue
@@ -1399,8 +1328,8 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
         code.extend_from_slice(&word.to_le_bytes());
     }
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
-    program.image.sections[0].size = 0x40;
-    program.image.sections.push(Section {
+    program.image_mut().sections[0].size = 0x40;
+    program.image_mut().sections.push(Section {
         name: ".rodata".to_owned(),
         vaddr: 0x1000,
         size: 0x30,
@@ -1411,6 +1340,7 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
         read_only: true,
     });
     program
+        .facts()
         .addressed
         .set([0x1010, 0x1028].into_iter().collect())
         .expect("nothing has asked yet");
@@ -1423,8 +1353,11 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
         library: None,
         sources: Vec::new(),
     };
-    program.image.functions.insert(0, function(0, 6));
-    program.image.functions.insert(0x20, function(0x20, 1));
+    program.image_mut().functions.insert(0, function(0, 6));
+    program
+        .image_mut()
+        .functions
+        .insert(0x20, function(0x20, 1));
     let candidates = |program: &vlk_program::program::Program| {
         let blocks = crate::lift::lift_shared(program, 0, 6, &|_| Default::default())
             .expect("the caller lifts");
@@ -1433,15 +1366,18 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
         blocks
             .into_iter()
             .flat_map(|block| block.stmts)
-            .find_map(|stmt| match stmt {
-                Stmt::Call { via: Some(via), .. } => Some(via.candidates),
+            .find_map(|stmt| match stmt.kind {
+                StmtKind::Call(Call { via: Some(via), .. }) => Some(via.candidates),
                 _ => None,
             })
             .expect("a virtual call")
     };
     assert_eq!(candidates(&program), [0x20]);
-    program.image.functions.insert(0x30, function(0x30, 1));
+    program
+        .image_mut()
+        .functions
+        .insert(0x30, function(0x30, 1));
     assert_eq!(candidates(&program), [0x20, 0x30]);
-    program.image.functions.remove(&0x30);
+    program.image_mut().functions.remove(&0x30);
     assert_eq!(candidates(&program), [0x20]);
 }

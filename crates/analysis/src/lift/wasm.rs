@@ -9,7 +9,8 @@ pub mod text;
 
 use vlk_arch::arch::wasm::{LOCAL0, SP};
 use vlk_ir::ir::{
-    BinOp, Block, CallOutput, Cond, Expr, Limit, Operation, RegRef, Rounding, Stmt, Unrepresentable,
+    BinOp, Block, Call, CallOutput, Cond, Expr, Limit, Operation, RegRef, Rounding, Stmt, StmtKind,
+    Unrepresentable,
 };
 use vlk_loader::loader::wasm::{FuncType, Module, ValType};
 use vlk_types::types::{CType, CallKind, Convention, Precision, Registers};
@@ -26,7 +27,7 @@ pub(super) struct Lifter<'a> {
 
 /// A call made as `ty` says: its arguments in the transfer registers, its
 /// results taken from them. A callee whose summary knows what it changes
-/// changes only that.
+/// changes only that; no code reads another transfer register after it.
 pub(crate) fn call(
     kind: CallKind,
     target: Option<u64>,
@@ -34,6 +35,7 @@ pub(crate) fn call(
     ty: &FuncType,
     clobbers: Option<Registers>,
 ) -> Stmt {
+    let transferred = ty.params.len().max(ty.results.len()) as u16;
     let args = ty
         .params
         .iter()
@@ -52,20 +54,17 @@ pub(crate) fn call(
             },
         })
         .collect();
-    Stmt::Call {
-        kind,
-        target,
-        through,
-        convention: Convention::Wasm,
-        args: Some(args),
-        floats_named: true,
-        outputs,
-        clobbers,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target,
+            through,
+            args: Some(args),
+            floats_named: true,
+            outputs,
+            clobbers: clobbers.or_else(|| Some((0..transferred).collect())),
+            ..Call::new(kind, Convention::Wasm)
+        }),
     }
 }
 
@@ -226,11 +225,9 @@ impl<'a> Lifter<'a> {
     }
 
     fn assign(&mut self, index: u16, width: u8, value: Expr) {
-        self.out.stmts.push(Stmt::Assign {
-            dest: RegRef { index, width },
-            value,
-            at: None,
-        });
+        self.out
+            .stmts
+            .push(Stmt::assign(RegRef { index, width }, value));
     }
 
     fn set(&mut self, height: u32, width: u8, value: Expr) {
@@ -240,13 +237,14 @@ impl<'a> Lifter<'a> {
     fn moves(&self, moves: &[(u32, u32, u8)]) -> Vec<Stmt> {
         moves
             .iter()
-            .map(|(from, to, width)| Stmt::Assign {
-                dest: RegRef {
-                    index: self.slot(*to),
-                    width: *width,
-                },
-                value: self.read(*from, *width),
-                at: None,
+            .map(|(from, to, width)| {
+                Stmt::assign(
+                    RegRef {
+                        index: self.slot(*to),
+                        width: *width,
+                    },
+                    self.read(*from, *width),
+                )
             })
             .collect()
     }
@@ -273,19 +271,17 @@ impl<'a> Lifter<'a> {
             .results
             .iter()
             .enumerate()
-            .map(|(position, ty)| Stmt::Assign {
-                dest: RegRef {
-                    index: position as u16,
-                    width: ty.bits(),
-                },
-                value: self.read(below + position as u32, ty.bits()),
-                at: None,
+            .map(|(position, ty)| {
+                Stmt::assign(
+                    RegRef {
+                        index: position as u16,
+                        width: ty.bits(),
+                    },
+                    self.read(below + position as u32, ty.bits()),
+                )
             })
             .collect();
-        stmts.push(Stmt::Ret {
-            value: self.returned(),
-            at: None,
-        });
+        stmts.push(Stmt::ret(self.returned()));
         stmts
     }
 
@@ -296,10 +292,7 @@ impl<'a> Lifter<'a> {
             return self.return_from(height);
         }
         let mut stmts = self.moves(&target.moves);
-        stmts.push(Stmt::Br {
-            target: Some(target.address),
-            at: None,
-        });
+        stmts.push(Stmt::branch(target.address));
         stmts
     }
 
@@ -331,10 +324,13 @@ impl<'a> Lifter<'a> {
     }
 
     fn unsupported(&mut self, op: &Op, writes: Vec<u16>) {
-        self.out.stmts.push(Stmt::Unsupported {
+        self.out.stmts.push(Stmt {
             at: None,
-            text: text::text(op),
-            writes: Some(writes),
+            kind: StmtKind::Unsupported {
+                wants_flags: false,
+                text: text::text(op),
+                writes: Some(writes),
+            },
         });
     }
 
@@ -364,17 +360,19 @@ impl<'a> Lifter<'a> {
                 false
             }
             Op::Unreachable => {
-                self.out.stmts.push(Stmt::Trap { at: None });
+                self.out.stmts.push(Stmt::trap());
                 true
             }
             Op::Nop | Op::Block(_) | Op::Loop(_) | Op::Drop => false,
             Op::If(_) => {
-                self.out.stmts.push(Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: self.read(h - 1, 32),
-                    rhs: Expr::constant(0),
-                    target: instruction.targets[0].address,
+                self.out.stmts.push(Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Eq,
+                        lhs: self.read(h - 1, 32),
+                        rhs: Expr::constant(0),
+                        target: instruction.targets[0].address,
+                    },
                 });
                 true
             }
@@ -395,26 +393,27 @@ impl<'a> Lifter<'a> {
                 let target = &instruction.targets[0];
                 let condition = self.read(h - 1, 32);
                 if target.address != u64::MAX && target.moves.is_empty() {
-                    self.out.stmts.push(Stmt::Brif {
-                        cond: Cond::Ne,
-                        lhs: condition,
-                        rhs: Expr::constant(0),
-                        target: target.address,
+                    self.out.stmts.push(Stmt {
                         at: None,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Ne,
+                            lhs: condition,
+                            rhs: Expr::constant(0),
+                            target: target.address,
+                        },
                     });
                 } else {
                     // The values move only where the branch is taken.
-                    self.out.stmts.push(Stmt::Brif {
-                        cond: Cond::Eq,
-                        lhs: condition,
-                        rhs: Expr::constant(0),
-                        target: instruction.next,
+                    self.out.stmts.push(Stmt {
                         at: None,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: condition,
+                            rhs: Expr::constant(0),
+                            target: instruction.next,
+                        },
                     });
-                    self.out.stmts.push(Stmt::Br {
-                        target: Some(pc + 1),
-                        at: None,
-                    });
+                    self.out.stmts.push(Stmt::branch(pc + 1));
                     let stmts = self.branch(target, h - 1);
                     self.extra_block(pc + 1, stmts);
                 }
@@ -440,15 +439,18 @@ impl<'a> Lifter<'a> {
                     self.extra_block(at, stmts);
                 }
                 let default = addresses.pop();
-                self.out.stmts.push(Stmt::Switch {
-                    index: self.read(h - 1, 32),
-                    cases: addresses
-                        .into_iter()
-                        .enumerate()
-                        .map(|(case, address)| (case as i64, address))
-                        .collect(),
-                    default,
+                self.out.stmts.push(Stmt {
                     at: None,
+                    kind: StmtKind::Switch {
+                        index: self.read(h - 1, 32),
+                        cases: addresses
+                            .into_iter()
+                            .enumerate()
+                            .map(|(case, address)| (case as i64, address))
+                            .collect(),
+                        default,
+                        open: false,
+                    },
                 });
                 true
             }
@@ -477,10 +479,7 @@ impl<'a> Lifter<'a> {
                     .stmts
                     .push(call(kind, Some(*target), None, ty, None));
                 if tail {
-                    self.out.stmts.push(Stmt::Ret {
-                        value: self.returned(),
-                        at: None,
-                    });
+                    self.out.stmts.push(Stmt::ret(self.returned()));
                     return true;
                 }
                 self.receive(ty, below);
@@ -512,10 +511,7 @@ impl<'a> Lifter<'a> {
                     .stmts
                     .push(call(kind, None, Some(through), ty, None));
                 if tail {
-                    self.out.stmts.push(Stmt::Ret {
-                        value: self.returned(),
-                        at: None,
-                    });
+                    self.out.stmts.push(Stmt::ret(self.returned()));
                     return true;
                 }
                 self.receive(ty, below);
@@ -549,12 +545,11 @@ impl<'a> Lifter<'a> {
                 if self.module.stack_pointer == Some(*global) {
                     self.assign(SP, width, value);
                 } else {
-                    self.out.stmts.push(Stmt::Store {
-                        addr: Expr::constant(Module::global_address(*global)),
+                    self.out.stmts.push(Stmt::store(
+                        Expr::constant(Module::global_address(*global)),
                         value,
-                        width: width / 8,
-                        at: None,
-                    });
+                        width / 8,
+                    ));
                 }
                 false
             }
@@ -583,12 +578,11 @@ impl<'a> Lifter<'a> {
                     0x37 | 0x39 => 8,
                     _ => 4,
                 };
-                self.out.stmts.push(Stmt::Store {
-                    addr: self.address(h - 2, memory.offset, whole),
-                    value: self.read(h - 1, decode::memory_type(*opcode).bits()),
-                    width: bytes,
-                    at: None,
-                });
+                self.out.stmts.push(Stmt::store(
+                    self.address(h - 2, memory.offset, whole),
+                    self.read(h - 1, decode::memory_type(*opcode).bits()),
+                    bytes,
+                ));
                 false
             }
             Op::MemorySize => {
@@ -655,8 +649,11 @@ impl<'a> Lifter<'a> {
             return Expr::reg(SP, width);
         }
         match self.module.globals.get(global as usize) {
-            Some(found) if !found.mutable && found.value.is_some() => {
-                Expr::constant(found.value.unwrap_or(0))
+            Some(found)
+                if !found.mutable
+                    && let Some(value) = found.value =>
+            {
+                Expr::constant(value)
             }
             _ => Expr::Load {
                 addr: Box::new(Expr::constant(Module::global_address(global))),
@@ -880,17 +877,16 @@ impl<'a> Lifter<'a> {
                     (self.slot(h - 3), self.slot(h - 2), self.slot(h - 1));
                 let byte = self.slot(h);
                 let reg = |index| Expr::reg(index, 32);
-                self.out.stmts.push(Stmt::Brif {
-                    cond: Cond::Hi,
-                    lhs: reg(destination),
-                    rhs: reg(source),
-                    target: pc + 2,
+                self.out.stmts.push(Stmt {
                     at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Hi,
+                        lhs: reg(destination),
+                        rhs: reg(source),
+                        target: pc + 2,
+                    },
                 });
-                self.out.stmts.push(Stmt::Br {
-                    target: Some(pc + 1),
-                    at: None,
-                });
+                self.out.stmts.push(Stmt::branch(pc + 1));
                 for (start, backwards) in [(pc + 1, false), (pc + 2, true)] {
                     let offset = |base: u16| {
                         if backwards {
@@ -899,54 +895,48 @@ impl<'a> Lifter<'a> {
                             reg(base)
                         }
                     };
-                    let mut stmts = vec![Stmt::Brif {
-                        cond: Cond::Eq,
-                        lhs: reg(count),
-                        rhs: Expr::constant(0),
-                        target: next,
+                    let mut stmts = vec![Stmt {
                         at: None,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: reg(count),
+                            rhs: Expr::constant(0),
+                            target: next,
+                        },
                     }];
-                    let step = |index| Stmt::Assign {
-                        dest: RegRef { index, width: 32 },
-                        value: Expr::bin(
-                            if index == count || backwards {
-                                BinOp::Sub
-                            } else {
-                                BinOp::Add
-                            },
-                            reg(index),
-                            Expr::constant(1),
-                        ),
-                        at: None,
+                    let step = |index| {
+                        Stmt::assign(
+                            RegRef { index, width: 32 },
+                            Expr::bin(
+                                if index == count || backwards {
+                                    BinOp::Sub
+                                } else {
+                                    BinOp::Add
+                                },
+                                reg(index),
+                                Expr::constant(1),
+                            ),
+                        )
                     };
                     if backwards {
                         stmts.push(step(count));
                     }
-                    stmts.push(Stmt::Assign {
-                        dest: RegRef {
+                    stmts.push(Stmt::assign(
+                        RegRef {
                             index: byte,
                             width: 32,
                         },
-                        value: Expr::Load {
+                        Expr::Load {
                             addr: Box::new(offset(source)),
                             width: 1,
                             signed: false,
                         },
-                        at: None,
-                    });
-                    stmts.push(Stmt::Store {
-                        addr: offset(destination),
-                        value: reg(byte),
-                        width: 1,
-                        at: None,
-                    });
+                    ));
+                    stmts.push(Stmt::store(offset(destination), reg(byte), 1));
                     if !backwards {
                         stmts.extend([step(destination), step(source), step(count)]);
                     }
-                    stmts.push(Stmt::Br {
-                        target: Some(start),
-                        at: None,
-                    });
+                    stmts.push(Stmt::branch(start));
                     self.extra_block(start, stmts);
                 }
                 true
@@ -956,35 +946,27 @@ impl<'a> Lifter<'a> {
                 let (destination, value, count) =
                     (self.slot(h - 3), self.slot(h - 2), self.slot(h - 1));
                 let reg = |index| Expr::reg(index, 32);
-                self.out.stmts.push(Stmt::Br {
-                    target: Some(pc + 1),
-                    at: None,
-                });
-                let step = |index, op| Stmt::Assign {
-                    dest: RegRef { index, width: 32 },
-                    value: Expr::bin(op, reg(index), Expr::constant(1)),
-                    at: None,
+                self.out.stmts.push(Stmt::branch(pc + 1));
+                let step = |index, op| {
+                    Stmt::assign(
+                        RegRef { index, width: 32 },
+                        Expr::bin(op, reg(index), Expr::constant(1)),
+                    )
                 };
                 let stmts = vec![
-                    Stmt::Brif {
-                        cond: Cond::Eq,
-                        lhs: reg(count),
-                        rhs: Expr::constant(0),
-                        target: next,
+                    Stmt {
                         at: None,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: reg(count),
+                            rhs: Expr::constant(0),
+                            target: next,
+                        },
                     },
-                    Stmt::Store {
-                        addr: reg(destination),
-                        value: reg(value),
-                        width: 1,
-                        at: None,
-                    },
+                    Stmt::store(reg(destination), reg(value), 1),
                     step(destination, BinOp::Add),
                     step(count, BinOp::Sub),
-                    Stmt::Br {
-                        target: Some(pc + 1),
-                        at: None,
-                    },
+                    Stmt::branch(pc + 1),
                 ];
                 self.extra_block(pc + 1, stmts);
                 true
@@ -1018,10 +1000,6 @@ impl super::Machine for Lifter<'_> {
 
     fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {
         self.instruction(instruction, pc)
-    }
-
-    fn name(&self, instruction: &Instruction) -> String {
-        text::text(&instruction.op)
     }
 
     fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {

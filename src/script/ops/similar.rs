@@ -16,37 +16,20 @@ pub(super) fn search(
     limit: usize,
     deadline: Option<Instant>,
 ) -> Result<Value> {
-    let binary = match bin.open(session) {
-        Ok(binary) => binary,
-        Err(error) => return Err(error),
-    };
-    let addr = match binary.find(&target) {
-        Ok(function) => function.addr,
-        Err(error) => return Err(error),
-    };
+    let binary = bin.open(session)?;
+    let addr = binary.find(&target)?.addr;
     let Some(other) = other else {
         return binary
             .similar(addr, limit, deadline)
             .map(|report| json!(report));
     };
-    if let Err(error) = binary.analysis(addr, deadline) {
-        return Err(error);
-    }
-    let index = match binary.similarity_index(deadline) {
-        Ok(index) => index,
-        Err(error) => return Err(error),
-    };
+    binary.analysis(addr, deadline)?;
+    let index = binary.similarity_index(deadline)?;
     let Some(features) = index.features(addr) else {
         return Err(Error::NoFunctionAt(addr));
     };
-    let binary = match other.open(session) {
-        Ok(binary) => binary,
-        Err(error) => return Err(error),
-    };
-    let index = match binary.similarity_index(deadline) {
-        Ok(index) => index,
-        Err(error) => return Err(error),
-    };
+    let binary = other.open(session)?;
+    let index = binary.similarity_index(deadline)?;
     index
         .search(&features, None, limit, deadline)
         .map(|report| json!(report))

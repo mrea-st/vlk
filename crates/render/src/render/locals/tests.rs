@@ -1,6 +1,6 @@
 use super::stack_locals;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Convention, Param, StackParam};
 
 #[test]
@@ -9,24 +9,21 @@ fn spilled_pointer_evidence_requires_the_native_width() {
         let sp = vlk_arch::arch::stack_pointer(isa);
         let ir = FunctionIr::single_block(
             isa,
-            vec![Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::of(isa, vlk_base::target::Format::Elf, false),
-                args: Some(vec![Expr::Load {
-                    addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8))),
-                    width: 8,
-                    signed: false,
-                }]),
-                floats_named: false,
-                outputs: Vec::new(),
-                clobbers: Some(Default::default()),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
+            vec![Stmt {
                 at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x1000),
+                    args: Some(vec![Expr::Load {
+                        addr: Box::new(Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8))),
+                        width: 8,
+                        signed: false,
+                    }]),
+                    clobbers: Some(Default::default()),
+                    ..Call::new(
+                        vlk_types::types::CallKind::Invoke,
+                        Convention::of(isa, vlk_base::target::Format::Elf, false),
+                    )
+                }),
             }],
         );
         let symbols = crate::render::Symbols {
@@ -50,48 +47,36 @@ fn pointer_parameters_retype_spilled_words_without_integer_uses() {
         let sp = vlk_arch::arch::stack_pointer(isa);
         let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8));
         let mut stmts = vec![
-            Stmt::Store {
-                addr: slot.clone(),
-                value: Expr::reg(7, 64),
-                width: 8,
+            Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
+            Stmt {
                 at: None,
-            },
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::GoAmd64,
-                args: Some(vec![
-                    Expr::Load {
-                        addr: Box::new(slot.clone()),
-                        width: 8,
-                        signed: false,
-                    },
-                    Expr::Const(7),
-                ]),
-                floats_named: false,
-                outputs: Vec::new(),
-                clobbers: Some(Default::default()),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x1000),
+                    args: Some(vec![
+                        Expr::Load {
+                            addr: Box::new(slot.clone()),
+                            width: 8,
+                            signed: false,
+                        },
+                        Expr::Const(7),
+                    ]),
+                    clobbers: Some(Default::default()),
+                    ..Call::new(vlk_types::types::CallKind::Invoke, Convention::GoAmd64)
+                }),
             },
         ];
         if integer_use {
-            stmts.push(Stmt::Assign {
-                dest: RegRef {
+            stmts.push(Stmt::assign(
+                RegRef {
                     index: VARIABLE_BASE,
                     width: 64,
                 },
-                value: Expr::Load {
+                Expr::Load {
                     addr: Box::new(slot),
                     width: 8,
                     signed: false,
                 },
-                at: None,
-            });
+            ));
         }
         let mut ir = FunctionIr::single_block(isa, stmts);
         ir.params.push(Param {
@@ -127,14 +112,13 @@ fn extended_frame_bounds_exclude_incoming_parameter_addresses() {
     ];
     let assignments = values.into_iter().enumerate();
     for (index, value) in assignments {
-        stmts.push(Stmt::Assign {
-            dest: RegRef {
+        stmts.push(Stmt::assign(
+            RegRef {
                 index: VARIABLE_BASE + index as u16,
                 width: 64,
             },
             value,
-            at: None,
-        });
+        ));
     }
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
     ir.stack_params.push(StackParam {
@@ -148,14 +132,11 @@ fn extended_frame_bounds_exclude_incoming_parameter_addresses() {
     assert_eq!(locals.declarations.len(), 1);
     let local = &locals.declarations[0];
     let parameter = local.byte_address(8);
-    assert!(!locals.parts.values().any(|address| *address == parameter));
-    assert!(!locals.bounds.values().any(|address| *address == parameter));
-    assert!(
-        locals
-            .bounds
-            .values()
-            .any(|address| *address == local.byte_address(32))
-    );
+    let places = || locals.places.values();
+    assert!(!places().any(|place| place.address.as_ref() == Some(&parameter)));
+    assert!(!places().any(|place| place.bound.as_ref() == Some(&parameter)));
+    let end = local.byte_address(32);
+    assert!(places().any(|place| place.bound.as_ref() == Some(&end)));
 }
 
 fn scalar_stack_binding(adjustment: Option<Expr>, slots: i64) -> FunctionIr {
@@ -164,28 +145,27 @@ fn scalar_stack_binding(adjustment: Option<Expr>, slots: i64) -> FunctionIr {
         width: 8,
         signed: false,
     };
-    let mut stmts = vec![Stmt::Assign {
-        dest: RegRef {
+    let mut stmts = vec![Stmt::assign(
+        RegRef {
             index: VARIABLE_BASE,
             width: 64,
         },
-        value: loaded(),
-        at: None,
-    }];
+        loaded(),
+    )];
     if let Some(value) = adjustment {
-        stmts.push(Stmt::Assign {
-            dest: RegRef {
+        stmts.push(Stmt::assign(
+            RegRef {
                 index: 31,
                 width: 64,
             },
             value,
-            at: None,
-        });
+        ));
     }
-    stmts.push(Stmt::Ret {
-        value: Expr::bin(BinOp::Xor, Expr::reg(VARIABLE_BASE, 64), loaded()),
-        at: None,
-    });
+    stmts.push(Stmt::ret(Expr::bin(
+        BinOp::Xor,
+        Expr::reg(VARIABLE_BASE, 64),
+        loaded(),
+    )));
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     ir.convention = Convention::Aapcs64;
     ir.ret_type = CType::U64;
@@ -207,18 +187,18 @@ fn scalar_stack_binding(adjustment: Option<Expr>, slots: i64) -> FunctionIr {
 }
 
 fn set_access_widths(mut ir: FunctionIr, first: u8, second: u8) -> FunctionIr {
-    let Stmt::Assign {
+    let StmtKind::Assign {
         value: Expr::Load { width, .. },
         ..
-    } = &mut ir.blocks[0].stmts[0]
+    } = &mut ir.blocks[0].stmts[0].kind
     else {
         panic!("expected initial load");
     };
     *width = first;
-    let Stmt::Ret {
+    let StmtKind::Ret {
         value: Expr::Bin { rhs, .. },
         ..
-    } = ir.blocks[0].stmts.last_mut().unwrap()
+    } = &mut ir.blocks[0].stmts.last_mut().unwrap().kind
     else {
         panic!("expected return expression");
     };
@@ -242,10 +222,10 @@ fn address_value_binding(base: FrameBase, indexed: bool) -> FunctionIr {
         dynamic.then(|| Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::reg(0, 64))),
         3,
     );
-    let Stmt::Assign {
+    let StmtKind::Assign {
         value: Expr::Load { addr, .. },
         ..
-    } = &mut ir.blocks[0].stmts[0]
+    } = &mut ir.blocks[0].stmts[0].kind
     else {
         panic!("expected initial load");
     };
@@ -259,19 +239,13 @@ fn address_value_binding(base: FrameBase, indexed: bool) -> FunctionIr {
     } else {
         Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(16))
     };
-    *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::Ret {
-        value: address,
-        at: None,
-    };
+    *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(address);
     ir
 }
 
 fn indirect_exit() -> FunctionIr {
     let mut ir = scalar_stack_binding(None, 1);
-    *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::BrIndirect {
-        target: Expr::reg(0, 64),
-        at: None,
-    };
+    *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::jump(Expr::reg(0, 64));
     ir
 }
 
@@ -280,37 +254,29 @@ fn invariant_unknown_entry() -> FunctionIr {
     let mut ir = indirect_exit();
     ir.blocks.push(vlk_ir::ir::Block {
         start: 8,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(Expr::reg(31, 64)),
-                width: 8,
-                signed: false,
-            },
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::Load {
+            addr: Box::new(Expr::reg(31, 64)),
+            width: 8,
+            signed: false,
+        })],
     });
     ir
 }
 
 fn binding_call(clobbers: Option<vlk_types::types::Registers>) -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::Aapcs64,
-        args: Some(Vec::new()),
-        floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            Convention::Aapcs64,
-            vlk_base::target::Isa::AArch64,
-            clobbers,
-        ),
-        clobbers,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                clobbers,
+            ),
+            clobbers,
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs64)
+        }),
     }
 }
 
@@ -322,13 +288,14 @@ enum Frames {
 
 #[test]
 fn legacy_stack_binding_requires_a_stable_frame_origin() {
-    let set_sp = |value| Stmt::Assign {
-        dest: RegRef {
-            index: 31,
-            width: 64,
-        },
-        value,
-        at: None,
+    let set_sp = |value| {
+        Stmt::assign(
+            RegRef {
+                index: 31,
+                width: 64,
+            },
+            value,
+        )
     };
     let mut narrower = scalar_stack_binding(None, 1);
     narrower.stack_params[0].ty = CType::U32;
@@ -336,18 +303,18 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
     exception_entry.blocks[0]
         .stmts
         .insert(1, binding_call(None));
-    *exception_entry.blocks[0].stmts.last_mut().unwrap() = Stmt::Ret {
-        value: Expr::reg(VARIABLE_BASE, 64),
-        at: None,
-    };
+    *exception_entry.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
     exception_entry.landing_pads = vec![(8, vec![(0, 4)])];
     let mut opaque_entry = invariant_unknown_entry();
     opaque_entry.blocks[1].stmts.insert(
         0,
-        Stmt::Unsupported {
+        Stmt {
             at: None,
-            text: "opaque".to_owned(),
-            writes: Some(Vec::new()),
+            kind: StmtKind::Unsupported {
+                wants_flags: false,
+                text: "opaque".to_owned(),
+                writes: Some(Vec::new()),
+            },
         },
     );
     let mut transient_entry = invariant_unknown_entry();
@@ -484,22 +451,20 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
         };
         let locals = stack_locals(&ir, &frames, &Default::default(), &Default::default());
         let slots: Vec<_> = locals
-            .slots
+            .places
             .values()
-            .map(String::as_str)
+            .filter_map(|place| place.name.as_deref())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
         let mut widths: Vec<_> = locals
-            .parameter_addresses
-            .keys()
-            .map(|(_, width)| *width)
+            .places
+            .values()
+            .flat_map(|place| &place.parts)
+            .map(|part| part.width)
             .collect();
         widths.sort_unstable();
-        let found = format!(
-            "slots {:?}, parts {:?}, parameter widths {widths:?}",
-            locals.slots, locals.parts
-        );
+        let found = format!("{:?}", locals.places);
         match expected {
             Some((slot, expected_widths)) => {
                 assert_eq!(slots, [slot], "{case}: {found}");
@@ -507,8 +472,11 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
                 assert_eq!(widths, expected_widths, "{case}: {found}");
             }
             None => {
-                assert!(locals.slots.is_empty(), "{case}: {found}");
-                assert!(locals.parts.is_empty(), "{case}: {found}");
+                assert!(slots.is_empty(), "{case}: {found}");
+                assert!(
+                    locals.places.values().all(|place| place.address.is_none()),
+                    "{case}: {found}"
+                );
                 assert!(widths.is_empty(), "{case}: {found}");
             }
         }

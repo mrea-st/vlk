@@ -1,9 +1,9 @@
 //! Call targets loaded right before an indirect call, written into the call.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use vlk_base::target::Format;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
 
 /// `value` without the mask that cuts it to a 32-bit pointer.
@@ -88,7 +88,11 @@ pub fn receiver_type<'ir>(
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *index));
-            let Some(Stmt::Assign { value, .. }) = assignments.next() else {
+            let Some(Stmt {
+                kind: StmtKind::Assign { value, .. },
+                ..
+            }) = assignments.next()
+            else {
                 return None;
             };
             if assignments.next().is_some() {
@@ -171,179 +175,118 @@ pub fn inline_com_tables(ir: &mut FunctionIr, format: Option<Format>) {
     if !matches!(format, Some(Format::Pe | Format::Coff)) {
         return;
     }
-    super::checked(
-        "passes::call_targets::inline_com_tables",
-        ir,
-        inline_com_tables_unchecked,
-    );
-}
-
-fn inline_com_tables_unchecked(ir: &mut FunctionIr) {
-    let width = vlk_arch::arch::pointer_bytes(ir.isa);
-    let mut reads = FxHashMap::<u16, usize>::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        for register in vlk_ir::ir::visit::statement_reads(stmt) {
-            *reads.entry(register).or_default() += 1;
-        }
-    }
-    for block_index in 0..ir.blocks.len() {
-        for position in (1..ir.blocks[block_index].stmts.len()).rev() {
-            let stmts = &ir.blocks[block_index].stmts;
-            let Stmt::Assign {
-                dest,
-                value:
-                    Expr::Load {
-                        addr: receiver,
-                        width: loaded,
-                        ..
-                    },
-                ..
-            } = &stmts[position - 1]
-            else {
-                continue;
-            };
-            let Stmt::Call {
-                target: None,
+    super::checked("passes::call_targets::inline_com_tables", ir, |ir| {
+        let width = vlk_arch::arch::pointer_bytes(ir.isa);
+        inline_loads(ir, |ir, call, receiver| {
+            let StmtKind::Call(Call {
                 through: Some(through),
                 args: Some(args),
                 ..
-            } = &stmts[position]
+            }) = &call.kind
             else {
-                continue;
+                return false;
             };
-            let Some((base, offset)) = slot(through, width) else {
-                continue;
-            };
-            let mut argument_reads = FxHashSet::default();
-            for arg in args {
-                vlk_ir::ir::visit::collect_reads(arg, &mut argument_reads);
-            }
-            if argument_reads.contains(&dest.index)
-                || *loaded != width
-                || dest.width != 64
-                || pointer_register(base, width) != Some(dest.index)
-                || reads.get(&dest.index) != Some(&1)
-                || !args
-                    .first()
+            slot(through, width).is_some_and(|(_, offset)| {
+                args.first()
                     .is_some_and(|first| same_pointer(first, receiver, width))
-                || com_method(ir, receiver, offset).is_none()
-            {
-                continue;
-            }
-            let table = Expr::Load {
-                addr: receiver.clone(),
-                width,
-                signed: false,
-            };
-            let mut replacement = stmts[position].clone();
-            vlk_ir::ir::visit::replace_reads(&mut replacement, &[(dest.index, table)]);
-            let stmts = &mut ir.blocks[block_index].stmts;
-            stmts[position] = replacement;
-            stmts.remove(position - 1);
-        }
-    }
+                    && com_method(ir, receiver, offset).is_some()
+            })
+        });
+    });
 }
 
 /// Writes a table pointer loaded only for the indirect call right after it into the
 /// call's target, as `((uint64_t (*)())*(uint64_t *)(*p + 0x8))(p)`. A call
 /// `keeps_target` holds is left as it is.
 pub fn inline_target_loads(ir: &mut FunctionIr, keeps_target: impl Fn(&FunctionIr, &Stmt) -> bool) {
-    let mut indirect = FxHashSet::default();
-    for (block_index, block) in ir.blocks.iter().enumerate() {
-        for (position, call) in block.stmts.iter().enumerate() {
-            if matches!(
-                call,
-                Stmt::Call {
-                    target: None,
-                    through: Some(_),
-                    ..
-                }
-            ) && !keeps_target(ir, call)
-            {
-                indirect.insert((block_index, position));
-            }
-        }
-    }
     super::checked("passes::call_targets::inline_target_loads", ir, |ir| {
-        inline_target_loads_at(ir, &indirect);
+        inline_loads(ir, |ir, call, _| !keeps_target(ir, call));
     });
 }
 
-fn inline_target_loads_at(ir: &mut FunctionIr, indirect: &FxHashSet<(usize, usize)>) {
-    if indirect.is_empty() {
-        return;
-    }
-    let live_out = vlk_ir::ir::cfg::live_out(ir);
-    for (block_index, block) in ir.blocks.iter_mut().enumerate() {
-        for position in (1..block.stmts.len()).rev() {
-            if !indirect.contains(&(block_index, position)) {
-                continue;
-            }
-            let Stmt::Assign { dest, value, .. } = &block.stmts[position - 1] else {
-                continue;
-            };
-            let overwritten = block.stmts[position]
-                .call_outputs()
-                .iter()
-                .any(|output| output.dest.index == dest.index && output.dest.width == 64);
-            if dest.width != 64
-                || !(overwritten
-                    || dead_after(
-                        &block.stmts[position + 1..],
-                        dest.index,
-                        &live_out[block_index],
-                    ))
-                || !matches!(value, Expr::Load { width: 8, .. })
-            {
-                continue;
-            }
-            let Stmt::Call {
-                through: Some(through),
-                ..
-            } = &block.stmts[position]
+/// Writes the pointer loaded right before an indirect call into the call's target, where
+/// nothing else reads it and `joins` agrees, given the call and the address loaded from.
+fn inline_loads(ir: &mut FunctionIr, joins: impl Fn(&FunctionIr, &Stmt, &Expr) -> bool) {
+    let width = vlk_arch::arch::pointer_bytes(ir.isa);
+    let mut pairs = Vec::new();
+    let mut live_out = None;
+    for (block_index, block) in ir.blocks.iter().enumerate() {
+        for (position, pair) in block.stmts.windows(2).enumerate() {
+            let [
+                Stmt {
+                    kind:
+                        StmtKind::Assign {
+                            dest,
+                            value:
+                                value @ Expr::Load {
+                                    addr,
+                                    width: loaded,
+                                    ..
+                                },
+                            ..
+                        },
+                    ..
+                },
+                call @ Stmt {
+                    kind:
+                        StmtKind::Call(Call {
+                            target: None,
+                            through: Some(through),
+                            ..
+                        }),
+                    ..
+                },
+            ] = pair
             else {
                 continue;
             };
-            let mut without_target = block.stmts[position].clone();
-            if let Stmt::Call { through, .. } = &mut without_target {
-                *through = None;
-            }
-            let arguments = vlk_ir::ir::visit::statement_reads(&without_target);
-            let register = Expr::reg(dest.index, 64);
-            let adjacent = match through {
-                value if *value == register => true,
-                Expr::Load { addr, width: 8, .. } => match addr.as_ref() {
-                    value if *value == register => true,
-                    Expr::Bin {
-                        op: BinOp::Add,
-                        lhs,
-                        rhs,
-                    } => **lhs == register && matches!(rhs.as_ref(), Expr::Const(_)),
-                    _ => false,
-                },
-                _ => false,
-            };
-            if !adjacent || arguments.contains(&dest.index) {
+            let base = slot(through, width).map_or(through, |(base, _)| base);
+            if dest.width < width * 8
+                || *loaded != width
+                || pointer_register(base, width) != Some(dest.index)
+            {
                 continue;
             }
-            let replacement = vlk_ir::ir::visit::substitute_values(
-                through.clone(),
-                &[(dest.index, value.clone())],
-            );
-            if let Stmt::Call { through, .. } = &mut block.stmts[position] {
-                *through = Some(replacement);
+            let mut without_target = call.clone();
+            if let StmtKind::Call(Call { through, .. }) = &mut without_target.kind {
+                *through = None;
             }
-            block.stmts.remove(position - 1);
+            let overwritten = call
+                .call_outputs()
+                .iter()
+                .any(|output| output.dest.index == dest.index && output.dest.width == 64);
+            let live_out = live_out.get_or_insert_with(|| vlk_ir::ir::cfg::live_out(ir));
+            if vlk_ir::ir::visit::statement_reads_register(&without_target, dest.index)
+                || !(overwritten
+                    || dead_after(
+                        &block.stmts[position + 2..],
+                        dest.index,
+                        &live_out[block_index],
+                    ))
+                || !joins(ir, call, addr)
+            {
+                continue;
+            }
+            pairs.push((block_index, position, (dest.index, value.clone())));
         }
+    }
+    for (block, position, replacement) in pairs.into_iter().rev() {
+        let stmts = &mut ir.blocks[block].stmts;
+        if let StmtKind::Call(Call { through, .. }) = &mut stmts[position + 1].kind
+            && let Some(target) = through.take()
+        {
+            *through = Some(vlk_ir::ir::visit::substitute_values(target, &[replacement]));
+        }
+        stmts.remove(position);
     }
 }
 
 /// Whether no statement after the call reads `register` before one writes all of it,
 /// nor a later block when the block leaves it as it is.
 fn dead_after(stmts: &[Stmt], register: u16, live_out: &FxHashSet<u16>) -> bool {
-    let whole = |stmt: &Stmt| match stmt {
-        Stmt::Assign { dest, .. } => dest.index == register && dest.width == 64,
-        Stmt::Call { .. } => stmt
+    let whole = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Assign { dest, .. } => dest.index == register && dest.width == 64,
+        StmtKind::Call(_) => stmt
             .call_outputs()
             .iter()
             .any(|output| output.dest.index == register && output.dest.width == 64),

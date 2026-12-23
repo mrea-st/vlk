@@ -1,25 +1,37 @@
 use super::{
-    BinOp, Expr, Instruction, Lifter, Operand, RegRef, Stmt, Write, a64, lane_value, mask_bits,
-    memory,
+    BinOp, Expr, Instruction, Lifter, MemoryAccess, Operand, RegRef, Vector, a64, element_bits,
+    lane_value, memory,
 };
+use vlk_ir::ir::semantics::mask;
 
-pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
+/// The structure elements an instruction moves, whether it stores them, and whether
+/// it loads one structure into every lane.
+pub(super) fn structures(opcode: a64::Opcode) -> Option<(u8, MemoryAccess, bool)> {
+    use MemoryAccess::{Load, Store};
     use a64::Opcode as O;
-    let (structures, store, replicate) = match ins.opcode {
-        O::LD1 => (1, false, false),
-        O::LD2 => (2, false, false),
-        O::LD3 => (3, false, false),
-        O::LD4 => (4, false, false),
-        O::ST1 => (1, true, false),
-        O::ST2 => (2, true, false),
-        O::ST3 => (3, true, false),
-        O::ST4 => (4, true, false),
-        O::LD1R => (1, false, true),
-        O::LD2R => (2, false, true),
-        O::LD3R => (3, false, true),
-        O::LD4R => (4, false, true),
-        _ => return false,
-    };
+    Some(match opcode {
+        O::LD1 => (1, Load, false),
+        O::LD2 => (2, Load, false),
+        O::LD3 => (3, Load, false),
+        O::LD4 => (4, Load, false),
+        O::ST1 => (1, Store, false),
+        O::ST2 => (2, Store, false),
+        O::ST3 => (3, Store, false),
+        O::ST4 => (4, Store, false),
+        O::LD1R => (1, Load, true),
+        O::LD2R => (2, Load, true),
+        O::LD3R => (3, Load, true),
+        O::LD4R => (4, Load, true),
+        _ => return None,
+    })
+}
+
+pub(super) fn lift(
+    lifter: &mut Lifter,
+    ins: &Instruction,
+    (structures, access, replicate): (u8, MemoryAccess, bool),
+) -> Option<()> {
+    let store = matches!(access, MemoryAccess::Store);
     let (first, count, full, element, lane_index) = match ins.operands[0] {
         Operand::SIMDRegisterGroup(size, first, element, count) => {
             (first, count, size == a64::SIMDSizeCode::Q, element, None)
@@ -27,64 +39,34 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
         Operand::SIMDRegisterGroupLane(first, element, count, lane_index) => {
             (first, count, true, element, Some(lane_index))
         }
-        _ => {
-            lifter.out.incomplete.set(true);
-            return true;
-        }
+        _ => return None,
     };
-    let bits = match element {
-        a64::SIMDSizeCode::B => 8,
-        a64::SIMDSizeCode::H => 16,
-        a64::SIMDSizeCode::S => 32,
-        a64::SIMDSizeCode::D => 64,
-        _ => {
-            lifter.out.incomplete.set(true);
-            return true;
-        }
-    };
+    let bits = element_bits(element)?;
     if !(1..=4).contains(&count)
         || (structures != 1 && count != structures)
         || lane_index.is_some_and(|lane_index| u16::from(lane_index) * u16::from(bits) >= 128)
     {
-        lifter.out.incomplete.set(true);
-        return true;
+        return None;
     }
-    let Some(mem) = memory::memory(ins.operands[1], 64) else {
-        lifter.out.incomplete.set(true);
-        return true;
-    };
+    let mem = memory::memory(ins.operands[1])?;
+    let at = |offset| Expr::bin(BinOp::Add, mem.address.clone(), Expr::constant(offset));
     let bytes = bits / 8;
-    if store {
-        lifter.out.preserve(Write::Memory);
-    }
-    let load = |offset| Expr::Load {
-        addr: Box::new(Expr::bin(
-            BinOp::Add,
-            mem.address.clone(),
-            Expr::constant(offset),
-        )),
-        width: bytes,
-        signed: false,
-    };
+    let load = |offset| memory::load(at(offset), bytes, false);
     for register_index in 0..count {
         let number = (first + u16::from(register_index)) % 32;
         let slot = vlk_arch::arch::aarch64::V0 + 2 * number;
+        let offset = u64::from(register_index) * u64::from(bytes);
         if let Some(lane_index) = lane_index {
             let shift = u64::from(lane_index) * u64::from(bits);
             let slot = slot + (shift / 64) as u16;
             let shift = shift % 64;
-            let mask = mask_bits(u64::from(bits));
+            let mask = mask(bits.into());
             if store {
-                lifter.out.stmts.push(Stmt::Store {
-                    addr: Expr::bin(
-                        BinOp::Add,
-                        mem.address.clone(),
-                        Expr::constant(u64::from(register_index) * u64::from(bytes)),
-                    ),
-                    value: lane_value((slot, shift, u64::from(bits))),
-                    width: bytes,
-                    at: None,
-                });
+                lifter.out.store(
+                    at(offset),
+                    lane_value((slot, shift, u64::from(bits))),
+                    bytes,
+                );
             } else {
                 let value = Expr::bin(
                     BinOp::Or,
@@ -93,11 +75,7 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
                         Expr::reg(slot, 64),
                         Expr::constant(!(mask << shift)),
                     ),
-                    Expr::bin(
-                        BinOp::Shl,
-                        load(u64::from(register_index) * u64::from(bytes)),
-                        Expr::constant(shift),
-                    ),
+                    Expr::bin(BinOp::Shl, load(offset), Expr::constant(shift)),
                 );
                 lifter.assign(
                     RegRef {
@@ -107,31 +85,32 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
                     value,
                 );
             }
+        } else if structures == 1 && !replicate {
+            let width = if full { 128 } else { 64 };
+            let address = at(u64::from(register_index) * u64::from(width / 8));
+            if store {
+                lifter.simd_store(slot, width, &address);
+            } else {
+                let halves = memory::simd_load(&address, width);
+                lifter.write_simd(slot, width, halves);
+            }
         } else if replicate {
-            let value = lifter.hold(load(u64::from(register_index) * u64::from(bytes)));
+            let value = lifter.hold(load(offset));
             let half = super::replicate(value, bits);
-            lifter.write_vector((slot, full, bits), half.clone(), half);
+            lifter.write_vector(Vector { slot, full, bits }, half.clone(), half);
         } else {
             let lanes = if full { 128 / bits } else { 64 / bits };
             let mut halves = [Expr::constant(0), Expr::constant(0)];
             for index in 0..lanes {
                 let shift = u64::from(index) * u64::from(bits);
-                let offset = if structures == 1 {
-                    u64::from(register_index) * u64::from(lanes) + u64::from(index)
-                } else {
-                    u64::from(index) * u64::from(count) + u64::from(register_index)
-                } * u64::from(bytes);
+                let offset = (u64::from(index) * u64::from(count) + u64::from(register_index))
+                    * u64::from(bytes);
                 if store {
-                    lifter.out.stmts.push(Stmt::Store {
-                        addr: Expr::bin(BinOp::Add, mem.address.clone(), Expr::constant(offset)),
-                        value: lane_value((
-                            slot + (shift / 64) as u16,
-                            shift % 64,
-                            u64::from(bits),
-                        )),
-                        width: bytes,
-                        at: None,
-                    });
+                    lifter.out.store(
+                        at(offset),
+                        lane_value((slot + (shift / 64) as u16, shift % 64, u64::from(bits))),
+                        bytes,
+                    );
                 } else {
                     let half = &mut halves[(shift / 64) as usize];
                     *half = Expr::bin(
@@ -143,10 +122,10 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
             }
             if !store {
                 let [low, high] = halves;
-                lifter.write_vector((slot, full, bits), low, high);
+                lifter.write_vector(Vector { slot, full, bits }, low, high);
             }
         }
     }
     memory::write_back(lifter, mem.writeback);
-    true
+    Some(())
 }

@@ -1,5 +1,5 @@
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Block, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
@@ -32,10 +32,15 @@ pub fn recover(
     program: &Program,
     extent: std::ops::Range<u64>,
 ) -> Vec<Recovered> {
-    if !blocks
-        .iter()
-        .any(|block| matches!(block.stmts.last(), Some(Stmt::BrIndirect { .. })))
-    {
+    if !blocks.iter().any(|block| {
+        matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            })
+        )
+    }) {
         return Vec::new();
     }
     let mut recovered = recover_once(blocks, program, &extent, &[]);
@@ -55,12 +60,13 @@ fn recover_once(
     extent: &std::ops::Range<u64>,
     known: &[Recovered],
 ) -> Vec<Recovered> {
-    let image = &program.image;
+    let image = program.image();
     let resolved = (image.isa == vlk_base::target::Isa::I386)
         .then(|| own_address::resolved(blocks, known))
         .flatten();
     let blocks = resolved.as_deref().unwrap_or(blocks);
     let starts = program
+        .facts()
         .addressed
         .get_or_init(|| referenced_addresses(image));
     // On MIPS a table's address plus the index may be set some blocks
@@ -73,7 +79,11 @@ fn recover_once(
     let held = held_constants(blocks, known, image.isa.mips().then_some(&read_only));
     let mut recovered = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
-        let Some(Stmt::BrIndirect { target, .. }) = block.stmts.last() else {
+        let Some(Stmt {
+            kind: StmtKind::BrIndirect { target, .. },
+            ..
+        }) = block.stmts.last()
+        else {
             continue;
         };
         let checked = index
@@ -97,13 +107,13 @@ pub(crate) fn bound(block: &Block) -> Option<Bound> {
     let Some(last) = block.stmts.last() else {
         return None;
     };
-    let Stmt::Brif {
+    let StmtKind::Brif {
         cond,
         lhs,
         rhs,
         target,
         ..
-    } = last
+    } = &last.kind
     else {
         return Option::None;
     };
@@ -288,16 +298,25 @@ pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) {
         else {
             continue;
         };
-        if !matches!(block.stmts.last(), Some(Stmt::BrIndirect { .. })) {
+        if !matches!(
+            block.stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            })
+        ) {
             continue;
         }
         let at = block.stmts.pop().and_then(|stmt| stmt.origin());
         if let Some(register) = register_holding_index(block, &entry.index) {
-            block.stmts.push(Stmt::Switch {
-                index: Expr::reg(register, 64),
-                cases: entry.cases.clone(),
-                default: entry.default,
+            block.stmts.push(Stmt {
                 at,
+                kind: StmtKind::Switch {
+                    index: Expr::reg(register, 64),
+                    cases: entry.cases.clone(),
+                    default: entry.default,
+                    open: false,
+                },
             });
             continue;
         }
@@ -313,24 +332,26 @@ pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) {
         let index = if overwritten {
             block.stmts.insert(
                 0,
-                Stmt::Assign {
-                    dest: vlk_ir::ir::RegRef {
+                Stmt::assign(
+                    vlk_ir::ir::RegRef {
                         index: vlk_ir::ir::SWITCH_INDEX,
                         width: 64,
                     },
-                    value: entry.index.clone(),
-                    at: None,
-                },
+                    entry.index.clone(),
+                ),
             );
             Expr::reg(vlk_ir::ir::SWITCH_INDEX, 64)
         } else {
             entry.index.clone()
         };
-        block.stmts.push(Stmt::Switch {
-            index,
-            cases: entry.cases.clone(),
-            default: entry.default,
+        block.stmts.push(Stmt {
             at,
+            kind: StmtKind::Switch {
+                index,
+                cases: entry.cases.clone(),
+                default: entry.default,
+                open: false,
+            },
         });
     }
 }
@@ -370,7 +391,7 @@ fn register_holding_index(block: &Block, index: &Expr) -> Option<u16> {
     let mut larger = rustc_hash::FxHashSet::default();
     let mut found = None;
     for stmt in &block.stmts {
-        let Stmt::Assign { dest, value, .. } = stmt else {
+        let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             if !vlk_ir::ir::visit::statement_writes(stmt).is_empty() {
                 found = None;
             }
@@ -417,12 +438,6 @@ struct Limits<'a> {
 
 type Held = rustc_hash::FxHashMap<u16, Expr>;
 
-fn reads(expr: &Expr, register: u16) -> bool {
-    let mut read = rustc_hash::FxHashSet::default();
-    vlk_ir::ir::visit::collect_reads(expr, &mut read);
-    read.contains(&register)
-}
-
 /// Sets `named` when one of the constants is a table's address.
 fn computed(expr: &Expr, table: &dyn Fn(u64) -> bool, budget: &mut u32, named: &mut bool) -> bool {
     if *budget == 0 {
@@ -443,7 +458,7 @@ fn computed(expr: &Expr, table: &dyn Fn(u64) -> bool, budget: &mut u32, named: &
 
 fn forget(held: &mut Held, register: u16) {
     held.remove(&register);
-    held.retain(|_, value| !reads(value, register));
+    held.retain(|_, value| !vlk_ir::ir::visit::reads_register(value, register));
 }
 
 fn write_out(held: &mut Held, local: &Held, register: u16) {
@@ -452,7 +467,7 @@ fn write_out(held: &mut Held, local: &Held, register: u16) {
     };
     let one = Held::from_iter([(register, was.clone())]);
     for (other, value) in held.iter_mut() {
-        if *other != register && reads(value, register) {
+        if *other != register && vlk_ir::ir::visit::reads_register(value, register) {
             *value = resolve(value, &one);
         }
     }
@@ -464,12 +479,15 @@ fn held_after(block: &Block, mut held: Held, table: Option<&dyn Fn(u64) -> bool>
     let mut local = Held::default();
     for stmt in &block.stmts {
         match stmt {
-            Stmt::Assign { dest, value, .. } => {
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            } => {
                 let resolved = resolve(value, &held);
                 if table.is_some() {
                     write_out(&mut held, &local, dest.index);
                     let kept = dest.width == 64
-                        && !reads(value, dest.index)
+                        && !vlk_ir::ir::visit::reads_register(value, dest.index)
                         && computed(value, &|_| false, &mut 16, &mut false);
                     forget(&mut local, dest.index);
                     if kept {
@@ -484,7 +502,7 @@ fn held_after(block: &Block, mut held: Held, table: Option<&dyn Fn(u64) -> bool>
                     // The sum of a table's address and an index, set
                     // some blocks before the jump through it.
                     None if dest.width == 64
-                        && !reads(&resolved, dest.index)
+                        && !vlk_ir::ir::visit::reads_register(&resolved, dest.index)
                         && table.is_some_and(|table| {
                             let mut named = false;
                             computed(&resolved, table, &mut 16, &mut named) && named
@@ -558,7 +576,7 @@ fn flow<S: Clone + PartialEq>(
             (table.block_start, targets)
         })
         .collect();
-    let successors = vlk_ir::ir::cfg::known_successors(blocks);
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
     let mut entry: Vec<Option<S>> = vec![None; blocks.len()];
     entry[0] = Some(first);
     let mut pending = vec![0];
@@ -568,9 +586,10 @@ fn flow<S: Clone + PartialEq>(
         };
         let held = after(&blocks[at], before);
         let next = match blocks[at].stmts.last() {
-            Some(Stmt::BrIndirect { .. }) => {
-                tables.get(&blocks[at].start).map_or(&[][..], Vec::as_slice)
-            }
+            Some(Stmt {
+                kind: StmtKind::BrIndirect { .. },
+                ..
+            }) => tables.get(&blocks[at].start).map_or(&[][..], Vec::as_slice),
             _ => &successors[at],
         };
         for &successor in next {
@@ -676,7 +695,7 @@ fn environment_from(
     }
     let mut used = vec![false; block.stmts.len()];
     for (at, stmt) in block.stmts.iter().enumerate().rev() {
-        if let Stmt::Assign { dest, value, .. } = stmt
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && needed.remove(&dest.index)
         {
             used[at] = true;
@@ -684,7 +703,7 @@ fn environment_from(
         }
     }
     for (stmt, used) in block.stmts.iter().zip(used) {
-        if let Stmt::Assign { dest, value, .. } = stmt
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind
             && used
         {
             let resolved = resolve(value, &environment);
@@ -1249,8 +1268,8 @@ fn scaled_before(
         .stmts
         .iter()
         .rev()
-        .find_map(|stmt| match stmt {
-            Stmt::Assign { dest, value, .. } if dest.index == register => Some(matches!(
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } if dest.index == register => Some(matches!(
                 unwrap_mask(value),
                 Expr::Bin { op: BinOp::Shl, rhs, .. } if constant(rhs) == Some(2)
             )),

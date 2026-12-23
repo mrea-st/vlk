@@ -1,5 +1,40 @@
 use super::*;
-use crate::types::RegisterClass::{Integer, Simd};
+use crate::types::RegisterClass::{self, Integer, Simd};
+use crate::types::{AbiLocation, Convention, Passing, ValueAbi};
+use vlk_base::target::Format;
+
+fn abi(convention: Convention) -> Abi {
+    Abi::new(convention, Format::Elf)
+}
+
+/// How a call passes a value that comes first.
+#[derive(Debug, PartialEq, Eq)]
+enum Class {
+    Registers(Vec<(u64, u64, RegisterClass)>),
+    Memory,
+    Indirect,
+}
+
+fn first(convention: Convention, layout: &TypeLayout) -> Result<ValueAbi, AbiIssue> {
+    abi(convention)
+        .place(std::slice::from_ref(layout), None, None)
+        .map(|signature| signature.arguments[0].clone())
+}
+
+fn class(value: &ValueAbi) -> Class {
+    match &value.passing {
+        Passing::Indirect { .. } => Class::Indirect,
+        Passing::Direct(pieces) => pieces
+            .iter()
+            .map(|piece| {
+                piece
+                    .class
+                    .map(|class| (piece.object_offset, piece.bytes, class))
+            })
+            .collect::<Option<_>>()
+            .map_or(Class::Memory, Class::Registers),
+    }
+}
 
 fn integer(size: u64) -> TypeLayout {
     TypeLayout {
@@ -50,14 +85,6 @@ fn array(element: TypeLayout, count: u64) -> TypeLayout {
     }
 }
 
-fn piece(object_offset: u64, bytes: u64, class: crate::types::RegisterClass) -> ClassPiece {
-    ClassPiece {
-        object_offset,
-        bytes,
-        class,
-    }
-}
-
 #[test]
 fn sysv_classifies_each_eightbyte_from_its_members() {
     for (fields, classes) in [
@@ -77,12 +104,12 @@ fn sysv_classifies_each_eightbyte_from_its_members() {
             [Simd, Integer],
         ),
     ] {
-        let value = classify(AbiProfile::SysV, &structure(16, 8, fields)).unwrap();
+        let value = first(Convention::SysV, &structure(16, 8, fields)).unwrap();
         assert!(value.aggregate);
         assert_eq!(value.defined_bits, vec![(0, 128)]);
         assert_eq!(
-            value.passing,
-            ValueClass::Registers(vec![piece(0, 8, classes[0]), piece(8, 8, classes[1])])
+            class(&value),
+            Class::Registers(vec![(0, 8, classes[0]), (8, 8, classes[1])])
         );
     }
 }
@@ -94,12 +121,9 @@ fn sysv_integer_union_alternative_overrides_sse() {
         field(0, float(Precision::Single)),
         field(0, integer(4)),
     ]);
-    let value = classify(AbiProfile::SysV, &layout).unwrap();
+    let value = first(Convention::SysV, &layout).unwrap();
     assert_eq!(value.defined_bits, vec![(0, 32)]);
-    assert_eq!(
-        value.passing,
-        ValueClass::Registers(vec![piece(0, 4, Integer)])
-    );
+    assert_eq!(class(&value), Class::Registers(vec![(0, 4, Integer)]));
 }
 
 #[test]
@@ -113,11 +137,11 @@ fn aapcs_hfa_uses_one_simd_piece_per_element_before_large_object_rule() {
                 element.size,
                 vec![field(0, array(element.clone(), count))],
             );
-            let value = classify(AbiProfile::Aapcs64, &layout).unwrap();
+            let value = first(Convention::Aapcs64, &layout).unwrap();
             let pieces = (0..count)
-                .map(|n| piece(n * element.size, element.size, Simd))
+                .map(|n| (n * element.size, element.size, Simd))
                 .collect();
-            assert_eq!(value.passing, ValueClass::Registers(pieces));
+            assert_eq!(class(&value), Class::Registers(pieces));
         }
     }
 }
@@ -131,49 +155,37 @@ fn aapcs_overaligned_float_aggregates_with_tail_padding_are_not_hfas() {
         ],
         vec![field(0, array(float(Precision::Single), 3))],
     ] {
-        let value = classify(AbiProfile::Aapcs64, &structure(16, 16, fields)).unwrap();
+        let value = first(Convention::Aapcs64, &structure(16, 16, fields)).unwrap();
         assert_eq!(value.alignment, 16);
-        assert_eq!(value.natural_alignment, 4);
         assert_eq!(
-            value.passing,
-            ValueClass::Registers(vec![piece(0, 8, Integer), piece(8, 8, Integer)])
+            class(&value),
+            Class::Registers(vec![(0, 8, Integer), (8, 8, Integer)])
         );
     }
 }
 
 #[test]
 fn aapcs_natural_alignment_follows_nested_members_and_elements() {
+    let second = |layout: &TypeLayout| {
+        let signature = abi(Convention::Aapcs64)
+            .place(&[integer(8), layout.clone()], None, None)
+            .unwrap();
+        let Passing::Direct(pieces) = &signature.arguments[1].passing else {
+            panic!("passed by reference");
+        };
+        pieces[0].location
+    };
     let mut layout = structure(16, 16, vec![field(0, array(integer(8), 2))]);
-    assert_eq!(
-        classify(AbiProfile::Aapcs64, &layout)
-            .unwrap()
-            .natural_alignment,
-        8
-    );
-    assert_eq!(
-        classify(AbiProfile::Aapcs64, &array(layout.clone(), 1))
-            .unwrap()
-            .natural_alignment,
-        16
-    );
+    assert_eq!(second(&layout), AbiLocation::Register(1));
+    assert_eq!(second(&array(layout.clone(), 1)), AbiLocation::Register(2));
     layout.kind = LayoutKind::Union(vec![field(0, layout.clone())]);
-    assert_eq!(
-        classify(AbiProfile::Aapcs64, &layout)
-            .unwrap()
-            .natural_alignment,
-        16
-    );
-    assert_eq!(
-        classify(AbiProfile::Aapcs64, &array(layout, 1))
-            .unwrap()
-            .natural_alignment,
-        16
-    );
+    assert_eq!(second(&layout), AbiLocation::Register(2));
+    assert_eq!(second(&array(layout, 1)), AbiLocation::Register(2));
 }
 
 #[test]
 fn values_travel_as_each_abi_classifies_them() {
-    use AbiProfile::{Aapcs64, SysV, Win64};
+    use Convention::{Aapcs64, SysV, Win64};
     let bytes = |size| structure(size, 1, vec![field(0, array(integer(1), size))]);
     let words = |count| structure(8 * count, 8, vec![field(0, array(integer(8), count))]);
     let double = || float(Precision::Double);
@@ -182,20 +194,20 @@ fn values_travel_as_each_abi_classifies_them() {
     mixed_union.kind =
         LayoutKind::Union(vec![field(0, double()), field(0, float(Precision::Single))]);
     let registers = |pieces: &[(u64, u64, crate::types::RegisterClass)]| {
-        ValueClass::Registers(
+        Class::Registers(
             pieces
                 .iter()
-                .map(|&(offset, bytes, class)| piece(offset, bytes, class))
+                .map(|&(offset, bytes, class)| (offset, bytes, class))
                 .collect(),
         )
     };
     let integer_bytes = |size| registers(&[(0, size, Integer)]);
-    for (row, profile, layout, expected) in [
+    for (row, convention, layout, expected) in [
         (
             "sysv, an unaligned member",
             SysV,
             structure(9, 1, vec![field(0, integer(1)), field(1, integer(8))]),
-            ValueClass::Memory,
+            Class::Memory,
         ),
         (
             "sysv, a short final eightbyte",
@@ -203,13 +215,8 @@ fn values_travel_as_each_abi_classifies_them() {
             bytes(9),
             registers(&[(0, 8, Integer), (8, 1, Integer)]),
         ),
-        ("sysv, three words", SysV, words(3), ValueClass::Memory),
-        (
-            "aapcs64, three words",
-            Aapcs64,
-            words(3),
-            ValueClass::Indirect,
-        ),
+        ("sysv, three words", SysV, words(3), Class::Memory),
+        ("aapcs64, three words", Aapcs64, words(3), Class::Indirect),
         (
             "aapcs64, two words",
             Aapcs64,
@@ -232,16 +239,16 @@ fn values_travel_as_each_abi_classifies_them() {
             "aapcs64, five floats",
             Aapcs64,
             structure(20, 4, vec![field(0, array(float(Precision::Single), 5))]),
-            ValueClass::Indirect,
+            Class::Indirect,
         ),
-        ("win64, three words", Win64, words(3), ValueClass::Indirect),
+        ("win64, three words", Win64, words(3), Class::Indirect),
         ("win64, 1 byte", Win64, bytes(1), integer_bytes(1)),
         ("win64, 2 bytes", Win64, bytes(2), integer_bytes(2)),
-        ("win64, 3 bytes", Win64, bytes(3), ValueClass::Indirect),
+        ("win64, 3 bytes", Win64, bytes(3), Class::Indirect),
         ("win64, 4 bytes", Win64, bytes(4), integer_bytes(4)),
-        ("win64, 5 bytes", Win64, bytes(5), ValueClass::Indirect),
+        ("win64, 5 bytes", Win64, bytes(5), Class::Indirect),
         ("win64, 8 bytes", Win64, bytes(8), integer_bytes(8)),
-        ("win64, 16 bytes", Win64, bytes(16), ValueClass::Indirect),
+        ("win64, 16 bytes", Win64, bytes(16), Class::Indirect),
         (
             "win64, a float",
             Win64,
@@ -256,9 +263,141 @@ fn values_travel_as_each_abi_classifies_them() {
         ),
     ] {
         assert_eq!(
-            classify(profile, &layout).unwrap().passing,
+            class(&first(convention, &layout).unwrap()),
             expected,
             "{row}"
+        );
+    }
+}
+
+/// RISC-V flattens one or two scalars, 64-bit PowerPC takes up to eight
+/// equal floats, and 64-bit MIPS passes each double of a structure and
+/// returns one or two floats in float registers; anything else of up to 16
+/// bytes goes in integer registers.
+#[test]
+fn risc_v_powerpc_and_mips_structures_take_float_registers_by_their_own_rules() {
+    use Convention::{Elfv2, Lp64, N64};
+    let single = || float(Precision::Single);
+    let double = || float(Precision::Double);
+    let two = |first: TypeLayout, second: TypeLayout| {
+        let at = second.size.max(first.size);
+        structure(2 * at, at, vec![field(0, first), field(at, second)])
+    };
+    let floats = |count| structure(4 * count, 4, vec![field(0, array(single(), count))]);
+    let registers = |pieces: &[(u64, u64, RegisterClass)]| Class::Registers(pieces.to_vec());
+    let words = || registers(&[(0, 8, Integer), (8, 8, Integer)]);
+    let word = || registers(&[(0, 8, Integer)]);
+    let mixed = || registers(&[(0, 8, Integer), (8, 8, Simd)]);
+    let union = TypeLayout {
+        kind: LayoutKind::Union(vec![field(0, double()), field(0, integer(8))]),
+        ..structure(8, 8, vec![])
+    };
+    let large = || structure(24, 8, vec![field(0, array(integer(8), 3))]);
+    let three = || registers(&[(0, 8, Integer), (8, 8, Integer), (16, 8, Integer)]);
+    let rows = [
+        (
+            "two words",
+            Lp64,
+            two(integer(8), integer(8)),
+            words(),
+            words(),
+        ),
+        (
+            "a word and a double",
+            Lp64,
+            two(integer(8), double()),
+            mixed(),
+            mixed(),
+        ),
+        (
+            "a byte and a float",
+            Lp64,
+            two(integer(1), single()),
+            registers(&[(0, 1, Integer), (4, 4, Simd)]),
+            registers(&[(0, 1, Integer), (4, 4, Simd)]),
+        ),
+        (
+            "two floats",
+            Lp64,
+            floats(2),
+            registers(&[(0, 4, Simd), (4, 4, Simd)]),
+            registers(&[(0, 4, Simd), (4, 4, Simd)]),
+        ),
+        (
+            "three floats",
+            Lp64,
+            floats(3),
+            registers(&[(0, 8, Integer), (8, 4, Integer)]),
+            registers(&[(0, 8, Integer), (8, 4, Integer)]),
+        ),
+        ("a union", Lp64, union.clone(), word(), word()),
+        (
+            "three words",
+            Lp64,
+            large(),
+            Class::Indirect,
+            Class::Indirect,
+        ),
+        (
+            "two words",
+            Elfv2,
+            two(integer(8), integer(8)),
+            words(),
+            words(),
+        ),
+        (
+            "a word and a double",
+            Elfv2,
+            two(integer(8), double()),
+            words(),
+            words(),
+        ),
+        (
+            "three floats",
+            Elfv2,
+            floats(3),
+            registers(&[(0, 4, Simd), (4, 4, Simd), (8, 4, Simd)]),
+            registers(&[(0, 4, Simd), (4, 4, Simd), (8, 4, Simd)]),
+        ),
+        ("three words", Elfv2, large(), three(), Class::Indirect),
+        (
+            "two words",
+            N64,
+            two(integer(8), integer(8)),
+            words(),
+            words(),
+        ),
+        (
+            "a word and a double",
+            N64,
+            two(integer(8), double()),
+            mixed(),
+            words(),
+        ),
+        (
+            "two doubles",
+            N64,
+            two(double(), double()),
+            registers(&[(0, 8, Simd), (8, 8, Simd)]),
+            registers(&[(0, 8, Simd), (8, 8, Simd)]),
+        ),
+        ("an array of two floats", N64, floats(2), word(), word()),
+        ("a union", N64, union, word(), word()),
+        ("three words", N64, large(), three(), Class::Indirect),
+    ];
+    for (row, convention, layout, passed, returned) in rows {
+        let signature = abi(convention)
+            .place(std::slice::from_ref(&layout), None, Some(&layout))
+            .unwrap();
+        assert_eq!(
+            class(&signature.arguments[0]),
+            passed,
+            "{convention:?}, {row}"
+        );
+        assert_eq!(
+            class(&signature.result.unwrap()),
+            returned,
+            "{convention:?}, {row}"
         );
     }
 }
@@ -267,7 +406,7 @@ fn values_travel_as_each_abi_classifies_them() {
 fn defined_bits_exclude_padding_and_unused_bitfield_storage() {
     let padded = structure(8, 4, vec![field(0, integer(1)), field(4, integer(2))]);
     assert_eq!(
-        classify(AbiProfile::SysV, &padded).unwrap().defined_bits,
+        first(Convention::SysV, &padded).unwrap().defined_bits,
         vec![(0, 8), (32, 16)]
     );
     let flags = structure(
@@ -294,42 +433,39 @@ fn defined_bits_exclude_padding_and_unused_bitfield_storage() {
             },
         ],
     );
-    let value = classify(AbiProfile::SysV, &flags).unwrap();
+    let value = first(Convention::SysV, &flags).unwrap();
     assert_eq!(value.defined_bits, vec![(0, 1), (4, 4)]);
-    assert_eq!(
-        value.passing,
-        ValueClass::Registers(vec![piece(0, 4, Integer)])
-    );
+    assert_eq!(class(&value), Class::Registers(vec![(0, 4, Integer)]));
 }
 
 #[test]
 fn unresolved_and_nontrivial_layouts_are_rejected() {
-    for profile in [AbiProfile::SysV, AbiProfile::Aapcs64, AbiProfile::Win64] {
+    for convention in [Convention::SysV, Convention::Aapcs64, Convention::Win64] {
         let mut layout = structure(8, 8, vec![field(0, integer(8))]);
         layout.alignment = None;
         assert_eq!(
-            classify(profile, &layout).unwrap_err(),
+            first(convention, &layout).unwrap_err(),
             AbiIssue::UnknownLayout
         );
         layout.alignment = Some(8);
         layout.trivial = false;
         assert_eq!(
-            classify(profile, &layout).unwrap_err(),
+            first(convention, &layout).unwrap_err(),
             AbiIssue::NonTrivial
         );
         layout.trivial = true;
         layout.kind = LayoutKind::Float(Precision::Single);
         assert_eq!(
-            classify(profile, &layout).unwrap_err(),
+            first(convention, &layout).unwrap_err(),
             AbiIssue::UnsupportedType
         );
         let malformed = structure(4, 4, vec![field(0, integer(8))]);
-        assert!(classify(profile, &malformed).is_err());
+        assert!(first(convention, &malformed).is_err());
         let mut invalid_alignment = integer(8);
         invalid_alignment.alignment = Some(1 << 63);
         let malformed = structure(8, 8, vec![field(0, invalid_alignment)]);
         assert_eq!(
-            classify(profile, &malformed).unwrap_err(),
+            first(convention, &malformed).unwrap_err(),
             AbiIssue::UnknownLayout
         );
     }
@@ -340,21 +476,21 @@ fn declaration_compatibility_checks_size_and_register_classes() {
     let original = structure(8, 8, vec![field(0, float(Precision::Double))]);
     let opaque = structure(8, 8, vec![field(0, array(integer(1), 8))]);
     assert_eq!(
-        compatible(AbiProfile::SysV, &original, &opaque),
+        compatible(abi(Convention::SysV), &original, &opaque),
         Err(AbiIssue::IncompatibleDefinition)
     );
     let padded = structure(8, 8, vec![field(0, integer(4))]);
     let storage = structure(8, 8, vec![field(0, integer(8))]);
-    assert_eq!(compatible(AbiProfile::SysV, &padded, &storage), Ok(()));
+    assert_eq!(compatible(abi(Convention::SysV), &padded, &storage), Ok(()));
     let mut different_alignment = storage.clone();
     different_alignment.alignment = Some(4);
     assert_eq!(
-        compatible(AbiProfile::SysV, &storage, &different_alignment),
+        compatible(abi(Convention::SysV), &storage, &different_alignment),
         Ok(())
     );
     let larger = structure(16, 8, vec![field(0, array(integer(8), 2))]);
     assert_eq!(
-        compatible(AbiProfile::SysV, &storage, &larger),
+        compatible(abi(Convention::SysV), &storage, &larger),
         Err(AbiIssue::IncompatibleDefinition)
     );
 }
@@ -367,17 +503,14 @@ fn boolean_layout_defines_only_its_value_bit() {
         kind: LayoutKind::Boolean,
         trivial: true,
     };
-    for profile in [AbiProfile::SysV, AbiProfile::Aapcs64, AbiProfile::Win64] {
-        let value = classify(profile, &layout).unwrap();
+    for convention in [Convention::SysV, Convention::Aapcs64, Convention::Win64] {
+        let value = first(convention, &layout).unwrap();
         assert_eq!(value.defined_bits, vec![(0, 1)]);
-        assert_eq!(
-            value.passing,
-            ValueClass::Registers(vec![piece(0, 1, Integer)])
-        );
+        assert_eq!(class(&value), Class::Registers(vec![(0, 1, Integer)]));
         let mut malformed = layout.clone();
         malformed.size = 2;
         assert_eq!(
-            classify(profile, &malformed),
+            first(convention, &malformed),
             Err(AbiIssue::UnsupportedType)
         );
     }
@@ -409,19 +542,19 @@ fn declaration_compatibility_preserves_every_defined_bit() {
         kind: LayoutKind::Union(vec![field(0, boolean)]),
         ..original
     };
-    for profile in [AbiProfile::SysV, AbiProfile::Aapcs64, AbiProfile::Win64] {
+    for convention in [Convention::SysV, Convention::Aapcs64, Convention::Win64] {
         assert_eq!(
-            compatible(profile, &original, &generated),
+            compatible(abi(convention), &original, &generated),
             Err(AbiIssue::IncompatibleDefinition)
         );
-        assert_eq!(compatible(profile, &generated, &original), Ok(()));
+        assert_eq!(compatible(abi(convention), &generated, &original), Ok(()));
         let complete = structure(4, 1, vec![field(0, array(integer(1), 4))]);
         let gaps = structure(4, 1, vec![field(0, integer(1)), field(2, integer(1))]);
         assert_eq!(
-            compatible(profile, &complete, &gaps),
+            compatible(abi(convention), &complete, &gaps),
             Err(AbiIssue::IncompatibleDefinition)
         );
-        assert_eq!(compatible(profile, &gaps, &complete), Ok(()));
+        assert_eq!(compatible(abi(convention), &gaps, &complete), Ok(()));
     }
 }
 
@@ -438,7 +571,10 @@ fn unknown_point_alignment_preserves_equivalent_classification() {
     alignments.sort_unstable();
     assert_eq!(alignments, vec![1, 2, 4, 8]);
     assert_eq!(canonical(&original).unwrap(), generated);
-    assert_eq!(compatible(AbiProfile::SysV, &original, &generated), Ok(()));
+    assert_eq!(
+        compatible(abi(Convention::SysV), &original, &generated),
+        Ok(())
+    );
 }
 
 #[test]
@@ -456,7 +592,10 @@ fn unknown_alignment_keeps_overaligned_candidates_and_explicit_values() {
     original.alignment = Some(16);
     assert_eq!(alternatives(&original).unwrap(), vec![original.clone()]);
     assert_eq!(canonical(&original).unwrap(), original);
-    assert_eq!(compatible(AbiProfile::SysV, &original, &original), Ok(()));
+    assert_eq!(
+        compatible(abi(Convention::SysV), &original, &original),
+        Ok(())
+    );
     let mut scalar = integer(8);
     scalar.alignment = None;
     assert_eq!(alternatives(&scalar), Err(AbiIssue::UnknownLayout));
@@ -512,15 +651,12 @@ fn unknown_nested_alignment_cannot_hide_a_sysv_memory_class() {
     let classes = alternatives(&original)
         .unwrap()
         .iter()
-        .map(|layout| classify(AbiProfile::SysV, layout).unwrap().passing)
+        .map(|layout| class(&first(Convention::SysV, layout).unwrap()))
         .collect::<Vec<_>>();
-    assert!(classes.contains(&ValueClass::Memory));
-    assert!(classes.contains(&ValueClass::Registers(vec![
-        piece(0, 8, Integer),
-        piece(8, 8, Integer)
-    ])));
+    assert!(classes.contains(&Class::Memory));
+    assert!(classes.contains(&Class::Registers(vec![(0, 8, Integer), (8, 8, Integer)])));
     assert_eq!(
-        compatible(AbiProfile::SysV, &original, &generated),
+        compatible(abi(Convention::SysV), &original, &generated),
         Err(AbiIssue::IncompatibleDefinition)
     );
 }

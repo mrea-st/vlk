@@ -2,7 +2,7 @@ use serde::Serialize;
 
 use crate::analysis::{Analysis, refs};
 use crate::error::LiftError;
-use crate::ir::Stmt;
+use crate::ir::StmtKind;
 use crate::loader::{Function, Image, NameSource};
 use crate::types::{CType, Structure};
 use crate::{addr, disasm};
@@ -41,10 +41,6 @@ pub struct StructureLayout {
     pub minimum_size: u64,
     /// Observed access views; overlapping entries do not prove a source union.
     pub fields: Vec<StructureField>,
-    /// Original declared members, unknown from memory accesses alone.
-    pub source_fields: Option<Vec<StructureField>>,
-    /// Original declared size, unknown from a stride or minimum access extent alone.
-    pub source_size: Option<u64>,
 }
 
 impl StructureLayout {
@@ -77,8 +73,6 @@ impl StructureLayout {
             element_size: layout.size,
             minimum_size,
             fields,
-            source_fields: None,
-            source_size: None,
         }
     }
 }
@@ -164,7 +158,7 @@ pub fn build(
             a.ir.blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .filter(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
+                .filter(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
                 .count()
         }),
         name_hints: refs::name_hints(&strings),

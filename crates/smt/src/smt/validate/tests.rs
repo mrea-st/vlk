@@ -24,11 +24,7 @@ fn horn_clauses_relate_unmodeled_applications_by_their_arguments() {
 }
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::Assign {
-        at: None,
-        dest: RegRef { index, width },
-        value,
-    }
+    Stmt::assign(RegRef { index, width }, value)
 }
 
 fn answer(prefix: &[Stmt], before: &Stmt, after: &Stmt) -> Option<Answer> {
@@ -64,15 +60,8 @@ fn verdict_on(isa: vlk_base::target::Isa, before: Expr, after: Expr) -> product:
 /// The same for functions that compute a value into r1 and return
 /// another.
 fn verdict_returning(isa: vlk_base::target::Isa, sides: [(Expr, Expr); 2]) -> product::Verdict {
-    let [before, after] = sides.map(|(value, returned)| {
-        vec![
-            assign(1, 64, value),
-            Stmt::Ret {
-                at: None,
-                value: returned,
-            },
-        ]
-    });
+    let [before, after] =
+        sides.map(|(value, returned)| vec![assign(1, 64, value), Stmt::ret(returned)]);
     whole_verdict(isa, false, [before, after])
 }
 
@@ -83,14 +72,8 @@ fn whole_verdict(
     big_endian: bool,
     sides: [Vec<Stmt>; 2],
 ) -> product::Verdict {
-    let [before, after] = sides.map(|stmts| {
-        let blocks = vec![vlk_ir::ir::Block { start: 0, stmts }];
-        if divisions_fault(isa) {
-            blocks
-        } else {
-            zero_divisors(blocks, isa)
-        }
-    });
+    let [before, after] =
+        sides.map(|stmts| zero_divisors(vec![vlk_ir::ir::Block { start: 0, stmts }], isa));
     product::check(
         &product::Application {
             site: "test",
@@ -99,7 +82,10 @@ fn whole_verdict(
             before,
             after,
             unmodeled: None,
-            result_narrowed: false,
+            narrowed: None,
+            compared: BTreeMap::new(),
+            faulting_division: false,
+            addressed_saves: false,
             frame_disputed: false,
             landing_pads: Vec::new(),
             separated: None,
@@ -144,13 +130,8 @@ fn memory_of_either_byte_order_is_checked() {
         width,
         signed,
     };
-    let ret = |value| Stmt::Ret { at: None, value };
-    let store = Stmt::Store {
-        at: None,
-        addr: r(0),
-        value: r(1),
-        width: 4,
-    };
+    let ret = |value| Stmt::ret(value);
+    let store = Stmt::store(r(0), r(1), 4);
     let byte = |shift| {
         raw_bin(
             BinOp::And,
@@ -243,14 +224,21 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
         then: Box::new(value),
         els: Box::new(division(op)),
     };
-    // On x86 a zero divisor faults, and nothing after it is compared...
-    assert!(proved(verdict_on(
-        Isa::X86_64,
-        division(BinOp::DivU),
-        when_zero(Expr::Const(7), BinOp::DivU)
-    )));
+    // On x86 and WebAssembly a zero divisor faults, and nothing after it is compared...
+    for isa in [Isa::X86_64, Isa::Wasm32] {
+        assert!(proved(verdict_on(
+            isa,
+            division(BinOp::DivU),
+            when_zero(Expr::Const(7), BinOp::DivU)
+        )));
+    }
     // ...but elsewhere the quotient and remainder are values.
-    for (isa, quotient) in [(Isa::AArch64, 0), (Isa::Arm32, 0), (Isa::RiscV64, u64::MAX)] {
+    for (isa, quotient) in [
+        (Isa::AArch64, 0),
+        (Isa::Arm32, 0),
+        (Isa::RiscV32, u64::MAX),
+        (Isa::RiscV64, u64::MAX),
+    ] {
         for op in [BinOp::DivU, BinOp::DivS] {
             assert!(
                 proved(verdict_on(
@@ -308,9 +296,21 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
         );
         assert_eq!(proved(verdict), kept, "{isa:?}");
     }
+    // RV32 divides its registers as words.
+    let word = |op| raw_bin(op, Expr::reg(0, 32), Expr::reg(2, 32));
+    let when_zero = |value| Expr::Select {
+        cond: Cond::Eq,
+        lhs: Box::new(Expr::reg(2, 32)),
+        rhs: Box::new(Expr::Const(0)),
+        then: Box::new(Expr::Const(value)),
+        els: Box::new(word(BinOp::DivU)),
+    };
+    let verdict = |value| verdict_on(Isa::RiscV32, word(BinOp::DivU), when_zero(value));
+    assert!(proved(verdict(u64::from(u32::MAX))));
+    assert!(refuted(verdict(0)));
     // A division by a constant other than zero is left as it is.
     let mut by_three = raw_bin(BinOp::DivU, r(0), Expr::Const(3));
-    guard_divisions(&mut by_three, Isa::AArch64);
+    guard_divisions(&mut by_three, ZeroDivisor::Zero);
     assert_eq!(by_three, raw_bin(BinOp::DivU, r(0), Expr::Const(3)));
 }
 
@@ -364,10 +364,13 @@ fn rewrites_are_checked_against_the_statements_before_them() {
         Some(Answer::Proved)
     );
     // ...until something the block does not model may change it.
-    let unknown = Stmt::Unsupported {
+    let unknown = Stmt {
         at: None,
-        text: String::new(),
-        writes: None,
+        kind: StmtKind::Unsupported {
+            wants_flags: false,
+            text: String::new(),
+            writes: None,
+        },
     };
     assert!(refuted(answer(
         &[five, unknown],
@@ -394,12 +397,7 @@ fn rewrites_are_checked_against_the_statements_before_them() {
         ),
         &assign(1, 64, Expr::Const(0))
     )));
-    let store = Stmt::Store {
-        at: None,
-        addr: r(0),
-        value: r(1),
-        width: 8,
-    };
+    let store = Stmt::store(r(0), r(1), 8);
     let load = Expr::Load {
         addr: Box::new(r(0)),
         width: 8,
@@ -410,12 +408,14 @@ fn rewrites_are_checked_against_the_statements_before_them() {
         Some(Answer::Proved)
     );
     // A branch keeps the truth of its condition, not its operands.
-    let branch = |cond, lhs, rhs| Stmt::Brif {
+    let branch = |cond, lhs, rhs| Stmt {
         at: None,
-        cond,
-        lhs,
-        rhs,
-        target: 0x10,
+        kind: StmtKind::Brif {
+            cond,
+            lhs,
+            rhs,
+            target: 0x10,
+        },
     };
     assert_eq!(
         answer(
@@ -495,6 +495,7 @@ fn application_of(
     let _serial = SERIAL.lock().expect("serial validation tests");
     let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&taken);
+    begin("test");
     revisit(
         "test",
         BTreeSet::from([key_of(&before, 0)]),
@@ -516,10 +517,7 @@ fn application_of(
 }
 
 fn returning(value: Expr) -> FunctionIr {
-    FunctionIr::single_block(
-        vlk_base::target::Isa::X86_64,
-        vec![Stmt::Ret { at: None, value }],
-    )
+    FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![Stmt::ret(value)])
 }
 
 #[test]
@@ -542,11 +540,7 @@ fn the_original_side_keeps_the_function_it_was_given() {
     );
     assert!(application.entry_extensions.is_empty());
     assert_eq!(application.returned, Some(32));
-    assert!(application.result_narrowed);
-    assert_eq!(
-        application.assumptions(),
-        ["the narrower return type keeps the whole result"]
-    );
+    assert!(application.narrowed.is_some());
     assert!(matches!(
         product::check(&application, 50_000_000, 1_000_000_000),
         product::Verdict::Unchecked(_)
@@ -574,14 +568,11 @@ fn a_parameter_either_side_reads_enters_as_its_registers() {
     });
     let mut after = before.clone();
     after.params.clear();
-    after.blocks[0].stmts[0] = Stmt::Ret {
-        at: None,
-        value: raw_bin(
-            BinOp::Or,
-            raw_bin(BinOp::Shl, Expr::reg(1, 64), Expr::Const(32)),
-            raw_bin(BinOp::And, Expr::reg(0, 64), Expr::Const(0xffff_ffff)),
-        ),
-    };
+    after.blocks[0].stmts[0] = Stmt::ret(raw_bin(
+        BinOp::Or,
+        raw_bin(BinOp::Shl, Expr::reg(1, 64), Expr::Const(32)),
+        raw_bin(BinOp::And, Expr::reg(0, 64), Expr::Const(0xffff_ffff)),
+    ));
     let application = whole_application(before, &after);
     assert_eq!(application.unmodeled, None);
     assert_eq!(application.entry_pairs.get(&pair), Some(&(0, 1)));
@@ -604,14 +595,11 @@ fn a_parameter_of_two_words_enters_in_the_pair_its_convention_names() {
             ty: vlk_types::types::CType::U64,
         });
         let mut after = before.clone();
-        after.blocks[0].stmts[0] = Stmt::Ret {
-            at: None,
-            value: raw_bin(
-                BinOp::Or,
-                raw_bin(BinOp::Shl, Expr::reg(high, 64), Expr::Const(32)),
-                raw_bin(BinOp::And, Expr::reg(low, 64), Expr::Const(0xffff_ffff)),
-            ),
-        };
+        after.blocks[0].stmts[0] = Stmt::ret(raw_bin(
+            BinOp::Or,
+            raw_bin(BinOp::Shl, Expr::reg(high, 64), Expr::Const(32)),
+            raw_bin(BinOp::And, Expr::reg(low, 64), Expr::Const(0xffff_ffff)),
+        ));
         let application = whole_application(before, &after);
         product::check(&application, 50_000_000, 1_000_000_000)
     };
@@ -748,12 +736,7 @@ fn list_load(addr: Expr, width: u8) -> Expr {
 }
 
 fn list_store(addr: Expr, value: Expr, width: u8) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width,
-    }
+    Stmt::store(addr, value, width)
 }
 
 #[test]
@@ -765,10 +748,7 @@ fn a_recovered_variable_argument_lies_apart_from_its_list_on_an_assumption() {
     let (cursor, argument) = (vlk_ir::ir::VARIABLE_BASE + 1, vlk_ir::ir::VARIABLE_BASE + 9);
     let slot = || raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(-24_i64 as u64));
     let past = |by: u64| raw_bin(BinOp::Add, Expr::reg(cursor, 64), Expr::Const(by));
-    let ret = |index| Stmt::Ret {
-        at: None,
-        value: Expr::reg(index, 64),
-    };
+    let ret = |index| Stmt::ret(Expr::reg(index, 64));
     // The list's address is handed out, so an address read from memory may be the list's.
     let handed_out = || list_store(Expr::reg(7, 64), slot(), 8);
     // The argument is read before the list moves past it; `va_arg` moves the list first.
@@ -788,30 +768,27 @@ fn a_recovered_variable_argument_lies_apart_from_its_list_on_an_assumption() {
         vlk_base::target::Isa::X86_64,
         vec![
             handed_out(),
-            Stmt::Machine {
-                at: None,
-                instruction: vlk_ir::ir::MachineInstruction::VaArg(Arg {
+            Stmt::machine(
+                vlk_ir::ir::MachineInstruction::VaArg(Arg {
                     layout: Layout::Pointer { word: 8 },
                     float: false,
                     width: 8,
                     signed: false,
                 }),
-                inputs: vec![slot()],
-                outputs: vec![RegRef {
+                vec![slot()],
+                vec![RegRef {
                     index: argument,
                     width: 64,
                 }],
-            },
+            ),
             ret(argument),
         ],
     );
     let checked = |site, original| {
         let application = application_of(site, original, &recovered);
-        let verdict = product::check(&application, 50_000_000, 1_000_000_000);
-        let assumed = application
-            .assumptions()
-            .contains(&"no variable argument lies in the list it is read through");
-        (verdict, assumed)
+        let check = product::check_measured(&application, 50_000_000, 1_000_000_000, None, None);
+        let assumed = check.assumed.contains(&product::Assumption::ApartArguments);
+        (check.verdict, assumed)
     };
     let site = "passes::va_list::recover";
     assert_eq!(
@@ -879,33 +856,26 @@ fn va_arg_proves_only_with_the_class_and_the_width_it_reads() {
             ),
             4,
         ),
-        Stmt::Ret {
-            at: None,
-            value: Expr::reg(vlk_ir::ir::VARIABLE_BASE + 9, 32),
-        },
+        Stmt::ret(Expr::reg(vlk_ir::ir::VARIABLE_BASE + 9, 32)),
     ];
     let check = |float, width| {
         va_list_verdict(
             original.clone(),
             vec![
-                Stmt::Machine {
-                    at: None,
-                    instruction: vlk_ir::ir::MachineInstruction::VaArg(Arg {
+                Stmt::machine(
+                    vlk_ir::ir::MachineInstruction::VaArg(Arg {
                         layout: Layout::SysV,
                         float,
                         width,
                         signed: false,
                     }),
-                    inputs: vec![Expr::reg(7, 64)],
-                    outputs: vec![RegRef {
+                    vec![Expr::reg(7, 64)],
+                    vec![RegRef {
                         index: vlk_ir::ir::VARIABLE_BASE + 9,
                         width: 32,
                     }],
-                },
-                Stmt::Ret {
-                    at: None,
-                    value: Expr::reg(vlk_ir::ir::VARIABLE_BASE + 9, 32),
-                },
+                ),
+                Stmt::ret(Expr::reg(vlk_ir::ir::VARIABLE_BASE + 9, 32)),
             ],
         )
     };
@@ -926,10 +896,7 @@ fn va_start_proves_only_with_the_named_count_it_stores() {
     use vlk_ir::ir::va_list::{Layout, Start};
     let area = Expr::reg(vlk_ir::ir::VARIABLE_BASE + 1, 64);
     let incoming = Expr::reg(vlk_ir::ir::VARIABLE_BASE + 2, 64);
-    let done = Stmt::Ret {
-        at: None,
-        value: Expr::Const(0),
-    };
+    let done = Stmt::ret(Expr::Const(0));
     // One named integer and no named floating-point parameter.
     let original = vec![
         list_store(Expr::reg(7, 64), Expr::Const(8), 4),
@@ -942,9 +909,8 @@ fn va_start_proves_only_with_the_named_count_it_stores() {
         va_list_verdict(
             original.clone(),
             vec![
-                Stmt::Machine {
-                    at: None,
-                    instruction: vlk_ir::ir::MachineInstruction::VaStart(Start {
+                Stmt::machine(
+                    vlk_ir::ir::MachineInstruction::VaStart(Start {
                         layout: Layout::SysV,
                         named,
                         named_floats,
@@ -953,9 +919,9 @@ fn va_start_proves_only_with_the_named_count_it_stores() {
                         guarded: false,
                         again: false,
                     }),
-                    inputs: vec![Expr::reg(7, 64), incoming.clone(), area.clone()],
-                    outputs: Vec::new(),
-                },
+                    vec![Expr::reg(7, 64), incoming.clone(), area.clone()],
+                    Vec::new(),
+                ),
                 done.clone(),
             ],
         )
@@ -987,10 +953,7 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
             vlk_base::target::Isa::X86_64,
             vec![
                 assign(1, 64, Expr::Const(value)),
-                Stmt::Ret {
-                    at: None,
-                    value: Expr::reg(1, 64),
-                },
+                Stmt::ret(Expr::reg(1, 64)),
             ],
         );
         ir.addr = 0x40;
@@ -1053,12 +1016,7 @@ fn saving() -> FunctionIr {
         let sp = Expr::reg(13, 64);
         raw_bin(BinOp::Add, sp, Expr::Const(past as u64))
     };
-    let store = |addr: Expr, value: Expr| Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width: 4,
-    };
+    let store = |addr: Expr, value: Expr| Stmt::store(addr, value, 4);
     let load = |addr: Expr| Expr::Load {
         addr: Box::new(addr),
         width: 4,
@@ -1081,10 +1039,7 @@ fn saving() -> FunctionIr {
             assign(0, 64, load(sp(4))),
             assign(4, 64, low(load(sp(12)))),
             assign(13, 64, sp(16)),
-            Stmt::Ret {
-                at: None,
-                value: Expr::reg(0, 64),
-            },
+            Stmt::ret(Expr::reg(0, 64)),
         ],
     )
 }
@@ -1101,7 +1056,7 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
         let stmts = &ir.blocks[0].stmts;
         let stores = stmts
             .iter()
-            .filter(|stmt| matches!(stmt, Stmt::Store { .. }));
+            .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }));
         stores.count()
     };
     assert_eq!(saves(&before), 4);
@@ -1115,10 +1070,9 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
     assert!(application.first.is_some());
     assert_eq!(proved, product::Verdict::Proved);
     assert!(
-        application
-            .assumptions()
-            .iter()
-            .any(|assumption| assumption.starts_with("callee-save slots are not addressable"))
+        product::check_measured(&application, 50_000_000, 1_000_000_000, None, None)
+            .assumed
+            .contains(&product::Assumption::UnaddressedSaves)
     );
     let whole = product::Application {
         first: None,
@@ -1129,8 +1083,8 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
     // The other changes are held to the original's meaning.
     for (index, stmt) in settled.blocks[0].stmts.iter().enumerate() {
         let mut wrong = settled.clone();
-        match &mut wrong.blocks[0].stmts[index] {
-            Stmt::Store { value, .. } | Stmt::Ret { value, .. } => {
+        match &mut wrong.blocks[0].stmts[index].kind {
+            StmtKind::Store { value, .. } | StmtKind::Ret { value, .. } => {
                 *value = raw_bin(BinOp::Add, value.clone(), Expr::Const(4));
             }
             _ => continue,
@@ -1140,7 +1094,7 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
             matches!(found, product::Verdict::NotProved { .. }),
             "{stmt:?}: {found:?}"
         );
-        if matches!(stmt, Stmt::Store { .. }) {
+        if matches!(&stmt.kind, StmtKind::Store { .. }) {
             let mut dropped = settled.clone();
             dropped.blocks[0].stmts.remove(index);
             let (_, found) = verdict(&before, &dropped);
@@ -1172,6 +1126,37 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
 }
 
 #[test]
+fn a_spilled_float_argument_is_no_scratch_register() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // fa0 and fa1 of RV32 spilled whole, and the low half of the first read back.
+    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(28, 64), Expr::Const(past as u64));
+    let function = |stmts: Vec<Stmt>, value: Expr| {
+        let ret = Stmt::ret(value);
+        FunctionIr::single_block(vlk_base::target::Isa::RiscV32, [stmts, vec![ret]].concat())
+    };
+    let spill = || list_store(sp(-40), Expr::reg(42, 64), 8);
+    let before = function(vec![spill()], list_load(sp(-40), 4));
+    let checked = |after: &FunctionIr| {
+        let application = whole_application(before.clone(), after);
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(
+        checked(&function(vec![], Expr::reg(42, 32))),
+        product::Verdict::Proved
+    );
+    let other = checked(&function(vec![], Expr::reg(43, 32)));
+    assert!(
+        matches!(other, product::Verdict::NotProved { .. }),
+        "{other:?}"
+    );
+    // The load is left to read what the spill would have written over.
+    let dropped = checked(&function(vec![], list_load(sp(-40), 4)));
+    assert_ne!(dropped, product::Verdict::Proved);
+}
+
+#[test]
 fn a_pass_that_drops_overwritten_stores_beside_other_changes_is_checked_in_two_halves() {
     if !crate::smt::z3_available("product validation") {
         return;
@@ -1187,10 +1172,7 @@ fn a_pass_that_drops_overwritten_stores_beside_other_changes_is_checked_in_two_h
         if moved != 0 {
             all.push(assign(4, 64, sp(moved)));
         }
-        all.push(Stmt::Ret {
-            at: None,
-            value: Expr::reg(0, 64),
-        });
+        all.push(Stmt::ret(Expr::reg(0, 64)));
         FunctionIr::single_block(vlk_base::target::Isa::X86_64, all)
     };
     // The slot's address goes to memory, and what memory holds is written through.
@@ -1215,7 +1197,7 @@ fn a_pass_that_drops_overwritten_stores_beside_other_changes_is_checked_in_two_h
         (true, product::Verdict::Proved)
     );
     let mut wrong = settled.clone();
-    let Stmt::Store { value, .. } = &mut wrong.blocks[0].stmts[0] else {
+    let StmtKind::Store { value, .. } = &mut wrong.blocks[0].stmts[0].kind else {
         panic!("the slot is written first");
     };
     *value = zero();
@@ -1245,7 +1227,7 @@ fn a_pass_that_drops_unread_stores_from_a_kept_frame_is_checked_in_two_halves() 
     }
     let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(past as u64));
     let function = |stmts: Vec<Stmt>, value: Expr| {
-        let ret = Stmt::Ret { at: None, value };
+        let ret = Stmt::ret(value);
         FunctionIr::single_block(vlk_base::target::Isa::X86_64, [stmts, vec![ret]].concat())
     };
     // Four bytes of a slot of eight are read, so the slots are no registers of the frame.
@@ -1282,7 +1264,11 @@ fn a_pass_that_drops_unread_stores_from_a_kept_frame_is_checked_in_two_halves() 
     undefined.blocks[0]
         .stmts
         .insert(1, assign(0, 64, list_load(sp(-16), 8)));
-    let Some(Stmt::Ret { value, .. }) = undefined.blocks[0].stmts.last_mut() else {
+    let Some(Stmt {
+        kind: StmtKind::Ret { value, .. },
+        ..
+    }) = undefined.blocks[0].stmts.last_mut()
+    else {
         panic!("the function returns");
     };
     *value = Expr::reg(0, 64);
@@ -1322,15 +1308,9 @@ fn main_with_the_parameters_the_standard_names_keeps_its_body() {
     assert_ne!(before.ret_type, after.ret_type);
     let application = application_of(site, before.clone(), &after);
     assert_eq!(application.returned, Some(32));
-    assert_eq!(
-        product::check(&application, 50_000_000, 1_000_000_000),
-        product::Verdict::Proved
-    );
-    assert!(
-        application
-            .assumptions()
-            .contains(&"main takes and returns what the C standard gives it")
-    );
+    let check = product::check_measured(&application, 50_000_000, 1_000_000_000, None, None);
+    assert_eq!(check.verdict, product::Verdict::Proved);
+    assert!(check.assumed.contains(&product::Assumption::UnseenCallers));
     let wrong = FunctionIr {
         blocks: main(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(2))).blocks,
         ..after
@@ -1359,10 +1339,7 @@ fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
         vec![
             list_store(Expr::reg(7, 64), Expr::Const(1), 8),
             list_store(at(7, 8), list_load(at(4, 16), 8), 8),
-            Stmt::Ret {
-                at: None,
-                value: list_load(Expr::reg(7, 64), 8),
-            },
+            Stmt::ret(list_load(Expr::reg(7, 64), 8)),
         ],
     );
     let object = |source, output| Object {
@@ -1370,6 +1347,7 @@ fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
         size: 16,
         source,
         output,
+        extension: None,
         defined_bits: vec![(0, 128)],
     };
     let mut after = before.clone();
@@ -1389,7 +1367,7 @@ fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
     assert_eq!(checked(&after), product::Verdict::Proved);
     for index in 0..2 {
         let mut wrong = after.clone();
-        let Stmt::Assign { value, .. } = &mut wrong.blocks[0].stmts[index] else {
+        let StmtKind::Assign { value, .. } = &mut wrong.blocks[0].stmts[index].kind else {
             panic!("an object's address is set first");
         };
         *value = raw_bin(BinOp::Add, value.clone(), Expr::Const(8));
@@ -1416,16 +1394,15 @@ fn a_read_of_the_float_unit_is_dropped_only_where_nothing_uses_it() {
         ),
     ] {
         let word = vlk_ir::ir::VARIABLE_BASE;
-        let read = Stmt::Machine {
-            at: None,
+        let read = Stmt::machine(
             instruction,
-            inputs: Vec::new(),
-            outputs: vec![RegRef {
+            Vec::new(),
+            vec![RegRef {
                 index: word,
                 width: 64,
             }],
-        };
-        let returned = |value| Stmt::Ret { value, at: None };
+        );
+        let returned = |value| Stmt::ret(value);
         let function = |stmts: Vec<Stmt>| FunctionIr::single_block(isa, stmts);
         let site = "passes::dce::dce";
         let unused = function(vec![read.clone(), returned(Expr::reg(0, 32))]);

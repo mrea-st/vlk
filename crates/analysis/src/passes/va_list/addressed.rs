@@ -8,7 +8,7 @@ use super::{
     Layout, List, add, address, below_frame, drop_unused_addresses, fresh_register, passed,
     read_registers_from_saves, references_ranges, save_areas, slot, start,
 };
-use vlk_ir::ir::{Expr, FunctionIr, Operation, RegRef, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 
 /// Counts every address from `first` past the entry stack pointer on from
 /// `list`, and gives how many there were. None where an address in the frame
@@ -47,8 +47,8 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout) -> Option<FunctionIr> {
     let mut used = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         if matches!(
-            stmt,
-            Stmt::Unsupported { .. } | Stmt::Call { args: None, .. }
+            &stmt.kind,
+            StmtKind::Unsupported { .. } | StmtKind::Call(Call { args: None, .. })
         ) || vlk_ir::ir::visit::statement_writes_register(stmt, sp)
         {
             return None;
@@ -78,7 +78,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout) -> Option<FunctionIr> {
     let setup = start(&found, &list, saves.as_ref(), areas)?;
     let mut own = Vec::new();
     for (block, position) in saves.iter().flat_map(|saves| &saves.stores) {
-        if let Stmt::Store { addr, width, .. } = &found.blocks[*block].stmts[*position] {
+        if let StmtKind::Store { addr, width, .. } = &found.blocks[*block].stmts[*position].kind {
             own.push((slot(addr, sp)?, *width));
         }
     }
@@ -121,14 +121,13 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout) -> Option<FunctionIr> {
     };
     found.blocks[block].stmts.insert(
         position + 1,
-        Stmt::Assign {
-            dest: RegRef {
+        Stmt::assign(
+            RegRef {
                 index: pointer,
                 width: 64,
             },
-            value: Expr::apply(Operation::VaList, vec![taken]),
-            at: None,
-        },
+            Expr::apply(Operation::VaList, vec![taken]),
+        ),
     );
     crate::passes::dce::dce_flow(&mut found);
     drop_unused_addresses(&mut found, sp, &own);

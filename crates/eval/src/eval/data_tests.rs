@@ -40,16 +40,11 @@ fn load(addr: u64, width: u8) -> Expr {
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { at: None, value }
+    Stmt::ret(value)
 }
 
 fn store(addr: u64, value: u64, width: u8) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr: Expr::Const(addr),
-        value: Expr::Const(value),
-        width,
-    }
+    Stmt::store(Expr::Const(addr), Expr::Const(value), width)
 }
 
 fn returned(outcome: &Outcome) -> u64 {
@@ -122,35 +117,28 @@ fn a_store_to_read_only_data_traps() {
 #[test]
 fn the_observer_sees_each_call_as_it_is_made() {
     let data = data();
-    let call = Stmt::Call {
-        kind: CallKind::Invoke,
-        target: Some(0x4000),
-        through: None,
-        convention: CallingConvention::Lp64,
-        args: None,
-        floats_named: false,
-        outputs: vec![vlk_ir::ir::CallOutput {
-            register: 0,
-            dest: RegRef {
-                index: 0,
-                width: 64,
-            },
-        }],
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    let call = Stmt {
         at: Some(0x10),
+        kind: StmtKind::Call(vlk_ir::ir::Call {
+            target: Some(0x4000),
+            outputs: vec![vlk_ir::ir::CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: 0,
+                    width: 64,
+                },
+            }],
+            ..vlk_ir::ir::Call::new(CallKind::Invoke, CallingConvention::Lp64)
+        }),
     };
     let ir = FunctionIr::single_block(
         ISA,
         vec![
             store(0x1_0000, 0x61, 1),
             call,
-            Stmt::Br {
+            Stmt {
                 at: Some(0x14),
-                target: Some(0x5000),
+                kind: StmtKind::Br { target: 0x5000 },
             },
         ],
     );
@@ -211,23 +199,14 @@ fn the_observer_sees_each_block_entered() {
             self.0.push(start);
         }
     }
-    let mut ir = FunctionIr::single_block(
-        ISA,
-        vec![Stmt::Br {
-            at: None,
-            target: Some(0x20),
-        }],
-    );
+    let mut ir = FunctionIr::single_block(ISA, vec![Stmt::branch(0x20)]);
     ir.blocks.push(vlk_ir::ir::Block {
         start: 0x10,
-        stmts: vec![Stmt::Trap { at: None }],
+        stmts: vec![Stmt::trap()],
     });
     ir.blocks.push(vlk_ir::ir::Block {
         start: 0x20,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Const(1),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::Const(1))],
     });
     let mut blocks = Blocks(Vec::new());
     run_with_data(&ir, &setup(&[]), &data(), &mut blocks);
@@ -247,20 +226,12 @@ fn the_observer_sees_the_pages_touched() {
     let ir = FunctionIr::single_block(
         ISA,
         vec![
-            Stmt::Store {
-                addr: Expr::Const(0x7ffe),
-                value: Expr::Const(0),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::Const(0x3_0010)),
-                    width: 1,
-                    signed: false,
-                },
-                at: None,
-            },
+            Stmt::store(Expr::Const(0x7ffe), Expr::Const(0), 4),
+            Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::Const(0x3_0010)),
+                width: 1,
+                signed: false,
+            }),
         ],
     );
     let mut pages = Pages(Default::default());

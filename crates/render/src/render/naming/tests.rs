@@ -1,6 +1,6 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Definition, Member, Param, Structure};
 
 fn address(offset: u64) -> Expr {
@@ -34,16 +34,11 @@ fn rendered(ir: &FunctionIr) -> String {
 }
 
 fn store(offset: u64, width: u8, value: u64) -> Stmt {
-    Stmt::Store {
-        addr: address(offset),
-        value: Expr::Const(value),
-        width,
-        at: None,
-    }
+    Stmt::store(address(offset), Expr::Const(value), width)
 }
 
 fn ret(value: Expr) -> Stmt {
-    Stmt::Ret { value, at: None }
+    Stmt::ret(value)
 }
 
 #[test]
@@ -56,7 +51,7 @@ fn only_named_fields_are_spelled_as_members() {
         contains: Vec::new(),
         size: 4,
         alignment: None,
-        compatible_profiles: Vec::new(),
+        compatible_with: Vec::new(),
     }];
     let mut debug = function(vec![store(4, 1, 5), ret(load(0, 4))]);
     debug.definitions = vec![Definition {
@@ -69,7 +64,7 @@ fn only_named_fields_are_spelled_as_members() {
         contains: Vec::new(),
         size: 8,
         alignment: None,
-        compatible_profiles: Vec::new(),
+        compatible_with: Vec::new(),
     }];
     debug.members = vec![Member {
         structure: "record".to_owned(),
@@ -137,7 +132,7 @@ fn declared_member(stmts: Vec<Stmt>, ty: CType, width: u64, declaration: &str) -
         contains: Vec::new(),
         size: 0,
         alignment: None,
-        compatible_profiles: Vec::new(),
+        compatible_with: Vec::new(),
     }];
     ir
 }
@@ -227,14 +222,11 @@ fn member_load_extensions_use_the_declared_sign() {
             4
         };
         let ir = declared_member(
-            vec![Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(address(0)),
-                    width,
-                    signed,
-                },
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Load {
+                addr: Box::new(address(0)),
+                width,
+                signed,
+            })],
             ty,
             u64::from(width),
             declaration,
@@ -278,14 +270,11 @@ fn pointer_members_keep_integer_uses_and_offsets_in_bytes() {
 
 #[test]
 fn pointer_elements_preserve_dereference_grouping() {
-    let mut ir = function(vec![Stmt::Ret {
-        value: Expr::Load {
-            addr: Box::new(load(0, 8)),
-            width: 4,
-            signed: false,
-        },
-        at: None,
-    }]);
+    let mut ir = function(vec![Stmt::ret(Expr::Load {
+        addr: Box::new(load(0, 8)),
+        width: 4,
+        signed: false,
+    })]);
     ir.params[0].ty = CType::pointer_to(CType::pointer_to(CType::U32));
     let text = rendered(&ir);
     assert!(text.contains("return *(*p);"), "{text}");
@@ -294,10 +283,7 @@ fn pointer_elements_preserve_dereference_grouping() {
 #[test]
 fn float_fields_are_named_only_when_read_as_their_declared_precision() {
     let mut ir = declared_member(
-        vec![Stmt::Ret {
-            value: load(0, 4),
-            at: None,
-        }],
+        vec![Stmt::ret(load(0, 4))],
         CType::Named("float".to_owned()),
         4,
         "float value;",
@@ -321,12 +307,7 @@ fn integer_views_of_float_locals_keep_the_bits() {
         width: 4,
         signed: false,
     };
-    let store = |width, value| Stmt::Store {
-        addr: slot.clone(),
-        width,
-        value,
-        at: None,
-    };
+    let store = |width, value| Stmt::store(slot.clone(), value, width);
     for (case, overwrite, expected) in [
         ("an integer read", None, "return *(uint32_t *)&local_0;"),
         (
@@ -369,20 +350,19 @@ fn aggregate_stack_parameters_keep_access_widths_and_unknown_offsets() {
     let stack = |offset| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset));
     let mut ir = declared_member(
         vec![
-            Stmt::Store {
-                addr: stack(13),
-                width: 1,
-                value: Expr::Const(5),
+            Stmt {
                 at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(stack(8)),
-                    width: 8,
-                    signed: false,
+                kind: StmtKind::Store {
+                    addr: stack(13),
+                    width: 1,
+                    value: Expr::Const(5),
                 },
-                at: None,
             },
+            Stmt::ret(Expr::Load {
+                addr: Box::new(stack(8)),
+                width: 8,
+                signed: false,
+            }),
         ],
         CType::U32,
         4,
@@ -409,20 +389,17 @@ fn aggregate_stack_parameters_keep_access_widths_and_unknown_offsets() {
 #[test]
 fn a_float_read_of_aggregate_stack_storage_reinterprets_the_loaded_bits() {
     let mut ir = declared_member(
-        vec![Stmt::Ret {
-            value: Expr::Apply {
-                op: vlk_ir::ir::Operation::FloatAdd(Precision::Single),
-                args: vec![
-                    Expr::Load {
-                        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8))),
-                        width: 4,
-                        signed: false,
-                    },
-                    Expr::Const(0),
-                ],
-            },
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Apply {
+            op: vlk_ir::ir::Operation::FloatAdd(Precision::Single),
+            args: vec![
+                Expr::Load {
+                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8))),
+                    width: 4,
+                    signed: false,
+                },
+                Expr::Const(0),
+            ],
+        })],
         CType::U32,
         4,
         "uint32_t value;",
@@ -453,14 +430,11 @@ fn truncated_pointer_addresses_do_not_become_whole_pointer_members() {
         Expr::bin(BinOp::Sub, Expr::reg(7, 32), Expr::Const(4)),
     ] {
         let mut ir = declared_member(
-            vec![Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(addr),
-                    width: 4,
-                    signed: false,
-                },
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Load {
+                addr: Box::new(addr),
+                width: 4,
+                signed: false,
+            })],
             CType::U32,
             4,
             "uint32_t value; uint32_t next;",
@@ -510,7 +484,7 @@ fn a_member_offset_inside_the_data_is_no_table() {
         contains: Vec::new(),
         size: 0x1010,
         alignment: None,
-        compatible_profiles: Vec::new(),
+        compatible_with: Vec::new(),
     }];
     let symbols = crate::render::Symbols {
         data: rustc_hash::FxHashMap::from_iter([(0x1000, "counter".to_owned())]),
@@ -557,12 +531,7 @@ fn a_recovered_structure_shows_a_member_by_a_field_outside_the_data() {
 /// structure's pointer.
 #[test]
 fn member_addresses_name_the_members_they_reach() {
-    let stored = |offset: u64, target: u64| Stmt::Store {
-        addr: address(offset),
-        value: address(target),
-        width: 8,
-        at: None,
-    };
+    let stored = |offset: u64, target: u64| Stmt::store(address(offset), address(target), 8);
     let mut ir = function(vec![
         stored(0, 0x10),
         stored(8, 0x20),
@@ -607,7 +576,7 @@ fn member_addresses_name_the_members_they_reach() {
         contains: vec!["struct inner".to_owned()],
         size: 0x40,
         alignment: None,
-        compatible_profiles: Vec::new(),
+        compatible_with: Vec::new(),
     }];
     let text = rendered(&ir);
     for expected in [

@@ -2,7 +2,7 @@ use super::fold_conditions;
 use crate::render::structure::{Node, lower};
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome};
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Operation, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CType, Param, Precision, Registers};
 
 const REGISTERS: [u16; 6] = [7, 6, 2, 1, 8, 9];
@@ -42,37 +42,35 @@ fn guard(position: usize, selected: bool, body: Vec<Node>) -> Node {
 }
 
 fn ret(value: Expr) -> Node {
-    Node::Stmt(Stmt::Ret { value, at: None })
+    Node::Stmt(Stmt::ret(value))
 }
 
 fn increment(amount: u64) -> Node {
-    Node::Stmt(Stmt::Store {
-        addr: Expr::Const(COUNTER),
-        value: Expr::bin(BinOp::Add, load(COUNTER), Expr::Const(amount)),
-        width: 8,
-        at: None,
-    })
+    Node::Stmt(Stmt::store(
+        Expr::Const(COUNTER),
+        Expr::bin(BinOp::Add, load(COUNTER), Expr::Const(amount)),
+        8,
+    ))
 }
 
 fn call(target: u64) -> Node {
-    Node::Stmt(Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(target),
-        through: None,
-        convention: vlk_types::types::Convention::SysV,
-        args: Some(vec![reg(0), reg(1)]),
-        floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            vlk_types::types::Convention::SysV,
-            vlk_base::target::Isa::X86_64,
-            Some(Registers::default()),
-        ),
-        clobbers: Some(Registers::default()),
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Node::Stmt(Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(vec![reg(0), reg(1)]),
+            floats_named: true,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                Some(Registers::default()),
+            ),
+            clobbers: Some(Registers::default()),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::SysV,
+            )
+        }),
     })
 }
 
@@ -189,12 +187,14 @@ fn assert_condition_read_order(nodes: &[Node], expected: &[u16]) {
 
 #[test]
 fn exception_entries_prevent_absorbing_a_landing_pad() {
-    let branch = |position| Stmt::Brif {
-        cond: Cond::Eq,
-        lhs: reg(position),
-        rhs: Expr::Const(0),
-        target: 0x30,
+    let branch = |position| Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: reg(position),
+            rhs: Expr::Const(0),
+            target: 0x30,
+        },
     };
     let Node::Stmt(call) = call(0x5000) else {
         unreachable!()
@@ -211,17 +211,11 @@ fn exception_entries_prevent_absorbing_a_landing_pad() {
         },
         Block {
             start: 0x20,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(1),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(1))],
         },
         Block {
             start: 0x30,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(0))],
         },
     ];
     assert!(super::short_circuited(&ir).is_some());
@@ -235,37 +229,41 @@ fn an_external_target_does_not_hide_a_joinable_fallthrough() {
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: reg(0),
-                rhs: Expr::Const(0),
-                target: 0x1000,
+            stmts: vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: reg(0),
+                    rhs: Expr::Const(0),
+                    target: 0x1000,
+                },
             }],
         },
         Block {
             start: 0x10,
-            stmts: vec![Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: reg(1),
-                rhs: Expr::Const(0),
-                target: 0x1000,
+            stmts: vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: reg(1),
+                    rhs: Expr::Const(0),
+                    target: 0x1000,
+                },
             }],
         },
         Block {
             start: 0x20,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(1),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(1))],
         },
     ];
     let after = super::short_circuited(&ir).unwrap();
     assert_eq!(after.blocks.len(), 2);
     assert!(matches!(
         after.blocks[0].stmts.last(),
-        Some(Stmt::Brif { target: 0x1000, .. })
+        Some(Stmt {
+            kind: StmtKind::Brif { target: 0x1000, .. },
+            ..
+        })
     ));
 }
 
@@ -309,12 +307,14 @@ fn hand_written_cfg_and_both_lowered_node_versions_agree() {
     ];
     let after = compare(&nodes, &rows());
     let mut original = template();
-    let branch = |position| Stmt::Brif {
-        cond: Cond::Eq,
-        lhs: reg(position),
-        rhs: Expr::Const(0),
-        target: 0x30,
+    let branch = |position| Stmt {
         at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: reg(position),
+            rhs: Expr::Const(0),
+            target: 0x30,
+        },
     };
     let stmts = body
         .into_iter()
@@ -337,10 +337,7 @@ fn hand_written_cfg_and_both_lowered_node_versions_agree() {
         Block { start: 0x20, stmts },
         Block {
             start: 0x30,
-            stmts: vec![Stmt::Ret {
-                value: load(COUNTER),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(load(COUNTER))],
         },
     ];
     for row in &rows() {
@@ -359,7 +356,7 @@ fn adjacent_identical_terminals_join_without_reordering() {
             for terminal in [
                 ret(Expr::Const(7)),
                 ret(load(DATA)),
-                Node::Stmt(Stmt::Trap { at: None }),
+                Node::Stmt(Stmt::trap()),
             ] {
                 let nodes = vec![
                     guard(0, first, vec![terminal.clone()]),
@@ -437,7 +434,13 @@ fn common_return_division_stays_in_the_selected_terminal() {
     let Node::If { then, els, .. } = &after[0] else {
         panic!("missing joined condition")
     };
-    let [Node::Stmt(Stmt::Ret { value: actual, .. })] = then.as_slice() else {
+    let [
+        Node::Stmt(Stmt {
+            kind: StmtKind::Ret { value: actual, .. },
+            ..
+        }),
+    ] = then.as_slice()
+    else {
         panic!("the selected body must contain one return")
     };
     assert!(els.is_empty());
@@ -503,40 +506,25 @@ fn comparison_chains_preserve_order_and_the_existing_limit() {
     ir.blocks = (0..10)
         .map(|start| Block {
             start,
-            stmts: vec![Stmt::Br {
-                target: Some(start + 1),
-                at: None,
-            }],
+            stmts: vec![Stmt::branch(start + 1)],
         })
         .collect();
     ir.blocks.extend([
         Block {
             start: 20,
-            stmts: vec![Stmt::Br {
-                target: Some(20),
-                at: None,
-            }],
+            stmts: vec![Stmt::branch(20)],
         },
         Block {
             start: 30,
-            stmts: vec![Stmt::Br {
-                target: Some(31),
-                at: None,
-            }],
+            stmts: vec![Stmt::branch(31)],
         },
         Block {
             start: 31,
-            stmts: vec![Stmt::Br {
-                target: Some(32),
-                at: None,
-            }],
+            stmts: vec![Stmt::branch(32)],
         },
         Block {
             start: 32,
-            stmts: vec![Stmt::Br {
-                target: Some(30),
-                at: None,
-            }],
+            stmts: vec![Stmt::branch(30)],
         },
         Block {
             start: 40,
@@ -544,10 +532,7 @@ fn comparison_chains_preserve_order_and_the_existing_limit() {
         },
         Block {
             start: 50,
-            stmts: vec![Stmt::Br {
-                target: None,
-                at: None,
-            }],
+            stmts: vec![Stmt::jump(Expr::reg(0, 64))],
         },
     ]);
     let index = vlk_ir::ir::cfg::index(&ir.blocks);
@@ -585,20 +570,14 @@ fn comparison_chains_preserve_order_and_the_existing_limit() {
 #[test]
 fn intervening_statements_and_entry_labels_block_the_local_fold() {
     let barriers = [
-        Node::Stmt(Stmt::Assign {
-            dest: RegRef {
+        Node::Stmt(Stmt::assign(
+            RegRef {
                 index: REGISTERS[2],
                 width: 64,
             },
-            value: Expr::Const(9),
-            at: None,
-        }),
-        Node::Stmt(Stmt::Store {
-            addr: Expr::Const(DATA),
-            value: reg(0),
-            width: 8,
-            at: None,
-        }),
+            Expr::Const(9),
+        )),
+        Node::Stmt(Stmt::store(Expr::Const(DATA), reg(0), 8)),
         call(0x6000),
         Node::Label(0x7000),
     ];
@@ -611,14 +590,7 @@ fn intervening_statements_and_entry_labels_block_the_local_fold() {
         assert_eq!(format!("{after:?}"), format!("{nodes:?}"));
     }
     let nodes = vec![
-        guard(
-            2,
-            true,
-            vec![Node::Stmt(Stmt::Br {
-                target: Some(0x7000),
-                at: None,
-            })],
-        ),
+        guard(2, true, vec![Node::Stmt(Stmt::branch(0x7000))]),
         guard(
             0,
             true,
@@ -717,28 +689,26 @@ fn composed_and_or_shapes_keep_their_distinct_truth_tables() {
 #[test]
 fn loop_continue_and_switch_break_keep_their_enclosing_targets() {
     let loop_nodes = vec![
-        Node::Stmt(Stmt::Assign {
-            dest: RegRef {
+        Node::Stmt(Stmt::assign(
+            RegRef {
                 index: REGISTERS[3],
                 width: 64,
             },
-            value: Expr::Const(0),
-            at: None,
-        }),
+            Expr::Const(0),
+        )),
         Node::While {
             prefix: Vec::new(),
             cond: Cond::Cc,
             lhs: reg(3),
             rhs: Expr::Const(3),
             body: vec![
-                Node::Stmt(Stmt::Assign {
-                    dest: RegRef {
+                Node::Stmt(Stmt::assign(
+                    RegRef {
                         index: REGISTERS[3],
                         width: 64,
                     },
-                    value: Expr::bin(BinOp::Add, reg(3), Expr::Const(1)),
-                    at: None,
-                }),
+                    Expr::bin(BinOp::Add, reg(3), Expr::Const(1)),
+                )),
                 guard(0, true, vec![Node::Continue { at: None }]),
                 guard(1, true, vec![Node::Continue { at: None }]),
                 increment(1),

@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::process::Command;
 
 use vlk::eval;
-use vlk::ir::Stmt;
+use vlk::ir::StmtKind;
 use vlk::service::Binary;
 
 const DEFAULT_NAN: u32 = 0x7fc0_0000;
@@ -745,7 +745,7 @@ fn advanced_simd_float_instructions_match_the_pseudocode_and_printed_c() {
                 !ir.blocks
                     .iter()
                     .flat_map(|block| &block.stmts)
-                    .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
+                    .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })),
                 "{mode} {name}: {}",
                 ir.render()
             );
@@ -768,8 +768,7 @@ fn advanced_simd_float_instructions_match_the_pseudocode_and_printed_c() {
                         clobbered: &[0, 1, 2, 3, 12, 14],
                     },
                     registers: &registers,
-                    memory: &[],
-                    step_limit: 1000,
+                    ..Default::default()
                 };
                 let result = eval::run(&ir, &setup);
                 assert!(
@@ -793,32 +792,7 @@ fn advanced_simd_float_instructions_match_the_pseudocode_and_printed_c() {
             "#include <stddef.h>\n{}int main(void) {{\n{checks}    return 0;\n}}\n",
             vlk::render::combine(&code)
         );
-        let source = scratch.join(format!("{mode}.c"));
-        std::fs::write(&source, program).unwrap();
-        for level in ["-O0", "-O2"] {
-            let executable = scratch.join(format!("{mode}{level}"));
-            let output = Command::new("clang")
-                .args([
-                    "-fwrapv",
-                    "-ffp-contract=off",
-                    "-fno-strict-aliasing",
-                    "-Werror=implicit-function-declaration",
-                    level,
-                ])
-                .arg(&source)
-                .arg("-lm")
-                .arg("-o")
-                .arg(&executable)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let status = Command::new(&executable).status().unwrap();
-            assert!(status.success(), "{mode} {level}: {status}");
-        }
+        common::compiler::run_c_with("advanced-simd-float", &["-ffp-contract=off"], &program);
     }
 }
 
@@ -994,26 +968,17 @@ fn status_register_reads_and_writes_match_the_architecture() {
             )
             .unwrap();
         }
-        let source = scratch.join(format!("{mode}.s"));
-        let object = scratch.join(format!("{mode}.o"));
-        std::fs::write(&source, assembly).unwrap();
-        let output = Command::new("clang")
-            .args([
+        let Some(mut binary) = common::compiler::object(
+            "status-register-reads",
+            &[
                 "--target=armv7a-linux-gnueabihf",
-                "-c",
+                "-xassembler",
                 "-Wa,-mimplicit-it=always",
-            ])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut binary = Binary::open(&object).unwrap();
+            ],
+            &assembly,
+        ) else {
+            continue;
+        };
         let mut checked = 0;
         for (index, case) in STATUS_CASES.iter().enumerate() {
             let name = format!("case_{index}");
@@ -1046,8 +1011,7 @@ fn status_register_reads_and_writes_match_the_architecture() {
                                 clobbered: &[0, 1, 2, 3, 12, 14],
                             },
                             registers: &registers,
-                            memory: &[],
-                            step_limit: 1000,
+                            ..Default::default()
                         };
                         let register = std::cell::Cell::new(status);
                         let source = |instruction, inputs: &[u64]| match instruction {

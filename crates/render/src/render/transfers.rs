@@ -1,5 +1,5 @@
 use super::globals::View;
-use super::{CType, Ctx, Expr, Node, Stmt, expr, naming};
+use super::{CType, Ctx, Expr, Node, Stmt, StmtKind, expr, naming};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{BinOp, VARIABLE_BASE};
 
@@ -23,7 +23,7 @@ pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(u16, E
     if !ir.blocks.iter().any(|block| {
         block.stmts.windows(2).any(|pair| {
             pair.iter().all(|stmt| {
-                matches!(stmt, Stmt::Assign {
+                matches!(&stmt.kind, StmtKind::Assign {
             dest, value: Expr::Load { width: 8, signed: false, .. },
             ..
         } if dest.width == 64 && (dest.index >= VARIABLE_BASE || vlk_arch::arch::vector_half(ir.isa, dest.index).is_some()))
@@ -38,11 +38,11 @@ pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(u16, E
         let mut counts: FxHashMap<_, usize> =
             live_out.into_iter().map(|register| (register, 2)).collect();
         for stmt in block.stmts.iter().rev() {
-            if let Stmt::Assign {
+            if let StmtKind::Assign {
                 dest,
                 value: value @ Expr::Load { width: 8, .. },
                 ..
-            } = stmt
+            } = &stmt.kind
                 && dest.width == 64
                 && (dest.index >= VARIABLE_BASE
                     || vlk_arch::arch::vector_half(ir.isa, dest.index).is_some())
@@ -74,8 +74,10 @@ pub(super) fn single_use_loads(ir: &vlk_ir::ir::FunctionIr) -> FxHashSet<(u16, E
 
 // Only pure address arithmetic can be evaluated after the other loads.
 fn is_pure_address(value: &Expr, ctx: &Ctx<'_>) -> bool {
-    let key = super::render_expr(value, ctx);
-    if ctx.slots.contains_key(&key) || ctx.local_parts.contains_key(&key) {
+    if ctx
+        .place(value)
+        .is_some_and(|place| place.name.is_some() || place.address.is_some())
+    {
         return false;
     }
     match value {
@@ -104,8 +106,7 @@ fn is_transfer_address(value: &Expr, bytes: u64, ctx: &Ctx<'_>) -> bool {
     {
         return false;
     }
-    let key = super::render_expr(value, ctx);
-    if let Some((_, remaining)) = ctx.transfer_addresses.get(&key) {
+    if let Some((_, remaining)) = ctx.place(value).and_then(|place| place.transfer.as_ref()) {
         return *remaining >= bytes;
     }
     if let Expr::Const(value) = value {
@@ -122,8 +123,7 @@ fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<S
     if !is_transfer_address(value, bytes, ctx) {
         return None;
     }
-    let key = super::render_expr(value, ctx);
-    if let Some((pointer, _)) = ctx.transfer_addresses.get(&key) {
+    if let Some((pointer, _)) = ctx.place(value).and_then(|place| place.transfer.as_ref()) {
         return Some(pointer.clone());
     }
     // A member's address reaches that member only, so a wider range starts
@@ -295,10 +295,14 @@ fn string_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     let mut count = 0;
     let mut candidate = None;
     for node in nodes.iter().take(32) {
-        let Node::Stmt(Stmt::Store {
-            addr,
-            value: Expr::Const(value),
-            width,
+        let Node::Stmt(Stmt {
+            kind:
+                StmtKind::Store {
+                    addr,
+                    value: Expr::Const(value),
+                    width,
+                    ..
+                },
             ..
         }) = node
         else {
@@ -413,8 +417,11 @@ fn filled_range<'a>(
 }
 
 fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
-    let Some(Node::Stmt(Stmt::Store {
-        width: first_width, ..
+    let Some(Node::Stmt(Stmt {
+        kind: StmtKind::Store {
+            width: first_width, ..
+        },
+        ..
     })) = nodes.first()
     else {
         return None;
@@ -424,10 +431,14 @@ fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     let mut bytes = 0u64;
     let mut count = 0;
     for node in nodes {
-        let Node::Stmt(Stmt::Store {
-            addr,
-            value: Expr::Const(value),
-            width,
+        let Node::Stmt(Stmt {
+            kind:
+                StmtKind::Store {
+                    addr,
+                    value: Expr::Const(value),
+                    width,
+                    ..
+                },
             ..
         }) = node
         else {
@@ -467,14 +478,12 @@ fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
         return None;
     };
     let text = format!("__builtin_memset({destination}, 0x{byte:x}, {bytes});");
-    let new_casts = super::cost::transfer_casts(&text);
+    let new_casts = super::cost::casts(&text);
     if new_casts != 0 {
         let original_casts: usize = nodes[..count]
             .iter()
             .filter_map(|node| match node {
-                Node::Stmt(stmt) => {
-                    Some(super::cost::transfer_casts(&super::render_stmt(stmt, ctx)))
-                }
+                Node::Stmt(stmt) => Some(super::cost::casts(&super::render_stmt(stmt, ctx))),
                 _ => None,
             })
             .sum();
@@ -493,13 +502,17 @@ fn ordered_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     let mut loads: Vec<(u16, &Expr)> = Vec::new();
     let mut bytes = 0u64;
     for node in nodes.iter().take(4) {
-        let Node::Stmt(Stmt::Assign {
-            dest,
-            value:
-                value @ Expr::Load {
-                    addr,
-                    width: 8,
-                    signed: false,
+        let Node::Stmt(Stmt {
+            kind:
+                StmtKind::Assign {
+                    dest,
+                    value:
+                        value @ Expr::Load {
+                            addr,
+                            width: 8,
+                            signed: false,
+                        },
+                    ..
                 },
             ..
         }) = node
@@ -525,7 +538,13 @@ fn ordered_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     }
     let mut intervening_statements = Vec::new();
     for node in nodes.iter().skip(loads.len()).take(4) {
-        let Node::Stmt(stmt @ Stmt::Assign { dest, value, .. }) = node else {
+        let Node::Stmt(
+            stmt @ Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            },
+        ) = node
+        else {
             break;
         };
         let mut reads = FxHashSet::default();
@@ -540,10 +559,14 @@ fn ordered_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     }
     let mut destination = None;
     for (part, (register, _)) in loads.iter().enumerate() {
-        let Some(Node::Stmt(Stmt::Store {
-            addr,
-            value,
-            width: 8,
+        let Some(Node::Stmt(Stmt {
+            kind:
+                StmtKind::Store {
+                    addr,
+                    value,
+                    width: 8,
+                    ..
+                },
             ..
         })) = nodes.get(loads.len() + intervening_statements.len() + part)
         else {
@@ -661,13 +684,17 @@ fn print_copy(
 fn reordered_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     let mut loads = Vec::new();
     for node in nodes.iter().take(4) {
-        let Node::Stmt(Stmt::Assign {
-            dest,
-            value:
-                value @ Expr::Load {
-                    addr,
-                    width: 8,
-                    signed: false,
+        let Node::Stmt(Stmt {
+            kind:
+                StmtKind::Assign {
+                    dest,
+                    value:
+                        value @ Expr::Load {
+                            addr,
+                            width: 8,
+                            signed: false,
+                        },
+                    ..
                 },
             ..
         }) = node
@@ -686,14 +713,18 @@ fn reordered_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
         return None;
     }
     let mut sources: Vec<&Expr> = loads.iter().map(|(_, addr)| *addr).collect();
-    if let Some(Node::Stmt(Stmt::Store {
-        value:
-            Expr::Load {
-                addr,
+    if let Some(Node::Stmt(Stmt {
+        kind:
+            StmtKind::Store {
+                value:
+                    Expr::Load {
+                        addr,
+                        width: 8,
+                        signed: false,
+                    },
                 width: 8,
-                signed: false,
+                ..
             },
-        width: 8,
         ..
     })) = nodes.get(loads.len())
     {
@@ -718,10 +749,14 @@ fn reordered_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     }
     let mut stores = Vec::new();
     for part in 0..sources.len() {
-        let Some(Node::Stmt(Stmt::Store {
-            addr,
-            value,
-            width: 8,
+        let Some(Node::Stmt(Stmt {
+            kind:
+                StmtKind::Store {
+                    addr,
+                    value,
+                    width: 8,
+                    ..
+                },
             ..
         })) = nodes.get(loads.len() + part)
         else {
@@ -780,7 +815,7 @@ fn reordered_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     };
     let consumed = loads.len() + sources.len();
     let text = format!("__builtin_memmove({destination}, {source}, {bytes});");
-    let new_casts = super::cost::transfer_casts(&text);
+    let new_casts = super::cost::casts(&text);
     if new_casts != 0 {
         let Some(original_casts) = casts_without_reordering(&nodes[..consumed], ctx) else {
             return None;
@@ -807,10 +842,10 @@ fn casts_without_reordering(nodes: &[Node], ctx: &Ctx<'_>) -> Option<usize> {
         if let Some((count, text)) = super::aggregates::render(remaining, ctx).or_else(|| {
             ordered_copy(remaining, ctx).map(|transfer| (transfer.consumed, transfer.text))
         }) {
-            casts += super::cost::transfer_casts(&text);
+            casts += super::cost::casts(&text);
             position += count;
         } else if let Node::Stmt(stmt) = &nodes[position] {
-            casts += super::cost::transfer_casts(&super::render_stmt(stmt, ctx));
+            casts += super::cost::casts(&super::render_stmt(stmt, ctx));
             position += 1;
         } else {
             return None;

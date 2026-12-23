@@ -23,7 +23,7 @@ impl Runner<'_> {
             } else if let Some(symbol) = &read.symbol {
                 let mut found = self
                     .program
-                    .image
+                    .image()
                     .data_symbols
                     .iter()
                     .filter(|(_, name)| *name == symbol);
@@ -36,10 +36,10 @@ impl Runner<'_> {
                 base
             } else {
                 let name = read.register.as_ref().expect("validated read selector");
-                let found = super::physical_registers(self.program.image.isa)
+                let found = super::physical_registers(self.program.image().isa)
                     .into_iter()
                     .find(|&index| {
-                        vlk_ir::ir::reg_name(self.program.image.isa, index, 64) == *name
+                        vlk_ir::ir::reg_name(self.program.image().isa, index, 64) == *name
                     });
                 let Some(index) = found else {
                     return Err(format!("unknown full register {name}"));

@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::addr::Word;
 use crate::emulation::{Memory, MemoryWrite, Options};
-use crate::ir::{BinOp, Cond, Expr, FunctionIr, Stmt};
+use crate::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
 use crate::program::Program;
 use crate::ssa::Ssa;
 use crate::types::CType;
@@ -48,17 +48,17 @@ impl<'a> Flow<'a> {
             calls: FxHashMap::default(),
         };
         for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-            match stmt {
-                Stmt::Assign { dest, value, .. } => {
+            match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } => {
                     flow.assignments.insert(dest.index, (value, dest.width));
                 }
-                Stmt::Call {
+                StmtKind::Call(Call {
                     target: Some(target),
                     args: Some(args),
                     outputs,
                     through: None,
                     ..
-                } => {
+                }) => {
                     for output in outputs {
                         if output.register == crate::arch::RETURN {
                             flow.calls.insert(output.dest.index, (*target, args));
@@ -146,11 +146,8 @@ impl<'a> Flow<'a> {
         match value {
             Expr::Const(value) => Some(*value & mask),
             Expr::Bin { op, lhs, rhs } => {
-                let (Some(lhs), Some(rhs)) =
-                    (self.constant(lhs, remaining), self.constant(rhs, remaining))
-                else {
-                    return None;
-                };
+                let lhs = self.constant(lhs, remaining)?;
+                let rhs = self.constant(rhs, remaining)?;
                 match Expr::bin(*op, Expr::Const(lhs), Expr::Const(rhs)) {
                     Expr::Const(value) => Some(value & mask),
                     _ => None,
@@ -194,14 +191,12 @@ pub(crate) fn recover(
     let hashes = search(program, ir, deadline);
     // The deadline only moves closer, so if it has not passed now, it
     // stopped nothing during the search.
-    match crate::deadline::passed(deadline) {
-        Ok(()) => Ok(hashes),
-        Err(error) => Err(error),
-    }
+    crate::deadline::passed(deadline)?;
+    Ok(hashes)
 }
 
 fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<ApiHash> {
-    let image = &program.image;
+    let image = program.image();
     if image.go_code(ir.addr)
         || !matches!(
             image.isa,
@@ -212,21 +207,21 @@ fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<
     }
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
-            stmt,
-            Stmt::Call {
+            &stmt.kind,
+            StmtKind::Call(Call {
                 target: None,
                 through: Some(_),
                 ..
-            }
+            })
         )
     }) && !(ir.isa == crate::target::Isa::I386 && ir.blocks.iter().flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(stmt, Stmt::Call { target: Some(_), args: Some(args), .. } if args.iter().any(|arg| matches!(arg, Expr::Const(_)))))) {
+        .any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { target: Some(_), args: Some(args), .. }) if args.iter().any(|arg| matches!(arg, Expr::Const(_)))))) {
         return Vec::new();
     }
     let mut calls = ir.blocks.iter().flat_map(|block| &block.stmts);
     if !calls.any(|stmt| {
-        matches!(stmt,
-        Stmt::Call { target: Some(target), through: None, args: Some(_), .. }
+        matches!(&stmt.kind,
+        StmtKind::Call(Call { target: Some(target), through: None, args: Some(_), .. })
             if image.functions.contains_key(target))
     }) {
         return Vec::new();
@@ -240,7 +235,7 @@ fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<
     for block in &ssa.ir.blocks {
         let mut call_index = 0;
         for stmt in &block.stmts {
-            if !matches!(stmt, Stmt::Call { .. }) {
+            if !matches!(&stmt.kind, StmtKind::Call(_)) {
                 continue;
             }
             let original = ir
@@ -252,7 +247,7 @@ fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<
                     .stmts
                     .iter()
                     .enumerate()
-                    .filter(|(_, stmt)| matches!(stmt, Stmt::Call { .. }))
+                    .filter(|(_, stmt)| matches!(&stmt.kind, StmtKind::Call(_)))
                     .nth(call_index)
                     .map(|(position, _)| position)
             });
@@ -265,12 +260,12 @@ fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<
             } else {
                 u64::MAX
             };
-            let (resolver, arguments, indirect_call) = match stmt {
-                Stmt::Call {
+            let (resolver, arguments, indirect_call) = match &stmt.kind {
+                StmtKind::Call(Call {
                     target: None,
                     through: Some(through),
                     ..
-                } => {
+                }) => {
                     let (through, mask) = flow.comparison_source_and_mask(through);
                     if mask & pointer_mask != pointer_mask {
                         continue;
@@ -280,18 +275,18 @@ fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<
                     };
                     (resolver, arguments, true)
                 }
-                Stmt::Call {
+                StmtKind::Call(Call {
                     target: Some(target),
                     args: Some(args),
                     ..
-                } if ir.isa == crate::target::Isa::I386 => {
+                }) if ir.isa == crate::target::Isa::I386 => {
                     let returned =
                         ssa.ir
                             .blocks
                             .iter()
                             .flat_map(|block| &block.stmts)
                             .any(|stmt| {
-                                let Stmt::Ret { value, .. } = stmt else {
+                                let StmtKind::Ret { value, .. } = &stmt.kind else {
                                     return false;
                                 };
                                 let (value, mask) = flow.comparison_source_and_mask(value);
@@ -344,7 +339,7 @@ fn resolve(
     budget: &mut usize,
     results: &mut Vec<ApiHash>,
 ) -> bool {
-    let image = &program.image;
+    let image = program.image();
     let CallCandidate {
         resolver,
         arguments,
@@ -365,11 +360,11 @@ fn resolve(
         return true;
     };
     let resolver_flow = Flow::new(&resolver_ssa);
-    let cyclic = crate::ir::cfg::cyclic_blocks(&resolver_ssa.ir);
-    if cyclic.is_empty() {
+    let cfg = crate::ir::cfg::Cfg::normal(&resolver_ssa.ir.blocks);
+    let loops = cfg.loops();
+    if loops.iter().all(Option::is_none) {
         return true;
     }
-    let cyclic_blocks = &cyclic;
     let comparisons = resolver_ssa
         .ir
         .blocks
@@ -379,18 +374,18 @@ fn resolve(
             block
                 .stmts
                 .iter()
-                .map(move |stmt| (cyclic_blocks.contains(&index), stmt))
+                .map(move |stmt| (loops[index].is_some(), stmt))
         });
     for (cyclic_comparison, comparison) in comparisons {
         if !cyclic_comparison {
             continue;
         }
-        let Stmt::Brif {
+        let StmtKind::Brif {
             cond: Cond::Eq | Cond::Ne,
             lhs,
             rhs,
             ..
-        } = comparison
+        } = &comparison.kind
         else {
             continue;
         };
@@ -555,9 +550,7 @@ fn constant_call_arguments(
         let value = arguments
             .get(position)
             .and_then(|argument| caller.constant(argument, &mut 128));
-        let Some(value) = value else {
-            return None;
-        };
+        let value = value?;
         values.push(value);
     }
     Some(values)
@@ -570,13 +563,11 @@ fn raw_call_arguments(
     callee: &FunctionIr,
     deadline: Option<Instant>,
 ) -> Option<Vec<u64>> {
-    let image = &program.image;
+    let image = program.image();
     if crate::deadline::passed(deadline).is_err() {
         return None;
     }
-    let Some(function) = image.functions.get(&caller.addr) else {
-        return None;
-    };
+    let function = image.functions.get(&caller.addr)?;
     let stack_count = callee
         .stack_params
         .iter()
@@ -586,7 +577,7 @@ fn raw_call_arguments(
         .saturating_sub(callee.params.len());
     let summaries = |called| {
         if called == target {
-            crate::loader::Summary {
+            crate::program::Summary {
                 arity: Some(callee.params.len()),
                 stack: stack_count,
                 ..crate::analysis::summary(program, called)
@@ -595,23 +586,22 @@ fn raw_call_arguments(
             crate::analysis::summary(program, called)
         }
     };
-    let Ok(blocks) = crate::lift::lift_with(
+    let blocks = crate::lift::lift_with(
         program,
         caller.addr,
         function.size.unwrap_or(caller.size),
         &FxHashSet::default(),
         &summaries,
-    ) else {
-        return None;
-    };
+    )
+    .ok()?;
     let mut found = None;
     for block in &blocks {
         for (position, stmt) in block.stmts.iter().enumerate() {
-            let Stmt::Call {
+            let StmtKind::Call(Call {
                 target: Some(called),
                 args: Some(arguments),
                 ..
-            } = stmt
+            }) = &stmt.kind
             else {
                 continue;
             };
@@ -625,11 +615,11 @@ fn raw_call_arguments(
             let mut stores: FxHashMap<i64, (u8, Option<u64>)> = FxHashMap::default();
             let sp = crate::arch::stack_pointer(caller.isa);
             for earlier in &block.stmts[..position] {
-                match earlier {
-                    Stmt::Assign { dest, value, .. } => {
+                match &earlier.kind {
+                    StmtKind::Assign { dest, value, .. } => {
                         assignments.insert(dest.index, (value, dest.width));
                     }
-                    Stmt::Store {
+                    StmtKind::Store {
                         addr, value, width, ..
                     } => {
                         if let Some(offset) = crate::passes::frame_slots::frame_slot(addr, 0, sp) {
@@ -659,9 +649,7 @@ fn raw_call_arguments(
                     }
                     _ => flow.constant(argument, &mut 128),
                 };
-                let Some(value) = value else {
-                    return None;
-                };
+                let value = value?;
                 values.push(value);
             }
             found = Some(values);
@@ -676,16 +664,11 @@ fn constant_stack_argument(
     callee: &FunctionIr,
     stores: &FxHashMap<i64, (u8, Option<u64>)>,
 ) -> Option<u64> {
-    let Some(parameter) = callee
+    let parameter = callee
         .stack_params
         .iter()
-        .find(|parameter| parameter.position == position)
-    else {
-        return None;
-    };
-    let Ok(bytes) = u8::try_from(parameter.size) else {
-        return None;
-    };
+        .find(|parameter| parameter.position == position)?;
+    let bytes = u8::try_from(parameter.size).ok()?;
     if !matches!(bytes, 1 | 2 | 4 | 8) {
         return None;
     }
@@ -709,34 +692,12 @@ fn constant_stack_argument(
     Some(value)
 }
 
-fn statement_expressions(stmt: &Stmt) -> Vec<&Expr> {
-    match stmt {
-        Stmt::Machine { inputs, .. } => inputs.iter().collect(),
-        Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => vec![value],
-        Stmt::Store { addr, value, .. } => vec![addr, value],
-        Stmt::Brif { lhs, rhs, .. } => vec![lhs, rhs],
-        Stmt::BrIndirect { target, .. } => vec![target],
-        Stmt::Switch { index, .. } => vec![index],
-        Stmt::Call { through, args, .. } => through.iter().chain(args.iter().flatten()).collect(),
-        _ => Vec::new(),
-    }
-}
-
 fn has_load(ir: &FunctionIr) -> bool {
-    for block in &ir.blocks {
-        for stmt in &block.stmts {
-            for expression in statement_expressions(stmt) {
-                let mut pending = vec![expression];
-                while let Some(expression) = pending.pop() {
-                    if matches!(expression, Expr::Load { .. }) {
-                        return true;
-                    }
-                    pending.extend(crate::ir::visit::children(expression));
-                }
-            }
-        }
-    }
-    false
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(|stmt| stmt.operands())
+        .any(crate::ir::visit::reads_memory)
 }
 
 fn evaluate_resolver(
@@ -746,7 +707,7 @@ fn evaluate_resolver(
     deadline: Option<Instant>,
     budget: &mut usize,
 ) -> Option<Option<String>> {
-    let image = &program.image;
+    let image = program.image();
     if *budget == 0 || crate::deadline::passed(deadline).is_err() {
         return None;
     }
@@ -758,17 +719,12 @@ fn evaluate_resolver(
         step_limit: (*budget).min(200_000),
         ..Options::default()
     };
-    let Ok(report) = crate::eval::emulation::run_bounded(program, resolver, &options, deadline)
-    else {
-        return None;
-    };
+    let report = crate::eval::emulation::run_bounded(program, resolver, &options, deadline).ok()?;
     *budget = (*budget).saturating_sub(report.steps);
     if report.reason != "return" {
         return None;
     }
-    let Some(address) = crate::addr::parse(&report.return_value) else {
-        return None;
-    };
+    let address = crate::addr::parse(&report.return_value)?;
     if address == 0 {
         return Some(None);
     }
@@ -786,7 +742,7 @@ fn evaluate_resolver(
 }
 
 fn wide_routine(program: &Program, routine: u64, deadline: Option<Instant>) -> bool {
-    let image = &program.image;
+    let image = program.image();
     let Some(function) = image.functions.get(&routine) else {
         return false;
     };
@@ -799,15 +755,10 @@ fn wide_routine(program: &Program, routine: u64, deadline: Option<Instant>) -> b
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| {
-            statement_expressions(stmt).into_iter().any(|expression| {
-                let mut pending = vec![expression];
-                while let Some(expression) = pending.pop() {
-                    if matches!(expression, Expr::Load { width: 2, .. }) {
-                        return true;
-                    }
-                    pending.extend(crate::ir::visit::children(expression));
-                }
-                false
+            stmt.operands().into_iter().any(|operand| {
+                crate::ir::visit::loads(operand)
+                    .iter()
+                    .any(|(_, width)| *width == 2)
             })
         })
 }
@@ -817,9 +768,7 @@ fn prepare_ssa(ir: &FunctionIr) -> Option<Ssa> {
     crate::passes::frame::drop_dead_frame_stores(&mut normalized);
     crate::passes::memory::promote_frame_slots(&mut normalized);
     crate::passes::memory::forward_stored_values(&mut normalized);
-    let Some(mut ssa) = crate::ssa::build(&normalized) else {
-        return None;
-    };
+    let mut ssa = crate::ssa::build(&normalized)?;
     let sp = crate::arch::stack_pointer(ir.isa);
     if let Some(entry) = ssa.entry.get(&sp).copied() {
         let values = [(entry, Expr::reg(sp, 64))];
@@ -832,14 +781,13 @@ fn prepare_ssa(ir: &FunctionIr) -> Option<Ssa> {
     let mut inputs = Vec::new();
     for param in &ir.params {
         if let Some(entry) = ssa.entry.get(&param.index).copied() {
-            inputs.push(Stmt::Assign {
-                dest: crate::ir::RegRef {
+            inputs.push(Stmt::assign(
+                crate::ir::RegRef {
                     index: entry,
                     width: 64,
                 },
-                value: Expr::reg(param.index, 64),
-                at: None,
-            });
+                Expr::reg(param.index, 64),
+            ));
         }
     }
     if let Some(block) = ssa.ir.blocks.first_mut() {
@@ -866,7 +814,7 @@ fn evaluate(
     deadline: Option<Instant>,
     budget: &mut usize,
 ) -> (Vec<String>, bool) {
-    let image = &program.image;
+    let image = program.image();
     let Evaluation {
         routine,
         hash,
@@ -945,22 +893,20 @@ fn evaluate(
     (candidates, complete)
 }
 
-pub(crate) fn annotate(code: &mut String, hashes: &[ApiHash]) {
-    for hash in hashes {
-        if hash.candidates.is_empty() {
-            continue;
-        }
-        let comment = comment(hash);
-        if !code.contains(&comment) {
-            code.push_str(comment.trim_start());
-            code.push('\n');
-        }
+/// The instruction whose call `hash` resolves, with the names it may stand for.
+pub(crate) fn comment(hash: &ApiHash, ir: &FunctionIr) -> Option<(u64, String)> {
+    if hash.candidates.is_empty() {
+        return None;
     }
-}
-
-fn comment(hash: &ApiHash) -> String {
-    format!(
-        " /* API hash {} at block 0x{:x}, statement {}: candidates {}{} */",
+    let at = ir
+        .blocks
+        .iter()
+        .find(|block| block.start == hash.block)
+        .and_then(|block| block.stmts.get(hash.statement))
+        .and_then(Stmt::origin)
+        .unwrap_or(hash.block);
+    let text = format!(
+        "API hash {} at block 0x{:x}, statement {}: candidates {}{}",
         hash.hash,
         hash.block,
         hash.statement,
@@ -970,40 +916,8 @@ fn comment(hash: &ApiHash) -> String {
         } else {
             " (incomplete search)"
         },
-    )
-}
-
-pub(crate) fn add_comments(
-    hashes: &[ApiHash],
-    ir: &FunctionIr,
-    symbols: &mut crate::render::Symbols,
-) {
-    for hash in hashes {
-        if hash.candidates.is_empty() {
-            continue;
-        }
-        let call = ir
-            .blocks
-            .iter()
-            .find(|block| block.start == hash.block)
-            .and_then(|block| block.stmts.get(hash.statement));
-        if let Some(Stmt::Call {
-            target: None,
-            through: Some(through),
-            ..
-        }) = call
-        {
-            let occurrences = ir.blocks.iter().flat_map(|block| &block.stmts).filter(|stmt| {
-                matches!(stmt, Stmt::Call { target: None, through: Some(other), .. } if other == through)
-            }).count();
-            if occurrences != 1 {
-                continue;
-            }
-            symbols
-                .api_hash_comments
-                .insert((ir.addr, through.clone()), comment(hash));
-        }
-    }
+    );
+    Some((at, text))
 }
 
 #[cfg(test)]

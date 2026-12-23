@@ -393,40 +393,28 @@ fn walked(entry: Expr, second_store: bool) -> FunctionIr {
     let start = vlk_ir::ir::VARIABLE_BASE + 1;
     let counter = start + 1;
     let field = address(sp, -4);
-    let assign = |index, value| Stmt::Assign {
-        dest: RegRef { index, width: 32 },
-        value,
-        at: None,
-    };
+    let assign = |index, value| Stmt::assign(RegRef { index, width: 32 }, value);
     let stored = Expr::bin(
         BinOp::Add,
         Expr::reg(start, 32),
         Expr::bin(BinOp::Shl, Expr::reg(counter, 32), Expr::Const(2)),
     );
-    let mut body = vec![Stmt::Store {
-        at: None,
-        addr: field.clone(),
-        value: stored,
-        width: 4,
-    }];
+    let mut body = vec![Stmt::store(field.clone(), stored, 4)];
     if second_store {
-        body.push(Stmt::Store {
-            at: None,
-            addr: field,
-            value: Expr::Const(0),
-            width: 4,
-        });
+        body.push(Stmt::store(field, Expr::Const(0), 4));
     }
     body.push(assign(
         counter,
         Expr::bin(BinOp::Add, Expr::reg(counter, 32), Expr::Const(1)),
     ));
-    body.push(Stmt::Brif {
+    body.push(Stmt {
         at: None,
-        cond: Cond::Ne,
-        lhs: Expr::reg(counter, 32),
-        rhs: Expr::reg(4, 32),
-        target: 1,
+        kind: StmtKind::Brif {
+            cond: Cond::Ne,
+            lhs: Expr::reg(counter, 32),
+            rhs: Expr::reg(4, 32),
+            target: 1,
+        },
     });
     let mut ir = FunctionIr::single_block(
         Isa::Mips32,
@@ -438,10 +426,7 @@ fn walked(entry: Expr, second_store: bool) -> FunctionIr {
     });
     ir.blocks.push(Block {
         start: 2,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        }],
+        stmts: vec![Stmt::ret(Expr::Const(0))],
     });
     ir
 }
@@ -527,23 +512,17 @@ pub(super) fn value(n: u16, width: u8) -> Expr {
 }
 
 pub(super) fn set(n: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::Assign {
-        at: None,
-        dest: RegRef {
+    Stmt::assign(
+        RegRef {
             index: variable(n),
             width: width * 8,
         },
         value,
-    }
+    )
 }
 
 pub(super) fn put(addr: Expr, value: Expr, width: u8) -> Stmt {
-    Stmt::Store {
-        at: None,
-        addr,
-        value,
-        width,
-    }
+    Stmt::store(addr, value, width)
 }
 
 pub(super) fn read(addr: Expr, width: u8) -> Expr {
@@ -563,24 +542,23 @@ pub(super) fn plus(expr: Expr, by: i64) -> Expr {
 }
 
 pub(super) fn branch(cond: vlk_ir::ir::Cond, lhs: Expr, rhs: u64, target: u64) -> Stmt {
-    Stmt::Brif {
+    Stmt {
         at: None,
-        cond,
-        lhs,
-        rhs: Expr::Const(rhs),
-        target,
+        kind: StmtKind::Brif {
+            cond,
+            lhs,
+            rhs: Expr::Const(rhs),
+            target,
+        },
     }
 }
 
 pub(super) fn jump(target: u64) -> Stmt {
-    Stmt::Br {
-        at: None,
-        target: Some(target),
-    }
+    Stmt::branch(target)
 }
 
 pub(super) fn give(value: Expr) -> Stmt {
-    Stmt::Ret { at: None, value }
+    Stmt::ret(value)
 }
 
 pub(super) fn function(isa: Isa, big_endian: bool, blocks: Vec<Vec<Stmt>>) -> FunctionIr {
@@ -659,15 +637,14 @@ fn argument(isa: Isa, big_endian: bool, arg: Arg) -> FunctionIr {
         isa,
         big_endian,
         vec![vec![
-            Stmt::Machine {
-                at: None,
-                instruction: MachineInstruction::VaArg(arg),
-                inputs: vec![Expr::reg(LIST, 64)],
-                outputs: vec![RegRef {
+            Stmt::machine(
+                MachineInstruction::VaArg(arg),
+                vec![Expr::reg(LIST, 64)],
+                vec![RegRef {
                     index: variable(9),
                     width: arg.width * 8,
                 }],
-            },
+            ),
             give(value(9, arg.width)),
         ]],
     )
@@ -967,12 +944,7 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
             isa,
             big_endian,
             vec![vec![
-                Stmt::Machine {
-                    at: None,
-                    instruction: MachineInstruction::VaStart(start),
-                    inputs,
-                    outputs: Vec::new(),
-                },
+                Stmt::machine(MachineInstruction::VaStart(start), inputs, Vec::new()),
                 give(Expr::Const(0)),
             ]],
         )
@@ -1182,7 +1154,7 @@ fn word_pairs_are_read_at_once_where_nothing_between_changes_them() {
     let stmts = &joined.blocks[0].stmts;
     assert_eq!(stmts.len(), 4, "{stmts:?}");
     assert!(
-        matches!(&stmts[0], Stmt::Assign { value, .. } if word_pair(value).is_some()),
+        matches!(&stmts[0].kind, StmtKind::Assign { value, .. } if word_pair(value).is_some()),
         "{stmts:?}"
     );
     same(
@@ -1241,26 +1213,25 @@ fn an_access_runs_in_the_count_set_up_only_where_nothing_before_changes_the_list
 fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
     use vlk_ir::ir::va_list::Layout as Ir;
     use vlk_types::types::CType;
-    let read = Stmt::Machine {
-        at: None,
-        instruction: MachineInstruction::VaArg(Arg {
+    let read = Stmt::machine(
+        MachineInstruction::VaArg(Arg {
             layout: Ir::SysV,
             float: false,
             width: 4,
             signed: false,
         }),
-        inputs: vec![Expr::reg(7, 64)],
-        outputs: vec![RegRef {
+        vec![Expr::reg(7, 64)],
+        vec![RegRef {
             index: 9,
             width: 64,
         }],
-    };
+    );
     let signed = |ir: &FunctionIr| {
         ir.blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .find_map(|stmt| match stmt {
-                Stmt::Machine {
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Machine {
                     instruction: MachineInstruction::VaArg(arg),
                     ..
                 } => Some(arg.signed),
@@ -1275,18 +1246,14 @@ fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
         ir.ret_type = ret_type;
         ir
     };
-    let sum = Stmt::Assign {
-        dest: RegRef {
+    let sum = Stmt::assign(
+        RegRef {
             index: 0,
             width: 64,
         },
-        value: Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::reg(6, 64)),
-        at: None,
-    };
-    let ret = Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    };
+        Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::reg(6, 64)),
+    );
+    let ret = Stmt::ret(Expr::reg(0, 64));
     // Used through a sum that only an `int` result keeps.
     let mut ir = program(CType::I32, vec![sum.clone(), ret.clone()]);
     sign_unextended_arguments(&mut ir);
@@ -1300,16 +1267,8 @@ fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
         let mut ir = program(
             CType::Void,
             vec![
-                Stmt::Store {
-                    addr: Expr::reg(6, 64),
-                    value: Expr::reg(9, 64),
-                    width,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
+                Stmt::store(Expr::reg(6, 64), Expr::reg(9, 64), width),
+                Stmt::ret(Expr::Const(0)),
             ],
         );
         sign_unextended_arguments(&mut ir);
@@ -1524,7 +1483,7 @@ fn arguments_read_without_a_list_get_one_when_they_are_read_in_order() {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter(|stmt| matches!(stmt, Stmt::Store { .. }))
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
         .count();
     assert_eq!(moves, 3);
     // Only a declaration tells them from parameters on the stack, and a list
@@ -1540,7 +1499,7 @@ fn arguments_read_without_a_list_get_one_when_they_are_read_in_order() {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter(|stmt| matches!(stmt, Stmt::Store { .. }))
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
         .count();
     assert_eq!(stores, 2, "{}", split.render());
     assert!(!uses_arguments(&split), "{}", split.render());
@@ -1548,15 +1507,20 @@ fn arguments_read_without_a_list_get_one_when_they_are_read_in_order() {
 
 #[test]
 fn a_call_takes_the_list_past_the_arguments_read_before() {
+    let program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
+        Isa::RiscV64,
+        0,
+        Vec::new(),
+    ));
     let call = |taken: i64| {
         let mut call = crate::lift::call(
             vlk_types::types::CallKind::Invoke,
-            &vlk_loader::loader::Image::from_code(Isa::RiscV64, 0, Vec::new()),
+            &program,
             &|_| Default::default(),
             Some(0x1000),
             0,
         );
-        if let Stmt::Call { args, .. } = &mut call {
+        if let StmtKind::Call(Call { args, .. }) = &mut call.kind {
             *args = Some(vec![value(1, 8), field(taken)]);
         }
         let stmts = vec![
@@ -1571,7 +1535,7 @@ fn a_call_takes_the_list_past_the_arguments_read_before() {
     };
     let taken = |split: &FunctionIr| {
         split.blocks[1].stmts.iter().any(|stmt| {
-            matches!(stmt, Stmt::Call { args: Some(args), .. }
+            matches!(&stmt.kind, StmtKind::Call(Call { args: Some(args), .. })
                 if matches!(&args[1], Expr::Load { addr, .. }
                     if slot(addr, LIST).is_some_and(|at| at < 0)))
         })
@@ -1626,8 +1590,8 @@ fn a_register_is_read_as_what_it_holds_until_it_changes() {
         put(field(-32), copy(64), 8),
     ];
     forward(&mut stmts, &[argument], (LIST, 64));
-    let stored = |position: usize| match &stmts[position] {
-        Stmt::Store { value, .. } => value.clone(),
+    let stored = |position: usize| match &stmts[position].kind {
+        StmtKind::Store { value, .. } => value.clone(),
         _ => unreachable!(),
     };
     assert_eq!(stored(1), Expr::reg(argument, 64));
@@ -1666,8 +1630,8 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
         assert_eq!(read.blocks[0].stmts.len(), arguments.len() + 3);
         let widths: Vec<_> = read.blocks[0].stmts[arguments.len()..][..2]
             .iter()
-            .map(|stmt| match stmt {
-                Stmt::Assign {
+            .map(|stmt| match &stmt.kind {
+                StmtKind::Assign {
                     value: Expr::Load { width, .. },
                     ..
                 } => *width,
@@ -1712,14 +1676,13 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
     for stmts in [
         vec![give(argument(1, 64))],
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: arguments[0],
                     width: 64,
                 },
-                value: Expr::Const(1),
-                at: None,
-            },
+                Expr::Const(1),
+            ),
             give(argument(0, 64)),
         ],
         vec![put(field(24), Expr::Const(1), 8), give(argument(0, 64))],
@@ -1759,7 +1722,7 @@ fn an_argument_read_where_it_arrives_is_recovered() {
         let instructions: Vec<_> = ir.blocks[0]
             .stmts
             .iter()
-            .filter(|stmt| matches!(stmt, Stmt::Machine { .. }))
+            .filter(|stmt| matches!(&stmt.kind, StmtKind::Machine { .. }))
             .collect();
         assert_eq!(instructions.len(), 2, "{}", ir.render());
     }

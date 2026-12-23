@@ -4,7 +4,7 @@ use super::{
 };
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
 use vlk_types::types::calls::CallMember;
-use vlk_types::types::{AbiProfile, CType, Definition, Member};
+use vlk_types::types::{Abi, CType, Convention, Definition, Member};
 
 #[cfg(test)]
 mod tests;
@@ -15,9 +15,9 @@ mod tests;
 pub(super) fn definitions(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
     unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
-    profile: Option<AbiProfile>,
+    abi: Option<Abi>,
 ) -> Vec<Definition> {
-    definitions_with_sources(dwarf, unit, profile)
+    definitions_with_sources(dwarf, unit, abi)
         .into_iter()
         .map(|(_, definition, _)| definition)
         .collect()
@@ -26,8 +26,13 @@ pub(super) fn definitions(
 pub(super) fn definitions_with_sources(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
     unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
-    profile: Option<AbiProfile>,
+    abi: Option<Abi>,
 ) -> Vec<(gimli::UnitOffset<usize>, Definition, Vec<CallMember>)> {
+    let padding = if abi.is_some_and(|abi| abi.convention == Convention::Lp64) {
+        layout::Padding::Implied
+    } else {
+        layout::Padding::Declared
+    };
     let mut found = Vec::new();
     for (offset, name, union, size) in named_aggregates(dwarf, unit) {
         let keyword = if union { "union" } else { "struct" };
@@ -36,20 +41,21 @@ pub(super) fn definitions_with_sources(
             call_members,
             fields,
             contains,
-        }) = aggregate_members(dwarf, unit, offset, union, size)
+        }) = aggregate_members(dwarf, unit, offset, union, size, padding)
         else {
             continue;
         };
         let original = layout::read(unit, offset, 16);
-        let generated = layout::generated(dwarf, unit, offset, 16);
+        let generated = layout::generated(dwarf, unit, offset, padding, 16);
         let alignment = generated.as_ref().ok().and_then(|layout| layout.alignment);
-        let compatible_profiles = profile
-            .filter(|profile| {
+        let compatible_with = abi
+            .filter(|abi| {
                 let (Ok(original), Ok(generated)) = (&original, &generated) else {
                     return false;
                 };
-                vlk_types::types::abi::compatible(*profile, original, generated).is_ok()
+                vlk_types::types::abi::compatible(*abi, original, generated).is_ok()
             })
+            .map(|abi| abi.convention)
             .into_iter()
             .collect();
         found.push((
@@ -61,7 +67,7 @@ pub(super) fn definitions_with_sources(
                 contains,
                 size,
                 alignment,
-                compatible_profiles,
+                compatible_with,
             },
             call_members,
         ));
@@ -120,7 +126,13 @@ fn aggregate_members(
     offset: gimli::UnitOffset<usize>,
     union: bool,
     size: u64,
+    padding: layout::Padding,
 ) -> Option<AggregateMembers> {
+    let alignment = |ty| {
+        layout::generated(dwarf, unit, ty, padding, 16)
+            .ok()
+            .and_then(|layout| layout.alignment)
+    };
     let mut members = Vec::new();
     let mut generated_members = Vec::new();
     let mut fields = Vec::new();
@@ -197,7 +209,7 @@ fn aggregate_members(
             }
             continue;
         }
-        if at > end {
+        if at > end && !(declared.is_some() && padding.implied(end, at, alignment(ty_offset))) {
             members.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", at - end));
             generated_members.push(CallMember::Bytes {
                 offset: end,
@@ -227,7 +239,7 @@ fn aggregate_members(
         }
         end = at.saturating_add(width);
     }
-    if !union && size > end {
+    if !union && size > end && !padding.implied(end, size, alignment(offset)) {
         members.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", size - end));
         generated_members.push(CallMember::Bytes {
             offset: end,

@@ -1,145 +1,9 @@
 //! Variable argument lists: how each ABI lays one out, and `va_start` and
 //! `va_arg` on one, whose meaning is the plain statements they expand to.
 
-use super::{BinOp, Block, Cond, Expr, MachineInstruction, RegRef, Stmt};
+use super::{BinOp, Block, Cond, Expr, MachineInstruction, RegRef, Stmt, StmtKind};
 
-/// How an ABI lays out a variable argument list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum Layout {
-    /// The x86-64 System V list: the integer and the floating-point
-    /// register counts, 4 bytes each, as byte offsets into the register save
-    /// area, then the overflow area and the register save area.
-    SysV,
-    /// The AAPCS64 list: the next stack argument, the tops of the integer
-    /// and the floating-point register save areas, then each area's offset
-    /// below its top, negative while registers remain.
-    Aapcs64,
-    /// The 32-bit `PowerPC` list: the counts of the general and the
-    /// floating-point registers taken, a byte each, then the overflow area
-    /// and the register save area, which holds r3 to r10 and then f1 to f8.
-    PowerPc,
-    /// A pointer, `word` bytes wide, to the next argument.
-    Pointer { word: u8 },
-}
-
-/// The places and numbers of a layout, by class where two are given:
-/// integers first, then floating-point values.
-pub struct Descriptor {
-    /// The register count of each class, from the list's address.
-    pub offsets: [Option<i64>; 2],
-    /// The pointer to the next argument past the registers.
-    pub stack: i64,
-    /// The pointer each class's register count counts from.
-    pub tops: [i64; 2],
-    /// The count at which each class's registers are spent.
-    pub limits: [i64; 2],
-    pub fields: &'static [(i64, u8)],
-    pub size: i64,
-    /// The width of each register count and of each pointer field.
-    pub counter: u8,
-    pub pointer: u8,
-    /// A store that sets both counts at once.
-    pub counters: Option<(i64, u8)>,
-    /// How far a count moves for each register an argument takes, and the
-    /// address of the save of the register at count `c`: top + bias + c * scale.
-    pub steps: [i64; 2],
-    pub slots: [(i64, i64); 2],
-    /// The bytes an argument takes past the registers, and the alignment
-    /// the list first rounds its address up to, where that is more than the
-    /// pointer's.
-    pub stack_slots: [(i64, Option<i64>); 2],
-}
-
-impl Layout {
-    #[must_use]
-    pub fn descriptor(self) -> Descriptor {
-        match self {
-            Self::SysV => Descriptor {
-                offsets: [Some(0), Some(4)],
-                stack: 8,
-                tops: [16, 16],
-                limits: [48, 176],
-                fields: &[(0, 4), (4, 4), (8, 8), (16, 8)],
-                size: 24,
-                counter: 4,
-                pointer: 8,
-                counters: Some((0, 8)),
-                steps: [8, 16],
-                slots: [(0, 1), (0, 1)],
-                stack_slots: [(8, None), (8, None)],
-            },
-            Self::Aapcs64 => Descriptor {
-                offsets: [Some(24), Some(28)],
-                stack: 0,
-                tops: [8, 16],
-                limits: [0, 0],
-                fields: &[(0, 8), (8, 8), (16, 8), (24, 4), (28, 4)],
-                size: 32,
-                counter: 4,
-                pointer: 8,
-                counters: Some((24, 8)),
-                steps: [8, 16],
-                slots: [(0, 1), (0, 1)],
-                stack_slots: [(8, None), (8, None)],
-            },
-            Self::PowerPc => Descriptor {
-                offsets: [Some(0), Some(1)],
-                stack: 4,
-                tops: [8, 8],
-                limits: [8, 8],
-                fields: &[(0, 1), (1, 1), (4, 4), (8, 4)],
-                size: 12,
-                counter: 1,
-                pointer: 4,
-                counters: Some((0, 2)),
-                steps: [1, 1],
-                slots: [(0, 4), (32, 8)],
-                stack_slots: [(4, None), (8, Some(8))],
-            },
-            Self::Pointer { word } => Descriptor {
-                offsets: [None, None],
-                stack: 0,
-                tops: [i64::from(word), 2 * i64::from(word)],
-                limits: [0, 0],
-                fields: if word == 8 { &[(0, 8)] } else { &[(0, 4)] },
-                size: i64::from(word),
-                counter: 4,
-                pointer: word,
-                counters: None,
-                steps: [i64::from(word), 2 * i64::from(word)],
-                slots: [(0, 1), (0, 1)],
-                stack_slots: if word == 8 {
-                    [(8, None), (8, None)]
-                } else {
-                    [(4, None), (8, Some(8))]
-                },
-            },
-        }
-    }
-
-    /// The save areas the list points to, as the inputs of `va_start`
-    /// give them.
-    fn areas(self) -> usize {
-        match self {
-            Self::SysV | Self::PowerPc => 1,
-            Self::Aapcs64 => 2,
-            Self::Pointer { .. } => 0,
-        }
-    }
-
-    /// The words each floating-point register takes in its save area.
-    fn float_halves(self) -> usize {
-        match self {
-            Self::SysV | Self::Aapcs64 => 2,
-            Self::PowerPc | Self::Pointer { .. } => 1,
-        }
-    }
-
-    /// The bits of an address the list holds.
-    fn address_mask(self) -> u64 {
-        super::semantics::mask(u32::from(self.descriptor().pointer) * 8)
-    }
-}
+pub use vlk_types::types::variadic::{Descriptor, ListLayout as Layout};
 
 /// `va_start`: saves the argument registers to the save area and sets up
 /// the list. The inputs are the list's address; where the first argument
@@ -208,11 +72,9 @@ fn masked(value: Expr, mask: u64) -> Expr {
 
 impl Start {
     fn expand(self, inputs: &[Expr], at: Option<u64>) -> Vec<Stmt> {
-        let store = |addr: Expr, value: Expr, width: u8| Stmt::Store {
+        let store = |addr: Expr, value: Expr, width: u8| Stmt {
             at,
-            addr,
-            value,
-            width,
+            kind: StmtKind::Store { addr, value, width },
         };
         let layout = self.layout;
         let descriptor = layout.descriptor();
@@ -304,11 +166,9 @@ impl Arg {
     /// argument is read from the overflow area rounded up to eight bytes.
     /// It is read a word at a time, the high word first.
     fn expand_pair(self, list: &Expr, dest: RegRef, at: Option<u64>) -> Vec<Stmt> {
-        let store = |addr: Expr, value: Expr, width: u8| Stmt::Store {
+        let store = |addr: Expr, value: Expr, width: u8| Stmt {
             at,
-            addr,
-            value,
-            width,
+            kind: StmtKind::Store { addr, value, width },
         };
         let descriptor = self.layout.descriptor();
         let mask = self.layout.address_mask();
@@ -363,19 +223,23 @@ impl Arg {
             signed: false,
         };
         vec![
-            Stmt::Assign {
+            Stmt {
                 at,
-                dest,
-                value: in_registers(saved, next),
+                kind: StmtKind::Assign {
+                    dest,
+                    value: in_registers(saved, next),
+                },
             },
-            Stmt::Assign {
+            Stmt {
                 at,
-                dest,
-                value: Expr::bin(
-                    BinOp::Or,
-                    Expr::bin(BinOp::Shl, word(address.clone()), Expr::Const(32)),
-                    word(masked(offset(&address, 4), mask)),
-                ),
+                kind: StmtKind::Assign {
+                    dest,
+                    value: Expr::bin(
+                        BinOp::Or,
+                        Expr::bin(BinOp::Shl, word(address.clone()), Expr::Const(32)),
+                        word(masked(offset(&address, 4), mask)),
+                    ),
+                },
             },
             store(stack_at, in_registers(stack, past), descriptor.pointer),
             store(
@@ -390,11 +254,9 @@ impl Arg {
         if self.is_register_pair() {
             return self.expand_pair(list, dest, at);
         }
-        let store = |addr: Expr, value: Expr, width: u8| Stmt::Store {
+        let store = |addr: Expr, value: Expr, width: u8| Stmt {
             at,
-            addr,
-            value,
-            width,
+            kind: StmtKind::Store { addr, value, width },
         };
         let layout = self.layout;
         let descriptor = layout.descriptor();
@@ -421,13 +283,15 @@ impl Arg {
         } else {
             next
         };
-        let assign = |addr: Expr| Stmt::Assign {
+        let assign = |addr: Expr| Stmt {
             at,
-            dest,
-            value: Expr::Load {
-                addr: Box::new(addr),
-                width: self.width,
-                signed: self.signed,
+            kind: StmtKind::Assign {
+                dest,
+                value: Expr::Load {
+                    addr: Box::new(addr),
+                    width: self.width,
+                    signed: self.signed,
+                },
             },
         };
         let Some(count_field) = descriptor.offsets[class] else {
@@ -536,8 +400,8 @@ pub fn is_list(expr: &Expr) -> bool {
 #[must_use]
 pub fn is_list_access(stmt: &Stmt) -> bool {
     matches!(
-        stmt,
-        Stmt::Machine {
+        &stmt.kind,
+        StmtKind::Machine {
             instruction: MachineInstruction::VaStart(_) | MachineInstruction::VaArg(_),
             ..
         }
@@ -548,11 +412,14 @@ pub fn is_list_access(stmt: &Stmt) -> bool {
 /// `va_arg`.
 #[must_use]
 pub fn expansion(stmt: &Stmt, big_endian: bool) -> Option<Vec<Stmt>> {
-    let Stmt::Machine {
+    let Stmt {
         at,
-        instruction,
-        inputs,
-        outputs,
+        kind:
+            StmtKind::Machine {
+                instruction,
+                inputs,
+                outputs,
+            },
     } = stmt
     else {
         return None;

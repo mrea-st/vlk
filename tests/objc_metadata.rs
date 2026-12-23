@@ -39,42 +39,39 @@ fn objc_methods_and_selectors() {
                         .values()
                         .any(|selector| selector == "add:with:")
                 );
-                {
-                    if suffix.is_empty() {
-                        send_address = Some(binary.find("send_value").unwrap().addr);
-                    }
-                    let address = send_address.unwrap();
-                    let code = binary.decompile(address, None, None).unwrap();
-                    assert!(code.contains("@selector(add:with:)"), "{fixture}: {code}");
-                    let mut symbols = vlk::render::callee_names(binary.program());
-                    let ranges = vlk::render::data_ranges(binary.image());
-                    let analysis = binary.analysis(address, None).unwrap();
-                    let annotated =
-                        vlk::render::render(&analysis.ir, &analysis.references, &symbols, &ranges);
-                    symbols.objc_selectors.clear();
-                    let plain =
-                        vlk::render::render(&analysis.ir, &analysis.references, &symbols, &ranges);
-                    assert_eq!(annotated.replace(" /* @selector(add:with:) */", ""), plain);
-                    let source =
-                        common::root().join(format!("target/objc_{arch}_{level}{suffix}.c"));
-                    std::fs::write(&source, &code).unwrap();
-                    let output = std::process::Command::new("clang")
-                        .args([
-                            "-x",
-                            "c",
-                            "-std=gnu11",
-                            "-fsyntax-only",
-                            "-Werror=implicit-function-declaration",
-                        ])
-                        .arg(&source)
-                        .output()
-                        .unwrap();
-                    assert!(
-                        output.status.success(),
-                        "{code}\n{}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
+                if suffix.is_empty() {
+                    send_address = Some(binary.find("send_value").unwrap().addr);
                 }
+                let address = send_address.unwrap();
+                let code = binary.decompile(address, None, None).unwrap();
+                assert!(code.contains("@selector(add:with:)"), "{fixture}: {code}");
+                let mut symbols = vlk::render::callee_names(binary.program());
+                let ranges = vlk::render::data_ranges(binary.image());
+                let analysis = binary.analysis(address, None).unwrap();
+                let annotated =
+                    vlk::render::render(&analysis.ir, &analysis.references, &symbols, &ranges);
+                symbols.objc_selectors.clear();
+                let plain =
+                    vlk::render::render(&analysis.ir, &analysis.references, &symbols, &ranges);
+                assert_eq!(annotated.replace(" /* @selector(add:with:) */", ""), plain);
+                let source = common::root().join(format!("target/objc_{arch}_{level}{suffix}.c"));
+                std::fs::write(&source, &code).unwrap();
+                let output = std::process::Command::new("clang")
+                    .args([
+                        "-x",
+                        "c",
+                        "-std=gnu11",
+                        "-fsyntax-only",
+                        "-Werror=implicit-function-declaration",
+                    ])
+                    .arg(&source)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{code}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
             }
         }
     }

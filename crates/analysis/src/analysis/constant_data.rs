@@ -1,4 +1,4 @@
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr};
 use vlk_loader::loader::Image;
 
 /// Printed as a reference instead, such a value would need a definition only the
@@ -32,25 +32,8 @@ pub(super) fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
     }
     for block in &mut ir.blocks {
         for stmt in &mut block.stmts {
-            match stmt {
-                Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => fold(value, image),
-                Stmt::Store { addr, value, .. } => {
-                    fold(addr, image);
-                    fold(value, image);
-                }
-                Stmt::Brif { lhs, rhs, .. } => {
-                    fold(lhs, image);
-                    fold(rhs, image);
-                }
-                Stmt::Call { through, args, .. } => {
-                    if let Some(through) = through {
-                        fold(through, image);
-                    }
-                    for arg in args.iter_mut().flatten() {
-                        fold(arg, image);
-                    }
-                }
-                _ => {}
+            for operand in stmt.operands_mut() {
+                fold(operand, image);
             }
         }
     }
@@ -85,7 +68,7 @@ pub(crate) fn constant(image: &Image, address: u64, width: u8) -> Option<u64> {
 mod tests {
     use super::*;
     use vlk_base::target::Isa;
-    use vlk_ir::ir::BinOp;
+    use vlk_ir::ir::{BinOp, Stmt, StmtKind};
     use vlk_loader::loader::Section;
 
     const DATA: u64 = 0x2000;
@@ -120,9 +103,13 @@ mod tests {
     }
 
     fn folded(image: &Image, value: Expr) -> Expr {
-        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::Ret { value, at: None }]);
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
         fold_constant_data(&mut ir, image);
-        let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.pop() else {
+        let Some(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) = ir.blocks[0].stmts.pop()
+        else {
             panic!("the return stays");
         };
         value

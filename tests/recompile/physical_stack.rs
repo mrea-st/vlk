@@ -1,13 +1,8 @@
 use super::*;
 
-pub(super) fn physical_scalar_stack_calls_require_complete_bounded_slots() {
-    let ir = recovered_stack_test_ir(
-        "physical_stack_contract",
-        vec![Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        }],
-    );
+#[test]
+fn physical_scalar_stack_calls_require_complete_bounded_slots() {
+    let ir = recovered_stack_test_ir("physical_stack_contract", vec![Stmt::ret(Expr::reg(0, 64))]);
     let locations = |signature: DeclaredSignature| {
         signature
             .abi
@@ -33,10 +28,7 @@ pub(super) fn physical_scalar_stack_calls_require_complete_bounded_slots() {
     let mut sysv = scalar_stack_ir(
         "sysv_physical_stack_contract",
         3,
-        vec![Stmt::Ret {
-            value: Expr::reg(7, 64),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::reg(7, 64))],
     );
     sysv.declared_signature = None;
     assert_eq!(
@@ -83,7 +75,8 @@ pub(super) fn physical_scalar_stack_calls_require_complete_bounded_slots() {
     assert!(physical_stack_signature(&invalid).is_none());
 }
 
-pub(super) fn printed_stripped_stack_fixtures_preserve_all_physical_inputs() {
+#[test]
+fn printed_stripped_stack_fixtures_preserve_all_physical_inputs() {
     let mut candidates = Vec::new();
     for (optimization, addresses) in [("O0", [0x210468, 0x210628]), ("O2", [0x210290, 0x210338])] {
         let fixture = PathBuf::from(format!(
@@ -147,6 +140,7 @@ pub(super) fn printed_stripped_stack_fixtures_preserve_all_physical_inputs() {
                 inputs: original.inputs.clone(),
                 void: false,
                 member: 0,
+                callees: BTreeMap::new(),
             };
             candidate.inputs.push(vec![0; 10]);
             candidate.inputs.push(vec![u64::MAX; 10]);
@@ -209,7 +203,8 @@ fn recovered_stack_test_ir(name: &str, stmts: Vec<Stmt>) -> FunctionIr {
     ir
 }
 
-pub(super) fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries() {
+#[test]
+fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries() {
     let address = |offset| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(offset));
     let load = |offset, width| Expr::Load {
         addr: Box::new(address(offset)),
@@ -235,48 +230,37 @@ pub(super) fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries(
             let result = vlk::ir::VARIABLE_BASE;
             let mut stmts = Vec::new();
             if matches!(kind, "read" | "cross_read" | "read_then_write") {
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: result,
                         width: 64,
                     },
-                    value: load(
+                    load(
                         if kind == "cross_read" { 4 } else { offset },
                         if kind == "read_then_write" { 8 } else { width },
                     ),
-                    at: None,
-                });
+                ));
             }
             if matches!(kind, "read_then_write" | "write_then_read" | "cross_write") {
-                stmts.push(Stmt::Store {
-                    addr: address(offset),
-                    value: Expr::reg(0, 64),
-                    width,
-                    at: None,
-                });
+                stmts.push(Stmt::store(address(offset), Expr::reg(0, 64), width));
             }
             if matches!(kind, "write_then_read" | "cross_write") {
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: result,
                         width: 64,
                     },
-                    value: load(0, 8),
-                    at: None,
-                });
+                    load(0, 8),
+                ));
             }
             for part in 0..3 {
-                stmts.push(Stmt::Store {
-                    addr: Expr::Const(REGION + 0x1a00 + part * 8),
-                    value: load(part * 8, 8),
-                    width: 8,
-                    at: None,
-                });
+                stmts.push(Stmt::store(
+                    Expr::Const(REGION + 0x1a00 + part * 8),
+                    load(part * 8, 8),
+                    8,
+                ));
             }
-            stmts.push(Stmt::Ret {
-                value: Expr::reg(result, 64),
-                at: None,
-            });
+            stmts.push(Stmt::ret(Expr::reg(result, 64)));
             let mut ir = recovered_stack_test_ir(&format!("stack_bytes_{kind}_{width}"), stmts);
             if kind == "cross_read" {
                 ir.params[0].name = "constexpr".to_owned();
@@ -314,10 +298,7 @@ pub(super) fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries(
             candidate.marshalling = Some(call);
             let fixture = Fixture {
                 name: "stack byte oracle".into(),
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
+                convention: Default::default(),
                 entry_registers: Vec::new(),
                 initial_memory: Vec::new(),
                 functions: 1,
@@ -378,7 +359,8 @@ pub(super) fn printed_stack_bytes_preserve_read_write_order_and_slot_boundaries(
     );
 }
 
-pub(super) fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations() {
+#[test]
+fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_locations() {
     let address = |offset| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(offset));
     let load = |offset, width, signed| Expr::Load {
         addr: Box::new(address(offset)),
@@ -392,20 +374,18 @@ pub(super) fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_loca
         let mut stmts = Vec::new();
         match kind {
             "signed32" => {
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: result,
                         width: 64,
                     },
-                    value: load(7, 4, true),
-                    at: None,
-                });
-                stmts.push(Stmt::Store {
-                    addr: Expr::Const(REGION + 0x1b00),
-                    value: Expr::reg(result, 64),
-                    width: 8,
-                    at: None,
-                });
+                    load(7, 4, true),
+                ));
+                stmts.push(Stmt::store(
+                    Expr::Const(REGION + 0x1b00),
+                    Expr::reg(result, 64),
+                    8,
+                ));
             }
             "float32" | "float64" => {
                 let (offset, width, precision, half) = if kind == "float32" {
@@ -413,91 +393,79 @@ pub(super) fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_loca
                 } else {
                     (4, 8, Precision::Double, 0.5f64.to_bits())
                 };
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: result,
                         width: 64,
                     },
-                    value: Expr::Apply {
+                    Expr::Apply {
                         op: Operation::FloatLess(precision),
                         args: vec![load(offset, width, false), Expr::Const(half)],
                     },
-                    at: None,
-                });
-                stmts.push(Stmt::Store {
-                    addr: Expr::Const(REGION + 0x1b00),
-                    value: Expr::Apply {
+                ));
+                stmts.push(Stmt::store(
+                    Expr::Const(REGION + 0x1b00),
+                    Expr::Apply {
                         op: Operation::FloatNegate(precision),
                         args: vec![load(offset, width, false)],
                     },
                     width,
-                    at: None,
-                });
+                ));
             }
             "changed_frame" => {
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: result,
                         width: 64,
                     },
-                    value: load(4, 8, false),
-                    at: None,
-                });
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                    load(4, 8, false),
+                ));
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: 31,
                         width: 64,
                     },
-                    value: address(8),
-                    at: None,
-                });
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                    address(8),
+                ));
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: second,
                         width: 64,
                     },
-                    value: load(4, 8, false),
-                    at: None,
-                });
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                    load(4, 8, false),
+                ));
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: 31,
                         width: 64,
                     },
-                    value: Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(8)),
-                    at: None,
-                });
+                    Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(8)),
+                ));
                 for (part, register) in [result, second].into_iter().enumerate() {
-                    stmts.push(Stmt::Store {
-                        addr: Expr::Const(REGION + 0x1b00 + part as u64 * 8),
-                        value: Expr::reg(register, 64),
-                        width: 8,
-                        at: None,
-                    });
+                    stmts.push(Stmt::store(
+                        Expr::Const(REGION + 0x1b00 + part as u64 * 8),
+                        Expr::reg(register, 64),
+                        8,
+                    ));
                 }
-                stmts.push(Stmt::Assign {
-                    dest: vlk::ir::RegRef {
+                stmts.push(Stmt::assign(
+                    vlk::ir::RegRef {
                         index: result,
                         width: 64,
                     },
-                    value: Expr::bin(BinOp::Xor, Expr::reg(result, 64), Expr::reg(second, 64)),
-                    at: None,
-                });
+                    Expr::bin(BinOp::Xor, Expr::reg(result, 64), Expr::reg(second, 64)),
+                ));
             }
             _ => unreachable!(),
         }
         for part in 0..3 {
-            stmts.push(Stmt::Store {
-                addr: Expr::Const(REGION + 0x1a00 + part * 8),
-                value: load(part * 8, 8, false),
-                width: 8,
-                at: None,
-            });
+            stmts.push(Stmt::store(
+                Expr::Const(REGION + 0x1a00 + part * 8),
+                load(part * 8, 8, false),
+                8,
+            ));
         }
-        stmts.push(Stmt::Ret {
-            value: Expr::reg(result, 64),
-            at: None,
-        });
+        stmts.push(Stmt::ret(Expr::reg(result, 64)));
         let ir = recovered_stack_test_ir(&format!("stack_cross_view_{kind}"), stmts);
         let mut inputs = Vec::new();
         for trial in 0..12u32 {
@@ -587,10 +555,7 @@ pub(super) fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_loca
         candidate.marshalling = Some(call);
         let fixture = Fixture {
             name: "stack cross view oracle".into(),
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
+            convention: Default::default(),
             entry_registers: Vec::new(),
             initial_memory: Vec::new(),
             functions: 1,
@@ -684,7 +649,8 @@ pub(super) fn printed_stack_cross_slot_scalar_views_preserve_bits_and_frame_loca
     );
 }
 
-pub(super) fn printed_stripped_x86_stack_fixtures_preserve_held_alias_inputs() {
+#[test]
+fn printed_stripped_x86_stack_fixtures_preserve_held_alias_inputs() {
     let mut candidates = Vec::new();
     for (optimization, addresses) in [
         ("O0", [0x201420, 0x201480, 0x201540, 0x2015a0]),
@@ -745,8 +711,8 @@ pub(super) fn printed_stripped_x86_stack_fixtures_preserve_held_alias_inputs() {
                 .as_ref()
                 .expect("a physical stack call");
             assert_eq!(
-                original_call.signature.abi.as_ref().unwrap().profile,
-                AbiProfile::SysV
+                original_call.signature.abi.as_ref().unwrap().convention,
+                Convention::SysV
             );
             let locations: Vec<_> = original_call
                 .signature
@@ -804,6 +770,7 @@ pub(super) fn printed_stripped_x86_stack_fixtures_preserve_held_alias_inputs() {
                 inputs: original.inputs.clone(),
                 void: false,
                 member: 0,
+                callees: BTreeMap::new(),
             };
             candidate.inputs.push(vec![0; words]);
             candidate.inputs.push(vec![u64::MAX; words]);

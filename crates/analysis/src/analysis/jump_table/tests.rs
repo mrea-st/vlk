@@ -6,12 +6,12 @@ fn a_flagless_check_bounds_the_table() {
     let check = |limit: Expr, then: u64| Block {
         start: 0x1000,
         stmts: vec![
-            Stmt::Assign {
-                dest: vlk_ir::ir::RegRef {
+            Stmt::assign(
+                vlk_ir::ir::RegRef {
                     index: 0,
                     width: 64,
                 },
-                value: Expr::bin(
+                Expr::bin(
                     BinOp::And,
                     Expr::Select {
                         cond: vlk_ir::ir::Cond::Cc,
@@ -22,14 +22,15 @@ fn a_flagless_check_bounds_the_table() {
                     },
                     Expr::Const(0xffff_ffff),
                 ),
+            ),
+            Stmt {
                 at: None,
-            },
-            Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::reg(0, 32),
-                rhs: Expr::Const(0),
-                target: 0x2000,
-                at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Eq,
+                    lhs: Expr::reg(0, 32),
+                    rhs: Expr::Const(0),
+                    target: 0x2000,
+                },
             },
         ],
     };
@@ -46,13 +47,14 @@ fn a_flagless_check_bounds_the_table() {
 #[test]
 fn a_table_address_plus_an_index_is_held_until_a_register_of_it_is_written() {
     const WORD: u64 = 0xffff_ffff;
-    let assign = |register: u16, value: Expr| Stmt::Assign {
-        dest: vlk_ir::ir::RegRef {
-            index: register,
-            width: 64,
-        },
-        value,
-        at: None,
+    let assign = |register: u16, value: Expr| {
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
+                index: register,
+                width: 64,
+            },
+            value,
+        )
     };
     // s5 = table; v0 = s6 << 2; s5 = s5 + v0; v0 = 7; then `after`,
     // and a second block that the first falls into.
@@ -85,10 +87,7 @@ fn a_table_address_plus_an_index_is_held_until_a_register_of_it_is_written() {
             },
             Block {
                 start: 0x1010,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::reg(0, 32),
-                    at: None,
-                }],
+                stmts: vec![Stmt::ret(Expr::reg(0, 32))],
             },
         ];
         held_constants(&blocks, &[], table).remove(1)
@@ -118,14 +117,11 @@ fn absolute32_entries_are_unsigned_and_checked() {
     ));
     let block = |table| Block {
         start,
-        stmts: vec![Stmt::BrIndirect {
-            target: Expr::Load {
-                addr: Box::new(Expr::Const(table)),
-                width: 4,
-                signed: false,
-            },
-            at: None,
-        }],
+        stmts: vec![Stmt::jump(Expr::Load {
+            addr: Box::new(Expr::Const(table)),
+            width: 4,
+            signed: false,
+        })],
     };
     let recovered = recover(&[block(start + 16)], &program, start..start + 40);
     assert_eq!(recovered.len(), 1);
@@ -203,7 +199,7 @@ fn offsets_added_in_32_bits_reach_cases_on_either_side_of_the_table() {
     let (program, target) = offsets_table();
     let block = Block {
         start: START,
-        stmts: vec![Stmt::BrIndirect { target, at: None }],
+        stmts: vec![Stmt::jump(target)],
     };
     let recovered = recover(&[block], &program, START..START + 64);
     assert_eq!(recovered.len(), 1);
@@ -230,7 +226,7 @@ fn an_index_scaled_by_a_shift_up_and_a_shorter_shift_down_counts_entries() {
         start,
         bytes,
     ));
-    program.image.sections[0].read_only = true;
+    program.image_mut().sections[0].read_only = true;
     let scaled = Expr::Bin {
         op: BinOp::Shr,
         lhs: Box::new(Expr::Bin {
@@ -247,20 +243,19 @@ fn an_index_scaled_by_a_shift_up_and_a_shorter_shift_down_counts_entries() {
     };
     let check = Block {
         start,
-        stmts: vec![Stmt::Brif {
-            cond: vlk_ir::ir::Cond::Cc,
-            lhs: Expr::Const(3),
-            rhs: Expr::reg(0, 64),
-            target: start + 40,
+        stmts: vec![Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond: vlk_ir::ir::Cond::Cc,
+                lhs: Expr::Const(3),
+                rhs: Expr::reg(0, 64),
+                target: start + 40,
+            },
         }],
     };
     let dispatch = Block {
         start: start + 4,
-        stmts: vec![Stmt::BrIndirect {
-            target: Expr::bin(BinOp::Add, entry, Expr::Const(table)),
-            at: None,
-        }],
+        stmts: vec![Stmt::jump(Expr::bin(BinOp::Add, entry, Expr::Const(table)))],
     };
     let recovered = recover(&[check, dispatch], &program, start..start + 64);
     assert_eq!(recovered.len(), 1);
@@ -299,14 +294,11 @@ fn a_byte_table_ends_at_its_first_case_and_at_a_case_inside_itself() {
         };
         let block = Block {
             start,
-            stmts: vec![Stmt::BrIndirect {
-                target: low(Expr::bin(
-                    BinOp::Add,
-                    Expr::Const(table),
-                    Expr::bin(BinOp::Shl, entry, Expr::Const(1)),
-                )),
-                at: None,
-            }],
+            stmts: vec![Stmt::jump(low(Expr::bin(
+                BinOp::Add,
+                Expr::Const(table),
+                Expr::bin(BinOp::Shl, entry, Expr::Const(1)),
+            )))],
         };
         recover(&[block], &program, start..start + 64)
             .into_iter()
@@ -351,14 +343,11 @@ fn a_table_is_estimated_only_where_its_end_and_not_its_index_limits_it() {
         };
         let block = Block {
             start,
-            stmts: vec![Stmt::BrIndirect {
-                target: low(Expr::bin(
-                    BinOp::Add,
-                    Expr::Const(table),
-                    Expr::bin(BinOp::Shl, entry, Expr::Const(1)),
-                )),
-                at: None,
-            }],
+            stmts: vec![Stmt::jump(low(Expr::bin(
+                BinOp::Add,
+                Expr::Const(table),
+                Expr::bin(BinOp::Shl, entry, Expr::Const(1)),
+            )))],
         };
         recover(&[block], &program, start..start + 64)
             .into_iter()
@@ -380,12 +369,14 @@ fn a_table_is_estimated_only_where_its_end_and_not_its_index_limits_it() {
 fn bounds_checks_with_extreme_constants_do_not_overflow() {
     let check_at = |cond, bits, op, offset: u64, limit: u64| Block {
         start: 0,
-        stmts: vec![Stmt::Brif {
-            cond,
-            lhs: Expr::bin(op, Expr::reg(0, bits), Expr::Const(offset)),
-            rhs: Expr::Const(limit),
-            target: 8,
+        stmts: vec![Stmt {
             at: None,
+            kind: StmtKind::Brif {
+                cond,
+                lhs: Expr::bin(op, Expr::reg(0, bits), Expr::Const(offset)),
+                rhs: Expr::Const(limit),
+                target: 8,
+            },
         }],
     };
     let check = |op, offset, limit| check_at(vlk_ir::ir::Cond::Hi, 64, op, offset, limit);
@@ -446,31 +437,27 @@ fn direct_control_flow_does_not_scan_table_addresses() {
     let blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::reg(0, 32),
-                rhs: Expr::Const(0),
-                target: 8,
+            stmts: vec![Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Eq,
+                    lhs: Expr::reg(0, 32),
+                    rhs: Expr::Const(0),
+                    target: 8,
+                },
             }],
         },
         Block {
             start: 4,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(1),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(1))],
         },
         Block {
             start: 8,
-            stmts: vec![Stmt::Ret {
-                value: Expr::Const(2),
-                at: None,
-            }],
+            stmts: vec![Stmt::ret(Expr::Const(2))],
         },
     ];
     assert!(recover(&blocks, &program, 0..12).is_empty());
-    assert!(program.addressed.get().is_none());
+    assert!(program.facts().addressed.get().is_none());
 }
 
 #[test]
@@ -483,10 +470,7 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
         table: (10, 4),
         estimated: false,
     };
-    let ret = || Stmt::Ret {
-        value: Expr::Const(0),
-        at: None,
-    };
+    let ret = || Stmt::ret(Expr::Const(0));
     let blocks = |entry| {
         vec![
             Block {
@@ -503,25 +487,13 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
             },
         ]
     };
-    let mut dead = blocks(Stmt::Br {
-        target: Some(20),
-        at: None,
-    });
+    let mut dead = blocks(Stmt::branch(20));
     drop_data(&mut dead, std::slice::from_ref(&table), &[]);
     assert_eq!(
         dead.iter().map(|block| block.start).collect::<Vec<_>>(),
         [0, 20]
     );
-    for entry in [
-        Stmt::Br {
-            target: Some(10),
-            at: None,
-        },
-        Stmt::BrIndirect {
-            target: Expr::reg(0, 64),
-            at: None,
-        },
-    ] {
+    for entry in [Stmt::branch(10), Stmt::jump(Expr::reg(0, 64))] {
         let mut live = blocks(entry);
         drop_data(&mut live, std::slice::from_ref(&table), &[]);
         assert_eq!(live.len(), 3);
@@ -529,10 +501,13 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
     let mut exceptional = blocks(ret());
     exceptional[0].stmts.insert(
         0,
-        Stmt::Unsupported {
+        Stmt {
             at: None,
-            text: "unknown call".into(),
-            writes: Some(Vec::new()),
+            kind: StmtKind::Unsupported {
+                wants_flags: false,
+                text: "unknown call".into(),
+                writes: Some(Vec::new()),
+            },
         },
     );
     drop_data(&mut exceptional, &[table], &[(10, vec![(0, 1)])]);
@@ -546,32 +521,33 @@ fn registers_doubled_in_place_are_not_resolved_for_the_table() {
     // would grow to 2^64 terms.
     let (program, target) = offsets_table();
     let doubled = || {
-        (0..64).map(|_| Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: 5,
-                width: 64,
-            },
-            value: low(Expr::bin(BinOp::Add, Expr::reg(5, 32), Expr::reg(5, 32))),
-            at: None,
+        (0..64).map(|_| {
+            Stmt::assign(
+                vlk_ir::ir::RegRef {
+                    index: 5,
+                    width: 64,
+                },
+                low(Expr::bin(BinOp::Add, Expr::reg(5, 32), Expr::reg(5, 32))),
+            )
         })
     };
     let check = Block {
         start: START + 44,
         stmts: doubled()
-            .chain([Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Hi,
-                lhs: Expr::reg(0, 32),
-                rhs: Expr::Const(2),
-                target: START + 4,
+            .chain([Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Hi,
+                    lhs: Expr::reg(0, 32),
+                    rhs: Expr::Const(2),
+                    target: START + 4,
+                },
             }])
             .collect(),
     };
     let dispatch = Block {
         start: START + 48,
-        stmts: doubled()
-            .chain([Stmt::BrIndirect { target, at: None }])
-            .collect(),
+        stmts: doubled().chain([Stmt::jump(target)]).collect(),
     };
     let mut blocks = [check, dispatch];
     let recovered = recover(&blocks, &program, START..START + 64);
@@ -584,6 +560,6 @@ fn registers_doubled_in_place_are_not_resolved_for_the_table() {
     apply(&mut blocks, &recovered);
     assert!(matches!(
         blocks[1].stmts.last(),
-        Some(Stmt::Switch { index, .. }) if *index == Expr::reg(0, 32)
+        Some(Stmt { kind: StmtKind::Switch { index, .. }, .. }) if *index == Expr::reg(0, 32)
     ));
 }

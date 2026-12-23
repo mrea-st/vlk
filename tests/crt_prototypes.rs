@@ -2,7 +2,7 @@ use crate::common;
 
 use object::Object;
 
-use vlk::ir::Stmt;
+use vlk::ir::StmtKind;
 use vlk::loader::NameSource;
 use vlk::prototypes;
 use vlk::service::Binary;
@@ -69,7 +69,7 @@ fn pe_import_and_call_coverage() {
                 .blocks
                 .clone();
             for statement in blocks.iter().flat_map(|block| &block.stmts) {
-                if matches!(statement, Stmt::Call { .. }) {
+                if matches!(&statement.kind, StmtKind::Call(_)) {
                     calls += 1;
                     known_calls +=
                         usize::from(prototypes::called(binary.image(), statement).is_some());

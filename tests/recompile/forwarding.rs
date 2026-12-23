@@ -7,29 +7,18 @@ fn thunk(isa: Isa, target: &str) -> (FunctionIr, vlk::render::Symbols) {
         vec![],
         CType::U64,
         vec![
-            Stmt::Call {
-                kind: vlk::types::CallKind::Tail,
-                target: None,
-                through: Some(Expr::Load {
-                    addr: Box::new(Expr::Const(0x2000)),
-                    width: if isa == Isa::I386 { 4 } else { 8 },
-                    signed: false,
+            Stmt {
+                at: None,
+                kind: StmtKind::Call(Call {
+                    through: Some(Expr::Load {
+                        addr: Box::new(Expr::Const(0x2000)),
+                        width: if isa == Isa::I386 { 4 } else { 8 },
+                        signed: false,
+                    }),
+                    ..Call::new(vlk::types::CallKind::Tail, convention)
                 }),
-                convention,
-                args: None,
-                floats_named: false,
-                outputs: vec![],
-                clobbers: None,
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
             },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     ir.isa = isa;
@@ -143,7 +132,7 @@ fn variadic_import_thunks_forward_fixed_and_variable_arguments_on_each_architect
 #[test]
 fn tail_calls_with_explicit_arguments_are_not_forwarding_thunks() {
     let (mut ir, symbols) = thunk(Isa::X86_64, "printf");
-    let Stmt::Call { args, .. } = &mut ir.blocks[0].stmts[0] else {
+    let StmtKind::Call(Call { args, .. }) = &mut ir.blocks[0].stmts[0].kind else {
         panic!("the test body starts with a call");
     };
     *args = Some(vec![Expr::Const(0x3000), Expr::Const(7)]);

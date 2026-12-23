@@ -31,4 +31,21 @@ impl Interface {
             },
         }
     }
+
+    /// The parameters in the order the function declares them: the stack ones at their
+    /// positions and the registers in between.
+    pub fn parameters(&self) -> impl Iterator<Item = (&str, &CType)> {
+        let mut registers = self.params.iter();
+        (0..self.params.len() + self.stack_params.len()).filter_map(move |position| {
+            self.stack_params
+                .iter()
+                .find(|param| param.position == position)
+                .map(|param| (param.name.as_str(), &param.ty))
+                .or_else(|| {
+                    registers
+                        .next()
+                        .map(|param| (param.name.as_str(), &param.ty))
+                })
+        })
+    }
 }

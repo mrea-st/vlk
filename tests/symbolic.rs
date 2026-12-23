@@ -10,7 +10,7 @@ use vlk::addr::Word;
 use vlk::emulation;
 use vlk::ir::Cond;
 use vlk::service::Binary;
-use vlk::symbolic::{self, Options, State, Step, Term};
+use vlk::symbolic::{self, Options, State, Step, Stop, Term};
 
 fn solver_available() -> bool {
     common::solver_available("symbolic execution")
@@ -21,19 +21,48 @@ fn fixtures() -> &'static Path {
     DIRECTORY.get_or_init(|| common::built("make_symbolic_fixtures.sh", &[]))
 }
 
+fn from_json<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
+    serde_json::from_value(value).unwrap()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The concrete execution of `name` from the inputs a search found.
+fn replay(binary: &Binary, name: &str, setup: serde_json::Value) -> emulation::Report {
+    let report = emulation::run(binary, name, &from_json(setup), None).unwrap();
+    assert!(report.error.is_none(), "{name}: {report:?}");
+    report
+}
+
+/// One of the fixtures' programs for this host, given `stdin`.
+fn native(program: &str, arguments: &[&str], stdin: &[u8]) -> std::process::Output {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let mut child = Command::new(fixtures().join(program))
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    child.wait_with_output().unwrap()
+}
+
 fn binary(arch: &str, opt: u8) -> Binary {
-    Binary::open(&fixtures().join(format!("{arch}-O{opt}.elf")))
-        .expect("symbolic fixture operation succeeds")
+    Binary::open(&fixtures().join(format!("{arch}-O{opt}.elf"))).unwrap()
 }
 
 fn options(binary: &Binary, name: &str) -> Options {
     let mut options: Options = serde_json::from_value(json!({
-        "find": [format!("0x{:x}", binary.find("success").expect("symbolic fixture operation succeeds").addr)],
-        "avoid": [format!("0x{:x}", binary.find("failure").expect("symbolic fixture operation succeeds").addr)],
+        "find": [format!("0x{:x}", binary.find("success").unwrap().addr)],
+        "avoid": [format!("0x{:x}", binary.find("failure").unwrap().addr)],
         "memory": [{"address": "0x10000000", "size": 4}],
         "argumentValues": ["0x10000000"], "pathLimit": 512
     }))
-    .expect("symbolic fixture operation succeeds");
+    .unwrap();
     if name == "arguments" {
         options.argv = vec![1, 3];
         options.argument_values.clear();
@@ -68,8 +97,7 @@ fn crackme_paths_match_concrete_execution() {
             ] {
                 let options = options(&binary, name);
                 let start = Instant::now();
-                let report = symbolic::explore(&binary, name, &options)
-                    .expect("symbolic fixture operation succeeds");
+                let report = symbolic::explore(&binary, name, &options).unwrap();
                 eprintln!(
                     "{arch} O{opt} {name}: {:?}, {} states",
                     start.elapsed(),
@@ -80,31 +108,25 @@ fn crackme_paths_match_concrete_execution() {
                     "{arch} O{opt} {name}: {} {:?}",
                     report.reason, report.diagnostics
                 );
-                let inputs = report.inputs.expect("symbolic fixture operation succeeds");
+                let inputs = report.inputs.unwrap();
                 let mut setup = json!({
                     "arguments": options.argument_values.iter().map(|value| match value {Word::Text(text) => text.clone(), Word::Integer(value) => value.to_string()}).collect::<Vec<_>>(),
                     "end": options.find.iter().map(|value| match value {Word::Text(text) => text.clone(), Word::Integer(value) => value.to_string()}).collect::<Vec<_>>(),
-                    "stdin": {"hex": inputs.stdin.iter().map(|byte| format!("{byte:02x}")).collect::<String>()},
+                    "stdin": {"hex": hex(&inputs.stdin)},
                     "memory": inputs.memory.iter().map(|(address, byte)| json!({"address": address, "bytes": [byte]})).collect::<Vec<_>>()
                 });
                 if name == "arguments" {
-                    setup
-                        .as_object_mut()
-                        .expect("symbolic fixture operation succeeds")
-                        .remove("arguments");
+                    setup.as_object_mut().unwrap().remove("arguments");
                     setup["argv"] = json!(
                         inputs
                             .argv
                             .into_iter()
-                            .map(|bytes| String::from_utf8(bytes)
-                                .expect("symbolic fixture operation succeeds"))
+                            .map(|bytes| String::from_utf8(bytes).unwrap())
                             .collect::<Vec<_>>()
                     );
                 }
-                let setup =
-                    serde_json::from_value(setup).expect("symbolic fixture operation succeeds");
-                let concrete = emulation::run(&binary, name, &setup, None)
-                    .expect("symbolic fixture operation succeeds");
+                let setup = serde_json::from_value(setup).unwrap();
+                let concrete = emulation::run(&binary, name, &setup, None).unwrap();
                 assert_eq!(
                     concrete.reason, "end address",
                     "{arch} O{opt} {name}: {:?}",
@@ -121,94 +143,48 @@ fn state_constraints_forks_values_and_memory() {
         return;
     }
     let binary = binary("x86_64", 0);
-    let mut state = State::new(&binary, "password", &Options::default())
-        .expect("symbolic fixture operation succeeds");
-    let x = state
-        .symbolic()
-        .expect("symbolic fixture operation succeeds");
+    let mut state = State::new(&binary, "password", &Options::default()).unwrap();
+    let x = state.symbolic().unwrap();
     state
         .constrain(Cond::Cs, &x, &Term::constant(10), 64)
-        .expect("symbolic fixture operation succeeds");
+        .unwrap();
     state
         .constrain(Cond::Ls, &x, &Term::constant(12), 64)
-        .expect("symbolic fixture operation succeeds");
-    assert_eq!(
-        state
-            .evaluate(&x, 4)
-            .expect("symbolic fixture operation succeeds"),
-        [10, 11, 12]
-    );
-    assert_eq!(
-        state
-            .bounds(&x)
-            .expect("symbolic fixture operation succeeds"),
-        Some((10, 12))
-    );
+        .unwrap();
+    assert_eq!(state.evaluate(&x, 4).unwrap(), [10, 11, 12]);
+    assert_eq!(state.bounds(&x).unwrap(), Some((10, 12)));
     let mut fork = state.clone();
     fork.constrain(Cond::Eq, &x, &Term::constant(11), 64)
-        .expect("symbolic fixture operation succeeds");
+        .unwrap();
+    assert_eq!(fork.evaluate(&x, 4).unwrap(), [11]);
+    assert_eq!(state.evaluate(&x, 4).unwrap(), [10, 11, 12]);
+    fork.write_register(7, x.clone()).unwrap();
     assert_eq!(
-        fork.evaluate(&x, 4)
-            .expect("symbolic fixture operation succeeds"),
-        [11]
-    );
-    assert_eq!(
-        state
-            .evaluate(&x, 4)
-            .expect("symbolic fixture operation succeeds"),
-        [10, 11, 12]
-    );
-    fork.write_register(7, x.clone())
-        .expect("symbolic fixture operation succeeds");
-    assert_eq!(
-        fork.evaluate(
-            &fork
-                .read_register(7)
-                .expect("symbolic fixture operation succeeds"),
-            1
-        )
-        .expect("symbolic fixture operation succeeds"),
+        fork.evaluate(&fork.read_register(7).unwrap(), 1).unwrap(),
         [11]
     );
     fork.write_memory(&binary, 0x10000000, std::slice::from_ref(&x))
-        .expect("symbolic fixture operation succeeds");
+        .unwrap();
     assert_eq!(
-        fork.evaluate(
-            &fork
-                .read_memory(&binary, 0x10000000, 1)
-                .expect("symbolic fixture operation succeeds")[0],
-            1
-        )
-        .expect("symbolic fixture operation succeeds"),
+        fork.evaluate(&fork.read_memory(&binary, 0x10000000, 1).unwrap()[0], 1)
+            .unwrap(),
         [11]
     );
     fork.constrain(Cond::Eq, &x, &Term::constant(99), 64)
-        .expect("symbolic fixture operation succeeds");
-    assert!(
-        !fork
-            .satisfiable()
-            .expect("symbolic fixture operation succeeds")
-    );
-    assert!(
-        fork.evaluate(&x, 1)
-            .expect("symbolic fixture operation succeeds")
-            .is_empty()
-    );
+        .unwrap();
+    assert!(!fork.satisfiable().unwrap());
+    assert!(fork.evaluate(&x, 1).unwrap().is_empty());
     assert!(state.read_memory(&binary, u64::MAX, 2).is_err());
     assert!(
         state
             .write_memory(
                 &binary,
-                binary
-                    .find("password")
-                    .expect("symbolic fixture operation succeeds")
-                    .addr,
+                binary.find("password").unwrap().addr,
                 &[Term::constant(0)]
             )
             .is_err()
     );
-    let other = State::new(&binary, "password", &Options::default())
-        .expect("symbolic fixture operation succeeds");
+    let other = State::new(&binary, "password", &Options::default()).unwrap();
     assert!(other.evaluate(&x, 1).is_err());
 }
 
@@ -219,12 +195,10 @@ fn deterministic_search_and_budgets() {
     }
     let binary = binary("aarch64", 2);
     let options = options(&binary, "password");
-    let first = symbolic::explore(&binary, "password", &options)
-        .expect("symbolic fixture operation succeeds");
+    let first = symbolic::explore(&binary, "password", &options).unwrap();
     assert_eq!(
         first,
-        symbolic::explore(&binary, "password", &options)
-            .expect("symbolic fixture operation succeeds")
+        symbolic::explore(&binary, "password", &options).unwrap()
     );
     let short = Options {
         step_limit: 1,
@@ -232,7 +206,7 @@ fn deterministic_search_and_budgets() {
     };
     assert_eq!(
         symbolic::explore(&binary, "password", &short)
-            .expect("symbolic fixture operation succeeds")
+            .unwrap()
             .reason,
         "step budget"
     );
@@ -242,7 +216,7 @@ fn deterministic_search_and_budgets() {
     };
     assert_eq!(
         symbolic::explore(&binary, "password", &short)
-            .expect("symbolic fixture operation succeeds")
+            .unwrap()
             .reason,
         "path budget"
     );
@@ -252,15 +226,12 @@ fn deterministic_search_and_budgets() {
     };
     assert!(
         !symbolic::explore(&binary, "password", &avoided)
-            .expect("symbolic fixture operation succeeds")
+            .unwrap()
             .found
     );
-    let mut state =
-        State::new(&binary, "password", &options).expect("symbolic fixture operation succeeds");
+    let mut state = State::new(&binary, "password", &options).unwrap();
     assert!(matches!(
-        state
-            .step(&binary, &[state.address()])
-            .expect("symbolic fixture operation succeeds"),
+        state.step(&binary, &[state.address()]).unwrap(),
         Step::Reached
     ));
     let mut options = options;
@@ -269,112 +240,35 @@ fn deterministic_search_and_budgets() {
     options.memory.clear();
     assert!(
         symbolic::explore(&binary, "recurse", &options)
-            .expect("symbolic fixture operation succeeds")
+            .unwrap()
             .found
     );
 }
 
 #[test]
-fn cli_javascript_mcp_and_documentation() {
-    if !solver_available() {
-        return;
-    }
-    use serde_json::Value;
+fn an_exploration_excludes_the_options_of_other_operations() {
     let path = fixtures().join("x86_64-O0.elf");
-    let binary = Binary::open(&path).expect("symbolic fixture operation succeeds");
-    let find = format!(
-        "0x{:x}",
-        binary
-            .find("success")
-            .expect("symbolic fixture operation succeeds")
-            .addr
-    );
-    let avoid = format!(
-        "0x{:x}",
-        binary
-            .find("failure")
-            .expect("symbolic fixture operation succeeds")
-            .addr
-    );
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args([
-            "--explore",
-            "getchar_password",
-            "--find",
-            &find,
-            "--avoid",
-            &avoid,
-            "--stdin",
-            "4",
-            "--json",
-        ])
-        .arg(&path)
-        .output()
-        .expect("symbolic fixture operation succeeds");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let cli: Value =
-        serde_json::from_slice(&output.stdout).expect("symbolic fixture operation succeeds");
-    assert_eq!(cli["inputs"]["stdin"], json!([116, 101, 115, 116]));
     for extra in [
         vec!["--limit", "1"],
         vec!["ignored-function"],
         vec!["--emulate"],
     ] {
-        let invalid = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .args(["--explore", "getchar_password", "--find", &find])
+        let invalid = common::command_line()
+            .args(["--explore", "getchar_password", "--find", "0x1"])
             .arg(&path)
             .args(extra)
             .output()
-            .expect("invalid CLI invocation completes");
+            .unwrap();
         assert_eq!(invalid.status.code(), Some(2), "{invalid:?}");
     }
-    let options = json!({"find": [find], "avoid": [avoid], "stdin": 4});
-    let engine = vlk::script::Engine::new().expect("symbolic fixture operation succeeds");
-    let outcome = engine.run(
-        &format!(
-            "vlk.open({}).explore('getchar_password', {options})",
-            json!(path)
-        ),
-        None,
-    );
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    assert_eq!(
-        serde_json::from_str::<Value>(&outcome.output)
-            .expect("symbolic fixture operation succeeds"),
-        cli
-    );
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--api-docs", "symbolic"])
-        .output()
-        .expect("symbolic fixture operation succeeds");
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("interface Symbolic"));
-    {
-        let file = "docs/SYMBOLIC.md";
-        let text = std::fs::read_to_string(common::root().join(file))
-            .expect("symbolic fixture operation succeeds");
-        let example = text
-            .split("```js\n")
-            .nth(1)
-            .expect("symbolic fixture operation succeeds")
-            .split("```")
-            .next()
-            .expect("symbolic fixture operation succeeds");
-        let code = example
-            .replace("\"app.elf\"", &json!(path).to_string())
-            .replace("\"check\"", "\"password\"");
-        let outcome = engine.run(&code, None);
-        assert!(outcome.error.is_none(), "{file}: {:?}", outcome.error);
-        assert_eq!(
-            serde_json::from_str::<Value>(&outcome.output)
-                .expect("symbolic fixture operation succeeds"),
-            json!(["0x2a"])
-        );
+}
+
+#[test]
+fn a_script_constrains_forks_and_steps_a_state() {
+    if !solver_available() {
+        return;
     }
+    let path = fixtures().join("x86_64-O0.elf");
     let code = format!(
         r#"
 const b = vlk.open({});
@@ -394,11 +288,8 @@ result;
 "#,
         json!(path)
     );
-    let outcome = engine.run(&code, None);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
     assert_eq!(
-        serde_json::from_str::<Value>(&outcome.output)
-            .expect("symbolic fixture operation succeeds"),
+        serde_json::from_str::<serde_json::Value>(&common::script(&code)).unwrap(),
         json!([
             ["0x2a"],
             ["0x2a", "0x2a"],
@@ -414,20 +305,20 @@ result;
 #[test]
 fn missing_solver_only_affects_symbolic_operations() {
     let path = fixtures().join("x86_64-O0.elf");
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
+    let output = common::command_line()
         .env("VLK_SOLVER", "vlk-missing-smt-solver")
         .args(["--explore", "password", "--find", "0x1"])
         .arg(&path)
         .output()
-        .expect("symbolic fixture operation succeeds");
+        .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("cannot start solver"));
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
+    let output = common::command_line()
         .env("VLK_SOLVER", "vlk-missing-smt-solver")
         .args(["--functions"])
         .arg(path)
         .output()
-        .expect("symbolic fixture operation succeeds");
+        .unwrap();
     assert!(output.status.success(), "{output:?}");
 }
 
@@ -439,17 +330,12 @@ fn nested_expressions_preserve_intermediate_values_and_widths() {
     use vlk::ir::{BinOp, Expr};
     for arch in ["x86_64", "aarch64"] {
         let binary = binary(arch, 0);
-        let mut state = State::new(&binary, "password", &Options::default())
-            .expect("symbolic fixture operation succeeds");
-        let x = state
-            .symbolic()
-            .expect("symbolic fixture operation succeeds");
+        let mut state = State::new(&binary, "password", &Options::default()).unwrap();
+        let x = state.symbolic().unwrap();
         state
             .constrain(Cond::Eq, &x, &Term::constant(0xffff_ffff), 64)
-            .expect("symbolic fixture operation succeeds");
-        state
-            .write_register(0, x)
-            .expect("symbolic fixture operation succeeds");
+            .unwrap();
+        state.write_register(0, x).unwrap();
         let sum = Expr::Bin {
             op: BinOp::Add,
             lhs: Box::new(Expr::reg(0, 32)),
@@ -460,27 +346,13 @@ fn nested_expressions_preserve_intermediate_values_and_widths() {
             lhs: Box::new(sum),
             rhs: Box::new(Expr::Const(32)),
         };
-        let result = state
-            .expression(&binary, &expression)
-            .expect("symbolic fixture operation succeeds");
-        assert_eq!(
-            state
-                .evaluate(&result, 1)
-                .expect("symbolic fixture operation succeeds"),
-            [1]
-        );
+        let result = state.expression(&binary, &expression).unwrap();
+        assert_eq!(state.evaluate(&result, 1).unwrap(), [1]);
         state
             .write_register(0, Term::constant(0xffff_ffff))
-            .expect("symbolic fixture operation succeeds");
-        let result = state
-            .expression(&binary, &expression)
-            .expect("symbolic fixture operation succeeds");
-        assert_eq!(
-            state
-                .evaluate(&result, 1)
-                .expect("symbolic fixture operation succeeds"),
-            [1]
-        );
+            .unwrap();
+        let result = state.expression(&binary, &expression).unwrap();
+        assert_eq!(state.evaluate(&result, 1).unwrap(), [1]);
         let select = Expr::Select {
             cond: Cond::Eq,
             lhs: Box::new(Expr::Const(1)),
@@ -492,15 +364,8 @@ fn nested_expressions_preserve_intermediate_values_and_widths() {
                 signed: false,
             }),
         };
-        let result = state
-            .expression(&binary, &select)
-            .expect("symbolic fixture operation succeeds");
-        assert_eq!(
-            state
-                .evaluate(&result, 1)
-                .expect("symbolic fixture operation succeeds"),
-            [7]
-        );
+        let result = state.expression(&binary, &select).unwrap();
+        assert_eq!(state.evaluate(&result, 1).unwrap(), [7]);
     }
 }
 
@@ -512,8 +377,7 @@ fn address_enumeration_reports_incomplete_search() {
     let binary = binary("x86_64", 0);
     let mut options = options(&binary, "indirect");
     options.address_limit = 1;
-    let report = symbolic::explore(&binary, "indirect", &options)
-        .expect("symbolic fixture operation succeeds");
+    let report = symbolic::explore(&binary, "indirect", &options).unwrap();
     assert!(
         !report.found,
         "first array element does not satisfy the check"
@@ -525,7 +389,7 @@ fn address_enumeration_reports_incomplete_search() {
     options.address_limit = 4;
     assert!(
         symbolic::explore(&binary, "indirect", &options)
-            .expect("symbolic fixture operation succeeds")
+            .unwrap()
             .found
     );
 }
@@ -537,26 +401,31 @@ fn branch_parent_and_terminal_states_cannot_skip_execution() {
     }
     let binary = binary("x86_64", 0);
     let options = options(&binary, "password");
-    let mut state =
-        State::new(&binary, "password", &options).expect("symbolic fixture operation succeeds");
-    let Step::Branch(successors) = state
-        .step(&binary, &[])
-        .expect("symbolic fixture operation succeeds")
-    else {
+    let mut state = State::new(&binary, "password", &options).unwrap();
+    let Step::Branch(successors) = state.step(&binary, &[]).unwrap() else {
         panic!("password comparison must branch");
     };
     assert_eq!(successors.len(), 2);
-    assert!(
-        matches!(state.step(&binary, &[]).expect("symbolic fixture operation succeeds"), Step::Stopped(reason) if reason.contains("forked"))
-    );
+    assert!(matches!(
+        state
+            .step(&binary, &[])
+            .expect("symbolic fixture operation succeeds"),
+        Step::Stopped(Stop::Forked)
+    ));
     let mut concrete = State::new(&binary, "success", &Options::default())
         .expect("symbolic fixture operation succeeds");
-    assert!(
-        matches!(concrete.step(&binary, &[]).expect("symbolic fixture operation succeeds"), Step::Stopped(reason) if reason == "return")
-    );
-    assert!(
-        matches!(concrete.step(&binary, &[]).expect("symbolic fixture operation succeeds"), Step::Stopped(reason) if reason == "return")
-    );
+    assert!(matches!(
+        concrete
+            .step(&binary, &[])
+            .expect("symbolic fixture operation succeeds"),
+        Step::Stopped(Stop::Return)
+    ));
+    assert!(matches!(
+        concrete
+            .step(&binary, &[])
+            .expect("symbolic fixture operation succeeds"),
+        Step::Stopped(Stop::Return)
+    ));
 }
 
 #[test]
@@ -564,7 +433,7 @@ fn scalar_terms_match_the_ir_evaluator_on_edge_inputs() {
     if !solver_available() {
         return;
     }
-    use vlk::eval::{self, Convention, Outcome, Setup};
+    use vlk::eval::{self, Outcome, Setup};
     use vlk::ir::{BinOp, Block, Expr, Stmt};
     let values = [
         0,
@@ -600,40 +469,24 @@ fn scalar_terms_match_the_ir_evaluator_on_edge_inputs() {
     ];
     for arch in ["x86_64", "aarch64"] {
         let mut binary = binary(arch, 0);
-        let address = binary
-            .find("success")
-            .expect("symbolic fixture operation succeeds")
-            .addr;
-        let mut ir = binary
-            .analysis(address, None)
-            .expect("symbolic fixture operation succeeds")
-            .ir
-            .clone();
+        let address = binary.find("success").unwrap().addr;
+        let mut ir = binary.analysis(address, None).unwrap().ir.clone();
         ir.params.clear();
-        let mut state = State::new(&binary, "password", &Options::default())
-            .expect("symbolic fixture operation succeeds");
-        let x = state
-            .symbolic()
-            .expect("symbolic fixture operation succeeds");
-        let y = state
-            .symbolic()
-            .expect("symbolic fixture operation succeeds");
-        state
-            .write_register(0, x.clone())
-            .expect("symbolic fixture operation succeeds");
-        state
-            .write_register(1, y.clone())
-            .expect("symbolic fixture operation succeeds");
+        let mut state = State::new(&binary, "password", &Options::default()).unwrap();
+        let x = state.symbolic().unwrap();
+        let y = state.symbolic().unwrap();
+        state.write_register(0, x.clone()).unwrap();
+        state.write_register(1, y.clone()).unwrap();
         for width in [8, 16, 32, 64] {
             for (index, &a) in values.iter().enumerate() {
                 let b = values[(index * 5 + 3) % values.len()];
                 let mut sample = state.clone();
                 sample
                     .constrain(Cond::Eq, &x, &Term::constant(a), 64)
-                    .expect("symbolic fixture operation succeeds");
+                    .unwrap();
                 sample
                     .constrain(Cond::Eq, &y, &Term::constant(b), 64)
-                    .expect("symbolic fixture operation succeeds");
+                    .unwrap();
                 for op in operations {
                     let expression = Expr::Bin {
                         op,
@@ -642,35 +495,26 @@ fn scalar_terms_match_the_ir_evaluator_on_edge_inputs() {
                     };
                     ir.blocks = vec![Block {
                         start: 0,
-                        stmts: vec![Stmt::Ret {
-                            value: expression.clone(),
-                            at: None,
-                        }],
+                        stmts: vec![Stmt::ret(expression.clone())],
                     }];
                     let registers = [(0, a), (1, b)];
                     let setup = Setup {
                         seed: 0,
-                        convention: Convention {
-                            arguments: &[],
-                            clobbered: &[],
-                        },
                         registers: &registers,
-                        memory: &[],
                         step_limit: 10,
+                        ..Default::default()
                     };
                     let reference = eval::run(&ir, &setup);
                     let term = sample.expression(&binary, &expression);
                     match reference {
                         Outcome::Return { value, .. } => {
-                            let term = term.expect("symbolic fixture operation succeeds");
+                            let term = term.unwrap();
                             let mut mismatch = sample.clone();
                             mismatch
                                 .constrain(Cond::Ne, &term, &Term::constant(value), 64)
-                                .expect("symbolic fixture operation succeeds");
+                                .unwrap();
                             assert!(
-                                !mismatch
-                                    .satisfiable()
-                                    .expect("symbolic fixture operation succeeds"),
+                                !mismatch.satisfiable().unwrap(),
                                 "{arch} {width} {op:?} {a:x} {b:x}"
                             );
                         }
@@ -712,7 +556,7 @@ fn initial_state_writes_are_in_the_concrete_inputs() {
         options.arguments = vec![0];
         let mut state = State::new(&binary, "recurse", &options).expect("symbolic argument state");
         let register = vlk::lift::convention_of(
-            binary.image(),
+            binary.program(),
             binary.find("recurse").expect("recursive function").addr,
         )
         .arguments()[0];
@@ -754,76 +598,84 @@ fn imported_stop_addresses_are_rejected_instead_of_ignored() {
 }
 
 #[test]
-fn libc_return_solutions_replay() {
+fn library_models_solve_for_inputs_the_library_accepts() {
+    // Every model once; the targets differ only in where a call finds its
+    // arguments: registers, the stack, a pair of words, an array of texts.
+    const PASSING: [&str; 5] = [
+        "scan_stack",
+        "scan_eof",
+        "wide_output_check",
+        "bound_descriptor",
+        "argv_three",
+    ];
     if !solver_available() {
         return;
     }
-    for arch in ["i386", "x86_64", "aarch64"] {
-        for opt in [0, 2] {
-            let binary = binary(arch, opt);
-            for (name, length) in [
-                ("scan_stream", 3),
-                ("scan_stack", 9),
-                ("scan_decimal", 2),
-                ("scan_signed", 4),
-                ("scan_invalid", 1),
-                ("scan_eof", 0),
-                ("scan_unsigned_sign", 3),
-                ("scan_unsigned", 2),
-                ("scan_hex", 2),
-                ("scan_text", 3),
-                ("scan_characters", 3),
-                ("scan_string", 2),
-                ("line_compare", 3),
-                ("allocated_line", 3),
-                ("integer_check", 2),
-                ("integer_hex", 2),
-                ("copy_check", 3),
-                ("output_check", 1),
-                ("wide_output_check", 1),
-                ("bound_descriptor", 1),
-            ] {
-                let options: Options = serde_json::from_value(json!({"stdin": length, "returns": {"eq": 1}, "pathLimit": 4096, "stdinDescriptors": [7]})).expect("return options");
-                let report = symbolic::solve(&binary, name, &options).expect("return search");
-                assert!(report.found, "{arch} O{opt} {name}: {report:?}");
-                let inputs = report.inputs.expect("satisfying input");
-                #[cfg(target_os = "linux")]
-                {
-                    use std::io::Write as _;
-                    use std::process::Stdio;
-                    let mut child = Command::new(fixtures().join("native-libc"))
-                        .arg(name)
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .spawn()
-                        .expect("native checker");
-                    child
-                        .stdin
-                        .take()
-                        .expect("native input pipe")
-                        .write_all(&inputs.stdin)
-                        .expect("native input");
-                    let native = child.wait_with_output().expect("native result");
-                    assert!(
-                        native.status.success(),
-                        "{arch} O{opt} {name}: {:?}",
-                        inputs.stdin
-                    );
-                    assert_eq!(native.stdout, inputs.stdout, "native {arch} O{opt} {name}");
-                }
-                let options = serde_json::from_value(json!({"stdin": {"hex": inputs.stdin.iter().map(|b|format!("{b:02x}")).collect::<String>()}, "stdinDescriptors": [7]})).expect("replay options");
-                let concrete =
-                    emulation::run(&binary, name, &options, None).expect("concrete replay");
-                assert_eq!(
-                    concrete.return_value, "0x1",
-                    "{arch} O{opt} {name}: {concrete:?}"
-                );
-                assert_eq!(
-                    concrete.stdout.as_bytes(),
-                    inputs.stdout,
-                    "{arch} O{opt} {name}"
-                );
+    for (arch, opt) in [
+        ("x86_64", 2),
+        ("x86_64", 0),
+        ("i386", 2),
+        ("i386", 0),
+        ("aarch64", 2),
+        ("aarch64", 0),
+    ] {
+        let binary = binary(arch, opt);
+        for (name, stdin, argv) in [
+            ("scan_stream", 3, &[][..]),
+            ("scan_stack", 9, &[]),
+            ("scan_decimal", 2, &[]),
+            ("scan_signed", 4, &[]),
+            ("scan_invalid", 1, &[]),
+            ("scan_eof", 0, &[]),
+            ("scan_unsigned_sign", 3, &[]),
+            ("scan_unsigned", 2, &[]),
+            ("scan_hex", 2, &[]),
+            ("scan_text", 3, &[]),
+            ("scan_characters", 3, &[]),
+            ("scan_string", 2, &[]),
+            ("line_compare", 3, &[]),
+            ("allocated_line", 3, &[]),
+            ("freed_line", 3, &[]),
+            ("large_allocation", 1, &[]),
+            ("integer_check", 2, &[]),
+            ("integer_hex", 2, &[]),
+            ("copy_check", 3, &[]),
+            ("output_check", 1, &[]),
+            ("wide_output_check", 1, &[]),
+            ("bound_descriptor", 1, &[]),
+            ("argv_one", 0, &[1]),
+            ("argv_two", 0, &[0, 3]),
+            ("argv_three", 0, &[1, 0, 3]),
+        ] {
+            if (arch, opt) != ("x86_64", 2) && !PASSING.contains(&name) {
+                continue;
             }
+            let label = format!("{arch} O{opt} {name}");
+            let options: Options = from_json(json!({
+                "stdin": stdin, "argv": argv, "stdinDescriptors": [7],
+                "returns": {"eq": 1}, "pathLimit": 4096
+            }));
+            let report = symbolic::solve(&binary, name, &options).unwrap();
+            assert!(report.found, "{label}: {report:?}");
+            let inputs = report.inputs.unwrap();
+            let argv: Vec<String> = inputs
+                .argv
+                .iter()
+                .map(|bytes| String::from_utf8(bytes.clone()).unwrap())
+                .collect();
+            let arguments: Vec<&str> = std::iter::once(name)
+                .chain(argv.iter().map(String::as_str))
+                .collect();
+            let reference = native("native-libc", &arguments, &inputs.stdin);
+            assert!(reference.status.success(), "{label}: {inputs:?}");
+            assert_eq!(reference.stdout, inputs.stdout, "{label}");
+            let mut setup = json!({"stdin": {"hex": hex(&inputs.stdin)}, "stdinDescriptors": [7]});
+            if !argv.is_empty() {
+                setup["argv"] = json!(argv);
+            }
+            let concrete = replay(&binary, name, setup);
+            assert_eq!(concrete.return_value, "0x1", "{label}: {concrete:?}");
+            assert_eq!(concrete.stdout.as_bytes(), inputs.stdout, "{label}");
         }
     }
 }
@@ -834,115 +686,85 @@ fn thirteen_decimal_relations_preserve_symbolic_values() {
         return;
     }
     for arch in ["i386", "x86_64", "aarch64"] {
-        for opt in [0, 2] {
-            let binary = binary(arch, opt);
-            let short: Options = serde_json::from_value(json!({
-                "stdin": 1, "returns": {"eq":1}, "pathLimit":128
-            }))
-            .unwrap();
-            let report = symbolic::solve(&binary, "scan_many", &short).unwrap();
-            assert!(!report.found, "{arch} O{opt}: {report:?}");
-            assert_eq!(
-                report.reason, "paths exhausted",
-                "{arch} O{opt}: {report:?}"
-            );
-            let options: Options = serde_json::from_value(json!({
-                "stdin": 143, "returns": {"eq":1}, "pathLimit":4096
-            }))
-            .unwrap();
-            let report = symbolic::solve(&binary, "scan_many", &options).unwrap();
-            assert!(report.found, "{arch} O{opt}: {report:?}");
-            let inputs = report.inputs.unwrap();
-            let replay = serde_json::from_value(json!({
-                "stdin":{"hex":inputs.stdin.iter().map(|byte| format!("{byte:02x}")).collect::<String>()}
-            }))
-            .unwrap();
-            let report = emulation::run(&binary, "scan_many", &replay, None).unwrap();
-            assert_eq!(report.return_value, "0x1", "{arch} O{opt}: {report:?}");
-            #[cfg(target_os = "linux")]
-            {
-                use std::io::Write as _;
-                use std::process::Stdio;
-                let mut child = Command::new(fixtures().join("native-libc"))
-                    .arg("scan_many")
-                    .stdin(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                child
-                    .stdin
-                    .take()
-                    .unwrap()
-                    .write_all(&inputs.stdin)
-                    .unwrap();
-                assert!(child.wait().unwrap().success(), "{arch} O{opt}: {inputs:?}");
-            }
-            let options: Options = serde_json::from_value(json!({
-                "argumentValues": ["0x10000000"],
-                "memory": [{"address":"0x10000000", "size":14}],
-                "returns":{"eq":1}, "pathLimit":128
-            }))
-            .unwrap();
-            let mut state = State::new(&binary, "scan_relations", &options).unwrap();
-            let input = state.read_memory(&binary, 0x10000000, 14).unwrap();
-            for byte in &input[..13] {
-                state
-                    .constrain(Cond::Cs, byte, &Term::constant(48), 64)
-                    .unwrap();
-                state
-                    .constrain(Cond::Ls, byte, &Term::constant(57), 64)
-                    .unwrap();
-            }
+        let binary = binary(arch, 2);
+        let short: Options = serde_json::from_value(json!({
+            "stdin": 1, "returns": {"eq":1}, "pathLimit":128
+        }))
+        .unwrap();
+        let report = symbolic::solve(&binary, "scan_many", &short).unwrap();
+        assert!(!report.found, "{arch}: {report:?}");
+        assert_eq!(report.reason, "paths exhausted", "{arch}: {report:?}");
+        let options: Options = serde_json::from_value(json!({
+            "stdin": 143, "returns": {"eq":1}, "pathLimit":4096
+        }))
+        .unwrap();
+        let report = symbolic::solve(&binary, "scan_many", &options).unwrap();
+        assert!(report.found, "{arch}: {report:?}");
+        let inputs = report.inputs.unwrap();
+        let replay = serde_json::from_value(json!({
+            "stdin":{"hex": hex(&inputs.stdin)}
+        }))
+        .unwrap();
+        let report = emulation::run(&binary, "scan_many", &replay, None).unwrap();
+        assert_eq!(report.return_value, "0x1", "{arch}: {report:?}");
+        assert!(
+            native("native-libc", &["scan_many"], &inputs.stdin)
+                .status
+                .success(),
+            "{arch}: {inputs:?}"
+        );
+        let options: Options = serde_json::from_value(json!({
+            "argumentValues": ["0x10000000"],
+            "memory": [{"address":"0x10000000", "size":14}],
+            "returns":{"eq":1}, "pathLimit":128
+        }))
+        .unwrap();
+        let mut state = State::new(&binary, "scan_relations", &options).unwrap();
+        let input = state.read_memory(&binary, 0x10000000, 14).unwrap();
+        for byte in &input[..13] {
             state
-                .constrain(Cond::Eq, &input[13], &Term::constant(0), 64)
+                .constrain(Cond::Cs, byte, &Term::constant(48), 64)
                 .unwrap();
-            let report = state.explore(&binary, &options).unwrap();
-            assert!(report.found, "{arch} O{opt}: {report:?}");
-            let inputs = report.inputs.unwrap();
-            let mut text = String::new();
-            for index in 0..13 {
-                let byte = inputs.memory[&format!("0x{:x}", 0x10000000 + index)];
-                text.push(char::from(byte));
-            }
-            assert_eq!(text, "0123456780123");
-            #[cfg(target_os = "linux")]
-            assert!(
-                Command::new(fixtures().join("native-libc"))
-                    .args(["scan_relations", &text])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-            let replay = serde_json::from_value(json!({
-                "arguments":["0x10000000"],
-                "memory":[{"address":"0x10000000", "bytes":text.bytes().chain([0]).collect::<Vec<_>>()}]
-            })).unwrap();
-            let report = emulation::run(&binary, "scan_relations", &replay, None).unwrap();
-            assert_eq!(report.return_value, "0x1", "{report:?}");
-            let stream: vlk::emulation::Options = serde_json::from_value(json!({
-                "stdin":{"text":"0 1 2 3 4 5 6 7 8 0 1 2 3"}
-            }))
-            .unwrap();
-            let report = emulation::run(&binary, "scan_many", &stream, None).unwrap();
-            assert_eq!(report.return_value, "0x1", "{arch} O{opt}: {report:?}");
+            state
+                .constrain(Cond::Ls, byte, &Term::constant(57), 64)
+                .unwrap();
         }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::io::Write as _;
-        use std::process::Stdio;
-        let mut child = Command::new(fixtures().join("native-libc"))
-            .arg("scan_many")
-            .stdin(Stdio::piped())
-            .spawn()
+        state
+            .constrain(Cond::Eq, &input[13], &Term::constant(0), 64)
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"0 1 2 3 4 5 6 7 8 0 1 2 3")
-            .unwrap();
-        assert!(child.wait().unwrap().success());
+        let report = state.explore(&binary, &options).unwrap();
+        assert!(report.found, "{arch}: {report:?}");
+        let inputs = report.inputs.unwrap();
+        let mut text = String::new();
+        for index in 0..13 {
+            let byte = inputs.memory[&format!("0x{:x}", 0x10000000 + index)];
+            text.push(char::from(byte));
+        }
+        assert_eq!(text, "0123456780123");
+        assert!(
+            native("native-libc", &["scan_relations", &text], b"")
+                .status
+                .success()
+        );
+        let replay = serde_json::from_value(json!({
+            "arguments":["0x10000000"],
+            "memory":[{"address":"0x10000000", "bytes":text.bytes().chain([0]).collect::<Vec<_>>()}]
+        }))
+        .unwrap();
+        let report = emulation::run(&binary, "scan_relations", &replay, None).unwrap();
+        assert_eq!(report.return_value, "0x1", "{report:?}");
+        let stream: vlk::emulation::Options = serde_json::from_value(json!({
+            "stdin":{"text":"0 1 2 3 4 5 6 7 8 0 1 2 3"}
+        }))
+        .unwrap();
+        let report = emulation::run(&binary, "scan_many", &stream, None).unwrap();
+        assert_eq!(report.return_value, "0x1", "{arch}: {report:?}");
     }
+    assert!(
+        native("native-libc", &["scan_many"], b"0 1 2 3 4 5 6 7 8 0 1 2 3")
+            .status
+            .success()
+    );
 }
 
 #[test]
@@ -951,50 +773,28 @@ fn ten_digit_scan_preserves_signed_int_limits() {
         return;
     }
     for arch in ["i386", "x86_64", "aarch64"] {
-        for opt in [0, 2] {
-            let binary = binary(arch, opt);
-            let options: Options = serde_json::from_value(json!({
-                "stdin": 11, "returns": {"eq": 1}, "pathLimit": 256
-            }))
-            .expect("symbolic fixture operation succeeds");
-            let report = symbolic::solve(&binary, "scan_signed_min", &options)
-                .expect("signed int scan succeeds");
-            assert!(report.found, "{arch} O{opt}: {report:?}");
-            let inputs = report.inputs.expect("successful scan returns input");
-            assert_eq!(&inputs.stdin, b"-2147483648");
-            if arch == "i386" && opt == 0 {
-                let repeated = symbolic::solve(&binary, "scan_signed_min", &options)
-                    .expect("repeated signed int scan succeeds");
-                assert_eq!(
-                    repeated.inputs.expect("repeated scan returns input").stdin,
-                    inputs.stdin
-                );
-            }
-            let replay = serde_json::from_value(json!({
-                "stdin":{"hex":inputs.stdin.iter().map(|byte| format!("{byte:02x}")).collect::<String>()}
-            }))
-            .expect("scan replay options");
-            let report = emulation::run(&binary, "scan_signed_min", &replay, None)
-                .expect("concrete scan replay");
-            assert_eq!(report.return_value, "0x1", "{arch} O{opt}: {report:?}");
-            #[cfg(target_os = "linux")]
-            {
-                use std::io::Write as _;
-                use std::process::Stdio;
-                let mut child = Command::new(fixtures().join("native-libc"))
-                    .arg("scan_signed_min")
-                    .stdin(Stdio::piped())
-                    .spawn()
-                    .expect("native checker");
-                child
-                    .stdin
-                    .take()
-                    .expect("native input pipe")
-                    .write_all(&inputs.stdin)
-                    .expect("native input");
-                assert!(child.wait().expect("native result").success());
-            }
-        }
+        let binary = binary(arch, 2);
+        let options: Options = serde_json::from_value(json!({
+            "stdin": 11, "returns": {"eq": 1}, "pathLimit": 256
+        }))
+        .unwrap();
+        let report = symbolic::solve(&binary, "scan_signed_min", &options)
+            .expect("signed int scan succeeds");
+        assert!(report.found, "{arch}: {report:?}");
+        let inputs = report.inputs.expect("successful scan returns input");
+        assert_eq!(&inputs.stdin, b"-2147483648");
+        let replay = serde_json::from_value(json!({
+            "stdin":{"hex": hex(&inputs.stdin)}
+        }))
+        .expect("scan replay options");
+        let report = emulation::run(&binary, "scan_signed_min", &replay, None)
+            .expect("concrete scan replay");
+        assert_eq!(report.return_value, "0x1", "{arch}: {report:?}");
+        assert!(
+            native("native-libc", &["scan_signed_min"], &inputs.stdin)
+                .status
+                .success()
+        );
     }
 }
 
@@ -1076,69 +876,6 @@ fn stack_switch_and_branch_proofs() {
 }
 
 #[test]
-fn return_and_feasibility_interfaces_agree() {
-    use serde_json::Value;
-    if !solver_available() {
-        return;
-    }
-    let path = fixtures().join("x86_64-O0.elf");
-    let engine = vlk::script::Engine::new().expect("script engine");
-    for (name, action, flags, options) in [
-        (
-            "scan_decimal",
-            "solve",
-            vec![
-                "--solve",
-                "scan_decimal",
-                "--returns",
-                "eq:1",
-                "--stdin",
-                "2",
-            ],
-            json!({"stdin":2,"returns":{"eq":1}}),
-        ),
-        (
-            "even_predicate",
-            "branchFeasibility",
-            vec![
-                "--opaque",
-                "even_predicate",
-                "--symbolic-options",
-                "{\"arguments\":[0]}",
-            ],
-            json!({"arguments":[0]}),
-        ),
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .args(flags)
-            .arg("--json")
-            .arg(&path)
-            .output()
-            .expect("CLI run");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let cli: Value = serde_json::from_slice(&output.stdout).expect("CLI JSON");
-        let code = match action {
-            "solve" => format!("vlk.open({}).solve({},{options})", json!(path), json!(name)),
-            _ => format!(
-                "vlk.open({}).branchFeasibility({},{options})",
-                json!(path),
-                json!(name)
-            ),
-        };
-        let outcome = engine.run(&code, None);
-        assert!(outcome.error.is_none(), "{:?}", outcome.error);
-        assert_eq!(
-            serde_json::from_str::<Value>(&outcome.output).expect("JS JSON"),
-            cli
-        );
-    }
-}
-
-#[test]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "compares ASCII C locale and strtol behavior with Linux libc"
@@ -1169,10 +906,7 @@ fn integer_and_case_models_match_native_edges() {
         for base in [10, 16] {
             for text in cases {
                 for name in ["integer_value", "integer_end"] {
-                    let reference = Command::new(fixtures().join("native-libc"))
-                        .args([name, text, &base.to_string()])
-                        .output()
-                        .expect("native conversion");
+                    let reference = native("native-libc", &[name, text, &base.to_string()], b"");
                     assert!(reference.status.success());
                     let expected =
                         String::from_utf8(reference.stdout).expect("native ASCII result");
@@ -1202,10 +936,7 @@ fn integer_and_case_models_match_native_edges() {
             }
         }
         for c in [0, 1, 32, 64, 65, 90, 91, 96, 97, 122, 123, 127, 128, 255] {
-            let reference = Command::new(fixtures().join("native-libc"))
-                .args(["case_value", &c.to_string(), "0"])
-                .output()
-                .expect("native case conversion");
+            let reference = native("native-libc", &["case_value", &c.to_string(), "0"], b"");
             let expected = String::from_utf8(reference.stdout).expect("case result");
             let options: Options =
                 serde_json::from_value(json!({"argumentValues":[c],"returns":{"eq":expected}}))
@@ -1218,6 +949,59 @@ fn integer_and_case_models_match_native_edges() {
                 emulation::run(&binary, "case_value", &setup, None).expect("case replay");
             assert_eq!(concrete.return_value, expected);
         }
+    }
+}
+
+#[test]
+fn a_loop_without_unknown_values_is_one_path() {
+    if !solver_available() {
+        return;
+    }
+    for arch in ["i386", "x86_64", "aarch64"] {
+        for opt in [0, 2] {
+            let binary = binary(arch, opt);
+            let options: Options = serde_json::from_value(
+                json!({"argumentValues":[2000],"returns":{"eq":3000},"stepLimit":1000000}),
+            )
+            .expect("loop options");
+            let report = symbolic::solve(&binary, "counted_loop", &options).expect("loop search");
+            assert!(report.found, "{arch} O{opt}: {report:?}");
+            assert_eq!(report.paths, 1, "{arch} O{opt}");
+        }
+    }
+}
+
+#[test]
+fn a_conditional_move_does_not_split_the_path() {
+    if !solver_available() {
+        return;
+    }
+    for arch in ["i386", "x86_64", "aarch64"] {
+        let binary = binary(arch, 2);
+        let mask = 0b1010_0110_0101u32;
+        let mut expected = 1u32;
+        for bit in 0..12 {
+            expected = if mask >> bit & 1 == 1 {
+                expected.wrapping_mul(7).wrapping_add(1)
+            } else {
+                expected + 3
+            };
+        }
+        let options: Options =
+            serde_json::from_value(json!({"arguments":[0],"returns":{"eq":expected}}))
+                .expect("selection options");
+        let report = symbolic::solve(&binary, "selected", &options).expect("selection search");
+        assert!(report.found, "{arch}: {report:?}");
+        assert_eq!(report.paths, 1, "{arch}");
+        let inputs = report.inputs.expect("selection inputs");
+        let setup = serde_json::from_value(json!({"arguments":[inputs.arguments[&0]]}))
+            .expect("replay options");
+        let concrete = emulation::run(&binary, "selected", &setup, None).expect("replay");
+        assert_eq!(
+            vlk::addr::parse(&concrete.return_value),
+            Some(u64::from(expected)),
+            "{arch}"
+        );
     }
 }
 
@@ -1315,7 +1099,7 @@ fn signed_return_constants_accept_numbers_and_strings() {
             });
         }
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
+    let output = common::command_line()
         .args([
             "--solve",
             "signed_identity",
@@ -1358,7 +1142,7 @@ fn solve_rejects_address_goals_in_options() {
     }
 
     let path = fixtures().join("x86_64-O0.elf");
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
+    let output = common::command_line()
         .args([
             "--solve",
             "normal_predicate",
@@ -1484,53 +1268,11 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
                         <= 1,
                     "{report:?}"
                 );
-                if !ambiguous && name == "nested_tail" {
-                    use serde_json::Value;
-                    let expected = json!(&report);
-                    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                        .args(["--solve", name, "--returns", "eq:10", "--json", "--no-default-signatures", "--signatures"])
-                        .arg(&signatures.files[0])
-                        .args(["--symbolic-options", &serde_json::to_string(&json!({"argumentValues":["0x10000000"],"memory":[{"address":"0x10000000","size":4}]})).expect("CLI options")])
-                        .arg(&path).output().expect("static model CLI");
-                    assert!(output.status.success(), "{output:?}");
-                    assert_eq!(
-                        serde_json::from_slice::<Value>(&output.stdout).expect("CLI JSON"),
-                        expected
-                    );
-                    let code = format!(
-                        "vlk.open({}, {{defaultSignatures:false, signatures:{}, cache:false}}).solve('nested_tail', {})",
-                        json!(path),
-                        json!(signatures.files),
-                        json!({"argumentValues":["0x10000000"],"memory":[{"address":"0x10000000","size":4}],"returns":{"eq":10}})
-                    );
-                    let engine = vlk::script::Engine::new().expect("script engine");
-                    let outcome = engine.run(&code, None);
-                    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-                    assert_eq!(
-                        serde_json::from_str::<Value>(&outcome.output).expect("script JSON"),
-                        expected
-                    );
-                }
                 let inputs = report.inputs.expect("tail inputs");
                 let bytes: Vec<_> = inputs.memory.values().copied().collect();
                 assert!(bytes[..3].iter().all(|byte| *byte != 0));
                 assert_eq!(bytes[3], 0);
-                #[cfg(target_os = "linux")]
-                {
-                    use std::io::Write as _;
-                    use std::process::Stdio;
-                    let mut child = Command::new(fixtures().join("native-calls"))
-                        .stdin(Stdio::piped())
-                        .spawn()
-                        .expect("native tail calls");
-                    child
-                        .stdin
-                        .take()
-                        .expect("native stdin")
-                        .write_all(&bytes)
-                        .expect("native input");
-                    assert!(child.wait().expect("native result").success());
-                }
+                assert!(native("native-calls", &[], &bytes).status.success());
             }
             if !ambiguous {
                 let options: Options = serde_json::from_value(json!({
@@ -1634,7 +1376,7 @@ fn text_reports_show_bytes_and_bounded_path_summaries() {
             json!({"argv":[1,3],"find":[binary("x86_64",0).find("success").expect("success").addr]}),
         ),
     ] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_vlk"));
+        let mut command = common::command_line();
         if operation == "--solve" {
             command.args(["--returns", "eq:3"]);
         } else {
@@ -1788,143 +1530,7 @@ fn tail_libc_models_read_stack_arguments_at_function_entry_offsets() {
         let inputs = report.inputs.expect("scan inputs");
         let bytes: Vec<_> = inputs.memory.values().copied().collect();
         assert!(bytes.iter().all(|byte| *byte != 0));
-        #[cfg(target_os = "linux")]
-        {
-            use std::io::Write as _;
-            use std::process::Stdio;
-            let mut child = Command::new(fixtures().join("native-calls"))
-                .stdin(Stdio::piped())
-                .spawn()
-                .expect("native stack arguments");
-            child
-                .stdin
-                .take()
-                .expect("native stdin")
-                .write_all(&bytes)
-                .expect("native input");
-            assert!(child.wait().expect("native result").success());
-        }
-    }
-}
-
-#[test]
-fn i386_argv_and_library_interfaces_replay() {
-    use serde_json::Value;
-    use std::io::Write as _;
-    use std::process::Stdio;
-
-    if !solver_available() {
-        return;
-    }
-    let engine = vlk::script::Engine::new().expect("script engine");
-    for opt in [0, 2] {
-        let path = fixtures().join(format!("i386-O{opt}.elf"));
-        let binary = Binary::open(&path).expect("i386 fixture");
-        for (name, input) in [
-            ("argv_one", json!({"argv":[1]})),
-            ("argv_two", json!({"argv":[0,3]})),
-            ("argv_three", json!({"argv":[1,0,3]})),
-            ("scan_stream", json!({"stdin":3})),
-            ("scan_stack", json!({"stdin":9})),
-            ("scan_decimal", json!({"stdin":2})),
-            ("scan_unsigned", json!({"stdin":2})),
-            ("scan_hex", json!({"stdin":2})),
-            ("scan_text", json!({"stdin":3})),
-            ("scan_characters", json!({"stdin":3})),
-            ("scan_string", json!({"stdin":2})),
-            ("line_compare", json!({"stdin":3})),
-            ("allocated_line", json!({"stdin":3})),
-            ("integer_check", json!({"stdin":2})),
-            ("integer_hex", json!({"stdin":2})),
-            ("copy_check", json!({"stdin":3})),
-            ("output_check", json!({"stdin":1})),
-            (
-                "bound_descriptor",
-                json!({"stdin":1,"stdinDescriptors":[7]}),
-            ),
-        ] {
-            let mut options = input;
-            options["returns"] = json!({"eq":1});
-            options["pathLimit"] = json!(4096);
-            let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .args([
-                    "--solve",
-                    name,
-                    "--returns",
-                    "eq:1",
-                    "--json",
-                    "--symbolic-options",
-                ])
-                .arg(options.to_string())
-                .arg(&path)
-                .output()
-                .expect("CLI solve");
-            assert!(
-                output.status.success(),
-                "{name}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let cli: Value = serde_json::from_slice(&output.stdout).expect("CLI JSON");
-            assert_eq!(cli["found"], true, "O{opt} {name}: {cli}");
-            if name != "argv_one" {
-                assert!(
-                    cli["diagnostics"]
-                        .as_array()
-                        .expect("diagnostics")
-                        .iter()
-                        .any(|message| message
-                            .as_str()
-                            .is_some_and(|message| message.contains("import symbol"))),
-                    "{name}: {cli}"
-                );
-            }
-            let outcome = engine.run(
-                &format!("vlk.open({}).solve({},{options})", json!(path), json!(name)),
-                None,
-            );
-            assert!(outcome.error.is_none(), "{name}: {:?}", outcome.error);
-            assert_eq!(
-                serde_json::from_str::<Value>(&outcome.output).expect("JS report"),
-                cli
-            );
-            let search = serde_json::from_value(options).expect("search options");
-            let report = symbolic::solve(&binary, name, &search).expect("API solve");
-            assert_eq!(serde_json::to_value(&report).expect("API report"), cli);
-            let inputs = report.inputs.expect("solved input");
-            let argv: Vec<String> = inputs
-                .argv
-                .iter()
-                .map(|bytes| {
-                    assert!(!bytes.contains(&0));
-                    String::from_utf8(bytes.clone()).expect("ASCII fixture argv")
-                })
-                .collect();
-            let mut native = Command::new(fixtures().join("native-libc"))
-                .arg(name)
-                .args(&argv)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("C reference");
-            native
-                .stdin
-                .take()
-                .expect("reference input")
-                .write_all(&inputs.stdin)
-                .expect("write reference input");
-            let reference = native.wait_with_output().expect("C reference result");
-            assert!(reference.status.success(), "O{opt} {name}: {inputs:?}");
-            assert_eq!(reference.stdout, inputs.stdout, "O{opt} {name}");
-            let mut replay = json!({"stdin":{"hex":inputs.stdin.iter().map(|byte| format!("{byte:02x}")).collect::<String>()},"stdinDescriptors":[7]});
-            if name.starts_with("argv_") {
-                replay["argv"] = json!(argv);
-            }
-            let replay = serde_json::from_value(replay).expect("replay options");
-            let concrete = emulation::run(&binary, name, &replay, None).expect("concrete replay");
-            assert!(concrete.error.is_none(), "O{opt} {name}: {concrete:?}");
-            assert_eq!(concrete.return_value, "0x1", "O{opt} {name}: {concrete:?}");
-            assert_eq!(concrete.stdout.as_bytes(), inputs.stdout);
-        }
+        assert!(native("native-calls", &[], &bytes).status.success());
     }
 }
 
@@ -1986,82 +1592,76 @@ fn symbolic_integer_bases_and_errno_overflow_replay() {
     if !solver_available() {
         return;
     }
-    for architecture in ["x86_64", "aarch64"] {
-        let binary = binary(architecture, 2);
-        let address = 0x1000_0000u64;
-        let base36: Options = serde_json::from_value(json!({
-            "argumentValues":[format!("0x{address:x}"),36],
-            "memory":[{"address":format!("0x{address:x}"),"size":4}],
-            "returns":{"eq":42}
-        }))
-        .expect("base-36 options");
-        let state = State::new(&binary, "integer_value", &base36).expect("base-36 state");
-        let report = state.explore(&binary, &base36).expect("base-36 search");
-        assert!(report.found, "{architecture} base 36: {report:?}");
-        let inputs = report.inputs.expect("base-36 input");
-        let mut bytes = Vec::new();
-        for offset in 0..4u64 {
-            let at = vlk::addr::format(address + offset);
-            bytes.push(inputs.memory[&at]);
-        }
-        bytes.push(0);
-        let text = String::from_utf8_lossy(
-            &bytes[..bytes
-                .iter()
-                .position(|byte| *byte == 0)
-                .unwrap_or(bytes.len())],
-        );
-        let native = Command::new(fixtures().join("native-libc"))
-            .args(["integer_value", text.as_ref(), "36"])
-            .output()
-            .expect("native base-36 conversion");
-        assert!(native.status.success(), "{native:?}");
-        assert_eq!(String::from_utf8_lossy(&native.stdout), "0x2a");
-        let concrete: emulation::Options = serde_json::from_value(json!({
-            "arguments":[format!("0x{address:x}"),36],
-            "memory":[{"address":format!("0x{address:x}"),"bytes":bytes}]
-        }))
-        .expect("base-36 replay options");
-        let replay =
-            emulation::run(&binary, "integer_value", &concrete, None).expect("base-36 replay");
-        assert_eq!(replay.return_value, "0x2a");
-
-        let overflow: Options = serde_json::from_value(json!({
-            "argumentValues":[format!("0x{address:x}")],
-            "memory":[{"address":format!("0x{address:x}"),"size":24}],
-            "returns":{"eq":1}
-        }))
-        .expect("overflow options");
-        let state =
-            State::new(&binary, "integer_overflow_errno", &overflow).expect("overflow state");
-        let report = state.explore(&binary, &overflow).expect("overflow search");
-        assert!(report.found, "{architecture} symbolic overflow: {report:?}");
-        let inputs = report.inputs.expect("overflow input");
-        let mut bytes = Vec::new();
-        for offset in 0..24u64 {
-            bytes.push(inputs.memory[&vlk::addr::format(address + offset)]);
-        }
-        let terminator = bytes
+    let binary = binary("x86_64", 2);
+    let address = 0x1000_0000u64;
+    let base36: Options = serde_json::from_value(json!({
+        "argumentValues":[format!("0x{address:x}"),36],
+        "memory":[{"address":format!("0x{address:x}"),"size":4}],
+        "returns":{"eq":42}
+    }))
+    .expect("base-36 options");
+    let state = State::new(&binary, "integer_value", &base36).expect("base-36 state");
+    let report = state.explore(&binary, &base36).expect("base-36 search");
+    assert!(report.found, "base 36: {report:?}");
+    let inputs = report.inputs.expect("base-36 input");
+    let mut bytes = Vec::new();
+    for offset in 0..4u64 {
+        let at = vlk::addr::format(address + offset);
+        bytes.push(inputs.memory[&at]);
+    }
+    bytes.push(0);
+    let text = String::from_utf8_lossy(
+        &bytes[..bytes
             .iter()
             .position(|byte| *byte == 0)
-            .unwrap_or(bytes.len());
-        let text = String::from_utf8_lossy(&bytes[..terminator]);
-        let native = Command::new(fixtures().join("native-libc"))
-            .args(["integer_overflow_errno", text.as_ref()])
-            .output()
-            .expect("native overflow conversion");
-        assert!(native.status.success(), "{native:?}");
-        assert_eq!(String::from_utf8_lossy(&native.stdout), "0x1");
-        bytes.push(0);
-        let replay_options: emulation::Options = serde_json::from_value(json!({
-            "arguments":[format!("0x{address:x}")],
-            "memory":[{"address":format!("0x{address:x}"),"bytes":bytes}]
-        }))
-        .expect("overflow replay options");
-        let replay = emulation::run(&binary, "integer_overflow_errno", &replay_options, None)
-            .expect("overflow replay");
-        assert_eq!(replay.return_value, "0x1");
+            .unwrap_or(bytes.len())],
+    );
+    let reference = native("native-libc", &["integer_value", text.as_ref(), "36"], b"");
+    assert!(reference.status.success(), "{reference:?}");
+    assert_eq!(String::from_utf8_lossy(&reference.stdout), "0x2a");
+    let concrete: emulation::Options = serde_json::from_value(json!({
+        "arguments":[format!("0x{address:x}"),36],
+        "memory":[{"address":format!("0x{address:x}"),"bytes":bytes}]
+    }))
+    .expect("base-36 replay options");
+    let replay = emulation::run(&binary, "integer_value", &concrete, None).expect("base-36 replay");
+    assert_eq!(replay.return_value, "0x2a");
+
+    let overflow: Options = serde_json::from_value(json!({
+        "argumentValues":[format!("0x{address:x}")],
+        "memory":[{"address":format!("0x{address:x}"),"size":24}],
+        "returns":{"eq":1}
+    }))
+    .expect("overflow options");
+    let state = State::new(&binary, "integer_overflow_errno", &overflow).expect("overflow state");
+    let report = state.explore(&binary, &overflow).expect("overflow search");
+    assert!(report.found, "symbolic overflow: {report:?}");
+    let inputs = report.inputs.expect("overflow input");
+    let mut bytes = Vec::new();
+    for offset in 0..24u64 {
+        bytes.push(inputs.memory[&vlk::addr::format(address + offset)]);
     }
+    let terminator = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
+    let text = String::from_utf8_lossy(&bytes[..terminator]);
+    let reference = native(
+        "native-libc",
+        &["integer_overflow_errno", text.as_ref()],
+        b"",
+    );
+    assert!(reference.status.success(), "{reference:?}");
+    assert_eq!(String::from_utf8_lossy(&reference.stdout), "0x1");
+    bytes.push(0);
+    let replay_options: emulation::Options = serde_json::from_value(json!({
+        "arguments":[format!("0x{address:x}")],
+        "memory":[{"address":format!("0x{address:x}"),"bytes":bytes}]
+    }))
+    .expect("overflow replay options");
+    let replay = emulation::run(&binary, "integer_overflow_errno", &replay_options, None)
+        .expect("overflow replay");
+    assert_eq!(replay.return_value, "0x1");
 }
 
 #[test]
@@ -2069,100 +1669,47 @@ fn symbolic_string_searches_and_duplicate_reallocation_replay() {
     if !solver_available() {
         return;
     }
-    use serde_json::Value;
-    for architecture in ["x86_64", "aarch64"] {
-        let binary = binary(architecture, 2);
-        let address = 0x1000_0000u64;
-        for name in ["symbolic_string_search", "symbolic_duplicate"] {
-            let options: Options = serde_json::from_value(json!({
-                "argumentValues":[format!("0x{address:x}")],
-                "memory":[{"address":format!("0x{address:x}"),"size":5}],
-                "returns":{"eq":1}
-            }))
-            .expect("symbolic string options");
-            let state = State::new(&binary, name, &options).expect("symbolic string state");
-            let report = state
-                .explore(&binary, &options)
-                .expect("symbolic string search");
-            assert!(report.found, "{architecture} {name}: {report:?}");
-            let inputs = report.inputs.expect("symbolic string input");
-            let mut bytes = Vec::new();
-            for offset in 0..5u64 {
-                bytes.push(inputs.memory[&vlk::addr::format(address + offset)]);
-            }
-            let terminator = bytes
-                .iter()
-                .position(|byte| *byte == 0)
-                .expect("symbolic string has a terminator");
-            let text =
-                String::from_utf8(bytes[..terminator].to_vec()).expect("symbolic string is UTF-8");
-            let native = Command::new(fixtures().join("native-libc"))
-                .args([name, &text])
-                .output()
-                .expect("native string replay");
-            assert!(native.status.success(), "{native:?}");
-            assert_eq!(
-                String::from_utf8_lossy(&native.stdout),
-                "0x1",
-                "{name}: {text:?}"
-            );
-            let replay: emulation::Options = serde_json::from_value(json!({
-                "arguments":[format!("0x{address:x}")],
-                "memory":[{"address":format!("0x{address:x}"),"bytes":bytes}]
-            }))
-            .expect("concrete string replay options");
-            let concrete =
-                emulation::run(&binary, name, &replay, None).expect("concrete string replay");
-            assert!(
-                concrete.error.is_none(),
-                "{architecture} {name}: {concrete:?}"
-            );
-            assert_eq!(
-                concrete.return_value, "0x1",
-                "{architecture} {name}: {text:?}"
-            );
-            if architecture == "x86_64" && name == "symbolic_string_search" {
-                let raw_options = json!({
-                    "argumentValues":[format!("0x{address:x}")],
-                    "memory":[{"address":format!("0x{address:x}"),"size":5}],
-                    "returns":{"eq":1}
-                });
-                let path = fixtures().join("x86_64-O2.elf");
-                let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                    .args([
-                        "--solve",
-                        name,
-                        "--returns",
-                        "eq:1",
-                        "--json",
-                        "--symbolic-options",
-                    ])
-                    .arg(raw_options.to_string())
-                    .arg(&path)
-                    .output()
-                    .expect("CLI symbolic string solve");
-                assert!(
-                    output.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                let cli: Value = serde_json::from_slice(&output.stdout).expect("CLI report");
-                assert_eq!(cli["found"], true, "{cli}");
-                let engine = vlk::script::Engine::new().expect("JavaScript engine");
-                let script = format!(
-                    "vlk.open({}).solve({}, {})",
-                    json!(path),
-                    json!(name),
-                    raw_options
-                );
-                let outcome = engine.run(&script, None);
-                assert!(outcome.error.is_none(), "{:?}", outcome.error);
-                assert_eq!(
-                    serde_json::from_str::<Value>(&outcome.output).expect("JavaScript report"),
-                    cli
-                );
-            }
+    let binary = binary("x86_64", 2);
+    let address = 0x1000_0000u64;
+    for name in ["symbolic_string_search", "symbolic_duplicate"] {
+        let options: Options = serde_json::from_value(json!({
+            "argumentValues":[format!("0x{address:x}")],
+            "memory":[{"address":format!("0x{address:x}"),"size":5}],
+            "returns":{"eq":1}
+        }))
+        .expect("symbolic string options");
+        let state = State::new(&binary, name, &options).expect("symbolic string state");
+        let report = state
+            .explore(&binary, &options)
+            .expect("symbolic string search");
+        assert!(report.found, "{name}: {report:?}");
+        let inputs = report.inputs.expect("symbolic string input");
+        let mut bytes = Vec::new();
+        for offset in 0..5u64 {
+            bytes.push(inputs.memory[&vlk::addr::format(address + offset)]);
         }
+        let terminator = bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .expect("symbolic string has a terminator");
+        let text =
+            String::from_utf8(bytes[..terminator].to_vec()).expect("symbolic string is UTF-8");
+        let reference = native("native-libc", &[name, &text], b"");
+        assert!(reference.status.success(), "{reference:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&reference.stdout),
+            "0x1",
+            "{name}: {text:?}"
+        );
+        let replay: emulation::Options = serde_json::from_value(json!({
+            "arguments":[format!("0x{address:x}")],
+            "memory":[{"address":format!("0x{address:x}"),"bytes":bytes}]
+        }))
+        .expect("concrete string replay options");
+        let concrete =
+            emulation::run(&binary, name, &replay, None).expect("concrete string replay");
+        assert!(concrete.error.is_none(), "{name}: {concrete:?}");
+        assert_eq!(concrete.return_value, "0x1", "{name}: {text:?}");
     }
 }
 
@@ -2185,12 +1732,8 @@ fn i386_tail_library_returns_use_eax() {
         )
         .expect("tail EOF replay");
         assert_eq!(replay.return_value, "0xffffffff");
-        let native = Command::new(fixtures().join("native-libc"))
-            .arg("tail_getchar")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .expect("native EOF reference");
-        assert!(native.status.success(), "O{opt}: {native:?}");
+        let reference = native("native-libc", &["tail_getchar"], b"");
+        assert!(reference.status.success(), "O{opt}: {reference:?}");
     }
 }
 

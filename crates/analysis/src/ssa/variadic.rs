@@ -1,4 +1,4 @@
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
 pub(super) fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
@@ -6,7 +6,7 @@ pub(super) fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
     for (block, contents) in ir.blocks.iter().enumerate() {
         let mut call_index = 0;
         for (position, stmt) in contents.stmts.iter().enumerate() {
-            if !matches!(stmt, Stmt::Call { .. }) {
+            if !matches!(&stmt.kind, StmtKind::Call(_)) {
                 continue;
             }
             let ordinal = call_index;
@@ -22,12 +22,12 @@ pub(super) fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
     }
     for (block, position, ordinal, format, prototype) in pending {
         let mut candidate = ir.clone();
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             kind,
             convention,
             args,
             ..
-        } = &mut candidate.blocks[block].stmts[position]
+        }) = &mut candidate.blocks[block].stmts[position].kind
         else {
             continue;
         };
@@ -40,9 +40,12 @@ pub(super) fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
         let mut calls = candidate.blocks[block]
             .stmts
             .iter()
-            .filter(|stmt| matches!(stmt, Stmt::Call { .. }));
-        let Some(Stmt::Call {
-            args: Some(args), ..
+            .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(_)));
+        let Some(Stmt {
+            kind: StmtKind::Call(Call {
+                args: Some(args), ..
+            }),
+            ..
         }) = calls.nth(ordinal)
         else {
             continue;
@@ -55,12 +58,12 @@ pub(super) fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
         };
         let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
         let named: Vec<_> = prototype.integer_params().cloned().collect();
-        let Stmt::Call {
+        let StmtKind::Call(Call {
             kind,
             convention,
             args,
             ..
-        } = &mut ir.blocks[block].stmts[position]
+        }) = &mut ir.blocks[block].stmts[position].kind
         else {
             continue;
         };
@@ -75,9 +78,13 @@ pub(super) fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
         };
         // Even where the code is seen to store the argument words, only the
         // format tells which of them make one value.
-        if let Some(placed) =
-            crate::lift::pairs32::variadic_arguments(image, *kind, *convention, &named, &unnamed)
-        {
+        if let Some(placed) = crate::lift::variadic_arguments(
+            image.isa,
+            *kind,
+            image.abi(*convention),
+            &named,
+            &unnamed,
+        ) {
             *args = Some(placed);
         }
     }
@@ -101,7 +108,7 @@ mod tests {
         bytes.push(0);
         let mut program =
             vlk_program::program::Program::new(Image::from_code(Isa::I386, 0x1000, bytes));
-        program.image.imports.insert(0x2000, "printf".into());
+        program.image_mut().imports.insert(0x2000, "printf".into());
         let function = Function {
             addr: 0x1000,
             size: Some(size),
@@ -112,7 +119,7 @@ mod tests {
             sources: Vec::new(),
         };
         program
-            .image
+            .image_mut()
             .functions
             .insert(function.addr, function.clone());
         crate::analysis::analyze(&program, &function, None)
@@ -125,8 +132,10 @@ mod tests {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .find_map(|stmt| match stmt {
-                vlk_ir::ir::Stmt::Call { args, .. } => Some(args.as_ref().map(Vec::len)),
+            .find_map(|stmt| match &stmt.kind {
+                vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call { args, .. }) => {
+                    Some(args.as_ref().map(Vec::len))
+                }
                 _ => None,
             })
             .flatten()

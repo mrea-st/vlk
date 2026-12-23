@@ -119,46 +119,38 @@ pub(super) fn prototype(
     format!("{}{text};\n", records.concat())
 }
 
+/// The system header that declares the library function `name`.
 pub(super) fn declaration_header(
     name: &str,
     format: Option<vlk_base::target::Format>,
 ) -> Option<&'static str> {
-    if name == "malloc_type_malloc" && format == Some(vlk_base::target::Format::MachO) {
-        return Some("malloc/malloc.h");
-    }
-    if matches!(
-        format,
-        Some(vlk_base::target::Format::Pe | vlk_base::target::Format::Coff)
-    ) {
+    use vlk_base::target::Format;
+    if matches!(format, Some(Format::Pe | Format::Coff)) {
         return None;
     }
-    match name {
-        "printf" | "fprintf" | "sprintf" | "snprintf" | "scanf" | "fscanf" | "sscanf"
-        | "vprintf" | "vfprintf" | "vsprintf" | "vsnprintf" | "vscanf" | "vfscanf" | "vsscanf"
-        | "puts" | "putchar" | "fputs" | "fputc" | "getchar" | "fgetc" | "fgets" | "fopen"
-        | "fclose" | "fread" | "fwrite" | "fflush" | "perror" | "getline" | "getdelim" => {
-            Some("stdio.h")
-        }
-        "memset" | "memcpy" | "memmove" | "memcmp" | "strlen" | "strnlen" | "strcmp"
-        | "strncmp" | "strcpy" | "strncpy" | "strchr" | "strrchr" | "strstr" | "strdup" => {
-            Some("string.h")
-        }
-        "read" | "write" | "close" | "execv" | "execvp" | "execve" | "getopt" | "fork"
-        | "getpid" | "sleep" | "usleep" | "_exit" | "syscall" => Some("unistd.h"),
-        "open" | "openat" | "fcntl" | "creat" => Some("fcntl.h"),
-        "signal" | "raise" | "kill" => Some("signal.h"),
-        // Their Mach-O prototypes spell the stack and set types by Darwin's own names.
-        "sigaltstack" | "sigemptyset" | "sigfillset" | "sigaddset" | "sigdelset"
-        | "sigismember" | "sigprocmask"
-            if format != Some(vlk_base::target::Format::MachO) =>
-        {
-            Some("signal.h")
-        }
-        "err" | "errx" | "warn" | "warnx" | "verr" | "verrx" | "vwarn" | "vwarnx" => Some("err.h"),
-        "malloc" | "calloc" | "realloc" | "free" | "abort" | "exit" | "atoi" | "strtol"
-        | "strtoul" | "strtoll" | "strtoull" | "strtod" | "strtof" | "abs" => Some("stdlib.h"),
-        _ => None,
-    }
+    header(Platform::of(format), Declared::Function, name)
+}
+
+/// Whether debug information declares a function as the library does, so that it is the
+/// library's and not one of the program with its name.
+pub(super) fn declared_alike(
+    signature: &vlk_types::types::DeclaredSignature,
+    format: Option<vlk_base::target::Format>,
+    name: &str,
+) -> bool {
+    let macho = format == Some(vlk_base::target::Format::MachO);
+    vlk_prototypes::prototypes::of(name, macho).is_some_and(|prototype| {
+        prototype.params.len() == signature.params.len()
+            && prototype
+                .params
+                .iter()
+                .zip(&signature.params)
+                .all(|(library, (_, debug))| {
+                    library == debug
+                        || library.is_pointer() && debug.is_pointer()
+                        || library.integer().is_some() && library.integer() == debug.integer()
+                })
+    })
 }
 
 #[cfg(test)]

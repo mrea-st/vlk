@@ -1,8 +1,5 @@
 //! Readability counts over printed C.
 
-#[path = "../../crates/render/src/render/cost.rs"]
-pub mod cost;
-
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -86,8 +83,8 @@ impl Readability {
                 };
                 self.local_classes[class] += 1;
             }
-            self.casts += cost::casts(code);
             for (total, count) in self.cast_classes.iter_mut().zip(cast_classes(code)) {
+                self.casts += count;
                 *total += count;
             }
             self.indirect_calls += indirect_calls(code);
@@ -174,31 +171,40 @@ pub fn is_declaration(code: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-/// Disjoint syntactic classes using the same type recognition as `casts`.
+/// The casts of `code` by class: of an address that is read or written, to
+/// `uint8_t *`, to another pointer, to an integer that holds an address, and
+/// to any other type.
+///
+/// A cast is a type in parentheses before a value. Without knowing the names
+/// of types, `(x)` before what can also continue an expression, as `(x) - 1`,
+/// is one where `x` is spelled as a type.
 pub fn cast_classes(code: &str) -> [usize; 5] {
     let mut counts = [0; 5];
     for (start, _) in code.match_indices('(') {
-        let rest = &code[start + 1..];
-        let Some(end) = rest.find(')') else {
+        let before = code[..start].trim_end();
+        let Some((ty, after)) = parenthesized(&code[start..]) else {
             continue;
         };
-        let ty = &rest[..end];
-        // With the character after it, which tells a cast from a value.
-        let text = code
-            .get(start..start + end + 3)
-            .unwrap_or(&code[start..start + end + 2]);
-        if ty.contains('(') || cost::casts(text) != 1 {
+        // After a name or a parenthesis it holds parameters or arguments,
+        // but `return` is no name.
+        let name = before
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        let continues = before.ends_with([')', ']']) && !is_cast_end(before);
+        if (!name.is_empty() && name != "return") || continues || !is_type(ty, after) {
             continue;
         }
-        let class = if ty.trim_end().ends_with('*') {
-            if code[..start].trim_end().ends_with('*') {
+        let ty = ty.trim();
+        let class = if ty.ends_with('*') || ty.contains("(*") {
+            if before.ends_with('*') {
                 0
-            } else if ty.trim() == "uint8_t *" {
+            } else if ty == "uint8_t *" {
                 1
             } else {
                 2
             }
-        } else if matches!(ty.trim(), "uintptr_t" | "intptr_t") {
+        } else if matches!(ty, "uintptr_t" | "intptr_t") {
             3
         } else {
             4
@@ -206,6 +212,72 @@ pub fn cast_classes(code: &str) -> [usize; 5] {
         counts[class] += 1;
     }
     counts
+}
+
+/// What the parenthesis `text` starts with holds, and what follows it.
+fn parenthesized(text: &str) -> Option<(&str, &str)> {
+    let mut depth = 0;
+    for (index, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((&text[1..index], text[index + 1..].trim_start()));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `code` ends with a type in parentheses, itself a cast: what
+/// follows is its value.
+fn is_cast_end(code: &str) -> bool {
+    let mut depth = 0;
+    for (index, c) in code.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return is_type(&code[index + 1..code.len() - 1], "(");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether `ty`, in parentheses before `after`, is a type that converts it.
+fn is_type(ty: &str, after: &str) -> bool {
+    // The result type of a pointer to a function, before `(*)(…)`.
+    let result = match ty.split_once("(*") {
+        Some((result, rest)) if rest.trim_start_matches('*').starts_with(")(") => result,
+        Some(_) => return false,
+        None => ty,
+    };
+    let words = result.trim().trim_end_matches([' ', '*']);
+    let pointer = words.len() < result.trim().len() || result.len() < ty.len();
+    let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    if !words.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        || !words.split_whitespace().all(|word| word.chars().all(named))
+        || !after.starts_with(|c: char| named(c) || "(*&-+~!\"'".contains(c))
+    {
+        return false;
+    }
+    let first = words.split_whitespace().next().unwrap_or("");
+    pointer
+        || words.contains(' ')
+        || first.ends_with("_t")
+        || matches!(
+            first,
+            "bool" | "char" | "short" | "int" | "long" | "unsigned" | "signed" | "float" | "double"
+        )
+        // Only a cast has a value right after the parenthesis.
+        || after.starts_with(|c: char| named(c) || "~!\"'".contains(c))
 }
 
 /// Calls through a pointer the analysis could not resolve, printed

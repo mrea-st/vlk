@@ -1,0 +1,152 @@
+use crate::eval::domain::Domain;
+use vlk_base::target::{Format, Isa};
+use vlk_ir::ir::{BinOp, semantics};
+
+/// The arguments of a function in order, its variable ones included.
+pub(super) struct Arguments {
+    index: usize,
+    list: Option<Variadic>,
+}
+
+/// Where a `va_list` stands.
+enum Variadic {
+    Linear { next: u64, slot: u8, alignment: u8 },
+    SysV { offset: u32, stack: u64, saved: u64 },
+    Aapcs64 { offset: i32, stack: u64, top: u64 },
+}
+
+fn address<D: Domain>(domain: &D, base: u64, offset: i64) -> Result<u64, D::Error> {
+    base.checked_add_signed(offset)
+        .ok_or_else(|| domain.error("va_list address overflows"))
+}
+
+fn aligned<D: Domain>(domain: &D, address: u64, alignment: u64) -> Result<u64, D::Error> {
+    address
+        .checked_next_multiple_of(alignment)
+        .ok_or_else(|| domain.error("va_list address overflows"))
+}
+
+impl Arguments {
+    pub(super) fn from(index: usize) -> Self {
+        Self { index, list: None }
+    }
+
+    /// The variable arguments of the list at `base`.
+    pub(super) fn of_list<D: Domain>(domain: &mut D, base: u64) -> Result<Self, D::Error> {
+        let (isa, format) = (domain.image().isa, domain.image().format);
+        let mut field = |offset: i64, width: u8| {
+            let address = address(domain, base, offset)?;
+            let value = domain.load(address, width)?;
+            domain.resolve(&value)
+        };
+        let list = match isa {
+            Isa::X86_64 if format != Format::Pe => Variadic::SysV {
+                offset: field(0, 4)? as u32,
+                stack: field(8, 8)?,
+                saved: field(16, 8)?,
+            },
+            Isa::AArch64 if format == Format::Elf => Variadic::Aapcs64 {
+                offset: field(24, 4)? as i32,
+                stack: field(0, 8)?,
+                top: field(8, 8)?,
+            },
+            Isa::X86_64 | Isa::AArch64 | Isa::RiscV64 | Isa::Mips64 | Isa::PowerPc64 => {
+                Variadic::Linear {
+                    next: base,
+                    slot: 8,
+                    alignment: 8,
+                }
+            }
+            Isa::I386 => Variadic::Linear {
+                next: base,
+                slot: 4,
+                alignment: 4,
+            },
+            Isa::Arm32 | Isa::RiscV32 | Isa::Mips32 | Isa::Wasm32 => Variadic::Linear {
+                next: base,
+                slot: 4,
+                alignment: 8,
+            },
+            Isa::PowerPc | Isa::Unsupported => {
+                return Err(domain.error("unsupported va_list architecture"));
+            }
+        };
+        let valid = match list {
+            Variadic::SysV { offset, .. } => offset <= 48 && offset.is_multiple_of(8),
+            Variadic::Aapcs64 { offset, .. } => (-64..=0).contains(&offset) && offset % 8 == 0,
+            Variadic::Linear { .. } => true,
+        };
+        if !valid {
+            return Err(domain.error("invalid va_list general register offset"));
+        }
+        Ok(Self {
+            index: 0,
+            list: Some(list),
+        })
+    }
+
+    pub(super) fn next<D: Domain>(
+        &mut self,
+        domain: &mut D,
+        width: u8,
+    ) -> Result<D::Value, D::Error> {
+        let bits = u32::from(width) * 8;
+        let Some(list) = &mut self.list else {
+            let isa = domain.image().isa;
+            let word = u32::from(vlk_arch::arch::pointer_bytes(isa)) * 8;
+            if bits <= word {
+                self.index += 1;
+                return domain.parameter(self.index - 1, bits);
+            }
+            if matches!(isa, Isa::Arm32 | Isa::RiscV32 | Isa::Mips32) {
+                self.index = self.index.next_multiple_of(2);
+            }
+            let low = domain.parameter(self.index, word)?;
+            let high = domain.parameter(self.index + 1, word)?;
+            self.index += 2;
+            let shift = domain.constant(word.into());
+            let high = domain.binary(BinOp::Shl, &high, &shift)?;
+            return domain.binary(BinOp::Or, &low, &high);
+        };
+        let location = match list {
+            Variadic::Linear {
+                next,
+                slot,
+                alignment,
+            } => {
+                let alignment = u64::from(width.min(*alignment).max(*slot));
+                let location = aligned(domain, *next, alignment)?;
+                *next = address(domain, location, width.max(*slot).into())?;
+                location
+            }
+            Variadic::SysV { offset, saved, .. } if *offset < 48 => {
+                let location = address(domain, *saved, (*offset).into())?;
+                *offset += 8;
+                location
+            }
+            Variadic::Aapcs64 { offset, top, .. } if *offset < 0 => {
+                let location = address(domain, *top, (*offset).into())?;
+                *offset += 8;
+                location
+            }
+            Variadic::SysV { stack, .. } | Variadic::Aapcs64 { stack, .. } => {
+                let location = aligned(domain, *stack, 8)?;
+                *stack = address(domain, location, 8)?;
+                location
+            }
+        };
+        domain.load(location, width)
+    }
+
+    /// The next argument, of `width` bytes, as the only value it can have.
+    pub(super) fn number<D: Domain>(&mut self, domain: &mut D, width: u8) -> Result<u64, D::Error> {
+        let value = self.next(domain, width)?;
+        let value = domain.resolve(&value)?;
+        Ok(value & semantics::mask(u32::from(width) * 8))
+    }
+
+    pub(super) fn pointer<D: Domain>(&mut self, domain: &mut D) -> Result<u64, D::Error> {
+        let width = vlk_arch::arch::pointer_bytes(domain.image().isa);
+        self.number(domain, width)
+    }
+}

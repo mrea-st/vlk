@@ -43,10 +43,11 @@ fn printed_constants_preserve_promotions_and_signed_values() {
                         ty: ty.clone(),
                     }],
                     CType::U64,
-                    vec![Stmt::Ret {
-                        value: Expr::bin(op, Expr::reg(7, bits), Expr::Const(constant)),
-                        at: None,
-                    }],
+                    vec![Stmt::ret(Expr::bin(
+                        op,
+                        Expr::reg(7, bits),
+                        Expr::Const(constant),
+                    ))],
                 );
                 let candidate = printed_candidate(ir, inputs.clone());
                 if constant == 1 && op == BinOp::Add {
@@ -77,16 +78,13 @@ fn printed_constants_preserve_promotions_and_signed_values() {
                         ty: ty.clone(),
                     }],
                     CType::U64,
-                    vec![Stmt::Ret {
-                        value: Expr::Select {
-                            cond,
-                            lhs: Box::new(Expr::reg(7, bits)),
-                            rhs: Box::new(Expr::Const(constant)),
-                            then: Box::new(Expr::Const(1)),
-                            els: Box::new(Expr::Const(0)),
-                        },
-                        at: None,
-                    }],
+                    vec![Stmt::ret(Expr::Select {
+                        cond,
+                        lhs: Box::new(Expr::reg(7, bits)),
+                        rhs: Box::new(Expr::Const(constant)),
+                        then: Box::new(Expr::Const(1)),
+                        els: Box::new(Expr::Const(0)),
+                    })],
                 );
                 candidates.push(printed_candidate(ir, inputs.clone()));
             }
@@ -101,10 +99,7 @@ fn printed_constants_preserve_promotions_and_signed_values() {
             "signed_constant",
             vec![],
             ty,
-            vec![Stmt::Ret {
-                value: Expr::Const(constant),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Const(constant))],
         );
         let candidate = printed_candidate(ir, vec![vec![]]);
         assert!(candidate.code.contains(expected), "{}", candidate.code);
@@ -187,10 +182,7 @@ fn printed_high_products_use_widened_integer_multiplication() {
                 },
             ],
             CType::U64,
-            vec![Stmt::Ret {
-                value: Expr::bin(op, Expr::reg(7, 64), Expr::reg(6, 64)),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::bin(op, Expr::reg(7, 64), Expr::reg(6, 64)))],
         );
         let mut inputs = Vec::new();
         for x in values {
@@ -220,20 +212,12 @@ fn printed_narrow_stores_discard_constant_upper_bits() {
             }],
             CType::U64,
             vec![
-                Stmt::Store {
-                    addr: Expr::reg(7, 64),
-                    value: Expr::Const(0x10000fffe),
+                Stmt::store(Expr::reg(7, 64), Expr::Const(0x10000fffe), width),
+                Stmt::ret(Expr::Load {
+                    addr: Box::new(Expr::reg(7, 64)),
                     width,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(Expr::reg(7, 64)),
-                        width,
-                        signed: false,
-                    },
-                    at: None,
-                },
+                    signed: false,
+                }),
             ],
         );
         let candidate = printed_candidate(ir, vec![vec![REGION]]);
@@ -249,24 +233,17 @@ fn printed_narrow_stores_discard_constant_upper_bits() {
 
 #[test]
 fn printed_zero_extended_constant_returns_keep_unsigned_values() {
-    let scratch = scratch_dir("constant-return-extension");
     for (target, body) in [
         ("x86_64-unknown-linux-gnu", "movl $0xfffffffb, %eax\nret"),
         ("aarch64-unknown-linux-gnu", "mov w0, #-5\nret"),
     ] {
-        let assembly = scratch.join(format!("{target}.s"));
-        let object = scratch.join(format!("{target}.o"));
-        std::fs::write(&assembly, format!(".text\n.globl return_bits\n.type return_bits,@function\nreturn_bits:\n{body}\n.size return_bits, .-return_bits\n")).unwrap();
-        let compiled = Command::new(compiler())
-            .arg(format!("--target={target}"))
-            .arg("-c")
-            .arg(&assembly)
-            .arg("-o")
-            .arg(&object)
-            .output()
-            .unwrap();
-        assert!(compiled.status.success(), "{compiled:?}");
-        let mut binary = Binary::open(&object).unwrap();
+        let mut binary = common::compiler::assembled(
+            "constant-return-extension",
+            target,
+            &format!(
+                ".text\n.globl return_bits\n.type return_bits,@function\nreturn_bits:\n{body}\n.size return_bits, .-return_bits\n"
+            ),
+        );
         let address = binary.find("return_bits").unwrap().addr;
         let code = binary.decompile(address, None, None).unwrap();
         syntax::run_printed(
@@ -275,7 +252,6 @@ fn printed_zero_extended_constant_returns_keep_unsigned_values() {
             "if ((uint64_t)return_bits() != UINT64_C(0xfffffffb)) return 1;",
         );
     }
-    std::fs::remove_dir_all(scratch).ok();
 }
 
 #[test]
@@ -289,25 +265,21 @@ fn printed_partial_writes_drop_unobserved_constant_upper_bits() {
         }],
         CType::U64,
         vec![
-            Stmt::Assign {
-                dest: vlk::ir::RegRef {
+            Stmt::assign(
+                vlk::ir::RegRef {
                     index: 40,
                     width: 64,
                 },
-                value: Expr::bin(
+                Expr::bin(
                     BinOp::Or,
                     Expr::Const(0x100010000),
                     Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xffff)),
                 ),
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::SignExtend {
-                    value: Box::new(Expr::reg(40, 64)),
-                    width: 1,
-                },
-                at: None,
-            },
+            ),
+            Stmt::ret(Expr::SignExtend {
+                value: Box::new(Expr::reg(40, 64)),
+                width: 1,
+            }),
         ],
     );
     let original = ir.clone();

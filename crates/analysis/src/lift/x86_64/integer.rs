@@ -1,7 +1,9 @@
 use super::{
     BinOp, Cond, ConditionCode, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, Operation, RAX,
-    RDX, RSP, Stmt, gpr, operand, operand_width, write_destination, write_operand,
+    RDX, RSP, Stmt, gpr, load_at, memory_address, operand, operand_width, write_destination,
+    write_operand,
 };
+use vlk_ir::ir::semantics::mask;
 
 /// A division of the dividend in rdx:rax (or ah:al for bytes) by `divisor`
 /// of `width` bits: the quotient into rax (al) and the remainder into rdx
@@ -46,19 +48,12 @@ pub(super) fn hold(lifter: &mut Lifter, value: Expr) -> Expr {
 
 /// `xchg`, `xadd` and `cmpxchg`, whose destination is the first operand
 /// (the memory one, if any) and whose source register receives the old value.
-pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) {
-    let (Some(current), Some(source), Some(width)) = (
-        operand(lifter, instruction, 0),
-        operand(lifter, instruction, 1),
-        operand_width(instruction, 0),
-    ) else {
-        lifter.out.stmts.push(Stmt::unsupported(format!(
-            "{:?} at 0x{:x}",
-            instruction.mnemonic(),
-            instruction.ip()
-        )));
-        return;
-    };
+pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
+    let (current, source, width) = (
+        operand(instruction, 0)?,
+        operand(instruction, 1)?,
+        operand_width(instruction, 0)?,
+    );
     let same_register = instruction.op0_kind() == OpKind::Register
         && instruction.op1_kind() == OpKind::Register
         && instruction.op0_register() == instruction.op1_register();
@@ -66,20 +61,20 @@ pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) {
         Mnemonic::Xchg if same_register => {}
         Mnemonic::Xchg => {
             let old = hold(lifter, current);
-            write_operand(lifter, instruction, 0, source);
-            write_operand(lifter, instruction, 1, old);
+            write_operand(lifter, instruction, 0, source)?;
+            write_operand(lifter, instruction, 1, old)?;
         }
         Mnemonic::Xadd if same_register => {
             lifter.set_flags(Flags::sum(current.clone(), source.clone()));
             let sum = Expr::bin(BinOp::Add, current, source);
-            write_destination(lifter, instruction, sum);
+            write_destination(lifter, instruction, sum)?;
         }
         Mnemonic::Xadd => {
             let old = hold(lifter, current);
             lifter.set_flags(Flags::sum(old.clone(), source.clone()));
             let sum = Expr::bin(BinOp::Add, old.clone(), source);
-            write_destination(lifter, instruction, sum);
-            write_operand(lifter, instruction, 1, old);
+            write_destination(lifter, instruction, sum)?;
+            write_operand(lifter, instruction, 1, old)?;
         }
         // The destination receives the source if it held the accumulator,
         // and the accumulator receives the destination if it did not.
@@ -93,12 +88,13 @@ pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) {
                 then: Box::new(then),
                 els: Box::new(els),
             };
-            write_destination(lifter, instruction, select(source, old.clone()));
+            write_destination(lifter, instruction, select(source, old.clone()))?;
             // The flags compare the accumulator with the old value.
             lifter.set_flags(Flags::difference(expected.clone(), old.clone()));
             write_accumulator(lifter, old, expected, width);
         }
     }
+    Some(())
 }
 
 /// The accumulator after `cmpxchg` compared its `expected` value with the
@@ -121,36 +117,39 @@ pub(super) fn write_accumulator(lifter: &mut Lifter, old: Expr, expected: Expr, 
     lifter.assign(RAX, 64, accumulator);
 }
 
-pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) {
-    let (Some(value), Some(width)) = (
-        operand(lifter, instruction, 0),
-        operand_width(instruction, 0),
-    ) else {
-        lifter.out.stmts.push(Stmt::unsupported(format!(
-            "{:?} at 0x{:x}",
-            instruction.mnemonic(),
-            instruction.ip()
-        )));
-        return;
+/// The address of the word of `width` bytes holding the bit a register numbers in the
+/// bit string at `address`: the number is signed and may lie past the first word.
+pub(super) fn bit_string_word(address: Expr, bit: Expr, width: u8) -> Expr {
+    let signed = Expr::SignExtend {
+        value: Box::new(bit),
+        width,
     };
+    let word = Expr::bin(
+        BinOp::Sar,
+        signed,
+        Expr::constant(u64::from((width * 8).trailing_zeros())),
+    );
+    let offset = Expr::bin(BinOp::Mul, word, Expr::constant(u64::from(width)));
+    Expr::bin(BinOp::Add, address, offset)
+}
+
+pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
+    let (value, width) = (operand(instruction, 0)?, operand_width(instruction, 0)?);
     let bits = u64::from(width);
     match instruction.mnemonic() {
         // The result of swapping a 16-bit register is undefined.
-        Mnemonic::Bswap if width == 16 => lifter.out.stmts.push(Stmt::unsupported(format!(
-            "bswap of a 16-bit register at 0x{:x}",
-            instruction.ip()
-        ))),
+        Mnemonic::Bswap if width == 16 => return None,
         Mnemonic::Bswap => {
             let swapped = super::reverse_bytes(value, width, width / 8);
-            write_destination(lifter, instruction, swapped);
+            write_destination(lifter, instruction, swapped)?;
         }
-        // A rotate through the carry, with the carry known: the operand and
-        // the carry rotate together as one value a bit wider.
-        Mnemonic::Rcl | Mnemonic::Rcr if lifter.carry().is_some() => {
-            let Some(amount) = operand(lifter, instruction, 1) else {
-                return;
+        // A rotate through the carry: the operand and the carry rotate together as one
+        // value a bit wider.
+        Mnemonic::Rcl | Mnemonic::Rcr => {
+            let amount = operand(instruction, 1)?;
+            let Some(carry) = lifter.carry() else {
+                return unknown_flags(lifter, instruction, "a carry");
             };
-            let carry = lifter.carry().expect("a known carry");
             // The carry may read registers that keep the earlier flags'
             // operands, which keeping the new flags' operands overwrites.
             let carry = hold(lifter, carry);
@@ -185,11 +184,7 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) {
                 ),
                 wrapped,
             );
-            let rotated = if bits == 64 {
-                rotated
-            } else {
-                Expr::bin(BinOp::And, rotated, Expr::constant((1u64 << bits) - 1))
-            };
+            let rotated = truncated(rotated, width);
             let out_at = if towards == BinOp::Shl {
                 sub(bits, &count)
             } else {
@@ -215,41 +210,30 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) {
                 }
             };
             lifter.set_flags(Flags::carry(out));
-            write_destination(lifter, instruction, rotated);
+            write_destination(lifter, instruction, rotated)?;
         }
-        Mnemonic::Rcl | Mnemonic::Rcr => lifter.out.stmts.push(Stmt::unsupported(format!(
-            "{:?} on a carry not modelled at 0x{:x}",
-            instruction.mnemonic(),
-            instruction.ip()
-        ))),
         Mnemonic::Rol | Mnemonic::Ror => {
-            let Some(amount) = operand(lifter, instruction, 1) else {
-                return;
-            };
+            let amount = operand(instruction, 1)?;
             let amount = shift_count(amount, width);
             let right = instruction.mnemonic() == Mnemonic::Ror;
             write_destination(
                 lifter,
                 instruction,
                 super::rotate(value, amount, width, right),
-            );
-        }
-        // A bit string in memory may lie past the addressed operand.
-        Mnemonic::Bt | Mnemonic::Bts | Mnemonic::Btr | Mnemonic::Btc
-            if instruction.op0_kind() == OpKind::Memory
-                && instruction.op1_kind() == OpKind::Register =>
-        {
-            lifter
-                .out
-                .stmts
-                .push(Stmt::unsupported(format!("bt at 0x{:x}", instruction.ip())));
+            )?;
         }
         // The carry holds the bit; zero is left as it was. bts, btr and btc
         // then set, clear or flip it.
         Mnemonic::Bt | Mnemonic::Bts | Mnemonic::Btr | Mnemonic::Btc => {
-            let Some(bit) = operand(lifter, instruction, 1) else {
-                return;
+            let bit = operand(instruction, 1)?;
+            let word = match (instruction.op0_kind(), instruction.op1_kind()) {
+                (OpKind::Memory, OpKind::Register) => memory_address(instruction)
+                    .map(|address| bit_string_word(address, bit.clone(), width / 8)),
+                _ => None,
             };
+            let value = word
+                .clone()
+                .map_or(value, |address| load_at(address, width / 8));
             let bit = Expr::bin(BinOp::And, bit, Expr::constant(bits - 1));
             let flag = Expr::bin(
                 BinOp::And,
@@ -266,24 +250,19 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) {
                     Expr::bin(BinOp::Xor, single, Expr::constant(u64::MAX)),
                 ),
                 Mnemonic::Btc => Expr::bin(BinOp::Xor, value, single),
-                _ => return,
+                _ => return Some(()),
             };
-            write_destination(lifter, instruction, changed);
+            match word {
+                Some(address) => lifter.out.store(address, changed, width / 8),
+                None => write_destination(lifter, instruction, changed)?,
+            }
         }
         _ => {
-            let (Some(source), Some(count)) = (
-                operand(lifter, instruction, 1),
-                operand(lifter, instruction, 2),
-            ) else {
-                return;
-            };
-            if width < 32 {
-                lifter.out.stmts.push(Stmt::unsupported(format!(
-                    "{:?} at 0x{:x}",
-                    instruction.mnemonic(),
-                    instruction.ip()
-                )));
-                return;
+            let (source, count) = (operand(instruction, 1)?, operand(instruction, 2)?);
+            // A count above the width leaves the result undefined.
+            let count = shift_count(count, width);
+            if matches!(count, Expr::Const(count) if count > bits) {
+                return None;
             }
             let (towards, from) = match instruction.mnemonic() {
                 Mnemonic::Shld => (BinOp::Shl, BinOp::Shr),
@@ -298,40 +277,34 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) {
             };
             lifter.out.flags.pending = None;
             let value = match count {
-                Expr::Const(count) => match count & (bits - 1) {
-                    0 => return,
-                    count => shifted(Expr::constant(count), Expr::constant(bits - count)),
+                Expr::Const(0) => return Some(()),
+                Expr::Const(count) => shifted(Expr::constant(count), Expr::constant(bits - count)),
+                count => Expr::Select {
+                    cond: Cond::Eq,
+                    lhs: Box::new(count.clone()),
+                    rhs: Box::new(Expr::constant(0)),
+                    then: Box::new(value.clone()),
+                    els: Box::new(shifted(
+                        count.clone(),
+                        Expr::bin(BinOp::Sub, Expr::constant(bits), count),
+                    )),
                 },
-                count => {
-                    let count = Expr::bin(BinOp::And, count, Expr::constant(bits - 1));
-                    Expr::Select {
-                        cond: Cond::Eq,
-                        lhs: Box::new(count.clone()),
-                        rhs: Box::new(Expr::constant(0)),
-                        then: Box::new(value.clone()),
-                        els: Box::new(shifted(
-                            count.clone(),
-                            Expr::bin(BinOp::Sub, Expr::constant(bits), count),
-                        )),
-                    }
-                }
             };
-            write_destination(lifter, instruction, value);
+            write_destination(lifter, instruction, value)?;
         }
     }
+    Some(())
 }
 
 /// One-operand `mul` and `imul`: the accumulator times the operand, with
 /// the product's low half in the accumulator and its high half in rdx (edx,
 /// dx), or the whole product in ax for bytes.
-pub(super) fn lift_mul_high(lifter: &mut Lifter, instruction: &Instruction, signed: bool) {
-    let (Some(source), Some(width)) = (
-        operand(lifter, instruction, 0),
-        operand_width(instruction, 0),
-    ) else {
-        lifter.out.incomplete.set(true);
-        return;
-    };
+pub(super) fn lift_mul_high(
+    lifter: &mut Lifter,
+    instruction: &Instruction,
+    signed: bool,
+) -> Option<()> {
+    let (source, width) = (operand(instruction, 0)?, operand_width(instruction, 0)?);
     let multiplicand = Lifter::read_reg(RAX, width);
     if width == 64 {
         // The operand may be rdx, which the high half overwrites first.
@@ -348,7 +321,7 @@ pub(super) fn lift_mul_high(lifter: &mut Lifter, instruction: &Instruction, sign
         );
         lifter.assign(RAX, 64, Expr::bin(BinOp::Mul, multiplicand, source));
         lifter.set_flags(Flags::carry_overflow(lost_high(RDX, RAX, 64, signed)));
-        return;
+        return Some(());
     }
     let widen = |value: Expr| {
         if signed {
@@ -380,7 +353,7 @@ pub(super) fn lift_mul_high(lifter: &mut Lifter, instruction: &Instruction, sign
             Expr::constant(0xffff),
         );
         lifter.set_flags(Flags::carry_overflow(lost));
-        return;
+        return Some(());
     }
     let product = hold(lifter, product);
     lifter.assign(
@@ -394,6 +367,7 @@ pub(super) fn lift_mul_high(lifter: &mut Lifter, instruction: &Instruction, sign
     );
     lifter.assign(RAX, width, product);
     lifter.set_flags(Flags::carry_overflow(lost_high(RDX, RAX, width, signed)));
+    Some(())
 }
 
 /// Nonzero when the signed product of `a` and `b` does not fit in `width`
@@ -417,11 +391,7 @@ pub(super) fn signed_product_lost(a: &Expr, b: &Expr, width: u8) -> Expr {
         extend(a.clone(), bytes),
         extend(b.clone(), bytes),
     );
-    let truncated = Expr::bin(
-        BinOp::And,
-        full.clone(),
-        Expr::constant((1u64 << width) - 1),
-    );
+    let truncated = Expr::bin(BinOp::And, full.clone(), Expr::constant(mask(width.into())));
     Expr::bin(BinOp::Xor, full, extend(truncated, bytes))
 }
 
@@ -439,20 +409,20 @@ fn lost_high(high: u16, low: u16, width: u8, signed: bool) -> Expr {
         Expr::constant(0)
     };
     let lost = Expr::bin(BinOp::Xor, high, expected);
+    truncated(lost, width)
+}
+
+/// The low `width` bits of `value`.
+fn truncated(value: Expr, width: u8) -> Expr {
     if width == 64 {
-        lost
+        value
     } else {
-        Expr::bin(BinOp::And, lost, Expr::constant((1u64 << width) - 1))
+        Expr::bin(BinOp::And, value, Expr::constant(mask(width.into())))
     }
 }
 
-pub(super) fn binary(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) {
-    let (Some(lhs), Some(rhs)) = (
-        operand(lifter, instruction, 0),
-        operand(lifter, instruction, 1),
-    ) else {
-        return;
-    };
+pub(super) fn binary(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) -> Option<()> {
+    let (lhs, rhs) = (operand(instruction, 0)?, operand(instruction, 1)?);
     // `xor r, r` and `sub r, r` clear the register without depending on its value.
     let value = if matches!(op, BinOp::Xor | BinOp::Sub) && lhs == rhs {
         Expr::constant(0)
@@ -465,28 +435,15 @@ pub(super) fn binary(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) 
         BinOp::Add => Flags::sum(lhs, rhs),
         _ => Flags::logic_at(value.clone(), width),
     });
-    write_destination(lifter, instruction, value);
+    write_destination(lifter, instruction, value)
 }
 
-pub(super) fn select(
-    lifter: &mut Lifter,
-    instruction: &Instruction,
-    then: Expr,
-    els: Expr,
-) -> Option<Expr> {
-    lifter
-        .condition_test(instruction.condition_code())
-        .select(then, els)
-}
-
-pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) {
-    let (Some(value), Some(amount), Some(width)) = (
-        operand(lifter, instruction, 0),
-        operand(lifter, instruction, 1),
-        operand_width(instruction, 0),
-    ) else {
-        return;
-    };
+pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) -> Option<()> {
+    let (value, amount, width) = (
+        operand(instruction, 0)?,
+        operand(instruction, 1)?,
+        operand_width(instruction, 0)?,
+    );
     let amount = shift_count(amount, width);
     let shifted = Expr::bin(op, value.clone(), amount.clone());
     // A shift by zero leaves the flags as they were. The carry holds the
@@ -517,15 +474,7 @@ pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) {
                 .test(Cond::Eq)
                 .select(Expr::constant(1), Expr::constant(0))
             {
-                let result = if width < 64 {
-                    Expr::bin(
-                        BinOp::And,
-                        shifted.clone(),
-                        Expr::constant((1u64 << width) - 1),
-                    )
-                } else {
-                    shifted.clone()
-                };
+                let result = truncated(shifted.clone(), width);
                 let zero = Expr::truth(Cond::Eq, result, Expr::constant(0));
                 lifter.set_flags(Flags::zero(Expr::Select {
                     cond: Cond::Eq,
@@ -537,19 +486,14 @@ pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) {
             }
         }
     }
-    write_destination(lifter, instruction, shifted);
+    write_destination(lifter, instruction, shifted)
 }
 
 /// Leaves the destination as it was for a zero source (as processors do, though Intel
 /// leaves it undefined), all 64 bits of it even for a 32-bit operand, and sets the zero
 /// flag for it.
-pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) {
-    let (Some(source), Some(width)) = (
-        operand(lifter, instruction, 1),
-        operand_width(instruction, 1),
-    ) else {
-        return;
-    };
+pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
+    let (source, width) = (operand(instruction, 1)?, operand_width(instruction, 1)?);
     let count = |op| Expr::apply(op, vec![source.clone()]);
     let zero = || Expr::constant(0);
     let empty = Expr::truth(Cond::Eq, source.clone(), zero());
@@ -573,9 +517,7 @@ pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) {
             )
         }
         _ => {
-            let Some(old) = operand(lifter, instruction, 0) else {
-                return;
-            };
+            let old = operand(instruction, 0)?;
             // A 32-bit destination left as it was keeps its high half too.
             let whole = match (width, gpr(instruction.op0_register())) {
                 (32, Some((index, _))) if instruction.op0_kind() == OpKind::Register => Some(index),
@@ -601,32 +543,29 @@ pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) {
             lifter.set_flags(Flags::result(source.clone()));
             match whole {
                 Some(index) => lifter.assign(index, 64, value),
-                None => write_destination(lifter, instruction, value),
+                None => write_destination(lifter, instruction, value)?,
             }
-            return;
+            return Some(());
         }
     };
     lifter.set_flags(flags);
-    write_destination(lifter, instruction, value);
+    write_destination(lifter, instruction, value)
 }
 
 /// `adc` and `sbb`: a sum with the carry, or a difference less it. The
 /// flags include the carry out and the truncated result.
-pub(super) fn with_carry(lifter: &mut Lifter, instruction: &Instruction, subtract: bool) {
-    let (Some(a), Some(b), Some(width)) = (
-        operand(lifter, instruction, 0),
-        operand(lifter, instruction, 1),
-        operand_width(instruction, 0),
-    ) else {
-        return;
-    };
+pub(super) fn with_carry(
+    lifter: &mut Lifter,
+    instruction: &Instruction,
+    subtract: bool,
+) -> Option<()> {
+    let (a, b, width) = (
+        operand(instruction, 0)?,
+        operand(instruction, 1)?,
+        operand_width(instruction, 0)?,
+    );
     let Some(carry) = lifter.carry() else {
-        lifter.out.stmts.push(Stmt::unsupported(format!(
-            "{:?} on a carry not modelled at 0x{:x}",
-            instruction.mnemonic(),
-            instruction.ip()
-        )));
-        return;
+        return unknown_flags(lifter, instruction, "a carry");
     };
     // The carry may read registers that keep the earlier flags' operands,
     // which keeping the new flags' operands overwrites.
@@ -653,7 +592,7 @@ pub(super) fn with_carry(lifter: &mut Lifter, instruction: &Instruction, subtrac
     let result = Expr::bin(
         BinOp::And,
         value.clone(),
-        Expr::constant(vlk_ir::ir::semantics::mask(u32::from(width))),
+        Expr::constant(mask(width.into())),
     );
     let bit = |value, shift| Expr::bin(BinOp::Shl, value, Expr::constant(shift));
     let truth = Expr::truth;
@@ -692,29 +631,23 @@ pub(super) fn with_carry(lifter: &mut Lifter, instruction: &Instruction, subtrac
         .into_iter()
         .fold(out, |byte, part| Expr::bin(BinOp::Or, byte, part));
     lifter.set_flags(Flags::stored(byte, Some(overflow)));
-    write_destination(lifter, instruction, value);
+    write_destination(lifter, instruction, value)
 }
 
 /// `lahf`: sign, zero, adjust, parity and carry into bits 7, 6, 4, 2 and 0
 /// of `ah`, with bit 1 set; unsupported when the flags here leave one open.
-pub(super) fn lift_lahf(lifter: &mut Lifter, instruction: &Instruction) {
+pub(super) fn lift_lahf(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
     let bits = lifter.out.flags.pending.as_ref().and_then(|flags| {
         flags
             .byte_tests(vlk_base::target::Isa::X86_64)
             .into_iter()
             .try_fold(Expr::constant(2), |byte, (test, bit)| {
-                let Some(value) = test.select(Expr::constant(1 << bit), Expr::constant(0)) else {
-                    return None;
-                };
+                let value = test.select(Expr::constant(1 << bit), Expr::constant(0))?;
                 Some(Expr::bin(BinOp::Or, byte, value))
             })
     });
     let Some(byte) = bits else {
-        lifter.out.stmts.push(Stmt::unsupported(format!(
-            "lahf on flags not modelled at 0x{:x}",
-            instruction.ip()
-        )));
-        return;
+        return unknown_flags(lifter, instruction, "flags");
     };
     // The byte may read registers that keep the flags' operands, which
     // writing `rax` may move there.
@@ -722,15 +655,31 @@ pub(super) fn lift_lahf(lifter: &mut Lifter, instruction: &Instruction) {
     let kept = Expr::bin(BinOp::And, Expr::reg(RAX, 64), Expr::constant(!0xff00));
     let placed = Expr::bin(BinOp::Shl, byte, Expr::constant(8));
     lifter.assign(RAX, 64, Expr::bin(BinOp::Or, kept, placed));
+    Some(())
+}
+
+/// Leaves an instruction that reads flags set in another block to a later pass, which
+/// may find them.
+pub(super) fn unknown_flags(
+    lifter: &mut Lifter,
+    instruction: &Instruction,
+    read: &str,
+) -> Option<()> {
+    lifter.out.stmts.push(Stmt::unsupported(format!(
+        "{:?} on {read} not modelled at 0x{:x}",
+        instruction.mnemonic(),
+        instruction.ip()
+    )));
+    Some(())
 }
 
 /// The count a shift or rotate uses: its low six bits for a 64-bit operand,
 /// its low five bits otherwise.
 fn shift_count(amount: Expr, width: u8) -> Expr {
-    let mask = if width == 64 { 63 } else { 31 };
+    let bits = if width == 64 { 63 } else { 31 };
     match amount {
-        Expr::Const(count) => Expr::constant(count & mask),
-        amount => Expr::bin(BinOp::And, amount, Expr::constant(mask)),
+        Expr::Const(count) => Expr::constant(count & bits),
+        amount => Expr::bin(BinOp::And, amount, Expr::constant(bits)),
     }
 }
 

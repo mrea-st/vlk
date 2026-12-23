@@ -151,5 +151,6 @@ The fill tests exhaust small store widths, overlap offsets and byte values, and 
 the printed functions, checking the final bytes and surrounding sentinels. They treat recognized
 accesses as ordinary accesses to valid storage, without volatile accesses, faults or C object
 provenance. The compiler fixtures cover `-O2` and `-O3` for x86-64 and AArch64, with and without
-debug information; rebuild them with `sh tests/scripts/make_inline_function_fixtures.sh` and
-`sh tests/scripts/make_string_function_fixtures.sh`, which need cross compilers for both targets.
+debug information; rebuild them with
+`sh tests/scripts/make_library_function_fixtures.sh inline_functions` and the same with
+`string_functions`, which need cross compilers for both targets.

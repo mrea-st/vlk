@@ -6,8 +6,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
 use crate::lift::{Summaries, tail_call};
-use vlk_ir::ir::{BinOp, Block, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
+use vlk_program::program::Program;
 
 pub(super) type ContinuedCode = BTreeMap<u64, u64>;
 
@@ -22,12 +23,13 @@ enum Leaving {
 /// function is a tail call, since one past the extent may mean the estimate is short;
 /// a branch into another function's body takes in the code there.
 pub(super) fn resolve_exits(
-    image: &Image,
+    program: &Program,
     summaries: Summaries<'_>,
     function: u64,
     blocks: &mut Vec<Block>,
     ends: &FxHashMap<u64, u64>,
 ) -> ContinuedCode {
+    let image = program.image();
     let own = image.functions.get(&function);
     let exact = own.is_some_and(|function| function.size.is_some() && !function.size_estimated);
     let extent = own.and_then(|function| function.size).unwrap_or(0);
@@ -39,9 +41,18 @@ pub(super) fn resolve_exits(
     let mut jumps: Vec<usize> = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
         let (target, jump) = match block.stmts.last() {
-            Some(Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. }) => (*target, false),
-            Some(Stmt::Br {
-                target: Some(target),
+            Some(
+                Stmt {
+                    kind: StmtKind::Brif { target, .. },
+                    ..
+                }
+                | Stmt {
+                    kind: StmtKind::BrifFlags { target, .. },
+                    ..
+                },
+            ) => (*target, false),
+            Some(Stmt {
+                kind: StmtKind::Br { target, .. },
                 ..
             }) => (*target, true),
             _ => continue,
@@ -89,10 +100,14 @@ pub(super) fn resolve_exits(
     }
     for index in jumps {
         let stmts = &mut blocks[index].stmts;
-        let Some(Stmt::Br { target, at }) = stmts.pop() else {
+        let Some(Stmt {
+            at,
+            kind: StmtKind::Br { target },
+        }) = stmts.pop()
+        else {
             unreachable!("a jump ends the block")
         };
-        let [call, result] = tail_call(image, summaries, target, function);
+        let [call, result] = tail_call(program, summaries, Some(target), function);
         stmts.push(call.with_origin(at));
         stmts.push(result);
     }
@@ -105,19 +120,32 @@ pub(super) fn resolve_exits(
         && !matches!(
             last.stmts.last(),
             Some(
-                Stmt::Ret { .. }
-                    | Stmt::Br { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::Switch { .. }
-                    | Stmt::Trap { .. }
-                    | Stmt::ExceptionReturn { .. }
+                Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Br { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Switch { .. },
+                    ..
+                } | Stmt {
+                    kind: StmtKind::Trap,
+                    ..
+                } | Stmt {
+                    kind: StmtKind::ExceptionReturn,
+                    ..
+                }
             )
         )
     {
-        last.stmts.push(Stmt::Trap { at: None });
+        last.stmts.push(Stmt::trap());
     }
     for (target, at) in exits {
-        let [call, result] = tail_call(image, summaries, Some(target), function);
+        let [call, result] = tail_call(program, summaries, Some(target), function);
         blocks.push(Block {
             start: target,
             stmts: vec![call.with_origin(at), result],
@@ -162,7 +190,7 @@ pub(crate) fn stack_heights(blocks: &[Block], isa: vlk_base::target::Isa) -> Vec
     if count == 0 {
         return Vec::new();
     }
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
+    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
     let mut entry: Vec<Option<Offsets>> = vec![None; count];
     let mut exit: Vec<Option<Offsets>> = vec![None; count];
     entry[0] = Some([(sp, 0)].into_iter().collect());
@@ -202,7 +230,7 @@ pub(crate) fn stack_heights(blocks: &[Block], isa: vlk_base::target::Isa) -> Vec
 }
 
 fn step(stmt: &Stmt, state: &mut Offsets) {
-    if let Stmt::Assign { dest, value, .. } = stmt
+    if let StmtKind::Assign { dest, value, .. } = &stmt.kind
         && dest.width == 64
     {
         match offset_of(value, state) {

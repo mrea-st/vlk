@@ -1,5 +1,5 @@
 use super::CType;
-use crate::types::Precision;
+use crate::types::{Convention, Precision};
 
 #[test]
 fn precision_is_known_only_for_float_and_double() {
@@ -141,4 +141,65 @@ fn integers_of_a_fixed_width_are_known_by_any_spelling() {
     ] {
         assert_eq!(fixed_width_integer(name), None, "{name}");
     }
+}
+
+#[test]
+fn pointers_convert_without_a_cast_where_c_lets_them() {
+    let named = |name: &str| CType::Named(name.to_owned());
+    let integer = |bytes, signed| CType::int(bytes, signed);
+    let pointer = CType::pointer_to;
+    for (from, to) in [
+        (named("short unsigned int"), integer(2, false)),
+        (integer(1, false), named("unsigned char")),
+        (pointer(named("unsigned int")), pointer(integer(4, false))),
+        // They differ only in sign.
+        (integer(8, true), integer(8, false)),
+        (integer(1, false), integer(1, true)),
+        (integer(1, false), CType::Void),
+        (pointer(integer(1, false)), CType::Void),
+        (named("const void"), named("const uint8_t")),
+        (CType::Void, named("const uint8_t")),
+        (integer(1, false), named("const void")),
+    ] {
+        assert!(from.points_as(&to), "{from} to {to}");
+    }
+    let function = CType::Function {
+        params: Vec::new(),
+        ret: Box::new(CType::Void),
+        variadic: false,
+        convention: Convention::Cdecl,
+    };
+    for (from, to) in [
+        // `long` and `long long` are types of their own, as `char` is.
+        (named("long unsigned int"), integer(8, false)),
+        (named("char"), integer(1, true)),
+        (named("const unsigned char"), integer(1, false)),
+        (named("const void"), integer(1, false)),
+        (named("short unsigned int"), integer(4, false)),
+        (named("short unsigned int"), pointer(integer(2, false))),
+        (integer(8, true), integer(2, false)),
+        (pointer(integer(4, true)), pointer(integer(4, false))),
+        (pointer(integer(1, false)), pointer(CType::Void)),
+        (named("_Bool"), integer(1, true)),
+        (named("double"), integer(8, false)),
+        (function.clone(), CType::Void),
+        (CType::Void, function),
+    ] {
+        assert!(!from.points_as(&to), "{from} to {to}");
+    }
+}
+
+#[test]
+fn iterates_set_bits_in_order() {
+    use super::Registers;
+    assert!(Registers::default().iter().next().is_none());
+    let mut registers = Registers::default();
+    for index in [127, 0, 64, 63, 127, 128, 300, 383, 384, u16::MAX] {
+        registers.insert(index);
+    }
+    assert_eq!(
+        registers.iter().collect::<Vec<_>>(),
+        [0, 63, 64, 127, 128, 300, 383]
+    );
+    assert!(registers.contains(300) && !registers.contains(384));
 }

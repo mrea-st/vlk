@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_ir::ir::{FunctionIr, StmtKind};
 use vlk_types::types::{AbiPiece, CType, Param};
 
 use super::{Symbols, abi_objects, declaration, expr, vacant_name};
@@ -17,9 +17,11 @@ pub(super) struct Capture {
     /// on a 32-bit target, as the word or member the register holds.
     pub ty: CType,
     parameter: usize,
-    field: Option<String>,
+    field: Option<vlk_types::types::Member>,
     parts: Vec<vlk_types::types::Member>,
     pub direct: Option<String>,
+    extension: Option<vlk_types::types::Extension>,
+    float: Option<(String, vlk_types::types::Precision)>,
 }
 
 #[derive(Clone)]
@@ -28,14 +30,12 @@ pub(super) struct ResultObject {
     pub ty: CType,
     pub pieces: Vec<(AbiPiece, String)>,
     pub indirect: bool,
-    pub fields: Vec<String>,
     pub parts: Vec<Vec<vlk_types::types::Member>>,
 }
 
 #[derive(Clone)]
 pub(super) struct Plan {
     pub params: Vec<(String, CType)>,
-    pub variadic: bool,
     pub captures: Vec<Capture>,
     pub pointers: Vec<abi_objects::Binding>,
     pub result: Option<ResultObject>,
@@ -47,8 +47,16 @@ pub(super) struct Plan {
     /// The parameters that arrive in a register of their own.
     kept: Vec<Param>,
     ret: CType,
-    /// The parameter the body reads the result object's address through.
-    result_address: Option<Param>,
+    result_address: Option<ResultAddress>,
+}
+
+/// How the body reads the address of the result object.
+#[derive(Clone)]
+enum ResultAddress {
+    /// As the object's address, since it never replaces the parameter.
+    Object(Param),
+    /// Through a variable that starts as the address.
+    Variable(Param),
 }
 
 pub use vlk_analysis::passes::abi_plan::prints_declaration;
@@ -59,7 +67,6 @@ impl Plan {
     pub fn named(facts: abi_plan::Plan, ir: &FunctionIr, symbols: &Symbols) -> Self {
         let abi_plan::Plan {
             params,
-            variadic,
             captures,
             pointers,
             result,
@@ -93,7 +100,7 @@ impl Plan {
                 ),
         );
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let Stmt::Assign { dest, .. } = stmt {
+            if let StmtKind::Assign { dest, .. } = &stmt.kind {
                 reserved.insert(vlk_ir::ir::reg_name(ir.isa, dest.index, 64));
             }
         }
@@ -143,23 +150,21 @@ impl Plan {
                 ty: result.ty,
                 pieces,
                 indirect: result.indirect,
-                fields: result.fields,
                 parts: result.parts,
             }
         });
-        // An address the body never replaces is the object's own, which it
-        // reaches the object through as it would any other.
         let result_address = result_address.map(|register| {
-            let mut address = physical(register);
+            let address = physical(register);
             let written = ir
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
                 .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&register));
-            if !written && let Some(result) = &result {
-                address.name = format!("(&{})", result.name);
+            if written || result.is_none() {
+                ResultAddress::Variable(address)
+            } else {
+                ResultAddress::Object(address)
             }
-            address
         });
         reserved.extend(
             params
@@ -174,7 +179,7 @@ impl Plan {
         );
         for (name, capture) in names.iter_mut().zip(&captures) {
             if let (None, Some(field)) = (&*name, &capture.field) {
-                let base = format!("{}_{field}", object(capture.parameter));
+                let base = format!("{}_{}", object(capture.parameter), field.name);
                 if vlk_types::types::reserved_identifier(&base) {
                     reserved.insert(base.clone());
                 }
@@ -199,6 +204,8 @@ impl Plan {
                     parameter: capture.parameter,
                     field: capture.field,
                     parts: capture.parts,
+                    extension: capture.extension,
+                    float: capture.float,
                 }
             })
             .collect();
@@ -217,7 +224,6 @@ impl Plan {
         let pointers = abi_objects::bindings(ir, &pointers, &objects, symbols);
         Self {
             params,
-            variadic,
             captures,
             pointers,
             result,
@@ -238,7 +244,19 @@ impl Plan {
         self.kept
             .iter()
             .cloned()
-            .chain(self.result_address.iter().cloned())
+            .chain(
+                self.result_address
+                    .iter()
+                    .map(|address| match (address, &self.result) {
+                        (ResultAddress::Object(param), Some(result)) => Param {
+                            name: format!("(&{})", result.name),
+                            ..param.clone()
+                        },
+                        (ResultAddress::Object(param) | ResultAddress::Variable(param), _) => {
+                            param.clone()
+                        }
+                    }),
+            )
             .chain(self.captures.iter().map(|capture| Param {
                 index: capture.register,
                 name: capture.name.clone(),
@@ -379,14 +397,11 @@ impl Plan {
             .collect()
     }
     pub fn signature(&self) -> String {
-        let mut params: Vec<_> = self
+        let params: Vec<_> = self
             .params
             .iter()
             .map(|(name, ty)| declaration(ty, name))
             .collect();
-        if self.variadic {
-            params.push("...".to_owned());
-        }
         if params.is_empty() {
             "void".to_owned()
         } else {
@@ -401,9 +416,7 @@ impl Plan {
                 "{} = {{0}};",
                 declaration(&result.ty, &result.name)
             ));
-            if let Some(address) = &self.result_address
-                && !address.name.starts_with("(&")
-            {
+            if let Some(ResultAddress::Variable(address)) = &self.result_address {
                 declarations.push(format!(
                     "{} = &{};",
                     declaration(&address.ty, &address.name),
@@ -417,15 +430,34 @@ impl Plan {
             }
             if let Some(field) = &capture.field {
                 declarations.push(format!(
-                    "uint32_t {} = {}.{};",
-                    capture.name, capture.object, field
+                    "{} = {}.{};",
+                    declaration(&capture.ty, &capture.name),
+                    capture.object,
+                    field.name
                 ));
                 continue;
             }
             let ty = &self.params[capture.parameter].1;
+            if let Some((path, precision)) = &capture.float {
+                declarations.push(format!(
+                    "uint64_t {} = {};",
+                    capture.name,
+                    expr::float_bits(format!("{}{path}", capture.object), *precision).text
+                ));
+                continue;
+            }
+            if let Some(extension) = capture.extension {
+                declarations.push(format!(
+                    "uint64_t {} = ({}){};",
+                    capture.name,
+                    vlk_types::types::type_of(extension.bits / 8, extension.signed),
+                    capture.object
+                ));
+                continue;
+            }
             if let Some((bits, signed)) = ty.integer()
                 && matches!(bits, 8 | 16 | 32 | 64)
-                && !matches!(ty, CType::Named(name) if name.split_whitespace().any(|word| matches!(word, "bool" | "_Bool")))
+                && !ty.is_bool()
                 && capture.piece.object_offset == 0
                 && capture.piece.bytes == u64::from(bits / 8)
             {

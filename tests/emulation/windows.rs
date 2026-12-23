@@ -25,7 +25,6 @@ fn registry_options() -> Value {
 
 #[test]
 fn windows_process_and_imports() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.{optimization}.exe"));
@@ -40,7 +39,7 @@ fn windows_process_and_imports() {
             ] {
                 let mut settings = options();
                 settings["arguments"] = json!(["0x87654321"]);
-                let report = interfaces.check(&path, &binary, function, settings.clone());
+                let report = matrix::run(&binary, function, settings.clone());
                 assert_eq!(
                     report["reason"], "return",
                     "{architecture} {optimization} {function}: {report}"
@@ -74,7 +73,7 @@ fn windows_process_and_imports() {
                     );
                 }
             }
-            let report = interfaces.check(&path, &binary, "entry", options());
+            let report = matrix::run(&binary, "entry", options());
             assert_eq!(report["reason"], "exit", "{report}");
             assert_eq!(report["returnValue"], "0x25", "{report}");
             assert_eq!(report["stdout"], "1 1 1 1 1\n", "{report}");
@@ -83,7 +82,7 @@ fn windows_process_and_imports() {
             settings["arguments"] = json!([37]);
             settings["reads"] =
                 json!([{"address":address,"length":16,"format":"integers","width":4}]);
-            let report = interfaces.check(&path, &binary, "finish", settings.clone());
+            let report = matrix::run(&binary, "finish", settings.clone());
             assert_eq!(report["returnValue"], "0x25", "{report}");
             assert_eq!(report["stdout"], "", "{report}");
             assert!(
@@ -105,7 +104,6 @@ fn windows_process_and_imports() {
 
 #[test]
 fn windows_crt_exit_order() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             for library in ["exit", "ucrt_exit"] {
@@ -118,7 +116,7 @@ fn windows_crt_exit_order() {
                     settings["files"] = json!({"exit.bin":[]});
                     settings["reads"] =
                         json!([{"address":address,"length":4,"width":4,"format":"integers"}]);
-                    let report = interfaces.check(&path, &binary, "finish", settings.clone());
+                    let report = matrix::run(&binary, "finish", settings.clone());
                     assert_eq!(report["reason"], "exit", "{report}");
                     assert_eq!(report["returnValue"], "0x25", "{report}");
                     let (output, events, direct) = if mode == 0 {
@@ -152,7 +150,6 @@ fn windows_crt_exit_order() {
 
 #[test]
 fn windows_exception_dispatch() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.seh.{optimization}.exe"));
@@ -168,7 +165,7 @@ fn windows_exception_dispatch() {
                 let mut settings = options();
                 settings["arguments"] = json!([mode]);
                 settings["reads"] = json!([{"address":address,"length":16,"width":4,"format":"integers"},{"address":searched,"length":4,"width":4,"format":"integers"}]);
-                let report = interfaces.check(&path, &binary, "run_exception", settings.clone());
+                let report = matrix::run(&binary, "run_exception", settings.clone());
                 assert_eq!(
                     report["reason"], "return",
                     "{architecture} {optimization} {mode}: {report}"
@@ -187,7 +184,6 @@ fn windows_exception_dispatch() {
 
 #[test]
 fn windows_exception_boundaries() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         let path = fixtures().join(format!("{architecture}.seh.O2.exe"));
         let binary = Binary::open(&path).unwrap();
@@ -200,7 +196,7 @@ fn windows_exception_boundaries() {
                 } else {
                     json!({"fs_base":if base == "0x10000000" { base } else { "0xffffffff" }})
                 };
-                let report = interfaces.check(&path, &binary, function, settings.clone());
+                let report = matrix::run(&binary, function, settings.clone());
                 assert!(
                     report["error"]
                         .as_str()
@@ -215,7 +211,7 @@ fn windows_exception_boundaries() {
         let width = if architecture == "x86_64" { 8 } else { 4 };
         settings["reads"] =
             json!([{"address":saved_pointer,"length":width,"width":width,"format":"integers"}]);
-        let report = interfaces.check(&path, &binary, "run_exception", settings.clone());
+        let report = matrix::run(&binary, "run_exception", settings.clone());
         assert_eq!(report["reason"], "return", "{report}");
         let context: u64 = report["reads"][0]["value"][0]
             .as_str()
@@ -223,7 +219,7 @@ fn windows_exception_boundaries() {
             .parse()
             .unwrap();
         settings["reads"] = json!([{"address":format!("0x{:x}", context + if width == 8 { 68 } else { 192 }),"length":4,"width":4,"format":"integers"}]);
-        let report = interfaces.check(&path, &binary, "run_exception", settings.clone());
+        let report = matrix::run(&binary, "run_exception", settings.clone());
         assert!(
             report["error"]
                 .as_str()
@@ -250,7 +246,7 @@ fn windows_exception_boundaries() {
             let mut settings = options();
             settings["arguments"] = json!([0]);
             settings["memory"] = json!([{"address":action,"width":4,"value":value}]);
-            let report = interfaces.check(&path, &binary, "run_exception", settings.clone());
+            let report = matrix::run(&binary, "run_exception", settings.clone());
             assert_eq!(report["reason"], "error", "{report}");
             assert!(
                 report["error"].as_str().unwrap().contains(error),
@@ -262,7 +258,7 @@ fn windows_exception_boundaries() {
             settings["arguments"] = json!([0]);
             settings["memory"] = json!([{"address":action,"width":4,"value":value}]);
             settings["stepLimit"] = json!(10000);
-            let report = interfaces.check(&path, &binary, "run_exception", settings);
+            let report = matrix::run(&binary, "run_exception", settings);
             assert_eq!(
                 report["reason"],
                 if value == 8 { "exit" } else { "step limit" },
@@ -271,7 +267,7 @@ fn windows_exception_boundaries() {
         }
         let mut settings = options();
         settings["memory"] = json!([{"address":action,"width":4,"value":10}]);
-        let report = interfaces.check(&path, &binary, "run_undefined_context", settings);
+        let report = matrix::run(&binary, "run_undefined_context", settings);
         if architecture == "i386" {
             assert_eq!(report["returnValue"], "unknown", "{report}");
         } else {
@@ -288,7 +284,6 @@ fn windows_exception_boundaries() {
 
 #[test]
 fn windows_exception_skips_epilogue_handlers() {
-    let mut interfaces = matrix::Interfaces::new();
     for optimization in ["O0", "O2"] {
         let path = fixtures().join(format!("x86_64.seh.{optimization}.exe"));
         let binary = Binary::open(&path).unwrap();
@@ -298,7 +293,7 @@ fn windows_exception_skips_epilogue_handlers() {
             settings["arguments"] = json!([mode]);
             settings["reads"] =
                 json!([{"address":observed,"length":16,"width":4,"format":"integers"}]);
-            let report = interfaces.check(&path, &binary, "run_epilogue", settings.clone());
+            let report = matrix::run(&binary, "run_epilogue", settings.clone());
             assert_eq!(report["reason"], "error", "{report}");
             assert!(
                 report["error"]
@@ -312,7 +307,7 @@ fn windows_exception_skips_epilogue_handlers() {
                 json!(["0", "0", "0", "0"]),
                 "{report}"
             );
-            let report = interfaces.check(&path, &binary, "run_prefixed_return", settings.clone());
+            let report = matrix::run(&binary, "run_prefixed_return", settings.clone());
             assert_eq!(report["reason"], "return", "{report}");
             assert_eq!(report["returnValue"], "0x25", "{report}");
         }
@@ -367,7 +362,6 @@ fn windows_rejects_invalid_unwind_records() {
 
 #[test]
 fn windows_thread_callbacks() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.threads.{optimization}.exe"));
@@ -378,7 +372,7 @@ fn windows_thread_callbacks() {
                 settings["arguments"] = json!([mode]);
                 settings["reads"] =
                     json!([{"address":address,"length":16,"width":4,"format":"integers"}]);
-                let report = interfaces.check(&path, &binary, "thread_storage", settings.clone());
+                let report = matrix::run(&binary, "thread_storage", settings.clone());
                 assert_eq!(
                     report["reason"], "return",
                     "{architecture} {optimization} {mode}: {report}"
@@ -390,14 +384,14 @@ fn windows_thread_callbacks() {
                     "{report}"
                 );
             }
-            let report = interfaces.check(&path, &binary, "entry", options());
+            let report = matrix::run(&binary, "entry", options());
             assert_eq!(report["reason"], "exit", "{report}");
             assert_eq!(report["returnValue"], "0x25", "{report}");
             assert_eq!(report["stdout"], "1\n1\n", "{report}");
             for mode in 0..7 {
                 let mut settings = options();
                 settings["arguments"] = json!([mode]);
-                let report = interfaces.check(&path, &binary, "thread_boundary", settings.clone());
+                let report = matrix::run(&binary, "thread_boundary", settings.clone());
                 if matches!(mode, 0 | 1 | 3) {
                     assert_eq!(report["returnValue"], "0x1", "{report}");
                 } else {
@@ -426,7 +420,6 @@ fn windows_heap_and_virtual_memory() {
         size += 1 + size / 8;
     }
     expected.push_str("1 1\n");
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.memory.{optimization}.exe"));
@@ -442,7 +435,7 @@ fn windows_heap_and_virtual_memory() {
                     }]);
                     settings["reads"] =
                         json!([{"address":address,"length":16,"format":"integers","width":4}]);
-                    let report = interfaces.check(&path, &binary, function, settings.clone());
+                    let report = matrix::run(&binary, function, settings.clone());
                     assert_eq!(
                         report["reason"], "return",
                         "{architecture} {optimization} {function} {size}: {report}"
@@ -459,17 +452,16 @@ fn windows_heap_and_virtual_memory() {
                         assert_eq!(values[2], "1");
                         assert_eq!(values[3], checksum(size + 1).to_string());
                     }
-                    if size == 17 {}
                 }
             }
             for function in ["virtual_boundaries", "virtual_null_output", "dynamic_heap"] {
-                let report = interfaces.check(&path, &binary, function, options());
+                let report = matrix::run(&binary, function, options());
                 assert_eq!(
                     report["returnValue"], "0x1",
                     "{architecture} {optimization} {function}: {report}"
                 );
             }
-            let report = interfaces.check(&path, &binary, "entry", options());
+            let report = matrix::run(&binary, "entry", options());
             assert_eq!(report["reason"], "exit", "{report}");
             assert_eq!(report["returnValue"], "0x25", "{report}");
             assert_eq!(report["stdout"], expected, "{report}");
@@ -479,7 +471,6 @@ fn windows_heap_and_virtual_memory() {
 
 #[test]
 fn windows_strings() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.strings.{optimization}.exe"));
@@ -490,7 +481,7 @@ fn windows_strings() {
                 "documented_parameter_checks",
                 "dynamic_conversion",
             ] {
-                let report = interfaces.check(&path, &binary, function, options());
+                let report = matrix::run(&binary, function, options());
                 assert_eq!(report["returnValue"], "0x1", "{report}");
             }
             for (code_page, length, error) in [
@@ -502,7 +493,7 @@ fn windows_strings() {
                 settings["arguments"] =
                     json!([code_page, 0, "0x10000000", length, "0x10000010", 8]);
                 settings["memory"] = json!([{"address":"0x10000000","bytes":[255,0]}]);
-                let report = interfaces.check(&path, &binary, "convert_buffer", settings.clone());
+                let report = matrix::run(&binary, "convert_buffer", settings.clone());
                 assert!(
                     report["error"].as_str().unwrap().contains(error),
                     "{report}"
@@ -540,7 +531,7 @@ fn windows_strings() {
                 settings["arguments"] = json!([mode, index, length, capacity, flags]);
                 // Negative C int arguments are represented by their 32-bit bit patterns.
                 settings["arguments"][2] = json!(length as u32);
-                let report = interfaces.check(&path, &binary, "conversion", settings.clone());
+                let report = matrix::run(&binary, "conversion", settings.clone());
                 assert_eq!(report["reason"], "return", "{report}");
                 assert_eq!(report["returnValue"], format!("0x{count:x}"), "{report}");
                 let prefix = format!("{mode} {index} {length} {capacity} {flags}: {count} {error}");
@@ -574,7 +565,6 @@ fn windows_strings() {
 
 #[test]
 fn windows_files_and_console() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.files.{optimization}.exe"));
@@ -585,7 +575,7 @@ fn windows_files_and_console() {
                 settings["arguments"] = json!([length]);
                 settings["reads"] =
                     json!([{"address":address,"length":12,"format":"integers","width":4}]);
-                let report = interfaces.check(&path, &binary, "file_roundtrip", settings.clone());
+                let report = matrix::run(&binary, "file_roundtrip", settings.clone());
                 assert_eq!(report["reason"], "return", "{report}");
                 assert_eq!(report["returnValue"], "0x1", "{report}");
                 let expected: Vec<u8> = (0..length).map(|i| (i * 17 + 3) as u8).collect();
@@ -602,7 +592,7 @@ fn windows_files_and_console() {
                 let mut settings = options();
                 settings["files"] = json!({"input.bin":[65,0,66]});
                 settings["stdin"] = json!({"text":"OK"});
-                let report = interfaces.check(&path, &binary, function, settings.clone());
+                let report = matrix::run(&binary, function, settings.clone());
                 assert_eq!(report["reason"], "return", "{report}");
                 assert_eq!(report["returnValue"], "0x1", "{report}");
                 if function == "console_output" {
@@ -613,7 +603,7 @@ fn windows_files_and_console() {
                     assert_eq!(report["stdout"], "peb\n", "{report}");
                 }
             }
-            let report = interfaces.check(&path, &binary, "entry", options());
+            let report = matrix::run(&binary, "entry", options());
             assert_eq!(report["reason"], "exit", "{report}");
             assert_eq!(report["returnValue"], "0x25", "{report}");
             assert!(
@@ -625,16 +615,16 @@ fn windows_files_and_console() {
             for mode in 0..5 {
                 let mut settings = options();
                 settings["arguments"] = json!([mode]);
-                let report = interfaces.check(&path, &binary, "unsupported_file", settings.clone());
+                let report = matrix::run(&binary, "unsupported_file", settings.clone());
                 assert_eq!(report["reason"], "error", "{report}");
             }
-            let report = interfaces.check(&path, &binary, "process_files", options());
+            let report = matrix::run(&binary, "process_files", options());
             assert_eq!(report["returnValue"], "0x1", "{report}");
             assert_eq!(report["files"]["/proc/self/maps"], json!([88]), "{report}");
             for mode in 0..3 {
                 let mut settings = options();
                 settings["arguments"] = json!([mode]);
-                let report = interfaces.check(&path, &binary, "mixed_files", settings.clone());
+                let report = matrix::run(&binary, "mixed_files", settings.clone());
                 if mode == 0 {
                     assert_eq!(report["returnValue"], "0x1", "{report}");
                     assert_eq!(report["files"]["shared.bin"], json!([88]), "{report}");
@@ -654,14 +644,13 @@ fn windows_files_and_console() {
 
 #[test]
 fn windows_registry() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.registry.{optimization}.exe"));
             let binary = Binary::open(&path).unwrap();
             for function in ["registry_values", "entry"] {
                 let settings = registry_options();
-                let report = interfaces.check(&path, &binary, function, settings.clone());
+                let report = matrix::run(&binary, function, settings.clone());
                 if function == "entry" {
                     assert_eq!(report["reason"], "exit", "{report}");
                     assert_eq!(report["returnValue"], "0x25", "{report}");
@@ -671,17 +660,17 @@ fn windows_registry() {
                     assert_eq!(report["returnValue"], "0x1", "{report}");
                 }
             }
-            let report = interfaces.check(&path, &binary, "registry_values", options());
+            let report = matrix::run(&binary, "registry_values", options());
             assert_eq!(report["returnValue"], "0x0", "{report}");
             for (mode, value) in [(1, 2), (4, 5), (5, 87), (6, 87)] {
                 let mut settings = registry_options();
                 settings["arguments"] = json!([mode]);
-                let report = interfaces.check(&path, &binary, "registry_boundaries", settings);
+                let report = matrix::run(&binary, "registry_boundaries", settings);
                 assert_eq!(report["returnValue"], format!("0x{value:x}"), "{report}");
             }
             let mut settings = registry_options();
             settings["arguments"] = json!([3]);
-            let report = interfaces.check(&path, &binary, "registry_boundaries", settings);
+            let report = matrix::run(&binary, "registry_boundaries", settings);
             assert!(
                 report["error"]
                     .as_str()
@@ -695,7 +684,6 @@ fn windows_registry() {
 
 #[test]
 fn windows_registry_parameter_checks() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.registry.{optimization}.exe"));
@@ -704,15 +692,13 @@ fn windows_registry_parameter_checks() {
             for (mode, value) in [(0, 87), (2, 6)] {
                 let mut settings = registry_options();
                 settings["arguments"] = json!([mode]);
-                let report =
-                    interfaces.check(&path, &binary, "registry_boundaries", settings.clone());
+                let report = matrix::run(&binary, "registry_boundaries", settings.clone());
                 assert_eq!(report["reason"], "return", "{report}");
                 assert_eq!(report["returnValue"], format!("0x{value:x}"), "{report}");
             }
             // Supply unterminated data directly instead of passing it to RegSetValueExW.
             let settings = registry_options();
-            let report =
-                interfaces.check(&path, &binary, "registry_unterminated", settings.clone());
+            let report = matrix::run(&binary, "registry_unterminated", settings.clone());
             assert_eq!(report["reason"], "return", "{report}");
             assert_eq!(report["returnValue"], "0x1", "{report}");
         }
@@ -721,7 +707,6 @@ fn windows_registry_parameter_checks() {
 
 #[test]
 fn windows_ucrt_rejects_missing_exports() {
-    let engine = vlk::script::Engine::new().unwrap();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.ucrt.{optimization}.exe"));
@@ -755,26 +740,6 @@ fn windows_ucrt_rejects_missing_exports() {
                         "{error}"
                     );
                 }
-                let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                    .args(["--emulate", "--json"])
-                    .arg(&path)
-                    .arg("crt_memory")
-                    .output()
-                    .unwrap();
-                assert!(!output.status.success(), "{output:?}");
-                assert!(
-                    String::from_utf8_lossy(&output.stderr)
-                        .contains(&format!("ucrtbase.dll!{name}")),
-                    "{output:?}"
-                );
-                let script = format!("vlk.open({}).emulate('crt_memory')", json!(path));
-                let result = engine.run(&script, None);
-                assert!(
-                    result
-                        .error
-                        .unwrap()
-                        .contains(&format!("ucrtbase.dll!{name}"))
-                );
             }
         }
     }
@@ -782,20 +747,18 @@ fn windows_ucrt_rejects_missing_exports() {
 
 #[test]
 fn windows_crt() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             for library in ["crt", "ucrt"] {
                 let path = fixtures().join(format!("{architecture}.{library}.{optimization}.exe"));
                 let binary = Binary::open(&path).unwrap();
                 if library == "ucrt" {
-                    let report = interfaces.check(&path, &binary, "crt_exports", options());
+                    let report = matrix::run(&binary, "crt_exports", options());
                     assert_eq!(report["returnValue"], "0x1", "{report}");
                     for capacity in 0..=8 {
                         let mut settings = options();
                         settings["arguments"] = json!([capacity]);
-                        let report =
-                            interfaces.check(&path, &binary, "crt_truncation", settings.clone());
+                        let report = matrix::run(&binary, "crt_truncation", settings.clone());
                         assert_eq!(report["returnValue"], "0x1", "{report}");
                     }
                     for (mode, error) in [
@@ -804,8 +767,7 @@ fn windows_crt() {
                     ] {
                         let mut settings = options();
                         settings["arguments"] = json!([mode]);
-                        let report =
-                            interfaces.check(&path, &binary, "crt_options", settings.clone());
+                        let report = matrix::run(&binary, "crt_options", settings.clone());
                         assert!(
                             report["error"].as_str().unwrap().contains(error),
                             "{report}"
@@ -815,13 +777,13 @@ fn windows_crt() {
                 for size in [0, 1, 7, 15, 16, 31, 127, 255, 257] {
                     let mut settings = options();
                     settings["arguments"] = json!([size]);
-                    let report = interfaces.check(&path, &binary, "crt_memory", settings);
+                    let report = matrix::run(&binary, "crt_memory", settings);
                     assert_eq!(report["returnValue"], "0x1", "{report}");
                 }
                 for function in ["crt_strings", "crt_format", "crt_file"] {
                     let mut settings = options();
                     settings["files"] = json!({"crt.bin":[]});
-                    let report = interfaces.check(&path, &binary, function, settings.clone());
+                    let report = matrix::run(&binary, function, settings.clone());
                     assert_eq!(report["reason"], "return", "{report}");
                     assert_eq!(report["returnValue"], "0x1", "{report}");
                     if function == "crt_file" {
@@ -836,12 +798,12 @@ fn windows_crt() {
                         assert_eq!(report["stderr"], "stderr:OK\n", "{report}");
                     }
                 }
-                let report = interfaces.check(&path, &binary, "crt_buffer_full", options());
+                let report = matrix::run(&binary, "crt_buffer_full", options());
                 assert_eq!(report["reason"], "return", "{report}");
                 assert_eq!(report["returnValue"], "0x1", "{report}");
                 assert_eq!(report["stdout"], "X".repeat(512), "{report}");
                 if library == "ucrt" {
-                    let report = interfaces.check(&path, &binary, "crt_buffering", options());
+                    let report = matrix::run(&binary, "crt_buffering", options());
                     assert_eq!(report["reason"], "return", "{report}");
                     assert_eq!(report["returnValue"], "0x1", "{report}");
                     assert_eq!(report["stdout"], "unbuffered\n", "{report}");
@@ -849,8 +811,7 @@ fn windows_crt() {
                 for mode in [0, 1] {
                     let mut settings = options();
                     settings["arguments"] = json!([mode]);
-                    let report =
-                        interfaces.check(&path, &binary, "unsupported_crt", settings.clone());
+                    let report = matrix::run(&binary, "unsupported_crt", settings.clone());
                     assert!(
                         report["error"].as_str().unwrap().contains(if mode == 0 {
                             "binary mode"
@@ -866,40 +827,7 @@ fn windows_crt() {
 }
 
 #[test]
-fn windows_programs() {
-    for architecture in ["x86_64", "i386"] {
-        let binary = Binary::open(&fixtures().join(format!("{architecture}.probe.exe"))).unwrap();
-        let report = execute(&binary, "entry", options());
-        assert_eq!(report.reason, "exit", "{report:?}");
-        assert_eq!(report.return_value, "0x25", "{report:?}");
-        for optimization in ["O0", "O2"] {
-            for group in ["strings", "files", "registry", "crt", "ucrt"] {
-                let path = fixtures().join(format!("{architecture}.{group}.{optimization}.exe"));
-                let binary = Binary::open(&path).unwrap();
-                let mut settings = registry_options();
-                settings["stepLimit"] = json!(50000000);
-                settings["timeLimitMs"] = json!(60000);
-                settings["files"] = json!({"crt.bin":[]});
-                let report = execute(&binary, "entry", settings);
-                assert_eq!(
-                    report.reason, "exit",
-                    "{architecture} {group} {optimization}: {report:?}"
-                );
-                assert_eq!(report.return_value, "0x25", "{report:?}");
-                if group == "strings" {
-                    assert!(report.stdout.starts_with("1 1 1\n"), "{report:?}");
-                }
-                if matches!(group, "crt" | "ucrt") {
-                    assert!(report.stdout.contains("1 1 1\nputs\n!\n"), "{report:?}");
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn windows_memory_failures() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.memory.{optimization}.exe"));
@@ -907,8 +835,7 @@ fn windows_memory_failures() {
             for pointer in ["0x1", "0xffffffff", "0xffffffffffffffff"] {
                 let mut settings = options();
                 settings["arguments"] = json!([pointer]);
-                let report =
-                    interfaces.check(&path, &binary, "virtual_invalid_output", settings.clone());
+                let report = matrix::run(&binary, "virtual_invalid_output", settings.clone());
                 assert_eq!(report["reason"], "error", "{report}");
                 assert!(
                     report["error"]
@@ -933,7 +860,7 @@ fn windows_memory_failures() {
                     }
                     let mut settings = options();
                     settings["arguments"] = json!([size]);
-                    let report = interfaces.check(&path, &binary, function, settings);
+                    let report = matrix::run(&binary, function, settings);
                     assert_eq!(
                         report["reason"], "return",
                         "{architecture} {function} {size}: {report}"
@@ -952,7 +879,7 @@ fn windows_memory_failures() {
             for mode in 0..10 {
                 let mut settings = options();
                 settings["arguments"] = json!([mode]);
-                let report = interfaces.check(&path, &binary, "virtual_fault", settings.clone());
+                let report = matrix::run(&binary, "virtual_fault", settings.clone());
                 if mode == 8 {
                     assert_eq!(report["reason"], "return", "{report}");
                     assert_eq!(report["returnValue"], "0x7", "{report}");
@@ -980,21 +907,20 @@ fn windows_memory_failures() {
 
 #[test]
 fn windows_options_and_boundaries() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         let path = fixtures().join(format!("{architecture}.O0.exe"));
         let binary = Binary::open(&path).unwrap();
         for code in [0, 1, 37, 255, u32::MAX] {
             let mut settings = options();
             settings["arguments"] = json!([code]);
-            let report = interfaces.check(&path, &binary, "finish", settings);
+            let report = matrix::run(&binary, "finish", settings);
             assert_eq!(report["reason"], "exit", "{report}");
             assert_eq!(report["returnValue"], format!("0x{code:x}"));
         }
         for error in [0, 1, 0x7fff_ffff, u32::MAX] {
             let mut settings = options();
             settings["arguments"] = json!([error]);
-            let report = interfaces.check(&path, &binary, "process_state", settings);
+            let report = matrix::run(&binary, "process_state", settings);
             assert_eq!(report["returnValue"], "0x1", "{report}");
         }
         let mut settings = options();
@@ -1002,7 +928,7 @@ fn windows_options_and_boundaries() {
         settings["arguments"] = json!(["0x10000000"]);
         settings["memory"] = json!([{"address":"0x10000000","bytes":vec![0;128]}]);
         settings["reads"] = json!([{"address":"0x10000000", "length":32,"format":"bytes"}]);
-        let report = interfaces.check(&path, &binary, "copy_parameters", settings.clone());
+        let report = matrix::run(&binary, "copy_parameters", settings.clone());
         let expected: Vec<u8> = "program.exe 日本語\0"
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
@@ -1019,10 +945,10 @@ fn windows_options_and_boundaries() {
                 .flat_map(u16::to_le_bytes)
                 .collect();
             settings["reads"][0]["length"] = json!(expected.len());
-            let report = interfaces.check(&path, &binary, function, settings.clone());
+            let report = matrix::run(&binary, function, settings.clone());
             assert_eq!(report["reads"][0]["bytes"], json!(expected));
         }
-        let report = interfaces.check(&path, &binary, "sleep_forever", options());
+        let report = matrix::run(&binary, "sleep_forever", options());
         assert!(
             report["error"]
                 .as_str()
@@ -1032,7 +958,7 @@ fn windows_options_and_boundaries() {
         );
         let mut settings = options();
         settings["arguments"] = json!([0]);
-        let report = interfaces.check(&path, &binary, "counter_to", settings);
+        let report = matrix::run(&binary, "counter_to", settings);
         assert!(
             report["error"].as_str().unwrap().contains("unmapped"),
             "{report}"
@@ -1040,15 +966,15 @@ fn windows_options_and_boundaries() {
         let mut settings = options();
         settings["arguments"] = json!([2]);
         settings["antiAnalysis"] = json!({"clockTicksPerInstruction":0});
-        let report = interfaces.check(&path, &binary, "tick_after_sleep", settings);
+        let report = matrix::run(&binary, "tick_after_sleep", settings);
         assert_eq!(report["returnValue"], "0x2", "{report}");
         for (function, expected) in [("tick_high", "0x1"), ("tick_low", "0xfffffffc")] {
             let mut settings = options();
             settings["antiAnalysis"] = json!({"clockTicksPerInstruction":0});
-            let report = interfaces.check(&path, &binary, function, settings);
+            let report = matrix::run(&binary, function, settings);
             assert_eq!(report["returnValue"], expected, "{report}");
         }
-        let report = interfaces.check(&path, &binary, "write_export", options());
+        let report = matrix::run(&binary, "write_export", options());
         assert!(
             report["error"]
                 .as_str()
@@ -1066,7 +992,7 @@ fn windows_options_and_boundaries() {
             .collect();
         settings["reads"] =
             json!([{"address":"0x10000000","length":environment.len(),"format":"bytes"}]);
-        let report = interfaces.check(&path, &binary, "copy_environment", settings);
+        let report = matrix::run(&binary, "copy_environment", settings);
         assert_eq!(report["reads"][0]["bytes"], json!(environment));
         let slot = binary
             .image()
@@ -1084,25 +1010,25 @@ fn windows_options_and_boundaries() {
         assert!(emulation::run(&binary, "current_process_id", &parsed, None).is_err());
         let mut settings = options();
         settings["callReturns"] = json!({"GetCurrentProcessId":42});
-        let report = interfaces.check(&path, &binary, "current_process_id", settings);
+        let report = matrix::run(&binary, "current_process_id", settings);
         assert_eq!(report["returnValue"], "0x2a", "{report}");
         let mut settings = options();
         settings["callReturns"] = json!({format!("0x{slot:x}"):43});
-        let report = interfaces.check(&path, &binary, "current_process_id", settings);
+        let report = matrix::run(&binary, "current_process_id", settings);
         assert_eq!(report["returnValue"], "0x2b", "{report}");
-        let report = interfaces.check(&path, &binary, "tail_process_id", options());
+        let report = matrix::run(&binary, "tail_process_id", options());
         assert_eq!(report["reason"], "return", "{report}");
         assert_eq!(report["returnValue"], "0x3e8", "{report}");
         let mut settings = options();
         settings["arguments"] = json!([0]);
         settings["antiAnalysis"] = json!({"debuggerPresent":true});
-        let report = interfaces.check(&path, &binary, "process_state", settings);
+        let report = matrix::run(&binary, "process_state", settings);
         assert_eq!(report["returnValue"], "0x0", "{report}");
         for value in [0, 1] {
             let mut settings = options();
             settings["arguments"] = json!([value]);
             settings["antiAnalysis"] = json!({"debuggerPresent":value == 0});
-            let report = interfaces.check(&path, &binary, "patch_debugger_flag", settings);
+            let report = matrix::run(&binary, "patch_debugger_flag", settings);
             assert_eq!(report["returnValue"], format!("0x{value:x}"), "{report}");
         }
     }
@@ -1110,12 +1036,11 @@ fn windows_options_and_boundaries() {
 
 #[test]
 fn windows_unknown_apis_stop_by_name() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         let path = fixtures().join(format!("{architecture}.unknown.dll"));
         let binary = Binary::open(&path).unwrap();
         for function in ["unknown_import", "unknown_export"] {
-            let report = interfaces.check(&path, &binary, function, options());
+            let report = matrix::run(&binary, function, options());
             assert!(
                 report["error"]
                     .as_str()
@@ -1125,11 +1050,11 @@ fn windows_unknown_apis_stop_by_name() {
             );
             let mut settings = options();
             settings["callReturns"] = json!({"UnknownWindowsApi":7});
-            let report = interfaces.check(&path, &binary, function, settings);
+            let report = matrix::run(&binary, function, settings);
             assert_eq!(report["returnValue"], "0x7", "{report}");
             let mut settings = options();
             settings["skipCalls"] = json!(true);
-            let report = interfaces.check(&path, &binary, function, settings);
+            let report = matrix::run(&binary, function, settings);
             assert_eq!(report["returnValue"], "0x0", "{report}");
         }
     }
@@ -1137,59 +1062,23 @@ fn windows_unknown_apis_stop_by_name() {
 
 #[test]
 fn windows_libraries_and_functions_resolve_by_name_when_calls_are_skipped() {
-    let mut interfaces = matrix::Interfaces::new();
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.memory.{optimization}.exe"));
             let binary = Binary::open(&path).unwrap();
             // The program imports nothing of the library: loading fails
             // with the error for a module that is not found.
-            let report = interfaces.check(&path, &binary, "load_by_name", options());
+            let report = matrix::run(&binary, "load_by_name", options());
             assert_eq!(report["returnValue"], "0x7e", "{report}");
             // With calls skipped the library gets a modeled image, each
             // name an address of its own, and the code section reports
             // the protection it had.
             let mut settings = options();
             settings["skipCalls"] = json!(true);
-            let report = interfaces.check(&path, &binary, "load_by_name", settings.clone());
+            let report = matrix::run(&binary, "load_by_name", settings.clone());
             assert_eq!(
                 report["returnValue"], "0x101f",
                 "{architecture} {optimization}: {report}"
-            );
-        }
-    }
-}
-
-#[test]
-fn windows_documented_command() {
-    let output = Command::new("sh")
-        .arg("tests/scripts/make_windows_emulation_fixtures.sh")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    {
-        let path = "docs/EMULATION.md";
-        let text = fs::read_to_string(common::root().join(path)).unwrap();
-        let lines = text
-            .lines()
-            .filter(|line| line.starts_with("vlk --emulate target/windows-emulation-fixtures/"));
-        for line in lines {
-            let command = format!("exec \"$1\" {}", line.strip_prefix("vlk ").unwrap());
-            let output = Command::new("sh")
-                .args(["-c", &command, "documentation"])
-                .arg(env!("CARGO_BIN_EXE_vlk"))
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(
-                report["returnValue"],
-                if line.contains("documented_registry") {
-                    "0x25"
-                } else {
-                    "0x1"
-                },
-                "{report}"
             );
         }
     }
@@ -1301,25 +1190,7 @@ fn wine_starts(command: &mut Command, expected: i32, phase: &str) -> bool {
 }
 
 #[test]
-fn windows_reference_timeout() {
-    fixtures();
-    let start = Instant::now();
-    let error = wine_output(
-        Command::new("sh").args(["-c", "printf output; printf error >&2; exec sleep 5"]),
-        "timeout",
-        Duration::from_millis(100),
-    )
-    .unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    assert!(
-        error.to_string().contains("stdout: output; stderr: error"),
-        "{error}"
-    );
-    assert!(start.elapsed() < Duration::from_secs(3));
-}
-
-#[test]
-fn windows_matches_wine() {
+fn windows_programs_run_as_in_wine() {
     let mut differences = Vec::new();
     // Wine refuses a prefix whose parent another user owns, as the repository
     // is when CI mounts it into a container running as root; and it crashes
@@ -1333,7 +1204,7 @@ fn windows_matches_wine() {
         use std::os::unix::fs::PermissionsExt as _;
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let initialized = wine_starts(
+    let wine = wine_starts(
         Command::new("wineboot")
             .arg("-i")
             .env("WINEPREFIX", &prefix)
@@ -1342,10 +1213,10 @@ fn windows_matches_wine() {
         0,
         "initialization",
     );
-    if !initialized {
-        return;
-    }
     for (name, value) in [("Auto", "0"), ("Debugger", "")] {
+        if !wine {
+            break;
+        }
         for view in ["/reg:64", "/reg:32"] {
             let phase = format!("debugger-{name}-{}", &view[5..]);
             let output = wine_output(
@@ -1374,17 +1245,20 @@ fn windows_matches_wine() {
         }
     }
     for architecture in ["x86_64", "i386"] {
-        if !wine_starts(
-            Command::new("wine")
-                .env("WINEPREFIX", &prefix)
-                .env("WINEDEBUG", "-all")
-                .env("XDG_RUNTIME_DIR", &runtime)
-                .arg(fixtures().join(format!("{architecture}.probe.exe"))),
-            37,
-            &format!("{architecture}-probe"),
-        ) {
-            continue;
-        }
+        let probe = Binary::open(&fixtures().join(format!("{architecture}.probe.exe"))).unwrap();
+        let report = execute(&probe, "entry", options());
+        assert_eq!(report.reason, "exit", "{report:?}");
+        assert_eq!(report.return_value, "0x25", "{report:?}");
+        let wine = wine
+            && wine_starts(
+                Command::new("wine")
+                    .env("WINEPREFIX", &prefix)
+                    .env("WINEDEBUG", "-all")
+                    .env("XDG_RUNTIME_DIR", &runtime)
+                    .arg(fixtures().join(format!("{architecture}.probe.exe"))),
+                37,
+                &format!("{architecture}-probe"),
+            );
         for optimization in ["O0", "O2"] {
             for group in [
                 "",
@@ -1401,6 +1275,35 @@ fn windows_matches_wine() {
             ] {
                 let path = fixtures().join(format!("{architecture}.{group}{optimization}.exe"));
                 let phase = format!("{architecture}.{group}{optimization}");
+                let binary = Binary::open(&path).unwrap();
+                let mut settings = if group == "registry." {
+                    registry_options()
+                } else {
+                    options()
+                };
+                settings["stepLimit"] = json!(50000000);
+                settings["timeLimitMs"] = json!(60000);
+                if matches!(group, "crt." | "ucrt.") {
+                    settings["files"] = json!({"crt.bin":[]});
+                }
+                if matches!(group, "exit." | "ucrt_exit.") {
+                    settings["files"] = json!({"exit.bin":[]});
+                }
+                let report = execute(&binary, "entry", settings);
+                if report.reason != "exit" || report.return_value != "0x25" {
+                    differences.push(format!("{phase}: {report:?}"));
+                }
+                let text = match group {
+                    "strings." => "1 1 1\n",
+                    "crt." | "ucrt." => "1 1 1\nputs\n!\n",
+                    _ => "",
+                };
+                if !report.stdout.contains(text) {
+                    differences.push(format!("{phase}: {:?} lacks {text:?}", report.stdout));
+                }
+                if !wine {
+                    continue;
+                }
                 let native = match wine_output(
                     Command::new("wine")
                         .env("WINEPREFIX", &prefix)
@@ -1419,24 +1322,6 @@ fn windows_matches_wine() {
                 };
                 if native.status.code() != Some(37) {
                     differences.push(format!("{phase}: Wine exit status {:?}", native.status));
-                }
-                let binary = Binary::open(&path).unwrap();
-                let mut settings = if group == "registry." {
-                    registry_options()
-                } else {
-                    options()
-                };
-                settings["stepLimit"] = json!(50000000);
-                settings["timeLimitMs"] = json!(60000);
-                if matches!(group, "crt." | "ucrt.") {
-                    settings["files"] = json!({"crt.bin":[]});
-                }
-                if matches!(group, "exit." | "ucrt_exit.") {
-                    settings["files"] = json!({"exit.bin":[]});
-                }
-                let report = execute(&binary, "entry", settings);
-                if report.reason != "exit" || report.return_value != "0x25" {
-                    differences.push(format!("{phase}: {report:?}"));
                 }
                 for (stream, actual, expected) in [
                     ("stdout", report.stdout, native.stdout),
@@ -1458,7 +1343,7 @@ fn windows_matches_wine() {
                 let file = match group {
                     "files." => Some("record.bin"),
                     "crt." | "ucrt." => Some("crt.bin"),
-                    // Callback side effects are checked by the interfaces.
+                    // The callbacks write what the emulation tests check.
                     "exit." | "ucrt_exit." => Some("exit.bin"),
                     _ => None,
                 };

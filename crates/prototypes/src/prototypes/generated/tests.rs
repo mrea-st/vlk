@@ -1,65 +1,50 @@
 use super::*;
 
 #[test]
-fn unknown_generic_prototypes_leave_linux_library_unloaded() {
-    if std::env::var_os("VLK_GENERIC_LOOKUP_CHILD").is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "prototypes::generated::tests::unknown_generic_prototypes_leave_linux_library_unloaded",
-            ])
-            .env("VLK_GENERIC_LOOKUP_CHILD", "1")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        return;
-    }
-    assert!(LINUX.get().is_none());
-    assert!(crate::prototypes::of("unknown_function", false).is_none());
-    assert!(LINUX.get().is_none());
+fn targets_without_declarations_of_their_own_take_those_of_linux() {
     let prototype = crate::prototypes::of("memcpy", false).unwrap();
     assert_eq!(prototype.parameter_names, ["__dest", "__src", "__n"]);
-    assert!(LINUX.get().is_some());
+    assert!(crate::prototypes::of("unknown_function", false).is_none());
 }
 
 #[test]
 fn target_library_entries_parse_only_when_looked_up() {
-    let libraries = targets(include_str!("../linux.json"));
-    let library = &libraries["x86_64-linux-gnu"].library;
+    let dataset = Dataset::parse(include_str!("../linux.json"));
+    let library = &dataset.targets["x86_64-linux-gnu"];
     assert!(
         library
             .functions
             .values()
-            .all(|function| function.prototype.get().is_none())
+            .all(|function| function.value.get().is_none())
     );
     assert!(
         library
             .records
             .values()
-            .all(|record| record.record.get().is_none())
+            .all(|record| record.value.get().is_none())
     );
 
     let prototype = library.prototype("memcpy").unwrap();
     assert_eq!(prototype.parameter_names, ["__dest", "__src", "__n"]);
     for (name, function) in &library.functions {
         if *name != "memcpy" {
-            assert!(function.prototype.get().is_none());
+            assert!(function.value.get().is_none());
         }
     }
     assert!(
         library
             .records
             .values()
-            .all(|record| record.record.get().is_none())
+            .all(|record| record.value.get().is_none())
     );
 
     let (name, record) = library.records.iter().next().unwrap();
     let name = *name;
     assert!(library.record(name).is_some());
-    assert!(record.record.get().is_some());
+    assert!(record.value.get().is_some());
     for (record_name, record) in &library.records {
         if *record_name != name {
-            assert!(record.record.get().is_none());
+            assert!(record.value.get().is_none());
         }
     }
 }
@@ -91,8 +76,8 @@ fn unqualified_windows_names_leave_type_library_unloaded() {
     for isa in [Isa::I386, Isa::X86_64] {
         let mut program =
             vlk_program::program::Program::new(Image::from_code(isa, 0x1000, vec![0xc3]));
-        program.image.format = Format::Pe;
-        program.image.functions.insert(
+        program.image_mut().format = Format::Pe;
+        program.image_mut().functions.insert(
             0x1000,
             Function {
                 addr: 0x1000,
@@ -112,7 +97,7 @@ fn unqualified_windows_names_leave_type_library_unloaded() {
 
 #[test]
 fn guid_matches_require_complete_read_only_windows_data() {
-    let datasets = targets(include_str!("../windows.json"));
+    let datasets = Dataset::parse(include_str!("../windows.json")).targets;
     assert!(datasets["i686-w64-mingw32"].guids.len() >= 600);
     assert_eq!(
         datasets["i686-w64-mingw32"].guids,
@@ -167,10 +152,10 @@ fn guid_matches_require_complete_read_only_windows_data() {
 fn rendered_windows_function_pointer_declarations_compile_for_both_targets() {
     use std::process::Command;
 
-    for (target, data) in targets(include_str!("../windows.json")) {
+    for (target, data) in Dataset::parse(include_str!("../windows.json")).targets {
         let mut pending = Vec::new();
         let mut declarations = Vec::new();
-        for record in data.library.records.values() {
+        for record in data.records.values().map(Lazy::get) {
             for field in &record.fields {
                 let ty = super::super::parse_type(field.ty);
                 if !field.ty.contains("(*") {
@@ -226,10 +211,13 @@ fn i386_stdcall_import_cleanup_preserves_following_arguments() {
     ];
     let size = code.len() as u64;
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::I386, 0x1000, code));
-    program.image.format = Format::Pe;
-    program.image.imports.insert(0x2000, "GetFileType".into());
+    program.image_mut().format = Format::Pe;
     program
-        .image
+        .image_mut()
+        .imports
+        .insert(0x2000, "GetFileType".into());
+    program
+        .image_mut()
         .qualified_imports
         .insert(0x2000, "kernel32.dll!GetFileType".into());
     let function = vlk_loader::loader::Function {
@@ -242,7 +230,7 @@ fn i386_stdcall_import_cleanup_preserves_following_arguments() {
         sources: Vec::new(),
     };
     program
-        .image
+        .image_mut()
         .functions
         .insert(function.addr, function.clone());
     let analysis = vlk_analysis::analysis::analyze(&program, &function, None).unwrap();
@@ -380,16 +368,15 @@ fn windows_crt_dll_names_and_forwarders_preserve_signatures() {
     assert_eq!(for_image("wcscpy_s", &image).unwrap().fixed(), 3);
     assert!(for_image("msvcrt.dll!printf", &image).is_none());
     assert!(super::super::for_image("printf", &image).unwrap().variadic);
-    let windows = WINDOWS.get().unwrap();
-    let x86 = &windows["i686-w64-mingw32"];
+    let x86 = &windows().targets["i686-w64-mingw32"];
     let name = windows_import_name(x86, "msvcrt.dll!wcscpy_s").unwrap();
-    let copy = &x86.library.functions[name];
+    let copy = x86.prototype(name).unwrap();
     assert_eq!(copy.params[1].integer(), Some((32, false)));
 }
 
 #[test]
 fn shared_library_records_require_matching_definitions_without_dependencies() {
-    library();
+    let records = LibraryRecords(Some(macos_library()));
     let mut definition = Definition {
         name: "struct iovec".into(),
         members: vec!["void *iov_base;".into(), "size_t iov_len;".into()],
@@ -397,21 +384,40 @@ fn shared_library_records_require_matching_definitions_without_dependencies() {
         contains: Vec::new(),
         size: 16,
         alignment: Some(8),
-        compatible_profiles: vec![AbiProfile::SysV, AbiProfile::Aapcs64],
+        compatible_with: vec![Convention::SysV, Convention::Aapcs64],
     };
-    assert!(is_library_record(&definition));
+    assert!(records.declares(&definition));
     definition.contains.push("struct custom".into());
-    assert!(!is_library_record(&definition));
+    assert!(!records.declares(&definition));
     definition.contains.clear();
     definition.members[0] = "struct custom iov_base;".into();
-    assert!(!is_library_record(&definition));
+    assert!(!records.declares(&definition));
+}
+
+#[test]
+fn only_the_library_of_the_image_declares_a_record() {
+    let definition = Definition {
+        name: "struct iovec".into(),
+        members: vec!["void *iov_base;".into(), "size_t iov_len;".into()],
+        fields: vec!["iov_base".into(), "iov_len".into()],
+        contains: Vec::new(),
+        size: 16,
+        alignment: Some(8),
+        compatible_with: vec![Convention::SysV],
+    };
+    assert!(LibraryRecords(Some(macos_library())).declares(&definition));
+    let mut image = Image::from_code(Isa::X86_64, 0x1000, vec![0xc3]);
+    image.format = Format::Pe;
+    assert!(!LibraryRecords::of(&image).declares(&definition));
+    assert!(!LibraryRecords::default().declares(&definition));
 }
 
 #[test]
 fn generated_signatures_have_supported_scalar_abi_types() {
-    assert!(library().functions.len() > 800);
-    for (name, prototype) in &library().functions {
-        let text: &'static str = serde_json::from_str(prototype.text.get()).unwrap();
+    assert!(macos_library().functions.len() > 800);
+    for (name, entry) in &macos_library().functions {
+        let prototype = macos_library().prototype(name).unwrap();
+        let text: &'static str = parsed(entry.text);
         assert_eq!(super::super::parse(text).0, *name);
         assert!(prototype.fixed() <= 6 && prototype.floats() <= 8, "{name}");
         assert!(
@@ -449,12 +455,13 @@ fn all_target_declarations_use_supported_scalar_types_and_fitted_fields() {
         include_str!("../windows.json"),
         include_str!("../linux.json"),
     ] {
-        let targets = targets(text);
+        let targets = Dataset::parse(text).targets;
         assert_eq!(targets.len(), 2);
         for (target, data) in targets {
-            assert!(!data.library.functions.is_empty(), "{target}");
-            for (name, prototype) in &data.library.functions {
-                let text: &'static str = serde_json::from_str(prototype.text.get()).unwrap();
+            assert!(!data.functions.is_empty(), "{target}");
+            for (name, entry) in &data.functions {
+                let prototype = data.prototype(name).unwrap();
+                let text: &'static str = parsed(entry.text);
                 assert_eq!(super::super::parse(text).0, *name, "{target}: {name}");
                 for ty in prototype.params.iter().chain([&prototype.ret]) {
                     assert!(
@@ -465,7 +472,8 @@ fn all_target_declarations_use_supported_scalar_types_and_fitted_fields() {
                     );
                 }
             }
-            for (name, record) in &data.library.records {
+            for (name, record) in &data.records {
+                let record = record.get();
                 assert!(record.align.is_power_of_two(), "{target}: {name}");
                 assert!(record.size.is_multiple_of(record.align), "{target}: {name}");
                 let mut end = 0;
@@ -481,9 +489,11 @@ fn all_target_declarations_use_supported_scalar_types_and_fitted_fields() {
 
 #[test]
 fn generated_fields_fit_the_record_without_overlap() {
-    assert!(library().records["struct sigaction"].opaque);
+    assert!(macos_library().record("struct sigaction").unwrap().opaque);
     assert!(
-        library().records["struct iovec"]
+        macos_library()
+            .record("struct iovec")
+            .unwrap()
             .fields
             .iter()
             .any(|field| field.offset == 8
@@ -491,7 +501,8 @@ fn generated_fields_fit_the_record_without_overlap() {
                 && field.ty == "size_t"
                 && field.width == 8)
     );
-    for (name, record) in &library().records {
+    for (name, record) in &macos_library().records {
+        let record = record.get();
         assert!(record.align.is_power_of_two());
         assert!(record.size.is_multiple_of(record.align));
         let mut end = 0;
@@ -527,8 +538,8 @@ fn macos_declarations_do_not_supply_other_platforms() {
 
 #[test]
 fn functions_the_headers_declare_have_their_prototypes() {
-    let libraries = targets(include_str!("../linux.json"));
-    let library = &libraries["x86_64-linux-gnu"].library;
+    let dataset = Dataset::parse(include_str!("../linux.json"));
+    let library = &dataset.targets["x86_64-linux-gnu"];
     let execle = library.prototype("execle").unwrap();
     assert!(execle.variadic);
     assert_eq!(execle.params.len(), 2);
@@ -596,10 +607,11 @@ fn the_linux_data_is_made_from_the_headers_the_macos_data_is() {
 #[test]
 fn generated_declarations_know_the_formats_the_table_knows() {
     for (name, listed) in super::super::table(super::super::LIBRARY) {
-        let macos = super::library().prototype(name);
+        let macos = super::macos_library().prototype(name);
         let linux = super::linux()
+            .targets
             .values()
-            .filter_map(|target| target.library.prototype(name));
+            .filter_map(|target| target.prototype(name));
         for generated in macos.into_iter().chain(linux) {
             assert_eq!(generated.format, listed.format, "{name}");
         }

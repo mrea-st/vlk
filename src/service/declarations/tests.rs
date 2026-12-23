@@ -25,20 +25,14 @@ fn analysis(isa: Isa, address: u64, name: &str, statements: Vec<Stmt>) -> Analys
 
 fn call(isa: Isa, target: u64, args: Vec<Expr>) -> Stmt {
     let convention = crate::types::Convention::of(isa, crate::target::Format::Elf, false);
-    Stmt::Call {
-        kind: CallKind::Invoke,
-        target: Some(target),
-        through: None,
-        convention,
-        args: Some(args),
-        floats_named: false,
-        outputs: crate::ir::fallback_call_outputs(convention, isa, None),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(args),
+            outputs: crate::ir::fallback_call_outputs(convention, isa, None),
+            ..Call::new(CallKind::Invoke, convention)
+        }),
     }
 }
 
@@ -122,20 +116,14 @@ fn unused_parameters_merge_every_caller_and_compile() {
             isa,
             0x1000,
             "ignored",
-            vec![Stmt::Ret {
-                value: Expr::Const(37),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Const(37))],
         )];
         for count in 0..=8 {
             functions.push(analysis(
                 isa,
                 0x3000 + count,
                 &format!("ignored_{count}"),
-                vec![Stmt::Ret {
-                    value: Expr::Const(37),
-                    at: None,
-                }],
+                vec![Stmt::ret(Expr::Const(37))],
             ));
             functions.push(analysis(
                 isa,
@@ -143,10 +131,7 @@ fn unused_parameters_merge_every_caller_and_compile() {
                 &format!("invoke_{count}"),
                 vec![
                     call(isa, 0x3000 + count, (0..count).map(Expr::Const).collect()),
-                    Stmt::Ret {
-                        value: Expr::reg(crate::arch::RETURN, 64),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
                 ],
             ));
             functions.push(analysis(
@@ -155,10 +140,7 @@ fn unused_parameters_merge_every_caller_and_compile() {
                 &format!("caller_{count}"),
                 vec![
                     call(isa, 0x1000, (0..count).map(Expr::Const).collect()),
-                    Stmt::Ret {
-                        value: Expr::reg(crate::arch::RETURN, 64),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
                 ],
             ));
         }
@@ -223,15 +205,7 @@ fn unused_scalar_types_merge_without_changing_body_types() {
         );
     }
     let isa = Isa::X86_64;
-    let mut typed = analysis(
-        isa,
-        0x1000,
-        "typed",
-        vec![Stmt::Ret {
-            value: Expr::reg(7, 64),
-            at: None,
-        }],
-    );
+    let mut typed = analysis(isa, 0x1000, "typed", vec![Stmt::ret(Expr::reg(7, 64))]);
     typed.ir.params.push(Param {
         index: 7,
         name: "value".into(),
@@ -262,10 +236,7 @@ fn conflicting_unused_pointer_and_integer_arguments_compile_without_casts() {
             isa,
             0x1000,
             "ignored",
-            vec![Stmt::Ret {
-                value: Expr::Const(37),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Const(37))],
         )];
         for (position, ty) in [
             CType::U64,
@@ -280,10 +251,7 @@ fn conflicting_unused_pointer_and_integer_arguments_compile_without_casts() {
                 &format!("caller_{position}"),
                 vec![
                     call(isa, 0x1000, vec![Expr::reg(7, 64)]),
-                    Stmt::Ret {
-                        value: Expr::Const(37),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::Const(37)),
                 ],
             );
             caller.ir.params.push(Param {
@@ -332,10 +300,7 @@ fn library_prelude_uses_the_prototype_despite_inferred_return_width() {
             "call_abs",
             vec![
                 call(isa, 0x1000, vec![Expr::Const((-19i64) as u64)]),
-                Stmt::Ret {
-                    value: Expr::reg(0, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(0, 64)),
             ],
         );
         let symbols = Symbols {
@@ -358,7 +323,7 @@ fn library_prelude_uses_the_prototype_despite_inferred_return_width() {
 fn unused_function_addresses_compile_without_integer_casts() {
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let mut program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
-        program.image.functions.insert(
+        program.image_mut().functions.insert(
             0x5000,
             crate::loader::Function {
                 addr: 0x5000,
@@ -371,36 +336,17 @@ fn unused_function_addresses_compile_without_integer_casts() {
             },
         );
         let mut functions = vec![
-            analysis(
-                isa,
-                0x1000,
-                "ignored",
-                vec![Stmt::Ret {
-                    value: Expr::Const(37),
-                    at: None,
-                }],
-            ),
+            analysis(isa, 0x1000, "ignored", vec![Stmt::ret(Expr::Const(37))]),
             analysis(
                 isa,
                 0x2000,
                 "invoke_callback",
                 vec![
                     call(isa, 0x1000, vec![Expr::Const(0x5000)]),
-                    Stmt::Ret {
-                        value: Expr::Const(37),
-                        at: None,
-                    },
+                    Stmt::ret(Expr::Const(37)),
                 ],
             ),
-            analysis(
-                isa,
-                0x5000,
-                "callback",
-                vec![Stmt::Ret {
-                    value: Expr::Const(9),
-                    at: None,
-                }],
-            ),
+            analysis(isa, 0x5000, "callback", vec![Stmt::ret(Expr::Const(9))]),
         ];
         recover(&program, &mut functions);
         let symbols = Symbols {
@@ -441,7 +387,7 @@ fn unused_function_addresses_compile_without_integer_casts() {
 fn address_operands_request_the_function_and_its_callers() {
     let isa = Isa::X86_64;
     let mut program = crate::program::Program::new(Image::from_code(isa, 0x1000, vec![0xc3]));
-    program.image.functions.insert(
+    program.image_mut().functions.insert(
         0x1000,
         crate::loader::Function {
             addr: 0x1000,
@@ -453,15 +399,7 @@ fn address_operands_request_the_function_and_its_callers() {
             sources: Vec::new(),
         },
     );
-    let root = analysis(
-        isa,
-        0x2000,
-        "address",
-        vec![Stmt::Ret {
-            value: Expr::Const(0x1000),
-            at: None,
-        }],
-    );
+    let root = analysis(isa, 0x2000, "address", vec![Stmt::ret(Expr::Const(0x1000))]);
     assert!(root.references.is_empty());
     assert!(dependencies(&program, &root).contains(&0x1000));
 }
@@ -530,7 +468,7 @@ fn callers_are_requested_only_when_they_are_few() {
 fn parameterized_function_addresses_do_not_request_body_analysis() {
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let mut program = crate::program::Program::new(Image::from_code(isa, 0x1000, Vec::new()));
-        program.image.functions.insert(
+        program.image_mut().functions.insert(
             0x1000,
             crate::loader::Function {
                 addr: 0x1000,
@@ -542,22 +480,14 @@ fn parameterized_function_addresses_do_not_request_body_analysis() {
                 sources: Vec::new(),
             },
         );
-        program.summaries.write().unwrap().insert(
+        program.facts().summaries.insert(
             0x1000,
-            crate::loader::Summary {
+            crate::program::Summary {
                 arity: Some(1),
                 ..Default::default()
             },
         );
-        let mut root = analysis(
-            isa,
-            0x2000,
-            "address",
-            vec![Stmt::Ret {
-                value: Expr::Const(0x1000),
-                at: None,
-            }],
-        );
+        let mut root = analysis(isa, 0x2000, "address", vec![Stmt::ret(Expr::Const(0x1000))]);
         assert!(!dependencies(&program, &root).contains(&0x1000));
         root.ir.blocks[0]
             .stmts
@@ -577,10 +507,7 @@ fn borrowed_call_parameters_print_like_owned_symbols() {
                 call(isa, 0x1000, vec![Expr::Const(7)]),
                 call(isa, 0x3000, vec![Expr::Const(9)]),
                 call(isa, 0x4000, vec![Expr::Const(11)]),
-                Stmt::Ret {
-                    value: Expr::Const(37),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(37)),
             ],
         );
         root.import_parameters.insert(0x3000, vec![CType::I32]);
@@ -623,17 +550,14 @@ fn borrowed_call_parameters_print_like_owned_symbols() {
 fn unknown_import_prototypes_preserve_promoted_values() {
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let mut program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
-        add_import(&mut program.image, "external_value");
+        add_import(program.image_mut(), "external_value");
         let mut functions = vec![analysis(
             isa,
             0x2000,
             "invoke_external",
             vec![
                 call(isa, 0x5000, vec![Expr::Const(7), Expr::Const(0x100000000)]),
-                Stmt::Ret {
-                    value: Expr::reg(crate::arch::RETURN, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
             ],
         )];
         recover(&program, &mut functions);
@@ -698,14 +622,13 @@ fn unknown_imports_reject_arguments_whose_conversion_is_uncertain() {
         Some(CType::I32)
     );
     function.ir.params[0].ty = CType::U64;
-    function.ir.blocks[0].stmts.push(Stmt::Assign {
-        dest: crate::ir::RegRef {
+    function.ir.blocks[0].stmts.push(Stmt::assign(
+        crate::ir::RegRef {
             index: 7,
             width: 64,
         },
-        value: Expr::Const(1),
-        at: None,
-    });
+        Expr::Const(1),
+    ));
     assert_eq!(
         import_argument_type(&image, &function, &Expr::reg(7, 64), None),
         None
@@ -724,7 +647,7 @@ fn unknown_imports_require_every_discovered_caller() {
         (0x1010, None),
         (0x1100, Some(crate::loader::NameSource::Plt)),
     ] {
-        program.image.functions.insert(
+        program.image_mut().functions.insert(
             addr,
             crate::loader::Function {
                 addr,
@@ -763,7 +686,7 @@ fn unknown_imports_require_every_discovered_caller() {
 #[test]
 fn sysv_unknown_imports_keep_the_unprototyped_call() {
     let mut program = crate::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
-    add_import(&mut program.image, "external_value");
+    add_import(program.image_mut(), "external_value");
     let mut functions = vec![analysis(
         Isa::X86_64,
         0x2000,
@@ -787,13 +710,10 @@ fn sysv_unknown_imports_supply_the_variadic_vector_count() {
         "call_count",
         vec![
             call(Isa::X86_64, 0x5000, vec![Expr::Const(7)]),
-            Stmt::Ret {
-                value: Expr::reg(crate::arch::RETURN, 64),
-                at: None,
-            },
+            Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
         ],
     )];
-    recover(&crate::program::Program::new(image), &mut functions);
+    recover(&crate::program::Program::new(program), &mut functions);
     let symbols = import_symbols("external_count", &functions[0]);
     let source = render::render(&functions[0].ir, &[], &symbols, &[]);
     let symbol = if cfg!(target_os = "macos") {
@@ -812,14 +732,14 @@ fn sysv_unknown_imports_supply_the_variadic_vector_count() {
 #[test]
 fn win64_unknown_imports_keep_the_promoted_argument() {
     let mut program = crate::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
-    program.image.format = crate::target::Format::Pe;
-    add_import(&mut program.image, "external_value");
+    program.image_mut().format = crate::target::Format::Pe;
+    add_import(program.image_mut(), "external_value");
     let mut call = call(Isa::X86_64, 0x5000, vec![Expr::Const(7)]);
-    if let Stmt::Call {
+    if let StmtKind::Call(Call {
         convention,
         outputs,
         ..
-    } = &mut call
+    }) = &mut call.kind
     {
         *convention = crate::types::Convention::Win64;
         *outputs = crate::ir::fallback_call_outputs(*convention, Isa::X86_64, None);
@@ -828,13 +748,7 @@ fn win64_unknown_imports_keep_the_promoted_argument() {
         Isa::X86_64,
         0x2000,
         "call_value",
-        vec![
-            call,
-            Stmt::Ret {
-                value: Expr::reg(crate::arch::RETURN, 64),
-                at: None,
-            },
-        ],
+        vec![call, Stmt::ret(Expr::reg(crate::arch::RETURN, 64))],
     );
     caller.ir.convention = crate::types::Convention::Win64;
     let mut functions = vec![caller];
@@ -856,7 +770,7 @@ fn win64_unknown_imports_keep_the_promoted_argument() {
 #[test]
 fn import_reads_a_parameter_before_the_call_clobbers_it() {
     let mut program = crate::program::Program::new(Image::from_code(Isa::AArch64, 0, Vec::new()));
-    add_import(&mut program.image, "external_value");
+    add_import(program.image_mut(), "external_value");
     let mut caller = analysis(
         Isa::AArch64,
         0x2000,
@@ -880,17 +794,14 @@ fn import_reads_a_parameter_before_the_call_clobbers_it() {
 fn unknown_import_string_literals_keep_their_pointer_value() {
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let mut program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
-        add_import(&mut program.image, "external_text");
+        add_import(program.image_mut(), "external_text");
         let mut caller = analysis(
             isa,
             0x2000,
             "call_text",
             vec![
                 call(isa, 0x5000, vec![Expr::Const(0x9000)]),
-                Stmt::Ret {
-                    value: Expr::reg(crate::arch::RETURN, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
             ],
         );
         caller.references.push(crate::analysis::refs::Reference {
@@ -919,17 +830,14 @@ fn unknown_import_string_literals_keep_their_pointer_value() {
 fn unknown_import_with_only_zero_argument_calls_has_a_void_parameter_list() {
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let mut program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
-        add_import(&mut program.image, "external_zero");
+        add_import(program.image_mut(), "external_zero");
         let mut functions = vec![analysis(
             isa,
             0x2000,
             "call_zero",
             vec![
                 call(isa, 0x5000, Vec::new()),
-                Stmt::Ret {
-                    value: Expr::reg(crate::arch::RETURN, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
             ],
         )];
         recover(&program, &mut functions);
@@ -955,17 +863,14 @@ fn unknown_import_bool_arguments_keep_their_promoted_values() {
             _ => unreachable!("fixture architecture"),
         };
         let mut program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
-        add_import(&mut program.image, "external_bool");
+        add_import(program.image_mut(), "external_bool");
         let mut caller = analysis(
             isa,
             0x2000,
             "call_bool",
             vec![
                 call(isa, 0x5000, vec![Expr::reg(index, 64)]),
-                Stmt::Ret {
-                    value: Expr::reg(crate::arch::RETURN, 64),
-                    at: None,
-                },
+                Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
             ],
         );
         caller.ir.params.push(Param {
@@ -992,26 +897,12 @@ fn agreed_empty_arguments_keep_an_unspecified_declaration() {
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
         let mut functions = vec![
-            analysis(
-                isa,
-                0x1000,
-                "empty",
-                vec![Stmt::Ret {
-                    value: Expr::Const(7),
-                    at: None,
-                }],
-            ),
+            analysis(isa, 0x1000, "empty", vec![Stmt::ret(Expr::Const(7))]),
             analysis(
                 isa,
                 0x2000,
                 "caller",
-                vec![
-                    call(isa, 0x1000, Vec::new()),
-                    Stmt::Ret {
-                        value: Expr::Const(0),
-                        at: None,
-                    },
-                ],
+                vec![call(isa, 0x1000, Vec::new()), Stmt::ret(Expr::Const(0))],
             ),
         ];
         recover(&program, &mut functions);
@@ -1037,26 +928,12 @@ fn an_empty_parameter_list_does_not_hide_an_observed_machine_result() {
         for ret in [CType::Void, CType::I32] {
             let program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
             let mut functions = vec![
-                analysis(
-                    isa,
-                    0x1000,
-                    "empty",
-                    vec![Stmt::Ret {
-                        value: Expr::Const(0),
-                        at: None,
-                    }],
-                ),
+                analysis(isa, 0x1000, "empty", vec![Stmt::ret(Expr::Const(0))]),
                 analysis(
                     isa,
                     0x2000,
                     "caller",
-                    vec![
-                        call(isa, 0x1000, Vec::new()),
-                        Stmt::Ret {
-                            value: Expr::reg(0, 64),
-                            at: None,
-                        },
-                    ],
+                    vec![call(isa, 0x1000, Vec::new()), Stmt::ret(Expr::reg(0, 64))],
                 ),
             ];
             let return_type = if ret == CType::Void {
@@ -1098,10 +975,7 @@ fn recovered_parameters_changed_by_promotions_keep_prototypes() {
             Isa::X86_64,
             0x1000,
             "narrow",
-            vec![Stmt::Ret {
-                value: Expr::Const(37),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Const(37))],
         );
         callee.ir.params.push(Param {
             index: 7,
@@ -1114,10 +988,7 @@ fn recovered_parameters_changed_by_promotions_keep_prototypes() {
             "caller",
             vec![
                 call(Isa::X86_64, 0x1000, vec![Expr::Const(1)]),
-                Stmt::Ret {
-                    value: Expr::Const(37),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(37)),
             ],
         );
         let mut functions = vec![callee, caller];
@@ -1146,10 +1017,7 @@ fn calls_take_the_integer_type_their_definition_returns() {
         Isa::X86_64,
         0x1000,
         "narrow",
-        vec![Stmt::Ret {
-            value: Expr::Const(1),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Const(1))],
     );
     callee.ir.params.push(Param {
         index: 7,
@@ -1163,10 +1031,7 @@ fn calls_take_the_integer_type_their_definition_returns() {
         "caller",
         vec![
             call(Isa::X86_64, 0x1000, vec![Expr::Const(1)]),
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     let mut functions = vec![callee, caller];
@@ -1183,23 +1048,14 @@ fn calls_take_the_integer_type_returned_by_a_definition_whose_parameters_need_no
         Isa::X86_64,
         0x1000,
         "narrow",
-        vec![Stmt::Ret {
-            value: Expr::Const(1),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Const(1))],
     );
     callee.ir.ret_type = CType::int(1, false);
     let caller = analysis(
         Isa::X86_64,
         0x2000,
         "caller",
-        vec![
-            call(Isa::X86_64, 0x1000, vec![]),
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
-        ],
+        vec![call(Isa::X86_64, 0x1000, vec![]), Stmt::ret(Expr::Const(0))],
     );
     let mut functions = vec![callee, caller];
     crate::service::batch::share_parameters(&mut functions, &|_| false, &|_| false);
@@ -1219,14 +1075,11 @@ fn pointer_parameters_the_debug_information_types_are_shared() {
             Isa::X86_64,
             0x1000,
             "check",
-            vec![Stmt::Ret {
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(7, 64)),
-                    width: 1,
-                    signed: false,
-                },
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(7, 64)),
+                width: 1,
+                signed: false,
+            })],
         );
         callee.ir.params.push(Param {
             index: 7,
@@ -1248,10 +1101,7 @@ fn pointer_parameters_the_debug_information_types_are_shared() {
             "caller",
             vec![
                 call(Isa::X86_64, 0x1000, vec![Expr::reg(7, 64)]),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(0)),
             ],
         )
     };
@@ -1283,10 +1133,7 @@ fn a_call_gathers_the_words_of_a_structure_its_callee_takes() {
             Isa::X86_64,
             0x1000,
             "last",
-            vec![Stmt::Ret {
-                value: Expr::Const(37),
-                at: None,
-            }],
+            vec![Stmt::ret(Expr::Const(37))],
         );
         callee.ir.params.push(Param {
             index: 7,
@@ -1317,10 +1164,7 @@ fn a_call_gathers_the_words_of_a_structure_its_callee_takes() {
                     0x1000,
                     vec![Expr::Const(5), Expr::Const(7), Expr::Const(8)],
                 ),
-                Stmt::Ret {
-                    value: Expr::Const(37),
-                    at: None,
-                },
+                Stmt::ret(Expr::Const(37)),
             ],
         );
         let mut functions = vec![callee, caller];

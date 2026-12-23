@@ -21,13 +21,9 @@ use vlk::sigs::Database;
 /// tools, instead of failing the next write.
 #[cfg(unix)]
 fn exit_on_closed_pipe() {
-    unsafe extern "C" {
-        fn signal(signum: i32, handler: usize) -> usize;
-    }
-    // SAFETY: SIGPIPE is 13 and SIG_DFL is 0 on Linux and macOS; no Rust
-    // handler or pointer is passed. The standard library has no signal API.
+    // SAFETY: the default action is set; no handler of this process is involved.
     unsafe {
-        signal(13, 0);
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 }
 
@@ -66,10 +62,9 @@ fn open_binary(
     options: &vlk::service::OpenOptions,
     signatures: &vlk::service::SignatureOptions,
 ) -> Result<Opened> {
-    let binary = match Binary::open_input_with_signatures(path, project, options, signatures) {
-        Ok(binary) => Opened(std::mem::ManuallyDrop::new(binary)),
-        Err(error) => return Err(error),
-    };
+    let binary = Opened(std::mem::ManuallyDrop::new(
+        Binary::open_input_with_signatures(path, project, options, signatures)?,
+    ));
     if let Some(report) = &binary.image().packing {
         eprintln!(
             "unpacked {}{} using {}",
@@ -173,12 +168,8 @@ fn main() -> ExitCode {
     };
     if let Some(destination) = &cli.save_unpacked {
         let saved = match cli.input.as_deref() {
-            Some(path) => {
-                match open_binary(path, project.as_deref(), &input_options, &signature_options) {
-                    Ok(binary) => binary.image().save_unpacked(destination),
-                    Err(error) => Err(error),
-                }
-            }
+            Some(path) => open_binary(path, project.as_deref(), &input_options, &signature_options)
+                .and_then(|binary| binary.image().save_unpacked(destination)),
             None => Err(Error::Packed(
                 "saving requires an input executable".to_owned(),
             )),

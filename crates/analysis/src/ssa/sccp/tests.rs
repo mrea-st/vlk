@@ -1,13 +1,9 @@
 use crate::ssa::propagate_constants;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Operation, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 
 fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    }
+    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
@@ -29,16 +25,16 @@ fn result_groups_preserve_later_pieces_and_propagate_each_constant() {
         let mut ir = function(vec![vec![
             assign(0, Expr::Const(7)),
             assign(1, Expr::Const(last)),
-            Stmt::Ret {
-                value: Expr::apply(Operation::Results, vec![Expr::reg(0, 64), Expr::reg(1, 64)]),
-                at: None,
-            },
+            Stmt::ret(Expr::apply(
+                Operation::Results,
+                vec![Expr::reg(0, 64), Expr::reg(1, 64)],
+            )),
         ]]);
         propagate_constants(&mut ir);
         assert!(
             matches!(
                 ir.blocks[0].stmts.last(),
-                Some(Stmt::Ret { value: Expr::Apply { op: Operation::Results, args }, .. })
+                Some(Stmt { kind: StmtKind::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }, .. })
                     if *args == vec![Expr::Const(7), Expr::Const(last)]
             ),
             "{}",
@@ -52,16 +48,13 @@ fn a_faulting_later_result_remains_observable() {
     let mut ir = function(vec![vec![
         assign(0, Expr::Const(7)),
         assign(1, Expr::Const(0)),
-        Stmt::Ret {
-            value: Expr::apply(
-                Operation::Results,
-                vec![
-                    Expr::reg(0, 64),
-                    Expr::bin(BinOp::DivU, Expr::Const(1), Expr::reg(1, 64)),
-                ],
-            ),
-            at: None,
-        },
+        Stmt::ret(Expr::apply(
+            Operation::Results,
+            vec![
+                Expr::reg(0, 64),
+                Expr::bin(BinOp::DivU, Expr::Const(1), Expr::reg(1, 64)),
+            ],
+        )),
     ]]);
     let run = |ir: &FunctionIr| {
         vlk_eval::eval::run(
@@ -87,7 +80,7 @@ fn a_faulting_later_result_remains_observable() {
     assert!(
         matches!(
             ir.blocks[0].stmts.last(),
-            Some(Stmt::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }) if args.len() == 2
+            Some(Stmt { kind: StmtKind::Ret { value: Expr::Apply { op: Operation::Results, args }, .. }, .. }) if args.len() == 2
         ),
         "{}",
         ir.render()
@@ -103,30 +96,28 @@ fn a_constant_set_before_a_loop_reaches_the_loop() {
     let mut ir = function(vec![
         vec![assign(9, Expr::Const(0x100))],
         vec![
-            Stmt::Store {
-                addr: Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::Const(4)),
-                value: Expr::reg(8, 64),
-                width: 4,
+            Stmt::store(
+                Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::Const(4)),
+                Expr::reg(8, 64),
+                4,
+            ),
+            Stmt {
                 at: None,
-            },
-            Stmt::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(8, 64),
-                rhs: Expr::Const(0),
-                target: 0x10,
-                at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Ne,
+                    lhs: Expr::reg(8, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x10,
+                },
             },
         ],
-        vec![Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::reg(0, 64))],
     ]);
     propagate_constants(&mut ir);
     assert!(
         matches!(
-            &ir.blocks[1].stmts[0],
-            Stmt::Store {
+            &ir.blocks[1].stmts[0].kind,
+            StmtKind::Store {
                 addr: Expr::Const(0x104),
                 ..
             }
@@ -142,25 +133,24 @@ fn a_branch_a_constant_decides_keeps_one_side_out_of_the_join() {
     let mut ir = function(vec![
         vec![
             assign(0, Expr::Const(1)),
-            Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(0, 64),
-                rhs: Expr::Const(1),
-                target: 0x20,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(0, 64),
+                    rhs: Expr::Const(1),
+                    target: 0x20,
+                },
             },
         ],
         vec![assign(0, Expr::reg(7, 64))],
-        vec![Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::reg(0, 64))],
     ]);
     propagate_constants(&mut ir);
     assert!(
         matches!(
-            &ir.blocks[2].stmts[0],
-            Stmt::Ret {
+            &ir.blocks[2].stmts[0].kind,
+            StmtKind::Ret {
                 value: Expr::Const(1),
                 ..
             }
@@ -183,16 +173,13 @@ fn a_constant_under_a_comparison_keeps_the_comparison_width() {
     };
     let mut ir = function(vec![vec![
         assign(0, Expr::Const(0x8000_0000)),
-        Stmt::Ret {
-            value: select,
-            at: None,
-        },
+        Stmt::ret(select),
     ]]);
     propagate_constants(&mut ir);
-    let Stmt::Ret {
+    let StmtKind::Ret {
         value: Expr::Select { lhs, .. },
         ..
-    } = &ir.blocks[0].stmts[1]
+    } = &ir.blocks[0].stmts[1].kind
     else {
         panic!("{}", ir.render());
     };
@@ -210,53 +197,26 @@ fn assignment_width_is_kept_by_wide_consumers_and_constant_branches() {
         for raw in [0, 1, 0x100, 0x1_0000, 0x1_0000_0000, 1 << 63, u64::MAX] {
             let ir = function(vec![
                 vec![
-                    Stmt::Assign {
-                        dest: RegRef { index: 0, width },
-                        value: Expr::Const(raw),
-                        at: None,
-                    },
-                    Stmt::Store {
-                        addr: Expr::Const(0x4000),
-                        value: Expr::reg(0, 64),
-                        width: 8,
-                        at: None,
-                    },
+                    Stmt::assign(RegRef { index: 0, width }, Expr::Const(raw)),
+                    Stmt::store(Expr::Const(0x4000), Expr::reg(0, 64), 8),
                     assign(
                         1,
                         Expr::apply(Operation::PopCount(64), vec![Expr::reg(0, 64)]),
                     ),
-                    Stmt::Store {
-                        addr: Expr::Const(0x4008),
-                        value: Expr::reg(1, 64),
-                        width: 8,
+                    Stmt::store(Expr::Const(0x4008), Expr::reg(1, 64), 8),
+                    Stmt {
                         at: None,
-                    },
-                    Stmt::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::reg(1, 64),
-                        rhs: Expr::Const(1),
-                        target: 0x20,
-                        at: None,
+                        kind: StmtKind::Brif {
+                            cond: Cond::Eq,
+                            lhs: Expr::reg(1, 64),
+                            rhs: Expr::Const(1),
+                            target: 0x20,
+                        },
                     },
                 ],
-                vec![
-                    assign(2, Expr::Const(3)),
-                    Stmt::Br {
-                        target: Some(0x30),
-                        at: None,
-                    },
-                ],
-                vec![
-                    assign(2, Expr::Const(0)),
-                    Stmt::Br {
-                        target: Some(0x30),
-                        at: None,
-                    },
-                ],
-                vec![Stmt::Ret {
-                    value: Expr::reg(2, 64),
-                    at: None,
-                }],
+                vec![assign(2, Expr::Const(3)), Stmt::branch(0x30)],
+                vec![assign(2, Expr::Const(0)), Stmt::branch(0x30)],
+                vec![Stmt::ret(Expr::reg(2, 64))],
             ]);
             let truncated = (u128::from(raw) % (1u128 << width)) as u64;
             let population = u64::from(truncated.count_ones());
@@ -289,7 +249,7 @@ fn assignment_width_is_kept_by_wide_consumers_and_constant_branches() {
             let ssa = crate::ssa::build(&ir).unwrap();
             let constants = super::constants(&ssa);
             for (statement, expected_value) in [(0, truncated), (2, population)] {
-                let Stmt::Assign { dest, .. } = &ssa.ir.blocks[0].stmts[statement] else {
+                let StmtKind::Assign { dest, .. } = &ssa.ir.blocks[0].stmts[statement].kind else {
                     unreachable!()
                 };
                 assert_eq!(
@@ -313,24 +273,22 @@ fn assignment_width_is_kept_by_wide_consumers_and_constant_branches() {
 }
 
 fn protected_call() -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: vlk_types::types::Convention::Aapcs64,
-        args: Some(Vec::new()),
-        floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(
-            vlk_types::types::Convention::Aapcs64,
-            vlk_base::target::Isa::AArch64,
-            None,
-        ),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+    Stmt {
         at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                None,
+            ),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
     }
 }
 
@@ -342,37 +300,30 @@ fn a_landing_pad_joins_the_value_its_protected_call_leaves_behind_a_decided_bran
         vec![
             assign(19, Expr::Const(7)),
             protected_call(),
-            Stmt::Brif {
-                cond: Cond::Eq,
-                lhs: Expr::reg(19, 64),
-                rhs: Expr::Const(7),
-                target: 0x20,
+            Stmt {
                 at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(19, 64),
+                    rhs: Expr::Const(7),
+                    target: 0x20,
+                },
             },
         ],
-        vec![Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        }],
-        vec![
-            assign(19, Expr::Const(3)),
-            Stmt::Br {
-                target: Some(0x30),
-                at: None,
-            },
-        ],
-        vec![Stmt::Ret {
-            value: Expr::reg(19, 64),
-            at: None,
-        }],
+        vec![Stmt::ret(Expr::Const(0))],
+        vec![assign(19, Expr::Const(3)), Stmt::branch(0x30)],
+        vec![Stmt::ret(Expr::reg(19, 64))],
     ]);
     ir.landing_pads = vec![(0x30, vec![(0x0, 0x10)])];
     propagate_constants(&mut ir);
     assert!(
         matches!(
             ir.blocks[3].stmts.last(),
-            Some(Stmt::Ret {
-                value: Expr::Reg { index: 19, .. },
+            Some(Stmt {
+                kind: StmtKind::Ret {
+                    value: Expr::Reg { index: 19, .. },
+                    ..
+                },
                 ..
             })
         ),
@@ -382,8 +333,8 @@ fn a_landing_pad_joins_the_value_its_protected_call_leaves_behind_a_decided_bran
     assert!(
         matches!(
             ir.blocks[0].stmts.last(),
-            Some(Stmt::Br {
-                target: Some(0x20),
+            Some(Stmt {
+                kind: StmtKind::Br { target: 0x20, .. },
                 ..
             })
         ),

@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, StmtKind, VARIABLE_BASE};
 
 pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
     let mut scales = FxHashMap::default();
@@ -9,7 +9,7 @@ pub(crate) fn register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {
             *writes.entry(register).or_default() += 1;
         }
-        let Stmt::Assign { dest, value, .. } = stmt else {
+        let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
             continue;
         };
         if dest.index < VARIABLE_BASE || dest.width != 64 {
@@ -99,8 +99,8 @@ fn aligned_registers(ir: &FunctionIr, defined: &rustc_hash::FxHashSet<u16>) -> F
                 let bits = zeros.get(&register).copied().unwrap_or(0);
                 crate::ssa::ranges::Fact::bits(vlk_ir::ir::semantics::mask(bits), 0)
             };
-            let bits = match stmt {
-                Stmt::Assign { dest, value, .. } if dest.width == 64 => {
+            let bits = match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } if dest.width == 64 => {
                     crate::ssa::ranges::expression(value, &read)
                         .map_or(0, |fact| fact.zeros.trailing_ones())
                 }

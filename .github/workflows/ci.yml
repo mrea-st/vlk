@@ -166,6 +166,13 @@ jobs:
           && cargo nextest run --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json
           --target-dir-remap target --profile ci --no-tests=pass
           -E "$(uv run --no-project python -I tests/scripts/test_partition.py ${{ matrix.partition }} $PARTITIONS table.tsv target/nextest/binaries-metadata.json)"'
+      - name: Script tests
+        if: matrix.partition == 1 && !cancelled()
+        run: >
+          docker run --rm -v "$PWD:/work" vlk-reference
+          sh -c 'python3 tests/scripts/fuzz_runner_test.py
+          && python3 tests/scripts/test_generate_type_library.py
+          && python3 tools/signatures/test_fetch_sources.py'
       - if: always()
         run: |
           {
@@ -294,6 +301,10 @@ jobs:
       fail-fast: false
       matrix:
         partition: [1, 2, 3]
+    env:
+      NEXTEST_VERSION: 0.9.152
+      NEXTEST_TARGET: ${{ inputs.host == 'macos' && 'universal-apple-darwin' || 'aarch64-unknown-linux-gnu' }}
+      NEXTEST_SHA256: ${{ inputs.host == 'macos' && '2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76' || 'ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -301,14 +312,16 @@ jobs:
           key: ${{ inputs.host }}
           save-if: ${{ matrix.partition == 1 }}
       - if: inputs.host == 'macos'
-        run: |
-          brew install z3
-          curl -LsSf https://get.nexte.st/latest/mac | tar zxf - -C "$HOME/.cargo/bin"
+        run: brew install z3
       - if: inputs.host == 'linux-arm'
         run: |
           sudo apt-get update
           sudo apt-get install -y z3 clang
-          curl -LsSf https://get.nexte.st/latest/linux-arm | tar zxf - -C "$HOME/.cargo/bin"
+      - run: |
+          archive="cargo-nextest-$NEXTEST_VERSION-$NEXTEST_TARGET.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/nextest.tar.gz" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/$archive"
+          echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$HOME/.cargo/bin"
       - run: cargo nextest run --workspace --profile ci --partition "count:${{ matrix.partition }}/3"
       - if: always()
         run: |

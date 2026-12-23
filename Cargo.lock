@@ -856,12 +856,10 @@ name = "vlk-eval"
 version = "0.3.0"
 dependencies = [
  "iced-x86",
- "libc",
  "object",
  "rustc-hash",
  "serde",
  "serde_json",
- "vlk",
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",
@@ -921,6 +919,7 @@ name = "vlk-program"
 version = "0.3.0"
 dependencies = [
  "rustc-hash",
+ "serde",
  "vlk-base",
  "vlk-ir",
  "vlk-loader",
@@ -1011,6 +1010,7 @@ version = "0.3.0"
 dependencies = [
  "rustc-hash",
  "serde",
+ "vlk-arch",
  "vlk-base",
 ]
 

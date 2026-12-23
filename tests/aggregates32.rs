@@ -1,9 +1,10 @@
 use crate::common;
 
 use std::path::Path;
-use std::process::Command;
 
 use vlk::service::Binary;
+
+const SOURCE: &str = include_str!("cases/aggregates32.c");
 
 const FUNCTIONS: [&str; 18] = [
     "pair_sum",
@@ -82,28 +83,12 @@ int main(void) {
 }
 "#;
 
-fn run(source: &Path, executable: &Path) -> String {
-    let output = common::compiler::run(
-        Command::new("clang")
-            .args(["-std=c17", "-O0", "-ffp-contract=off", "-o"])
-            .arg(executable)
-            .arg(source)
-            .arg("-lm"),
-        None,
-    );
-    assert!(
-        output.status.success(),
-        "{}: {}",
-        source.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let output = Command::new(executable).output().expect("run program");
-    assert!(
-        output.status.success(),
-        "{}: {output:?}",
-        executable.display()
-    );
-    String::from_utf8(output.stdout).expect("printed text")
+fn run(program: &str) -> String {
+    common::compiler::run_c_with(
+        "aggregates32",
+        &["-ffp-contract=off"],
+        &format!("#include <stdio.h>\n{program}{DRIVER}"),
+    )
 }
 
 /// The parameter list of every function the case defines, as it declares it.
@@ -126,9 +111,7 @@ fn printed(object: &Path, tag: &str) -> String {
         assert!(!printed.contains("unsupported"), "{tag}: {printed}");
         code.push_str(&printed);
     }
-    let source = std::fs::read_to_string(common::root().join("tests/cases/aggregates32.c"))
-        .expect("read case");
-    let declared = declarations(&source);
+    let declared = declarations(SOURCE);
     assert_eq!(declared.len(), FUNCTIONS.len());
     for declaration in declared {
         assert!(code.contains(declaration), "{tag}: {declaration}\n{code}");
@@ -136,23 +119,18 @@ fn printed(object: &Path, tag: &str) -> String {
     vlk::render::combine(&code)
 }
 
-fn compile(target: &str, flags: &[&str], level: &str, case: &Path, object: &Path) -> bool {
-    let mut compiler = Command::new("clang");
-    compiler
-        .arg(format!("--target={target}"))
-        .args([
-            "-c",
-            "-g",
-            "-fno-pic",
-            "-fno-inline",
-            "-ffp-contract=off",
-            level,
-        ])
-        .args(flags)
-        .arg(case)
-        .arg("-o")
-        .arg(object);
-    common::compiler::run(&mut compiler, None).status.success()
+fn compile(target: &str, flags: &[&str], level: &str) -> Option<common::compiler::Built> {
+    let target = format!("--target={target}");
+    let mut all = vec![
+        target.as_str(),
+        "-g",
+        "-fno-pic",
+        "-fno-inline",
+        "-ffp-contract=off",
+        level,
+    ];
+    all.extend(flags);
+    common::compiler::object_file("aggregates32", &all, SOURCE)
 }
 
 /// Structures and unions passed to and returned from 32-bit ARM functions
@@ -165,15 +143,7 @@ fn compile(target: &str, flags: &[&str], level: &str, case: &Path, object: &Path
 /// computes.
 #[test]
 fn arm_aggregates_pass_and_return_as_the_source_declares() {
-    let scratch = common::root().join("target/aggregates32-tests");
-    std::fs::create_dir_all(&scratch).expect("create scratch directory");
-    let case = common::root().join("tests/cases/aggregates32.c");
-    let source = std::fs::read_to_string(&case).expect("read case");
-    let prelude = "#include <stdio.h>\n";
-    let reference = scratch.join("reference.c");
-    std::fs::write(&reference, format!("{prelude}{source}{DRIVER}")).expect("write reference");
-    let expected = run(&reference, &scratch.join("reference"));
-    let mut compiled = 0;
+    let expected = run(SOURCE);
     for (target, flags) in [
         (
             "armv7-unknown-linux-gnueabihf",
@@ -194,25 +164,11 @@ fn arm_aggregates_pass_and_return_as_the_source_declares() {
     ] {
         for level in ["-O0", "-O2"] {
             let tag = format!("{target}{}{level}", flags.join(""));
-            let object = scratch.join(format!("{tag}.o"));
-            if !compile(target, flags, level, &case, &object) {
-                vlk_base::skip_test(format!("no compiler for {target} on PATH"));
+            let Some(object) = compile(target, flags, level) else {
                 continue;
-            }
-            let code = printed(&object, &tag);
-            let printed = scratch.join(format!("{tag}.c"));
-            std::fs::write(&printed, format!("{prelude}{code}{DRIVER}")).expect("write printed C");
-            assert_eq!(
-                run(&printed, &scratch.join(&tag)),
-                expected,
-                "{tag}: {}",
-                printed.display()
-            );
-            compiled += 1;
+            };
+            assert_eq!(run(&printed(&object, &tag)), expected, "{tag}");
         }
-    }
-    if compiled == 0 {
-        vlk_base::skip_test("no compiler for a 32-bit ARM target on PATH");
     }
 }
 
@@ -222,10 +178,6 @@ fn arm_aggregates_pass_and_return_as_the_source_declares() {
 /// that target; this host reads memory the other way, so it cannot run it.
 #[test]
 fn big_endian_arm_aggregates_compile_for_their_target() {
-    let scratch = common::root().join("target/aggregates32-be-tests");
-    std::fs::create_dir_all(&scratch).expect("create scratch directory");
-    let case = common::root().join("tests/cases/aggregates32.c");
-    let mut compiled = 0;
     for (target, flags) in [
         (
             "armebv7a-unknown-linux-gnueabihf",
@@ -238,46 +190,26 @@ fn big_endian_arm_aggregates_compile_for_their_target() {
     ] {
         for level in ["-O0", "-O2"] {
             let tag = format!("{target}{}{level}", flags.join(""));
-            let object = scratch.join(format!("{tag}.o"));
-            if !compile(target, flags, level, &case, &object) {
-                vlk_base::skip_test(format!("no compiler for {target} on PATH"));
+            let Some(object) = compile(target, flags, level) else {
                 continue;
-            }
+            };
             // The linker swaps the instructions to the little-endian order
             // ARMv7 runs them in.
-            let linked = scratch.join(format!("{tag}.elf"));
-            let output = common::compiler::run(
-                Command::new("ld.lld")
-                    .args(["-m", "armelfb", "--be8", "--entry=0"])
-                    .args(["--unresolved-symbols=ignore-all", "-o"])
-                    .arg(&linked)
-                    .arg(&object),
-                None,
+            let linked = common::compiler::link(
+                "aggregates32-be",
+                &[
+                    "-m",
+                    "armelfb",
+                    "--be8",
+                    "--entry=0",
+                    "--unresolved-symbols=ignore-all",
+                ],
+                &[&object],
             );
-            if !output.status.success() {
-                vlk_base::skip_test("no ld.lld for big-endian ARM on PATH");
-                continue;
-            }
-            let code = printed(&linked, &tag);
-            let printed = scratch.join(format!("{tag}.c"));
-            std::fs::write(&printed, &code).expect("write printed C");
-            let output = common::compiler::run(
-                Command::new("clang")
-                    .arg(format!("--target={target}"))
-                    .args(["-std=c17", "-ffreestanding", "-fsyntax-only"])
-                    .args(flags)
-                    .arg(&printed),
-                None,
-            );
-            assert!(
-                output.status.success(),
-                "{tag}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            compiled += 1;
+            let target = format!("--target={target}");
+            let mut all = vec![target.as_str(), "-ffreestanding"];
+            all.extend(flags);
+            common::compiler::object_file("aggregates32-printed", &all, &printed(&linked, &tag));
         }
-    }
-    if compiled == 0 {
-        vlk_base::skip_test("no compiler for a big-endian 32-bit ARM target on PATH");
     }
 }

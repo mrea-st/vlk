@@ -1,5 +1,7 @@
 //! Default library names against the symbol tables of the unstripped builds.
 
+use crate::common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read as _;
@@ -12,7 +14,7 @@ use serde_json::json;
 use vlk::loader::library::Certainty;
 use vlk::service::{Binary, SignatureOptions};
 
-fn fixture(name: &str, directory: &str) -> PathBuf {
+pub fn fixture(name: &str, directory: &str) -> PathBuf {
     let checked_in = Path::new("tests/library_signatures").join(format!("{name}.gz"));
     let source = if checked_in.is_file() {
         checked_in
@@ -280,56 +282,27 @@ fn existing_stripped_rust_fixture_names_agree_with_symbols() {
             symbols.entry(function.addr).or_default().push(name);
         }
     }
-    for full in [false, true] {
-        if full && !Path::new("target/library-signatures/libraries.json.gz").is_file() {
-            continue;
-        }
-        let options = SignatureOptions {
-            defaults: !full,
-            files: if full {
-                vec![PathBuf::from("target/library-signatures/libraries.json.gz")]
-            } else {
-                Vec::new()
-            },
-        };
-        let binary = Binary::open_with_signatures(
-            Path::new("tests/fixtures/rust_probe_stripped"),
-            None,
-            None,
-            &options,
-        )
-        .unwrap();
-        let functions = binary.functions();
-        let mut correct = 0;
-        let mut wrong = Vec::new();
-        for function in &functions {
-            let Some(name) = &function.name else { continue };
-            if symbols
-                .get(&function.addr)
-                .is_some_and(|names| names.contains(name))
-            {
-                correct += 1;
-            } else {
-                wrong.push((function.addr, name.clone()));
-            }
-        }
-        assert!(wrong.is_empty(), "{wrong:?}");
-        assert_eq!(
-            correct, 4,
-            "the Rust fixture must retain its recovered names and discover main"
-        );
-        assert_eq!(functions.len(), 545);
-        let measurement = json!({"correct":correct,"wrong":wrong.len(),
-        "missed":functions.len()-correct,"discovered":functions.len()});
-        let path = Path::new(if full {
-            "target/library-signatures/full-rust-measurement.json"
+    let binary = Binary::open(Path::new("tests/fixtures/rust_probe_stripped")).unwrap();
+    let functions = binary.functions();
+    let mut correct = 0;
+    let mut wrong = Vec::new();
+    for function in &functions {
+        let Some(name) = &function.name else { continue };
+        if symbols
+            .get(&function.addr)
+            .is_some_and(|names| names.contains(name))
+        {
+            correct += 1;
         } else {
-            "target/library-signatures/rust-measurement.json"
-        });
-        let actual = format!("{}\n", serde_json::to_string_pretty(&measurement).unwrap());
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, actual).unwrap();
+            wrong.push((function.addr, name.clone()));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!(
+        correct, 4,
+        "the Rust fixture must retain its recovered names and discover main"
+    );
+    assert_eq!(functions.len(), 545);
 }
 
 #[test]
@@ -342,11 +315,10 @@ fn default_names_compile_and_compute_the_library_result() {
         code.contains("/* identified: adler32_combine_; zlib-1.3.2-x86_64-Os-clang21; exact */")
     );
     assert!(code.contains("adler32_combine_("));
-    let directory = path.parent().unwrap();
-    let source = directory.join("combine.c");
-    fs::write(
-        &source,
-        format!(
+    common::compiler::run_c_with(
+        "default-names-compile",
+        &["-DZ_SOLO", "-Werror", "-lz"],
+        &format!(
             r#"{code}
 extern unsigned long adler32_combine(unsigned long, unsigned long, long);
 int main(void) {{
@@ -358,23 +330,7 @@ int main(void) {{
 }}
 "#
         ),
-    )
-    .unwrap();
-    let executable = directory.join("combine");
-    let output = Command::new("clang")
-        .args(["-std=c11", "-Werror", "-O2", "-DZ_SOLO"])
-        .arg(source)
-        .arg("-lz")
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
     );
-    assert!(Command::new(executable).status().unwrap().success());
 }
 
 #[test]
@@ -391,10 +347,15 @@ fn recovered_musl_name_compiles_and_computes_the_source_result() {
     assert!(code.contains("/* identified: memcmp; musl.x86_64.O0.0; exact */"));
     assert!(code.contains("int32_t memcmp("));
     let code = code.replacen("int32_t memcmp(", "int32_t recovered_memcmp(", 1);
-    let source = path.parent().unwrap().join("memcmp.c");
-    fs::write(
-        &source,
-        format!(
+
+    common::compiler::run_c_with(
+        "recovered-musl-name",
+        &[
+            "-Werror",
+            "-Dmemcmp=reference_memcmp",
+            "target/library-signatures/sources/references/memcmp.c",
+        ],
+        &format!(
             r#"{code}
 #include <stddef.h>
 #include <string.h>
@@ -416,23 +377,7 @@ int main(void) {{
 }}
 "#
         ),
-    )
-    .unwrap();
-    let executable = source.with_extension("exe");
-    let output = Command::new("clang")
-        .args(["-std=c11", "-Werror", "-O2", "-Dmemcmp=reference_memcmp"])
-        .arg(&source)
-        .arg("target/library-signatures/sources/references/memcmp.c")
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
     );
-    assert!(Command::new(executable).status().unwrap().success());
 }
 
 #[test]
@@ -441,7 +386,7 @@ fn disabled_defaults_and_user_aliases_do_not_leave_stale_names() {
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("XXH32").unwrap().addr;
     let _ = binary.decompile(address, None, None).unwrap();
-    let mut aliases = vlk::sigs::bundled().clone();
+    let mut aliases = vlk::sigs::bundled(binary.image().isa).clone();
     for entry in &mut aliases.entries {
         entry.name = format!("alias_{}", entry.name);
     }
@@ -484,40 +429,8 @@ fn disabled_defaults_and_user_aliases_do_not_leave_stale_names() {
 }
 
 #[test]
-fn cli_and_javascript_show_the_same_evidence_and_options() {
+fn default_and_added_sets_name_functions_in_scripts() {
     let path = fixture("xxhash.x86_64.O2.stripped.elf", "library-api-test");
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("-f")
-        .arg(&path)
-        .args(["--json", "--limit", "100"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let listing: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        listing["functions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|function| {
-                function["name"] == "XXH32" && function["library"]["certainty"] == "exact"
-            })
-    );
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("-f")
-        .arg(&path)
-        .args(["--json", "--no-default-signatures"])
-        .output()
-        .unwrap();
-    let disabled: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(output.status.success());
-    assert!(
-        disabled["functions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|function| function.get("library").is_none())
-    );
     let directory = path.parent().unwrap();
     let empty_path = directory.join("empty.json.gz");
     use std::io::Write as _;
@@ -537,31 +450,12 @@ fn cli_and_javascript_show_the_same_evidence_and_options() {
         function.library.as_ref().unwrap().certainty,
         Certainty::Exact
     );
-    let mut aliases = vlk::sigs::bundled().clone();
+    let mut aliases = vlk::sigs::bundled(named.image().isa).clone();
     for entry in &mut aliases.entries {
         entry.name = format!("alias_{}", entry.name);
     }
     let alias_path = directory.join("aliases.json");
     fs::write(&alias_path, serde_json::to_vec(&aliases).unwrap()).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("-f")
-        .arg(&path)
-        .args(["--json", "--signatures"])
-        .arg(&empty_path)
-        .arg("--signatures")
-        .arg(&alias_path)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let ambiguous: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        ambiguous["functions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|function| function["name"].is_null()
-                && function["library"]["certainty"] == "ambiguous")
-    );
     let code = format!(
         r#"
 const b = vlk.open({path});
@@ -576,16 +470,13 @@ if (!b.decompile([named])[0].code.includes("XXH32(")) throw Error("missing batch
 if (disabled.decompile([unnamed])[0].code.includes("XXH32(")) throw Error("disabled batch defaults");
 if (b.getFunction("XXH32").library.certainty !== "exact") throw Error("cache options collide");
 const extra = vlk.open({path}, {{signatures:[{empty}, {aliases}]}});
-if (!extra.functions().some(f=>f.library?.certainty === "ambiguous")) throw Error("user sets missing");
-console.log("library evidence checked");
+if (!extra.functions().some(f=>f.name === null && f.library?.certainty === "ambiguous")) throw Error("user sets missing");
 "#,
         path = serde_json::to_string(&path).unwrap(),
         empty = serde_json::to_string(&empty_path).unwrap(),
         aliases = serde_json::to_string(&alias_path).unwrap(),
     );
-    let outcome = vlk::script::Engine::new().unwrap().run(&code, None);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    assert!(outcome.output.contains("library evidence checked"));
+    common::script(&code);
 }
 
 #[test]

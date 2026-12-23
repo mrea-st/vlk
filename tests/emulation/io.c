@@ -186,12 +186,20 @@ int main(int argc, char **argv) {
 #ifdef NATIVE
     setvbuf(stdin, 0, _IONBF, 0);
     if (argc > 3 && (!strcmp(argv[1], "scan_signed") || !strcmp(argv[1], "scan_unsigned"))) {
-        int count = !strcmp(argv[1], "scan_signed") ? scan_signed(argv[2], argv[3]) : scan_unsigned(argv[2], argv[3]);
-        printf("%s\n%d\n", decoded, count);
+        for (int i = 3; i < argc; ++i) {
+            int count = !strcmp(argv[1], "scan_signed") ? scan_signed(argv[2], argv[i]) : scan_unsigned(argv[2], argv[i]);
+            printf("%s\n%d\n", decoded, count);
+        }
         return 0;
     }
-    if (argc > 3 && !strcmp(argv[1], "signed")) return printf(argv[2], (int)strtol(argv[3], 0, 10)) < 0;
-    if (argc > 3 && !strcmp(argv[1], "unsigned")) return printf(argv[2], (unsigned)strtoul(argv[3], 0, 10)) < 0;
+    if (argc > 3 && (!strcmp(argv[1], "signed") || !strcmp(argv[1], "unsigned"))) {
+        for (int i = 3; i < argc; ++i) {
+            int count = !strcmp(argv[1], "signed") ? printf(argv[2], (int)strtol(argv[i], 0, 10)) : printf(argv[2], (unsigned)strtoul(argv[i], 0, 10));
+            if (count < 0) return 1;
+            putchar('\n');
+        }
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "check")) return check_flag();
     if (argc > 1 && !strcmp(argv[1], "scan")) {
         int count = scan_value();

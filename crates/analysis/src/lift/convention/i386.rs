@@ -5,7 +5,8 @@ use iced_x86::{
     OpKind, Register,
 };
 
-use vlk_loader::loader::{I386Scan, Image, NameSource};
+use vlk_loader::loader::{Image, NameSource};
+use vlk_program::program::{I386Scan, Program};
 use vlk_types::types::Convention;
 
 /// The four bytes of eax, of ecx and of edx, one bit each.
@@ -13,11 +14,13 @@ const EAX: u16 = 0xf;
 const ECX: u16 = 0xf0;
 const EDX: u16 = 0xf00;
 
-pub(super) fn properties(image: &Image, addr: u64) -> (Convention, Option<u16>) {
+pub(super) fn properties(program: &Program, addr: u64) -> (Convention, Option<u16>) {
+    let image = program.image();
+    let facts = &program.facts().i386;
     let Some(function) = image.functions.get(&addr) else {
         return (Convention::Cdecl, None);
     };
-    if function.sources.contains(&NameSource::Plt)
+    if function.is_import_stub()
         && let Some(properties) = function
             .name
             .as_deref()
@@ -30,30 +33,19 @@ pub(super) fn properties(image: &Image, addr: u64) -> (Convention, Option<u16>) 
         return (named.unwrap_or(Convention::Cdecl), None);
     };
     let registers = || {
-        image
-            .i386_register_callees
-            .get_or_init(|| register_callees(image))
+        facts
+            .register_callees
+            .get_or_init(|| register_callees(program))
             .contains(&addr)
     };
-    let scanned = image
-        .i386_scans
-        .lock()
-        .expect("scan lock")
-        .get(&(addr, size))
-        .copied();
-    let Some(I386Scan { inputs, cleanup }) = scanned.or_else(|| {
-        let scanned = flow(image, addr, size)?.scan();
-        image
-            .i386_scans
-            .lock()
-            .expect("scan lock")
-            .insert((addr, size), scanned);
-        Some(scanned)
-    }) else {
+    let scanned = facts
+        .scans
+        .get_or((addr, size), || Some(flow(image, addr, size)?.scan()));
+    let Some(I386Scan { inputs, cleanup }) = scanned else {
         return (named.unwrap_or(Convention::Cdecl), None);
     };
     // The code may read or push a register that holds no parameter.
-    let inputs = declared_registers(image)
+    let inputs = declared_registers(program)
         .get(&addr)
         .map_or(inputs, |registers| {
             let bits = |dwarf: u32, bits: u16| if registers >> dwarf & 1 != 0 { bits } else { 0 };
@@ -69,10 +61,12 @@ pub(super) fn properties(image: &Image, addr: u64) -> (Convention, Option<u16>) 
     (convention, cleanup)
 }
 
-fn declared_registers(image: &Image) -> &FxHashMap<u64, u32> {
-    image
-        .i386_declared_registers
-        .get_or_init(|| vlk_loader::loader::dwarf::entry_registers(image))
+fn declared_registers(program: &Program) -> &FxHashMap<u64, u32> {
+    program
+        .facts()
+        .i386
+        .declared_registers
+        .get_or_init(|| vlk_loader::loader::dwarf::entry_registers(program.image()))
 }
 
 /// The convention a decorated name tells.
@@ -328,13 +322,13 @@ fn flow_in(bytes: &[u8], addr: u64, relocated: impl Fn(u64) -> Option<u64>) -> F
 /// eax, or takes it from its own caller in turn. A push may only move the
 /// stack pointer: it counts as reading eax where no other module can call the
 /// function and a caller sets eax and has no other use for the value.
-fn register_callees(image: &Image) -> FxHashSet<u64> {
+fn register_callees(program: &Program) -> FxHashSet<u64> {
+    let image = program.image();
     let flows: FxHashMap<u64, Flow> = image
         .functions
         .values()
         .filter(|function| {
-            !function.sources.contains(&NameSource::Plt)
-                && !image.fragments.contains_key(&function.addr)
+            !function.is_import_stub() && !image.fragments.contains_key(&function.addr)
         })
         .filter_map(|function| Some((function.addr, flow(image, function.addr, function.size?)?)))
         .collect();
@@ -357,7 +351,7 @@ fn register_callees(image: &Image) -> FxHashSet<u64> {
                     && !image.global_functions.contains(&addr)
             })
         },
-        declared_registers(image),
+        declared_registers(program),
     )
 }
 

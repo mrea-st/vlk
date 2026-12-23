@@ -1,43 +1,43 @@
 mod atomic;
-mod evex;
+mod bits;
 mod float;
 mod integer;
 mod machine;
 mod operands;
-mod packed;
 pub(super) mod string;
 mod vector;
 mod x87;
 
-use float::lift_float;
 use integer::{
-    binary, condition, hold, lift_bits, lift_count, lift_exchange, lift_lahf, lift_mul_high,
-    select, shift, signed_product_lost, stack_adjust, stack_reads_before, wide_divide, with_carry,
+    binary, condition, hold, lift_bits, lift_count, lift_exchange, lift_lahf, lift_mul_high, shift,
+    signed_product_lost, stack_adjust, stack_reads_before, wide_divide, with_carry,
 };
 use operands::{
     gpr, load_at, memory_address, memory_width, operand, operand_width, write_destination,
-    write_operand, xmm,
+    write_operand,
 };
-use packed::lift_packed;
 use string::{lift_string, string_size};
-use vector::lift_vector;
 pub(super) use x87::returned_float;
 use x87::{call_leaving_results, lift_x87};
-pub(crate) use x87::{drop_unread, float_result, long_double_result, unknown_result};
+pub(crate) use x87::{float_result, long_double_result, unknown_result};
 
 use iced_x86::{
-    ConditionCode, Decoder, DecoderOptions, EncodingKind, FlowControl, Instruction, Mnemonic,
-    OpKind, Register, RflagsBits,
+    ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register,
+    RflagsBits,
 };
-use vlk_arch::arch::x86::{RAX, RDX, RSP};
+use vlk_arch::arch::x86::{RAX, RBP, RCX, RDX, RSP};
+use vlk_base::target::{Format, Isa};
 
-use super::calls::bare;
+use super::calls::{bare, syscall};
 use super::flags::{Flags, Test};
 use super::{Decoded, Machine, Write, call_through_as, flags, reverse_bytes, rotate};
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, LaneOp, Operation, RegRef, Rounding, Stmt};
-use vlk_loader::loader::Image;
-use vlk_loader::loader::X87Precision;
-use vlk_types::types::{CallKind, Precision};
+use vlk_ir::ir::semantics::mask;
+use vlk_ir::ir::{
+    BinOp, Block, Cond, Expr, LaneOp, MachineInstruction, Operation, Ordering, RegRef, Stmt,
+    StmtKind,
+};
+use vlk_loader::loader::{Image, X87Precision};
+use vlk_types::types::{CallKind, Convention, Precision};
 
 /// The flags conditions read; the direction flag is none of them.
 const CONDITION_FLAGS: u32 = RflagsBits::CF
@@ -52,27 +52,27 @@ pub(super) const DIRECTION: u16 = vlk_ir::ir::temporaries::DIRECTION;
 pub(super) struct Lifter<'a> {
     out: super::Emitter,
     info: iced_x86::InstructionInfoFactory,
+    /// The `hlt` instructions that wait for an interrupt.
+    interruptible: rustc_hash::FxHashSet<u64>,
     /// The body of a `rep` string instruction's loop, after its test.
     extra: Vec<(Block, super::carry::Exit)>,
-    extended_dividend: Option<u8>,
-    /// The width of the high half of an unsigned dividend the previous
-    /// instruction cleared (`xor edx, edx`).
-    zeroed_dividend: Option<u8>,
+    program: &'a vlk_program::program::Program,
     image: &'a Image,
     /// The convention of a call through a pointer: that of the language
     /// of the function lifted.
-    indirect: vlk_types::types::Convention,
+    indirect: Convention,
     x87: x87::Stack,
 }
 
 impl<'a> Lifter<'a> {
-    pub(super) fn new(image: &'a Image, addr: u64) -> Self {
+    pub(super) fn new(program: &'a vlk_program::program::Program, addr: u64) -> Self {
+        let image = program.image();
         Self {
             out: super::Emitter::default(),
             info: iced_x86::InstructionInfoFactory::new(),
+            interruptible: rustc_hash::FxHashSet::default(),
             extra: Vec::new(),
-            extended_dividend: None,
-            zeroed_dividend: None,
+            program,
             image,
             indirect: crate::lift::language_convention(image, addr),
             x87: x87::Stack::default(),
@@ -80,11 +80,7 @@ impl<'a> Lifter<'a> {
     }
 
     fn word_bits(&self) -> u8 {
-        if self.image.isa == vlk_base::target::Isa::I386 {
-            32
-        } else {
-            64
-        }
+        if self.image.isa == Isa::I386 { 32 } else { 64 }
     }
 
     fn set_flags(&mut self, flags: Flags) {
@@ -92,7 +88,7 @@ impl<'a> Lifter<'a> {
     }
 
     fn test(&self, cond: Cond) -> Test {
-        self.out.test(cond, vlk_base::target::Isa::X86_64)
+        self.out.test(cond, Isa::X86_64)
     }
 
     fn condition_test(&self, code: ConditionCode) -> Test {
@@ -141,11 +137,9 @@ impl<'a> Lifter<'a> {
             }
             _ => value,
         };
-        self.out.stmts.push(Stmt::Assign {
-            dest: RegRef { index, width: 64 },
-            value,
-            at: None,
-        });
+        self.out
+            .stmts
+            .push(Stmt::assign(RegRef { index, width: 64 }, value));
     }
 }
 
@@ -179,59 +173,12 @@ fn written_registers(
     out
 }
 
-fn is_cmov(mnemonic: Mnemonic) -> bool {
-    use Mnemonic::*;
-    matches!(
-        mnemonic,
-        Cmovo
-            | Cmovno
-            | Cmovb
-            | Cmovae
-            | Cmove
-            | Cmovne
-            | Cmovbe
-            | Cmova
-            | Cmovs
-            | Cmovns
-            | Cmovp
-            | Cmovnp
-            | Cmovl
-            | Cmovge
-            | Cmovle
-            | Cmovg
-    )
-}
-
-fn is_setcc(mnemonic: Mnemonic) -> bool {
-    use Mnemonic::*;
-    matches!(
-        mnemonic,
-        Seto | Setno
-            | Setb
-            | Setae
-            | Sete
-            | Setne
-            | Setbe
-            | Seta
-            | Sets
-            | Setns
-            | Setp
-            | Setnp
-            | Setl
-            | Setge
-            | Setle
-            | Setg
-    )
-}
-
 fn resolved_target(instruction: &Instruction, relocation_target: Option<u64>) -> u64 {
     relocation_target.unwrap_or_else(|| instruction.near_branch_target())
 }
 
 fn return_address_register(image: &Image, target: u64) -> Option<u16> {
-    let Some(end) = target.checked_add(4) else {
-        return None;
-    };
+    let end = target.checked_add(4)?;
     if !image.sections.iter().any(|section| {
         section.executable
             && section.vaddr <= target
@@ -257,24 +204,21 @@ fn return_address_register(image: &Image, target: u64) -> Option<u16> {
 
 /// A call. Returns whether it ends the block: a call through the slot
 /// of an import that does not return.
-fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) -> bool {
-    if lifter.image.isa == vlk_base::target::Isa::I386 && ins.op0_kind() == OpKind::NearBranch32 {
+fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) -> Option<bool> {
+    if lifter.image.isa == Isa::I386 && ins.op0_kind() == OpKind::NearBranch32 {
         let target = resolved_target(ins, relocation_target);
         let return_register = return_address_register(lifter.image, target);
         if target == ins.next_ip() || return_register.is_some() {
             stack_adjust(lifter, -4);
-            lifter.out.preserve(Write::Memory);
-            lifter.out.stmts.push(Stmt::Store {
-                addr: Lifter::read_reg(RSP, 32),
-                value: Expr::constant(ins.next_ip()),
-                width: 4,
-                at: None,
-            });
+            let return_address = Expr::constant(ins.next_ip());
+            lifter
+                .out
+                .store(Lifter::read_reg(RSP, 32), return_address, 4);
             if let Some(register) = return_register {
                 lifter.assign(register, 32, Expr::constant(ins.next_ip()));
                 stack_adjust(lifter, 4);
             }
-            return false;
+            return Some(false);
         }
     }
     // A call leaves the flags undefined: none of the compare before
@@ -285,12 +229,13 @@ fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
         OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
     ) {
         let target = resolved_target(ins, relocation_target);
-        let call = bare(CallKind::Invoke, lifter.image, Some(target));
+        let call = bare(CallKind::Invoke, lifter.program, Some(target));
         call_leaving_results(lifter, ins, call);
-    } else if let Some(through) = operand(lifter, ins, 0) {
+    } else {
+        let through = operand(ins, 0)?;
         // A pointer the image fills itself is a call to its function.
         if let Some(target) = super::pointer_target(lifter.image, &through) {
-            let call = bare(CallKind::Invoke, lifter.image, Some(target));
+            let call = bare(CallKind::Invoke, lifter.program, Some(target));
             call_leaving_results(lifter, ins, call);
         } else {
             let noreturn = super::import_called(lifter.image, &through)
@@ -304,22 +249,19 @@ fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
                 stack_adjust(lifter, i64::from(cleanup));
             }
             if noreturn {
-                lifter.out.stmts.push(Stmt::Trap { at: None });
-                return true;
+                lifter.out.stmts.push(Stmt::trap());
+                return Some(true);
             }
         }
-    } else {
-        let call = bare(CallKind::Invoke, lifter.image, None);
-        call_leaving_results(lifter, ins, call);
     }
     lifter.assign(DIRECTION, 64, Expr::constant(0));
-    false
+    Some(false)
 }
 
 /// A jump: a branch where the instruction names its target, a tail call
 /// where it goes through a pointer to a function, and an indirect branch
 /// otherwise.
-fn jump(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) {
+fn jump(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) -> Option<()> {
     if relocation_target.is_some()
         || matches!(
             ins.op0_kind(),
@@ -328,18 +270,19 @@ fn jump(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
     {
         // Whether a jump out of the function is a tail call is
         // decided once its blocks are known.
-        lifter.out.stmts.push(Stmt::Br {
-            target: Some(resolved_target(ins, relocation_target)),
-            at: None,
-        });
-    } else if let Some(target) = operand(lifter, ins, 0) {
+        lifter
+            .out
+            .stmts
+            .push(Stmt::branch(resolved_target(ins, relocation_target)));
+    } else {
+        let target = match linkage_slot(lifter.image, ins) {
+            Some(slot) => load_at(Expr::constant(slot), 4),
+            None => operand(ins, 0)?,
+        };
         match super::pointer_target(lifter.image, &target) {
             Some(target) => lifter.out.stmts.extend([
-                bare(CallKind::Tail, lifter.image, Some(target)),
-                Stmt::Ret {
-                    value: Expr::reg(vlk_arch::arch::RETURN, 64),
-                    at: None,
-                },
+                bare(CallKind::Tail, lifter.program, Some(target)),
+                Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64)),
             ]),
             // A jump through an import's slot calls it for the result.
             None if let Some(summary) = super::import_called(lifter.image, &target) => {
@@ -350,228 +293,102 @@ fn jump(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
                     lifter.indirect,
                 ));
                 lifter.out.stmts.push(if summary.noreturn {
-                    Stmt::Trap { at: None }
+                    Stmt::trap()
                 } else {
-                    Stmt::Ret {
-                        value: Lifter::read_reg(RAX, lifter.word_bits()),
-                        at: None,
-                    }
+                    Stmt::ret(Lifter::read_reg(RAX, lifter.word_bits()))
                 });
             }
-            None => lifter.out.stmts.push(Stmt::BrIndirect { target, at: None }),
+            None => lifter.out.stmts.push(Stmt::jump(target)),
         }
     }
+    Some(())
 }
 
+/// The slot an i386 linkage stub jumps through, which it names from ebx: the caller's
+/// address of the global offset table.
+fn linkage_slot(image: &Image, ins: &Instruction) -> Option<u64> {
+    if image.isa != Isa::I386
+        || ins.memory_base() != Register::EBX
+        || ins.memory_index() != Register::None
+        || !matches!(
+            image.section_at(ins.ip())?.name.as_str(),
+            ".plt" | ".plt.sec" | ".plt.got"
+        )
+    {
+        return None;
+    }
+    let table = [".got.plt", ".got"]
+        .into_iter()
+        .find_map(|name| image.sections.iter().find(|section| section.name == name))?;
+    Some(u64::from(
+        (table.vaddr as u32).wrapping_add(ins.memory_displacement32()),
+    ))
+}
+
+/// Appends the statements of `ins` and tells whether it ends the block; none where its
+/// form is not lifted.
 fn lift_instruction(
     lifter: &mut Lifter,
     ins: &Instruction,
     relocation_target: Option<u64>,
-) -> bool {
-    let was_extended = lifter.extended_dividend.take();
-    let was_zeroed = lifter.zeroed_dividend.take();
-    if atomic::lift(lifter, ins) {
-        return false;
+) -> Option<bool> {
+    use Mnemonic::*;
+    if atomic::is_atomic(ins) {
+        atomic::lift(lifter, ins)?;
+        return Some(false);
     }
-    if is_cmov(ins.mnemonic()) {
-        let Some(source) = operand(lifter, ins, 1) else {
-            return false;
-        };
-        let Some(current) = operand(lifter, ins, 0) else {
-            return false;
-        };
-        match select(lifter, ins, source, current) {
-            Some(value) => write_destination(lifter, ins, value),
-            None => lifter.out.stmts.push(Stmt::unsupported(format!(
-                "cmov without compare at 0x{:x}",
-                ins.ip()
-            ))),
+    let mnemonic = ins.mnemonic();
+    match mnemonic {
+        Mov => write_destination(lifter, ins, operand(ins, 1)?)?,
+        Lea => {
+            let (index, width) = gpr(ins.op0_register())?;
+            lifter.assign(index, width, memory_address(ins)?);
         }
-        return false;
-    }
-    if is_setcc(ins.mnemonic()) {
-        let width = match ins.op0_kind() {
-            OpKind::Memory => memory_width(ins).unwrap_or(1),
-            _ => 1,
-        };
-        let bits = width * 8;
-        let Some(value) = lifter
-            .condition_test(ins.condition_code())
-            .select(Expr::constant(1), Expr::constant(0))
-        else {
-            lifter.out.stmts.push(Stmt::unsupported(format!(
-                "setcc without compare at 0x{:x}",
-                ins.ip()
-            )));
-            return false;
-        };
-        let value = Expr::bin(BinOp::And, value, Expr::constant((1u64 << bits) - 1));
-        write_destination(lifter, ins, value);
-        return false;
-    }
-
-    if evex::lift(lifter, ins).is_some() {
-        return false;
-    }
-    // The other lifters know no opmask, broadcast or register past xmm15.
-    if ins.encoding() == EncodingKind::EVEX {
-        lifter.out.stmts.push(Stmt::Unsupported {
-            at: None,
-            text: format!("{:?} at 0x{:x}", ins.mnemonic(), ins.ip()),
-            writes: None,
-        });
-        return false;
-    }
-    if lift_vector(lifter, ins).is_some()
-        || lift_float(lifter, ins).is_some()
-        || packed::lift_extend(lifter, ins).is_some()
-        || lift_packed(lifter, ins).is_some()
-        || lift_x87(lifter, ins).is_some()
-    {
-        return false;
-    }
-
-    match ins.mnemonic() {
-        Mnemonic::Mov => {
-            if let Some(value) = operand(lifter, ins, 1) {
-                write_destination(lifter, ins, value);
-            }
+        Add => binary(lifter, ins, BinOp::Add)?,
+        Sub => binary(lifter, ins, BinOp::Sub)?,
+        And => binary(lifter, ins, BinOp::And)?,
+        Or => binary(lifter, ins, BinOp::Or)?,
+        Xor => binary(lifter, ins, BinOp::Xor)?,
+        Mul => lift_mul_high(lifter, ins, false)?,
+        Imul if ins.op_count() == 1 => lift_mul_high(lifter, ins, true)?,
+        Imul => {
+            let first = ins.op_count() - 2;
+            let (a, b) = (operand(ins, first)?, operand(ins, first + 1)?);
+            let width = operand_width(ins, 0)?;
+            lifter.set_flags(Flags::carry_overflow(signed_product_lost(&a, &b, width)));
+            write_destination(lifter, ins, Expr::bin(BinOp::Mul, a, b))?;
         }
-        Mnemonic::Lea => {
-            if let (OpKind::Register, Some(addr)) = (ins.op0_kind(), memory_address(ins))
-                && let Some((index, width)) = gpr(ins.op0_register())
-            {
-                lifter.assign(index, width, addr);
-            }
+        Cmp => {
+            let (a, b) = (operand(ins, 0)?, operand(ins, 1)?);
+            lifter.set_flags(Flags::difference(a, b));
         }
-        Mnemonic::Mul => lift_mul_high(lifter, ins, false),
-        Mnemonic::Add => binary(lifter, ins, BinOp::Add),
-        Mnemonic::Sub => binary(lifter, ins, BinOp::Sub),
-        Mnemonic::And => binary(lifter, ins, BinOp::And),
-        Mnemonic::Or => binary(lifter, ins, BinOp::Or),
-        Mnemonic::Xor => {
-            if ins.op0_kind() == OpKind::Register
-                && ins.op1_kind() == OpKind::Register
-                && ins.op0_register() == ins.op1_register()
-                && let Some((RDX, 32 | 64)) = gpr(ins.op0_register())
-            {
-                // `xor edx, edx` clears all of rdx.
-                lifter.zeroed_dividend = Some(64);
-            }
-            binary(lifter, ins, BinOp::Xor)
+        Test => {
+            let masked = Expr::bin(BinOp::And, operand(ins, 0)?, operand(ins, 1)?);
+            lifter.set_flags(Flags::logic_at(masked, operand_width(ins, 0)?.into()));
         }
-        Mnemonic::Imul => match ins.op_count() {
-            1 => lift_mul_high(lifter, ins, true),
-            2 | 3 => {
-                let first = ins.op_count() - 2;
-                if let (Some(a), Some(b), Some(width)) = (
-                    operand(lifter, ins, first),
-                    operand(lifter, ins, first + 1),
-                    operand_width(ins, 0),
-                ) {
-                    lifter.set_flags(Flags::carry_overflow(signed_product_lost(&a, &b, width)));
-                    let value = Expr::bin(BinOp::Mul, a, b);
-                    write_destination(lifter, ins, value);
-                }
-            }
-            _ => lifter
-                .out
-                .stmts
-                .push(Stmt::unsupported(format!("imul at 0x{:x}", ins.ip()))),
-        },
-        Mnemonic::Cmp => {
-            if let (Some(a), Some(b)) = (operand(lifter, ins, 0), operand(lifter, ins, 1)) {
-                lifter.set_flags(Flags::difference(a, b));
-            }
+        Shl | Sal => shift(lifter, ins, BinOp::Shl)?,
+        Shr => shift(lifter, ins, BinOp::Shr)?,
+        Sar => shift(lifter, ins, BinOp::Sar)?,
+        Movzx => write_destination(lifter, ins, operand(ins, 1)?)?,
+        Movsx | Movsxd => {
+            let value = sign_extended(operand(ins, 1)?, operand_width(ins, 1)?);
+            write_destination(lifter, ins, value)?;
         }
-        Mnemonic::Test => {
-            if let (Some(a), Some(b)) = (operand(lifter, ins, 0), operand(lifter, ins, 1)) {
-                let masked = Expr::bin(BinOp::And, a, b);
-                let width = operand_width(ins, 0).map_or(64, u32::from);
-                lifter.set_flags(Flags::logic_at(masked, width));
-            }
-        }
-        Mnemonic::Shl | Mnemonic::Sal => shift(lifter, ins, BinOp::Shl),
-        Mnemonic::Shr => shift(lifter, ins, BinOp::Shr),
-        Mnemonic::Sar => shift(lifter, ins, BinOp::Sar),
-        Mnemonic::Movsx | Mnemonic::Movsxd => {
-            if let Some(value) = operand(lifter, ins, 1) {
-                let source_width = operand_width(ins, 1).unwrap_or(32) / 8;
-                let value = Expr::SignExtend {
-                    value: Box::new(value),
-                    width: source_width,
-                };
-                write_destination(lifter, ins, value);
-            }
-        }
-        Mnemonic::Cdqe => {
-            let value = Expr::SignExtend {
-                value: Box::new(Lifter::read_reg(RAX, 32)),
-                width: 4,
+        // The accumulator widened to twice its width.
+        Cbw | Cwde | Cdqe => {
+            let width = match mnemonic {
+                Cbw => 8,
+                Cwde => 16,
+                _ => 32,
             };
-            lifter.assign(RAX, 64, value);
-        }
-        Mnemonic::Cwde => {
-            let value = Expr::SignExtend {
-                value: Box::new(Lifter::read_reg(RAX, 16)),
-                width: 2,
-            };
-            lifter.assign(RAX, 32, value);
-        }
-        Mnemonic::Cbw => {
-            let value = Expr::SignExtend {
-                value: Box::new(Lifter::read_reg(RAX, 8)),
-                width: 1,
-            };
-            lifter.assign(RAX, 16, value);
-        }
-        Mnemonic::Neg => {
-            let Some(value) = operand(lifter, ins, 0) else {
-                return false;
-            };
-            lifter.set_flags(Flags::difference(Expr::constant(0), value.clone()));
-            let negated = Expr::bin(BinOp::Sub, Expr::constant(0), value);
-            write_destination(lifter, ins, negated);
-        }
-        Mnemonic::Not => {
-            let Some(value) = operand(lifter, ins, 0) else {
-                return false;
-            };
-            let width = match ins.op0_kind() {
-                OpKind::Memory => memory_width(ins).unwrap_or(8),
-                OpKind::Register => gpr(ins.op0_register()).map(|(_, w)| w).unwrap_or(64) / 8,
-                _ => 8,
-            };
-            let mask = if width >= 8 {
-                u64::MAX
-            } else {
-                (1u64 << (width * 8)) - 1
-            };
-            let inverted = Expr::bin(BinOp::Xor, value, Expr::constant(mask));
-            write_destination(lifter, ins, inverted);
-        }
-        Mnemonic::Inc | Mnemonic::Dec => {
-            let Some(value) = operand(lifter, ins, 0) else {
-                return false;
-            };
-            // Both leave the carry as it was.
-            let (op, flags) = if ins.mnemonic() == Mnemonic::Inc {
-                (BinOp::Add, Flags::sum(value.clone(), Expr::constant(1)))
-            } else {
-                (
-                    BinOp::Sub,
-                    Flags::difference(value.clone(), Expr::constant(1)),
-                )
-            };
-            lifter.set_flags(flags.keeping_carry());
-            let updated = Expr::bin(op, value, Expr::constant(1));
-            write_destination(lifter, ins, updated);
+            let value = sign_extended(Lifter::read_reg(RAX, width), width);
+            lifter.assign(RAX, 2 * width, value);
         }
         // rdx (edx, dx) receives copies of the accumulator's sign bit.
-        Mnemonic::Cwd | Mnemonic::Cdq | Mnemonic::Cqo => {
-            let width = match ins.mnemonic() {
-                Mnemonic::Cwd => 16,
-                Mnemonic::Cdq => 32,
+        Cwd | Cdq | Cqo => {
+            let width = match mnemonic {
+                Cwd => 16,
+                Cdq => 32,
                 _ => 64,
             };
             let sign = Expr::bin(
@@ -580,226 +397,159 @@ fn lift_instruction(
                 Expr::constant(u64::from(width) - 1),
             );
             lifter.assign(RDX, width, sign);
-            lifter.extended_dividend = Some(width);
         }
-        Mnemonic::Idiv => {
-            let Some(divisor) = operand(lifter, ins, 0) else {
-                return false;
+        Neg => {
+            let value = operand(ins, 0)?;
+            lifter.set_flags(Flags::difference(Expr::constant(0), value.clone()));
+            let negated = Expr::bin(BinOp::Sub, Expr::constant(0), value);
+            write_destination(lifter, ins, negated)?;
+        }
+        Not => {
+            let ones = Expr::constant(mask(operand_width(ins, 0)?.into()));
+            let inverted = Expr::bin(BinOp::Xor, operand(ins, 0)?, ones);
+            write_destination(lifter, ins, inverted)?;
+        }
+        // Both leave the carry as it was.
+        Inc | Dec => {
+            let (value, one) = (operand(ins, 0)?, Expr::constant(1));
+            let (op, flags) = if mnemonic == Inc {
+                (BinOp::Add, Flags::sum(value.clone(), one.clone()))
+            } else {
+                (BinOp::Sub, Flags::difference(value.clone(), one.clone()))
             };
-            let width = operand_width(ins, 0).unwrap_or(64);
-            if was_extended != Some(width) || width == 8 {
-                wide_divide(lifter, true, width, divisor);
-                return false;
-            }
-            let dividend = Lifter::read_reg(RAX, width);
-            // Both results read the dividend and the divisor, which may be
-            // rdx, so the quotient waits while rdx takes the remainder.
-            let quotient = hold(
-                lifter,
-                Expr::bin(BinOp::DivS, dividend.clone(), divisor.clone()),
-            );
-            lifter.assign(RDX, width, Expr::bin(BinOp::ModS, dividend, divisor));
-            lifter.assign(RAX, width, quotient);
+            lifter.set_flags(flags.keeping_carry());
+            write_destination(lifter, ins, Expr::bin(op, value, one))?;
         }
-        // An unsigned division whose high half rdx was just cleared divides
-        // rax alone.
-        Mnemonic::Div => {
-            let Some(divisor) = operand(lifter, ins, 0) else {
-                return false;
+        Div | Idiv => {
+            let (divisor, width) = (operand(ins, 0)?, operand_width(ins, 0)?);
+            wide_divide(lifter, mnemonic == Idiv, width, divisor);
+        }
+        Adc => with_carry(lifter, ins, false)?,
+        Sbb => with_carry(lifter, ins, true)?,
+        Xchg | Xadd | Cmpxchg => lift_exchange(lifter, ins)?,
+        Rol | Ror | Rcl | Rcr | Shld | Shrd | Bswap | Bt | Bts | Btr | Btc => {
+            lift_bits(lifter, ins)?
+        }
+        Tzcnt | Lzcnt | Popcnt | Bsf | Bsr => lift_count(lifter, ins)?,
+        // The Castagnoli checksum, updated with the source's bytes.
+        Crc32 => {
+            let crc = Expr::bin(BinOp::And, operand(ins, 0)?, Expr::constant(0xffff_ffff));
+            let op = Operation::Crc32 {
+                castagnoli: true,
+                bits: operand_width(ins, 1)?,
             };
-            let width = operand_width(ins, 0).unwrap_or(64);
-            if was_zeroed.is_none() || !matches!(width, 32 | 64) {
-                wide_divide(lifter, false, width, divisor);
-                return false;
-            }
-            let dividend = Lifter::read_reg(RAX, width);
-            let quotient = hold(
-                lifter,
-                Expr::bin(BinOp::DivU, dividend.clone(), divisor.clone()),
-            );
-            lifter.assign(RDX, width, Expr::bin(BinOp::ModU, dividend, divisor));
-            lifter.assign(RAX, width, quotient);
+            write_destination(lifter, ins, Expr::apply(op, vec![crc, operand(ins, 1)?]))?;
         }
-        Mnemonic::Leave => {
-            let bits = lifter.word_bits();
-            let bytes = bits / 8;
-            let base = Lifter::read_reg(5, bits);
-            lifter.assign(RSP, bits, base.clone());
-            let value = Expr::Load {
-                addr: Box::new(base),
-                width: bytes,
-                signed: false,
-            };
-            lifter.assign(5, bits, value);
-            stack_adjust(lifter, i64::from(bytes));
-        }
-        Mnemonic::Movzx => {
-            if let Some(value) = operand(lifter, ins, 1) {
-                let width = operand_width(ins, 1).unwrap_or(8);
-                let mask = vlk_ir::ir::semantics::mask(u32::from(width));
-                let value = Expr::bin(BinOp::And, value, Expr::constant(mask));
-                write_destination(lifter, ins, value);
-            }
-        }
-        Mnemonic::Call => {
-            if call(lifter, ins, relocation_target) {
-                return true;
-            }
-        }
-        Mnemonic::Jmp => {
-            jump(lifter, ins, relocation_target);
-            return true;
-        }
-        Mnemonic::Ret => {
-            let bits = lifter.word_bits();
-            let value = lifter.x87.returned(bits);
-            lifter.out.stmts.push(Stmt::Ret {
-                value: value.unwrap_or_else(|| Lifter::read_reg(RAX, bits)),
-                at: None,
-            });
-            return true;
-        }
-        Mnemonic::Cpuid
-        | Mnemonic::Xgetbv
-        | Mnemonic::Rdtsc
-        | Mnemonic::Rdtscp
-        | Mnemonic::Pushf
-        | Mnemonic::Pushfd
-        | Mnemonic::Popf
-        | Mnemonic::Popfd
-        | Mnemonic::Pushfq
-        | Mnemonic::Popfq => machine::lift(lifter, ins.mnemonic()),
-        Mnemonic::Push => {
-            let bytes = match ins.stack_pointer_increment() {
-                -2 => 2,
-                -4 => 4,
-                -8 => 8,
-                _ => return false,
-            };
-            let Some(value) = operand(lifter, ins, 0) else {
-                return false;
-            };
+        Push => {
+            let bytes = ins.stack_pointer_increment().unsigned_abs() as u8;
             // The value is read before the stack pointer moves.
-            let value = stack_reads_before(value, u64::from(bytes));
+            let value = stack_reads_before(operand(ins, 0)?, bytes.into());
             stack_adjust(lifter, -i64::from(bytes));
-            let address = Lifter::read_reg(RSP, 64);
-            lifter.out.preserve(Write::Memory);
-            lifter.out.stmts.push(Stmt::Store {
-                addr: address,
-                value,
-                width: bytes,
-                at: None,
-            });
+            lifter.out.store(Lifter::read_reg(RSP, 64), value, bytes);
         }
-        Mnemonic::Pop => {
-            let bytes = operand_width(ins, 0).unwrap_or(lifter.word_bits()) / 8;
-            let address = Lifter::read_reg(RSP, 64);
-            let value = Expr::Load {
-                addr: Box::new(address),
-                width: bytes,
-                signed: false,
-            };
+        Pop => {
+            let bytes = operand_width(ins, 0)? / 8;
+            let value = load_at(Lifter::read_reg(RSP, 64), bytes);
             match gpr(ins.op0_register()) {
-                // `pop rsp` leaves the loaded value in place of the increment.
-                Some((RSP, width)) if ins.op0_kind() == OpKind::Register => {
-                    let value = hold(lifter, value);
-                    stack_adjust(lifter, i64::from(bytes));
-                    lifter.assign(RSP, width, value);
-                }
-                Some((index, width)) if ins.op0_kind() == OpKind::Register => {
+                Some((index, width)) if index != RSP => {
                     lifter.assign(index, width, value);
-                    stack_adjust(lifter, i64::from(bytes));
+                    stack_adjust(lifter, bytes.into());
                 }
+                // A stack pointer popped, and the address of one in memory, come after
+                // the pointer moves.
                 _ => {
                     let value = hold(lifter, value);
-                    stack_adjust(lifter, i64::from(bytes));
-                    write_destination(lifter, ins, value);
+                    stack_adjust(lifter, bytes.into());
+                    write_destination(lifter, ins, value)?;
                 }
             }
         }
-        Mnemonic::Xchg | Mnemonic::Xadd | Mnemonic::Cmpxchg => lift_exchange(lifter, ins),
-        Mnemonic::Rol
-        | Mnemonic::Ror
-        | Mnemonic::Rcl
-        | Mnemonic::Rcr
-        | Mnemonic::Shld
-        | Mnemonic::Shrd
-        | Mnemonic::Bswap
-        | Mnemonic::Bt
-        | Mnemonic::Bts
-        | Mnemonic::Btr
-        | Mnemonic::Btc => lift_bits(lifter, ins),
-        Mnemonic::Movsb
-        | Mnemonic::Movsw
-        | Mnemonic::Movsd
-        | Mnemonic::Movsq
-        | Mnemonic::Stosb
-        | Mnemonic::Stosw
-        | Mnemonic::Stosd
-        | Mnemonic::Stosq
-        | Mnemonic::Lodsb
-        | Mnemonic::Lodsw
-        | Mnemonic::Lodsd
-        | Mnemonic::Lodsq
-        | Mnemonic::Cmpsb
-        | Mnemonic::Cmpsw
-        | Mnemonic::Cmpsd
-        | Mnemonic::Cmpsq
-        | Mnemonic::Scasb
-        | Mnemonic::Scasw
-        | Mnemonic::Scasd
-        | Mnemonic::Scasq
-            if string_size(ins).is_some() =>
+        Leave => {
+            let bits = lifter.word_bits();
+            let base = Lifter::read_reg(RBP, bits);
+            lifter.assign(RSP, bits, base.clone());
+            lifter.assign(RBP, bits, load_at(base, bits / 8));
+            stack_adjust(lifter, i64::from(bits / 8));
+        }
+        Call => return call(lifter, ins, relocation_target),
+        Jmp => {
+            jump(lifter, ins, relocation_target)?;
+            return Some(true);
+        }
+        Iret | Iretd | Iretq | Sysret | Sysretq | Sysexit | Sysexitq => {
+            lifter.out.stmts.push(Stmt {
+                at: None,
+                kind: StmtKind::ExceptionReturn,
+            });
+            return Some(true);
+        }
+        Ret | Retf => {
+            let bits = lifter.word_bits();
+            let value = lifter.x87.returned(bits);
+            lifter.out.stmts.push(Stmt::ret(
+                value.unwrap_or_else(|| Lifter::read_reg(RAX, bits)),
+            ));
+            return Some(true);
+        }
+        Syscall => {
+            let call = syscall(Convention::SyscallX86, lifter.image.isa, None);
+            lifter.out.stmts.push(call);
+        }
+        Int if ins.immediate8() == 0x80 && lifter.image.isa == Isa::I386 => {
+            let arguments = Convention::SyscallI386
+                .arguments()
+                .iter()
+                .map(|register| Lifter::read_reg(*register, 32))
+                .collect();
+            let call = syscall(Convention::SyscallI386, lifter.image.isa, Some(arguments));
+            lifter.out.stmts.push(call);
+        }
+        // `hlt` faults outside the kernel. In it, execution goes on after an
+        // interrupt, which `sti` before it lets in.
+        Hlt if lifter.interruptible.contains(&ins.ip()) => return None,
+        // Vector 0x29 is the fast failure of a PE image's system, which ends the
+        // process.
+        Int if ins.immediate8() != 3
+            && !(ins.immediate8() == 0x29 && lifter.image.format == Format::Pe) =>
         {
-            return lift_string(lifter, ins);
+            return None;
         }
-        Mnemonic::Tzcnt | Mnemonic::Lzcnt | Mnemonic::Popcnt | Mnemonic::Bsf | Mnemonic::Bsr => {
-            lift_count(lifter, ins)
+        Int | Int3 | Ud2 | Hlt => {
+            lifter.out.stmts.push(Stmt::trap());
+            return Some(true);
         }
-        // The Castagnoli checksum, updated with the source's bytes.
-        Mnemonic::Crc32 => {
-            if let (Some(crc), Some(data), Some(bits)) = (
-                operand(lifter, ins, 0),
-                operand(lifter, ins, 1),
-                operand_width(ins, 1),
-            ) {
-                let crc = Expr::bin(BinOp::And, crc, Expr::constant(0xffff_ffff));
-                let value = Expr::apply(
-                    Operation::Crc32 {
-                        castagnoli: true,
-                        bits,
+        // Hints change nothing a program sees.
+        Nop | Endbr64 | Reservednop | Pause | Wait | Prefetchnta | Prefetcht0 | Prefetcht1
+        | Prefetcht2 | Prefetchw => {}
+        Mfence | Lfence | Sfence => {
+            lifter.out.preserve(Write::Memory);
+            lifter.out.stmts.push(Stmt::machine(
+                match mnemonic {
+                    Mfence => MachineInstruction::Fence(Ordering::SeqCst),
+                    _ => MachineInstruction::X86Fence {
+                        stores: mnemonic == Sfence,
                     },
-                    vec![crc, data],
-                );
-                write_destination(lifter, ins, value);
-            }
+                },
+                Vec::new(),
+                Vec::new(),
+            ));
         }
-        // Hints and fences change nothing a single thread sees.
-        Mnemonic::Nop
-        | Mnemonic::Endbr64
-        | Mnemonic::Reservednop
-        | Mnemonic::Pause
-        | Mnemonic::Wait
-        | Mnemonic::Prefetchnta
-        | Mnemonic::Prefetcht0
-        | Mnemonic::Prefetcht1
-        | Mnemonic::Prefetcht2
-        | Mnemonic::Prefetchw
-        | Mnemonic::Sfence
-        | Mnemonic::Lfence
-        | Mnemonic::Mfence => {}
-        Mnemonic::Std | Mnemonic::Cld => {
-            lifter.assign(
-                DIRECTION,
-                64,
-                Expr::constant(u64::from(ins.mnemonic() == Mnemonic::Std)),
-            );
+        Std | Cld => lifter.assign(DIRECTION, 64, Expr::constant(u64::from(mnemonic == Std))),
+        Clc | Stc => {
+            let carry = Expr::constant(u64::from(mnemonic == Stc));
+            lifter.set_flags(Flags::carry(carry));
         }
-        Mnemonic::Adc => with_carry(lifter, ins, false),
-        Mnemonic::Sbb => with_carry(lifter, ins, true),
-        Mnemonic::Lahf => lift_lahf(lifter, ins),
+        Cmc => {
+            let carry = lifter.carry()?;
+            lifter.set_flags(Flags::carry(Expr::bin(
+                BinOp::Xor,
+                carry,
+                Expr::constant(1),
+            )));
+        }
+        Lahf => lift_lahf(lifter, ins)?,
         // Overflow, which `ah` does not hold, stays as it was.
-        Mnemonic::Sahf => {
+        Sahf => {
             let overflow = lifter
                 .test(Cond::Vs)
                 .select(Expr::constant(1), Expr::constant(0));
@@ -810,93 +560,119 @@ fn lift_instruction(
             );
             lifter.set_flags(Flags::stored(ah, overflow));
         }
-        Mnemonic::Clc => lifter.set_flags(Flags::carry(Expr::constant(0))),
-        Mnemonic::Stc => lifter.set_flags(Flags::carry(Expr::constant(1))),
-        Mnemonic::Cmc => {
-            if let Some(carry) = lifter.carry() {
-                let flipped = Expr::bin(BinOp::Xor, carry, Expr::constant(1));
-                lifter.set_flags(Flags::carry(flipped));
+        _ if ins.flow_control() == FlowControl::ConditionalBranch => {
+            let target = resolved_target(ins, relocation_target);
+            if ins.is_jcx_short() || ins.is_loop() || ins.is_loopcc() {
+                counted_branch(lifter, ins, target);
+            } else {
+                let stmt = conditional_branch(lifter, ins.condition_code(), target);
+                lifter.out.stmts.extend(stmt);
             }
+            return Some(true);
         }
-        Mnemonic::Syscall | Mnemonic::Int
-            if ins.mnemonic() == Mnemonic::Syscall
-                || (ins.immediate8() == 0x80
-                    && lifter.image.isa == vlk_base::target::Isa::I386) =>
-        {
-            lifter.out.stmts.push(Stmt::Call {
-                kind: CallKind::Syscall,
-                target: None,
-                through: None,
-                convention: if ins.mnemonic() == Mnemonic::Int {
-                    vlk_types::types::Convention::SyscallI386
-                } else {
-                    vlk_types::types::Convention::SyscallX86
-                },
-                args: if ins.mnemonic() == Mnemonic::Int {
-                    Some(
-                        vlk_types::types::Convention::SyscallI386
-                            .arguments()
-                            .iter()
-                            .map(|register| Lifter::read_reg(*register, 32))
-                            .collect(),
-                    )
-                } else {
-                    None
-                },
-                // The kernel reads no floating-point register.
-                floats_named: true,
-                clobbers: None,
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    if ins.mnemonic() == Mnemonic::Int {
-                        vlk_types::types::Convention::SyscallI386
-                    } else {
-                        vlk_types::types::Convention::SyscallX86
-                    },
-                    vlk_base::target::Isa::X86_64,
-                    None,
-                ),
-                via: None,
-                pushed_args: 0,
-                stack_depth: 0,
-                argument_bytes: None,
-                at: None,
-            })
-        }
-        Mnemonic::Int if ins.immediate8() == 3 => {
-            lifter.out.stmts.push(Stmt::Trap { at: None });
-            return true;
-        }
-        Mnemonic::Int3 | Mnemonic::Ud2 | Mnemonic::Hlt => {
-            lifter.out.stmts.push(Stmt::Trap { at: None });
-            return true;
-        }
-        other => {
-            if ins.flow_control() == FlowControl::ConditionalBranch {
-                // Only a condition the flags here leave open names itself in the branch.
-                let cond = condition(ins.condition_code()).unwrap_or(Cond::Eq);
-                let target = resolved_target(ins, relocation_target);
-                let test = lifter.condition_test(ins.condition_code());
-                lifter.out.stmts.extend(test.branch(cond, target));
-                return true;
+        _ if ins.condition_code() != ConditionCode::None => conditional(lifter, ins)?,
+        _ if string_size(ins).is_some() => return Some(lift_string(lifter, ins)),
+        _ => {
+            if vector::lift(lifter, ins).is_none()
+                && machine::lift(lifter, mnemonic).is_none()
+                && lift_x87(lifter, ins).is_none()
+            {
+                bits::lift(lifter, ins)?;
             }
-            // Instructions that report on the processor write only the
-            // registers they fill.
-            let writes = match other {
-                Mnemonic::Cpuid => Some(vec![0, 1, 2, 3]),
-                Mnemonic::Rdtsc | Mnemonic::Xgetbv | Mnemonic::Rdpmc => Some(vec![0, 2]),
-                Mnemonic::Rdtscp => Some(vec![0, 1, 2]),
-                // The direction flag is no register the analysis follows.
-                Mnemonic::Std | Mnemonic::Cld => Some(Vec::new()),
-                _ => None,
-            };
-            lifter.out.stmts.push(Stmt::Unsupported {
-                at: None,
-                text: format!("{other:?} at 0x{:x}", ins.ip()),
-                writes,
-            });
         }
     }
-    false
+    Some(false)
+}
+
+/// `cmovcc` and `setcc`.
+fn conditional(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
+    let test = lifter.condition_test(ins.condition_code());
+    let (name, value) = match ins.op_count() {
+        1 => ("setcc", test.select(Expr::constant(1), Expr::constant(0))),
+        2 => ("cmov", test.select(operand(ins, 1)?, operand(ins, 0)?)),
+        _ => return None,
+    };
+    let Some(value) = value else {
+        let note = format!("{name} without compare at 0x{:x}", ins.ip());
+        lifter.out.stmts.push(Stmt::unsupported(note));
+        return Some(());
+    };
+    write_destination(lifter, ins, value)
+}
+
+fn sign_extended(value: Expr, bits: u8) -> Expr {
+    Expr::SignExtend {
+        value: Box::new(value),
+        width: bits / 8,
+    }
+}
+
+/// A branch to `target` where `code` holds; none where it never does.
+fn conditional_branch(lifter: &mut Lifter, code: ConditionCode, target: u64) -> Option<Stmt> {
+    let test = match (lifter.condition_test(code), condition(code)) {
+        (test, Some(cond)) => return test.branch(cond, target),
+        // No condition of the IR names the parity flag.
+        (Test::Unknown, None) => Test::Compare(
+            if code == ConditionCode::p {
+                Cond::Ne
+            } else {
+                Cond::Eq
+            },
+            Expr::bin(
+                BinOp::And,
+                machine::read_flags(lifter),
+                Expr::constant(1 << 2),
+            ),
+            Expr::constant(0),
+        ),
+        (test, None) => test,
+    };
+    test.branch(Cond::Eq, target)
+}
+
+/// `jrcxz` branches where the counter is zero. `loop` counts it down, leaving the
+/// flags alone, and branches where it is not zero; `loope` and `loopne` only
+/// where their condition holds too.
+fn counted_branch(lifter: &mut Lifter, ins: &Instruction, target: u64) {
+    let width = lifter
+        .info
+        .info(ins)
+        .used_registers()
+        .iter()
+        .find_map(|used| gpr(used.register()).filter(|(index, _)| *index == RCX))
+        .map_or(lifter.word_bits(), |(_, width)| width);
+    let branch = |cond| Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond,
+            lhs: Lifter::read_reg(RCX, width),
+            rhs: Expr::constant(0),
+            target,
+        },
+    };
+    if ins.is_jcx_short() {
+        lifter.out.stmts.push(branch(Cond::Eq));
+        return;
+    }
+    let count = Expr::bin(BinOp::Sub, Lifter::read_reg(RCX, width), Expr::constant(1));
+    lifter.assign(RCX, width, count);
+    let ends = match ins.condition_code() {
+        ConditionCode::e => ConditionCode::ne,
+        ConditionCode::ne => ConditionCode::e,
+        _ => {
+            lifter.out.stmts.push(branch(Cond::Ne));
+            return;
+        }
+    };
+    let leave = conditional_branch(lifter, ends, ins.next_ip());
+    lifter.out.stmts.extend(leave);
+    lifter.extra.push((
+        Block {
+            start: ins.ip() + 1,
+            stmts: vec![branch(Cond::Ne)],
+        },
+        super::carry::Exit::untouched(),
+    ));
 }
 
 fn branch_target(instruction: &Instruction, relocation_target: Option<u64>) -> Option<u64> {
@@ -947,6 +723,33 @@ impl Lifter<'_> {
     }
 }
 
+/// A function is entered with the direction flag clear. One that never sets it reads it
+/// nowhere.
+fn settle_direction(blocks: &mut [Block]) {
+    let writes = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == DIRECTION);
+    let clear = Stmt::assign(
+        RegRef {
+            index: DIRECTION,
+            width: 64,
+        },
+        Expr::constant(0),
+    );
+    let sets = |stmt: &Stmt| {
+        writes(stmt)
+            && !matches!(&stmt.kind, StmtKind::Assign { value, .. } if *value == Expr::constant(0))
+    };
+    if blocks.iter().flat_map(|block| &block.stmts).any(sets) {
+        blocks[0].stmts.insert(0, clear);
+        return;
+    }
+    for block in blocks {
+        block.stmts.retain(|stmt| !writes(stmt));
+        for stmt in &mut block.stmts {
+            vlk_ir::ir::visit::replace_reads(stmt, &[(DIRECTION, Expr::constant(0))]);
+        }
+    }
+}
+
 impl Machine for Lifter<'_> {
     type Instruction = Instruction;
 
@@ -964,6 +767,14 @@ impl Machine for Lifter<'_> {
         extra_targets: &rustc_hash::FxHashSet<u64>,
         returns: &dyn Fn(u64) -> bool,
     ) {
+        self.interruptible = decoded
+            .windows(2)
+            .filter(|pair| {
+                pair[0].instruction.mnemonic() == Mnemonic::Sti
+                    && pair[1].instruction.mnemonic() == Mnemonic::Hlt
+            })
+            .map(|pair| pair[1].pc)
+            .collect();
         self.x87 = x87::Stack::of(
             decoded,
             extra_targets,
@@ -978,18 +789,17 @@ impl Machine for Lifter<'_> {
             &|instruction| {
                 // A function that takes its arguments off the stack leaves the
                 // pointer past them.
-                self.image.isa != vlk_base::target::Isa::I386
+                self.image.isa != Isa::I386
                     || instruction.flow_control() == FlowControl::Call
                         && matches!(
                             super::convention_of(
-                                self.image,
+                                self.program,
                                 resolved_target(
                                     instruction,
                                     self.image.relocations.get(&instruction.ip()).copied(),
                                 ),
                             ),
-                            vlk_types::types::Convention::Cdecl
-                                | vlk_types::types::Convention::Regparm
+                            Convention::Cdecl | Convention::Regparm
                         )
             },
         );
@@ -997,11 +807,12 @@ impl Machine for Lifter<'_> {
 
     fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {
         let relocation_target = self.image.relocations.get(&pc).copied();
-        lift_instruction(self, instruction, relocation_target)
-    }
-
-    fn name(&self, instruction: &Instruction) -> String {
-        format!("{:?}", instruction.mnemonic())
+        let from = self.out.stmts.len();
+        lift_instruction(self, instruction, relocation_target).unwrap_or_else(|| {
+            let note = format!("{:?} at 0x{pc:x}", instruction.mnemonic());
+            self.out.give_up(from, note);
+            false
+        })
     }
 
     fn written(&mut self, instruction: &Instruction) -> Option<Vec<u16>> {
@@ -1010,6 +821,14 @@ impl Machine for Lifter<'_> {
 
     fn sets_flags(&self, instruction: &Instruction) -> bool {
         instruction.rflags_modified() & CONDITION_FLAGS != 0
+    }
+
+    fn reads_flags(&self, instruction: &Instruction) -> bool {
+        instruction.rflags_read() & CONDITION_FLAGS != 0 && !self.sets_flags(instruction)
+    }
+
+    fn finish(&self, blocks: &mut Vec<Block>) {
+        settle_direction(blocks);
     }
 
     fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {

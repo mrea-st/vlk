@@ -201,25 +201,16 @@ impl Project {
                 ));
             }
         }
-        match types::Types::new(self) {
-            Ok(types) => {
-                for entry in &self.annotations {
-                    if let Some(ty) = &entry.c_type
-                        && let Err(cause) = types.parse(ty)
-                    {
-                        return Err(cause);
-                    }
-                    if let Target::Signature { .. } = entry.target
-                        && let Err(cause) =
-                            types.signature(entry.text.as_deref().unwrap_or_default())
-                    {
-                        return Err(cause);
-                    }
-                }
-                Ok(())
+        let types = types::Types::new(self)?;
+        for entry in &self.annotations {
+            if let Some(ty) = &entry.c_type {
+                types.parse(ty)?;
             }
-            Err(cause) => Err(cause),
+            if let Target::Signature { .. } = entry.target {
+                types.signature(entry.text.as_deref().unwrap_or_default())?;
+            }
         }
+        Ok(())
     }
 }
 
@@ -235,15 +226,11 @@ mod address {
             Text(String),
             Number(u64),
         }
-        match Address::deserialize(deserializer) {
-            Ok(Address::Number(value)) => Ok(value),
-            Ok(Address::Text(text)) => match crate::addr::parse(&text) {
-                Some(value) => Ok(value),
-                None => Err(serde::de::Error::custom(
-                    "expected a decimal or 0x-prefixed address",
-                )),
-            },
-            Err(cause) => Err(cause),
+        match Address::deserialize(deserializer)? {
+            Address::Number(value) => Ok(value),
+            Address::Text(text) => crate::addr::parse(&text).ok_or_else(|| {
+                serde::de::Error::custom("expected a decimal or 0x-prefixed address")
+            }),
         }
     }
 }
@@ -284,10 +271,7 @@ mod tests {
     fn naming_an_unnamed_function_keeps_numeric_constants_numeric() {
         let ir = crate::ir::FunctionIr::single_block(
             crate::target::Isa::X86_64,
-            vec![crate::ir::Stmt::Ret {
-                value: crate::ir::Expr::Const(0x1234),
-                at: None,
-            }],
+            vec![crate::ir::Stmt::ret(crate::ir::Expr::Const(0x1234))],
         );
         let mut symbols = crate::render::Symbols::default();
         let expected = crate::render::render(&ir, &[], &symbols, &[]);

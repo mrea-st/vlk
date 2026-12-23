@@ -17,6 +17,7 @@ use super::{
 };
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
+use vlk_ir::ir::FunctionIr;
 
 const RSP: u16 = 4;
 const R15: u16 = 15;
@@ -737,10 +738,6 @@ fn memory_instruction(
     // `register_only`).
     if decoded.flow_control() != FlowControl::Next
         || decoded.is_privileged()
-        || matches!(
-            decoded.mnemonic(),
-            Mnemonic::Bt | Mnemonic::Bts | Mnemonic::Btr | Mnemonic::Btc
-        )
         || decoded.mnemonic() == Mnemonic::Movsxd && decoded.op0_register().size() != 8
     {
         return None;
@@ -816,7 +813,19 @@ fn lifted_memory_operands_match_the_processor() {
         });
         prepared.push((code, decoded, ir));
     }
-    let outcomes = run(runner, &cases);
+    compare_with_memory(runner, &prepared, &cases, &mut findings);
+    findings.assert_agreement();
+}
+
+/// Notes where a lifted instruction leaves the registers or the memory of its case other
+/// than the processor does.
+fn compare_with_memory(
+    runner: Command,
+    prepared: &[(Vec<u8>, Instruction, FunctionIr)],
+    cases: &[Case],
+    findings: &mut Findings,
+) {
+    let outcomes = run(runner, cases);
     for ((code, decoded, ir), (case, outcome)) in prepared.iter().zip(cases.iter().zip(outcomes)) {
         if outcome.signal != 0 {
             findings.undefined += 1;
@@ -909,6 +918,124 @@ fn lifted_memory_operands_match_the_processor() {
             });
         }
     }
+}
+
+/// Code of `code` with registers, an immediate and a memory operand at rbx chosen by
+/// `seed`; none where that is no such instruction.
+fn vector_instruction(code: iced_x86::Code, seed: u64) -> Option<(Vec<u8>, Instruction)> {
+    use iced_x86::{EncodingKind, MandatoryPrefix, OpCodeTableKind};
+    let info = code.op_code();
+    let map = match info.table() {
+        OpCodeTableKind::T0F => 1,
+        OpCodeTableKind::T0F38 => 2,
+        OpCodeTableKind::T0F3A => 3,
+        _ => return None,
+    };
+    let prefix = match info.mandatory_prefix() {
+        MandatoryPrefix::P66 => 1,
+        MandatoryPrefix::PF3 => 2,
+        MandatoryPrefix::PF2 => 3,
+        _ => 0,
+    };
+    let mut bytes = Vec::new();
+    match info.encoding() {
+        EncodingKind::Legacy => {
+            bytes.extend([None, Some(0x66), Some(0xf3), Some(0xf2)][prefix]);
+            if info.w() == 1 {
+                bytes.push(0x48);
+            }
+            bytes.push(0x0f);
+            bytes.extend([None, None, Some(0x38), Some(0x3a)][map]);
+        }
+        EncodingKind::VEX => {
+            // The second source, or the bits that say there is none.
+            let source = if hash(seed, 0) & 1 == 0 {
+                0x78
+            } else {
+                0x40 | (hash(seed, 1) as u8 & 7) << 3
+            };
+            bytes.extend([
+                0xc4,
+                0xe0 | map as u8,
+                (info.w() as u8) << 7 | source | (info.l() as u8) << 2 | prefix as u8,
+            ]);
+        }
+        _ => return None,
+    }
+    bytes.push(info.op_code() as u8);
+    let register = (hash(seed, 2) as u8 & 7) << 3;
+    if hash(seed, 3) & 1 == 0 {
+        bytes.push(0xc0 | register | hash(seed, 4) as u8 & 7);
+    } else {
+        bytes.extend([0x40 | register | 3, hash(seed, 4) as u8 & 0x60]);
+    }
+    bytes.extend((0..4).map(|key| hash(seed, 5 + key) as u8 & 0x7f));
+    let decoded = decode(&bytes).filter(|decoded| decoded.code() == code)?;
+    bytes.truncate(decoded.len());
+    Some((bytes, decoded))
+}
+
+/// Every instruction on vector registers in the legacy and VEX encodings that is lifted.
+#[test]
+fn vector_instructions_match_the_processor() {
+    let Some(runner) = runner() else {
+        eprintln!("no compiler for x86-64 here; the comparison did not run");
+        return;
+    };
+    let mut info = InstructionInfoFactory::new();
+    let mut findings = Findings::default();
+    let mut cases = Vec::new();
+    let mut prepared = Vec::new();
+    for code in iced_x86::Code::values() {
+        for form in 0..32u64 {
+            let seed = code as u64 * 32 + form;
+            let Some((bytes, decoded)) = vector_instruction(code, seed) else {
+                continue;
+            };
+            let details = info.info(&decoded);
+            let vector = |register: Register| register.is_xmm() || register.is_ymm();
+            let registers = details.used_registers();
+            if decoded.is_privileged()
+                || !registers.iter().any(|used| vector(used.register()))
+                || !registers
+                    .iter()
+                    .all(|used| usable_register(used.register()))
+                || !details.used_memory().iter().all(|memory| {
+                    memory.base() == Register::RBX && memory.index() == Register::None
+                })
+            {
+                continue;
+            }
+            let Some(ir) = lifted(Isa::X86_64, [bytes.as_slice(), &[0xc3]].concat()) else {
+                continue;
+            };
+            if let Some(name) = unsupported(&ir) {
+                *findings.unsupported.entry(name).or_default() += 1;
+                continue;
+            }
+            let mut registers = std::array::from_fn(|index| hash(seed, 0x100 + index as u64));
+            registers[3] = BUFFER + 4096;
+            // Numbers in one half of the forms, and any bits, zeros among them, in the other.
+            let word = |key: u64| match form % 4 {
+                0 | 1 => float_bits(seed, key),
+                2 => hash(seed, key),
+                _ => hash(seed, key) & hash(seed, key + 0x1000).wrapping_mul(0xff),
+            };
+            let vectors = std::array::from_fn(|index| word(0x200 + index as u64));
+            let memory = (0..BUFFER_SIZE as u64 / 8)
+                .flat_map(|index| word(0x400 + index).to_le_bytes())
+                .collect();
+            cases.push(Case {
+                code: bytes.clone(),
+                registers,
+                flags: 0x202,
+                vectors,
+                memory: Some(memory),
+            });
+            prepared.push((bytes, decoded, ir));
+        }
+    }
+    compare_with_memory(runner, &prepared, &cases, &mut findings);
     findings.assert_agreement();
 }
 
@@ -1043,6 +1170,100 @@ fn vex_scalar_floats_match_the_processor() {
         codes.push([compare, vec![0x9f, 0x0f, 0x90, 0xc1]].concat());
     }
     agree_on_cases(runner, &codes);
+}
+
+/// `instruction`, then the flags `defined` names, each in a register of its own.
+fn with_flags(instruction: Instruction, defined: &[iced_x86::Code]) -> Vec<u8> {
+    let mut encoder = iced_x86::Encoder::new(64);
+    encoder.encode(&instruction, 0).expect("encodes");
+    let flags = [
+        Register::R10L,
+        Register::R11L,
+        Register::R12L,
+        Register::R13L,
+    ];
+    for (code, register) in defined.iter().zip(flags) {
+        let set = Instruction::with1(*code, register).expect("setcc");
+        encoder.encode(&set, 0).expect("encodes");
+    }
+    encoder.take_buffer()
+}
+
+#[test]
+fn bit_manipulation_instructions_match_the_processor() {
+    use Register::*;
+    use iced_x86::Code::*;
+    let runner = runner().expect("an x86-64 compiler is required");
+    let with2 = |code, a, b| Instruction::with2(code, a, b).expect("operands");
+    let with3 = |code, a, b, c| Instruction::with3(code, a, b, c).expect("operands");
+    let all = [Setb_rm8, Sete_rm8, Sets_rm8];
+    let mut codes = Vec::new();
+    for (wide, narrow, flags) in [
+        (
+            VEX_Andn_r64_r64_rm64,
+            VEX_Andn_r32_r32_rm32,
+            &[Setb_rm8, Sete_rm8, Sets_rm8, Setl_rm8][..],
+        ),
+        (VEX_Pdep_r64_r64_rm64, VEX_Pdep_r32_r32_rm32, &[]),
+        (VEX_Pext_r64_r64_rm64, VEX_Pext_r32_r32_rm32, &[]),
+        (VEX_Mulx_r64_r64_rm64, VEX_Mulx_r32_r32_rm32, &[]),
+    ] {
+        codes.push(with_flags(with3(wide, RAX, R8, R9), flags));
+        codes.push(with_flags(with3(narrow, R8D, R8D, R9D), flags));
+    }
+    for (wide, narrow, flags) in [
+        (VEX_Bzhi_r64_rm64_r64, VEX_Bzhi_r32_rm32_r32, &all[..]),
+        (VEX_Shlx_r64_rm64_r64, VEX_Shlx_r32_rm32_r32, &[]),
+        (VEX_Shrx_r64_rm64_r64, VEX_Shrx_r32_rm32_r32, &[]),
+        (VEX_Sarx_r64_rm64_r64, VEX_Sarx_r32_rm32_r32, &[]),
+        // rcx is below 80 and so asks for no bits; r9 asks for any number.
+        (
+            VEX_Bextr_r64_rm64_r64,
+            VEX_Bextr_r32_rm32_r32,
+            &[Setb_rm8, Sete_rm8],
+        ),
+    ] {
+        codes.push(with_flags(with3(wide, RAX, R8, RCX), flags));
+        codes.push(with_flags(with3(narrow, R8D, R8D, ECX), flags));
+        codes.push(with_flags(with3(wide, RAX, R8, R9), flags));
+    }
+    for (wide, narrow) in [
+        (VEX_Blsi_r64_rm64, VEX_Blsi_r32_rm32),
+        (VEX_Blsmsk_r64_rm64, VEX_Blsmsk_r32_rm32),
+        (VEX_Blsr_r64_rm64, VEX_Blsr_r32_rm32),
+    ] {
+        codes.push(with_flags(with2(wide, RAX, R8), &all));
+        codes.push(with_flags(with2(wide, RAX, RDX), &all));
+        codes.push(with_flags(with2(narrow, EDX, EDX), &all));
+    }
+    for count in [0, 7, 31] {
+        codes.push(with_flags(
+            with3_immediate(VEX_Rorx_r64_rm64_imm8, RAX, R8, count),
+            &[],
+        ));
+        codes.push(with_flags(
+            with3_immediate(VEX_Rorx_r32_rm32_imm8, EAX, R8D, count),
+            &[],
+        ));
+    }
+    codes.extend([
+        vec![0x0f, 0x38, 0xf0, 0x03],       // movbe eax, [rbx]
+        vec![0x48, 0x0f, 0x38, 0xf1, 0x03], // movbe [rbx], rax
+        vec![0x66, 0x0f, 0x38, 0xf0, 0x03], // movbe ax, [rbx]
+        vec![0x0f, 0xa3, 0x0b],             // bt [rbx], ecx
+        vec![0x48, 0x0f, 0xab, 0x0b],       // bts [rbx], rcx
+        vec![0x66, 0x0f, 0xb3, 0x0b],       // btr [rbx], cx
+        vec![0x0f, 0xbb, 0x0b],             // btc [rbx], ecx
+        vec![0x66, 0x0f, 0xa4, 0xd0, 0x05], // shld ax, dx, 5
+        vec![0x66, 0x0f, 0xac, 0xd0, 0x10], // shrd ax, dx, 16
+    ]);
+    // A bit before the string: neg ecx; bt [rbx], ecx; setb al
+    codes.push(vec![0xf7, 0xd9, 0x0f, 0xa3, 0x0b, 0x0f, 0x92, 0xc0]);
+    agree_on_cases(runner, &codes);
+}
+
+fn with3_immediate(code: iced_x86::Code, a: Register, b: Register, count: u32) -> Instruction {
+    Instruction::with3(code, a, b, count).expect("operands")
 }
 
 /// Runs each code on many register and memory values, and checks that the

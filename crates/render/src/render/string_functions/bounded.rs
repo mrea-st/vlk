@@ -1,6 +1,6 @@
 use super::{Values, assignments, evaluate, subtract};
 use crate::render::{Ctx, Node};
-use vlk_ir::ir::{Cond, Expr, Stmt};
+use vlk_ir::ir::{Cond, Expr, Stmt, StmtKind};
 
 const MAX_BYTES: usize = 32;
 
@@ -18,8 +18,14 @@ fn result(
     };
     *budget = remaining;
     match first {
-        Node::Stmt(Stmt::Ret { value, .. }) if rest.is_empty() => evaluate(value, &values, reads),
-        Node::Stmt(Stmt::Assign { .. }) => {
+        Node::Stmt(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) if rest.is_empty() => evaluate(value, &values, reads),
+        Node::Stmt(Stmt {
+            kind: StmtKind::Assign { .. },
+            ..
+        }) => {
             if !assignments(std::slice::from_ref(first), &mut values, reads) {
                 return None;
             }
@@ -49,11 +55,23 @@ fn result(
                 return None;
             }
             let mut yes = then.clone();
-            if !matches!(yes.last(), Some(Node::Stmt(Stmt::Ret { .. }))) {
+            if !matches!(
+                yes.last(),
+                Some(Node::Stmt(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }))
+            ) {
                 yes.extend_from_slice(rest)
             }
             let mut no = els.clone();
-            if !matches!(no.last(), Some(Node::Stmt(Stmt::Ret { .. }))) {
+            if !matches!(
+                no.last(),
+                Some(Node::Stmt(Stmt {
+                    kind: StmtKind::Ret { .. },
+                    ..
+                }))
+            ) {
                 no.extend_from_slice(rest)
             }
             let Some(then) = result(&yes, values.clone(), reads, budget) else {

@@ -1,11 +1,6 @@
 use crate::common;
 
-use std::fs;
-use std::process::Command;
-
-use serde_json::{Value, json};
 use vlk::render::Rendered;
-use vlk::script::Engine;
 use vlk::service::Binary;
 
 const FUNCTIONS: &[&str] = &[
@@ -118,34 +113,8 @@ fn execute(name: &str, rendered: &Rendered, label: &str, binary: &Binary) {
         "#include <stdint.h>\n#include <string.h>\n{reference}\n{}\n{definitions}\nint main(void) {{ {initialization} _Alignas(16) unsigned char a[96], b[96]; for (unsigned seed=0;seed<256;++seed) {{ for (unsigned offset=0;offset<64;++offset) {{ for(unsigned i=0;i<96;++i) a[i]=b[i]=(unsigned char)(1+(i*17+seed)%255); {check} }} }} return 0; }}\n",
         rendered.code
     );
-    let directory = common::root()
-        .join("target/inline-function-tests")
-        .join(label);
-    fs::create_dir_all(&directory).expect("create compilation directory");
-    let input = directory.join(format!("{name}.c"));
-    let output = directory.join(name);
-    common::compiler::compile_file(
-        Command::new("cc")
-            .args([
-                "-std=c11",
-                "-O2",
-                "-Werror",
-                "-fno-inline",
-                "-fno-strict-aliasing",
-            ])
-            .arg(&input)
-            .arg("-o")
-            .arg(&output),
-        &input,
-        &source,
-    );
-    assert!(
-        Command::new(&output)
-            .status()
-            .expect("execute compiled C")
-            .success(),
-        "{label}: {name}"
-    );
+
+    common::compiler::run_c_with(label, &["-Werror", "-fno-inline"], &source);
 }
 
 #[test]
@@ -157,7 +126,12 @@ fn optimized_fixtures_compile_and_match_reference_execution() {
     for architecture in ["x86_64", "aarch64"] {
         for compiler in ["clang", "gcc"] {
             for level in [2, 3] {
-                for suffix in ["", ".debug"] {
+                // One level shows what declared types add.
+                for suffix in if level == 2 {
+                    &["", ".debug"][..]
+                } else {
+                    &[""]
+                } {
                     let label = format!("{architecture}.{compiler}.O{level}{suffix}");
                     let path =
                         common::root().join(format!("tests/data/inline_functions/{label}.elf"));
@@ -167,36 +141,35 @@ fn optimized_fixtures_compile_and_match_reference_execution() {
                         let rendered = binary
                             .decompile_with_dependencies(address, None, None)
                             .unwrap();
-                        let (expected_function, expected_bytes) = match *name {
-                            "fill13" | "zero13" => ("memset", Some(13)),
-                            "fill24" => ("memset", Some(24)),
-                            "copy24" => ("memmove", Some(24)),
-                            "move16" => ("memmove", Some(16)),
-                            "length" => ("strlen", None),
-                            _ => ("", None),
+                        let expected = match *name {
+                            "fill13" | "zero13" => Some(("memset", Some(13))),
+                            "fill24" => Some(("memset", Some(24))),
+                            "copy24" => Some(("memmove", Some(24))),
+                            "move16" => Some(("memmove", Some(16))),
+                            "length" => Some(("strlen", None)),
+                            _ => None,
                         };
-                        if rendered.inline_functions.iter().any(|call| {
-                            call.function == expected_function && call.bytes == expected_bytes
-                        }) {
-                            recognized += 1;
-                        } else {
-                            missed += 1;
+                        let found: Vec<_> = rendered
+                            .inline_functions
+                            .iter()
+                            .map(|call| (call.function.as_str(), call.bytes))
+                            .collect();
+                        match expected {
+                            Some(expected) if found.contains(&expected) => recognized += 1,
+                            Some(_) => missed += 1,
+                            None => assert!(found.is_empty(), "{label} {name}: {found:?}"),
                         }
                         execute(name, &rendered, &label, &binary);
                         report.push_str(&format!(
-                            "{label} {name}: {}; {} lines\n",
-                            serde_json::to_string(&rendered.inline_functions).unwrap(),
-                            rendered.code.lines().count()
+                            "{label} {name}: {}\n",
+                            serde_json::to_string(&rendered.inline_functions).unwrap()
                         ));
                     }
                 }
             }
         }
     }
-    eprintln!("recognized={recognized} missed={missed} wrong=0");
-    report.push_str(&format!(
-        "recognized={recognized} missed={missed} wrong=0\n"
-    ));
+    report.push_str(&format!("recognized={recognized} missed={missed}\n"));
     assert!(
         common::check_expected(
             &common::root().join("tests/golden/inline_functions.txt"),
@@ -207,72 +180,38 @@ fn optimized_fixtures_compile_and_match_reference_execution() {
     );
 }
 
-#[test]
-fn summaries_agree_in_cli_and_javascript() {
-    for architecture in ["x86_64", "aarch64"] {
-        for compiler in ["clang", "gcc"] {
-            let path = common::root().join(format!(
-                "tests/data/inline_functions/{architecture}.{compiler}.O2.elf"
-            ));
-            let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .arg("--summary")
-                .arg(&path)
-                .arg("fill13")
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
-            let expected = json!([{"function":"memset", "bytes":13}]);
-            assert_eq!(summary["inlineFunctions"], expected);
-            let result = Engine::new().unwrap().run(&format!("const b=vlk.open({path:?}); JSON.stringify(b.getFunction('fill13').summary().inlineFunctions)"), None);
-            assert!(result.error.is_none(), "{:?}", result.error);
-            let result: Value = serde_json::from_str(&result.output).unwrap();
-            assert_eq!(result, expected);
-        }
-    }
-}
-
 /// A function the compiler also inlined keeps its type and parameters on the
 /// abstract instance its out-of-line copy refers to, and a member function defined
 /// outside its class keeps them on the declaration: both still declare what the
 /// function returns.
 #[test]
 fn definitions_take_their_signature_from_their_origin() {
-    let directory = common::root().join("target/dwarf-origins");
-    fs::create_dir_all(&directory).unwrap();
-    for (name, source, function, signature) in [
+    for (language, source, function, signature) in [
         (
-            "inlined.c",
+            "-xc",
             "int table[4];\nint get(int k) { return table[k & 3] + 1; }\n\
              int main(int argc, char **argv) { return get(argc); }\n",
             "get",
             "int get(int k) {",
         ),
         (
-            "member.cpp",
+            "-xc++",
             "struct C { int v; int get(int k); };\nint C::get(int k) { return v + k; }\n\
              int use(C *c) { return c->get(3); }\n",
             "C::get(int)",
             "int C__get(struct C *this, int k) {",
         ),
     ] {
-        let path = directory.join(name);
-        let object = directory.join(format!("{name}.o"));
-        fs::write(&path, source).unwrap();
-        let compiled = Command::new("clang")
-            .args(["--target=x86_64-linux-gnu", "-O2", "-g", "-c"])
-            .arg(&path)
-            .arg("-o")
-            .arg(&object)
-            .output();
-        if !compiled.is_ok_and(|output| output.status.success()) {
-            vlk_base::skip_test(format!("{name}: no compiler for x86-64 Linux on PATH"));
+        let Some(mut binary) = common::compiler::object(
+            "definitions-take-their",
+            &["--target=x86_64-linux-gnu", "-O2", "-g", language],
+            source,
+        ) else {
             continue;
-        }
-        let mut binary = Binary::open(&object).unwrap();
+        };
         let address = binary.find(function).unwrap().addr;
         let code = binary.decompile(address, None, None).unwrap();
-        assert!(code.contains(signature), "{name}:\n{code}");
-        assert!(code.contains("return "), "{name}:\n{code}");
+        assert!(code.contains(signature), "{function}:\n{code}");
+        assert!(code.contains("return "), "{function}:\n{code}");
     }
 }

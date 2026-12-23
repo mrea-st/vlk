@@ -163,7 +163,12 @@ pub(super) fn pc_relative_reference(
         ] = instruction.operands
         && base.number() == 15
     {
-        let address = if thumb || word & (1 << 23) != 0 {
+        let adds = if thumb {
+            instruction.opcode != Opcode::SUB
+        } else {
+            word & (1 << 23) != 0
+        };
+        let address = if adds {
             pc_base.wrapping_add(immediate)
         } else {
             pc_base.wrapping_sub(immediate)

@@ -1,5 +1,5 @@
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{BinOp, Block, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind};
 
 /// The length of `call next`, by which the address it pushes is known.
 const CALL: u64 = 5;
@@ -55,7 +55,10 @@ impl Known {
 
     fn step(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Assign { dest, value, .. } => {
+            Stmt {
+                kind: StmtKind::Assign { dest, value, .. },
+                ..
+            } => {
                 let (frame, own) = (self.in_frame(value), self.own_address(value));
                 self.forget(dest.index);
                 if dest.width == 64 {
@@ -63,11 +66,9 @@ impl Known {
                     self.registers.extend(own.map(|own| (dest.index, own)));
                 }
             }
-            Stmt::Store {
+            Stmt {
                 at,
-                addr,
-                value,
-                width,
+                kind: StmtKind::Store { addr, value, width },
             } => {
                 let Some(place) = self.in_frame(addr) else {
                     return;
@@ -133,7 +134,7 @@ fn read(expr: &mut Expr, known: &Known) {
 /// the frame, when there is one.
 pub(super) fn resolved(blocks: &[Block], known: &[super::Recovered]) -> Option<Vec<Block>> {
     let learned = |stmt: &Stmt| {
-        matches!(stmt, Stmt::Store { at: Some(at), value: Expr::Const(next), width: 4, .. }
+        matches!(stmt, Stmt { at: Some(at), kind: StmtKind::Store { value: Expr::Const(next), width: 4, .. } }
             if at + CALL == *next)
     };
     if !blocks.iter().flat_map(|block| &block.stmts).any(learned) {
@@ -160,7 +161,9 @@ pub(super) fn resolved(blocks: &[Block], known: &[super::Recovered]) -> Option<V
         };
         for stmt in &mut block.stmts {
             let was = stmt.clone();
-            if let Stmt::Assign { value, .. } | Stmt::BrIndirect { target: value, .. } = stmt {
+            if let StmtKind::Assign { value, .. } | StmtKind::BrIndirect { target: value, .. } =
+                &mut stmt.kind
+            {
                 read(value, &known);
             }
             known.step(&was);

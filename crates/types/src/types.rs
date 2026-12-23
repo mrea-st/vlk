@@ -6,23 +6,17 @@ pub mod abi;
 pub mod calls;
 mod convention;
 mod names;
+mod placement;
 mod registers;
 pub mod unions;
+pub mod variadic;
 
 use std::fmt;
 
 pub use convention::{CallKind, Convention, EntryAlignment, Extension};
 pub use names::{short_name, structure_prefix};
+pub use placement::Abi;
 pub use registers::Registers;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum AbiProfile {
-    SysV,
-    Aapcs64,
-    Win64,
-    /// The ARM procedure call standard for 32-bit code, either variant.
-    Aapcs32,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AbiIssue {
@@ -49,6 +43,8 @@ impl fmt::Display for AbiIssue {
 pub enum RegisterClass {
     Integer,
     Simd,
+    /// The top of the x87 register stack.
+    X87,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -60,6 +56,13 @@ pub enum AbiLocation {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AbiPiece {
     pub location: AbiLocation,
+    /// The byte of the register the piece begins at, counted from its low
+    /// end: a big-endian target keeps a short structure in the high end, and
+    /// the odd 32-bit ARM float registers are the upper halves of doubles.
+    pub low: u8,
+    /// A general register that holds the piece as well: Windows and ELF v2
+    /// pass an unnamed float in both kinds.
+    pub copy: Option<AbiLocation>,
     pub object_offset: u64,
     pub bytes: u64,
     pub class: Option<RegisterClass>,
@@ -147,9 +150,46 @@ impl ValueAbi {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SignatureAbi {
-    pub profile: AbiProfile,
+    pub convention: Convention,
     pub arguments: Vec<ValueAbi>,
     pub result: Option<ValueAbi>,
+}
+
+impl SignatureAbi {
+    /// The bytes of the stack from where its arguments begin to the end of
+    /// the last one's slot.
+    #[must_use]
+    pub fn stack_bytes(&self) -> u64 {
+        let word = self.convention.stack_slot_bytes() as u64;
+        let begin = self.convention.stack_arguments().unwrap_or(0);
+        let pointer = |value: &ValueAbi| match value.passing {
+            Passing::Indirect { pointer, .. } => Some((pointer, word)),
+            Passing::Direct(_) => None,
+        };
+        let pieces = self
+            .arguments
+            .iter()
+            .flat_map(|value| match &value.passing {
+                Passing::Direct(pieces) => pieces.as_slice(),
+                Passing::Indirect { .. } => &[],
+            });
+        pieces
+            .map(|piece| (piece.location, piece.bytes))
+            .chain(
+                self.arguments
+                    .iter()
+                    .chain(&self.result)
+                    .filter_map(pointer),
+            )
+            .filter_map(|(location, bytes)| match location {
+                AbiLocation::Stack(offset) => u64::try_from(offset - begin)
+                    .ok()
+                    .map(|offset| (offset + bytes).next_multiple_of(word)),
+                AbiLocation::Register(_) => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -242,6 +282,89 @@ impl CType {
                 Precision::Double
             }
         })
+    }
+
+    fn named_with(&self, any: impl Fn(&str) -> bool) -> bool {
+        match self {
+            CType::Named(name) => name.split_whitespace().any(any),
+            CType::Array(element) => element.named_with(any),
+            _ => false,
+        }
+    }
+
+    #[must_use]
+    pub fn is_const(&self) -> bool {
+        self.named_with(|word| word == "const")
+    }
+
+    #[must_use]
+    pub fn is_volatile(&self) -> bool {
+        self.named_with(|word| word == "volatile")
+    }
+
+    /// C's `bool`, whatever its qualifiers.
+    #[must_use]
+    pub fn is_bool(&self) -> bool {
+        matches!(self, CType::Named(_)) && self.named_with(|word| matches!(word, "bool" | "_Bool"))
+    }
+
+    /// `char` alone, which is neither `signed char` nor `unsigned char`.
+    #[must_use]
+    pub fn is_plain_char(&self) -> bool {
+        self.unqualified() == CType::Named("char".to_owned())
+    }
+
+    /// The type without its `const` and `volatile`.
+    #[must_use]
+    pub fn unqualified(&self) -> CType {
+        match self {
+            CType::Named(name) if self.is_const() || self.is_volatile() => {
+                let words: Vec<&str> = name
+                    .split_whitespace()
+                    .filter(|word| !matches!(*word, "const" | "volatile"))
+                    .collect();
+                match words.as_slice() {
+                    ["void"] => CType::Void,
+                    words => CType::Named(words.join(" ")),
+                }
+            }
+            ty => ty.clone(),
+        }
+    }
+
+    /// The type with one spelling for each integer of a fixed width.
+    fn canonical(&self) -> CType {
+        match self {
+            CType::Pointer(target) => CType::pointer_to(target.canonical()),
+            CType::Named(name) => fixed_width_integer(name).unwrap_or_else(|| self.clone()),
+            ty => ty.clone(),
+        }
+    }
+
+    /// Whether C takes a pointer to this type for a pointer to `target` without a cast:
+    /// to one type but for qualifiers it adds, to or from `void`, or, as compilers do,
+    /// to an integer type that differs only in its sign.
+    #[must_use]
+    pub fn points_as(&self, target: &CType) -> bool {
+        if self == target {
+            return true;
+        }
+        if (self.is_const() && !target.is_const()) || (self.is_volatile() && !target.is_volatile())
+        {
+            return false;
+        }
+        let (from, to) = (
+            self.unqualified().canonical(),
+            target.unqualified().canonical(),
+        );
+        let function = |ty: &CType| matches!(ty, CType::Function { .. });
+        if function(&from) || function(&to) {
+            return from == to;
+        }
+        from == CType::Void
+            || to == CType::Void
+            || from == to
+            || matches!((&from, &to), (CType::Int { bytes, .. }, CType::Int { bytes: other, .. }) if bytes == other)
     }
 
     #[must_use]
@@ -549,7 +672,18 @@ pub struct Definition {
     pub size: u64,
     pub alignment: Option<u64>,
     /// Profiles where the generated declaration preserves the source ABI layout.
-    pub compatible_profiles: Vec<AbiProfile>,
+    pub compatible_with: Vec<Convention>,
+}
+
+impl Definition {
+    /// Whether a compiler gives the definition the recorded size, alignment
+    /// and member offsets on the target whose code follows `convention`.
+    #[must_use]
+    pub fn laid_out_for(&self, convention: Convention) -> bool {
+        self.compatible_with
+            .iter()
+            .any(|known| known.platform() == convention.platform())
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -570,6 +704,24 @@ pub enum Precision {
 }
 
 impl Precision {
+    /// The C type of that precision.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Precision::Single => "float",
+            Precision::Double => "double",
+        }
+    }
+
+    /// What the names of C's functions of that precision end in.
+    #[must_use]
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Precision::Single => "f",
+            Precision::Double => "",
+        }
+    }
+
     #[must_use]
     pub fn bits(self) -> u8 {
         match self {

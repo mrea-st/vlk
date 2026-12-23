@@ -1,4 +1,4 @@
-use super::{Dialect, LIBRARY, RUNTIME, conversion_types, layout, of, parse, parse_type, runtime};
+use super::{Dialect, LIBRARY, RUNTIME, conversion_types, of, parse, parse_type, runtime};
 use vlk_types::types::CType;
 
 #[test]
@@ -126,15 +126,6 @@ fn every_declaration_parses_into_a_type_the_analysis_knows() {
             );
         }
     }
-}
-
-#[test]
-fn known_layouts_name_their_members() {
-    assert_eq!(
-        layout("timespec").map(|members| members[1].1),
-        Some("tv_nsec")
-    );
-    assert!(layout("stat").is_none());
 }
 
 fn names(format: &str, scans: bool) -> Vec<String> {

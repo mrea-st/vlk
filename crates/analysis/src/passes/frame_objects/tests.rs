@@ -1,6 +1,6 @@
 use super::layout;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{ArgumentReach, BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{ArgumentReach, BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
 const SP: u16 = 31;
 
@@ -9,12 +9,7 @@ fn slot(offset: i64) -> Expr {
 }
 
 fn store(offset: i64, width: u8) -> Stmt {
-    Stmt::Store {
-        addr: slot(offset),
-        value: Expr::Const(0),
-        width,
-        at: None,
-    }
+    Stmt::store(slot(offset), Expr::Const(0), width)
 }
 
 /// `memset(sp - 16, 0, n)` with a byte stored at `sp - 8`: the bytes the
@@ -46,40 +41,28 @@ fn the_placement_holds_the_outer_objects_and_the_reach_of_the_call() {
 }
 
 fn filled(bytes: i64) -> super::Layout {
-    let call = Stmt::Call {
+    let call = Stmt {
         at: Some(0x200),
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x100),
-        through: None,
-        convention: vlk_types::types::Convention::Aapcs64,
-        args: Some(vec![slot(-16), Expr::Const(0), Expr::Const(bytes as u64)]),
-        floats_named: false,
-        outputs: Vec::new(),
-        clobbers: None,
-        via: None,
-        pushed_args: 0,
-        stack_depth: 0,
-        argument_bytes: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x100),
+            args: Some(vec![slot(-16), Expr::Const(0), Expr::Const(bytes as u64)]),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::Aapcs64,
+            )
+        }),
     };
     let ir = FunctionIr::single_block(
         Isa::AArch64,
-        vec![
-            store(-8, 1),
-            call,
-            store(-16, 1),
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
-        ],
+        vec![store(-8, 1), call, store(-16, 1), Stmt::ret(Expr::Const(0))],
     );
     let named = |stmt: &Stmt| {
         matches!(
-            stmt,
-            Stmt::Call {
+            &stmt.kind,
+            StmtKind::Call(Call {
                 target: Some(0x100),
                 ..
-            }
+            })
         )
         .then(|| "memset".to_owned())
     };
@@ -110,40 +93,21 @@ fn through_a_kept_address(offset: Expr) -> super::Layout {
             store(-24, 4),
             store(-20, 4),
             store(-16, 8),
-            Stmt::Store {
-                addr: slot(-48),
-                value: slot(-16),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: slot(-40),
-                value: slot(-24),
-                width: 8,
-                at: None,
-            },
-            Stmt::Assign {
-                dest: vlk_ir::ir::RegRef {
+            Stmt::store(slot(-48), slot(-16), 8),
+            Stmt::store(slot(-40), slot(-24), 8),
+            Stmt::assign(
+                vlk_ir::ir::RegRef {
                     index: 8,
                     width: 64,
                 },
-                value: Expr::Load {
+                Expr::Load {
                     addr: Box::new(slot(-40)),
                     width: 8,
                     signed: false,
                 },
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::bin(BinOp::Add, pointer, offset),
-                value: Expr::Const(7),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
+            ),
+            Stmt::store(Expr::bin(BinOp::Add, pointer, offset), Expr::Const(7), 4),
+            Stmt::ret(Expr::Const(0)),
         ],
     );
     layout(&ir, vec![Some(0)], &[], &|_| None)

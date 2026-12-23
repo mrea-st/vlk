@@ -1,9 +1,7 @@
 use vlk_loader::loader::dwarf::FunctionTypes;
-use vlk_types::types::abi::{
-    ClassifiedValue, LayoutKind, TypeLayout, ValueClass, alternatives, canonical, classify,
-};
+use vlk_types::types::abi::{LayoutKind, TypeLayout};
 use vlk_types::types::{
-    AbiIssue, AbiLocation, AbiPiece, AbiProfile, CType, Convention, DeclaredSignature, Passing,
+    Abi, AbiIssue, AbiLocation, AbiPiece, CType, Convention, DeclaredSignature, Passing,
     RegisterClass, SignatureAbi, ValueAbi,
 };
 
@@ -29,14 +27,7 @@ pub(crate) fn aapcs32_words(types: &FunctionTypes, abi: vlk_base::target::FloatA
 /// Whether the ARM standard places every parameter and the result of the
 /// declaration: as words, or with composites among them.
 pub(crate) fn aapcs32_placed(types: &FunctionTypes, abi: vlk_base::target::FloatAbi) -> bool {
-    aapcs32_words(types, abi) || (has_aggregate(types) && aapcs32(types, abi).is_ok())
-}
-
-fn aggregate(layout: &TypeLayout) -> bool {
-    matches!(
-        layout.kind,
-        LayoutKind::Array { .. } | LayoutKind::Struct(_) | LayoutKind::Union(_)
-    )
+    aapcs32_words(types, abi) || (has_aggregate(types) && declared_with(types, abi).abi.is_ok())
 }
 
 pub(crate) fn has_aggregate(types: &FunctionTypes) -> bool {
@@ -54,378 +45,324 @@ pub(crate) fn has_aggregate(types: &FunctionTypes) -> bool {
         || types
             .param_layouts
             .iter()
-            .any(|layout| layout.as_ref().is_ok_and(aggregate))
+            .any(|layout| layout.as_ref().is_ok_and(TypeLayout::is_composite))
         || types
             .ret_layout
             .as_ref()
-            .is_ok_and(|layout| layout.as_ref().is_some_and(aggregate))
+            .is_ok_and(|layout| layout.as_ref().is_some_and(TypeLayout::is_composite))
+}
+
+/// Whether a 16-byte integer is among the parameters or the result.
+fn has_wide_integer(types: &FunctionTypes) -> bool {
+    let wide = |layout: &TypeLayout| layout.kind == LayoutKind::Integer && layout.size == 16;
+    types.param_layouts.iter().flatten().any(wide)
+        || matches!(&types.ret_layout, Ok(Some(layout)) if wide(layout))
 }
 
 pub(crate) fn declaration(
     types: &FunctionTypes,
     float_abi: vlk_base::target::FloatAbi,
 ) -> Option<DeclaredSignature> {
-    if !has_aggregate(types) {
+    if !has_aggregate(types) && !has_wide_integer(types) {
         return None;
     }
-    if types.abi_profile == Ok(AbiProfile::Aapcs32) {
-        return Some(aapcs32_declaration(types, float_abi));
-    }
-    Some(callee_declaration(types))
+    Some(declared_with(types, float_abi))
 }
 
-/// The declaration with where the ARM procedure call standard, in the
-/// variant `float_abi` names, places each parameter and the result.
-pub(crate) fn aapcs32_declaration(
+/// The declaration with where the function's convention, in the variant
+/// `float_abi` names, places each parameter and the result.
+pub(crate) fn declared_with(
     types: &FunctionTypes,
     float_abi: vlk_base::target::FloatAbi,
 ) -> DeclaredSignature {
-    let mut signature = callee_declaration(types);
-    signature.abi = aapcs32(types, float_abi);
-    signature
+    declared(
+        types,
+        types.abi.map(|abi| Abi {
+            floats: float_abi,
+            ..abi
+        }),
+    )
 }
 
-/// A value the ARM standard passes: a scalar of its declared type, or the
-/// composite its layout describes, with what classifying the layout found.
-struct Aapcs32Value {
-    classified: ClassifiedValue,
-    composite: Option<crate::lift::pairs32::Composite>,
-}
-
-fn aapcs32_value(layout: &TypeLayout) -> Result<Aapcs32Value, AbiIssue> {
-    let classified = classify(AbiProfile::Aapcs32, &canonical(layout)?)?;
-    let composite = classified.aggregate.then(|| {
-        let simd = match &classified.passing {
-            ValueClass::Registers(pieces) => pieces
-                .iter()
-                .all(|piece| piece.class == RegisterClass::Simd)
-                .then(|| (pieces[0].bytes, pieces.len())),
-            _ => None,
-        };
-        crate::lift::pairs32::Composite {
-            size: classified.size,
-            alignment: classified.alignment,
-            homogeneous: simd.and_then(|(bytes, count)| {
-                let precision = match bytes {
-                    4 => vlk_types::types::Precision::Single,
-                    8 => vlk_types::types::Precision::Double,
-                    _ => return None,
-                };
-                Some((precision, u8::try_from(count).ok()?))
-            }),
-        }
-    });
-    Ok(Aapcs32Value {
-        classified,
-        composite,
-    })
+/// The places of a declaration's parameters and result: the one fact every
+/// use of the declaration starts from.
+pub(crate) fn places(types: &FunctionTypes, abi: Abi) -> Result<SignatureAbi, AbiIssue> {
+    if types.params.len() != types.param_layouts.len()
+        || types.params.iter().any(|(_, ty)| ty.is_none())
+    {
+        return Err(AbiIssue::UnknownLayout);
+    }
+    let arguments = types
+        .param_layouts
+        .iter()
+        .cloned()
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = types.ret_layout.as_ref().map_err(|issue| *issue)?;
+    if result.is_some() && types.ret.is_none() {
+        return Err(AbiIssue::UnknownLayout);
+    }
+    let named = types.variadic.then_some(arguments.len());
+    abi.place(&arguments, named, result.as_ref())
 }
 
 /// Where the ARM standard places each parameter of the declaration, and
 /// whether the result comes back in memory at an address passed first.
-pub(crate) fn aapcs32_arguments(
+pub(crate) fn arm32_arguments(
     types: &FunctionTypes,
-    float_abi: vlk_base::target::FloatAbi,
-) -> Result<(Vec<crate::lift::pairs32::Placed>, bool), AbiIssue> {
-    aapcs32_values(types, float_abi).map(|(_, _, placed, hidden)| (placed, hidden))
+    floats: vlk_base::target::FloatAbi,
+) -> Option<(Vec<crate::lift::pairs32::Placed>, bool)> {
+    let abi = types
+        .abi
+        .ok()
+        .filter(|abi| abi.convention == Convention::Aapcs32 && !types.variadic)?;
+    let signature = places(types, Abi { floats, ..abi }).ok()?;
+    let hidden = signature
+        .result
+        .is_some_and(|result| matches!(result.passing, Passing::Indirect { .. }));
+    let placed = signature
+        .arguments
+        .iter()
+        .map(|value| crate::lift::pairs32::Placed::of(Convention::Aapcs32, value))
+        .collect::<Option<_>>()?;
+    Some((placed, hidden))
 }
 
-type Aapcs32Values = (
-    Vec<Aapcs32Value>,
-    Option<(Aapcs32Value, Option<Vec<crate::lift::pairs32::Piece>>)>,
-    Vec<crate::lift::pairs32::Placed>,
-    bool,
-);
-
-fn aapcs32_values(
-    types: &FunctionTypes,
-    float_abi: vlk_base::target::FloatAbi,
-) -> Result<Aapcs32Values, AbiIssue> {
-    use crate::lift::pairs32::{self, Argument};
-    if types.abi_profile? != AbiProfile::Aapcs32 || types.variadic {
-        return Err(AbiIssue::UnsupportedProfile);
-    }
-    if types.params.len() != types.param_layouts.len() {
-        return Err(AbiIssue::UnknownLayout);
-    }
-    let mut values = Vec::with_capacity(types.params.len());
-    for layout in &types.param_layouts {
-        values.push(aapcs32_value(layout.as_ref().map_err(|issue| *issue)?)?);
-    }
-    let returned = match types.ret_layout.as_ref().map_err(|issue| *issue)? {
-        Some(layout) => {
-            let value = aapcs32_value(layout)?;
-            let pieces = value
-                .composite
-                .as_ref()
-                .map(|composite| pairs32::composite_result(float_abi, composite));
-            Some((value, pieces))
+/// The 32-bit ARM places as the function's code reads them: a float alone
+/// in its double register from that register, one sharing it as a parameter
+/// of its own, and a structure on the stack word by word.
+fn arm32_pieces(signature: &mut SignatureAbi) {
+    use crate::lift::pairs32::SINGLE_PARAMETER_BASE;
+    use vlk_arch::arch::arm32::D0;
+    let single = |piece: &AbiPiece| match piece.location {
+        AbiLocation::Register(register)
+            if piece.class == Some(RegisterClass::Simd) && piece.bytes == 4 =>
+        {
+            Some((register - D0) * 2 + u16::from(piece.low / 4))
         }
-        None => None,
+        _ => None,
     };
-    let hidden = matches!(returned, Some((_, Some(None))));
-    let arguments = values
+    let taken: Vec<u16> = signature
+        .arguments
         .iter()
-        .zip(&types.params)
-        .map(|(value, (_, ty))| match &value.composite {
-            Some(composite) => Ok(Argument::Composite(*composite)),
-            None => ty
-                .as_ref()
-                .map(Argument::Scalar)
-                .ok_or(AbiIssue::UnknownLayout),
+        .filter_map(|value| match &value.passing {
+            Passing::Direct(pieces) => Some(pieces),
+            Passing::Indirect { .. } => None,
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let placed = pairs32::allocate(
-        vlk_base::target::Isa::Arm32,
-        vlk_types::types::Convention::Aapcs32,
-        float_abi,
-        &arguments,
-        hidden,
-        arguments.len(),
-    )
-    .ok_or(AbiIssue::UnsupportedType)?;
-    let returned = returned.map(|(value, pieces)| (value, pieces.flatten()));
-    Ok((values, returned, placed, hidden))
-}
-
-fn aapcs32(
-    types: &FunctionTypes,
-    float_abi: vlk_base::target::FloatAbi,
-) -> Result<SignatureAbi, AbiIssue> {
-    use crate::lift::pairs32::{self, Location, Placed, Word};
-    let (values, returned, placed, hidden) = aapcs32_values(types, float_abi)?;
-    // The function reads a float alone in its double register from that
-    // register, and one sharing it as a parameter of its own.
-    let singles: Vec<u8> = placed
-        .iter()
-        .flat_map(|placed| match placed {
-            Placed::Scalar(Location::Float(first), false) => vec![*first],
-            Placed::Composite(pieces) => pieces
-                .iter()
-                .filter_map(|piece| match piece.at {
-                    Word::Single(single) => Some(single),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        })
+        .flatten()
+        .filter_map(single)
         .collect();
-    let single = |single: u8| {
-        let shared = singles.contains(&(single ^ 1));
-        if single.is_multiple_of(2) && !shared {
-            vlk_arch::arch::arm32::D0 + u16::from(single / 2)
-        } else {
-            pairs32::SINGLE_PARAMETER_BASE + u16::from(single)
-        }
-    };
-    let piece = |offset: u64, bytes: u64, at: Word| {
-        let (location, class) = match at {
-            Word::Core(register) => (
-                AbiLocation::Register(register),
-                Some(RegisterClass::Integer),
-            ),
-            Word::Single(number) => (
-                AbiLocation::Register(single(number)),
-                Some(RegisterClass::Simd),
-            ),
-            Word::Double(number) => (
-                AbiLocation::Register(vlk_arch::arch::arm32::D0 + u16::from(number)),
-                Some(RegisterClass::Simd),
-            ),
-            Word::Stack(offset) => (AbiLocation::Stack(offset), None),
+    let split = |value: &mut ValueAbi, whole: &dyn Fn(u16) -> bool| {
+        let aggregate = value.aggregate;
+        let Passing::Direct(pieces) = &mut value.passing else {
+            return;
         };
-        AbiPiece {
-            location,
-            object_offset: offset,
-            bytes,
-            class,
-        }
-    };
-    let arguments = values
-        .iter()
-        .zip(placed)
-        .map(|(value, placed)| {
-            let size = value.classified.size;
-            let pieces = match placed {
-                Placed::Composite(pieces) => pieces
-                    .into_iter()
-                    .map(|word| piece(word.offset, word.bytes, word.at))
-                    .collect(),
-                Placed::Scalar(location, pair) => match location {
-                    Location::Register(register) if pair => vec![
-                        piece(0, 4, Word::Core(register)),
-                        piece(4, 4, Word::Core(register + 1)),
-                    ],
-                    Location::Register(register) | Location::Leading(register) => {
-                        vec![piece(0, size, Word::Core(register))]
-                    }
-                    Location::Float(first) if pair => vec![piece(0, 8, Word::Double(first / 2))],
-                    Location::Float(first) => vec![piece(0, size, Word::Single(first))],
-                    Location::Stack(offset) => vec![piece(0, size, Word::Stack(offset))],
-                    Location::Split(register, offset) => vec![
-                        piece(0, 4, Word::Core(register)),
-                        piece(4, 4, Word::Stack(offset)),
-                    ],
-                },
+        let words = pieces.iter().flat_map(|piece| {
+            if let Some(number) = single(piece)
+                && !whole(number)
+            {
+                return vec![AbiPiece {
+                    location: AbiLocation::Register(SINGLE_PARAMETER_BASE + number),
+                    low: 0,
+                    ..piece.clone()
+                }];
+            }
+            let AbiLocation::Stack(offset) = piece.location else {
+                return vec![piece.clone()];
             };
-            self::value(&value.classified, Passing::Direct(pieces))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let result = match returned {
-        None => None,
-        Some((value, _)) if hidden => Some(self::value(
-            &value.classified,
-            Passing::Indirect {
-                pointer: AbiLocation::Register(0),
-                returned_pointer: None,
-            },
-        )?),
-        Some((value, Some(pieces))) => Some(self::value(
-            &value.classified,
-            Passing::Direct(
-                pieces
-                    .into_iter()
-                    .map(|word| match word.at {
-                        // A result float is read from its half of the
-                        // double register.
-                        Word::Single(number) => AbiPiece {
-                            location: AbiLocation::Register(
-                                pairs32::SINGLE_PARAMETER_BASE + u16::from(number),
-                            ),
-                            object_offset: word.offset,
-                            bytes: word.bytes,
-                            class: Some(RegisterClass::Simd),
-                        },
-                        at => piece(word.offset, word.bytes, at),
-                    })
-                    .collect(),
-            ),
-        )?),
-        Some((value, None)) => {
-            let ty = types.ret.as_ref().ok_or(AbiIssue::UnknownLayout)?;
-            let size = value.classified.size;
-            let pieces = match pairs32::float_register(
-                vlk_base::target::Isa::Arm32,
-                &pairs32::passed_as(ty, float_abi),
-            ) {
-                Some(_) => vec![AbiPiece {
-                    location: AbiLocation::Register(vlk_arch::arch::arm32::D0),
-                    object_offset: 0,
-                    bytes: size,
-                    class: Some(RegisterClass::Simd),
-                }],
-                None => (0..size.div_ceil(4))
-                    .map(|index| {
-                        piece(
-                            index * 4,
-                            (size - index * 4).min(4),
-                            Word::Core(index as u16),
-                        )
-                    })
-                    .collect(),
-            };
-            Some(self::value(&value.classified, Passing::Direct(pieces))?)
-        }
+            if !aggregate {
+                return vec![piece.clone()];
+            }
+            (0..piece.bytes)
+                .step_by(4)
+                .map(|at| AbiPiece {
+                    location: AbiLocation::Stack(offset + at as i64),
+                    object_offset: piece.object_offset + at,
+                    bytes: (piece.bytes - at).min(4),
+                    ..piece.clone()
+                })
+                .collect()
+        });
+        *pieces = words.collect();
     };
-    Ok(SignatureAbi {
-        profile: AbiProfile::Aapcs32,
-        arguments,
-        result,
+    for value in &mut signature.arguments {
+        split(value, &|number| {
+            number.is_multiple_of(2) && !taken.contains(&(number + 1))
+        });
+    }
+    if let Some(result) = &mut signature.result {
+        // A structure's float is read from its half of the double register.
+        let whole = !result.aggregate;
+        split(result, &|_| whole);
+    }
+}
+
+/// The most words of one structure a call is shown to pass on the stack.
+const STACK_WORDS: u64 = 8;
+
+/// The declaration of the function at `target` where it returns a
+/// structure, a union or a 16-byte integer under a 64-bit convention, with
+/// an entry for each word a call passes on the stack. None where a call
+/// cannot be printed with the declared types.
+pub(crate) fn composite_result(
+    program: &vlk_program::program::Program,
+    target: u64,
+) -> Option<std::sync::Arc<DeclaredSignature>> {
+    let image = program.image();
+    if image.isa == vlk_base::target::Isa::Arm32 || image.go_code(target) {
+        return None;
+    }
+    image.platform_abi().ok()?;
+    program.facts().composite_results.get_or(target, || {
+        vlk_loader::loader::dwarf::function_types(image, target)
+            .and_then(|types| read_composite_result(&types))
+            .map(std::sync::Arc::new)
     })
 }
 
-/// The declarations of the functions `ir` calls directly that take or
-/// return a structure or union: on 32-bit ARM any such, whose words the
-/// calls pass, and on `AArch64` those returning one in the memory a call
-/// passes in x8, whose other parameters are scalars.
+fn read_composite_result(types: &FunctionTypes) -> Option<DeclaredSignature> {
+    let mut signature = callee_declaration(types);
+    let abi = signature.abi.as_mut().ok()?;
+    let result = abi.result.as_ref()?;
+    if !result.aggregate && result.size <= 8 {
+        return None;
+    }
+    let printable = |ty: &CType, value: &ValueAbi| {
+        !value.aggregate
+            || types.definitions.iter().any(|definition| {
+                definition.name == ty.to_string()
+                    && definition.size == value.size
+                    && definition.compatible_with.contains(&abi.convention)
+            })
+    };
+    if !printable(&signature.ret, result)
+        || !signature
+            .params
+            .iter()
+            .zip(&abi.arguments)
+            .all(|((_, ty), value)| printable(ty, value))
+    {
+        return None;
+    }
+    for argument in &mut abi.arguments {
+        let Passing::Direct(pieces) = &mut argument.passing else {
+            continue;
+        };
+        let mut placed = Vec::new();
+        for piece in std::mem::take(pieces) {
+            let AbiLocation::Stack(offset) = piece.location else {
+                placed.push(piece);
+                continue;
+            };
+            if piece.bytes > STACK_WORDS * 8 {
+                return None;
+            }
+            placed.extend(words(piece.bytes).map(|(at, bytes)| AbiPiece {
+                location: AbiLocation::Stack(offset + at as i64),
+                low: 0,
+                copy: None,
+                object_offset: piece.object_offset + at,
+                bytes,
+                class: None,
+            }));
+        }
+        *pieces = placed;
+    }
+    Some(signature)
+}
+
+/// The words a call of a function so declared passes.
+fn passed_words(abi: &SignatureAbi) -> usize {
+    let value = |value: &ValueAbi| match &value.passing {
+        Passing::Direct(pieces) => pieces.len(),
+        Passing::Indirect { .. } => 1,
+    };
+    let address = abi
+        .result
+        .as_ref()
+        .is_some_and(|result| matches!(result.passing, Passing::Indirect { .. }));
+    abi.arguments.iter().map(value).sum::<usize>() + usize::from(address)
+}
+
+/// The declarations of the functions `ir` calls directly that return a
+/// structure or union, and on 32-bit ARM those that take one too, whose
+/// words the calls pass.
 pub(crate) fn callee_composites(
     program: &vlk_program::program::Program,
     ir: &vlk_ir::ir::FunctionIr,
 ) -> std::collections::BTreeMap<u64, DeclaredSignature> {
-    let image = &program.image;
+    let image = program.image();
     let mut found = std::collections::BTreeMap::new();
-    if !matches!(
-        image.isa,
-        vlk_base::target::Isa::Arm32 | vlk_base::target::Isa::AArch64
-    ) {
-        return found;
-    }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let vlk_ir::ir::Stmt::Call {
+        let vlk_ir::ir::StmtKind::Call(vlk_ir::ir::Call {
             target: Some(target),
             through: None,
-            convention,
+            args,
             ..
-        } = stmt
+        }) = &stmt.kind
         else {
             continue;
         };
         if found.contains_key(target) {
             continue;
         }
-        let Some(types) = crate::lift::pairs32::function_types(program, *target) else {
-            continue;
-        };
-        if !has_aggregate(&types) {
-            continue;
-        }
         let signature = if image.isa == vlk_base::target::Isa::Arm32 {
-            let abi = crate::lift::soft_float::declared_float_abi(image, *target, types.variadic);
-            aapcs32_declaration(&types, abi)
+            crate::lift::pairs32::function_types(program, *target)
+                .filter(has_aggregate)
+                .map(|types| {
+                    let abi =
+                        crate::lift::soft_float::declared_float_abi(image, *target, types.variadic);
+                    declared_with(&types, abi)
+                })
         } else {
-            callee_declaration(&types)
+            composite_result(program, *target)
+                .filter(|signature| {
+                    signature.abi.as_ref().is_ok_and(|abi| {
+                        args.as_ref()
+                            .is_some_and(|args| args.len() == passed_words(abi))
+                    })
+                })
+                .map(|signature| (*signature).clone())
         };
-        let Ok(abi) = &signature.abi else {
-            continue;
-        };
-        if image.isa == vlk_base::target::Isa::AArch64
-            && !(abi.result.as_ref().is_some_and(|result| {
-                result.aggregate
-                    && matches!(result.passing, Passing::Indirect {
-                        pointer: AbiLocation::Register(register),
-                        ..
-                    } if convention.indirect_result() == Some(register))
-            }) && abi.arguments.iter().all(|argument| {
-                !argument.aggregate
-                    && matches!(&argument.passing, Passing::Direct(pieces)
-                        if pieces.iter().all(|piece| matches!(piece.location, AbiLocation::Register(_))))
-            }))
-        {
-            continue;
+        if let Some(signature) = signature.filter(|signature| signature.abi.is_ok()) {
+            found.insert(*target, signature);
         }
-        found.insert(*target, signature);
     }
     found
 }
 
 pub(crate) fn callee_declaration(types: &FunctionTypes) -> DeclaredSignature {
-    let abi = (|| {
-        let profile = match types.abi_profile {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+    declared(types, types.abi)
+}
+
+/// Whether 64-bit PowerPC passes the last of a structure's narrow floats two
+/// to a word, after those its floating-point registers have room for: no
+/// reader of the pieces expects the two forms in one value.
+fn leaves_float_registers(value: &ValueAbi) -> bool {
+    let Passing::Direct(pieces) = &value.passing else {
+        return false;
+    };
+    let float = |piece: &AbiPiece| piece.class == Some(RegisterClass::Simd);
+    value.aggregate
+        && pieces.iter().any(|piece| float(piece) && piece.bytes == 4)
+        && !pieces.iter().all(float)
+}
+
+fn declared(types: &FunctionTypes, abi: Result<Abi, AbiIssue>) -> DeclaredSignature {
+    let abi = abi.and_then(|abi| {
         if types.variadic {
             return Err(AbiIssue::UnsupportedProfile);
         }
-        if types.params.len() != types.param_layouts.len()
-            || types.params.iter().any(|(_, ty)| ty.is_none())
+        let mut signature = places(types, abi)?;
+        if abi.convention == Convention::Elfv2
+            && signature.arguments.iter().any(leaves_float_registers)
         {
-            return Err(AbiIssue::UnknownLayout);
+            return Err(AbiIssue::UnsupportedType);
         }
-        let arguments: Result<Vec<_>, _> = types.param_layouts.iter().cloned().collect();
-        let result = match types.ret_layout.as_ref().map_err(|issue| *issue) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        if result.is_some() && types.ret.is_none() {
-            return Err(AbiIssue::UnknownLayout);
+        if abi.convention == Convention::Aapcs32 {
+            arm32_pieces(&mut signature);
         }
-        let arguments = match arguments {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        allocate(profile, &arguments, result.as_ref())
-    })();
+        Ok(signature)
+    });
     DeclaredSignature {
         params: types
             .params
@@ -444,410 +381,9 @@ pub(crate) fn callee_declaration(types: &FunctionTypes) -> DeclaredSignature {
     }
 }
 
-pub(crate) fn convention(profile: AbiProfile) -> Convention {
-    match profile {
-        AbiProfile::SysV => Convention::SysV,
-        AbiProfile::Aapcs64 => Convention::Aapcs64,
-        AbiProfile::Win64 => Convention::Win64,
-        AbiProfile::Aapcs32 => Convention::Aapcs32,
-    }
-}
-
-fn value(classified: &ClassifiedValue, passing: Passing) -> Result<ValueAbi, AbiIssue> {
-    let value = ValueAbi {
-        aggregate: classified.aggregate,
-        size: classified.size,
-        alignment: classified.alignment,
-        defined_bits: classified.defined_bits.clone(),
-        passing,
-    };
-    if let Err(error) = value.validate() {
-        return Err(error);
-    }
-    Ok(value)
-}
-
-fn rounded(value: u64, alignment: u64) -> Result<u64, AbiIssue> {
-    value
-        .checked_add(alignment - 1)
-        .map(|value| value & !(alignment - 1))
-        .ok_or(AbiIssue::UnknownLayout)
-}
-
-fn result_binding(profile: AbiProfile, classified: &ClassifiedValue) -> Result<ValueAbi, AbiIssue> {
-    let passing = match &classified.passing {
-        ValueClass::Registers(pieces) => {
-            let integers: &[u16] = match profile {
-                AbiProfile::SysV => &[0, 2],
-                AbiProfile::Aapcs64 => &[0, 1],
-                AbiProfile::Win64 | AbiProfile::Aapcs32 => &[0],
-            };
-            let floats: &[u16] = match profile {
-                AbiProfile::SysV => &[18, 20],
-                AbiProfile::Aapcs64 => &[32, 34, 36, 38],
-                AbiProfile::Win64 => &[18],
-                AbiProfile::Aapcs32 => &[],
-            };
-            let (mut integer, mut float) = (0, 0);
-            let pieces: Result<Vec<_>, _> = pieces
-                .iter()
-                .map(|piece| {
-                    let register = match match piece.class {
-                        RegisterClass::Integer => {
-                            let register = integers.get(integer).copied();
-                            integer += 1;
-                            register
-                        }
-                        RegisterClass::Simd => {
-                            let register = floats.get(float).copied();
-                            float += 1;
-                            register
-                        }
-                    }
-                    .ok_or(AbiIssue::UnsupportedType)
-                    {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
-                    Ok(AbiPiece {
-                        location: AbiLocation::Register(register),
-                        object_offset: piece.object_offset,
-                        bytes: piece.bytes,
-                        class: Some(piece.class),
-                    })
-                })
-                .collect();
-            let pieces = match pieces {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            Passing::Direct(pieces)
-        }
-        ValueClass::Memory | ValueClass::Indirect => Passing::Indirect {
-            pointer: AbiLocation::Register(match profile {
-                AbiProfile::SysV => 7,
-                AbiProfile::Aapcs64 => 8,
-                AbiProfile::Win64 => 1,
-                AbiProfile::Aapcs32 => 0,
-            }),
-            returned_pointer: (!matches!(profile, AbiProfile::Aapcs64 | AbiProfile::Aapcs32))
-                .then_some(0),
-        },
-    };
-    value(classified, passing)
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct Allocation {
-    profile: AbiProfile,
-    integer: usize,
-    float: usize,
-    position: usize,
-    stack: u64,
-}
-
-impl Allocation {
-    fn stack(&mut self, bytes: u64, alignment: u64) -> Result<AbiLocation, AbiIssue> {
-        let bias = u64::from(self.profile == AbiProfile::SysV) * 8;
-        let alignment = if self.profile == AbiProfile::Aapcs64 {
-            alignment.clamp(8, 16)
-        } else {
-            alignment.max(8)
-        };
-        let lowered_stack = match self.stack.checked_sub(bias).ok_or(AbiIssue::UnknownLayout) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let aligned = match rounded(lowered_stack, alignment) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let offset = match aligned.checked_add(bias).ok_or(AbiIssue::UnknownLayout) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let rounded_size = match rounded(bytes, 8) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        self.stack = match offset
-            .checked_add(rounded_size)
-            .ok_or(AbiIssue::UnknownLayout)
-        {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let value = match i64::try_from(offset).map_err(|_| AbiIssue::UnknownLayout) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        Ok(AbiLocation::Stack(value))
-    }
-
-    fn pointer(&mut self) -> Result<AbiLocation, AbiIssue> {
-        let integers = convention(self.profile).arguments();
-        if let Some(register) = integers.get(self.integer) {
-            self.integer += 1;
-            Ok(AbiLocation::Register(*register))
-        } else {
-            self.stack(8, 8)
-        }
-    }
-
-    fn argument(&mut self, classified: &ClassifiedValue) -> Result<ValueAbi, AbiIssue> {
-        if self.profile == AbiProfile::Win64 {
-            return self.windows(classified);
-        }
-        let alignment = if self.profile == AbiProfile::Aapcs64 {
-            classified.natural_alignment
-        } else {
-            classified.alignment
-        };
-        let passing = match &classified.passing {
-            ValueClass::Indirect => {
-                let hidden_pointer = match self.pointer() {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                Passing::Indirect {
-                    pointer: hidden_pointer,
-                    returned_pointer: None,
-                }
-            }
-            ValueClass::Memory => {
-                let location = match self.stack(classified.size, alignment) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                Passing::Direct(vec![AbiPiece {
-                    location,
-                    object_offset: 0,
-                    bytes: classified.size,
-                    class: None,
-                }])
-            }
-            ValueClass::Registers(pieces) => {
-                let integers = convention(self.profile).arguments();
-                let floats = convention(self.profile).float_arguments();
-                let integer_count = pieces
-                    .iter()
-                    .filter(|piece| piece.class == RegisterClass::Integer)
-                    .count();
-                let float_count = pieces.len() - integer_count;
-                let next_integer = if self.profile == AbiProfile::Aapcs64
-                    && integer_count > 0
-                    && alignment >= 16
-                {
-                    self.integer.next_multiple_of(2)
-                } else {
-                    self.integer
-                };
-                if next_integer + integer_count <= integers.len()
-                    && self.float + float_count <= floats.len()
-                {
-                    self.integer = next_integer;
-                    Passing::Direct(
-                        pieces
-                            .iter()
-                            .map(|piece| {
-                                let register = match piece.class {
-                                    RegisterClass::Integer => {
-                                        let register = integers[self.integer];
-                                        self.integer += 1;
-                                        register
-                                    }
-                                    RegisterClass::Simd => {
-                                        let register = floats[self.float];
-                                        self.float += 1;
-                                        register
-                                    }
-                                };
-                                AbiPiece {
-                                    location: AbiLocation::Register(register),
-                                    object_offset: piece.object_offset,
-                                    bytes: piece.bytes,
-                                    class: Some(piece.class),
-                                }
-                            })
-                            .collect(),
-                    )
-                } else {
-                    if self.profile == AbiProfile::Aapcs64 {
-                        if integer_count > 0 {
-                            self.integer = integers.len();
-                        }
-                        if float_count > 0 {
-                            self.float = floats.len();
-                        }
-                    }
-
-                    let location = match self.stack(classified.size, alignment) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
-                    Passing::Direct(vec![AbiPiece {
-                        location,
-                        object_offset: 0,
-                        bytes: classified.size,
-                        class: None,
-                    }])
-                }
-            }
-        };
-        value(classified, passing)
-    }
-
-    fn windows(&mut self, classified: &ClassifiedValue) -> Result<ValueAbi, AbiIssue> {
-        let position = self.position;
-        self.position += 1;
-        let indirect = matches!(
-            classified.passing,
-            ValueClass::Indirect | ValueClass::Memory
-        );
-        let class = match &classified.passing {
-            ValueClass::Registers(pieces) if pieces.len() == 1 => pieces[0].class,
-            ValueClass::Registers(_) => return Err(AbiIssue::UnsupportedType),
-            _ => RegisterClass::Integer,
-        };
-        let location = if position < 4 {
-            let registers = if class == RegisterClass::Simd {
-                Convention::Win64.float_arguments()
-            } else {
-                Convention::Win64.arguments()
-            };
-            AbiLocation::Register(registers[position])
-        } else {
-            match self.stack(8, 8) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            }
-        };
-        let passing = if indirect {
-            Passing::Indirect {
-                pointer: location,
-                returned_pointer: None,
-            }
-        } else {
-            Passing::Direct(vec![AbiPiece {
-                location,
-                object_offset: 0,
-                bytes: classified.size,
-                class: matches!(location, AbiLocation::Register(_)).then_some(class),
-            }])
-        };
-        value(classified, passing)
-    }
-}
-
-pub(crate) fn allocate(
-    profile: AbiProfile,
-    arguments: &[TypeLayout],
-    returned: Option<&TypeLayout>,
-) -> Result<SignatureAbi, AbiIssue> {
-    // The ARM standard's places depend on the function's float variant.
-    if profile == AbiProfile::Aapcs32 {
-        return Err(AbiIssue::UnsupportedProfile);
-    }
-    let result = match returned
-        .map(|layout| {
-            let representative = match canonical(layout) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let classified = match classify(profile, &representative) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let binding = match result_binding(profile, &classified) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let alternative_layouts = match alternatives(layout) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            for alternative in alternative_layouts {
-                let classified = match classify(profile, &alternative) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let alternative = match result_binding(profile, &classified) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                if !same_binding(&binding, &alternative) {
-                    return Err(AbiIssue::UnknownLayout);
-                }
-            }
-            Ok(binding)
-        })
-        .transpose()
-    {
-        Ok(value) => value,
-        Err(error) => return Err(error),
-    };
-    let hidden = result
-        .as_ref()
-        .is_some_and(|value| matches!(value.passing, Passing::Indirect { .. }));
-    let mut allocation = Allocation {
-        profile,
-        integer: usize::from(hidden && profile == AbiProfile::SysV),
-        float: 0,
-        position: usize::from(hidden && profile == AbiProfile::Win64),
-        stack: match profile {
-            AbiProfile::SysV => 8,
-            AbiProfile::Aapcs64 => 0,
-            AbiProfile::Win64 => 40,
-            AbiProfile::Aapcs32 => 0,
-        },
-    };
-    let mut bindings = Vec::with_capacity(arguments.len());
-    for layout in arguments {
-        let before = allocation.clone();
-        let representative = match canonical(layout) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let representative_class = match classify(profile, &representative) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let binding = match allocation.argument(&representative_class) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        let alternatives = match alternatives(layout) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
-        for alternative in alternatives {
-            let mut state = before.clone();
-            let classified = match classify(profile, &alternative) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            let alternative = match state.argument(&classified) {
-                Ok(value) => value,
-                Err(error) => return Err(error),
-            };
-            if !same_binding(&binding, &alternative) || state != allocation {
-                return Err(AbiIssue::UnknownLayout);
-            }
-        }
-        bindings.push(binding);
-    }
-    Ok(SignatureAbi {
-        profile,
-        arguments: bindings,
-        result,
-    })
-}
-
-fn same_binding(left: &ValueAbi, right: &ValueAbi) -> bool {
-    left.aggregate == right.aggregate
-        && left.size == right.size
-        && left.defined_bits == right.defined_bits
-        && left.passing == right.passing
+/// The words of a value of `size` bytes: the offset and the bytes of each.
+fn words(size: u64) -> impl Iterator<Item = (u64, u64)> {
+    (0..size.div_ceil(8)).map(move |index| (index * 8, (size - index * 8).min(8)))
 }
 
 #[cfg(test)]

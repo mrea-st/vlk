@@ -1,7 +1,7 @@
 use super::*;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::RegRef;
+use vlk_ir::ir::{RegRef, Stmt};
 
 #[test]
 fn smt_normalized_pointers_preserve_assignments_and_addresses() {
@@ -22,28 +22,21 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
             ir.blocks = vec![vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![
-                    Stmt::Assign {
-                        dest: RegRef {
+                    Stmt::assign(
+                        RegRef {
                             index: register,
                             width: 64,
                         },
-                        value: Expr::reg(7, 64),
-                        at: None,
-                    },
-                    Stmt::Assign {
-                        dest: RegRef {
+                        Expr::reg(7, 64),
+                    ),
+                    Stmt::assign(
+                        RegRef {
                             index: register,
                             width: 64,
                         },
-                        value: before.clone(),
-                        at: None,
-                    },
-                    Stmt::Store {
-                        addr: before.clone(),
-                        value: Expr::Const(0),
-                        width: 1,
-                        at: None,
-                    },
+                        before.clone(),
+                    ),
+                    Stmt::store(before.clone(), Expr::Const(0), 1),
                 ],
             }];
             let original = ir.blocks[0].stmts.clone();
@@ -53,9 +46,9 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
                 raw_bin(BinOp::Sub, Expr::reg(register, 64), Expr::Const(phase)),
             )];
             for (original, stmt) in original.iter().zip(&ir.blocks[0].stmts) {
-                let (value, assigned) = match stmt {
-                    Stmt::Assign { value, .. } => (value, true),
-                    Stmt::Store { addr, .. } => (addr, false),
+                let (value, assigned) = match &stmt.kind {
+                    StmtKind::Assign { value, .. } => (value, true),
+                    StmtKind::Store { addr, .. } => (addr, false),
                     _ => unreachable!(),
                 };
                 let value = vlk_ir::ir::visit::substitute_values(value.clone(), &substitution);
@@ -64,9 +57,9 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
                 } else {
                     value
                 };
-                let mut original = match original {
-                    Stmt::Assign { value, .. } => value.clone(),
-                    Stmt::Store { addr, .. } => addr.clone(),
+                let mut original = match &original.kind {
+                    StmtKind::Assign { value, .. } => value.clone(),
+                    StmtKind::Store { addr, .. } => addr.clone(),
                     _ => unreachable!(),
                 };
                 let renamed = rustc_hash::FxHashMap::from_iter([(register, 0), (7, 1)]);
@@ -93,22 +86,20 @@ fn partial_reads_and_writes_keep_the_original_pointer() {
             ir.blocks = vec![vlk_ir::ir::Block {
                 start: 0,
                 stmts: vec![
-                    Stmt::Assign {
-                        dest: RegRef {
+                    Stmt::assign(
+                        RegRef {
                             index: register,
                             width: 64,
                         },
-                        value: Expr::Const(0),
-                        at: None,
-                    },
-                    Stmt::Assign {
-                        dest: RegRef {
+                        Expr::Const(0),
+                    ),
+                    Stmt::assign(
+                        RegRef {
                             index: register,
                             width: if partial_write { width } else { 64 },
                         },
-                        value: Expr::reg(register, if partial_write { 64 } else { width }),
-                        at: None,
-                    },
+                        Expr::reg(register, if partial_write { 64 } else { width }),
+                    ),
                 ],
             }];
             let before = format!("{:?}", ir.blocks);
@@ -124,20 +115,14 @@ fn an_incoming_local_value_is_not_represented_as_an_element_pointer() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
+            Stmt::assign(
+                RegRef {
                     index: register,
                     width: 64,
                 },
-                value: Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(16)),
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::reg(register, 64),
-                value: Expr::Const(0),
-                width: 1,
-                at: None,
-            },
+                Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(16)),
+            ),
+            Stmt::store(Expr::reg(register, 64), Expr::Const(0), 1),
         ],
     );
     let before = format!("{:?}", ir.blocks);

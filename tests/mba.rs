@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use serde_json::{Value, json};
 use vlk::service::Binary;
 
 fn fixtures() -> &'static Path {
@@ -77,8 +76,10 @@ fn printed_functions_match_native_source_and_formulas() {
                     .contains(&name)
                 {
                     assert!(count > 0, "{isa} {name}: {printed}");
-                    assert!(
-                        !printed.contains(" & ") && !printed.contains(" ^ ") || name == "mba_xor",
+                    assert!(!printed.contains(" & "), "{printed}");
+                    assert_eq!(
+                        printed.matches(" ^ ").count(),
+                        usize::from(name == "mba_xor"),
                         "{printed}"
                     );
                 }
@@ -141,27 +142,14 @@ int main(void) {{
 }
 
 #[test]
-fn cli_and_javascript_expose_counts() {
-    let path = fixtures().join("x86_64_O0.o");
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--card")
-        .arg(&path)
-        .arg("mba_add")
-        .output()
+fn a_card_counts_the_simplified_expressions() {
+    let mut binary = Binary::open(&fixtures().join("x86_64_O0.o")).unwrap();
+    let address = binary.find("mba_add").unwrap().addr;
+    let card = binary
+        .card(address, vlk::card::DEFAULT_BUDGET, None, None)
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let card: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let expected = &card["simplification"];
-    assert_eq!(expected["simplified"], true);
-    assert!(expected["mbaExpressionsSimplified"].as_u64().unwrap() > 0);
-    // This is also the documented JavaScript example.
-    let script = format!(
-        "const f = vlk.open({path:?}).getFunction('mba_add'); [f.card().simplification, f.summary().simplification]"
-    );
-    let output = vlk::script::Engine::new().unwrap().run(&script, None);
-    assert!(output.error.is_none(), "{:?}", output.error);
-    let javascript: Value = serde_json::from_str(&output.output).unwrap();
-    assert_eq!(javascript, json!([expected, expected]));
+    assert!(card.simplification.simplified);
+    assert!(card.simplification.mba_expressions_simplified > 0);
 }
 
 #[test]

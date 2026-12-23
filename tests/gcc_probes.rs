@@ -11,17 +11,17 @@ use std::process::Command;
 use vlk::loader::NameSource;
 use vlk::service::Binary;
 
-struct Target {
-    name: &'static str,
+pub struct Target {
+    pub name: &'static str,
     /// The names its compiler goes by.
-    compilers: &'static [&'static str],
-    flags: &'static [&'static str],
+    pub compilers: &'static [&'static str],
+    pub flags: &'static [&'static str],
     /// Addresses are 32 bits: what takes one runs only where the host's own
     /// addresses can be that short.
     narrow: bool,
 }
 
-const TARGETS: &[Target] = &[
+pub const TARGETS: &[Target] = &[
     Target {
         name: "i686",
         compilers: &["i686-w64-mingw32-gcc"],
