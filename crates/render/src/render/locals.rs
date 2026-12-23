@@ -1,4 +1,5 @@
 mod accesses;
+mod argument_slots;
 mod caller_arguments;
 mod copies;
 mod debug;
@@ -8,6 +9,7 @@ mod storage;
 mod values;
 
 use accesses::build_regions;
+pub(super) use argument_slots::ArgumentSlot;
 pub(super) use caller_arguments::CallerArgument;
 pub(super) use returns::fold as fold_returns;
 use storage::{declaration_order, name_fields, name_storage, region_field, type_storage};
@@ -88,6 +90,7 @@ impl Local {
 pub(crate) struct Locals {
     pub(super) places: Places,
     pub(super) declarations: Vec<Local>,
+    pub(super) argument_slots: Vec<ArgumentSlot>,
     pub(super) caller_argument: Option<CallerArgument>,
 }
 
@@ -618,6 +621,7 @@ pub(super) fn stack_locals_with_roles(
         places.at(key).parts = parts;
     }
     let mut locals = Locals {
+        argument_slots: Vec::new(),
         caller_argument: None,
         places,
         declarations: order
@@ -625,6 +629,7 @@ pub(super) fn stack_locals_with_roles(
             .filter_map(|slot| slot_names.remove(&slot))
             .collect(),
     };
+    locals.bind_argument_slots(ir, &argument_accesses, symbols);
     locals.caller_argument = locals.bind_caller_arguments(ir, &argument_accesses, symbols);
     locals
 }

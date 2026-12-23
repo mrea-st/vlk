@@ -138,7 +138,7 @@ fn value(call: &Stmt, ctx: &Ctx<'_>) -> Printed {
     let ty = return_type(call, ctx);
     let Some((bits, signed)) = ty.and_then(CType::integer) else {
         return if let Some(ty) = ty.filter(|ty| ty.is_pointer() || ty.precision().is_some()) {
-            declared(text, ty)
+            declared(text, &ty.held(ctx.isa, ctx.ir.float_abi))
         } else if super::expression::returns_word(call, ctx) {
             let word = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
             integer(text, word, false, ALL)

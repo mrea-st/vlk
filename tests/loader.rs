@@ -585,6 +585,62 @@ fn a_large_function_between_symbols_returns() {
     assert!(compiles(&code));
 }
 
+/// The linker for 64-bit PowerPC gives its stubs symbols of their own.
+#[test]
+fn a_stub_with_a_symbol_is_named_after_its_import() {
+    let object = common::compiler::assembled_file(
+        "named-stub-object",
+        "powerpc64le-linux-gnu",
+        ".abiversion 2\n.globl run\n.type run,@function\nrun:\n\
+         .Lentry: addis 2, 12, .TOC.-.Lentry@ha\naddi 2, 2, .TOC.-.Lentry@l\n\
+         .localentry run, .-run\nmflr 0\nstd 0, 16(1)\nstdu 1, -32(1)\n\
+         bl outside\nnop\naddi 1, 1, 32\nld 0, 16(1)\nmtlr 0\nblr\n.size run, .-run\n",
+    );
+    let path = common::compiler::link("named-stub", &["-shared"], &[&object]);
+    let binary = Binary::open(&path).unwrap();
+    let stub = binary
+        .image()
+        .functions
+        .values()
+        .find(|function| function.is_import_stub())
+        .unwrap();
+    assert_eq!(stub.name.as_deref(), Some("outside"));
+    assert_eq!(stub.aliases, ["__plt_outside"]);
+}
+
+/// The program headers of a linked file say what stays writable, not the names
+/// of its sections.
+#[test]
+fn the_loader_makes_what_the_program_headers_name_read_only() {
+    let object = common::compiler::assembled_file(
+        "relocated-object",
+        "x86_64-linux-gnu",
+        ".globl run\nrun: movq outside@GOTPCREL(%rip), %rax\nret\n\
+         .section .data.rel.ro,\"aw\"\n.quad run\n.data\n.quad 1\n",
+    );
+    for (flag, relocated) in [("relro", true), ("norelro", false)] {
+        let path = common::compiler::link(
+            &format!("relocated-{flag}"),
+            &["-shared", "-z", flag],
+            &[&object],
+        );
+        let binary = Binary::open(&path).unwrap();
+        for (name, read_only) in [
+            (".data.rel.ro", relocated),
+            (".got", relocated),
+            (".data", false),
+        ] {
+            let section = binary
+                .image()
+                .sections
+                .iter()
+                .find(|section| section.name == name)
+                .unwrap();
+            assert_eq!(section.read_only, read_only, "{flag} {name}");
+        }
+    }
+}
+
 #[test]
 fn constant_sections_leave_out_data_the_loader_writes() {
     let names = |fixture: &str| {

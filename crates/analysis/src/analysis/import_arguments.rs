@@ -484,36 +484,39 @@ pub(super) fn floats(
         })
 }
 
-/// The calls in `ir` of imports nothing declares that may pass more than is known, each
-/// with the positions of the parameters it hands on in floating-point registers.
-pub(super) fn undecided_calls(program: &Program, ir: &FunctionIr) -> BTreeMap<u64, Vec<usize>> {
-    ir.blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| {
-            let Stmt {
-                at: Some(at),
-                kind:
-                    StmtKind::Call(Call {
-                        args, convention, ..
-                    }),
-            } = stmt
-            else {
-                return None;
-            };
-            let call = may_pass_more(program, stmt)?;
-            let listed = args.as_ref().map_or(0, Vec::len);
-            let all = call.known + call.handed.len();
-            let floats = call
-                .handed
-                .iter()
-                .enumerate()
-                .filter(|(_, register)| listed == all && !convention.arguments().contains(register))
-                .map(|(place, _)| call.known + place)
+/// Marks the calls in `ir` of imports nothing declares that may pass more than is known,
+/// and the parameters they hand on in floating-point registers as doubles.
+pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        let Some(call) = may_pass_more(program, stmt) else {
+            continue;
+        };
+        let (
+            Some(at),
+            StmtKind::Call(Call {
+                args,
+                convention,
+                undecided,
+                ..
+            }),
+        ) = (stmt.at, &mut stmt.kind)
+        else {
+            continue;
+        };
+        let listed = args.as_ref().map_or(0, Vec::len);
+        let all = call.known + call.handed.len();
+        *undecided |= listed <= all;
+        if listed == all {
+            let doubles: Vec<usize> = (call.known..)
+                .zip(&call.handed)
+                .filter(|(_, register)| !convention.arguments().contains(register))
+                .map(|(position, _)| position)
                 .collect();
-            (listed <= all).then_some((*at, floats))
-        })
-        .collect()
+            if !doubles.is_empty() {
+                ir.double_arguments.entry(at).or_default().extend(doubles);
+            }
+        }
+    }
 }
 
 /// Whether the function at `addr`, or the one the slot there holds, is an import whose
@@ -755,6 +758,28 @@ fn declared_registers(program: &Program, function: u64) -> Option<FxHashSet<u16>
         }));
     }
     Some(held)
+}
+
+/// Which argument registers hold parameters of `function`, whose code is `blocks`, as far
+/// as its declaration, its code or the calls of it tell.
+pub(crate) fn register_parameters(
+    program: &Program,
+    function: u64,
+    blocks: &[Block],
+) -> FxHashMap<u16, bool> {
+    let image = program.image();
+    let convention = crate::lift::convention_of(program, function);
+    let registers = argument_registers(image, convention).into_iter().collect();
+    let read = parameters_read(image, blocks, convention);
+    let mut parameters = Parameters {
+        program,
+        lifted: BTreeSet::new(),
+        read: FxHashMap::from_iter([(function, read)]),
+        calls: FxHashMap::default(),
+        known: FxHashMap::default(),
+    };
+    parameters.find(&BTreeMap::from([(function, registers)]));
+    parameters.known.remove(&function).unwrap_or_default()
 }
 
 /// How many callers are asked for the parameters of a function. One that sets an

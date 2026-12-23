@@ -44,6 +44,7 @@ impl Locals {
         }
         let Some(first) = first else { return None };
         let mut reserved = super::super::naming::roles::reserved(ir, symbols);
+        reserved.extend(self.argument_slots.iter().map(|slot| slot.name.clone()));
         let mut origins = rustc_hash::FxHashMap::default();
         for (key, _, slot, _) in accesses {
             let origin = origins.entry(*key).or_insert(*slot);

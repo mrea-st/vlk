@@ -90,6 +90,12 @@ pub(super) fn stream(symbol: &str) -> Option<(streams::Standard, Layout)> {
     Some((standard, layout))
 }
 
+/// The storage that every empty string without characters of its own shares
+/// in the old GNU layout: its length, capacity and count of owners are zero.
+pub(super) fn is_empty_string(symbol: &str) -> bool {
+    symbol == "_ZNSs4_Rep20_S_empty_rep_storageE"
+}
+
 /// Whether a data symbol names the identity of the `ctype<char>` facet.
 pub(super) fn is_ctype_id(symbol: &str) -> bool {
     symbol.contains("ctype") && normalized(&demangled(symbol)).0 == "std::ctype<char>::id"

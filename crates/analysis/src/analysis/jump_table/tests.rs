@@ -791,16 +791,16 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
         ]
     };
     for (name, bodies, found) in [
-        ("stored on entry", on_entry(set(4, Expr::Const(1))), true),
+        ("stored on entry", on_entry(set(5, Expr::Const(1))), true),
         (
             "another slot stored to",
-            on_entry(store(0x28, Expr::reg(4, 64), 8)),
+            on_entry(store(0x28, Expr::reg(5, 64), 8)),
             true,
         ),
         (
             "a call that may write other locals",
             {
-                let mut bodies = on_entry(store(0x28, Expr::reg(4, 64), 8));
+                let mut bodies = on_entry(store(0x28, Expr::reg(5, 64), 8));
                 bodies[1].push(Stmt {
                     at: None,
                     kind: StmtKind::Call(Call {
@@ -821,12 +821,12 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
         ),
         (
             "another word stored on one path",
-            on_entry(store(0x20, Expr::reg(4, 64), 8)),
+            on_entry(store(0x20, Expr::reg(5, 64), 8)),
             false,
         ),
         (
             "a byte stored over it on one path",
-            on_entry(store(0x22, Expr::reg(4, 32), 1)),
+            on_entry(store(0x22, Expr::reg(5, 32), 1)),
             false,
         ),
         (
@@ -913,4 +913,32 @@ fn the_index_is_what_counts_the_entries_not_their_address() {
         assert_eq!(labels(&table), [0, 1, 2, 3], "{size}");
         assert!(!table.estimated, "{size}");
     }
+}
+
+#[test]
+fn a_block_nothing_enters_brings_no_values() {
+    // base = TABLE; goto third; second: nothing enters it, and it runs on into the third
+    let table = only(
+        &table_of(6),
+        vec![
+            vec![set(3, Expr::Const(TABLE)), Stmt::branch(START + 16)],
+            Vec::new(),
+            vec![branch(Cond::Hi, Expr::reg(1, 64), Expr::Const(3), 4)],
+            vec![Stmt::jump(Expr::bin(
+                BinOp::Add,
+                Expr::Load {
+                    addr: Box::new(Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(3, 64),
+                        Expr::bin(BinOp::Shl, Expr::reg(1, 64), Expr::Const(2)),
+                    )),
+                    width: 4,
+                    signed: true,
+                },
+                Expr::reg(3, 64),
+            ))],
+            returned(),
+        ],
+    );
+    assert_eq!(labels(&table), [0, 1, 2, 3]);
 }

@@ -1,9 +1,9 @@
 //! A register that holds several members of a structure on entry, read as one variable
-//! for each member.
+//! for each member, and one that returns several, read from the frame a member at a time.
 
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{children_mut, statement_reads_register, statement_writes_register};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 
 /// A member's variable, its bytes from the start of the word and the place of its lowest
 /// bit in the register.
@@ -39,11 +39,7 @@ pub fn split(
                 variable,
                 offset,
                 width,
-                shift: if big_endian {
-                    (u64::from(word) - offset - u64::from(width)) * 8
-                } else {
-                    offset * 8
-                },
+                shift: shift(word, offset, width, big_endian),
             })
             .collect();
         if members.len() != places.len() {
@@ -94,6 +90,83 @@ pub fn split(
     })
 }
 
+/// The place in a word of `word` bytes of the lowest bit of the `width` bytes at `offset`.
+fn shift(word: u8, offset: u64, width: u8, big_endian: bool) -> u64 {
+    if big_endian {
+        (u64::from(word) - offset - u64::from(width)) * 8
+    } else {
+        offset * 8
+    }
+}
+
+/// Reads the word the function returns as its result `number`, of `word` bytes, a member at
+/// a time where it is loaded whole from the frame. `places` are the offsets and widths of
+/// the members, which cover it. Whether any return changed.
+pub fn split_returned(ir: &mut FunctionIr, number: usize, word: u8, places: &[(u64, u8)]) -> bool {
+    super::checked("passes::word_members::split_returned", ir, |ir| {
+        let sp = vlk_arch::arch::stack_pointer(ir.isa);
+        let big_endian = ir.big_endian;
+        let mut changed = false;
+        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            let StmtKind::Ret { value } = &mut stmt.kind else {
+                continue;
+            };
+            let returned = match value {
+                Expr::Apply {
+                    op: Operation::Results,
+                    args,
+                } => args.get_mut(number),
+                value => (number == 0).then_some(value),
+            };
+            let Some(returned) = returned else { continue };
+            let Expr::Load {
+                addr,
+                width,
+                signed: false,
+            } = &*returned
+            else {
+                continue;
+            };
+            if *width != word || super::frame::reads_outside_frame(returned, sp) {
+                continue;
+            }
+            let parts = places.iter().map(|&(offset, width)| {
+                let part = Expr::bin(
+                    BinOp::And,
+                    Expr::Load {
+                        addr: Box::new(moved(addr, offset)),
+                        width,
+                        signed: false,
+                    },
+                    Expr::Const(mask(u32::from(width) * 8)),
+                );
+                match shift(word, offset, width, big_endian) {
+                    0 => part,
+                    shift => Expr::bin(BinOp::Shl, part, Expr::Const(shift)),
+                }
+            });
+            let Some(joined) = parts.reduce(|low, high| Expr::bin(BinOp::Or, low, high)) else {
+                continue;
+            };
+            *returned = joined;
+            changed = true;
+        }
+        changed
+    })
+}
+
+/// `addr` and `offset` bytes more.
+fn moved(addr: &Expr, offset: u64) -> Expr {
+    if offset == 0 {
+        return addr.clone();
+    }
+    let (base, start) = super::memory::split_offset(addr);
+    match (start as u64).wrapping_add(offset) {
+        0 => base.clone(),
+        offset => Expr::bin(BinOp::Add, base.clone(), Expr::Const(offset)),
+    }
+}
+
 fn rewritten(stmt: &Stmt, register: u16, word: u8, members: &[Member]) -> Option<Vec<Stmt>> {
     let mut stmt = stmt.clone();
     if let Stmt {
@@ -120,17 +193,7 @@ fn rewritten(stmt: &Stmt, register: u16, word: u8, members: &[Member]) -> Option
                 .map(|member| Stmt {
                     at: *at,
                     kind: StmtKind::Store {
-                        addr: if member.offset == 0 {
-                            addr.clone()
-                        } else {
-                            let (base, offset) = super::memory::split_offset(addr);
-                            let offset = (offset as u64).wrapping_add(member.offset);
-                            if offset == 0 {
-                                base.clone()
-                            } else {
-                                Expr::bin(BinOp::Add, base.clone(), Expr::Const(offset))
-                            }
-                        },
+                        addr: moved(addr, member.offset),
                         value: Expr::reg(member.variable, member.bits()),
                         width: member.width,
                     },
@@ -187,3 +250,6 @@ fn replace(expr: &mut Expr, register: u16, members: &[Member]) {
         replace(child, register, members);
     }
 }
+
+#[cfg(test)]
+mod tests;

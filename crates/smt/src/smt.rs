@@ -129,6 +129,14 @@ pub fn condition(cond: Cond, a: &str, b: &str, bits: u32) -> String {
     }
 }
 
+/// The number of set bits of a byte, which the terms of [`Operation::PopCount`]
+/// apply: a solver needs the definition before them.
+pub const COUNT8: &str = "(define-fun count8 ((x (_ BitVec 8))) (_ BitVec 4) (bvadd \
+    ((_ zero_extend 3) ((_ extract 0 0) x)) ((_ zero_extend 3) ((_ extract 1 1) x)) \
+    ((_ zero_extend 3) ((_ extract 2 2) x)) ((_ zero_extend 3) ((_ extract 3 3) x)) \
+    ((_ zero_extend 3) ((_ extract 4 4) x)) ((_ zero_extend 3) ((_ extract 5 5) x)) \
+    ((_ zero_extend 3) ((_ extract 6 6) x)) ((_ zero_extend 3) ((_ extract 7 7) x))))\n";
+
 pub struct Value {
     pub term: String,
     pub defined: String,

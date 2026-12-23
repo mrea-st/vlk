@@ -173,6 +173,28 @@ fn every_interface_takes_a_mapping() {
     assert_eq!(report["returnValue"], "0x3");
 }
 
+/// A caller that no prototype tells what its callee leaves on the x87 stack.
+#[test]
+fn a_run_takes_the_x87_result_its_callee_left() {
+    let path = common::scratch("raw-x87-result").join("code.bin");
+    #[rustfmt::skip]
+    let code = [
+        0xe8, 14, 0, 0, 0,      // call 19
+        0x83, 0xec, 8,          // sub esp, 8
+        0xdd, 0x1c, 0x24,       // fstp qword [esp]
+        0x8b, 0x44, 0x24, 4,    // mov eax, [esp + 4]
+        0x83, 0xc4, 8,          // add esp, 8
+        0xc3,                   // ret
+        0xd9, 0xe8, 0xc3,       // fld1; ret
+    ];
+    fs::write(&path, code).unwrap();
+    let options = at_0x7000(RawArchitecture::I386, ByteOrder::Little);
+    let binary = Binary::open_with(&path, &options).unwrap();
+    let report = emulation::run(&binary, "0x7000", &Options::default(), None).unwrap();
+    assert_eq!(report.error, None);
+    assert_eq!(report.return_value, "0x3ff00000");
+}
+
 #[test]
 fn raw_strings_search_annotations_and_cached_mappings_work() {
     let directory = common::scratch("raw-navigation");

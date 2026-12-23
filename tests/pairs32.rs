@@ -1,4 +1,5 @@
 use crate::common;
+use crate::support::arm_instructions::{self, Case};
 
 use std::fmt::Write as _;
 
@@ -233,171 +234,123 @@ fn check_word_pairs(debug: bool) {
     }
 }
 
+/// The product of the low halfwords.
+fn halves(a: u32, b: u32) -> u32 {
+    (i32::from(a as i16) * i32::from(b as i16)) as u32
+}
+
+const CASES: &[Case] = &[
+    Case::new("adds r2, r0, r1\nadc r0, r0, r1", 2, |x| {
+        let (sum, carry) = x[0].overflowing_add(x[1]);
+        sum.wrapping_add(u32::from(carry))
+    }),
+    Case::new("subs r2, r0, r1\nsbc r0, r0, r1", 2, |x| {
+        let (difference, borrow) = x[0].overflowing_sub(x[1]);
+        difference.wrapping_sub(u32::from(borrow))
+    }),
+    Case::new(
+        "push {r4, lr}\nmov r4, r0\nbl keep_r4\nmov r0, r4\npop {r4, pc}",
+        1,
+        |x| x[0],
+    ),
+    Case::new(
+        "push {r4, r5, r6, r7, lr}\nsub sp, sp, #32\nmov r4, sp\nstr r0, [r4]\nstr r1, [r4, #4]\nadd r5, sp, #16\nldm r4!, {r0, r1}\nstmia r5!, {r0, r1}\nsub r5, r5, #8\nldr r0, [r5]\nldr r1, [r5, #4]\neor r0, r0, r1\nadd sp, sp, #32\npop {r4, r5, r6, r7, pc}",
+        2,
+        |x| x[0] ^ x[1],
+    ),
+    Case::new(
+        ".if THUMB\norn r0, r0, r1\n.else\nmvn r2, r1\norr r0, r0, r2\n.endif",
+        2,
+        |x| x[0] | !x[1],
+    ),
+    Case::new("asrs r1, r1, #1\nrrx r0, r0", 2, |x| x[0] >> 1 | x[1] << 31),
+    Case::new("lsrs r2, r0, #1\nadc r0, r1, #0", 2, |x| {
+        x[1].wrapping_add(x[0] & 1)
+    }),
+    Case::new("cmp r1, #1\nrrx r0, r0", 2, |x| {
+        x[0] >> 1 | u32::from(x[1] >= 1) << 31
+    }),
+    Case::new("cmp r1, #1\nrrxs r2, r0\nadc r0, r0, #0", 2, |x| {
+        x[0].wrapping_add(x[0] & 1)
+    }),
+    Case::new("clz r0, r0", 1, |x| x[0].leading_zeros()),
+    Case::new(
+        "sub sp, sp, #8\n.if THUMB\nstrd r0, r0, [sp]\nldr r0, [sp, #4]\n.else\nstrd r0, r1, [sp]\nldr r0, [sp]\n.endif\nadd sp, sp, #8",
+        2,
+        |x| x[0],
+    ),
+    Case::new(
+        "vldr d7, 1f\nvmov r0, s14\nbx lr\n.p2align 3\n1: .quad 0x8765432112345678",
+        1,
+        |_| 0x1234_5678,
+    ),
+    Case::new(
+        "ldrd r0, r1, 1f\neor r0, r0, r1\nbx lr\n.p2align 3\n1: .quad 0x8765432112345678",
+        1,
+        |_| 0x9551_1559,
+    ),
+    Case::new(
+        "adr r2, 1f\nldrd r0, r1, [r2]\neor r0, r0, r1\nbx lr\n.p2align 3\n1: .quad 0x8765432112345678",
+        1,
+        |_| 0x9551_1559,
+    ),
+    Case::new("umull r2, r3, r0, r1\nmov r0, r3", 2, |x| {
+        ((u64::from(x[0]) * u64::from(x[1])) >> 32) as u32
+    }),
+    Case::new(
+        "push {r7, lr}\nsub sp, sp, #2048\nsub sp, sp, #4\nadd r7, sp, #0\nstr r0, [r7]\nldr r0, [r7]\nadd r7, r7, #2048\nadds r7, r7, #4\nmov sp, r7\npop {r7, pc}",
+        1,
+        |x| x[0],
+    ),
+    Case::new("smulbb r0, r0, r1", 2, |x| halves(x[0], x[1])),
+    Case::new("smulbt r0, r0, r1", 2, |x| halves(x[0], x[1] >> 16)),
+    Case::new("smultb r0, r0, r1", 2, |x| halves(x[0] >> 16, x[1])),
+    Case::new("smultt r0, r0, r1", 2, |x| halves(x[0] >> 16, x[1] >> 16)),
+    Case::new(
+        "vmov s16, r0\nvmov s17, r1\nvpush {d8}\nvmov s16, r2\nvpop {d8}\nvmov r0, s16",
+        3,
+        |x| x[0],
+    ),
+    Case::new(
+        "vmov s17, r0\nvpush {s17}\nvmov s17, r1\nvpop {s17}\nvmov r0, s17",
+        2,
+        |x| x[0],
+    ),
+];
+
 #[test]
 fn arm_carry_flags_and_vfp_stack_saves_match_printed_c() {
-    for mode in ["arm", "thumb"] {
-        let mut assembly =
-            format!(".syntax unified\n.cpu cortex-a15\n.fpu neon-vfpv4\n.{mode}\n.text\n");
-        if mode == "thumb" {
-            assembly.push_str(".thumb_func\n");
-        }
-        assembly.push_str(".global keep_r4\n.type keep_r4, %function\nkeep_r4:\npush {r4, lr}\nmov r4, #37\npop {r4, pc}\n.size keep_r4, .-keep_r4\n");
-        let cases = [
-            ("carry_add", "adds r2, r0, r1\nadc r0, r0, r1"),
-            ("carry_sub", "subs r2, r0, r1\nsbc r0, r0, r1"),
-            (
-                "saved_call",
-                "push {r4, lr}\nmov r4, r0\nbl keep_r4\nmov r0, r4\npop {r4, pc}",
-            ),
-            (
-                "copy_multiple",
-                "push {r4, r5, r6, r7, lr}\nsub sp, sp, #32\nmov r4, sp\nstr r0, [r4]\nstr r1, [r4, #4]\nadd r5, sp, #16\nldm r4!, {r0, r1}\nstmia r5!, {r0, r1}\nsub r5, r5, #8\nldr r0, [r5]\nldr r1, [r5, #4]\neor r0, r0, r1\nadd sp, sp, #32\npop {r4, r5, r6, r7, pc}",
-            ),
-            (
-                "or_complement",
-                if mode == "thumb" {
-                    "orn r0, r0, r1"
-                } else {
-                    "mvn r2, r1\norr r0, r0, r2"
-                },
-            ),
-            ("shift_pair", "asrs r1, r1, #1\nrrx r0, r0"),
-            ("shift_carry", "lsrs r2, r0, #1\nadc r0, r1, #0"),
-            ("rotate_carry", "cmp r1, #1\nrrx r0, r0"),
-            ("rotate_flags", "cmp r1, #1\nrrxs r2, r0\nadc r0, r0, #0"),
-            ("count_leading", "clz r0, r0"),
-            (
-                "store_double_same",
-                if mode == "thumb" {
-                    "sub sp, sp, #8\nstrd r0, r0, [sp]\nldr r0, [sp, #4]\nadd sp, sp, #8"
-                } else {
-                    "sub sp, sp, #8\nstrd r0, r1, [sp]\nldr r0, [sp]\nadd sp, sp, #8"
-                },
-            ),
-            (
-                "load_literal",
-                "vldr d7, 1f\nvmov r0, s14\nbx lr\n.p2align 3\n1: .quad 0x8765432112345678",
-            ),
-            (
-                "load_double_literal",
-                "ldrd r0, r1, 1f\neor r0, r0, r1\nbx lr\n.p2align 3\n1: .quad 0x8765432112345678",
-            ),
-            (
-                "load_double_alias",
-                "adr r2, 1f\nldrd r0, r1, [r2]\neor r0, r0, r1\nbx lr\n.p2align 3\n1: .quad 0x8765432112345678",
-            ),
-            ("multiply_high", "umull r2, r3, r0, r1\nmov r0, r3"),
-            (
-                "save_large_frame",
-                if mode == "thumb" {
-                    "push {r7, lr}\nsub.w sp, sp, #2048\nsub sp, sp, #4\nadd r7, sp, #0\nstr r0, [r7]\nldr r0, [r7]\nadd.w r7, r7, #2048\nadds r7, r7, #4\nmov sp, r7\npop {r7, pc}"
-                } else {
-                    "push {r7, lr}\nsub sp, sp, #2048\nsub sp, sp, #4\nadd r7, sp, #0\nstr r0, [r7]\nldr r0, [r7]\nadd r7, r7, #2048\nadds r7, r7, #4\nmov sp, r7\npop {r7, pc}"
-                },
-            ),
-            ("multiply_bb", "smulbb r0, r0, r1"),
-            ("multiply_bt", "smulbt r0, r0, r1"),
-            ("multiply_tb", "smultb r0, r0, r1"),
-            ("multiply_tt", "smultt r0, r0, r1"),
-            (
-                "save_double",
-                "vmov s16, r0\nvmov s17, r1\nvpush {d8}\nvmov s16, r2\nvpop {d8}\nvmov r0, s16",
-            ),
-            (
-                "save_single",
-                "vmov s17, r0\nvpush {s17}\nvmov s17, r1\nvpop {s17}\nvmov r0, s17",
-            ),
-        ];
-        for (name, body) in cases {
-            if mode == "thumb" {
-                assembly.push_str(".thumb_func\n");
-            }
-            writeln!(assembly, ".global {name}\n.type {name}, %function\n{name}:\n{body}\nbx lr\n.size {name}, .-{name}").unwrap();
-        }
-        let object = common::compiler::assembled_file(
-            "pairs32-instructions",
-            "armv7a-linux-gnueabihf",
-            &assembly,
+    const WORDS: [u32; 7] = [0, 1, 3, 0xffff_ff80, 0x7fff_ffff, 0x8000_0000, u32::MAX];
+    // Every case has a second word, which those of one argument leave alone.
+    let inputs = |_| {
+        WORDS
+            .iter()
+            .flat_map(|a| WORDS.map(|b| vec![*a, b]))
+            .collect()
+    };
+    for (label, thumb) in [("carry-arm", false), ("carry-thumb", true)] {
+        let codes = CASES.iter().map(|case| case.code);
+        let keep_r4 = ("keep_r4", "push {r4, lr}\nmov r4, #37\npop {r4, pc}");
+        let mut binary = arm_instructions::linked(
+            label,
+            thumb,
+            arm_instructions::ByteOrder::Little,
+            codes,
+            &[keep_r4],
         );
-        let linked = common::compiler::link(
-            "pairs32-instructions-linked",
-            &["-m", "armelf_linux_eabi", "-e", "load_literal"],
-            &[&object],
-        );
-        let mut binary = Binary::open(&linked).unwrap();
-        let mut code = String::from(
-            "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\nvoid keep_r4(uint32_t ignored) {\n}\n",
-        );
-        let mut checks = String::new();
-        for (name, _) in cases {
-            let address = binary.find(name).unwrap().addr;
-            let params = binary.analysis(address, None).unwrap().ir.params.clone();
-            let printed = binary.decompile(address, None).unwrap();
-            if name == "load_literal" {
+        let prelude = "void keep_r4(uint32_t ignored) {\n}\n";
+        for (case, printed) in CASES.iter().zip(arm_instructions::run_printed(
+            &mut binary,
+            label,
+            prelude,
+            CASES,
+            inputs,
+        )) {
+            // A pair of words read as one stays a constant of its half.
+            if case.code.starts_with("vldr d7") {
                 assert!(!printed.contains("*(uint64_t *)"), "{printed}");
             }
-            assert!(!printed.contains("unsupported"), "{mode}: {printed}");
-            assert!(
-                !printed.contains("vlk_entry_stack_pointer"),
-                "{mode}: {printed}"
-            );
-            code.push_str(&printed);
-            for a in [0u32, 1, 3, 0xffff_ff80, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
-                for b in [0u32, 1, 3, 0xffff_ff80, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
-                    let expected = match name {
-                        "carry_add" => a.wrapping_add(b).wrapping_add(u32::from(
-                            u64::from(a) + u64::from(b) > u64::from(u32::MAX),
-                        )),
-                        "carry_sub" => a.wrapping_sub(b).wrapping_sub(u32::from(a < b)),
-                        "copy_multiple" => a ^ b,
-                        "or_complement" => a | !b,
-                        "shift_pair" => (a >> 1) | (b << 31),
-                        "shift_carry" => b.wrapping_add(a & 1),
-                        "rotate_carry" => (a >> 1) | (u32::from(b >= 1) << 31),
-                        "rotate_flags" => a.wrapping_add(a & 1),
-                        "count_leading" => a.leading_zeros(),
-                        "load_literal" => 0x1234_5678,
-                        "load_double_literal" | "load_double_alias" => 0x9551_1559,
-                        "multiply_high" => ((u64::from(a) * u64::from(b)) >> 32) as u32,
-                        "multiply_bb" => ((a as i16 as i32) * (b as i16 as i32)) as u32,
-                        "multiply_bt" => ((a as i16 as i32) * ((b >> 16) as i16 as i32)) as u32,
-                        "multiply_tb" => (((a >> 16) as i16 as i32) * (b as i16 as i32)) as u32,
-                        "multiply_tt" => {
-                            (((a >> 16) as i16 as i32) * ((b >> 16) as i16 as i32)) as u32
-                        }
-                        _ => a,
-                    };
-                    let args: Vec<String> = params
-                        .iter()
-                        .map(|param| {
-                            format!(
-                                "{}u",
-                                match param.index {
-                                    0 => a,
-                                    1 => b,
-                                    _ => 0x1234_5678,
-                                }
-                            )
-                        })
-                        .collect();
-                    writeln!(
-                        checks,
-                        "if ((uint32_t){name}({}) != {expected}u) return 1;",
-                        args.join(", ")
-                    )
-                    .unwrap();
-                }
-            }
         }
-        writeln!(code, "int main(void) {{ {checks} return 0; }}").unwrap();
-        common::compiler::run_c_with(
-            "arm-carry-flags",
-            &["-Werror", "-Wno-unused-variable"],
-            &format!(
-                "#include <stdint.h>\n#include <stdbool.h>\n{}",
-                vlk::render::combine(&code)
-            ),
-        );
     }
 }
 

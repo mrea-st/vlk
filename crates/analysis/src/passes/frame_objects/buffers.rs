@@ -48,6 +48,15 @@ impl Slots {
             .map(|(at, _)| *at)
     }
 
+    /// Whether a slot after `start` and before `end` is accessed.
+    pub fn any_between(&self, start: i64, end: i64) -> bool {
+        start < end
+            && self
+                .0
+                .range((Bound::Excluded(start), Bound::Excluded(end)))
+                .any(|(_, slot)| slot.accessed())
+    }
+
     /// Where the buffer at `slot` ends. A slot above is an element of it when it is a whole
     /// number of elements away and accessed at the element's width, or 4, 8 or 16 bytes at
     /// a time as an initializer is copied. Another slot, a buffer, a saved register or the

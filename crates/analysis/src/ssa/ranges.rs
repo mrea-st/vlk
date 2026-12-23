@@ -230,6 +230,12 @@ impl Fact {
         (self.zeros | self.ones).trailing_ones()
     }
 
+    /// The known low bits alone, which are those a step of a loop leaves as they are.
+    fn low_bits(self) -> Fact {
+        let low = mask(self.known_low_bit_count());
+        Fact::bits(self.zeros & low, self.ones & low).unwrap_or(Fact::TOP)
+    }
+
     /// The low bits a sum, difference or product of two facts determines
     /// exactly: those below the lowest bit unknown in either.
     fn known_low_bits(self, other: Fact, value: u64) -> (u64, u64) {
@@ -702,7 +708,7 @@ const MAX_DEFINITION_DEPTH: usize = 4;
 /// How many branches a read's narrowing looks back through.
 pub(crate) const MAX_GUARD_DEPTH: usize = 2;
 /// Changes to a φ before its moving bounds jump to their ends; twice as
-/// many, and it may hold anything.
+/// many, and only the low bits it always holds stay known.
 const WIDEN_AFTER_CHANGES: u8 = 3;
 
 pub struct Ranges<'a> {
@@ -983,6 +989,16 @@ impl<'a> Ranges<'a> {
                     let Some(()) = self.constrain(lhs, bits, range, value, definitions, out) else {
                         return None;
                     };
+                } else if let Some((inner, further, definitions)) =
+                    self.offset(lhs, bits, definitions)
+                {
+                    // Only the constants together leave a range.
+                    let offset = match op {
+                        BinOp::Add => further.wrapping_add(*offset),
+                        _ => further.wrapping_sub(*offset),
+                    };
+                    let sum = Expr::bin(BinOp::Add, inner.clone(), Expr::Const(offset));
+                    self.constrain(&sum, bits, constraint, value, definitions, out)?;
                 }
             }
             Expr::SignExtend {
@@ -1061,6 +1077,34 @@ impl<'a> Ranges<'a> {
         Some(())
     }
 
+    /// The low `bits` of `expr` as those of another expression plus a constant, when it is
+    /// computed so, and how many definitions may still be followed.
+    fn offset<'e>(
+        &'e self,
+        mut expr: &'e Expr,
+        bits: u32,
+        mut definitions: usize,
+    ) -> Option<(&'e Expr, u64, usize)> {
+        loop {
+            match vlk_ir::ir::visit::unmasked(expr, bits) {
+                Expr::Reg { index, width } if u32::from(*width) >= bits => {
+                    definitions = definitions.checked_sub(1)?;
+                    let (defined, assigned) = self.definitions.get(index)?;
+                    expr = (*assigned >= bits).then_some(*defined)?;
+                }
+                Expr::Bin { op, lhs, rhs } if let Expr::Const(by) = rhs.as_ref() => {
+                    let by = match op {
+                        BinOp::Add => *by,
+                        BinOp::Sub => by.wrapping_neg(),
+                        _ => return None,
+                    };
+                    return Some((lhs, by, definitions));
+                }
+                _ => return None,
+            }
+        }
+    }
+
     fn collect_constraint_values(&self, expr: &Expr, definitions: usize, out: &mut Vec<u16>) {
         match expr {
             Expr::Reg { index, .. } => {
@@ -1107,7 +1151,7 @@ impl<'a> Ranges<'a> {
             let count = self.changes.entry(value).or_insert(0);
             *count += 1;
             if *count >= 2 * WIDEN_AFTER_CHANGES {
-                new = Fact::TOP;
+                new = new.low_bits();
             } else if *count >= WIDEN_AFTER_CHANGES {
                 // Bounds still moving jump to the end they move towards;
                 // narrowing later brings back what the branches bound.
@@ -1341,7 +1385,8 @@ impl<'a> Ranges<'a> {
             *entry = true;
         }
         ranges.edges.insert((ENTRY, 0));
-        // Facts only grow, and a φ that keeps growing soon holds anything, so this ends.
+        // Facts only grow, and a φ that keeps growing soon has only known low bits left to
+        // lose, so this ends.
         while ranges.sweep(false) {}
         // Jumping ahead may have overshot; recomputing from the settled
         // facts stays above every value that can occur.

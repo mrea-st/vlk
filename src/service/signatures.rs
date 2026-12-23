@@ -115,6 +115,7 @@ impl Binary {
         scope: MatchScope,
     ) -> Result<Identification> {
         crate::timing::scope!("service::apply_signatures");
+        self.symbolic_identifications = std::sync::OnceLock::new();
         let (result, renamed) = self
             .program
             .rename(|image| name_functions(image, database, deadline, scope));

@@ -5,7 +5,7 @@ use crate::passes::memory::{crosses_barrier, loads_avoid, memory_ordering_barrie
 use vlk_ir::ir::cfg::live_out;
 use vlk_ir::ir::visit::{
     children, children_mut, collect_reads, count_register, deeper_than, expr_width, faults,
-    reads_memory, statement_reads, statement_writes,
+    reads_memory, statement_loads, statement_reads, statement_writes,
 };
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
@@ -196,8 +196,8 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
                     .copied()
                     .all(|at| moves_past(&value, &stmts[at], sp, private_frame))
                 || !crosses_barrier(&value, &stmts[reader], sp, private_frame)
-                // Read twice, only a name or a number is no work done again.
-                || (reads_in_reader > 1 && expr_size(&value) > 1)
+                || (reads_in_reader > 1
+                    && !repeats(&value, &stmts[reader], dest.index, reads_in_reader))
                 || !further_result_moves(stmts, &uses, &params, index, reader)
             {
                 continue;
@@ -213,6 +213,36 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
         let mut gone = gone.into_iter();
         block.stmts.retain(|_| gone.next() != Some(true));
     }
+}
+
+/// Whether `value` may stand in `stmt` for each of the `reads` of `register`, more than
+/// one: a name or a number may, and so may the place of an object where every read is
+/// the address of an access. Anything else would read as work done again.
+fn repeats(value: &Expr, stmt: &Stmt, register: u16, reads: usize) -> bool {
+    let size = expr_size(value);
+    size == 1
+        || (size <= SMALL
+            && !reads_memory(value)
+            && !chooses(value)
+            && reads == accesses_at(stmt, register))
+}
+
+/// How many of the accesses to memory in `stmt` have exactly `register` as their address.
+fn accesses_at(stmt: &Stmt, register: u16) -> usize {
+    let stored = match &stmt.kind {
+        StmtKind::Store { addr, .. } => Some(addr),
+        _ => None,
+    };
+    statement_loads(stmt)
+        .into_iter()
+        .map(|(addr, _)| addr)
+        .chain(stored)
+        .filter(|addr| matches!(addr, Expr::Reg { index, .. } if *index == register))
+        .count()
+}
+
+fn chooses(value: &Expr) -> bool {
+    matches!(value, Expr::Select { .. }) || children(value).into_iter().any(chooses)
 }
 
 /// Where the statements of a block read and write each register and may touch memory,

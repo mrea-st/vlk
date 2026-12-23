@@ -312,6 +312,7 @@ fn system_call_arguments_are_as_wide_as_the_registers_of_the_instruction_set() {
         (Isa::Mips32, Convention::SyscallMips, 4004, 32),
         (Isa::AArch64, Convention::SyscallArm, 64, 64),
         (Isa::X86_64, Convention::SyscallX86, 1, 64),
+        (Isa::I386, Convention::SyscallI386, 4, 32),
     ] {
         let mut ir = FunctionIr::single_block(
             isa,

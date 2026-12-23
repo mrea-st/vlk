@@ -27,6 +27,30 @@ fn object_constants_past_relocated_words_are_read() {
     assert!(code.contains("3.25e0"), "{code}");
 }
 
+/// A float register holds a single as a double: what a library function
+/// takes and returns in one is converted, not its bits taken.
+#[test]
+fn singles_of_library_calls_are_converted() {
+    let source = "float sinf(float);\n\
+         float constant(void) { return sinf(0.25f) + 1.0f; }\n\
+         float passed(float x) { return sinf(x) + 1.0f; }\n\
+         float alone(void) { return sinf(0.25f); }\n";
+    for target in ["powerpc", "powerpc64le"] {
+        let triple = format!("--target={target}-linux-gnu");
+        let flags = [triple.as_str(), "-mhard-float", "-O2", "-fno-builtin"];
+        let Some(mut binary) = common::compiler::object("powerpc", &flags, source) else {
+            return;
+        };
+        let code = ["constant", "passed", "alone"].map(|name| printed(&mut binary, name));
+        assert!(code[0].contains("sinf(2.5e-1"), "{target}: {}", code[0]);
+        assert!(
+            !code.concat().contains(".bits"),
+            "{target}: {}",
+            code.concat()
+        );
+    }
+}
+
 /// A variadic function that returns a value in a pair of registers keeps
 /// the parameters its declaration names.
 #[test]

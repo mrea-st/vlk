@@ -231,6 +231,7 @@ fn run_with_recovery(
         seed: 0,
         registers: FxHashMap::default(),
         memory: FxHashMap::default(),
+        undefined: FxHashSet::default(),
         calls: Vec::new(),
         blocks: &[],
         block_indices_by_address: FxHashMap::default(),
@@ -416,9 +417,7 @@ fn initialize_registers(
     }
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     let width = vlk_arch::arch::pointer_bytes(image.isa);
-    let stack = super::stack_top(image.isa)
-        - vlk_types::types::Convention::of(image.isa, image.format, image.go).pushed_by_call()
-            as u64;
+    let stack = super::entry_stack(image.isa);
     machine.registers.insert(sp, stack);
     let memory = machine
         .strict_memory
@@ -784,6 +783,14 @@ impl Runner<'_> {
             .ok_or_else(|| Stop::Error("read of an undefined register".to_owned()))
     }
 
+    /// Every PowerPC comparison copies the summary overflow bit, which a call
+    /// leaves unknown, into a bit of the condition register.
+    fn is_condition_bit(&self, register: u16) -> bool {
+        use vlk_arch::arch::powerpc::{CR0, SLOTS};
+        matches!(self.program.image().isa, Isa::PowerPc | Isa::PowerPc64)
+            && (CR0..SLOTS).contains(&register)
+    }
+
     fn evaluate_concrete(&self, expression: &Expr) -> std::result::Result<u64, Stop> {
         let result = self.machine.eval(expression);
         self.memory_error()?;
@@ -1006,6 +1013,15 @@ impl Runner<'_> {
     ) -> std::result::Result<Option<u64>, Stop> {
         match &statement.kind {
             StmtKind::Assign { dest, value, .. } => {
+                if let Expr::Load { addr, width, .. } = value
+                    && !self.machine.undefined.is_empty()
+                {
+                    let address = self.eval(addr)?;
+                    if self.machine.is_undefined(address, *width) {
+                        self.assign_fact(*dest, Fact::TOP);
+                        return Ok(None);
+                    }
+                }
                 let origin = self.origin(value);
                 if self.facts.is_empty() && self.recovery.is_none() {
                     let value = self.evaluate_concrete(value)?;
@@ -1013,6 +1029,7 @@ impl Runner<'_> {
                 } else {
                     let fact = self.value_fact(value)?;
                     if self.recovery.is_none()
+                        && !self.is_condition_bit(dest.index)
                         && (fact.zeros | fact.ones) & super::mask(u32::from(dest.width)) == 0
                     {
                         return Err(Stop::Error("read of an undefined register".to_owned()));
@@ -1032,10 +1049,16 @@ impl Runner<'_> {
                     let origin = self.origin(value);
                     self.recovery_store(address, *width, fact, origin)?;
                 } else {
-                    let Some(value) = fact.singleton() else {
-                        return Err(Stop::Error("read of an undefined register".to_owned()));
-                    };
-                    self.machine.store(address, value, *width);
+                    let mask = super::mask(u32::from(*width) * 8);
+                    match fact.singleton() {
+                        Some(value) => self.machine.store(address, value, *width),
+                        None if (fact.zeros | fact.ones) & mask == 0 => {
+                            self.machine.store_undefined(address, *width);
+                        }
+                        None => {
+                            return Err(Stop::Error("read of an undefined register".to_owned()));
+                        }
+                    }
                 }
             }
             StmtKind::Brif {
@@ -1437,11 +1460,8 @@ impl Runner<'_> {
             .then_some(target)
             .or_else(|| imports::arm32_slot(self.program.image(), target));
         if slot.is_none()
-            && let Some(function) = self.program.image().functions.get(&target)
-            && function.is_import_stub()
-            && let Some(name) = &function.name
+            && let Some(name) = self.cxx.stub(self.program.image(), target)
         {
-            let name = self.cxx.imported(name).unwrap_or(name);
             for (&address, imported) in &self.program.image().imports {
                 if imported != name {
                     continue;
@@ -1859,7 +1879,7 @@ pub(crate) fn code_range(
 mod tests {
     use super::{Machine, Memory, time_limit};
     use crate::emulation::Options;
-    use rustc_hash::FxHashMap;
+    use rustc_hash::{FxHashMap, FxHashSet};
     use std::time::{Duration, Instant};
 
     /// Code is lifted no further than the bytes a segment has in the file:
@@ -1912,6 +1932,63 @@ mod tests {
         assert!(limit <= Instant::now() + Duration::from_millis(10));
     }
 
+    fn machine(image: &vlk_loader::loader::Image) -> Machine<'_> {
+        const NOTHING: super::super::Convention<'static> = super::super::Convention {
+            arguments: &[],
+            clobbered: &[],
+        };
+        Machine {
+            strict_memory: Some(Memory::new(image).expect("free ranges for the stack and heap")),
+            data: None,
+            faulted: false,
+            source: None,
+            isa: image.isa,
+            big_endian: false,
+            convention: &NOTHING,
+            seed: 0,
+            registers: FxHashMap::default(),
+            memory: FxHashMap::default(),
+            undefined: FxHashSet::default(),
+            calls: Vec::new(),
+            blocks: &[],
+            block_indices_by_address: FxHashMap::default(),
+            result_extensions: &super::super::NO_EXTENSIONS,
+            undefined_read: std::cell::Cell::new(None),
+            touched: std::cell::RefCell::default(),
+        }
+    }
+
+    /// Code may save a register that a call left without a value, and
+    /// restore it: only what depends on the value is an error.
+    #[test]
+    fn a_saved_register_without_a_value_fails_where_it_is_read() {
+        let image =
+            vlk_loader::loader::Image::from_code(vlk_base::target::Isa::X86_64, 0x1000, vec![0xc3]);
+        let mut machine = machine(&image);
+        let heap = crate::emulation::HEAP_SIZE;
+        let at = machine
+            .strict_memory
+            .as_ref()
+            .expect("strict memory")
+            .heap_base
+            + heap
+            - 16;
+        machine.store(at, 7, 8);
+        machine.store_undefined(at, 8);
+        machine.store(at + 4, 9, 4);
+        assert_eq!(machine.load(at + 4, 4), 9);
+        let fault = |machine: &Machine<'_>| {
+            let memory = machine.strict_memory.as_ref().expect("strict memory");
+            memory.fault.borrow().clone()
+        };
+        assert_eq!(fault(&machine), None);
+        machine.load(at, 8);
+        assert_eq!(
+            fault(&machine),
+            Some(format!("read of undefined memory at 0x{at:x}"))
+        );
+    }
+
     /// A strict run checks a word that wraps around the end of a 32-bit
     /// address space where its bytes are, at the end and at the start.
     #[test]
@@ -1925,28 +2002,7 @@ mod tests {
         let mut start = image.sections[0].clone();
         start.vaddr = 0;
         image.sections.push(start);
-        let convention = super::super::Convention {
-            arguments: &[],
-            clobbered: &[],
-        };
-        let mut machine = Machine {
-            strict_memory: Some(Memory::new(&image).expect("free ranges for the stack and heap")),
-            data: None,
-            faulted: false,
-            source: None,
-            isa: image.isa,
-            big_endian: false,
-            convention: &convention,
-            seed: 0,
-            registers: FxHashMap::default(),
-            memory: FxHashMap::default(),
-            calls: Vec::new(),
-            blocks: &[],
-            block_indices_by_address: FxHashMap::default(),
-            result_extensions: &super::super::NO_EXTENSIONS,
-            undefined_read: std::cell::Cell::new(None),
-            touched: std::cell::RefCell::default(),
-        };
+        let mut machine = machine(&image);
         machine.store(0xffff_fffe, 0x1122_3344, 4);
         assert_eq!(machine.load(0, 2), 0x1122);
         assert_eq!(machine.load(0xffff_fffe, 4), 0x1122_3344);

@@ -48,6 +48,54 @@ fn object_calls_to_outside_functions_are_named() {
     }
 }
 
+/// Without linkage stubs the code loads the address of a function from the table
+/// and calls it; the name of the table's entry comes from its relocation. Data
+/// reached the same way stays data.
+#[test]
+fn object_calls_through_the_table_are_named() {
+    let source = "long release(long *);\nextern long counter;\n\
+         long clean(long *p) { counter += 1; if (*p != 5) { release(p); return 0; } return p[1]; }\n\
+         long last(long *p) { return release(p + 1); }\n";
+    for (target, optimization) in [
+        "x86_64-linux-gnu",
+        "i386-linux-gnu",
+        "aarch64-linux-gnu",
+        "armv7-linux-gnueabihf",
+        "riscv32-linux-gnu",
+        "riscv64-linux-gnu",
+    ]
+    .into_iter()
+    .flat_map(|target| ["-O0", "-O2"].map(|optimization| (target, optimization)))
+    {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), optimization, "-fPIC", "-fno-plt"];
+        let Some(mut binary) = common::compiler::object("outside-table", &flags, source) else {
+            continue;
+        };
+        for name in ["clean", "last"] {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let body = &code[code.find(&format!("{name}(")).unwrap()..];
+            assert!(
+                body.contains("release("),
+                "{target} {optimization}:\n{code}"
+            );
+            assert!(
+                !body.contains("release()"),
+                "{target} {optimization}:\n{code}"
+            );
+            assert!(
+                !body.contains("&release"),
+                "{target} {optimization}:\n{code}"
+            );
+            assert!(
+                name != "clean" || body.contains("counter"),
+                "{target} {optimization}:\n{code}"
+            );
+        }
+    }
+}
+
 /// A reference in an object file to data, the object's own or another module's, is
 /// named by its symbol: the address its relocation puts in the instruction, or in a
 /// word the instruction loads, is the symbol's place. Position-dependent code holds
@@ -99,4 +147,21 @@ fn object_references_to_data_are_named() {
             );
         }
     }
+}
+
+/// 32-bit ARM code that adds the distance of a symbol's entry to the table's own
+/// address reads the entry, not the words the two distances are kept in.
+#[test]
+fn arm_code_reaches_data_from_the_start_of_the_table() {
+    let assembly = ".arm\n.p2align 2\n.globl bump\n.type bump,%function\nbump:\n\
+         ldr r3, .Lwords\n.Lhere: add r3, pc, r3\nldr r2, .Lwords+4\n\
+         ldr r3, [r3, r2]\nldr r2, [r3]\nadd r0, r2, r0\nstr r0, [r3]\nbx lr\n\
+         .Lwords: .word _GLOBAL_OFFSET_TABLE_-(.Lhere+8)\n.word counter(GOT)\n\
+         .size bump, .-bump\n";
+    let mut binary = common::compiler::assembled("outside-base", "armv7-linux-gnueabihf", assembly);
+    let address = binary.find("bump").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    let body = &code[code.find("bump(").unwrap()..];
+    assert!(body.contains("counter = "), "{code}");
+    assert!(!body.contains("*(uint32_t *)"), "{code}");
 }

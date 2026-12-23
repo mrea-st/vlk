@@ -1,14 +1,16 @@
 //! The arguments past the registers that the caller stores for a call whose
 //! callee does not tell how many it takes, decided on the code as it was lifted.
 
-use std::collections::BTreeMap;
+mod own;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::cfg::{Cfg, Place};
+use vlk_ir::ir::cfg::{Cfg, LandingPads, Place};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
-use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
-use vlk_types::types::Convention;
+use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_types::types::{CallKind, Convention};
+
+use own::Own;
 
 use crate::analysis::{Program, variadic};
 
@@ -153,166 +155,6 @@ fn doubles_in_registers(program: &Program, stmt: &Stmt) -> Vec<usize> {
         .collect()
 }
 
-/// What says that a stored value is the function's own rather than an
-/// argument: it loads it again, or has an address at or below it that may
-/// reach it.
-#[derive(Default)]
-struct Own {
-    loaded: Vec<(Address, u8)>,
-    addressed: Vec<Address>,
-    /// The addresses registers held on some of the ways into a block, where
-    /// what they hold in it is not known, and the registers so read.
-    lost: Vec<(u16, Address)>,
-    read_lost: FxHashSet<u16>,
-    /// Whether the code keeps its parameters in the frame, as unoptimized
-    /// code does with every variable.
-    unoptimized: bool,
-}
-
-impl Own {
-    fn of(ir: &FunctionIr, frame: &Frame, cfg: &Cfg, program: Option<&Program>) -> Self {
-        let mut own = Self::default();
-        let assigned: FxHashSet<u16> = ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match &stmt.kind {
-                StmtKind::Assign { dest, .. } => Some(dest.index),
-                _ => None,
-            })
-            .collect();
-        let mut homes = Vec::new();
-        for (index, block) in ir.blocks.iter().enumerate() {
-            let Some(mut state) = frame.entry(index).cloned() else {
-                continue;
-            };
-            for (position, stmt) in block.stmts.iter().enumerate() {
-                own.collect(&state, stmt, program);
-                if index == 0
-                    && let StmtKind::Store {
-                        addr,
-                        value: Expr::Reg { index, .. },
-                        width,
-                        ..
-                    } = &stmt.kind
-                    && ir.convention.arguments().contains(index)
-                    && as_entered(&state, *index)
-                    && let Some(place) = state.value(addr).in_frame()
-                {
-                    homes.push((place, *width));
-                }
-                state.step(
-                    Place {
-                        block: index,
-                        position,
-                    },
-                    stmt,
-                );
-            }
-            for next in cfg.successors[index]
-                .iter()
-                .filter_map(|next| frame.entry(*next))
-            {
-                own.lost.extend(assigned.iter().filter_map(|register| {
-                    let left = state.register(*register).in_frame()?;
-                    (next.register(*register) == Value::MayPoint).then_some((*register, left))
-                }));
-            }
-        }
-        let lost = own
-            .lost
-            .iter()
-            .filter(|(register, _)| own.read_lost.contains(register));
-        own.addressed.extend(lost.map(|(_, address)| *address));
-        own.unoptimized = homes.iter().any(|(place, width)| own.loads(*place, *width));
-        own
-    }
-
-    /// Whether the function loads some of the `width` bytes at `place`.
-    fn loads(&self, place: Address, width: u8) -> bool {
-        self.loaded
-            .iter()
-            .any(|(start, bytes)| start.base == place.base && !start.apart(*bytes, place, width))
-    }
-
-    fn holds(&self, place: Address, width: u8) -> bool {
-        self.addressed
-            .iter()
-            .any(|lowest| lowest.base == place.base && lowest.offset <= place.offset)
-            || self.loads(place, width)
-    }
-
-    fn collect(&mut self, state: &State, stmt: &Stmt, program: Option<&Program>) {
-        match &stmt.kind {
-            StmtKind::Assign { value, .. } => {
-                self.read(state, value, state.value(value).in_frame().is_none());
-            }
-            StmtKind::Store { addr, value, .. } => {
-                self.read(state, addr, state.value(addr).in_frame().is_none());
-                self.read(state, value, true);
-            }
-            StmtKind::Call(Call {
-                args,
-                through,
-                target,
-                convention,
-                ..
-            }) => {
-                // The words a call passes on the stack are its own.
-                let args = args.iter().flatten();
-                for expr in args
-                    .filter(|arg| !matches!(arg, Expr::Load { .. }))
-                    .chain(through)
-                {
-                    self.read(state, expr, true);
-                }
-                // Whatever the register for the address of a result holds, a
-                // callee known to return none in memory does not read it.
-                let unread = target
-                    .zip(program)
-                    .filter(|(target, program)| {
-                        variadic::defined(program, *target)
-                            && !crate::analysis::summary::summary(program, *target).indirect_result
-                    })
-                    .and_then(|_| convention.indirect_result());
-                let read = stmt.unnamed_call_reads().into_iter();
-                let read = read.filter(|register| Some(*register) != unread);
-                self.addressed
-                    .extend(read.filter_map(|register| state.register(register).in_frame()));
-            }
-            _ => {
-                for expr in stmt.operands() {
-                    self.read(state, expr, false);
-                }
-            }
-        }
-    }
-
-    /// Notes what `expr` loads from the frame, and where it `keeps` an address
-    /// in it that then is no longer followed.
-    fn read(&mut self, state: &State, expr: &Expr, keeps: bool) {
-        if let Expr::Load { addr, width, .. } = expr {
-            match state.value(addr).in_frame() {
-                Some(place) => self.loaded.push((place, *width)),
-                None => self.read(state, addr, true),
-            }
-            return;
-        }
-        if let Expr::Reg { index, .. } = expr
-            && state.register(*index) == Value::MayPoint
-        {
-            self.read_lost.insert(*index);
-        }
-        if keeps && let Some(place) = state.value(expr).in_frame() {
-            self.addressed.push(place);
-            return;
-        }
-        for child in vlk_ir::ir::visit::children(expr) {
-            self.read(state, child, keeps);
-        }
-    }
-}
-
 /// Whether `register` holds what it did as the function was entered.
 fn as_entered(state: &State, register: u16) -> bool {
     state.register(register)
@@ -396,13 +238,16 @@ impl Setup {
     /// belongs to that call too.
     fn step(
         &mut self,
+        code: &Code<'_>,
         own: &Own,
+        at: Place,
         state: &State,
         stmt: &Stmt,
-        convention: Convention,
-        table: Option<u64>,
         within: bool,
     ) {
+        let Code {
+            convention, table, ..
+        } = *code;
         if let StmtKind::Store {
             addr, value, width, ..
         } = &stmt.kind
@@ -418,7 +263,7 @@ impl Setup {
                 }
                 value => table.is_some() && state.value(value).number() == table,
             };
-            if !saved && !own.holds(place, *width) {
+            if !saved && !own.holds(at, place) {
                 self.stored.insert(
                     place,
                     Word {
@@ -441,12 +286,23 @@ impl Setup {
     }
 }
 
+/// The code of a function as it was lifted, with what is known of its frame.
+struct Code<'a> {
+    isa: vlk_base::target::Isa,
+    big_endian: bool,
+    convention: Convention,
+    /// The pointer to the table of addresses that MIPS code saves.
+    table: Option<u64>,
+    blocks: &'a [Block],
+    cfg: Cfg,
+    frame: Frame,
+}
+
 /// What the code as it was lifted passes on the stack to each call that does
 /// not tell, by the call's address. A call that shows its other arguments gets
 /// these too, where nothing speaks against them.
 pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMap<u64, Passed> {
-    let mut found = FxHashMap::default();
-    let mut shown_calls = Vec::new();
+    let mut shown_calls = FxHashMap::default();
     let mut open = false;
     for (block, body) in ir.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
@@ -458,66 +314,39 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
                 continue;
             };
             let doubles = doubles_in_registers(program, stmt);
-            let shown = shown(program, stmt);
             if !doubles.is_empty() {
                 ir.double_arguments.insert(at, doubles);
             }
-            if let Some(shown) = shown {
-                shown_calls.push(((block, position), at, shown));
+            if let Some(shown) = shown(program, stmt) {
+                shown_calls.insert(Place { block, position }, shown);
             }
         }
     }
     if !open && shown_calls.is_empty() {
-        return found;
+        return FxHashMap::default();
     }
-    let known: BTreeMap<(usize, usize), &Shown> = shown_calls
-        .iter()
-        .map(|(place, _, shown)| (*place, shown))
-        .collect();
     let cfg = Cfg::of(ir);
-    let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
-    let own = Own::of(ir, &frame, &cfg, program);
-    let table = program
-        .map(Program::image)
-        .filter(|image| image.isa.mips())
-        .and_then(|image| image.global_pointer);
-    let mut left: Vec<Setup> = Vec::with_capacity(ir.blocks.len());
-    for (index, block) in ir.blocks.iter().enumerate() {
-        let entering = &cfg.predecessors[index];
-        let mut setup = if entering.iter().all(|before| *before < index) {
-            Setup::joined(entering.iter().map(|before| left[*before].clone()))
-        } else {
-            Setup::default()
-        };
-        if let Some(mut state) = frame.entry(index).cloned() {
-            let within = within_calls(&block.stmts, ir.convention, index == 0);
-            for (position, stmt) in block.stmts.iter().enumerate() {
-                if let StmtKind::Call(call) = &stmt.kind {
-                    if let Some(at) = stmt.at {
-                        let shown = known.get(&(index, position)).copied();
-                        let passed = passed(ir, &setup.stored, &state, call, shown);
-                        found.insert(at, passed);
-                    }
-                    setup = Setup::default();
-                } else {
-                    setup.step(&own, &state, stmt, ir.convention, table, within[position]);
-                }
-                state.step(
-                    Place {
-                        block: index,
-                        position,
-                    },
-                    stmt,
-                );
-            }
-        }
-        left.push(setup);
-    }
-    for ((block, position), at, shown) in shown_calls {
-        let StmtKind::Call(call) = &mut ir.blocks[block].stmts[position].kind else {
+    let code = Code {
+        isa: ir.isa,
+        big_endian: ir.big_endian,
+        convention: ir.convention,
+        table: program
+            .map(Program::image)
+            .filter(|image| image.isa.mips())
+            .and_then(|image| image.global_pointer),
+        blocks: &ir.blocks,
+        frame: Frame::new(&ir.blocks, &cfg, Rules::of(ir)),
+        cfg,
+    };
+    let found = stored(&code, program, &shown_calls);
+    let mut left = FxHashMap::default();
+    for (place, passed) in found {
+        let stmt = &mut ir.blocks[place.block].stmts[place.position];
+        let (Some(at), StmtKind::Call(call)) = (stmt.at, &mut stmt.kind) else {
             continue;
         };
-        let Some(passed) = found.remove(&at) else {
+        let Some(shown) = shown_calls.remove(&place) else {
+            left.insert(at, passed);
             continue;
         };
         // A word too many is never read where the caller removes the
@@ -537,9 +366,104 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
                 .extend(first..first + stacked.len());
         }
         call.args = Some(shown.registers.into_iter().chain(stacked).collect());
-        if !passed.certain {
-            ir.undecided_calls.insert(at, Vec::new());
+        call.undecided |= !passed.certain;
+    }
+    left
+}
+
+/// Gives each call that names no arguments and whose convention passes all of
+/// them on the stack those the code stores for it, and no fewer than `named`
+/// tells of its callee. A call it tells nothing of is left as it is.
+pub(crate) fn place_stacked(
+    isa: vlk_base::target::Isa,
+    convention: Convention,
+    landing_pads: &LandingPads,
+    named: impl Fn(Option<u64>) -> Option<usize>,
+    blocks: &mut [Block],
+) {
+    let mut least = FxHashMap::default();
+    for (block, body) in blocks.iter().enumerate() {
+        for (position, stmt) in body.stmts.iter().enumerate() {
+            if let StmtKind::Call(Call {
+                kind: CallKind::Invoke,
+                target,
+                convention,
+                args: None,
+                ..
+            }) = &stmt.kind
+                && convention.arguments().is_empty()
+                && convention.stack_arguments().is_some()
+                && let Some(words) = named(*target)
+            {
+                let shown = Shown {
+                    registers: Vec::new(),
+                    words,
+                    doubles_follow: false,
+                };
+                least.insert(Place { block, position }, shown);
+            }
         }
+    }
+    if least.is_empty() {
+        return;
+    }
+    let cfg = Cfg::new(blocks, landing_pads);
+    let rules = Rules::new(isa, convention, None);
+    let code = Code {
+        isa,
+        big_endian: false,
+        convention,
+        table: None,
+        blocks,
+        frame: Frame::new(blocks, &cfg, rules),
+        cfg,
+    };
+    let found = stored(&code, None, &least);
+    for place in least.into_keys() {
+        let StmtKind::Call(call) = &mut blocks[place.block].stmts[place.position].kind else {
+            continue;
+        };
+        if let Some(passed) = found.get(&place).filter(|passed| !passed.places.is_empty()) {
+            call.args = Some(passed.loads(isa, call));
+        }
+    }
+}
+
+/// What each call of `code` passes on the stack, those of `shown` no less than
+/// is known of them.
+fn stored(
+    code: &Code<'_>,
+    program: Option<&Program>,
+    shown: &FxHashMap<Place, Shown>,
+) -> FxHashMap<Place, Passed> {
+    let own = Own::of(code, program);
+    let mut found = FxHashMap::default();
+    let mut left: Vec<Setup> = Vec::with_capacity(code.blocks.len());
+    for (index, block) in code.blocks.iter().enumerate() {
+        let entering = &code.cfg.predecessors[index];
+        let mut setup = if entering.iter().all(|before| *before < index) {
+            Setup::joined(entering.iter().map(|before| left[*before].clone()))
+        } else {
+            Setup::default()
+        };
+        if let Some(mut state) = code.frame.entry(index).cloned() {
+            let within = within_calls(&block.stmts, code.convention, index == 0);
+            for (position, stmt) in block.stmts.iter().enumerate() {
+                let at = Place {
+                    block: index,
+                    position,
+                };
+                if let StmtKind::Call(call) = &stmt.kind {
+                    let passed = passed(code, &setup.stored, &state, call, shown.get(&at));
+                    found.insert(at, passed);
+                    setup = Setup::default();
+                } else {
+                    setup.step(code, &own, at, &state, stmt, within[position]);
+                }
+                state.step(at, stmt);
+            }
+        }
+        left.push(setup);
     }
     found
 }
@@ -550,13 +474,13 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
 /// conventions align, so a word left out before one is none; all of them are
 /// where only doubles follow.
 fn passed(
-    ir: &FunctionIr,
+    code: &Code<'_>,
     stored: &Stored,
     state: &State,
     call: &Call,
     shown: Option<&Shown>,
 ) -> Passed {
-    let isa = ir.isa;
+    let isa = code.isa;
     let none = Passed {
         places: Vec::new(),
         certain: true,
@@ -565,22 +489,25 @@ fn passed(
     let sp = state
         .register(vlk_arch::arch::stack_pointer(isa))
         .in_frame();
-    let (Some(first), Some(sp)) = (first(isa, call), sp) else {
+    let Some(first) = first(isa, call) else {
         return none;
     };
     let word = vlk_arch::arch::pointer_bytes(isa);
     let step = i64::from(word);
-    let place = |at: i64| Address {
-        base: sp.base,
-        offset: sp.offset + first + at,
+    let place = |at: i64| {
+        let sp = sp?;
+        Some(Address {
+            base: sp.base,
+            offset: sp.offset + first + at,
+        })
     };
     // A value narrower than its place leaves the rest of it undefined.
     let whole = |at: i64| {
-        let start = place(at);
+        let start = place(at)?;
         stored.get(&start).copied().filter(|Word { width, .. }| {
             *width == word
                 || word == 4 && *width == 8
-                || !ir.big_endian
+                || !code.big_endian
                     && *width < word
                     && !stored.keys().any(|other| {
                         other.base == start.base

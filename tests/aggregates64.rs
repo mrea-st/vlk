@@ -103,3 +103,53 @@ fn both_words_of_an_undeclared_result_are_returned() {
         }
     }
 }
+
+/// Every function of the aggregate fixtures is declared as its source declares it.
+#[test]
+fn debug_information_declares_aggregates_as_the_source_does() {
+    const KNOWN: &[(&str, &str)] = &[
+        (
+            "x86_64 abi_exhaust_seven",
+            "where the pair lies on the stack depends on an alignment the file does not state",
+        ),
+        ("win64 abi_exhaust_five", REFERENCE),
+        ("win64 abi_exhaust_seven", REFERENCE),
+        ("win64 abi_exhaust_five_aligned", REFERENCE),
+        ("win64 abi_exhaust_seven_aligned", REFERENCE),
+    ];
+    const REFERENCE: &str = "a structure passed by its address on the stack is not declared";
+
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let source = std::fs::read_to_string(common::root().join("tests/cases/c/aggregate_abi.c"))
+        .expect("the source is there");
+    let declared: Vec<String> = source
+        .split("\n\n")
+        .filter(|part| part.contains("_adjust(") || part.contains("return"))
+        .filter_map(|part| Some(format!("{})", words(part.split_once(") {")?.0))))
+        .collect();
+    assert_eq!(declared.len(), 11, "{declared:?}");
+    let mut outcomes = Vec::new();
+    for (target, extension) in [("x86_64", "elf"), ("aarch64", "elf"), ("win64", "dll")] {
+        for level in ["O0", "O2"] {
+            let mut binary = common::fixture(format!(
+                "metrics/aggregate_abi.{target}.{level}.debug.{extension}"
+            ));
+            for declaration in &declared {
+                let name = declaration
+                    .split(['(', ' '])
+                    .find(|word| {
+                        word.starts_with("abi_") && declaration.contains(&format!("{word}("))
+                    })
+                    .expect("a function has a name");
+                let code = common::printed(&mut binary, name);
+                let outcome = if words(&code).contains(&format!("{declaration} {{")) {
+                    Ok(())
+                } else {
+                    Err(format!("{level}: not `{declaration}`:\n{code}"))
+                };
+                outcomes.push((format!("{target} {name}"), outcome));
+            }
+        }
+    }
+    common::only_known_gaps(KNOWN, &outcomes);
+}

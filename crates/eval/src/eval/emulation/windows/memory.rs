@@ -297,7 +297,7 @@ impl Runner<'_> {
                 .pages[first..last]
                 .fill(Some(protection));
             for (offset, byte) in old.to_le_bytes().into_iter().enumerate() {
-                self.machine.memory.insert(args[3] + offset as u64, byte);
+                self.machine.set_byte(args[3] + offset as u64, byte);
             }
         } else {
             self.protect_virtual_pages(start, end - start, Access::None)?;

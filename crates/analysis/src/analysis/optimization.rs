@@ -111,9 +111,15 @@ fn prepare_frame(
             ir,
             |ir| passes::format_arguments::count_variadic_arguments(ir, image),
         );
-        passes::checked("lift::guess_stack_arguments", ir, |ir| {
+        passes::checked("analysis::call_arguments::place_stacked", ir, |ir| {
             let pointer = |target: Option<u64>| target.is_none().then_some(0);
-            crate::lift::guess_stack_arguments(ir.isa, ir.convention, pointer, &mut ir.blocks)
+            super::call_arguments::place_stacked(
+                ir.isa,
+                ir.convention,
+                &ir.landing_pads,
+                pointer,
+                &mut ir.blocks,
+            )
         });
         passes::frame_slots::settle_i386(ir);
     } else if ir.isa == vlk_base::target::Isa::Arm32 {

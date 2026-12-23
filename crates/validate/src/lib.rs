@@ -18,7 +18,7 @@ pub mod objects;
 pub mod product;
 
 use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind};
-use vlk_smt::smt::{Value, condition, constant, low};
+use vlk_smt::smt::{COUNT8, Value, condition, constant, low};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<State> = Mutex::new(State {
@@ -1877,13 +1877,6 @@ fn tokens(text: &str) -> impl Iterator<Item = &str> {
 }
 
 const PREAMBLE: &str = "(set-option :produce-models true)\n";
-
-/// The number of set bits of a byte, exactly.
-const COUNT8: &str = "(define-fun count8 ((x (_ BitVec 8))) (_ BitVec 4) (bvadd \
-    ((_ zero_extend 3) ((_ extract 0 0) x)) ((_ zero_extend 3) ((_ extract 1 1) x)) \
-    ((_ zero_extend 3) ((_ extract 2 2) x)) ((_ zero_extend 3) ((_ extract 3 3) x)) \
-    ((_ zero_extend 3) ((_ extract 4 4) x)) ((_ zero_extend 3) ((_ extract 5 5) x)) \
-    ((_ zero_extend 3) ((_ extract 6 6) x)) ((_ zero_extend 3) ((_ extract 7 7) x))))\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Strategy {

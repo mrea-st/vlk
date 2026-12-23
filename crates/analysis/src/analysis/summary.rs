@@ -1144,7 +1144,7 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
             })
     };
     // On i386 the arity already counts the words on the stack.
-    let stack = prototype
+    let (stack, stack_widths) = prototype
         .filter(|_| image.isa != vlk_base::target::Isa::I386)
         .and_then(|prototype| {
             let convention = vlk_types::types::Convention::of(image.isa, image.format, false);
@@ -1160,17 +1160,32 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
             let pieces = places
                 .arguments
                 .iter()
-                .flat_map(|value| match &value.passing {
-                    vlk_types::types::Passing::Direct(pieces) => pieces.as_slice(),
-                    vlk_types::types::Passing::Indirect { .. } => &[],
+                .zip(&prototype.params)
+                .flat_map(|(value, ty)| match &value.passing {
+                    vlk_types::types::Passing::Direct(pieces) => {
+                        pieces.iter().map(|piece| (piece, ty)).collect()
+                    }
+                    vlk_types::types::Passing::Indirect { .. } => Vec::new(),
                 });
-            let stacked = pieces
-                .filter(|piece| matches!(piece.location, vlk_types::types::AbiLocation::Stack(_)))
-                .count();
+            let stacked: Vec<u8> = pieces
+                .filter(|(piece, _)| {
+                    matches!(piece.location, vlk_types::types::AbiLocation::Stack(_))
+                })
+                .map(|(piece, ty)| {
+                    let read = ty.integer().map_or(8, |(bits, _)| bits.div_ceil(8) as u8);
+                    read.min(piece.bytes as u8)
+                })
+                .collect();
+            // The caller leaves the bytes past a short argument undefined. A big-endian
+            // one is the last bytes of its word.
+            let widths = std::array::from_fn(|slot| match stacked.get(slot) {
+                Some(bytes) if !crate::lift::pairs32::high_first(image) && *bytes < 8 => *bytes,
+                _ => 0,
+            });
             // A word that holds two arguments, or half of one, is not an argument.
-            (stacked as u64 == words).then_some(stacked)
+            (stacked.len() as u64 == words).then_some((stacked.len(), widths))
         })
-        .unwrap_or(0);
+        .unwrap_or_default();
     Summary {
         arity: prototype.map(|prototype| {
             prototype
@@ -1189,14 +1204,16 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
         noreturn,
         stack,
         stack_structure: false,
-        stack_widths: [0; 16],
+        stack_widths,
         stack_results: [(0, 0); 9],
         indirect_result: false,
         narrow_return: prototype.is_some_and(vlk_prototypes::prototypes::Prototype::narrow_return),
         float_return: prototype
             .filter(|prototype| in_float_register(&&prototype.ret))
             .and_then(|prototype| prototype.ret.precision())
-            .map_or(0, |precision| precision.bits() / 8),
+            .map_or(0, |precision| {
+                precision.held(image.isa, image.float_abi).bits() / 8
+            }),
         clobbers: None,
         further_from: 0,
         skips_further_integers: false,

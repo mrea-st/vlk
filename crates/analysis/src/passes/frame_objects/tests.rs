@@ -126,3 +126,44 @@ fn the_slots_reached_from_a_kept_address_are_one_object() {
     assert_eq!(objects(Expr::Const(8)), [(-24, 24)]);
     assert_eq!(objects(Expr::reg(1, 64)), [(-24, 8), (-16, 16)]);
 }
+
+/// Two words stored below a saved register and read at once through a copy of the
+/// first one's address: one object, or the scalar the debug information declares
+/// there. The first word alone keeps its own storage.
+#[test]
+fn an_address_that_reaches_the_next_slot_makes_one_object_of_both() {
+    use vlk_types::types::{CType, DebugLocal};
+    let pointer = vlk_ir::ir::RegRef {
+        index: 8,
+        width: 64,
+    };
+    for (second, declared, (width, size)) in [
+        (true, false, (4, 8)),
+        (true, true, (8, 0)),
+        (false, false, (4, 0)),
+    ] {
+        let mut stmts = vec![Stmt::assign(pointer, slot(-24)), store(-24, 4)];
+        if second {
+            stmts.push(store(-20, 4));
+        }
+        stmts.push(Stmt::ret(Expr::Load {
+            addr: Box::new(Expr::reg(8, 64)),
+            width: 8,
+            signed: false,
+        }));
+        let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+        ir.saved_slots = vec![-16];
+        if declared {
+            ir.debug_locals.push(DebugLocal {
+                name: "sample".into(),
+                ty: CType::int(8, false),
+                slot: -24,
+                size: 8,
+            });
+        }
+        let layout = layout(&ir, vec![Some(0)], &[], &|_| None);
+        let object = &layout.objects[&-24];
+        assert_eq!((object.width, object.size), (width, size));
+        assert_eq!(layout.enclosing.get(&-20), second.then_some(&-24));
+    }
+}

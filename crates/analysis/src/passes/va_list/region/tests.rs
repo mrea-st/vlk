@@ -1,6 +1,6 @@
 use super::*;
-use crate::passes::va_list::Layout;
 use vlk_ir::ir::{BinOp, Cond};
+use vlk_types::types::Convention;
 
 use crate::passes::va_list::tests::{
     AREA_AT, LIST, LIST_AT, branch, field, function, give, jump, memory, plus, put, read, same,
@@ -15,7 +15,7 @@ fn classes() -> Vec<List> {
         .map(|floating| List {
             floating,
             pair: false,
-            layout: Layout::SysV,
+            layout: Convention::SysV.variadic().expect("a list"),
             base: 0,
             sp: LIST,
             named: 1,
@@ -137,16 +137,122 @@ fn a_turn_that_leaves_something_else_stays() {
 }
 
 #[test]
-fn registers_are_set_after_the_last_read_of_what_they_held() {
+fn places_are_set_after_the_last_read_of_what_they_held() {
+    let (one, two) = (Place::Register(variable(1)), Place::Register(variable(2)));
     let sum = |register| plus(value(register, 8), 1);
-    let ordered = in_order(vec![(variable(1), sum(1)), (variable(2), sum(1))]);
-    let order: Vec<u16> = ordered
-        .expect("an order")
-        .iter()
-        .map(|(at, _)| *at)
+    let order = |values| -> Option<Vec<Place>> {
+        let ordered = in_order(values, LIST)?;
+        Some(ordered.into_iter().map(|(place, _)| place).collect())
+    };
+    assert_eq!(
+        order(vec![(one, sum(1)), (two, sum(1))]),
+        Some(vec![two, one])
+    );
+    assert_eq!(order(vec![(one, sum(2)), (two, sum(1))]), None);
+    let slot = Place::Slot(0x40, 4);
+    let held = || read(field(0x40), 4);
+    assert_eq!(
+        order(vec![(slot, plus(held(), 1)), (one, held())]),
+        Some(vec![one, slot])
+    );
+    assert_eq!(order(vec![(slot, sum(1)), (one, held())]), None);
+}
+
+/// The argument added to a sum in the frame by the statement that reads it,
+/// as unoptimized code does.
+#[test]
+fn an_argument_added_to_a_slot_as_it_is_read_is_taken() {
+    let sum = field(0x40);
+    let original = function(
+        Isa::X86_64,
+        false,
+        vec![
+            vec![
+                set(1, 8, read(field(0), 4)),
+                branch(Cond::Hi, value(1, 4), 0x28, 2),
+            ],
+            vec![
+                set(
+                    2,
+                    8,
+                    Expr::bin(BinOp::Add, read(field(16), 8), low(value(1, 8))),
+                ),
+                put(field(0), plus(value(1, 8), 8), 4),
+                jump(3),
+            ],
+            vec![
+                set(2, 8, read(field(8), 8)),
+                put(field(8), plus(value(2, 8), 8), 8),
+            ],
+            vec![
+                put(
+                    sum.clone(),
+                    Expr::bin(BinOp::Add, read(sum.clone(), 4), read(value(2, 8), 4)),
+                    4,
+                ),
+                give(read(sum, 4)),
+            ],
+        ],
+    );
+    let mut recovered = original.clone();
+    assert!(recover(
+        &mut recovered,
+        &classes(),
+        &mut (0..16).map(variable).collect()
+    ));
+    vlk_ir::ir::va_list::expand(&mut recovered.blocks, false);
+    let states: Vec<_> = (8..=48)
+        .step_by(8)
+        .map(|taken| {
+            let mut memory = memory(&[
+                (LIST_AT, taken | 48 << 32),
+                (LIST_AT + 8, AREA_AT + 0x80),
+                (LIST_AT + 16, AREA_AT),
+            ]);
+            memory.push((LIST_AT + 0x40, 5));
+            (memory, Vec::new())
+        })
         .collect();
-    assert_eq!(order, [variable(2), variable(1)]);
-    assert!(in_order(vec![(variable(1), sum(2)), (variable(2), sum(1))]).is_none());
+    same(&original, &recovered, &states);
+}
+
+/// What the ways leave differently in a slot matters only where it is read
+/// before the next store to it.
+#[test]
+fn a_slot_is_read_past_a_region_only_before_it_is_replaced() {
+    let at = |offset| field(offset);
+    let list = &classes()[0];
+    let loops = |turn: Vec<Stmt>, after: Expr| {
+        function(
+            Isa::X86_64,
+            false,
+            vec![
+                turn,
+                vec![
+                    set(COUNTED, 8, plus(value(COUNTED, 8), -1)),
+                    branch(Cond::Ne, value(COUNTED, 8), 0, 0),
+                ],
+                vec![give(after)],
+            ],
+        )
+    };
+    let slot_at = slot(&at(0x40), LIST).expect("a slot");
+    let past = |ir: &FunctionIr| read_past(ir, list, (1, 0), (slot_at, 8));
+    let replaced = put(at(0x40), value(1, 8), 8);
+    let held = || read(at(0x40), 8);
+    let zero = || Expr::Const(0);
+    assert!(!past(&loops(
+        vec![replaced.clone(), set(2, 8, held())],
+        zero()
+    )));
+    assert!(past(&loops(
+        vec![set(2, 8, held()), replaced.clone()],
+        zero()
+    )));
+    assert!(past(&loops(vec![replaced.clone()], held())));
+    let half = put(at(0x40), value(1, 8), 4);
+    assert!(past(&loops(vec![half, set(2, 8, held())], zero())));
+    assert!(past(&loops(vec![replaced, set(2, 8, at(0x40))], zero())));
 }
 
 #[test]

@@ -173,7 +173,7 @@ fn load_input(
             file_size: table.bytes.len() as u64,
             executable: false,
             loaded: true,
-            read_only: is_read_only(object::SectionKind::Data, ".got"),
+            read_only: true,
         });
     }
 
@@ -245,7 +245,7 @@ fn load_input(
     let stripped = !functions
         .values()
         .any(|function| function.name.is_some() && function.sources.contains(&NameSource::Symtab));
-    let (literal_sections, literal_relocations) = literal_regions(&file, &bases, &externals);
+    let (literal_sections, literal_relocations) = literal_regions(&file, &bases, &unresolved);
     let mut constant_sections = constant_regions(&file, &bases);
     // What the table holds is known: nothing writes it.
     if !got.bytes.is_empty() {
@@ -367,6 +367,15 @@ fn load_input(
     }
     let scan = scan(image.isa);
     discover(&mut image, &file, scan);
+    if let Some(scan) = scan
+        && !got.outside.is_empty()
+    {
+        for entry in scan.called_entries(&mut image, &got.outside) {
+            if let Some(name) = got.outside.get(&entry) {
+                image.imports.insert(entry, name.clone());
+            }
+        }
+    }
     Ok(image)
 }
 
@@ -562,6 +571,7 @@ fn file_sections(
     bases: &FxHashMap<object::SectionIndex, u64>,
     slice_offset: u64,
 ) -> Vec<Section> {
+    let relocated = read_only_once_relocated(file);
     let mut sections = Vec::new();
     for section in file.sections() {
         let vaddr = bases
@@ -583,7 +593,10 @@ fn file_sections(
             file_size: file_range.map_or(0, |(_, size)| size),
             executable: is_executable(section.kind()),
             loaded: relocate::allocated(&section),
-            read_only: is_read_only(section.kind(), section.name().unwrap_or("")),
+            read_only: is_read_only(file, &section)
+                || relocated
+                    .iter()
+                    .any(|range| range.start <= vaddr && vaddr + section.size() <= range.end),
         });
     }
 
@@ -987,6 +1000,10 @@ fn symbol_functions(
         let name = name.filter(|name| named.insert((address, name.clone())));
         upsert(functions, address, name, size, source);
     };
+    // A linker may give a stub a symbol of its own; its name is the import's.
+    for (address, name) in plt::stubs(file) {
+        add(&mut functions, address, Some(name), None, NameSource::Plt);
+    }
     for sym in file.symbols() {
         if sym.kind() != object::SymbolKind::Text || sym.is_undefined() {
             continue;
@@ -998,9 +1015,6 @@ fn symbol_functions(
             (sym.size() > 0).then_some(sym.size()),
             NameSource::Symtab,
         );
-    }
-    for (address, name) in plt::stubs(file) {
-        add(&mut functions, address, Some(name), None, NameSource::Plt);
     }
     for (name, address) in outside {
         add(&mut functions, address, Some(name), None, NameSource::Plt);
@@ -1072,13 +1086,12 @@ fn entry_point(
 fn literal_regions(
     file: &ObjFile,
     bases: &FxHashMap<object::SectionIndex, u64>,
-    externals: &relocate::Externals,
+    unresolved: &BTreeMap<u64, String>,
 ) -> (Vec<std::ops::Range<u64>>, std::collections::BTreeSet<u64>) {
     let mut literal_sections = Vec::new();
     let mut literal_relocations = std::collections::BTreeSet::new();
     // An object's words hold what its relocations put there, but for those
-    // that are not applied: of a kind not modelled, or of a symbol with no
-    // place.
+    // that are not applied.
     if file.architecture() == object::Architecture::Arm
         && file.kind() == object::ObjectKind::Relocatable
     {
@@ -1096,30 +1109,7 @@ fn literal_regions(
             }
             if let Some(end) = base.checked_add(section.size()) {
                 literal_sections.push(base..end);
-            }
-            for (offset, relocation) in section.relocations() {
-                let placed = match relocation.target() {
-                    object::RelocationTarget::Symbol(index) => {
-                        file.symbol_by_index(index).is_ok_and(|symbol| {
-                            !symbol.is_undefined() || externals.places.contains_key(&index)
-                        })
-                    }
-                    object::RelocationTarget::Section(index) => bases.contains_key(&index),
-                    _ => false,
-                };
-                let applied = placed
-                    && (matches!(
-                        relocation.kind(),
-                        object::RelocationKind::Absolute | object::RelocationKind::Relative
-                    ) && relocation.size() == 32
-                        || relocation.flags()
-                            == (object::RelocationFlags::Elf {
-                                r_type: object::elf::R_ARM_REL32,
-                            })
-                        || relocate::got::reaches_through(file.architecture(), &relocation));
-                if !applied && !has_branch_type(Isa::Arm32, file, &relocation) {
-                    literal_relocations.insert(base.wrapping_add(offset));
-                }
+                literal_relocations.extend(unresolved.range(base..end).map(|(place, _)| *place));
             }
         }
     }
@@ -1693,16 +1683,39 @@ fn is_executable(kind: object::SectionKind) -> bool {
     matches!(kind, object::SectionKind::Text)
 }
 
-/// Whether a section holds constants. A relocated one the loader makes
-/// read-only after applying its relocations, as `.data.rel.ro` and the
-/// global offset table, counts too.
-fn is_read_only(kind: object::SectionKind, name: &str) -> bool {
+/// Whether a section holds constants. In an object the name alone tells the
+/// sections a linker puts where the loader makes them read-only.
+fn is_read_only(file: &ObjFile, section: &object::Section<'_, '_>) -> bool {
     use object::SectionKind;
     matches!(
-        kind,
+        section.kind(),
         SectionKind::ReadOnlyData | SectionKind::ReadOnlyDataWithRel | SectionKind::ReadOnlyString
-    ) || name.starts_with(".data.rel.ro")
-        || name == ".got"
+    ) || file.kind() == object::ObjectKind::Relocatable
+        && section
+            .name()
+            .is_ok_and(|name| name.starts_with(".data.rel.ro"))
+}
+
+/// What the loader of an ELF file makes read-only once it has applied the
+/// relocations there.
+fn read_only_once_relocated(file: &ObjFile) -> Vec<std::ops::Range<u64>> {
+    use object::read::elf::{ElfFile, FileHeader, ProgramHeader};
+    fn ranges<Elf: FileHeader>(elf: &ElfFile<'_, Elf>) -> Vec<std::ops::Range<u64>> {
+        let endian = elf.endian();
+        elf.elf_program_headers()
+            .iter()
+            .filter(|segment| segment.p_type(endian) == object::elf::PT_GNU_RELRO)
+            .filter_map(|segment| {
+                let start = segment.p_vaddr(endian).into();
+                Some(start..start.checked_add(segment.p_memsz(endian).into())?)
+            })
+            .collect()
+    }
+    match file {
+        ObjFile::Elf32(elf) => ranges(elf),
+        ObjFile::Elf64(elf) => ranges(elf),
+        _ => Vec::new(),
+    }
 }
 
 fn upsert_authoritative(

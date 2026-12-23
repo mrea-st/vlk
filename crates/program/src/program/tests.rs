@@ -1,10 +1,23 @@
 use vlk_base::target::Isa;
-use vlk_loader::loader::Image;
+use vlk_loader::loader::{Function, Image};
 
 use super::{Program, Summary};
 
 fn program() -> Program {
-    let program = Program::new(Image::from_code(Isa::X86_64, 0, vec![0xc3]));
+    let mut image = Image::from_code(Isa::X86_64, 0, vec![0xc3]);
+    image.functions.insert(
+        0,
+        Function {
+            addr: 0,
+            size: Some(1),
+            size_estimated: false,
+            name: None,
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        },
+    );
+    let program = Program::new(image);
     program.facts().summaries.insert(0, Summary::default());
     program.facts().result_reads.insert(0, true);
     program

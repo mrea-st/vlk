@@ -934,24 +934,23 @@ fn a_32_bit_addition_of_a_word_with_its_sign_bit_set_is_a_subtraction() {
 fn a_sign_bit_test_of_a_signed_variable_is_a_comparison_with_zero() {
     let test = |param: CType| {
         let mut ir = function(
-            vec![
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
-                        cond: Cond::Eq,
-                        lhs: Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0x8000_0000)),
-                        rhs: Expr::Const(0),
-                        target: 0x20,
-                    },
+            vec![Stmt {
+                at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0x8000_0000)),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
                 },
-                Stmt::ret(Expr::Const(0)),
-            ],
+            }],
             &[param],
         );
-        ir.blocks.push(vlk_ir::ir::Block {
-            start: 0x20,
-            stmts: vec![Stmt::ret(Expr::Const(1))],
-        });
+        for (start, value) in [(0x10, 0), (0x20, 1)] {
+            ir.blocks.push(vlk_ir::ir::Block {
+                start,
+                stmts: vec![Stmt::ret(Expr::Const(value))],
+            });
+        }
         crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
     };
     let signed = test(CType::I32);

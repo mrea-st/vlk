@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
+
 use vlk_base::target::Isa;
 use vlk_loader::loader::Image;
 use vlk_loader::loader::discover::{Decode, Scan, Step, read_word};
 
 mod aarch64;
 mod arm32;
+mod entries;
 pub(super) mod starts;
 pub(crate) use arm32::direct_transfers as arm32_direct_transfers;
 #[cfg(test)]
@@ -13,6 +16,10 @@ mod x86;
 struct X86(u32);
 
 impl Scan for X86 {
+    fn called_entries(&self, image: &mut Image, entries: &BTreeMap<u64, String>) -> Vec<u64> {
+        entries::called(image, entries)
+    }
+
     fn function_starts(&self, _: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
         x86::function_starts(bytes, base, self.0)
     }
@@ -45,6 +52,10 @@ impl Decode for X86 {
 struct AArch64;
 
 impl Scan for AArch64 {
+    fn called_entries(&self, image: &mut Image, entries: &BTreeMap<u64, String>) -> Vec<u64> {
+        entries::called(image, entries)
+    }
+
     fn function_starts(&self, image: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
         aarch64::function_starts(bytes, base, &image.relocated_branches())
     }
@@ -61,6 +72,10 @@ impl Scan for AArch64 {
 struct Arm32;
 
 impl Scan for Arm32 {
+    fn called_entries(&self, image: &mut Image, entries: &BTreeMap<u64, String>) -> Vec<u64> {
+        entries::called(image, entries)
+    }
+
     fn function_starts(&self, image: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
         arm32::function_starts(image, bytes, base)
     }
@@ -108,6 +123,10 @@ pub(crate) fn direct_transfers(image: &Image, bytes: &[u8], base: u64) -> Vec<(u
 struct RiscV;
 
 impl Scan for RiscV {
+    fn called_entries(&self, image: &mut Image, entries: &BTreeMap<u64, String>) -> Vec<u64> {
+        entries::called(image, entries)
+    }
+
     // RISC-V and MIPS images often carry no unwind entries, so the names
     // they export do not stand for the functions inside.
     fn scans_beside_exports(&self) -> bool {

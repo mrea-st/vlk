@@ -172,7 +172,7 @@ fn io_errors_and_reads() {
         ("unsupported_format", json!({}), "%f"),
         ("unsupported_scan", json!({"stdin":{"text":"1"}}), "%f"),
         ("invalid_fd", json!({}), "fd 4"),
-        ("invalid_stream", json!({}), "stream pointer"),
+        ("invalid_stream", json!({}), "FILE pointer 0x4d2"),
         (
             "decode_buffer",
             json!({"reads":[{"address":"0x700000000000","length":1}]}),

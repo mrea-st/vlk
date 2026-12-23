@@ -235,7 +235,7 @@ fn exception_edges_and_unknown_control_flow_prevent_reuse() {
         assert_separate(ir);
     }
     let mut ir = pointers();
-    ir.blocks[0].stmts.push(Stmt::jump(Expr::reg(1, 64)));
+    ir.blocks[0].stmts[5] = Stmt::jump(Expr::reg(1, 64));
     assert_separate(ir);
 }
 

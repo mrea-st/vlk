@@ -485,7 +485,8 @@ fn a_value_that_a_declaration_gives_does_not_move() {
         ],
     );
     let declared = [V1].into_iter().collect();
-    let folds: [(FunctionIr, fn(&mut FunctionIr, &rustc_hash::FxHashSet<u16>)); 2] = [
+    type Fold = fn(&mut FunctionIr, &rustc_hash::FxHashSet<u16>);
+    let folds: [(FunctionIr, Fold); 2] = [
         (read, fold_values_read_once_except),
         (stored, |ir, declared| {
             crate::passes::copies::fold_stack_locals(ir, declared);
@@ -498,4 +499,24 @@ fn a_value_that_a_declaration_gives_does_not_move() {
         fold(&mut after, &Default::default());
         assert_ne!(after.render(), before.render());
     }
+}
+
+#[test]
+fn a_value_stays_where_what_moved_past_the_branch_reads_it() {
+    let argument = Expr::reg(7, 64);
+    let mut ir = branching(
+        assign(V1, argument.clone()),
+        Cond::Eq,
+        Expr::reg(0, 64),
+        Expr::Const(4),
+    );
+    ir.blocks[0].stmts.splice(
+        1..1,
+        [assign(V2, Expr::reg(V1, 64)), call(vec![Expr::reg(V1, 64)])],
+    );
+    ir.blocks[1].stmts = vec![Stmt::ret(Expr::reg(V2, 64))];
+    ir.blocks[2].stmts = vec![Stmt::ret(Expr::Const(0))];
+    fold_values_read_once(&mut ir);
+    assert_eq!(ir.blocks[0].stmts[0], assign(V1, argument), "{ir:?}");
+    assert_eq!(ir.blocks[1].stmts, [Stmt::ret(Expr::reg(V1, 64))]);
 }

@@ -258,7 +258,13 @@ fn guessed(stmts: Vec<Stmt>) -> Option<usize> {
         start: START,
         stmts,
     }];
-    super::guess_stack_arguments(Isa::I386, Convention::Cdecl, |_| Some(0), &mut blocks);
+    crate::analysis::call_arguments::place_stacked(
+        Isa::I386,
+        Convention::Cdecl,
+        &[],
+        |_| Some(0),
+        &mut blocks,
+    );
     blocks[0].stmts.iter().find_map(|stmt| match &stmt.kind {
         StmtKind::Call(Call {
             target: Some(CALLEE),
@@ -557,7 +563,13 @@ fn a_stack_call_passes_at_least_what_its_callee_names() {
         start: START,
         stmts: vec![i386_call()],
     }];
-    super::guess_stack_arguments(Isa::I386, Convention::Cdecl, |_| Some(2), &mut blocks);
+    crate::analysis::call_arguments::place_stacked(
+        Isa::I386,
+        Convention::Cdecl,
+        &[],
+        |_| Some(2),
+        &mut blocks,
+    );
     let StmtKind::Call(Call { args, .. }) = &blocks[0].stmts[0].kind else {
         panic!("a call");
     };
@@ -571,7 +583,6 @@ fn counted(isa: Isa, text: &[u8], set: &[usize]) -> Option<Vec<Expr>> {
     code.extend_from_slice(text);
     code.push(0);
     let program = Program::new(Image::from_code(isa, START, code));
-    let image = program.image();
     let summary = Summary {
         arity: Some(1),
         further_from: 1,
@@ -597,7 +608,12 @@ fn counted(isa: Isa, text: &[u8], set: &[usize]) -> Option<Vec<Expr>> {
         set: set.iter().map(|position| registers[*position]).collect(),
         ..Default::default()
     };
-    super::count_further(image, &|_| summary, &mut call, &held, |register| {
+    let code = [vlk_ir::ir::Block {
+        start: START,
+        stmts: Vec::new(),
+    }];
+    let handed = super::Handed::new(&program, &code);
+    super::count_further(&|_| summary, &mut call, &held, &handed, |register| {
         (register == registers[0]).then_some(START + 64)
     });
     let StmtKind::Call(Call { args, .. }) = call.kind else {
@@ -675,27 +691,34 @@ fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with
             .find_map(|stmt| match &stmt.kind {
                 StmtKind::Call(Call {
                     target: Some(CALLEE),
-                    args,
+                    args: Some(args),
+                    undecided,
                     ..
-                }) => args.as_ref().map(Vec::len),
+                }) => Some((args.len(), *undecided)),
                 _ => None,
             })
     };
     // f(a0, a1, 1): no more than it sets, here or on every path before.
-    assert_eq!(count(vec![vec![set(2), further()]]), Some(3));
-    assert_eq!(count(vec![vec![set(2)], vec![further()]]), Some(3));
+    assert_eq!(count(vec![vec![set(2), further()]]), Some((3, false)));
+    assert_eq!(count(vec![vec![set(2)], vec![further()]]), Some((3, false)));
     // None of the further ones is set, and each may be the caller's own.
-    assert_eq!(count(vec![vec![further()]]), Some(6));
-    assert_eq!(count(vec![vec![set(0)], vec![further()]]), Some(6));
-    // Where it sets the last named one, the others are what its caller left there.
-    assert_eq!(count(vec![vec![set(1), further()]]), Some(2));
-    assert_eq!(count(vec![vec![set(1)], vec![further()]]), Some(2));
+    assert_eq!(count(vec![vec![further()]]), Some((6, true)));
+    assert_eq!(count(vec![vec![set(0)], vec![further()]]), Some((6, true)));
+    // Where it sets the last named one, nothing tells whether the others are passed.
+    assert_eq!(count(vec![vec![set(1), further()]]), Some((2, true)));
+    assert_eq!(count(vec![vec![set(1)], vec![further()]]), Some((2, true)));
     // One its own code reads is its parameter.
     let reads = assign(3, Expr::reg(Convention::SysV.arguments()[2], 64));
-    assert_eq!(count(vec![vec![reads, set(1), further()]]), Some(3));
+    assert_eq!(count(vec![vec![reads, set(1), further()]]), Some((3, true)));
     // Another call leaves nothing in them.
-    assert_eq!(count(vec![vec![other(), set(0), further()]]), Some(2));
-    assert_eq!(count(vec![vec![other()], vec![further()]]), Some(2));
+    assert_eq!(
+        count(vec![vec![other(), set(0), further()]]),
+        Some((2, false))
+    );
+    assert_eq!(
+        count(vec![vec![other()], vec![further()]]),
+        Some((2, false))
+    );
 }
 
 #[test]
@@ -828,6 +851,10 @@ fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
         further_from: 1,
         ..Default::default()
     };
+    let blocks = [vlk_ir::ir::Block {
+        start: START,
+        stmts: Vec::new(),
+    }];
     let count = |set: &[u16], entered: &[u16]| {
         let mut call = super::call(
             CallKind::Invoke,
@@ -842,7 +869,8 @@ fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
             entered: entered.iter().copied().collect(),
             ..Default::default()
         };
-        super::count_further(program.image(), &|_| summary, &mut call, &held, |_| None);
+        let handed = super::Handed::new(&program, &blocks);
+        super::count_further(&|_| summary, &mut call, &held, &handed, |_| None);
         let StmtKind::Call(Call { args, .. }) = &call.kind else {
             unreachable!()
         };

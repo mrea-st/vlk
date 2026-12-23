@@ -1,4 +1,4 @@
-//! Persistent SMT-LIB transport. Queries keep the assertions they share.
+//! Persistent SMT-LIB transport with isolated assertions for each query.
 
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
@@ -37,8 +37,6 @@ pub struct Solver {
     failed: bool,
     definitions: FxHashMap<String, String>,
     definition_bytes: usize,
-    /// The assertions the solver holds, each in a scope of its own.
-    asserted: Vec<String>,
 }
 
 impl Solver {
@@ -112,9 +110,9 @@ impl Solver {
             failed: false,
             definitions: FxHashMap::default(),
             definition_bytes: 0,
-            asserted: Vec::new(),
         };
         solver.send("(set-option :print-success false)\n(set-option :global-declarations true)\n(set-option :produce-models true)\n(set-logic QF_BV)")?;
+        solver.send(vlk_smt::smt::COUNT8)?;
         solver.query(&[], None, None)?;
         Ok(solver)
     }
@@ -217,34 +215,20 @@ impl Solver {
             .inspect_err(|_| self.failed = true)
     }
 
-    fn assert_only(&mut self, constraints: &[String], extra: Option<&str>) -> Result<()> {
-        let wanted = constraints.iter().map(String::as_str).chain(extra);
-        let kept = self
-            .asserted
-            .iter()
-            .zip(wanted.clone())
-            .take_while(|(held, wanted)| held == wanted)
-            .count();
-        let mut commands = String::new();
-        if kept < self.asserted.len() {
-            commands = format!("(pop {})\n", self.asserted.len() - kept);
-            self.asserted.truncate(kept);
-        }
-        for constraint in wanted.skip(kept) {
-            commands.push_str(&format!("(push 1)\n(assert {constraint})\n"));
-            self.asserted.push(constraint.to_owned());
-        }
-        self.send(&commands)
-    }
-
     fn query_inner(
         &mut self,
         constraints: &[String],
         extra: Option<&str>,
         term: Option<&str>,
     ) -> Result<Option<u64>> {
-        self.assert_only(constraints, extra)?;
-        self.send("(check-sat)")?;
+        // No scopes: a solver simplifies the assertions as a whole only where it
+        // need not take some of them back.
+        let mut commands = "(reset-assertions)\n".to_owned();
+        for constraint in constraints.iter().map(String::as_str).chain(extra) {
+            commands.push_str(&format!("(assert {constraint})\n"));
+        }
+        commands.push_str("(check-sat)");
+        self.send(&commands)?;
         let answer = self.response()?;
         match answer.as_str() {
             "unsat" => return Ok(None),

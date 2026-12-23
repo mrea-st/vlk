@@ -180,7 +180,7 @@ fn step_slots(known: &mut Slots, stmt: &Stmt, list: &List, big_endian: bool) {
             inputs,
             ..
         } if let Some(base) = inputs.first().and_then(|input| slot(input, list.sp)) => {
-            let size = list.layout.descriptor().size;
+            let size = list.layout.list.descriptor().size;
             known.retain(|(at, width), _| *at >= base + size || at + i64::from(*width) <= base);
         }
         StmtKind::Machine {
@@ -252,7 +252,7 @@ fn field_value(state: &State, (offset, width): (i64, u8), sp: u16) -> Expr {
 
 /// The list as `counts` registers of each class taken leave it.
 fn before(ir: &FunctionIr, list: &List, entry: &Entry, counts: Counts) -> State {
-    let descriptor = list.layout.descriptor();
+    let descriptor = list.layout.list.descriptor();
     let mut state = State::new(ir);
     state.symbols.clone_from(&entry.symbols);
     state.bits = entry.bits;
@@ -286,14 +286,14 @@ fn before(ir: &FunctionIr, list: &List, entry: &Entry, counts: Counts) -> State 
 }
 
 fn float_top(list: &List) -> u16 {
-    let [general, floating] = list.layout.descriptor().tops;
+    let [general, floating] = list.layout.list.descriptor().tops;
     if general == floating { TOP } else { FLOAT_TOP }
 }
 
 /// The counts of one class that the list may have where a run starts.
 fn states(ir: &FunctionIr, classes: &[List], entry: &Entry, class: usize) -> Vec<i64> {
     let list = &classes[class];
-    let descriptor = list.layout.descriptor();
+    let descriptor = list.layout.list.descriptor();
     let states = list.states();
     let known = descriptor.offsets[class].and_then(|offset| {
         let field = (list.base + offset, descriptor.counter);
@@ -376,7 +376,7 @@ fn depends_on_count(
     let Some(offset) = list.offset() else {
         return false;
     };
-    let field = [(offset, list.layout.descriptor().counter)];
+    let field = [(offset, list.layout.list.descriptor().counter)];
     let stmt = &ir.blocks[block].stmts[position];
     stmt.operands()
         .into_iter()
@@ -569,7 +569,7 @@ impl Progress {
 
     /// Whether each run ends with the list moved so far and no further.
     fn complete(&self, list: &List, ends: &[(&Run, &Point)]) -> bool {
-        let descriptor = list.layout.descriptor();
+        let descriptor = list.layout.list.descriptor();
         let read = |state: &State, field| field_value(state, field, list.sp);
         self.runs
             .iter()
@@ -733,13 +733,13 @@ fn agreed(
             .all(|value| value.as_ref() == Some(&first))
             .then_some(first)
     };
-    let mut leaves = Vec::new();
+    let mut left = Vec::new();
     let mut slots: Vec<(i64, u8)> = written.iter().copied().collect();
     slots.sort_unstable();
     for (offset, width) in slots {
         let value = common(&|state| state.memory.get(&(offset, width)).cloned());
         match value {
-            Some(value) => leaves.push(Stmt::store(address(list.sp, offset), value, width)),
+            Some(value) => left.push((Place::Slot(offset, width), value)),
             None if read_past(ir, list, end, (offset, width)) => return None,
             None => {}
         }
@@ -751,7 +751,6 @@ fn agreed(
         .collect();
     registers.sort_unstable();
     registers.dedup();
-    let mut values = Vec::new();
     for register in registers {
         if let Some(field) = held(register) {
             if ends.iter().any(|(_, point)| {
@@ -765,23 +764,16 @@ fn agreed(
         let value =
             common(&|state| Some(state.regs.get(&register).cloned().unwrap_or(whole.clone())))?;
         if value != whole {
-            values.push((register, value));
+            left.push((Place::Register(register), value));
         }
     }
     let placeholders = [TOP, FLOAT_TOP, STACK, UNKNOWN];
-    for value in leaves
-        .iter()
-        .flat_map(Stmt::operands)
-        .chain(values.iter().map(|(_, value)| value))
-    {
-        let mut read = FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(value, &mut read);
-        let written: Vec<(i64, u8)> = written.iter().copied().collect();
-        if placeholders.iter().any(|register| read.contains(register))
-            || reads_slots(value, list.sp, &written)
-        {
-            return None;
-        }
+    if left.iter().any(|(_, value)| {
+        placeholders
+            .iter()
+            .any(|register| vlk_ir::ir::visit::reads_register(value, *register))
+    }) {
+        return None;
     }
     // Each turn of a loop starts with the registers as the last one left them.
     if !entry.fields.is_empty() {
@@ -802,7 +794,15 @@ fn agreed(
             return None;
         }
     }
-    for (register, value) in in_order(values)? {
+    let mut leaves = Vec::new();
+    for (place, value) in in_order(left, list.sp)? {
+        let register = match place {
+            Place::Slot(offset, width) => {
+                leaves.push(Stmt::store(address(list.sp, offset), value, width));
+                continue;
+            }
+            Place::Register(register) => register,
+        };
         let (at, width) = first.origins.get(&register).copied().unwrap_or((None, 64));
         // The register takes the low bits by itself.
         let value = match value {
@@ -842,25 +842,80 @@ fn agreed(
     Some(Region { end, reads, leaves })
 }
 
-/// Whether a statement past `end`, or before the region, may read `slot`,
-/// which the runs leave with different values.
+/// Whether what the runs leave in `slot` may be read past `end`: before a
+/// store replaces it, or through an address of it that the code keeps.
 fn read_past(ir: &FunctionIr, list: &List, end: (usize, usize), slot: (i64, u8)) -> bool {
-    let after = Cfg::of(ir).after([end.0]);
-    ir.blocks.iter().enumerate().any(|(block, contents)| {
-        let from = if after[block] {
-            0
-        } else if block == end.0 {
-            end.1
-        } else {
-            return false;
-        };
-        contents.stmts[from..]
-            .iter()
-            .flat_map(Stmt::operands)
-            .any(|expr| {
-                references_ranges(expr, list.sp, &[slot]) || reads_slots(expr, list.sp, &[slot])
-            })
-    })
+    let sp = list.sp;
+    if ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| keeps_address(stmt, sp, slot))
+    {
+        return true;
+    }
+    let cfg = Cfg::of(ir);
+    let mut entered = FxHashSet::default();
+    let mut pending = vec![end];
+    while let Some((block, from)) = pending.pop() {
+        let (mut replaced, mut called) = (false, false);
+        for stmt in &ir.blocks[block].stmts[from..] {
+            if stmt
+                .operands()
+                .into_iter()
+                .any(|expr| reads_slots(expr, sp, &[slot]))
+            {
+                return true;
+            }
+            if replaces(stmt, sp, slot) {
+                replaced = true;
+                break;
+            }
+            called |= matches!(stmt.kind, StmtKind::Call(_));
+        }
+        for &next in &cfg.successors[block] {
+            // A call before the store may still unwind.
+            let unwinds = called
+                && ir
+                    .landing_pads
+                    .iter()
+                    .any(|(pad, _)| *pad == ir.blocks[next].start);
+            if (!replaced || unwinds) && entered.insert(next) {
+                pending.push((next, 0));
+            }
+        }
+    }
+    false
+}
+
+/// Whether `stmt` uses an address inside `range` for more than one access
+/// there.
+fn keeps_address(stmt: &Stmt, sp: u16, range: (i64, u8)) -> bool {
+    fn keeps(expr: &Expr, sp: u16, range: (i64, u8)) -> bool {
+        match expr {
+            Expr::Load { addr, .. } if slot(addr, sp).is_some() => false,
+            expr if slot(expr, sp).is_some() => references_ranges(expr, sp, &[range]),
+            expr => vlk_ir::ir::visit::children(expr)
+                .into_iter()
+                .any(|expr| keeps(expr, sp, range)),
+        }
+    }
+    if let StmtKind::Store { addr, value, .. } = &stmt.kind
+        && slot(addr, sp).is_some()
+    {
+        return keeps(value, sp, range);
+    }
+    stmt.operands()
+        .into_iter()
+        .any(|expr| keeps(expr, sp, range))
+}
+
+/// Whether `stmt` stores to every byte of `range`.
+fn replaces(stmt: &Stmt, sp: u16, (start, size): (i64, u8)) -> bool {
+    matches!(&stmt.kind, StmtKind::Store { addr, width, .. }
+    if slot(addr, sp).is_some_and(|at| {
+        at <= start && at + i64::from(*width) >= start + i64::from(size)
+    }))
 }
 
 fn signedness(expr: &Expr, argument: &Expr) -> Option<bool> {
@@ -872,14 +927,25 @@ fn signedness(expr: &Expr, argument: &Expr) -> Option<bool> {
     }
 }
 
-/// `values` so that none is set before another reads what it held.
-fn in_order(mut values: Vec<(u16, Expr)>) -> Option<Vec<(u16, Expr)>> {
+/// What a region leaves a value in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Register(u16),
+    Slot(i64, u8),
+}
+
+/// `values` so that no place is set before another value reads what it held.
+fn in_order(mut values: Vec<(Place, Expr)>, sp: u16) -> Option<Vec<(Place, Expr)>> {
+    let reads = |value: &Expr, place: Place| match place {
+        Place::Register(register) => vlk_ir::ir::visit::reads_register(value, register),
+        Place::Slot(offset, width) => reads_slots(value, sp, &[(offset, width)]),
+    };
     let mut ordered = Vec::new();
     while !values.is_empty() {
-        let next = values.iter().position(|(register, _)| {
-            values.iter().all(|(other, value)| {
-                other == register || !vlk_ir::ir::visit::reads_register(value, *register)
-            })
+        let next = values.iter().position(|(place, _)| {
+            values
+                .iter()
+                .all(|(other, value)| other == place || !reads(value, *place))
         })?;
         ordered.push(values.remove(next));
     }
@@ -917,7 +983,7 @@ fn replace(
         }
         stmts.push(Stmt::machine(
             MachineInstruction::VaArg(Arg {
-                layout: list.layout.ir(),
+                layout: list.layout.list,
                 float: classes[read.class].floating,
                 width: read.width,
                 signed: read.signed || low,

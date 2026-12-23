@@ -302,6 +302,34 @@ impl<'a> Lifter<'a> {
             .push((Block { start, stmts }, super::carry::Exit::default()));
     }
 
+    /// Runs `body` as often as the register `count` says, then goes on at
+    /// `next`: blocks inside the instruction at `pc`.
+    fn repeat(&mut self, count: u16, pc: u64, next: u64, mut body: Vec<Stmt>) {
+        let left = Expr::reg(count, 32);
+        self.out.stmts.push(Stmt::branch(pc + 1));
+        self.extra_block(
+            pc + 1,
+            vec![Stmt {
+                at: None,
+                kind: StmtKind::Brif {
+                    cond: Cond::Eq,
+                    lhs: left.clone(),
+                    rhs: Expr::constant(0),
+                    target: next,
+                },
+            }],
+        );
+        body.push(Stmt::assign(
+            RegRef {
+                index: count,
+                width: 32,
+            },
+            Expr::bin(BinOp::Sub, left, Expr::constant(1)),
+        ));
+        body.push(Stmt::branch(pc + 1));
+        self.extra_block(pc + 2, body);
+    }
+
     /// Moves the arguments of a call from the top `count` slots below
     /// `height` into the transfer registers.
     fn pass(&mut self, ty: &FuncType, below: u32) {
@@ -412,7 +440,6 @@ impl<'a> Lifter<'a> {
                             target: instruction.next,
                         },
                     });
-                    self.out.stmts.push(Stmt::branch(pc + 1));
                     let stmts = self.branch(target, h - 1);
                     self.extra_block(pc + 1, stmts);
                 }
@@ -869,75 +896,57 @@ impl<'a> Lifter<'a> {
                 self.set(h - 1, bits, value);
                 false
             }
-            // memory.copy, which copies as if through a buffer: forwards
-            // where the destination is below the source, else backwards.
+            // memory.copy, which copies as if through a buffer: from the last
+            // byte down where the destination is above the source.
             10 => {
                 let (destination, source, count) =
                     (self.slot(h - 3), self.slot(h - 2), self.slot(h - 1));
-                let byte = self.slot(h);
+                let step = self.slot(h);
                 let reg = |index| Expr::reg(index, 32);
-                self.out.stmts.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Brif {
+                let add = |lhs, rhs| Expr::bin(BinOp::Add, lhs, rhs);
+                let last = Expr::bin(BinOp::Sub, reg(count), Expr::constant(1));
+                let descent = Expr::constant(u64::from(u32::MAX));
+                self.assign(
+                    step,
+                    32,
+                    Expr::Select {
                         cond: Cond::Hi,
-                        lhs: reg(destination),
-                        rhs: reg(source),
-                        target: pc + 2,
+                        lhs: Box::new(reg(destination)),
+                        rhs: Box::new(reg(source)),
+                        then: Box::new(descent.clone()),
+                        els: Box::new(Expr::constant(1)),
                     },
-                });
-                self.out.stmts.push(Stmt::branch(pc + 1));
-                for (start, backwards) in [(pc + 1, false), (pc + 2, true)] {
-                    let offset = |base: u16| {
-                        if backwards {
-                            Expr::bin(BinOp::Add, reg(base), reg(count))
-                        } else {
-                            reg(base)
-                        }
-                    };
-                    let mut stmts = vec![Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
+                );
+                for index in [source, destination] {
+                    self.assign(
+                        index,
+                        32,
+                        Expr::Select {
                             cond: Cond::Eq,
-                            lhs: reg(count),
-                            rhs: Expr::constant(0),
-                            target: next,
+                            lhs: Box::new(reg(step)),
+                            rhs: Box::new(descent.clone()),
+                            then: Box::new(add(reg(index), last.clone())),
+                            els: Box::new(reg(index)),
                         },
-                    }];
-                    let step = |index| {
-                        Stmt::assign(
-                            RegRef { index, width: 32 },
-                            Expr::bin(
-                                if index == count || backwards {
-                                    BinOp::Sub
-                                } else {
-                                    BinOp::Add
-                                },
-                                reg(index),
-                                Expr::constant(1),
-                            ),
-                        )
-                    };
-                    if backwards {
-                        stmts.push(step(count));
-                    }
-                    stmts.push(Stmt::assign(
-                        RegRef {
-                            index: byte,
-                            width: 32,
-                        },
-                        Expr::Load {
-                            addr: Box::new(offset(source)),
-                            width: 1,
-                            signed: false,
-                        },
-                    ));
-                    stmts.push(Stmt::store(offset(destination), reg(byte), 1));
-                    if !backwards {
-                        stmts.extend([step(destination), step(source), step(count)]);
-                    }
-                    stmts.push(Stmt::branch(start));
-                    self.extra_block(start, stmts);
+                    );
                 }
+                let load = Expr::Load {
+                    addr: Box::new(reg(source)),
+                    width: 1,
+                    signed: false,
+                };
+                let advance =
+                    |index| Stmt::assign(RegRef { index, width: 32 }, add(reg(index), reg(step)));
+                self.repeat(
+                    count,
+                    pc,
+                    next,
+                    vec![
+                        Stmt::store(reg(destination), load, 1),
+                        advance(destination),
+                        advance(source),
+                    ],
+                );
                 true
             }
             // memory.fill, a byte at a time.
@@ -945,29 +954,21 @@ impl<'a> Lifter<'a> {
                 let (destination, value, count) =
                     (self.slot(h - 3), self.slot(h - 2), self.slot(h - 1));
                 let reg = |index| Expr::reg(index, 32);
-                self.out.stmts.push(Stmt::branch(pc + 1));
-                let step = |index, op| {
-                    Stmt::assign(
-                        RegRef { index, width: 32 },
-                        Expr::bin(op, reg(index), Expr::constant(1)),
-                    )
-                };
-                let stmts = vec![
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Brif {
-                            cond: Cond::Eq,
-                            lhs: reg(count),
-                            rhs: Expr::constant(0),
-                            target: next,
-                        },
-                    },
-                    Stmt::store(reg(destination), reg(value), 1),
-                    step(destination, BinOp::Add),
-                    step(count, BinOp::Sub),
-                    Stmt::branch(pc + 1),
-                ];
-                self.extra_block(pc + 1, stmts);
+                self.repeat(
+                    count,
+                    pc,
+                    next,
+                    vec![
+                        Stmt::store(reg(destination), reg(value), 1),
+                        Stmt::assign(
+                            RegRef {
+                                index: destination,
+                                width: 32,
+                            },
+                            Expr::bin(BinOp::Add, reg(destination), Expr::constant(1)),
+                        ),
+                    ],
+                );
                 true
             }
             9 | 13 => false,

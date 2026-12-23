@@ -514,6 +514,7 @@ fn stack_offsets_enter_a_landing_pad_with_the_arguments_pushed_for_the_call_take
                     pushed_args: pushed,
                     stack_depth: 0,
                     argument_bytes: None,
+                    undecided: false,
                     ..
                 }),
         } = &mut invoke

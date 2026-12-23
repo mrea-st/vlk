@@ -1859,3 +1859,25 @@ fn flags_an_instruction_leaves_alone_stay_known() {
         }
     }
 }
+
+/// The number, which later passes know, says how many registers a system call reads.
+#[test]
+fn a_system_call_leaves_its_arguments_to_its_number() {
+    // syscall; ret, and int 0x80; ret
+    for (isa, code) in [
+        (Isa::X86_64, [0x0f, 0x05, 0xc3]),
+        (Isa::I386, [0xcd, 0x80, 0xc3]),
+    ] {
+        let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code.to_vec()));
+        let blocks = lift(&program, 0, 3, &FxHashSet::default()).expect("lifts");
+        let calls: Vec<_> = blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Call(call) => Some(&call.args),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls, [&None], "{isa:?}");
+    }
+}

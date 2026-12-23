@@ -38,3 +38,58 @@ fn a_structure_is_packed_where_this_host_would_move_a_member_or_the_end() {
     assert!(misplaced(&[(0, 8), (8, 4)], Some(12)));
     assert!(!misplaced(&[(0, 8), (8, 4)], None));
 }
+
+#[test]
+fn an_alignment_is_printed_only_where_the_members_give_another() {
+    let wide = CType::int(8, true);
+    let word = CType::int(4, true);
+    let elf = Some(Format::Elf);
+    let pe = Some(Format::Pe);
+    for (isa, format, ty, recorded, attribute, packed) in [
+        (Isa::X86_64, elf, &wide, 8, None, false),
+        (Isa::X86_64, elf, &word, 4, None, false),
+        (Isa::X86_64, elf, &word, 8, Some(8), false),
+        (Isa::X86_64, elf, &wide, 32, Some(32), false),
+        (Isa::X86_64, elf, &wide, 1, None, true),
+        (Isa::X86_64, elf, &wide, 2, Some(2), true),
+        (Isa::I386, elf, &wide, 4, None, false),
+        (Isa::I386, elf, &wide, 8, Some(8), false),
+        (Isa::I386, elf, &wide, 2, Some(2), true),
+        (Isa::I386, pe, &wide, 8, None, false),
+        (Isa::I386, pe, &word, 4, None, false),
+        (Isa::I386, pe, &wide, 4, Some(4), true),
+    ] {
+        let definitions = [Definition {
+            name: "struct s".into(),
+            members: vec!["long long a;".into()],
+            fields: vec!["a".into()],
+            contains: Vec::new(),
+            size: 32,
+            alignment: Some(recorded),
+            compatible_with: vec![vlk_types::types::Convention::SysV],
+        }];
+        let member = Member {
+            structure: "s".into(),
+            offset: 0,
+            name: "a".into(),
+            ty: ty.clone(),
+            width: 8,
+        };
+        let layouts = Layouts {
+            definitions: &definitions,
+            members: vec![&member],
+            pointer: vlk_arch::arch::pointer_bytes(isa),
+            scalar: most_scalar_alignment(isa, format),
+        };
+        let (members, is_packed) = layouts.declared(&definitions[0]);
+        let expected = match attribute {
+            Some(alignment) => format!("__attribute__((aligned({alignment}))) long long a;"),
+            None => "long long a;".to_owned(),
+        };
+        assert_eq!(
+            (members.as_slice(), is_packed),
+            ([expected].as_slice(), packed),
+            "{isa:?} {format:?} {ty:?} aligned to {recorded}"
+        );
+    }
+}

@@ -280,14 +280,31 @@ pub(super) fn assign<D: Domain>(
     domain: &mut D,
     object: u64,
     layout: Layout,
+    bytes: Vec<D::Value>,
+) -> Result<(), D::Error> {
+    end_with(domain, object, layout, 0, bytes)
+}
+
+/// Gives a string new characters from `start` on, in the storage it has where
+/// they fit.
+fn end_with<D: Domain>(
+    domain: &mut D,
+    object: u64,
+    layout: Layout,
+    start: usize,
     mut bytes: Vec<D::Value>,
 ) -> Result<(), D::Error> {
-    let length = bytes.len();
+    let length = start + bytes.len();
+    if length > domain.bound() {
+        return Err(domain.error("C++ string exceeds model bound"));
+    }
     let (pointer, _) = string_parts(domain, object, layout)?;
     let capacity = string_capacity(domain, object, layout, pointer)?;
     if length as u64 > capacity {
         let doubled = capacity.saturating_mul(2).min(domain.bound() as u64);
-        return construct(domain, object, layout, bytes, doubled as usize);
+        let mut all = domain.read(pointer, start)?;
+        all.append(&mut bytes);
+        return construct(domain, object, layout, all, doubled as usize);
     }
     match object_layout(domain, layout) {
         Layout::GnuCow => domain.store_word(pointer - 24, length as u64)?,
@@ -303,7 +320,8 @@ pub(super) fn assign<D: Domain>(
         }
     }
     bytes.push(domain.constant(0));
-    domain.write(pointer, &bytes)
+    let end = address(domain, pointer, start as u64)?;
+    domain.write(end, &bytes)
 }
 
 fn slice<'bytes, D: Domain>(
@@ -365,16 +383,16 @@ fn splice<D: Domain>(
     object: u64,
     layout: Layout,
     (position, removed): (u64, u64),
-    added: Vec<D::Value>,
+    mut added: Vec<D::Value>,
 ) -> Result<(), D::Error> {
-    let mut bytes = string(domain, object, layout)?;
-    let count = slice(domain, &bytes, position, removed)?.len();
-    let start = position as usize;
-    bytes.splice(start..start + count, added);
-    if bytes.len() > domain.bound() {
-        return Err(domain.error("C++ string exceeds model bound"));
-    }
-    assign(domain, object, layout, bytes)
+    let (pointer, length) = string_parts(domain, object, layout)?;
+    let Some(after) = (length as u64).checked_sub(position) else {
+        return Err(domain.error("C++ string position out of range"));
+    };
+    let kept = after - removed.min(after);
+    let rest = address(domain, pointer, length as u64 - kept)?;
+    added.append(&mut domain.read(rest, kept as usize)?);
+    end_with(domain, object, layout, position as usize, added)
 }
 
 fn bounded<D: Domain>(domain: &D, count: u64) -> Result<usize, D::Error> {
@@ -563,11 +581,11 @@ pub(super) fn execute<D: Domain>(
             0
         }
         Operation::PopBack => {
-            let mut bytes = string(domain, object, layout)?;
-            if bytes.pop().is_none() {
+            let (_, length) = string_parts(domain, object, layout)?;
+            let Some(last) = length.checked_sub(1) else {
                 return Err(domain.error("C++ string index out of range"));
-            }
-            assign(domain, object, layout, bytes)?;
+            };
+            end_with(domain, object, layout, last, Vec::new())?;
             0
         }
         Operation::Erase => {

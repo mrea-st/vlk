@@ -42,10 +42,7 @@ fn returning(value: Expr) -> FunctionIr {
 }
 
 fn recovered(ir: &FunctionIr) -> Option<FunctionIr> {
-    let layout = Layout::Pointer {
-        area: AREA,
-        word: 8,
-    };
+    let layout = Convention::Lp64.variadic().expect("a list");
     recover(ir, layout)
 }
 

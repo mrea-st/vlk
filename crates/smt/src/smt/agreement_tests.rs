@@ -290,11 +290,8 @@ impl Solver {
         writeln!(
             stdin,
             "(declare-const memory (Array (_ BitVec 64) (_ BitVec 8)))\n\
-             (define-fun count8 ((x (_ BitVec 8))) (_ BitVec 4) (bvadd \
-             ((_ zero_extend 3) ((_ extract 0 0) x)) ((_ zero_extend 3) ((_ extract 1 1) x)) \
-             ((_ zero_extend 3) ((_ extract 2 2) x)) ((_ zero_extend 3) ((_ extract 3 3) x)) \
-             ((_ zero_extend 3) ((_ extract 4 4) x)) ((_ zero_extend 3) ((_ extract 5 5) x)) \
-             ((_ zero_extend 3) ((_ extract 6 6) x)) ((_ zero_extend 3) ((_ extract 7 7) x))))"
+             {}",
+            super::COUNT8
         )
         .expect("write SMT preamble");
         Some(Self {

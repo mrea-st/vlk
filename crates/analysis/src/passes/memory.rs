@@ -72,6 +72,13 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
             {
                 stack_addresses.insert(dest.index);
             }
+            if memory_ordering_barrier(stmt) {
+                pending.retain(|(width, addr, stored)| {
+                    atomic_private_frame
+                        && private_address(addr, *width, sp)
+                        && crosses_barrier(stored, stmt, sp, true)
+                });
+            }
             let call_writes = matches!(&mut stmt.kind, StmtKind::Call(_))
                 .then(|| vlk_ir::ir::visit::statement_writes(stmt));
             let reach = call_reach(stmt, convention, |addr| sp_offset(addr, sp));
@@ -204,32 +211,8 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                     forward_comparison(*cond, lhs, rhs, &pending, big_endian);
                 }
                 StmtKind::Machine {
-                    instruction,
-                    inputs,
-                    outputs,
-                    ..
+                    inputs, outputs, ..
                 } => {
-                    if matches!(
-                        instruction,
-                        vlk_ir::ir::MachineInstruction::ArmSystem { .. }
-                            | vlk_ir::ir::MachineInstruction::RiscvCsr { .. }
-                            | vlk_ir::ir::MachineInstruction::MipsFloatControl { .. }
-                            | vlk_ir::ir::MachineInstruction::ArmFloatStatus { .. }
-                            | vlk_ir::ir::MachineInstruction::RiscvRounded { .. }
-                            | vlk_ir::ir::MachineInstruction::ArmBarrier { .. }
-                            | vlk_ir::ir::MachineInstruction::Fence(_)
-                            | vlk_ir::ir::MachineInstruction::X86Fence { .. }
-                            | vlk_ir::ir::MachineInstruction::ArmExclusive { .. }
-                            | vlk_ir::ir::MachineInstruction::ArmCacheZero
-                    ) {
-                        pending.clear();
-                    } else if matches!(instruction, vlk_ir::ir::MachineInstruction::Atomic { .. }) {
-                        pending.retain(|(width, addr, stored)| {
-                            atomic_private_frame
-                                && private_address(addr, *width, sp)
-                                && private_loads(stored, sp)
-                        });
-                    }
                     for input in inputs {
                         forward_expr(input, &pending, big_endian);
                     }

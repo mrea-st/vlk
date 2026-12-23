@@ -193,7 +193,7 @@ int written(void) {
 int hidden(void) { return mprotect(pages, 65536, 0) ? 1 : *(volatile char *)pages; }
 int refused(void) {
     if (mprotect(pages + 1, 1, 1) != -1 || *__errno_location() != 22) return 1;
-    if (mprotect((void *)65536, 1, 1) != -1 || *__errno_location() != 12) return 2;
+    if (mprotect((void *)0x50000000, 1, 1) != -1 || *__errno_location() != 12) return 2;
     return 0;
 }
 "#;
@@ -210,4 +210,33 @@ int refused(void) {
             );
         }
     }
+}
+
+/// A compiler keeps the stack aligned with a push of any register and a pop
+/// into another, whatever they hold.
+#[test]
+fn a_register_without_a_value_is_saved_and_restored() {
+    let source = r#"
+void free(void *);
+int moved(void) {
+    free(0);
+    __asm__("push %%rax\n\tpop %%rcx" ::: "rcx", "memory");
+    return 7;
+}
+int used(void) {
+    int value;
+    free(0);
+    __asm__("push %%rax\n\tpop %%rcx\n\tadd $1, %%ecx\n\tmov %%ecx, %0" : "=r"(value) :: "rcx", "memory");
+    return value;
+}
+"#;
+    let binary = library_caller("restored", source, "x86_64-linux-gnu", &[]);
+    assert_eq!(result(&binary, "moved", "", ""), 7);
+    let report = execute(&binary, "used", json!({}));
+    assert!(
+        report
+            .error
+            .is_some_and(|error| error.contains("undefined register")),
+        "a value nothing gives"
+    );
 }

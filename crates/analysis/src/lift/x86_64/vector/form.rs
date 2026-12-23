@@ -1,4 +1,4 @@
-use iced_x86::{EncodingKind, RoundingControl};
+use iced_x86::{EncodingKind, MemorySize, RoundingControl};
 
 use super::super::{
     BinOp, Cond, Expr, Instruction, Lifter, OpKind, Operation, Register, Stmt, Write, gpr, load_at,
@@ -55,13 +55,17 @@ pub(super) fn clear_from(lifter: &mut Lifter, number: u16, part: usize) {
 }
 
 impl<'a> Form<'a> {
-    /// None for an instruction that names no vector register, or rounds by a mode of
-    /// its own.
+    /// None for an instruction that names no vector register and reads no scalar from
+    /// memory, or rounds by a mode of its own.
     pub(in super::super) fn new(ins: &'a Instruction) -> Option<Self> {
         let parts = (0..ins.op_count())
             .filter(|&index| ins.op_kind(index) == OpKind::Register)
             .filter_map(|index| vector(ins.op_register(index)).map(|(_, parts)| parts))
-            .max()?;
+            .max()
+            .or_else(|| {
+                // Conversions to a general register read their float from memory alone.
+                matches!(ins.memory_size(), MemorySize::Float32 | MemorySize::Float64).then_some(1)
+            })?;
         if ins.rounding_control() != RoundingControl::None {
             return None;
         }

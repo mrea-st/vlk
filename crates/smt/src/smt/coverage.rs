@@ -19,20 +19,89 @@ fn name(function: &syn::ItemFn) -> &syn::Ident {
     ident
 }
 
-/// Each function of the crate, as `module::function` with the module named
-/// by its file, and whether its body runs its work through `checked`.
-fn functions(root: &Path) -> BTreeMap<String, bool> {
+/// What the crates say of the functions of one name.
+#[derive(Clone)]
+struct Function {
+    module: String,
+    /// Whether it takes IR that it may change.
+    changing: bool,
+    /// Whether it runs its work through `checked`.
+    checked: bool,
+    body: syn::Block,
+}
+
+type Functions = BTreeMap<String, Vec<Function>>;
+
+/// Whether `ty` lets its holder change the IR of a function.
+fn changes_ir(ty: &syn::Type) -> bool {
+    struct Named(bool);
+    impl<'ast> Visit<'ast> for Named {
+        fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+            self.0 |= ident == "FunctionIr" || ident == "Block";
+        }
+    }
+    let syn::Type::Reference(reference) = ty else {
+        return false;
+    };
+    let mut named = Named(false);
+    named.visit_type(&reference.elem);
+    reference.mutability.is_some() && named.0
+}
+
+/// Each function of the crates, as `module::function` with the module named
+/// by its file, or as `Type::function`.
+fn functions(root: &Path) -> Functions {
     struct Bodies<'a> {
         module: &'a str,
-        found: &'a mut BTreeMap<String, bool>,
+        owner: Option<String>,
+        found: &'a mut Functions,
+    }
+    impl Bodies<'_> {
+        fn add(&mut self, signature: &syn::Signature, body: &syn::Block) {
+            let mut calls = Calls::default();
+            calls.visit_block(body);
+            let owner = self.owner.as_deref().unwrap_or(self.module);
+            let function = Function {
+                module: self.module.to_owned(),
+                changing: signature.inputs.iter().any(
+                    |input| matches!(input, syn::FnArg::Typed(input) if changes_ir(&input.ty)),
+                ),
+                checked: calls.checked,
+                body: body.clone(),
+            };
+            let name = format!("{owner}::{}", signature.ident);
+            self.found.entry(name).or_default().push(function);
+        }
     }
     impl<'ast> Visit<'ast> for Bodies<'_> {
         fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
-            let mut calls = Calls::default();
-            calls.visit_block(&function.block);
-            let name = format!("{}::{}", self.module, name(function));
-            *self.found.entry(name).or_insert(true) &= calls.checked;
+            let syn::ItemFn {
+                sig: signature,
+                block,
+                ..
+            } = function;
+            self.add(signature, block);
             syn::visit::visit_item_fn(self, function);
+        }
+        fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+            let owner = match item.self_ty.as_ref() {
+                syn::Type::Path(path) => {
+                    path.path.segments.last().map(|last| last.ident.to_string())
+                }
+                _ => None,
+            };
+            let outer = std::mem::replace(&mut self.owner, owner);
+            syn::visit::visit_item_impl(self, item);
+            self.owner = outer;
+        }
+        fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+            let syn::ImplItemFn {
+                sig: signature,
+                block,
+                ..
+            } = function;
+            self.add(signature, block);
+            syn::visit::visit_impl_item_fn(self, function);
         }
     }
     #[derive(Default)]
@@ -73,6 +142,7 @@ fn functions(root: &Path) -> BTreeMap<String, bool> {
             let syntax = syn::parse_file(&source).expect("parse source");
             Bodies {
                 module: &module,
+                owner: None,
                 found: &mut found,
             }
             .visit_file(&syntax);
@@ -122,24 +192,59 @@ fn hands_over(expr: &syn::Expr) -> bool {
     }
 }
 
-/// Whether `name`, called as `module::function`, runs through `checked`:
-/// the function of that module, or, for a name a module re-exports, every
-/// function of that name.
-fn runs_checked(functions: &BTreeMap<String, bool>, name: &str) -> bool {
-    if let Some(checked) = functions.get(name) {
-        return *checked;
+/// Whether `name`, called as `module::function`, leaves the IR alone or
+/// changes it only through `checked`: the function of that module, or, for a
+/// name a module re-exports, every function of that name. `within` are the
+/// functions whose bodies led here.
+fn runs_checked(functions: &Functions, name: &str, within: &mut Vec<String>) -> bool {
+    if within.iter().any(|outer| outer == name) {
+        return true;
     }
-    let function = name.rsplit("::").next().unwrap_or(name);
-    let mut same = functions
-        .iter()
-        .filter(|(other, _)| other.rsplit("::").next() == Some(function))
-        .peekable();
-    same.peek().is_some() && same.all(|(_, checked)| *checked)
+    let found: Vec<&Function> = match functions.get(name) {
+        Some(found) => found.iter().collect(),
+        None => {
+            let function = name.rsplit("::").next().unwrap_or(name);
+            functions
+                .iter()
+                .filter(|(other, _)| other.rsplit("::").next() == Some(function))
+                .flat_map(|(_, found)| found)
+                .collect()
+        }
+    };
+    within.push(name.to_owned());
+    let checked = !found.is_empty()
+        && found.iter().all(|function| {
+            !function.changing || function.checked || {
+                let mut body = Pipeline::new(&function.module, None, functions, within.clone());
+                body.inside = true;
+                body.visit_block(&function.body);
+                body.unchecked.is_empty()
+            }
+        });
+    within.pop();
+    checked
 }
 
-const CHANGING: [&str; 12] = [
-    "iter_mut", "retain", "push", "insert", "remove", "clear", "swap", "sort", "sort_by", "drain",
-    "truncate", "extend",
+const CHANGING: [&str; 19] = [
+    "iter_mut",
+    "first_mut",
+    "last_mut",
+    "get_mut",
+    "retain",
+    "push",
+    "insert",
+    "remove",
+    "clear",
+    "swap",
+    "sort",
+    "sort_by",
+    "drain",
+    "truncate",
+    "extend",
+    "append",
+    "splice",
+    "split_off",
+    "dedup",
 ];
 
 fn blocks(expr: &syn::Expr) -> bool {
@@ -159,9 +264,30 @@ struct Pipeline<'a> {
     module: &'a str,
     only: Option<&'a str>,
     inside: bool,
-    functions: &'a BTreeMap<String, bool>,
-    local: &'a BTreeSet<String>,
+    functions: &'a Functions,
+    /// The functions whose own statements are looked at already.
+    within: Vec<String>,
+    /// The closures that take IR only to read it.
+    readers: BTreeSet<String>,
     unchecked: Vec<String>,
+}
+impl<'a> Pipeline<'a> {
+    fn new(
+        module: &'a str,
+        only: Option<&'a str>,
+        functions: &'a Functions,
+        within: Vec<String>,
+    ) -> Self {
+        Self {
+            module,
+            only,
+            inside: false,
+            functions,
+            within,
+            readers: BTreeSet::new(),
+            unchecked: Vec::new(),
+        }
+    }
 }
 impl<'ast> Visit<'ast> for Pipeline<'_> {
     fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
@@ -177,7 +303,8 @@ impl<'ast> Visit<'ast> for Pipeline<'_> {
         }
         if self.inside && call.args.iter().any(hands_over) {
             let name = callee(&call.func, self.module).unwrap_or_default();
-            if !runs_checked(self.functions, &name) && !self.local.contains(&name) {
+            let reader = last(&call.func).is_some_and(|name| self.readers.contains(&name));
+            if !reader && !runs_checked(self.functions, &name, &mut self.within) {
                 self.unchecked.push(name);
             }
         }
@@ -193,9 +320,27 @@ impl<'ast> Visit<'ast> for Pipeline<'_> {
         }
         syn::visit::visit_expr_method_call(self, call);
     }
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let syn::Pat::Ident(name) = &local.pat
+            && let Some(init) = &local.init
+            && let syn::Expr::Closure(closure) = init.expr.as_ref()
+            && closure
+                .inputs
+                .iter()
+                .all(|input| matches!(input, syn::Pat::Type(input) if !changes_ir(&input.ty)))
+        {
+            self.readers.insert(name.ident.to_string());
+        }
+        syn::visit::visit_local(self, local);
+    }
     fn visit_expr_assign(&mut self, assign: &'ast syn::ExprAssign) {
-        if self.inside && blocks(&assign.left) {
-            self.unchecked.push("an assignment to ir.blocks".to_owned());
+        let whole = matches!(assign.left.as_ref(), syn::Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Deref(_),
+            expr,
+            ..
+        }) if hands_over(expr));
+        if self.inside && (whole || blocks(&assign.left)) {
+            self.unchecked.push("an assignment to the IR".to_owned());
         }
         syn::visit::visit_expr_assign(self, assign);
     }
@@ -213,23 +358,60 @@ fn unchecked_steps(
     syntax: &syn::File,
     module: &str,
     only: Option<&str>,
-    functions: &BTreeMap<String, bool>,
+    functions: &Functions,
     local: &BTreeSet<String>,
 ) -> Vec<String> {
-    let mut pipeline = Pipeline {
-        module,
-        only,
-        inside: false,
-        functions,
-        local,
-        unchecked: Vec::new(),
-    };
+    let within = local.iter().cloned().collect();
+    let mut pipeline = Pipeline::new(module, only, functions, within);
     pipeline.visit_file(syntax);
     pipeline.unchecked
 }
 
 #[test]
 fn unchecked_steps_are_found() {
+    let mut functions = Functions::new();
+    let mut add = |module: &str, source: &str| {
+        let function: syn::ItemFn = syn::parse_str(source).expect("parse");
+        let syn::ItemFn {
+            sig: signature,
+            block,
+            ..
+        } = &function;
+        let changing =
+            |input: &syn::FnArg| matches!(input, syn::FnArg::Typed(input) if changes_ir(&input.ty));
+        functions
+            .entry(format!("{module}::{}", name(&function)))
+            .or_default()
+            .push(Function {
+                module: module.to_owned(),
+                changing: signature.inputs.iter().any(changing),
+                checked: name(&function) == "checked_pass",
+                body: block.as_ref().clone(),
+            });
+    };
+    add(
+        "pipeline",
+        "fn tidy(ir: &mut FunctionIr) { ir.blocks.clear(); }",
+    );
+    add("passes", "fn checked_pass(ir: &mut FunctionIr) {}");
+    add("passes", "fn reads(ir: &FunctionIr) -> bool { true }");
+    add(
+        "passes",
+        "fn both(ir: &mut FunctionIr) {
+            let count = |ir: &FunctionIr| ir.blocks.len();
+            count(ir);
+            checked_pass(ir);
+            ir.numbers = numbers(&ir.blocks);
+        }",
+    );
+    add(
+        "passes",
+        "fn hides(ir: &mut FunctionIr) { both(ir); super::pipeline::tidy(ir); }",
+    );
+    add(
+        "passes",
+        "fn replaces(ir: &mut FunctionIr) { *ir = other(); }",
+    );
     let syntax = syn::parse_file(
         "fn run(ir: &mut FunctionIr) {
             tidy(ir);
@@ -238,18 +420,24 @@ fn unchecked_steps_are_found() {
             ir.blocks.retain(|_| true);
             for block in &mut ir.blocks {}
             let _ = passes::reads(&ir);
+            let _ = passes::reads(ir);
+            passes::both(ir);
+            passes::hides(ir);
+            passes::replaces(ir);
+            unknown(ir);
         }",
     )
     .expect("parse");
-    let functions: BTreeMap<String, bool> = [
-        ("pipeline::tidy".to_owned(), false),
-        ("passes::checked_pass".to_owned(), true),
-        ("passes::reads".to_owned(), false),
-    ]
-    .into();
     assert_eq!(
         unchecked_steps(&syntax, "pipeline", None, &functions, &BTreeSet::new()),
-        ["pipeline::tidy", "ir.blocks...retain()", "&mut ir.blocks"]
+        [
+            "pipeline::tidy",
+            "ir.blocks...retain()",
+            "&mut ir.blocks",
+            "passes::hides",
+            "passes::replaces",
+            "pipeline::unknown",
+        ]
     );
 }
 

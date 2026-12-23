@@ -3,7 +3,7 @@
 
 use vlk_ir::ir::Block;
 use vlk_program::program::Program;
-use vlk_types::types::CType;
+use vlk_types::types::{CType, Precision};
 
 use super::float_result::float_result_of;
 use super::x87_result::{X87Result, x87_result};
@@ -44,7 +44,8 @@ pub(crate) fn declared_result(program: &Program, addr: u64) -> Option<CType> {
 }
 
 /// The float the function at `addr` returns in a float register or on the
-/// x87 stack. One the convention returns as its bits is none.
+/// x87 stack, in the precision the register holds it in. One the convention
+/// returns as its bits is none.
 pub(super) fn float_result(
     program: &Program,
     addr: u64,
@@ -53,11 +54,11 @@ pub(super) fn float_result(
     abi: vlk_base::target::FloatAbi,
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<X87Result> {
+    let isa = program.image().isa;
+    let held = |precision: Precision| X87Result::Float(precision.held(isa, abi));
     match declared {
-        Some(ty) => pairs32::passed_as(ty, abi)
-            .precision()
-            .map(X87Result::Float),
+        Some(ty) => pairs32::passed_as(ty, abi).precision().map(held),
         None => x87_result(program, addr, blocks)
-            .or_else(|| float_result_of(blocks, program, addr, callee_float).map(X87Result::Float)),
+            .or_else(|| float_result_of(blocks, program, addr, callee_float).map(held)),
     }
 }

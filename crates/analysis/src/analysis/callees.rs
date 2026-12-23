@@ -83,8 +83,7 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
     callees.retain(|_, callee| *callee != Callee::default());
     ir.callees = callees;
     define_composites(ir, program);
-    let undecided = import_arguments::undecided_calls(program, ir);
-    ir.undecided_calls.extend(undecided);
+    import_arguments::mark_undecided(program, ir);
 }
 
 /// The type of the float a function returns. One of the image with a known prototype is

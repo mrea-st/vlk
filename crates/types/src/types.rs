@@ -284,6 +284,17 @@ impl CType {
         })
     }
 
+    /// The type a register holds a value of this one as, by [`Precision::held`].
+    #[must_use]
+    pub fn held(&self, isa: vlk_base::target::Isa, abi: vlk_base::target::FloatAbi) -> CType {
+        match self.precision() {
+            Some(precision) if precision.held(isa, abi) != precision => {
+                CType::Named(precision.held(isa, abi).name().to_owned())
+            }
+            _ => self.clone(),
+        }
+    }
+
     fn named_with(&self, any: impl Fn(&str) -> bool) -> bool {
         match self {
             CType::Named(name) => name.split_whitespace().any(any),
@@ -719,6 +730,17 @@ impl Precision {
         match self {
             Precision::Single => "f",
             Precision::Double => "",
+        }
+    }
+
+    /// The precision a register holds a float of this one in: a float register of
+    /// PowerPC holds every float as a double.
+    #[must_use]
+    pub fn held(self, isa: vlk_base::target::Isa, abi: vlk_base::target::FloatAbi) -> Self {
+        if isa.powerpc() && abi.in_registers(u64::from(self.bits() / 8)) {
+            Precision::Double
+        } else {
+            self
         }
     }
 

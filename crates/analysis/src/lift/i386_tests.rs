@@ -74,7 +74,7 @@ fn stack_operations_use_four_bytes_and_operand_overrides() {
         ),
         0xabcd_1234
     );
-    let sp = eval::stack_top(Isa::I386);
+    let sp = eval::entry_stack(Isa::I386);
     // An immediate with an operand override also moves ESP by two bytes.
     for push in [&[0x66, 0x68, 0x34, 0x12][..], &[0x66, 0x6a, 0x7f][..]] {
         let mut code = push.to_vec();
@@ -107,7 +107,7 @@ fn flags_and_string_instructions_use_i386_stack_and_count_widths() {
 
 #[test]
 fn pop_memory_uses_the_incremented_stack_pointer() {
-    let sp = eval::stack_top(Isa::I386);
+    let sp = eval::entry_stack(Isa::I386);
     // pop [esp]; mov eax,[esp] reads the value just moved up the stack.
     assert_eq!(
         execute_return_value(

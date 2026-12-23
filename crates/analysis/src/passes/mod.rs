@@ -44,20 +44,15 @@ pub(crate) fn checked<R>(
     checked_assuming(site, ir, &Callees::default(), run)
 }
 
-/// The first block with a branch, or an end of the function, before its last
-/// statement, where the graph does not see it.
-fn control_within(ir: &FunctionIr) -> Option<u64> {
+/// The first branch, or end of the function, that is not the last statement
+/// of its block, where the graph does not see it.
+fn control_within(ir: &FunctionIr) -> Option<(u64, &Stmt)> {
     let control =
-        |stmt: &Stmt| stmt.targets().next().is_some() || !vlk_ir::ir::cfg::runs_on(Some(stmt));
-    ir.blocks
-        .iter()
-        .find(|block| {
-            block
-                .stmts
-                .split_last()
-                .is_some_and(|(_, within)| within.iter().any(control))
-        })
-        .map(|block| block.start)
+        |stmt: &&Stmt| stmt.targets().next().is_some() || !vlk_ir::ir::cfg::runs_on(Some(stmt));
+    ir.blocks.iter().find_map(|block| {
+        let (_, within) = block.stmts.split_last()?;
+        Some((block.start, within.iter().find(control)?))
+    })
 }
 
 #[derive(Debug, Default)]
@@ -75,8 +70,9 @@ pub(crate) fn checked_assuming<R>(
     run: impl FnOnce(&mut FunctionIr) -> R,
 ) -> R {
     let run = |ir: &mut FunctionIr| {
+        debug_assert_eq!(control_within(ir), None, "before {site} at {:#x}", ir.addr);
         let result = run(ir);
-        debug_assert_eq!(control_within(ir), None, "{site} at {:#x}", ir.addr);
+        debug_assert_eq!(control_within(ir), None, "after {site} at {:#x}", ir.addr);
         result
     };
     #[cfg(feature = "validate")]

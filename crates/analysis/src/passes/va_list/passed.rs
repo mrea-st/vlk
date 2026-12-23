@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    Facts, Layout, List, address, drop_unused_addresses, mentions_arguments, normalize_addresses,
-    references_ranges, save_areas, slot, start,
+    Facts, List, ListLayout, Variadic, address, drop_unused_addresses, mentions_arguments,
+    normalize_addresses, references_ranges, save_areas, slot, start, unread_without_floats,
 };
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, Operation, Stmt, StmtKind};
@@ -119,7 +119,7 @@ struct Passed {
 struct Search<'a> {
     ir: &'a FunctionIr,
     facts: &'a Facts<'a>,
-    layout: Layout,
+    layout: Variadic,
     incoming: i64,
     /// The fields `va_start` leaves, from where the list starts.
     fields: Vec<(i64, u8, Expr)>,
@@ -136,7 +136,7 @@ impl Search<'_> {
         Frame {
             sp: self.sp,
             big_endian: self.ir.big_endian,
-            address: self.layout.descriptor().pointer * 8,
+            address: self.layout.list.descriptor().pointer * 8,
         }
     }
 
@@ -223,7 +223,7 @@ impl Search<'_> {
                 if self.by_reference()
                     && let Some((_, Some(at))) = self.argument(held, stmt)
                 {
-                    let end = at + self.layout.descriptor().size;
+                    let end = at + self.layout.list.descriptor().size;
                     held.retain(|place, _| !overlaps(*place, at, end));
                 }
                 vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -292,7 +292,7 @@ impl Search<'_> {
                     if self.by_reference() {
                         lists.push(at);
                     }
-                    let stack = self.layout.descriptor().stack;
+                    let stack = self.layout.list.descriptor().stack;
                     let mut bases: Vec<i64> = held
                         .keys()
                         .filter_map(|place| match place {
@@ -391,7 +391,7 @@ fn follows(
 /// The stores just before the end of `stmts` that copy the whole of `list` to
 /// the frame offset `at`, with nothing between them that may change either.
 fn copied(stmts: &[Stmt], list: &List, at: i64) -> Option<Vec<usize>> {
-    let size = list.layout.descriptor().size;
+    let size = list.layout.list.descriptor().size;
     let mut left: FxHashSet<i64> = (0..size).collect();
     let mut stores = Vec::new();
     for (position, stmt) in stmts.iter().enumerate().rev() {
@@ -431,7 +431,7 @@ fn bare(value: &Expr, list: &List) -> Expr {
             op: BinOp::And,
             lhs,
             rhs,
-        } if list.layout.descriptor().pointer == 4 && **rhs == Expr::Const(0xffff_ffff) => {
+        } if list.layout.list.descriptor().pointer == 4 && **rhs == Expr::Const(0xffff_ffff) => {
             bare(lhs, list)
         }
         Expr::Bin {
@@ -453,7 +453,7 @@ fn bare(value: &Expr, list: &List) -> Expr {
 /// Whether the slot of `list`, a pointer, holds `value` after `stmts`, as
 /// the last store to it left it.
 fn in_list(stmts: &[Stmt], list: &List, value: &Expr) -> bool {
-    let pointer = i64::from(list.layout.descriptor().pointer);
+    let pointer = i64::from(list.layout.list.descriptor().pointer);
     let value = bare(value, list);
     let mut read = FxHashSet::default();
     vlk_ir::ir::visit::collect_reads(&value, &mut read);
@@ -487,8 +487,8 @@ fn in_list(stmts: &[Stmt], list: &List, value: &Expr) -> bool {
 
 /// Whether C passes the address of a list to a callee whatever that declares.
 /// Each ARM ABI but Apple's has a structure for a list.
-pub(super) fn any_callee(convention: Convention, layout: Layout) -> bool {
-    !matches!(convention, Convention::Aapcs32) && !matches!(layout, Layout::Aapcs64)
+pub(super) fn any_callee(convention: Convention, layout: Variadic) -> bool {
+    !matches!(convention, Convention::Aapcs32) && layout.list != ListLayout::Aapcs64
 }
 
 /// Names `list` in each call that takes it as the statements before leave
@@ -499,7 +499,7 @@ pub(super) fn hand_on(
     list: &List,
     facts: &Facts<'_>,
 ) -> Option<Vec<(i64, u8)>> {
-    let descriptor = list.layout.descriptor();
+    let descriptor = list.layout.list.descriptor();
     let any_callee = any_callee(ir.convention, list.layout);
     let whole = Expr::Load {
         addr: Box::new(address(list.sp, list.base)),
@@ -615,7 +615,7 @@ fn start_again(setup: &Stmt, areas: usize) -> Option<Stmt> {
 /// that sets it up, when nothing else in the function sees the list, the
 /// saved registers or the arguments on the stack. They are objects of their
 /// own, which a callee cannot reach from the address of another local.
-pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Option<FunctionIr> {
+pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option<FunctionIr> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let any_callee = any_callee(ir.convention, layout);
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
@@ -631,7 +631,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
     let mut found = with_frame_addresses(ir, sp);
     found.variadic = true;
     let saves = crate::analysis::variadic::register_saves(&found);
-    if saves.is_none() && !matches!(layout, Layout::Stack { .. }) {
+    if saves.is_none() && layout.saves.is_some() {
         return None;
     }
     let mut list = List {
@@ -646,7 +646,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
     let incoming = layout.incoming(list.named);
     let setup = start(&found, &list, saves.as_ref(), areas.clone())?;
     let expanded = vlk_ir::ir::va_list::expansion(&setup, ir.big_endian)?;
-    let fields = expanded[expanded.len() - layout.descriptor().fields.len()..]
+    let fields = expanded[expanded.len() - layout.list.descriptor().fields.len()..]
         .iter()
         .map(|stmt| {
             let StmtKind::Store {
@@ -662,7 +662,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
             Some((slot(addr, sp)?, *width, value))
         })
         .collect::<Option<Vec<_>>>()?;
-    let unread = layout.unread_without_floats(saves.as_ref());
+    let unread = unread_without_floats(&layout, saves.as_ref());
     let fields = fields
         .into_iter()
         .filter(|(at, _, _)| Some(*at - list.base) != unread)
@@ -679,7 +679,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
     // First as if callees wrote nothing, which finds the lists; what the
     // calls take must then follow from the lists and the saves alone.
     let passed = search.passed(None)?;
-    let size = layout.descriptor().size;
+    let size = layout.list.descriptor().size;
     let mut own: Vec<(i64, u8)> = Vec::new();
     for base in &passed.lists {
         own.push((*base, u8::try_from(size).ok()?));
@@ -718,7 +718,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opt
     } else {
         Expr::Load {
             addr: Box::new(address(sp, list.base)),
-            width: layout.descriptor().pointer,
+            width: layout.list.descriptor().pointer,
             signed: false,
         }
     };

@@ -245,6 +245,7 @@ impl Call {
             pushed_args: 0,
             stack_depth: 0,
             argument_bytes: None,
+            undecided: false,
         }
     }
 

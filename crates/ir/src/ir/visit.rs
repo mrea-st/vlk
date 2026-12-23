@@ -77,12 +77,20 @@ pub fn statement_loads(stmt: &Stmt) -> Vec<(&Expr, u8)> {
 
 /// `expr` without the masks around it that keep its low 32 bits.
 pub fn low_word(expr: &Expr) -> &Expr {
+    unmasked(expr, 32)
+}
+
+/// `expr` without the masks around it that keep its low `bits`.
+pub fn unmasked(expr: &Expr, bits: u32) -> &Expr {
+    let kept = super::semantics::mask(bits);
     match expr {
         Expr::Bin {
             op: super::BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask as u32 == u32::MAX) => low_word(lhs),
+        } if matches!(rhs.as_ref(), Expr::Const(mask) if mask & kept == kept) => {
+            unmasked(lhs, bits)
+        }
         _ => expr,
     }
 }

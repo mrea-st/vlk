@@ -50,7 +50,7 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
         }
         let returned = register;
         let returned_type = match (prototype, target) {
-            (Some(prototype), _) => prototype.ret.clone(),
+            (Some(prototype), _) => prototype.ret.held(ir.isa, ir.float_abi),
             // The structures a function names are its own.
             (None, Some(target)) => match summary::summary(program, *target).returned {
                 Returned::Nothing => CType::Void,

@@ -228,7 +228,7 @@ fn reads_are_ordered_and_other_machine_instructions_preserve_flags() {
 
 #[test]
 fn flag_stack_operations_use_eight_bytes_and_effective_flags() {
-    let top = eval::STACK_TOP;
+    let top = eval::entry_stack(vlk_base::target::Isa::X86_64);
     let ir = lift(&[0x9c, 0xc3], Expr::reg(0, 64));
     let initial = [(4, top)];
     let (registers, memory) =

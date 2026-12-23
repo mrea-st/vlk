@@ -2,7 +2,7 @@
 //! same seed see the same inputs. Signed operations act at their operands' width, as a
 //! 32-bit instruction does.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod arguments;
@@ -31,6 +31,15 @@ pub fn stack_top(isa: vlk_base::target::Isa) -> u64 {
     } else {
         STACK_TOP
     }
+}
+
+/// The stack pointer a function starts with. The stack is aligned before the
+/// call, which on x86 then pushes the return address.
+#[must_use]
+pub fn entry_stack(isa: vlk_base::target::Isa) -> u64 {
+    let convention =
+        vlk_types::types::Convention::of(isa, vlk_base::target::Format::Elf, /* go */ false);
+    stack_top(isa).wrapping_add_signed(-convention.pushed_by_call())
 }
 
 #[derive(Default)]
@@ -217,6 +226,8 @@ struct Machine<'a> {
     seed: u64,
     registers: FxHashMap<u16, u64>,
     memory: FxHashMap<u64, u8>,
+    /// Memory that holds what a register without a known value held.
+    undefined: FxHashSet<u64>,
     calls: Vec<Call>,
     blocks: &'a [Block],
     block_indices_by_address: FxHashMap<u64, usize>,
@@ -324,6 +335,7 @@ impl<'a> Machine<'a> {
             seed: setup.seed,
             registers: setup.registers.iter().copied().collect(),
             memory: FxHashMap::default(),
+            undefined: FxHashSet::default(),
             calls: Vec::new(),
             blocks: &ir.blocks,
             block_indices_by_address: vlk_ir::ir::cfg::index(&ir.blocks),
@@ -358,7 +370,7 @@ impl<'a> Machine<'a> {
         }
         machine
             .registers
-            .insert(vlk_arch::arch::stack_pointer(ir.isa), stack_top(ir.isa));
+            .insert(vlk_arch::arch::stack_pointer(ir.isa), entry_stack(ir.isa));
         for (addr, value) in setup.memory {
             machine.store(*addr, *value, 8);
         }
@@ -490,6 +502,15 @@ impl Machine<'_> {
         {
             return 0;
         }
+        if let Some(memory) = &self.strict_memory
+            && !self.undefined.is_empty()
+            && let Some(at) = (0..u64::from(bytes))
+                .map(|offset| self.byte_address(addr, offset))
+                .find(|at| self.undefined.contains(at))
+        {
+            memory.fail(format!("read of undefined memory at 0x{at:x}"));
+            return 0;
+        }
         self.touch(addr, bytes);
         (0..u64::from(bytes)).fold(0, |value, offset| {
             let place = self.place(offset, bytes);
@@ -531,7 +552,29 @@ impl Machine<'_> {
         for offset in 0..u64::from(bytes) {
             let place = self.place(offset, bytes);
             let at = self.byte_address(addr, offset);
-            self.memory.insert(at, (value >> (8 * place)) as u8);
+            self.set_byte(at, (value >> (8 * place)) as u8);
+        }
+    }
+
+    /// Writes a byte without a check.
+    fn set_byte(&mut self, address: u64, byte: u8) {
+        self.undefined.remove(&address);
+        self.memory.insert(address, byte);
+    }
+
+    fn is_undefined(&self, addr: u64, bytes: u8) -> bool {
+        !self.undefined.is_empty()
+            && (0..u64::from(bytes))
+                .all(|offset| self.undefined.contains(&self.byte_address(addr, offset)))
+    }
+
+    /// Stores a value that is not known: only reading it is an error.
+    fn store_undefined(&mut self, addr: u64, bytes: u8) {
+        self.store(addr, 0, bytes);
+        for offset in 0..u64::from(bytes) {
+            let at = self.byte_address(addr, offset);
+            self.memory.remove(&at);
+            self.undefined.insert(at);
         }
     }
 
@@ -990,6 +1033,36 @@ mod tests {
         match run(ir, &setup) {
             Outcome::Return { value, .. } => value,
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_function_starts_with_the_stack_as_a_call_leaves_it() {
+        use vlk_base::target::{Format, Isa};
+        for isa in [
+            Isa::X86_64,
+            Isa::I386,
+            Isa::AArch64,
+            Isa::Arm32,
+            Isa::RiscV32,
+            Isa::RiscV64,
+            Isa::Mips32,
+            Isa::Mips64,
+            Isa::PowerPc,
+            Isa::PowerPc64,
+        ] {
+            let sp = vlk_arch::arch::stack_pointer(isa);
+            let ir = FunctionIr::single_block(isa, vec![Stmt::ret(Expr::reg(sp, 64))]);
+            let start = returned(&ir, &[]);
+            let promised = CallingConvention::of(isa, Format::Elf, false)
+                .entry_alignment()
+                .expect("an alignment");
+            assert_eq!(start % promised.modulus, promised.residue, "{isa:?}");
+            // The i386 ABI documents of Linux and macOS promise more than
+            // that of Windows.
+            if isa == Isa::I386 {
+                assert_eq!(start % 16, 12);
+            }
         }
     }
 

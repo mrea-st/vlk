@@ -25,7 +25,8 @@ pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     match ir.convention {
         Convention::SysV | Convention::Aapcs64 | Convention::AppleArm64 => sysv_saves(ir),
         Convention::PowerPc => powerpc_saves(ir),
-        convention => pointer_saves(ir, argument_save_area(convention)?),
+        Convention::Win64 => None,
+        convention => pointer_saves(ir, convention.variadic()?.joined_saves()?),
     }
 }
 
@@ -440,22 +441,6 @@ fn powerpc_count(ir: &FunctionIr, area: u64) -> Option<usize> {
             _ => None,
         })
     })
-}
-
-/// Where a convention whose list is a plain pointer keeps its argument
-/// registers, as an offset from the stack pointer on entry, and the bytes
-/// each takes: an area that the arguments past the registers follow. ELF v2
-/// and O32 callers provide it; the callee makes it just below them
-/// otherwise.
-pub fn argument_save_area(convention: Convention) -> Option<(i64, u8)> {
-    match convention {
-        Convention::Elfv2 => Some((32, 8)),
-        Convention::O32 => Some((0, 4)),
-        Convention::N64 | Convention::Lp64 => Some((-64, 8)),
-        Convention::Ilp32 => Some((-32, 4)),
-        Convention::Aapcs32 => Some((-16, 4)),
-        _ => None,
-    }
 }
 
 /// A function whose list is a pointer into its argument save area stores
@@ -942,7 +927,8 @@ fn name_unread(ir: &mut FunctionIr, named: usize) {
 pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     // A function stores an aggregate it takes in registers to its argument
     // save area the same way: only its declaration tells them apart.
-    if argument_save_area(ir.convention).is_some() {
+    let layout = ir.convention.variadic();
+    if layout.is_some_and(|layout| layout.joined_saves().is_some()) {
         return;
     }
     if register_saves(ir).is_none()

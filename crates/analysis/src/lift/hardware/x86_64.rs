@@ -1001,6 +1001,7 @@ fn vector_instruction(code: iced_x86::Code, seed: u64) -> Option<(Vec<u8>, Instr
 }
 
 /// Every instruction on vector registers in the legacy and VEX encodings that is lifted.
+/// One that is lifted with registers must be with an operand in memory too.
 #[test]
 fn vector_instructions_match_the_processor() {
     let Some(runner) = runner() else {
@@ -1011,17 +1012,27 @@ fn vector_instructions_match_the_processor() {
     let mut findings = Findings::default();
     let mut cases = Vec::new();
     let mut prepared = Vec::new();
+    let mut only_from_registers = Vec::new();
     for code in iced_x86::Code::values() {
-        for form in 0..32u64 {
-            let seed = code as u64 * 32 + form;
-            let Some((bytes, decoded)) = vector_instruction(code, seed) else {
-                continue;
-            };
+        let forms: Vec<_> = (0..32u64)
+            .map(|form| code as u64 * 32 + form)
+            .filter_map(|seed| Some((seed, vector_instruction(code, seed)?)))
+            .collect();
+        // One that reads memory alone names a vector register in its other forms.
+        let vector = |register: Register| register.is_xmm() || register.is_ymm();
+        if !forms.iter().any(|(_, (_, decoded))| {
+            let registers = info.info(decoded).used_registers();
+            registers.iter().any(|used| vector(used.register()))
+        }) {
+            continue;
+        }
+        // Whether a form was lifted, and whether one was not, by whether it reads memory.
+        let (mut taken, mut refused) = ([false; 2], [false; 2]);
+        for (seed, (bytes, decoded)) in forms {
+            let form = seed % 32;
             let details = info.info(&decoded);
-            let vector = |register: Register| register.is_xmm() || register.is_ymm();
             let registers = details.used_registers();
             if decoded.is_privileged()
-                || !registers.iter().any(|used| vector(used.register()))
                 || !registers
                     .iter()
                     .all(|used| usable_register(used.register()))
@@ -1034,10 +1045,13 @@ fn vector_instructions_match_the_processor() {
             let Some(ir) = lifted(Isa::X86_64, [bytes.as_slice(), &[0xc3]].concat()) else {
                 continue;
             };
+            let in_memory = !info.info(&decoded).used_memory().is_empty();
             if let Some(name) = unsupported(&ir) {
                 *findings.unsupported.entry(name).or_default() += 1;
+                refused[usize::from(in_memory)] = true;
                 continue;
             }
+            taken[usize::from(in_memory)] = true;
             let mut registers = std::array::from_fn(|index| hash(seed, 0x100 + index as u64));
             registers[3] = BUFFER + 4096;
             // Numbers in one half of the forms, and any bits, zeros among them, in the other.
@@ -1059,8 +1073,15 @@ fn vector_instructions_match_the_processor() {
             });
             prepared.push((bytes, decoded, ir));
         }
+        if taken[0] && refused[1] && !taken[1] {
+            only_from_registers.push(code);
+        }
     }
     compare_with_memory(runner, &prepared, &cases, &mut findings);
+    assert!(
+        only_from_registers.is_empty(),
+        "not lifted from memory: {only_from_registers:?}"
+    );
     findings.assert_agreement();
 }
 
@@ -1180,6 +1201,10 @@ fn vex_scalar_floats_match_the_processor() {
         vec![0xc5, 0xea, 0x5a, 0xcb],             // vcvtss2sd xmm1, xmm2, xmm3
         vec![0xc5, 0xfb, 0x2c, 0xc3],             // vcvttsd2si eax, xmm3
         vec![0xc4, 0xe1, 0xfa, 0x2d, 0xc3],       // vcvtss2si rax, xmm3
+        vec![0xc5, 0xfb, 0x2c, 0x03],             // vcvttsd2si eax, [rbx]
+        vec![0xc4, 0xe1, 0xfa, 0x2d, 0x03],       // vcvtss2si rax, [rbx]
+        vec![0xf2, 0x0f, 0x2c, 0x03],             // cvttsd2si eax, [rbx]
+        vec![0xf3, 0x48, 0x0f, 0x2d, 0x03],       // cvtss2si rax, [rbx]
         vec![0xc4, 0xe3, 0x69, 0x0b, 0xcb, 0x01], // vroundsd xmm1, xmm2, xmm3, 1
         vec![0xc5, 0xeb, 0x10, 0xcb],             // vmovsd xmm1, xmm2, xmm3
         vec![0xc5, 0xea, 0x10, 0xcb],             // vmovss xmm1, xmm2, xmm3

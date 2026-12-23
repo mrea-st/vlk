@@ -202,6 +202,39 @@ pub enum FurtherFloats {
     Stack,
 }
 
+impl Variadic {
+    /// Where the list starts after `named` arguments in general registers,
+    /// from the stack pointer on entry.
+    #[must_use]
+    pub fn incoming(&self, named: i64) -> i64 {
+        self.joined_saves()
+            .map_or(self.stack.start, |(area, word)| {
+                area + i64::from(word) * named
+            })
+    }
+
+    /// Where the save of the first argument register is and the bytes each
+    /// takes, if the arguments on the stack follow the saves.
+    #[must_use]
+    pub fn joined_saves(&self) -> Option<(i64, u8)> {
+        match self.saves {
+            Some(Saves {
+                word,
+                area: SaveArea::Joined(area),
+                ..
+            }) => Some((area, word)),
+            _ => None,
+        }
+    }
+
+    /// Whether the list points to saves apart from the arguments on the stack.
+    #[must_use]
+    pub fn has_register_area(&self) -> bool {
+        self.saves
+            .is_some_and(|saves| saves.area == SaveArea::Separate)
+    }
+}
+
 impl Convention {
     /// How a variadic function of the convention takes its further arguments.
     /// None for a convention without variadic functions of C.

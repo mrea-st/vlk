@@ -137,6 +137,7 @@ int switch_check(unsigned n) {
     return n == 4 && state >= 0;
 }
 int even_predicate(unsigned x) { if ((x * (x + 1)) & 1) return 2; return x == 42; }
+int even_then_equal(unsigned x) { if ((x * (x + 1)) & 1) return 2; if (x == 42) return 1; return 0; }
 int square_predicate(unsigned x, unsigned y) { if (7*y*y-1 == x*x) return 2; return x == y; }
 int normal_predicate(unsigned x) { if (x == 42) return 1; return 0; }
 __attribute__((noinline)) int branch_helper(unsigned x) { if (x == 42) return 1; return 0; }

@@ -14,10 +14,9 @@ pub struct Types {
 
 pub(super) fn valid_identifier(text: &str) -> bool {
     let mut chars = text.chars();
-    text.len() <= 96
-        && chars
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !vlk_types::types::reserved_identifier(text)
 }

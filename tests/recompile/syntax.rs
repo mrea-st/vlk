@@ -975,16 +975,20 @@ fn library_declarations_agree_with_system_headers() {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
         let mut addresses: Vec<u64> = binary.image().functions.keys().copied().collect();
         addresses.sort_unstable();
-        let mut all = String::new();
-        for address in addresses {
+        for &address in &addresses {
             let code = binary.decompile(address, None).unwrap();
             let error = check(&code, &scratch.join("function.c"));
             assert!(
                 error.is_none(),
                 "{fixture} 0x{address:x}: {error:?}\n{code}"
             );
-            all.push_str(&code);
         }
+        let all: String = binary
+            .decompile_program(&addresses, None)
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
         let all = vlk::render::combine(&all);
         let error = check(&all, &scratch.join("program.c"));
         assert!(error.is_none(), "{fixture}: {error:?}\n{all}");

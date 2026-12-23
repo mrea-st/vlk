@@ -683,6 +683,7 @@ fn render_with(
             }
         }
     }
+    let argument_slots = locals.argument_slots;
     let caller_argument = locals.caller_argument;
     let results = super::results::count(ir, interface);
     let frame_origins = super::provenance::frame_origins(ir);
@@ -905,6 +906,7 @@ fn render_with(
         incoming,
         stack_provider: stack_provider.as_deref(),
         stack_name: &stack_name,
+        argument_slots: &argument_slots,
         caller_argument: caller_argument.as_ref(),
         segment_bases: &segment_bases,
         machine: &machine,

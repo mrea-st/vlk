@@ -581,7 +581,7 @@ fn stores_join_only_where_nothing_between_touches_what_they_move() {
             vec![store(offset(reg(9), 8), Expr::Const(0))],
         ),
         // It may not go on to the second store.
-        ("trap", vec![Stmt::trap()]),
+        ("unknown instruction", vec![Stmt::unsupported("unknown")]),
     ] {
         let stmts = stored_loads(between);
         let before = stmts.clone();

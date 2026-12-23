@@ -1277,6 +1277,9 @@ pub struct Call {
     /// or, in a call of a declared function under a convention that
     /// splits wide arguments, where the declaration has them.
     pub floats_named: bool,
+    /// The call may pass more arguments than `args` lists, or fewer: the code
+    /// does not tell those handed on from what was merely left in their place.
+    pub undecided: bool,
     pub outputs: Vec<CallOutput>,
     /// The registers the callee may leave changed, when its summary
     /// knows them; else the call changes those its convention lets it.
@@ -1595,11 +1598,9 @@ pub struct FunctionIr {
     /// The function type the debug information declares for the pointer
     /// each call, by its address, goes through.
     pub pointer_calls: std::collections::BTreeMap<u64, CType>,
-    /// The calls, by address, that may pass more arguments than is known, each with the
-    /// positions of the parameters it hands on in floating-point registers.
-    pub undecided_calls: std::collections::BTreeMap<u64, Vec<usize>>,
-    /// The positions of the arguments each call, by address, of a variadic
-    /// function of the program passes as doubles.
+    /// The positions of the arguments each call, by address, passes as doubles
+    /// where no declaration tells: those of a variadic function of the program,
+    /// and the parameters handed on in floating-point registers.
     pub double_arguments: std::collections::BTreeMap<u64, Vec<usize>>,
     /// The types the prototypes of the library functions the body calls
     /// give the variables it passes them and those holding their results.
@@ -1667,7 +1668,6 @@ impl FunctionIr {
             big_endian: false,
             float_abi: vlk_base::target::FloatAbi::default(),
             pointer_calls: Default::default(),
-            undecided_calls: Default::default(),
             double_arguments: Default::default(),
             value_types: std::collections::BTreeMap::new(),
             variable_registers: std::collections::BTreeMap::new(),

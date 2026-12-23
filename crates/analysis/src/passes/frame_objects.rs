@@ -263,15 +263,19 @@ pub fn layout(
             .max();
         let end = proven.unwrap_or(next);
         let end = end.max(indexed_extents.get(slot).copied().unwrap_or(end));
+        let declared = declared_end(*slot) == Some(end);
+        let split = slots.any_between(*slot, end);
         if let Some(size) = end.checked_sub(*slot)
             && size >= i64::from(slot_names[slot].width)
-            && (size > 8
-                || *signed == Some(false)
-                || proven.is_some() && declared_end(*slot) != Some(end))
             && size > 0
             && let Some(local) = slot_names.get_mut(slot)
         {
-            local.size = size;
+            if size > 8 || *signed == Some(false) || (proven.is_some() || split) && !declared {
+                local.size = size;
+            } else if split {
+                // The declared scalar holds the parts accessed on their own.
+                local.width = size as u8;
+            }
         }
         // An index may be negative too: it reaches down to the bytes below
         // as far as it reaches up.

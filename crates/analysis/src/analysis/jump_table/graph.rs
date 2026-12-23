@@ -10,16 +10,17 @@ use crate::ssa::Ssa;
 use crate::ssa::memory::Memory;
 
 /// Two blocks stand before the function's own: the way in, which leads to its first block
-/// and to every other that nothing shown enters, and where jumps not understood go.
+/// and its landing pads, and where jumps not understood go.
 const WAY_IN: usize = 0;
 const ANYWHERE: usize = 1;
 const OWN: usize = 2;
 
 /// Addresses no block has.
 const WAY_IN_START: u64 = u64::MAX;
-const ANYWHERE_START: u64 = u64::MAX - 1;
+pub(super) const ANYWHERE_START: u64 = u64::MAX - 1;
 
-/// Where the jumps found to go through tables go, by the start of their blocks.
+/// Where the jumps found to go through tables go, by the start of their blocks;
+/// `ANYWHERE_START` among them where the table may have more entries.
 pub(super) type Known = FxHashMap<u64, BTreeSet<u64>>;
 
 /// A function's blocks with every jump through a register going where it may, and the SSA
@@ -68,7 +69,7 @@ fn leading_to(index: Expr, targets: impl IntoIterator<Item = u64>) -> Stmt {
     }
 }
 
-fn connected(blocks: &[Block], known: &Known, bits: u32) -> Vec<Block> {
+fn connected(image: &Image, blocks: &[Block], known: &Known, bits: u32) -> Vec<Block> {
     let mut all = vec![
         Block {
             start: WAY_IN_START,
@@ -91,7 +92,10 @@ fn connected(blocks: &[Block], known: &Known, bits: u32) -> Vec<Block> {
         };
         let index = Expr::bin(BinOp::And, target.clone(), Expr::Const(mask(bits)));
         let jump = match known.get(&block.start) {
-            Some(targets) => leading_to(index, targets.iter().copied()),
+            Some(targets) => {
+                open |= targets.contains(&ANYWHERE_START);
+                leading_to(index, targets.iter().copied())
+            }
             None => {
                 open = true;
                 Stmt {
@@ -125,24 +129,9 @@ fn connected(blocks: &[Block], known: &Known, bits: u32) -> Vec<Block> {
     } else {
         all[ANYWHERE].stmts.push(Stmt::trap());
     }
-    // One way in after another, as a loop nothing enters needs one of its own.
-    all[WAY_IN].stmts.push(Stmt::trap());
-    let successors = Cfg::normal(&all).successors;
-    let mut seen = vec![false; all.len()];
-    let mut ways_in = vec![first];
-    let mut pending = vec![OWN];
-    for block in OWN..=all.len() {
-        while let Some(at) = pending.pop() {
-            if !std::mem::replace(&mut seen[at], true) {
-                pending.extend(&successors[at]);
-            }
-        }
-        if block < all.len() && !seen[block] {
-            ways_in.push(all[block].start);
-            pending.push(block);
-        }
-    }
-    all[WAY_IN].stmts = vec![leading_to(anywhere_known(), ways_in)];
+    let ways_in = all[OWN..].iter().map(|block| block.start);
+    let ways_in = ways_in.filter(|start| *start == first || image.landing_pads.contains_key(start));
+    all[WAY_IN].stmts = vec![leading_to(anywhere_known(), ways_in.collect::<Vec<_>>())];
     all
 }
 
@@ -251,7 +240,7 @@ impl Graph {
     /// None when the function has more values than SSA form can name.
     pub fn new(image: &Image, blocks: &[Block], known: &Known) -> Option<Self> {
         let bits = u32::from(vlk_arch::arch::pointer_bytes(image.isa)) * 8;
-        let blocks = connected(blocks, known, bits);
+        let blocks = connected(image, blocks, known, bits);
         let jumps: Vec<usize> = (OWN..blocks.len())
             .filter(|block| {
                 matches!(

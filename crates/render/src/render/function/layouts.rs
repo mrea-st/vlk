@@ -2,6 +2,7 @@
 //! offsets, so a definition must give every member its place there on any host.
 
 use super::{CType, declaration};
+use vlk_base::target::{Format, Isa};
 use vlk_types::types::{Definition, Member};
 
 /// The type a member is declared with. A pointer narrower than the host's is the word that
@@ -71,17 +72,19 @@ fn written_member(text: &str, field: &str, pointer: u8) -> String {
     )
 }
 
-/// The alignment this host gives a member of type `ty`.
-fn alignment(ty: &CType, layouts: &Layouts<'_>, depth: usize) -> u64 {
+/// The alignment a member of type `ty` gets where no scalar is aligned to more than `most`.
+fn alignment(ty: &CType, layouts: &Layouts<'_>, most: u64, depth: usize) -> u64 {
     match ty {
-        CType::Array(element) => alignment(element, layouts, depth),
+        CType::Array(element) => alignment(element, layouts, most, depth),
         CType::Named(name) if name.starts_with("struct ") || name.starts_with("union ") => layouts
             .definitions
             .iter()
             .find(|definition| definition.name == *name)
             .filter(|_| depth > 0)
-            .map_or(1, |definition| layouts.alignment(definition, depth - 1)),
-        _ => scalar_alignment(ty, layouts.pointer),
+            .map_or(1, |definition| {
+                layouts.alignment(definition, most, depth - 1)
+            }),
+        _ => scalar_alignment(ty, layouts.pointer).min(most),
     }
 }
 
@@ -104,11 +107,26 @@ pub(super) struct Layouts<'a> {
     pub(super) definitions: &'a [Definition],
     pub(super) members: Vec<&'a Member>,
     pub(super) pointer: u8,
+    /// The most the target aligns a scalar in a structure to.
+    pub(super) scalar: u64,
+}
+
+/// This host aligns every scalar to its size.
+const HOST: u64 = u64::MAX;
+
+/// The most a structure on this target aligns a scalar to. The System V ABI of i386 aligns
+/// those of eight bytes and more to four.
+pub(super) fn most_scalar_alignment(isa: Isa, format: Option<Format>) -> u64 {
+    match (isa, format) {
+        (Isa::I386, Some(Format::Pe | Format::Coff)) => u64::MAX,
+        (Isa::I386, _) => 4,
+        _ => u64::MAX,
+    }
 }
 
 impl Layouts<'_> {
     /// Each member of `definition` that has a name, by offset and alignment.
-    fn places(&self, definition: &Definition, depth: usize) -> Vec<(u64, u64)> {
+    fn places(&self, definition: &Definition, most: u64, depth: usize) -> Vec<(u64, u64)> {
         let Some((_, tag)) = definition.name.split_once(' ') else {
             return Vec::new();
         };
@@ -117,17 +135,39 @@ impl Layouts<'_> {
             .filter(|member| member.structure == tag && definition.fields.contains(&member.name))
             .filter_map(|member| {
                 let offset = u64::try_from(member.offset).ok()?;
-                Some((offset, alignment(&member.ty, self, depth)))
+                Some((offset, alignment(&member.ty, self, most, depth)))
             })
             .collect()
     }
 
-    fn alignment(&self, definition: &Definition, depth: usize) -> u64 {
-        let places = self.places(definition, depth);
-        if misplaced(&places, Some(definition.size)) {
-            1
+    /// The alignment the members of `definition` give it, where all are printed in place.
+    fn natural(&self, definition: &Definition, most: u64, depth: usize) -> u64 {
+        let host = self.places(definition, HOST, depth);
+        if misplaced(&host, Some(definition.size)) {
+            return 1;
+        }
+        let places = if most == HOST {
+            host
         } else {
-            places.iter().map(|(_, align)| *align).max().unwrap_or(1)
+            self.places(definition, most, depth)
+        };
+        places.iter().map(|(_, align)| *align).max().unwrap_or(1)
+    }
+
+    fn alignment(&self, definition: &Definition, most: u64, depth: usize) -> u64 {
+        let natural = self.natural(definition, most, depth);
+        let Some(alignment) = recorded(definition) else {
+            return natural;
+        };
+        let target = if most == self.scalar {
+            natural
+        } else {
+            self.natural(definition, self.scalar, depth)
+        };
+        if alignment < target {
+            alignment
+        } else {
+            natural.max(alignment)
         }
     }
 
@@ -138,7 +178,7 @@ impl Layouts<'_> {
         {
             return (definition.members.clone(), false);
         }
-        let members = definition
+        let mut members: Vec<String> = definition
             .members
             .iter()
             .map(|text| {
@@ -150,9 +190,27 @@ impl Layouts<'_> {
                     .unwrap_or_else(|| text.clone())
             })
             .collect();
-        let packed = misplaced(&self.places(definition, 8), Some(definition.size));
+        let mut packed = misplaced(&self.places(definition, HOST, 8), Some(definition.size));
+        if let Some(alignment) = recorded(definition) {
+            let mut natural = self.natural(definition, self.scalar, 8);
+            if alignment < natural {
+                (packed, natural) = (true, 1);
+            }
+            if alignment > natural
+                && let Some(first) = members.first_mut()
+            {
+                *first = format!("__attribute__((aligned({alignment}))) {first}");
+            }
+        }
         (members, packed)
     }
+}
+
+/// The alignment of `definition` on its target, where that is known.
+fn recorded(definition: &Definition) -> Option<u64> {
+    definition
+        .alignment
+        .filter(|alignment| alignment.is_power_of_two() && !definition.compatible_with.is_empty())
 }
 
 /// Whether this host would move one of `places`, each an offset and an alignment, or end the

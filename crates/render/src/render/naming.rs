@@ -324,7 +324,9 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
                 crate::render::expr::integer_sum(&index, ctx).text
             ),
         };
-        return Place { text, ty }.scalar(u64::from(width));
+        if let Some(place) = (Place { text, ty }).scalar(u64::from(width)) {
+            return Some(place);
+        }
     }
     if let Some((place, field)) = array_field(addr, ctx)
         && field == u64::from(width)

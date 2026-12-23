@@ -13,7 +13,8 @@ extern int scan_decimal(void), scan_unsigned(void), scan_hex(void), scan_text(vo
 extern int scan_signed(void), scan_signed_min(void), scan_invalid(void), scan_eof(void), scan_unsigned_sign(void);
 extern int scan_many(void);
 extern int scan_relations(const char *);
-extern int scan_characters(void), scan_string(void), line_compare(void), allocated_line(void);
+extern int scan_characters(void), scan_string(void), line_compare(void), allocated_line(void), freed_line(void);
+extern int large_allocation(void);
 extern int integer_check(void), integer_hex(void), copy_check(void), output_check(void), wide_output_check(void);
 extern int bound_descriptor(void);
 extern int argv_one(int, char **), argv_two(int, char **), argv_three(int, char **);
@@ -58,6 +59,7 @@ int main(int argc, char **argv) {
         {"scan_hex", scan_hex}, {"scan_text", scan_text},
         {"scan_characters", scan_characters}, {"scan_string", scan_string},
         {"line_compare", line_compare}, {"allocated_line", allocated_line},
+        {"freed_line", freed_line}, {"large_allocation", large_allocation},
         {"integer_check", integer_check}, {"integer_hex", integer_hex},
         {"copy_check", copy_check}, {"output_check", output_check},
         {"wide_output_check", wide_output_check},

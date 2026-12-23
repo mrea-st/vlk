@@ -12,6 +12,7 @@ pub(super) struct Input<'a> {
     pub(super) incoming: Option<&'a stack_bytes::Plan>,
     pub(super) stack_provider: Option<&'a str>,
     pub(super) stack_name: &'a str,
+    pub(super) argument_slots: &'a [super::super::locals::ArgumentSlot],
     pub(super) caller_argument: Option<&'a super::super::locals::CallerArgument>,
     pub(super) segment_bases: &'a [&'a (SegmentBase, u16, String, String)],
     pub(super) machine: &'a [(u16, String)],
@@ -94,6 +95,7 @@ fn declare_entry_values(input: Input<'_>, out: &mut Vec<Declaration>) {
         incoming,
         stack_provider,
         stack_name,
+        argument_slots,
         caller_argument,
         segment_bases,
         ..
@@ -106,6 +108,11 @@ fn declare_entry_values(input: Input<'_>, out: &mut Vec<Declaration>) {
         out.push(Declaration::Fixed(format!(
             "uint64_t {stack_name} = {provider}();"
         )));
+    }
+    for slot in argument_slots {
+        if mentions.contains(&slot.name) {
+            out.push(Declaration::Fixed(slot.declaration.clone()));
+        }
     }
     if let Some(argument) = caller_argument
         && mentions.contains(&argument.name)

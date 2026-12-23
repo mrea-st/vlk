@@ -108,7 +108,7 @@ fn symbolic_states_persist_until_disposed() {
         "globalThis.t = b.symbolic('0x1000'); globalThis.forks = []; for (let i = 0; i < 255; i++) forks.push(t.fork()); 'full'",
         "t.fork()",
         "forks.pop().dispose(); t.fork().dispose(); 'reused'",
-        "for (let i = 0; i < 65536; i++) t.constant(i);",
+        "for (let i = 0; i <= 65536; i++) t.constant(i);",
         "t.address()",
     ];
     let mut replies = Vec::new();

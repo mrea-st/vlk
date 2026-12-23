@@ -48,16 +48,45 @@ pub(crate) fn demangle(name: &str) -> Option<String> {
     {
         return Some(format!("{symbol:#}"));
     }
-    if name.starts_with("_Z")
-        && let Ok(symbol) = cpp_demangle::Symbol::new(name)
-    {
-        let mut text = Bounded(String::new());
-        return symbol
-            .structured_demangle(&mut text, &cpp_demangle::DemangleOptions::default())
-            .is_ok()
-            .then_some(text.0);
+    if name.starts_with("_Z") {
+        return match with_result(name) {
+            Some(name) => itanium(&name),
+            None => itanium(name),
+        };
     }
     None
+}
+
+fn itanium(name: &str) -> Option<String> {
+    let symbol = cpp_demangle::Symbol::new(name).ok()?;
+    let mut text = Bounded(String::new());
+    symbol
+        .structured_demangle(&mut text, &cpp_demangle::DemangleOptions::default())
+        .is_ok()
+        .then_some(text.0)
+}
+
+/// `name` with a result before its parameters, where it is of a constructor
+/// template: the scheme encodes none for it, and the demangler takes the first
+/// parameter for one without showing it.
+fn with_result(name: &str) -> Option<String> {
+    let constructor = |part: &[u8]| {
+        matches!(
+            part,
+            [b'C', b'1'..=b'5', b'I' | b'B'] | [b'C', b'I', b'1' | b'2']
+        )
+    };
+    if !name.starts_with("_ZN") || !name.as_bytes().windows(3).any(constructor) {
+        return None;
+    }
+    // The shortest part that takes parameters is the function's name.
+    let (function, text) = name.match_indices('E').find_map(|(at, _)| {
+        let function = &name[..=at];
+        Some((function, itanium(&format!("{function}ii"))?))
+    })?;
+    // Another template shows its result, and no template both parameters.
+    (text.ends_with("(int)") && !text.starts_with("int "))
+        .then(|| format!("{function}v{}", &name[function.len()..]))
 }
 
 /// The language whose own scheme mangles a symbol's name: Rust's, with
@@ -101,6 +130,23 @@ mod tests {
             super::language("_ZN4core3fmt5write17h0123456789abcdefE.llvm.123"),
             Some(Language::Rust)
         );
+    }
+
+    #[test]
+    fn a_constructor_template_shows_its_first_parameter() {
+        for (name, text) in [
+            (
+                "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEC1ILi0EEEPKcRKS4_",
+                "::basic_string<0>(char const*, std::__1::allocator<char> const&)",
+            ),
+            ("_ZN1AC2IiEET_", "A::A<int>(int)"),
+            ("_ZN1AC2IiEET_i", "A::A<int>(int, int)"),
+            ("_ZN1AC1EPKc", "A::A(char const*)"),
+            ("_ZN1A1fIiEEvT_", "void A::f<int>(int)"),
+        ] {
+            let demangled = demangle(name).unwrap();
+            assert!(demangled.ends_with(text), "{name}: {demangled}");
+        }
     }
 
     #[test]

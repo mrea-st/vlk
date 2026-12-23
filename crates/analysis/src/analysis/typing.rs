@@ -1430,24 +1430,13 @@ pub(crate) fn apply_dwarf_types(
             }
         }
     }
-    // A PowerPC float register holds a float argument or result as a
-    // double, which is what the code reads.
-    if ir.isa.powerpc() && ir.float_abi.in_registers(4) {
-        let promoted = |ty: &mut CType| {
-            if ty.precision() == Some(vlk_types::types::Precision::Single) {
-                *ty = CType::Named("double".to_owned());
-            }
-        };
-        let floats = ir.convention.float_arguments();
-        for param in ir
-            .params
-            .iter_mut()
-            .filter(|param| floats.contains(&param.index))
-        {
-            promoted(&mut param.ty);
+    let floats = ir.convention.float_arguments();
+    for param in &mut ir.params {
+        if floats.contains(&param.index) {
+            param.ty = param.ty.held(ir.isa, ir.float_abi);
         }
-        promoted(&mut ir.ret_type);
     }
+    ir.ret_type = ir.ret_type.held(ir.isa, ir.float_abi);
 }
 
 /// Library prototypes type the values the body passes and receives, and
@@ -1492,7 +1481,10 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         let Some(prototype) = called(image, stmt) else {
             continue;
         };
-        let mut types: Vec<CType> = prototype.integer_params().cloned().collect();
+        let mut types: Vec<CType> = prototype
+            .integer_params()
+            .map(|ty| ty.held(ir.isa, ir.float_abi))
+            .collect();
         let fixed = types.len();
         if let Some(Expr::Const(address)) = prototype.format.and_then(|format| args.get(format))
             && let Some(format) = crate::lift::format_string(image, *address)
@@ -1528,7 +1520,8 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
             }
         }
         if let Some(output) = vlk_prototypes::prototypes::scalar_call_output(stmt, &prototype.ret) {
-            offer(&mut values, output.dest.index, &prototype.ret);
+            let ret = prototype.ret.held(ir.isa, ir.float_abi);
+            offer(&mut values, output.dest.index, &ret);
         }
     }
     let mut written_through = rustc_hash::FxHashSet::default();

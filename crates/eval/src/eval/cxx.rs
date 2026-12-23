@@ -71,6 +71,21 @@ impl Library {
         call
     }
 
+    /// The import that the stub at `address` jumps to. A linker may name the
+    /// stub itself, and the import is then a further name of it.
+    pub(super) fn stub<'a>(&'a self, image: &'a Image, address: u64) -> Option<&'a str> {
+        let function = image
+            .functions
+            .get(&address)
+            .filter(|function| function.is_import_stub())?;
+        function
+            .name
+            .iter()
+            .chain(&function.aliases)
+            .find_map(|name| self.imported(name))
+            .or(function.name.as_deref())
+    }
+
     /// The import that a demangled name stands for.
     pub(super) fn imported(&self, display: &str) -> Option<&str> {
         self.imported.get(display)?.as_deref()
@@ -292,6 +307,10 @@ pub(super) fn initialize<D: Domain>(domain: &mut D, image: &Image) -> Result<Lib
             ))
         ) {
             domain.relocate(slot, slot)?;
+        }
+        if names::is_empty_string(symbol) && wide {
+            let object = domain.allocate(32)?;
+            domain.relocate(slot, object)?;
         }
         if objects.iter().any(|&(address, ..)| address == slot) {
             continue;

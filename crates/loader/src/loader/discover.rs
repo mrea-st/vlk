@@ -35,6 +35,16 @@ pub trait Scan: Sync {
         None
     }
 
+    /// Which of `entries`, the addresses of symbols another module defines, the
+    /// code loads an address from and calls or jumps to it.
+    fn called_entries(
+        &self,
+        _image: &mut super::Image,
+        _entries: &BTreeMap<u64, String>,
+    ) -> Vec<u64> {
+        Vec::new()
+    }
+
     /// The address the startup code at the entry passes to the C runtime
     /// as `main`, by the arguments it sets up, for a runtime without a name.
     fn startup_main(&self, _image: &super::Image) -> Option<u64> {

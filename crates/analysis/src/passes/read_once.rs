@@ -70,7 +70,7 @@ pub fn frame_load_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
 fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>) {
     let types = crate::analysis::variables::types(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let (live_in, live_out) = live_in_and_out(ir);
+    let (mut live_in, mut live_out) = live_in_and_out(ir);
     let cfg = Cfg::of(ir);
     let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
     let kept = |index: u16, value: &Expr, ir: &FunctionIr| {
@@ -139,6 +139,15 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             }
             ir.blocks[at].stmts[reader] = folded;
             ir.blocks[block].stmts.remove(index);
+            // What the value reads is now read in the later block.
+            let mut sources = FxHashSet::default();
+            collect_reads(&value, &mut sources);
+            let mut later = at;
+            while later != block {
+                live_in[later].extend(&sources);
+                later = cfg.predecessors[later][0];
+                live_out[later].extend(&sources);
+            }
         }
     }
 }

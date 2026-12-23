@@ -715,6 +715,15 @@ pub(super) fn call_leaving_results(lifter: &mut Lifter, instruction: &Instructio
     }
 }
 
+/// Whether `stmt` is the note of a call that left values.
+pub(crate) fn unknown_results(stmt: &Stmt) -> bool {
+    matches!(&stmt.kind, StmtKind::Unsupported { writes: Some(writes), .. }
+        if !writes.is_empty()
+            && (0..writes.len() as u16 / 2)
+                .flat_map(|position| [st(position, false), st(position, true)])
+                .eq(writes.iter().copied()))
+}
+
 /// Whether `stmt` is the note of a call that left one value.
 pub(crate) fn unknown_result(stmt: &Stmt) -> bool {
     matches!(&stmt.kind, StmtKind::Unsupported { writes: Some(writes), .. }

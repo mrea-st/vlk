@@ -85,8 +85,16 @@ impl<M: Machine> Machine for Located<M> {
     }
 
     fn finish(&self, blocks: &mut Vec<Block>) {
-        if self.mode == Mode::Analysis {
-            self.inner.finish(blocks);
+        match self.mode {
+            Mode::Analysis => self.inner.finish(blocks),
+            // A run knows what a call left on the x87 stack.
+            Mode::Execution => {
+                for block in blocks {
+                    block
+                        .stmts
+                        .retain(|stmt| !super::x86_64::unknown_results(stmt));
+                }
+            }
         }
     }
 

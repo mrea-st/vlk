@@ -9,7 +9,7 @@ use vlk_program::program::Program;
 
 use crate::ssa::ranges::Ranges;
 use address::{Indexed, Jump};
-use graph::{Graph, Known};
+use graph::{ANYWHERE_START, Graph, Known};
 
 mod address;
 mod graph;
@@ -57,7 +57,8 @@ pub fn recover(
         let mut grown = false;
         for table in &recovered {
             let targets = known.entry(table.block_start).or_default();
-            for target in table.targets() {
+            let unknown = table.estimated.then_some(ANYWHERE_START);
+            for target in table.targets().into_iter().chain(unknown) {
                 grown |= targets.insert(target);
             }
         }

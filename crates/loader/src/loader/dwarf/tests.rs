@@ -247,3 +247,94 @@ fn a_changed_copy_keeps_only_what_its_own_entry_shows() {
         (None, vec![None, None])
     );
 }
+
+/// Units with code at the given addresses; one whose third entry has no abbreviation
+/// where `damaged` says so.
+fn units(entries: &[(&str, u64, bool)]) -> crate::loader::Image {
+    // 1: a unit, low_pc and high_pc; 2: a declaration, name; 3: its definition,
+    // specification (ref4), low_pc and high_pc.
+    let abbreviations = [
+        1, 0x11, 1, 0x11, 0x01, 0x12, 0x06, 0, 0, 2, 0x2e, 0, 0x03, 0x08, 0, 0, 3, 0x2e, 0, 0x47,
+        0x13, 0x11, 0x01, 0x12, 0x06, 0, 0, 0,
+    ];
+    let mut bytes = Vec::new();
+    for (name, address, damaged) in entries {
+        let mut dies = vec![1];
+        dies.extend(address.to_le_bytes());
+        dies.extend(0x40u32.to_le_bytes());
+        // The unit's header takes 11 bytes.
+        let declaration = dies.len() as u32 + 11;
+        dies.push(2);
+        dies.extend(name.as_bytes());
+        dies.push(0);
+        if *damaged {
+            dies.push(9);
+        }
+        dies.push(3);
+        dies.extend(declaration.to_le_bytes());
+        dies.extend(address.to_le_bytes());
+        dies.extend(0x20u32.to_le_bytes());
+        dies.push(0);
+        bytes.extend(information(&dies));
+    }
+    image(&bytes, &abbreviations)
+}
+
+#[test]
+fn a_definition_takes_the_name_of_its_declaration() {
+    let (functions, unread) = functions(&units(&[("first", 0x1000, false)]));
+    assert!(unread.is_empty());
+    let found: Vec<_> = functions
+        .iter()
+        .map(|function| (function.name.as_str(), function.addr, function.size))
+        .collect();
+    assert_eq!(found, [("first", 0x1000, 0x20)]);
+}
+
+#[test]
+fn a_damaged_unit_leaves_the_others_readable() {
+    let image = units(&[
+        ("first", 0x1000, false),
+        ("second", 0x2000, true),
+        ("third", 0x3000, false),
+    ]);
+    let (functions, unread) = functions(&image);
+    let names: Vec<_> = functions
+        .iter()
+        .map(|function| function.name.as_str())
+        .collect();
+    assert_eq!(names, ["first", "third"]);
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    let index = super::calls::call_index(&image).unwrap();
+    assert_eq!(
+        index.addresses.keys().copied().collect::<Vec<_>>(),
+        [0x1000, 0x3000]
+    );
+    assert_eq!(
+        index.unresolved_ranges,
+        std::slice::from_ref(&(0x2000..0x2040))
+    );
+}
+
+#[test]
+fn a_member_whose_place_is_computed_has_no_constant_offset() {
+    // Members without a location, with one in a byte, and with an expression.
+    let abbreviations = [
+        1, 0x11, 1, 0, 0, 2, 0x0d, 0, 0, 0, 3, 0x0d, 0, 0x38, 0x0b, 0, 0, 4, 0x0d, 0, 0x38, 0x18,
+        0, 0, 0,
+    ];
+    let image = image(
+        &information(&[1, 2, 3, 4, 4, 2, 0x23, 4, 0]),
+        &abbreviations,
+    );
+    let dwarf = super::load(&image);
+    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let mut entries = unit.entries();
+    let mut offsets = Vec::new();
+    while let Some(entry) = entries.next_dfs().unwrap() {
+        if entry.tag() == gimli::DW_TAG_member {
+            offsets.push(super::member_offset(entry));
+        }
+    }
+    assert_eq!(offsets, [Some(0), Some(4), None]);
+}

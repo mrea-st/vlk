@@ -239,6 +239,7 @@ pub(super) fn build(arguments: &[&str], inputs: &[&Path], output: &Path) {
             "-nostdlib",
             "-static",
             "-O2",
+            "-fno-strict-aliasing",
         ])
         .args(arguments)
         .args(inputs)

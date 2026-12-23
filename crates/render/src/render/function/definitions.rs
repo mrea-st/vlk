@@ -254,19 +254,13 @@ pub(super) fn debug_definitions(
             .chain(&ir.union_members)
             .collect(),
         pointer: vlk_arch::arch::pointer_bytes(ir.isa),
+        scalar: layouts::most_scalar_alignment(ir.isa, symbols.target_format),
     };
     let declarations: String = ordered
         .iter()
         .filter(|definition| !symbols.user_definitions.contains(&definition.name))
         .map(|definition| {
-            let (mut members, packed) = layouts.declared(definition);
-            if let Some(alignment) = definition.alignment
-                && alignment.is_power_of_two()
-                && !definition.compatible_with.is_empty()
-                && let Some(first) = members.first_mut()
-            {
-                *first = format!("__attribute__((aligned({alignment}))) {first}");
-            }
+            let (members, packed) = layouts.declared(definition);
             let text = defined(&definition.name, &members, packed);
             if definition.name.starts_with("struct go_")
                 || symbols.library_records.declares(definition)

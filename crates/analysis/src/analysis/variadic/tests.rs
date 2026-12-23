@@ -18,6 +18,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
         )
     };
     let save = |register: u16, offset: u64| Stmt::store(slot(offset), Expr::reg(register, 32), 4);
+    let take = |offset: u64| Stmt::ret(slot(offset));
     let open = assign(
         SP,
         Expr::bin(BinOp::Sub, Expr::reg(SP, 64), Expr::Const(0x28)),
@@ -42,7 +43,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
         save(3, 0x2c),
         save(4, 0x30),
         save(5, 0x34),
-        assign(3, slot(0x2c)),
+        take(0x2c),
     ];
     assert_eq!(from(saves), 1);
     // The address taken in a later block, where only some paths need the
@@ -66,19 +67,14 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
         )
         .from
     };
-    assert_eq!(later(vec![assign(3, slot(0x2c))]), 1);
+    assert_eq!(later(vec![take(0x2c)]), 1);
     let close = assign(
         SP,
         Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(0x28)),
     );
-    assert_eq!(later(vec![close, assign(3, slot(0x2c))]), 0);
+    assert_eq!(later(vec![close, take(0x2c)]), 0);
     assert_eq!(
-        from(vec![
-            open.clone(),
-            save(4, 0x30),
-            save(5, 0x34),
-            assign(3, slot(0x30))
-        ]),
+        from(vec![open.clone(), save(4, 0x30), save(5, 0x34), take(0x30)]),
         2
     );
     // No address taken: the saves are those of unoptimized code.
@@ -92,12 +88,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
         0
     );
     assert_eq!(
-        from(vec![
-            open.clone(),
-            save(3, 0x2c),
-            save(4, 0x30),
-            assign(3, slot(0x2c))
-        ]),
+        from(vec![open.clone(), save(3, 0x2c), save(4, 0x30), take(0x2c)]),
         0
     );
     // A register written before it is stored holds no argument.
@@ -108,7 +99,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
             save(3, 0x2c),
             save(4, 0x30),
             save(5, 0x34),
-            assign(3, slot(0x2c)),
+            take(0x2c),
         ]),
         0
     );
@@ -537,7 +528,7 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
 fn pointer_entry(isa: Isa, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
     let sp = vlk_arch::arch::stack_pointer(isa);
     let convention = vlk_types::types::Convention::of(isa, vlk_base::target::Format::Elf, false);
-    let (area, word) = super::argument_save_area(convention).unwrap();
+    let (area, word) = convention.variadic().unwrap().joined_saves().unwrap();
     let bits = word * 8;
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
     let arguments = convention.arguments();
@@ -581,7 +572,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
     ] {
         let ir = pointer_entry(isa, |_| {});
         assert_eq!(ir.convention, convention);
-        assert_eq!(super::argument_save_area(convention), Some(area));
+        assert_eq!(convention.variadic().unwrap().joined_saves(), Some(area));
         let arguments = convention.arguments();
         let saves = super::register_saves(&ir).unwrap();
         assert_eq!(saves.unnamed, arguments[1..], "{isa:?}");

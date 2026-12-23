@@ -1971,7 +1971,7 @@ impl Trial {
                     self.registers.push((register + index as u16, word(part)));
                 }
                 AbiLocation::Stack(offset) => {
-                    let start = eval::stack_top(isa).wrapping_add(offset as u64);
+                    let start = eval::entry_stack(isa).wrapping_add(offset as u64);
                     self.memory.push((start + 8 * index as u64, word(part)));
                 }
             }

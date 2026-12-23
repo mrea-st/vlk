@@ -547,7 +547,7 @@ fn run(
     memory: &BTreeMap<u64, u8>,
     constants: &eval::Data,
 ) -> Outcome {
-    let top = eval::stack_top(abi.isa);
+    let top = eval::entry_stack(abi.isa);
     let mut registers: Vec<(u16, u64)> = Vec::new();
     let mut memory = memory.clone();
     let mut slot = 0;

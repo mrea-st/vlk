@@ -19,7 +19,7 @@ use operands::{
 use string::{lift_string, string_size};
 pub(super) use x87::returned_float;
 use x87::{call_leaving_results, lift_x87};
-pub(crate) use x87::{float_result, long_double_result, unknown_result};
+pub(crate) use x87::{float_result, long_double_result, unknown_result, unknown_results};
 
 use iced_x86::{
     ConditionCode, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register,
@@ -495,12 +495,7 @@ fn lift_instruction(
             lifter.out.stmts.push(call);
         }
         Int if ins.immediate8() == 0x80 && lifter.image.isa == Isa::I386 => {
-            let arguments = Convention::SyscallI386
-                .arguments()
-                .iter()
-                .map(|register| Lifter::read_reg(*register, 32))
-                .collect();
-            let call = syscall(Convention::SyscallI386, lifter.image.isa, Some(arguments));
+            let call = syscall(Convention::SyscallI386, lifter.image.isa, None);
             lifter.out.stmts.push(call);
         }
         // `hlt` faults outside the kernel. In it, execution goes on after an

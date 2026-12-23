@@ -360,9 +360,9 @@ pub(super) fn settle_narrow_slots(ir: &mut FunctionIr) {
 }
 
 fn narrow_parameter_loads(ir: &mut FunctionIr) {
-    fn walk(expr: &mut Expr, params: &[StackParam], sp: u16) {
+    fn walk(expr: &mut Expr, params: &[StackParam], sp: u16, big_endian: bool) {
         for child in vlk_ir::ir::visit::children_mut(expr) {
-            walk(child, params, sp);
+            walk(child, params, sp, big_endian);
         }
         let Expr::Bin {
             op: BinOp::And,
@@ -395,9 +395,16 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
         }
         // The ABI allocates a readable word here. Only the declared value's bytes survive
         // the mask, whose expression width equals the unsigned narrow load's width.
+        let width = (bits / 8) as u8;
+        let addr = if big_endian {
+            let skipped = Expr::constant(u64::from(4 - width));
+            Expr::bin(BinOp::Add, addr.as_ref().clone(), skipped)
+        } else {
+            addr.as_ref().clone()
+        };
         *expr = Expr::Load {
-            addr: addr.clone(),
-            width: (bits / 8) as u8,
+            addr: Box::new(addr),
+            width,
             signed: false,
         };
     }
@@ -405,7 +412,7 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
     let statements = ir.blocks.iter_mut().flat_map(|block| &mut block.stmts);
     for stmt in statements {
         for operand in stmt.operands_mut() {
-            walk(operand, &ir.stack_params, sp);
+            walk(operand, &ir.stack_params, sp, ir.big_endian);
         }
     }
 }
@@ -661,7 +668,12 @@ mod tests {
             return;
         }
         let mut proofs = Proofs::default();
-        for isa in [Isa::I386, Isa::Arm32] {
+        for (isa, big_endian) in [
+            (Isa::I386, false),
+            (Isa::Arm32, false),
+            (Isa::Arm32, true),
+            (Isa::Mips32, true),
+        ] {
             for bits in [8, 16] {
                 for shift in [0, 7, 15, 31] {
                     let value = Expr::bin(
@@ -679,6 +691,7 @@ mod tests {
                         rhs: Box::new(Expr::Const(shift)),
                     };
                     let mut ir = FunctionIr::single_block(isa, vec![Stmt::ret(value)]);
+                    ir.big_endian = big_endian;
                     ir.stack_params.push(StackParam {
                         offset: 0,
                         size: 4,
@@ -688,8 +701,10 @@ mod tests {
                     });
                     let before = ir.clone();
                     narrow_parameter_loads(&mut ir);
+                    let loads = vlk_ir::ir::visit::statement_loads(&ir.blocks[0].stmts[0]);
+                    assert!(matches!(loads[..], [(_, width)] if u32::from(width) * 8 == bits));
                     proofs.function(
-                        format!("masked parameter/{isa:?}/{bits}/{shift}"),
+                        format!("masked parameter/{isa:?}/{big_endian}/{bits}/{shift}"),
                         &before,
                         &ir,
                     );

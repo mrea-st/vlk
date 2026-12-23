@@ -75,9 +75,15 @@ impl Headers {
             .read_at::<ImageDosHeader>(0)
             .map_err(|()| "missing DOS header")?
             .nt_headers_offset();
-        let headers = Self::read::<ImageNtHeaders64>(bytes, start.into());
+        Self::parse_at(bytes, start as usize)
+    }
+
+    /// Reads the headers whose signature is at `start`.
+    pub fn parse_at(bytes: &[u8], start: usize) -> Result<Self, String> {
+        let start = start as u64;
+        let headers = Self::read::<ImageNtHeaders64>(bytes, start);
         let headers = match headers {
-            Err(_) => Self::read::<ImageNtHeaders32>(bytes, start.into()),
+            Err(_) => Self::read::<ImageNtHeaders32>(bytes, start),
             headers => headers,
         };
         headers.map_err(|error| format!("invalid PE headers at file offset 0x{start:x}: {error}"))

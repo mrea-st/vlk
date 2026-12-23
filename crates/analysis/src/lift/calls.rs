@@ -15,8 +15,6 @@ use vlk_types::types::{
 
 use super::Summaries;
 use super::constants::{Facts, Rules, apply, value};
-use vlk_ir::ir::cfg::{Cfg, Place};
-use vlk_ir::ir::frame::{Address, Base, Frame, State, Value};
 use vlk_ir::ir::visit::low_word;
 
 /// A call as an instruction gives it, which [`Calls::settle`] completes
@@ -463,6 +461,11 @@ pub(super) fn count_formats(
         .any(|stmt| further(stmt) || unread_arguments(image, summaries, stmt).next().is_some())
         .then(|| Held::at_entries(program, summaries, convention, blocks));
     let counts = counts_floats_in(convention);
+    let handed = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(further)
+        .then(|| Handed::new(program, blocks));
     for (position, block) in blocks.iter_mut().enumerate() {
         let mut known = begins.get(&block.start).cloned().unwrap_or_default();
         // The slots whose words registers were loaded from, where the
@@ -486,9 +489,10 @@ pub(super) fn count_formats(
                         || (declared && held.written.contains(register))
                         || held.own.contains(register)
                 });
-                count_further(image, summaries, stmt, held, |register| {
-                    known.registers.get(&register).copied()
-                });
+                let constant = |register| known.registers.get(&register).copied();
+                if let Some(handed) = &handed {
+                    count_further(summaries, stmt, held, handed, constant);
+                }
                 held.pass(stmt, counts);
             }
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -729,14 +733,13 @@ pub(crate) fn count_further_arguments(
     let Some(holds) = Held::before_further(program, summaries, convention, blocks) else {
         return;
     };
-    let image = program.image();
     let counts = counts_floats_in(convention);
+    let handed = Handed::new(program, blocks);
     for (block, mut held) in blocks.iter_mut().zip(holds) {
         let mut constants = FxHashMap::<u16, u64>::default();
         for stmt in &mut block.stmts {
-            count_further(image, summaries, stmt, &held, |register| {
-                constants.get(&register).copied()
-            });
+            let constant = |register| constants.get(&register).copied();
+            count_further(summaries, stmt, &held, &handed, constant);
             held.pass(stmt, counts);
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 constants.remove(&register);
@@ -853,6 +856,64 @@ fn own_arguments(
     registers[..count].iter().copied().collect()
 }
 
+/// Which registers a call hands the parameters of its function on in, where it sets none.
+struct Handed<'a> {
+    program: &'a vlk_program::program::Program,
+    function: u64,
+    /// The code before any of its calls is given its arguments.
+    code: Vec<vlk_ir::ir::Block>,
+    parameters: std::cell::OnceCell<FxHashMap<u16, bool>>,
+}
+
+impl<'a> Handed<'a> {
+    fn new(program: &'a vlk_program::program::Program, blocks: &[vlk_ir::ir::Block]) -> Self {
+        Self {
+            program,
+            function: blocks[0].start,
+            code: blocks.to_vec(),
+            parameters: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Whether `register`, still as the function was entered, holds a parameter of it,
+    /// where its declaration, its code or the calls of it tell.
+    fn parameter(&self, register: u16, held: &Held) -> Option<bool> {
+        if held.own.contains(register) {
+            return Some(true);
+        }
+        let parameters = self.parameters.get_or_init(|| {
+            crate::analysis::import_arguments::register_parameters(
+                self.program,
+                self.function,
+                &self.code,
+            )
+        });
+        parameters.get(&register).copied()
+    }
+
+    /// How many of `registers` a call hands on: up to the last known parameter, or
+    /// `all` that may be one where none is known. Also whether no later one may be a
+    /// parameter.
+    fn count(&self, registers: &[u16], held: &Held, all: bool) -> (usize, bool) {
+        let states: Vec<Option<bool>> = registers
+            .iter()
+            .take_while(|register| held.entered.contains(**register))
+            .map(|register| self.parameter(*register, held))
+            .take_while(|parameter| *parameter != Some(false))
+            .collect();
+        let known = states
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |last| last + 1);
+        let count = if known == 0 && all {
+            states.len()
+        } else {
+            known
+        };
+        (count, known == states.len())
+    }
+}
+
 /// Gives a call to a function of the program that takes further arguments
 /// those its caller passes: what the last named one asks for, where it is a
 /// constant format that covers every argument register the caller sets, or
@@ -862,15 +923,15 @@ fn own_arguments(
 /// and nothing else reads that value. One before it that is not set is passed
 /// too: it holds a parameter of the caller already, or is left out before a
 /// value of two registers. A caller that sets none of the further ones may
-/// pass on its own parameters: those known to be, or all it was entered with
-/// where it leaves the last named one as it was too.
+/// pass on its own parameters, as [`Handed`] tells.
 fn count_further(
-    image: &Image,
     summaries: Summaries<'_>,
     call: &mut Stmt,
     held: &Held,
+    handed: &Handed<'_>,
     constant: impl Fn(u16) -> Option<u64>,
 ) {
+    let image = handed.program.image();
     let Some(target) = crate::lift::called(image, call) else {
         return;
     };
@@ -879,6 +940,7 @@ fn count_further(
         convention,
         args: args @ None,
         floats_named,
+        undecided,
         ..
     }) = &mut call.kind
     else {
@@ -975,24 +1037,19 @@ fn count_further(
             .rposition(|register| held.set.contains(*register))
             .map_or(0, |last| last + 1)
     };
-    let leading = |registers: &[u16], held: Registers| {
-        registers
-            .iter()
-            .take_while(|register| held.contains(**register))
-            .count()
+    let mut hand_on = |registers: &[u16], all: bool| {
+        let (count, certain) = handed.count(registers, held, all);
+        *undecided |= !certain;
+        count
     };
     let further = registers.get(named..).unwrap_or_default();
-    let count = if summary.skips_further_integers {
-        0
-    } else if let set @ 1.. = last_set(further) {
-        set
-    } else if registers[..named.min(registers.len())]
-        .last()
-        .is_some_and(|last| held.entered.contains(*last))
-    {
-        leading(further, held.entered)
-    } else {
-        leading(further, held.own)
+    let count = match last_set(further) {
+        0 => {
+            let last_named = registers.get(named - 1);
+            let untouched = last_named.is_some_and(|last| held.entered.contains(*last));
+            hand_on(further, untouched)
+        }
+        set => set,
     };
     *args = arguments(*kind, *convention, image.isa, Some(named + count), 0);
     if convention.counts_floats_apart() {
@@ -1003,7 +1060,7 @@ fn count_further(
             (_, Some(0), _) => 0,
             // At least one is passed, set here or not.
             (_, Some(_), set) => set.max(1),
-            (_, None, 0) => leading(registers, held.entered),
+            (_, None, 0) => hand_on(registers, false),
             (_, None, set) => set,
         };
         *floats_named = append_float_arguments(args, *convention, Some(floats));
@@ -1369,14 +1426,17 @@ fn placed_call(
         .map_or(0, |summary| summary.stack)
         .max(cleanup_slots.unwrap_or(0));
     let mut args = arguments(kind, convention, image.isa, arity, stack);
-    // Go's assembly ABI packs its arguments: the callee may read only the
-    // low bytes of a slot.
-    if let (true, Some(args), Some(summary)) = (convention.go_assembly(), &mut args, summary) {
-        for (arg, read) in args.iter_mut().zip(summary.stack_widths) {
-            if let Expr::Load { width, .. } = arg
-                && read != 0
-            {
-                *width = read;
+    // The callee may read only the low bytes of a slot. Go's assembly ABI packs its
+    // arguments; elsewhere a caller passes at least an `int`.
+    if let (Some(args), Some(summary)) = (&mut args, summary) {
+        let least = if convention.go_assembly() { 1 } else { 4 };
+        let widths = args.iter_mut().filter_map(|arg| match arg {
+            Expr::Load { width, .. } => Some(width),
+            _ => None,
+        });
+        for (width, read) in widths.zip(summary.stack_widths) {
+            if read != 0 {
+                *width = read.max(least);
             }
         }
     }
@@ -1660,190 +1720,3 @@ pub(crate) fn returned(isa: Isa) -> Expr {
 
 #[cfg(test)]
 mod tests;
-
-/// The arguments of a call whose callee says nothing of them, under a convention that
-/// passes them all on the stack: the values of one or two words the block stores from
-/// where the stack pointer is at the call upwards, each before the call and not read
-/// again, up to the first word it leaves alone. A store after the block's previous call
-/// is all that counts, as the callee could not see the stores before it. A register the
-/// function, of convention `own`, stores as it found it is no argument unless it holds
-/// one of its own: the function saves it, or makes room for a word. Neither is what the
-/// function reads back after the call: the callee may write over its arguments. `named`
-/// is how many words the callee at an address, or one a pointer reaches, takes at least;
-/// `None` leaves the call.
-pub(crate) fn guess_stack_arguments(
-    isa: Isa,
-    own: Convention,
-    named: impl Fn(Option<u64>) -> Option<usize>,
-    blocks: &mut [vlk_ir::ir::Block],
-) {
-    let word = vlk_arch::arch::pointer_bytes(isa);
-    let guessed = |stmt: &Stmt| match &stmt.kind {
-        StmtKind::Call(Call {
-            kind: CallKind::Invoke,
-            target,
-            convention,
-            args: None,
-            ..
-        }) if convention.arguments().is_empty() && convention.stack_arguments().is_some() => {
-            Some((*convention, named(*target)?))
-        }
-        _ => None,
-    };
-    if !blocks
-        .iter()
-        .any(|block| block.stmts.iter().any(|stmt| guessed(stmt).is_some()))
-    {
-        return;
-    }
-    let (accesses, reads) = frame_accesses(isa, own, blocks);
-    for (position, block) in blocks.iter_mut().enumerate() {
-        for at in 0..block.stmts.len() {
-            let Some((convention, named)) = guessed(&block.stmts[at]) else {
-                continue;
-            };
-            let sp = accesses[position][at].sp;
-            // From where the stack pointer is at the call.
-            let mut stored: Vec<(i64, u8)> = Vec::new();
-            let mut read: Vec<Bytes> = Vec::new();
-            for place in (0..at).rev() {
-                if !matches!(
-                    &block.stmts[place].kind,
-                    StmtKind::Assign { .. }
-                        | StmtKind::Ret { .. }
-                        | StmtKind::Store { .. }
-                        | StmtKind::Brif { .. }
-                ) {
-                    break;
-                }
-                let access = &accesses[position][place];
-                read.extend(&access.reads);
-                if let Some(bytes @ (address, width)) = access.stored
-                    && let Some(sp) = sp.filter(|sp| sp.base == address.base)
-                    && [word, 2 * word].contains(&width)
-                    && !access.saves
-                    && !read.iter().any(|read| overlap(*read, bytes))
-                    && !reads.iter().any(|read| {
-                        overlap(read.bytes, bytes)
-                            && (read.block != position
-                                || read.stored.is_none_or(|stored| stored <= place))
-                    })
-                {
-                    stored.push((address.offset - sp.offset, width));
-                }
-            }
-            let mut count = 0;
-            let mut pairs = Vec::new();
-            while let Some((_, width)) = stored
-                .iter()
-                .find(|(at, _)| *at == count as i64 * i64::from(word))
-            {
-                if *width != word {
-                    pairs.push(count);
-                    count += 1;
-                }
-                count += 1;
-            }
-            let count = count.max(named);
-            if count == 0 {
-                continue;
-            }
-            let mut passed = arguments(CallKind::Invoke, convention, isa, Some(count), count);
-            if let Some(passed) = &mut passed {
-                for first in pairs.into_iter().rev() {
-                    passed.remove(first + 1);
-                    if let Expr::Load { width, .. } = &mut passed[first] {
-                        *width *= 2;
-                    }
-                }
-            }
-            if let StmtKind::Call(Call { args, .. }) = &mut block.stmts[at].kind {
-                *args = passed;
-            }
-        }
-    }
-}
-
-/// Bytes of the frame, by the first and how many.
-type Bytes = (Address, u8);
-
-fn overlap((one, bytes): Bytes, (other, other_bytes): Bytes) -> bool {
-    one.base == other.base && !one.apart(bytes, other, other_bytes)
-}
-
-/// What a statement does to the frame.
-struct FrameAccess {
-    /// Where the stack pointer is before it.
-    sp: Option<Address>,
-    reads: Vec<Bytes>,
-    stored: Option<Bytes>,
-    /// Whether it stores a register that is no argument as the function found it.
-    saves: bool,
-}
-
-/// A read of the frame that sees more than what its block stored there before it.
-struct FrameRead {
-    block: usize,
-    bytes: Bytes,
-    /// The last statement of the block before the read that stores there.
-    stored: Option<usize>,
-}
-
-/// What each statement of a function of convention `own` does to its frame, and the
-/// reads in the blocks whose place in it is known.
-fn frame_accesses(
-    isa: Isa,
-    own: Convention,
-    blocks: &[vlk_ir::ir::Block],
-) -> (Vec<Vec<FrameAccess>>, Vec<FrameRead>) {
-    let rules = vlk_ir::ir::frame::Rules::new(isa, own, None);
-    let frame = Frame::new(blocks, &Cfg::normal(blocks), rules);
-    let mut reads: Vec<FrameRead> = Vec::new();
-    let accesses = blocks
-        .iter()
-        .enumerate()
-        .map(|(block, code)| {
-            // A block only a jump of unknown target leads to is followed alone.
-            let entry = frame.entry(block);
-            let mut state = entry.cloned().unwrap_or_else(|| State::on_entry(rules, []));
-            let mut accesses: Vec<FrameAccess> = Vec::new();
-            for (position, stmt) in code.stmts.iter().enumerate() {
-                let mut access = FrameAccess {
-                    sp: state.value(&Expr::reg(rules.sp, 64)).in_frame(),
-                    reads: vlk_ir::ir::visit::statement_loads(stmt)
-                        .into_iter()
-                        .filter_map(|(addr, width)| Some((state.value(addr).in_frame()?, width)))
-                        .collect(),
-                    stored: None,
-                    saves: false,
-                };
-                if entry.is_some() {
-                    reads.extend(access.reads.iter().map(|bytes| FrameRead {
-                        block,
-                        bytes: *bytes,
-                        stored: accesses.iter().rposition(|before| {
-                            before.stored.is_some_and(|stored| overlap(stored, *bytes))
-                        }),
-                    }));
-                }
-                if let StmtKind::Store {
-                    addr, value, width, ..
-                } = &stmt.kind
-                {
-                    access.stored = state
-                        .value(addr)
-                        .in_frame()
-                        .map(|address| (address, *width));
-                    access.saves = matches!(state.value(value), Value::At(Address {
-                        base: Base::Entry(register),
-                        offset: 0,
-                    }) if !own.arguments().contains(&register));
-                }
-                accesses.push(access);
-                state.step(Place { block, position }, stmt);
-            }
-            accesses
-        })
-        .collect();
-    (accesses, reads)
-}

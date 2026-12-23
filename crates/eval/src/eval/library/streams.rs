@@ -324,7 +324,7 @@ fn read<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
         None if descriptor == 0 || domain.reads_standard_input(descriptor) => {
             (bytes, _) = take(domain, Stream::Standard(0), count, false)?;
         }
-        None => return Err(domain.error(&format!("unsupported read descriptor {descriptor}"))),
+        None => return Err(domain.error(&format!("unsupported read fd {descriptor}"))),
     }
     domain.write(start, &bytes)?;
     Ok(bytes.len() as u64)
@@ -333,7 +333,7 @@ fn read<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
 fn write<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
     let descriptor = descriptor(domain)?;
     if !matches!(descriptor, 1 | 2) {
-        return Err(domain.error(&format!("unsupported write descriptor {descriptor}")));
+        return Err(domain.error(&format!("unsupported write fd {descriptor}")));
     }
     let start = domain.argument(1)?;
     let count = domain.argument(2)?;

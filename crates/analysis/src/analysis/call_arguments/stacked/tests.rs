@@ -1,8 +1,8 @@
 use super::super::set_up_arguments;
+use super::own::Access;
 use super::*;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, RegRef};
-use vlk_types::types::CallKind;
 
 const ISA: Isa = Isa::Arm32;
 
@@ -56,15 +56,16 @@ fn decided(before: Vec<Stmt>, after: Vec<Stmt>) -> (Vec<Expr>, bool) {
     ir.convention = Convention::Aapcs32;
     let lifted = super::super::consumed_writes(&mut ir, None);
     set_up_arguments(&mut ir, None, None, &lifted);
-    let args = ir.blocks[0]
+    ir.blocks[0]
         .stmts
         .iter()
         .find_map(|stmt| match &stmt.kind {
-            StmtKind::Call(Call { args, .. }) => Some(args.clone().unwrap_or_default()),
+            StmtKind::Call(Call {
+                args, undecided, ..
+            }) => Some((args.clone().unwrap_or_default(), !undecided)),
             _ => None,
         })
-        .expect("a call");
-    (args, ir.undecided_calls.is_empty())
+        .expect("a call")
 }
 
 fn registers(count: usize) -> Vec<Stmt> {
@@ -220,6 +221,38 @@ fn a_word_stored_through_a_copy_of_the_stack_pointer_is_passed() {
 }
 
 #[test]
+fn a_store_is_the_functions_own_where_a_load_may_see_it() {
+    let place = |position| Place { block: 0, position };
+    let access = |(position, offset, width, stores): &(usize, i64, u8, bool)| Access {
+        at: place(*position),
+        place: Address::stack(*offset),
+        width: *width,
+        stores: *stores,
+    };
+    let cfg = Cfg::normal(&[Block {
+        start: 0,
+        stmts: vec![Stmt::ret(Expr::Const(0))],
+    }]);
+    let loaded = |accesses: &[(usize, i64, u8, bool)]| {
+        let accesses: Vec<Access> = accesses.iter().map(access).collect();
+        let mut found: Vec<usize> = super::own::loaded(&accesses, &cfg)
+            .into_iter()
+            .map(|place| place.position)
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    // Another value takes the place before the load.
+    let replaced = [(0, -8, 4, true), (1, -8, 4, true), (2, -8, 4, false)];
+    assert_eq!(loaded(&replaced), [1]);
+    // The load comes first.
+    assert!(loaded(&[(0, -8, 4, false), (1, -8, 4, true)]).is_empty());
+    // One byte of it is enough, and half of it stays under a narrower store.
+    let part = [(0, -8, 8, true), (1, -8, 4, true), (2, -1, 1, false)];
+    assert_eq!(loaded(&part), [0]);
+}
+
+#[test]
 fn doubles_past_the_registers_are_read_whole() {
     let program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
         Isa::PowerPc,
@@ -235,10 +268,17 @@ fn doubles_past_the_registers_are_read_whole() {
     );
     let call = call.call().expect("a call");
     let first = Convention::PowerPc.stack_arguments().expect("a stack area");
-    let mut ir = FunctionIr::single_block(Isa::PowerPc, vec![Stmt::trap()]);
-    ir.big_endian = true;
-    let frame = Frame::of(&ir);
-    let entry = frame.entry(0).expect("the entry");
+    let ir = FunctionIr::single_block(Isa::PowerPc, vec![Stmt::trap()]);
+    let code = Code {
+        isa: ir.isa,
+        big_endian: true,
+        convention: ir.convention,
+        table: None,
+        blocks: &ir.blocks,
+        cfg: Cfg::of(&ir),
+        frame: Frame::of(&ir),
+    };
+    let entry = code.frame.entry(0).expect("the entry");
     let widths = |stored: &[(i64, u8)], doubles: bool| {
         let word = |(at, width): &(i64, u8)| {
             let word = Word {
@@ -253,7 +293,7 @@ fn doubles_past_the_registers_are_read_whole() {
             words: 0,
             doubles_follow: doubles,
         };
-        let passed = super::passed(&ir, &stored, entry, call, Some(&shown));
+        let passed = super::passed(&code, &stored, entry, call, Some(&shown));
         let widths = passed.places.iter().map(|(_, width)| *width);
         widths.collect::<Vec<_>>()
     };

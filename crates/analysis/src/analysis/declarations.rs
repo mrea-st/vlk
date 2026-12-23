@@ -109,14 +109,15 @@ fn import_arguments(
     for analysis in functions {
         for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
             let Stmt {
-                at,
                 kind:
                     StmtKind::Call(Call {
                         target: Some(target),
                         through: None,
                         args,
+                        undecided,
                         ..
                     }),
+                ..
             } = stmt
             else {
                 continue;
@@ -133,8 +134,7 @@ fn import_arguments(
                 continue;
             }
             seen.entry(*target).or_default().insert(analysis.ir.addr);
-            let decided = at.is_none_or(|at| !analysis.ir.undecided_calls.contains_key(&at));
-            let types = args.as_ref().filter(|_| decided).and_then(|args| {
+            let types = args.as_ref().filter(|_| !undecided).and_then(|args| {
                 args.iter()
                     .map(|arg| import_argument_type(image, analysis, arg, Some(stmt)))
                     .collect()

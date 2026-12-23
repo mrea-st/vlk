@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use crate::analysis::variadic::RegisterSaves;
 use vlk_base::target::{Format, Isa};
-use vlk_ir::ir::va_list::{Arg, Descriptor, Start};
+use vlk_ir::ir::va_list::{Arg, Start};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
+use vlk_types::types::variadic::{ListLayout, Variadic};
 use vlk_types::types::{CType, Convention};
 
 mod addressed;
@@ -34,66 +35,13 @@ pub struct Facts<'a> {
     pub takes_list: &'a dyn Fn(&Stmt) -> Option<usize>,
 }
 
-#[derive(Clone, Copy)]
-pub enum Layout {
-    SysV,
-    Aapcs64,
-    PowerPc,
-    /// A pointer to the arguments past the named ones, all of them on the
-    /// stack from `start` past the stack pointer on entry.
-    Stack {
-        start: i64,
-        word: u8,
-    },
-    /// A pointer into the area at `area` from the stack pointer on entry
-    /// where the argument registers are saved, `word` bytes each, and the
-    /// arguments past them follow.
-    Pointer {
-        area: i64,
-        word: u8,
-    },
-}
-
-impl Layout {
-    fn ir(self) -> vlk_ir::ir::va_list::Layout {
-        match self {
-            Self::SysV => vlk_ir::ir::va_list::Layout::SysV,
-            Self::Aapcs64 => vlk_ir::ir::va_list::Layout::Aapcs64,
-            Self::PowerPc => vlk_ir::ir::va_list::Layout::PowerPc,
-            Self::Stack { word, .. } | Self::Pointer { word, .. } => {
-                vlk_ir::ir::va_list::Layout::Pointer { word }
-            }
-        }
-    }
-
-    fn descriptor(self) -> Descriptor {
-        self.ir().descriptor()
-    }
-
-    /// Where the list starts on entry, from the stack pointer then: the
-    /// arguments past the registers, or the save of the first unnamed
-    /// register.
-    fn incoming(self, named: i64) -> i64 {
-        match self {
-            Self::SysV | Self::PowerPc => 8,
-            Self::Aapcs64 => 0,
-            Self::Stack { start, .. } => start,
-            Self::Pointer { area, word } => area + i64::from(word) * named,
-        }
-    }
-
-    /// The field a list has no use for when `saves` keep no floating-point
-    /// register. Not every compiler sets it then.
-    fn unread_without_floats(self, saves: Option<&RegisterSaves>) -> Option<i64> {
-        match self {
-            Self::SysV if saves.is_some_and(|saves| !saves.floats) => Some(4),
-            Self::Aapcs64 if saves.is_some_and(|saves| !saves.floats) => Some(16),
-            _ => None,
-        }
-    }
-
-    fn has_register_area(self) -> bool {
-        matches!(self, Self::SysV | Self::Aapcs64 | Self::PowerPc)
+/// The field a list has no use for when `saves` keep no floating-point
+/// register. Not every compiler sets it then.
+fn unread_without_floats(layout: &Variadic, saves: Option<&RegisterSaves>) -> Option<i64> {
+    match layout.list {
+        ListLayout::SysV if saves.is_some_and(|saves| !saves.floats) => Some(4),
+        ListLayout::Aapcs64 if saves.is_some_and(|saves| !saves.floats) => Some(16),
+        _ => None,
     }
 }
 
@@ -102,7 +50,7 @@ struct List {
     /// An integer that takes two registers, as a `long long` does in the
     /// 32-bit `PowerPC` list.
     pair: bool,
-    layout: Layout,
+    layout: Variadic,
     base: i64,
     sp: u16,
     named: i64,
@@ -111,22 +59,22 @@ struct List {
 impl List {
     /// Whether the frame offset `offset` lies in the list.
     fn holds(&self, offset: i64) -> bool {
-        (self.base..self.base + self.layout.descriptor().size).contains(&offset)
+        (self.base..self.base + self.layout.list.descriptor().size).contains(&offset)
     }
 
     fn offset(&self) -> Option<i64> {
-        let Some(offset) = self.layout.descriptor().offsets[usize::from(self.floating)] else {
+        let Some(offset) = self.layout.list.descriptor().offsets[usize::from(self.floating)] else {
             return None;
         };
         self.base.checked_add(offset)
     }
 
     fn step(&self) -> i64 {
-        self.layout.descriptor().steps[usize::from(self.floating)]
+        self.layout.list.descriptor().steps[usize::from(self.floating)]
     }
 
     fn counter(&self, offset: i64) -> Expr {
-        let bits = u32::from(self.layout.descriptor().counter) * 8;
+        let bits = u32::from(self.layout.list.descriptor().counter) * 8;
         Expr::Const(offset as u64 & vlk_ir::ir::semantics::mask(bits))
     }
 
@@ -142,7 +90,7 @@ impl List {
 
     /// Whether an argument at register count `offset` is in the registers.
     fn in_registers(&self, offset: i64) -> bool {
-        let limit = self.layout.descriptor().limits[usize::from(self.floating)];
+        let limit = self.layout.list.descriptor().limits[usize::from(self.floating)];
         self.layout.has_register_area() && self.aligned(offset) + i64::from(self.pair) < limit
     }
 
@@ -151,14 +99,14 @@ impl List {
         match (self.in_registers(offset), self.pair) {
             (true, true) => self.aligned(offset) + 2,
             (true, false) => offset + self.step(),
-            (false, true) => self.layout.descriptor().limits[0],
+            (false, true) => self.layout.list.descriptor().limits[0],
             (false, false) => offset,
         }
     }
 
     /// The address of the argument at register count `offset`.
     fn saved(&self, offset: i64) -> Expr {
-        let (bias, scale) = self.layout.descriptor().slots[usize::from(self.floating)];
+        let (bias, scale) = self.layout.list.descriptor().slots[usize::from(self.floating)];
         address(TOP, bias + self.aligned(offset) * scale)
     }
 
@@ -168,13 +116,13 @@ impl List {
         if self.pair {
             return (8, Some(8));
         }
-        self.layout.descriptor().stack_slots[usize::from(self.floating)]
+        self.layout.list.descriptor().stack_slots[usize::from(self.floating)]
     }
 
     /// The address of the next argument in the overflow area where the
     /// overflow pointer is `stack`, and the pointer past it.
     fn overflow(&self, stack: Expr) -> (Expr, Expr) {
-        let descriptor = self.layout.descriptor();
+        let descriptor = self.layout.list.descriptor();
         let (size, alignment) = self.stack_slot();
         let argument = match alignment {
             Some(alignment) => Expr::bin(
@@ -193,7 +141,7 @@ impl List {
 
     /// The low 32 bits of `value`: all of an address on a 32-bit machine.
     fn low_word(&self, value: Expr) -> Expr {
-        if self.layout.descriptor().pointer == 4 && address_like(&value, self.sp) {
+        if self.layout.list.descriptor().pointer == 4 && address_like(&value, self.sp) {
             return value;
         }
         Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
@@ -202,7 +150,7 @@ impl List {
     fn argument_width(&self, width: u8) -> bool {
         if self.floating || self.pair {
             width == 8
-        } else if self.layout.descriptor().pointer == 4 {
+        } else if self.layout.list.descriptor().pointer == 4 {
             width == 4
         } else {
             matches!(width, 4 | 8)
@@ -220,11 +168,12 @@ impl List {
     }
 
     fn stack(&self) -> i64 {
-        self.base + self.layout.descriptor().stack
+        self.base + self.layout.list.descriptor().stack
     }
 
     fn fields(&self) -> Vec<(i64, u8)> {
         self.layout
+            .list
             .descriptor()
             .fields
             .iter()
@@ -233,15 +182,15 @@ impl List {
     }
 
     fn states(&self) -> Vec<i64> {
-        let limit = self.layout.descriptor().limits[usize::from(self.floating)];
-        match self.layout {
-            Layout::SysV if self.floating => (48..=limit).step_by(16).collect(),
-            Layout::SysV => (self.named * 8..=limit).step_by(8).collect(),
-            Layout::Aapcs64 if self.floating => (-128..=limit).step_by(16).collect(),
-            Layout::Aapcs64 => ((self.named - 8) * 8..=limit).step_by(8).collect(),
-            Layout::PowerPc if self.floating => (0..=limit).collect(),
-            Layout::PowerPc => (self.named..=limit).collect(),
-            Layout::Stack { .. } | Layout::Pointer { .. } => vec![0],
+        let limit = self.layout.list.descriptor().limits[usize::from(self.floating)];
+        match self.layout.list {
+            ListLayout::SysV if self.floating => (48..=limit).step_by(16).collect(),
+            ListLayout::SysV => (self.named * 8..=limit).step_by(8).collect(),
+            ListLayout::Aapcs64 if self.floating => (-128..=limit).step_by(16).collect(),
+            ListLayout::Aapcs64 => ((self.named - 8) * 8..=limit).step_by(8).collect(),
+            ListLayout::PowerPc if self.floating => (0..=limit).collect(),
+            ListLayout::PowerPc => (self.named..=limit).collect(),
+            ListLayout::Pointer { .. } => vec![0],
         }
     }
 }
@@ -541,32 +490,31 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
     if ir.stack_params.is_empty() == named_on_stack || ir.params.is_empty() != named_on_stack {
         return None;
     }
-    let layout = match (ir.isa, ir.convention, facts.format) {
-        (_, Convention::Cdecl, _) => Layout::Stack {
-            start: stack_parameters_end(ir)?,
-            word: 4,
-        },
-        (Isa::X86_64, Convention::SysV, Some(Format::Elf | Format::MachO | Format::Raw))
-            if !ir.big_endian =>
-        {
-            Layout::SysV
-        }
-        (Isa::AArch64, Convention::Aapcs64, Some(Format::Elf | Format::Raw)) if !ir.big_endian => {
-            Layout::Aapcs64
-        }
-        (Isa::AArch64, Convention::AppleArm64, _) if !ir.big_endian => {
-            Layout::Stack { start: 0, word: 8 }
-        }
-        (Isa::PowerPc, Convention::PowerPc, _) if ir.big_endian => Layout::PowerPc,
+    let mut layout = ir.convention.variadic()?;
+    if ir.convention == Convention::Cdecl {
+        layout.stack.start = stack_parameters_end(ir)?;
+    }
+    // Another system may use the registers of a convention with a list of its
+    // own.
+    let described = match ir.convention {
+        Convention::Cdecl | Convention::AppleArm64 | Convention::PowerPc => true,
+        Convention::SysV => matches!(
+            facts.format,
+            Some(Format::Elf | Format::MachO | Format::Raw)
+        ),
+        Convention::Win64 => false,
+        _ => matches!(facts.format, Some(Format::Elf | Format::Raw)),
+    };
+    let ordered = match ir.isa {
+        Isa::PowerPc => ir.big_endian,
         // A big-endian 64-bit PowerPC ELF is most likely ELF v1, whose
         // parameter save area starts elsewhere.
-        (Isa::PowerPc64, _, _) if ir.big_endian => return None,
-        (_, convention, Some(Format::Elf | Format::Raw)) => {
-            let (area, word) = crate::analysis::variadic::argument_save_area(convention)?;
-            Layout::Pointer { area, word }
-        }
-        _ => return None,
+        Isa::X86_64 | Isa::AArch64 | Isa::PowerPc64 => !ir.big_endian,
+        _ => true,
     };
+    if !described || !ordered {
+        return None;
+    }
     if ir.params.iter().enumerate().any(|(position, param)| {
         ir.convention.arguments().get(position) != Some(&param.index)
             || !in_general_register(&param.ty)
@@ -585,7 +533,7 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
 }
 
 /// Turns each read of an argument into `va_arg`, when all can be told apart.
-fn recover_reads(ir: &mut FunctionIr, layout: Layout, facts: &Facts<'_>) -> Option<()> {
+fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option<()> {
     if !recoverable_shape(ir) {
         return None;
     }
@@ -605,7 +553,7 @@ fn recover_reads(ir: &mut FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opti
         return None;
     }
     propagate_frame_addresses(&mut candidate, layout, sp);
-    if matches!(layout, Layout::PowerPc) {
+    if layout.list == ListLayout::PowerPc {
         join_word_pairs(&mut candidate, sp, &mut used);
     }
     let guarded =
@@ -627,7 +575,7 @@ fn recover_reads(ir: &mut FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opti
         }
     }
     let mut candidates = vec![candidate];
-    if init_blocks == 1 && matches!(layout, Layout::Stack { .. } | Layout::Pointer { .. }) {
+    if init_blocks == 1 && !layout.has_register_area() {
         // Such a function shows no sign of its own: only its declaration
         // marks it variadic.
         let declared = facts.declared_variadic || ir.variadic;
@@ -640,7 +588,7 @@ fn recover_reads(ir: &mut FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opti
     }
     for (way, candidate) in candidates.iter().enumerate() {
         let saves = crate::analysis::variadic::register_saves(candidate);
-        if !matches!(layout, Layout::Stack { .. }) && saves.is_none() {
+        if layout.saves.is_some() && saves.is_none() {
             continue;
         }
         let Some(initial) = initial_state(ir, candidate, layout, sp, init_blocks) else {
@@ -648,10 +596,10 @@ fn recover_reads(ir: &mut FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opti
         };
         let incoming = address(sp, layout.incoming(ir.params.len() as i64));
         for (&(stack, width), value) in &initial.memory {
-            if width != layout.descriptor().pointer || *value != incoming {
+            if width != layout.list.descriptor().pointer || *value != incoming {
                 continue;
             }
-            let Some(base) = stack.checked_sub(layout.descriptor().stack) else {
+            let Some(base) = stack.checked_sub(layout.list.descriptor().stack) else {
                 continue;
             };
             // Keep every subsequent field and extent calculation in range.
@@ -669,7 +617,7 @@ fn recover_reads(ir: &mut FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opti
             };
             let list = class(false, false);
             let mut classes = vec![class(false, false), class(true, false)];
-            if matches!(layout, Layout::PowerPc) {
+            if layout.list == ListLayout::PowerPc {
                 classes.push(class(false, true));
             }
             let Some(areas) = initial_areas(candidate, &initial, &list) else {
@@ -723,7 +671,8 @@ fn recover_reads(ir: &mut FunctionIr, layout: Layout, facts: &Facts<'_>) -> Opti
             // A slot that holds the address of the list or of the saves, as
             // unoptimized code keeps one, goes when nothing reads it.
             let mut addressed = saved_ranges.clone();
-            addressed.extend(u8::try_from(layout.descriptor().size).map(|size| (list.base, size)));
+            addressed
+                .extend(u8::try_from(layout.list.descriptor().size).map(|size| (list.base, size)));
             // So does one that holds the address of an argument.
             let incoming = layout.incoming(list.named);
             addressed.extend(
@@ -789,11 +738,11 @@ fn padding(size: i64, width: u8, big_endian: bool) -> i64 {
 /// their save area for nothing else.
 fn read_registers_from_saves(
     ir: &FunctionIr,
-    layout: Layout,
+    layout: Variadic,
     sp: u16,
     used: &mut FxHashSet<u16>,
 ) -> Option<FunctionIr> {
-    let Layout::Pointer { area, word } = layout else {
+    let Some((area, word)) = layout.joined_saves() else {
         return None;
     };
     let size = i64::from(word);
@@ -975,13 +924,13 @@ fn rename_reads(expr: &mut Expr, names: &[(u16, u16)]) {
 /// set to the first one there, which nothing could tell from what it held.
 fn split_setups(
     ir: &FunctionIr,
-    layout: Layout,
+    layout: Variadic,
     facts: &Facts<'_>,
     declared: bool,
     sp: u16,
     used: &mut FxHashSet<u16>,
 ) -> Vec<FunctionIr> {
-    let descriptor = layout.descriptor();
+    let descriptor = layout.list.descriptor();
     let pointer = descriptor.pointer;
     let step = descriptor.stack_slots[0].0;
     let first = layout.incoming(ir.params.len() as i64);
@@ -1444,28 +1393,19 @@ fn start(
         .iter()
         .map_while(|register| saved(*register));
     inputs.extend(kept);
-    let floats = match list.layout {
-        Layout::SysV | Layout::Aapcs64 | Layout::PowerPc
-            if saves.is_some_and(|saves| saves.floats) =>
-        {
-            let halves = if matches!(list.layout, Layout::PowerPc) {
-                1
-            } else {
-                2
-            };
-            for register in ir.convention.float_arguments() {
-                for half in 0..halves {
-                    inputs.push(saved(register + half)?);
-                }
+    let mut floats = 0;
+    if list.layout.has_register_area() && saves.is_some_and(|saves| saves.floats) {
+        for register in ir.convention.float_arguments() {
+            for half in 0..list.layout.list.float_halves() as u16 {
+                inputs.push(saved(register + half)?);
             }
-            ir.convention.float_arguments().len()
         }
-        _ => 0,
-    };
+        floats = ir.convention.float_arguments().len();
+    }
     inputs.extend(guard.clone());
     let start = Stmt::machine(
         MachineInstruction::VaStart(Start {
-            layout: list.layout.ir(),
+            layout: list.layout.list,
             named: u8::try_from(list.named).ok()?,
             named_floats: 0,
             first: u8::try_from(first).ok()?,
@@ -1479,7 +1419,7 @@ fn start(
     // Its saves, without the stores that set up the list, are the
     // function's own.
     let expanded = vlk_ir::ir::va_list::expansion(&start, ir.big_endian)?;
-    let fields = list.layout.descriptor().fields.len();
+    let fields = list.layout.list.descriptor().fields.len();
     let made = &expanded[..expanded.len().checked_sub(fields)?];
     if made.len() != stores.len()
         || !made.iter().all(|stmt| {
@@ -1504,7 +1444,7 @@ fn start(
 
 /// Whether `stmt` stores to a field of the list, or to both counts at once.
 fn sets_up(list: &List, stmt: &Stmt) -> bool {
-    let descriptor = list.layout.descriptor();
+    let descriptor = list.layout.list.descriptor();
     matches!(&stmt.kind, StmtKind::Store { addr, width, .. }
         if slot(addr, list.sp).is_some_and(|offset| list.fields().iter().any(|(field, size)|
             offset >= *field && offset.checked_add(i64::from(*width)).is_some_and(|end| end <= field + i64::from(*size))
@@ -1685,9 +1625,9 @@ fn recoverable_shape(ir: &FunctionIr) -> bool {
 /// Replaces in `candidate` the reads of each register that the entry
 /// blocks of `ir` set once to a frame address with that address, and writes
 /// every frame address in one form.
-fn propagate_frame_addresses(candidate: &mut FunctionIr, layout: Layout, sp: u16) {
+fn propagate_frame_addresses(candidate: &mut FunctionIr, layout: Variadic, sp: u16) {
     normalize_addresses(candidate, sp);
-    if matches!(layout, Layout::Pointer { .. }) {
+    if layout.joined_saves().is_some() {
         let address = vlk_arch::arch::pointer_bytes(candidate.isa) * 8;
         let arguments = candidate.convention.arguments();
         forward(&mut candidate.blocks[0].stmts, arguments, (sp, address));
@@ -1695,10 +1635,14 @@ fn propagate_frame_addresses(candidate: &mut FunctionIr, layout: Layout, sp: u16
     // Propagate frame addresses only when their definition is unique.
     let ir = candidate.clone();
     let mut aliases = Vec::new();
-    let entry_blocks = if matches!(layout, Layout::SysV) { 3 } else { 1 };
+    let entry_blocks = if layout.list == ListLayout::SysV {
+        3
+    } else {
+        1
+    };
     let entry_contents = ir.blocks.iter().enumerate().take(entry_blocks);
     for (block, contents) in entry_contents {
-        if block == 1 && matches!(layout, Layout::SysV) {
+        if block == 1 && layout.list == ListLayout::SysV {
             continue;
         }
         for (position, stmt) in contents.stmts.iter().enumerate() {
@@ -1794,7 +1738,7 @@ fn forward(stmts: &mut [Stmt], arguments: &[u16], (sp, address): (u16, u8)) {
 fn initial_state(
     ir: &FunctionIr,
     candidate: &FunctionIr,
-    layout: Layout,
+    layout: Variadic,
     sp: u16,
     init_blocks: usize,
 ) -> Option<State> {
@@ -1848,7 +1792,7 @@ fn initial_state(
 /// The save areas `saves` fills, as `va_start` takes them, when it saves
 /// every register past the named ones.
 fn save_areas(ir: &FunctionIr, saves: Option<&RegisterSaves>, list: &List) -> Option<Vec<Expr>> {
-    if matches!(list.layout, Layout::Stack { .. }) {
+    if list.layout.saves.is_none() {
         return Some(Vec::new());
     }
     let saves = saves?;
@@ -1868,12 +1812,12 @@ fn save_areas(ir: &FunctionIr, saves: Option<&RegisterSaves>, list: &List) -> Op
         })
     };
     let area = |offset: i64| address(list.sp, offset);
-    match list.layout {
+    match list.layout.list {
         // The list starts at the save of the first unnamed register.
-        Layout::Stack { .. } | Layout::Pointer { .. } => Some(Vec::new()),
+        ListLayout::Pointer { .. } => Some(Vec::new()),
         // No named argument is a float, and the save area starts with r3.
-        Layout::PowerPc => Some(vec![area(saved(ir.convention.arguments()[0])?)]),
-        Layout::SysV => {
+        ListLayout::PowerPc => Some(vec![area(saved(ir.convention.arguments()[0])?)]),
+        ListLayout::SysV => {
             let gp = saved(*saves.unnamed.first()?)?.checked_sub(list.named * 8)?;
             if !saves.floats {
                 return Some(vec![area(gp)]);
@@ -1881,7 +1825,7 @@ fn save_areas(ir: &FunctionIr, saves: Option<&RegisterSaves>, list: &List) -> Op
             let fp = saved(ir.convention.float_arguments()[0])?;
             (gp.checked_add(48) == Some(fp)).then(|| vec![area(gp)])
         }
-        Layout::Aapcs64 => {
+        ListLayout::Aapcs64 => {
             let gp = saved(*saves.unnamed.first()?)?;
             if !saves.floats {
                 return Some(vec![area(gp.checked_add((8 - list.named) * 8)?), area(gp)]);
@@ -1898,7 +1842,7 @@ fn save_areas(ir: &FunctionIr, saves: Option<&RegisterSaves>, list: &List) -> Op
 /// The save areas the list the entry blocks set up points to, as
 /// `va_start` takes them, when that list is the one `va_start` makes.
 fn initial_areas(ir: &FunctionIr, initial: &State, list: &List) -> Option<Vec<Expr>> {
-    if matches!(list.layout, Layout::Stack { .. }) {
+    if list.layout.saves.is_none() {
         return Some(Vec::new());
     }
     let saves = crate::analysis::variadic::register_saves(ir)?;
@@ -1917,14 +1861,14 @@ fn initial_areas(ir: &FunctionIr, initial: &State, list: &List) -> Option<Vec<Ex
     }) {
         return None;
     }
-    let descriptor = list.layout.descriptor();
-    let counts = match list.layout {
-        Layout::SysV => [list.named * 8, 48],
-        Layout::Aapcs64 => [(list.named - 8) * 8, if saves.floats { -128 } else { 0 }],
-        Layout::PowerPc => [list.named, 0],
-        Layout::Stack { .. } | Layout::Pointer { .. } => return Some(areas),
+    let descriptor = list.layout.list.descriptor();
+    let counts = match list.layout.list {
+        ListLayout::SysV => [list.named * 8, 48],
+        ListLayout::Aapcs64 => [(list.named - 8) * 8, if saves.floats { -128 } else { 0 }],
+        ListLayout::PowerPc => [list.named, 0],
+        ListLayout::Pointer { .. } => return Some(areas),
     };
-    let unread = list.layout.unread_without_floats(Some(&saves));
+    let unread = unread_without_floats(&list.layout, Some(&saves));
     let counted = descriptor.offsets.iter().zip(counts).all(|(field, count)| {
         field.is_some_and(|field| {
             Some(field) == unread
@@ -1941,7 +1885,7 @@ fn initial_areas(ir: &FunctionIr, initial: &State, list: &List) -> Option<Vec<Ex
 fn mentions_list(expr: &Expr, list: &List) -> bool {
     if let Some(offset) = slot(expr, list.sp)
         && offset >= list.base
-        && offset < list.base + list.layout.descriptor().size
+        && offset < list.base + list.layout.list.descriptor().size
     {
         return true;
     }
@@ -2006,7 +1950,7 @@ fn canonical(expr: &Expr, bits: u32) -> Expr {
 /// read from the list.
 fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
     use crate::passes::induction::{Affine, affine};
-    let Layout::Pointer { word, .. } = list.layout else {
+    let Some((_, word)) = list.layout.joined_saves() else {
         return None;
     };
     let bits = u32::from(word) * 8;

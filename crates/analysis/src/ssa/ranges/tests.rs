@@ -1,4 +1,4 @@
-use super::{Changes, Fact, Ranges, decide, expression, refine, simplify};
+use super::{Changes, Fact, MAX_GUARD_DEPTH, Ranges, decide, expression, refine, simplify};
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{evaluate, holds, mask};
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
@@ -825,5 +825,71 @@ fn a_switch_with_unknown_cases_may_lead_to_any_block_after_it() {
             Expr::Const(2)
         };
         assert_eq!(ir.blocks[3].stmts, [ret(returned)], "open: {open}");
+    }
+}
+
+#[test]
+fn a_loop_counter_keeps_the_low_bits_its_step_leaves() {
+    let counter = vlk_ir::ir::VARIABLE_BASE;
+    for (start, step, low) in [
+        (Expr::Const(0), 32, Some((31u64, 0))),
+        (Expr::Const(5), 8, Some((2, 5))),
+        (Expr::Const(0), 1, None),
+        (Expr::reg(6, 64), 32, None),
+    ] {
+        let next = Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::Const(step));
+        let ir = function(vec![
+            vec![assign(counter, start)],
+            vec![brif(Cond::Eq, Expr::reg(7, 64), Expr::reg(counter, 64), 3)],
+            vec![assign(counter, next), Stmt::branch(1)],
+            vec![ret(Expr::reg(counter, 64))],
+        ]);
+        let ssa = crate::ssa::build(&ir).expect("values");
+        let ranges = Ranges::solve(&ssa);
+        let phi = ssa.phis[1]
+            .iter()
+            .find(|phi| ssa.origin[usize::from(phi.value - vlk_ir::ir::VALUE_BASE)] == counter)
+            .expect("the counter");
+        let fact = ranges.fact(phi.value).expect("a fact");
+        let known = fact.zeros | fact.ones;
+        match low {
+            Some((zeros, ones)) => {
+                assert_eq!(known.trailing_ones(), (zeros | ones).trailing_ones());
+                assert_eq!(fact.ones & 7, ones);
+            }
+            None => assert_eq!(known & 1, 0),
+        }
+    }
+}
+
+#[test]
+fn a_bound_on_a_difference_and_its_constant_bounds_the_value() {
+    let sum = |op, value: Expr, by| Expr::bin(op, value, Expr::Const(by));
+    let word = |value| sum(BinOp::And, value, 0xffff_ffff);
+    for wide in [true, false] {
+        let part = |value| if wide { value } else { word(value) };
+        // d = x - 7; if (d + 7 > 7) goto last; return x;
+        let ir = function(vec![
+            vec![
+                assign(1, part(sum(BinOp::Sub, part(Expr::reg(0, 64)), 7))),
+                Stmt {
+                    at: None,
+                    kind: StmtKind::Brif {
+                        cond: Cond::Hi,
+                        lhs: part(sum(BinOp::Add, part(Expr::reg(1, 64)), 7)),
+                        rhs: Expr::Const(7),
+                        target: 0x20,
+                    },
+                },
+            ],
+            vec![ret(part(Expr::reg(0, 64)))],
+            vec![ret(Expr::Const(0))],
+        ]);
+        let ssa = crate::ssa::build(&ir).unwrap();
+        let StmtKind::Ret { value, .. } = &ssa.ir.blocks[1].stmts[0].kind else {
+            panic!();
+        };
+        let fact = Ranges::solve(&ssa).eval(value, 1, MAX_GUARD_DEPTH).unwrap();
+        assert_eq!((fact.lo, fact.hi), (0, 7), "{wide}");
     }
 }

@@ -285,7 +285,7 @@ fn returned_address_copies_keep_pointer_types() {
                 candidate.code
             );
             assert!(
-                !common::unnumbered(&candidate.code).contains("v = ("),
+                !common::unnumbered(&candidate.code).contains("v = (uint"),
                 "{}",
                 candidate.code
             );

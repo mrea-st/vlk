@@ -1,10 +1,22 @@
 use super::*;
+use vlk_types::types::variadic::SaveArea;
+
+fn of(convention: Convention) -> Variadic {
+    convention.variadic().expect("a list")
+}
+
+/// A list whose registers are saved from `area` on, 8 bytes each.
+fn joined(area: i64) -> Variadic {
+    let mut layout = of(Convention::Lp64);
+    layout.saves.as_mut().expect("saves").area = SaveArea::Joined(area);
+    layout
+}
 
 /// What a list of one layout reads, for a list at 100 after two named
 /// arguments.
 struct Row {
     name: &'static str,
-    layout: Layout,
+    layout: Variadic,
     floating: bool,
     offset: Option<i64>,
     stack: i64,
@@ -33,7 +45,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
     let rows = [
         Row {
             name: "SysV general",
-            layout: Layout::SysV,
+            layout: of(Convention::SysV),
             floating: false,
             offset: Some(100),
             stack: 108,
@@ -50,7 +62,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         },
         Row {
             name: "SysV floating",
-            layout: Layout::SysV,
+            layout: of(Convention::SysV),
             floating: true,
             offset: Some(104),
             stack: 108,
@@ -67,7 +79,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         },
         Row {
             name: "AAPCS64 general",
-            layout: Layout::Aapcs64,
+            layout: of(Convention::Aapcs64),
             floating: false,
             offset: Some(124),
             stack: 100,
@@ -84,7 +96,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         },
         Row {
             name: "AAPCS64 floating",
-            layout: Layout::Aapcs64,
+            layout: of(Convention::Aapcs64),
             floating: true,
             offset: Some(128),
             stack: 100,
@@ -101,7 +113,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         },
         Row {
             name: "Apple general",
-            layout: Layout::Stack { start: 0, word: 8 },
+            layout: of(Convention::AppleArm64),
             floating: false,
             offset: None,
             stack: 100,
@@ -118,7 +130,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         },
         Row {
             name: "Apple floating",
-            layout: Layout::Stack { start: 0, word: 8 },
+            layout: of(Convention::AppleArm64),
             floating: true,
             offset: None,
             stack: 100,
@@ -135,7 +147,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         },
         Row {
             name: "PowerPC general",
-            layout: Layout::PowerPc,
+            layout: of(Convention::PowerPc),
             floating: false,
             offset: Some(100),
             stack: 104,
@@ -154,7 +166,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         // overflow area at the next multiple of eight.
         Row {
             name: "PowerPC floating",
-            layout: Layout::PowerPc,
+            layout: of(Convention::PowerPc),
             floating: true,
             offset: Some(101),
             stack: 104,
@@ -171,7 +183,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         },
         Row {
             name: "64-bit pointer general",
-            layout: Layout::Pointer { area: 32, word: 8 },
+            layout: of(Convention::Elfv2),
             floating: false,
             offset: None,
             stack: 100,
@@ -189,7 +201,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         // A word fills the slot of a 32-bit list.
         Row {
             name: "32-bit pointer general",
-            layout: Layout::Pointer { area: -16, word: 4 },
+            layout: of(Convention::Aapcs32),
             floating: false,
             offset: None,
             stack: 100,
@@ -206,7 +218,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         },
         Row {
             name: "32-bit pointer floating",
-            layout: Layout::Pointer { area: -16, word: 4 },
+            layout: of(Convention::Aapcs32),
             floating: true,
             offset: None,
             stack: 100,
@@ -236,7 +248,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         assert_eq!(list.offset(), row.offset, "{name}");
         assert_eq!(list.stack(), row.stack, "{name}");
         assert_eq!(
-            list.base + row.layout.descriptor().tops[usize::from(row.floating)],
+            list.base + row.layout.list.descriptor().tops[usize::from(row.floating)],
             row.top,
             "{name}"
         );
@@ -296,7 +308,7 @@ fn powerpc(floating: bool) -> List {
     List {
         floating,
         pair: false,
-        layout: Layout::PowerPc,
+        layout: of(Convention::PowerPc),
         base: -20,
         sp: 1,
         named: 1,
@@ -306,7 +318,7 @@ fn powerpc(floating: bool) -> List {
 #[test]
 fn a_32_bit_list_takes_the_low_word_of_an_address_as_the_address() {
     let pointer = List {
-        layout: Layout::Pointer { area: -16, word: 4 },
+        layout: of(Convention::Aapcs32),
         ..powerpc(false)
     };
     for list in [&powerpc(false), &pointer] {
@@ -332,7 +344,7 @@ fn a_32_bit_list_takes_the_low_word_of_an_address_as_the_address() {
         );
     }
     let wide = List {
-        layout: Layout::SysV,
+        layout: of(Convention::SysV),
         ..powerpc(false)
     };
     assert_eq!(
@@ -436,7 +448,7 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
     let list = List {
         floating: false,
         pair: false,
-        layout: Layout::Pointer { area: 0, word: 4 },
+        layout: of(Convention::O32),
         base: -4,
         sp: 29,
         named: 1,
@@ -1285,7 +1297,7 @@ fn registers_that_hold_fields_of_the_list_are_read_from_it() {
             give(Expr::bin(BinOp::Sub, value(3, 8), value(4, 8))),
         ]],
     );
-    let replaced = from_list(&pointer, Layout::Stack { start: 0, word: 8 });
+    let replaced = from_list(&pointer, of(Convention::AppleArm64));
     assert!(!reads_variable(&replaced, 1) && !reads_variable(&replaced, 2));
     same(&pointer, &replaced, &[word(&[(LIST_AT, AREA_AT)])]);
 
@@ -1309,12 +1321,12 @@ fn registers_that_hold_fields_of_the_list_are_read_from_it() {
         .map(|count| word(&[(LIST_AT, count)]))
         .into();
     let kept = count(0);
-    let replaced = from_list(&kept, Layout::SysV);
+    let replaced = from_list(&kept, of(Convention::SysV));
     assert!(!reads_variable(&replaced, 1));
     same(&kept, &replaced, &states);
     // What is stored is not what the register holds.
     let apart = count(8);
-    let replaced = from_list(&apart, Layout::SysV);
+    let replaced = from_list(&apart, of(Convention::SysV));
     assert!(reads_variable(&replaced, 1));
     same(&apart, &replaced, &states);
 
@@ -1329,7 +1341,7 @@ fn registers_that_hold_fields_of_the_list_are_read_from_it() {
     };
     let entry = [(memory(&[]), vec![(variable(1), 0x1234_5678)])];
     let masked = narrow(Expr::bin(BinOp::And, plus(value(1, 4), 1), Expr::Const(6)));
-    let replaced = from_list(&masked, Layout::PowerPc);
+    let replaced = from_list(&masked, of(Convention::PowerPc));
     assert_eq!(
         replaced.blocks[0].stmts[1],
         give(Expr::bin(
@@ -1340,13 +1352,16 @@ fn registers_that_hold_fields_of_the_list_are_read_from_it() {
     );
     same(&masked, &replaced, &entry);
     let whole = narrow(plus(value(1, 4), 1));
-    assert!(reads_variable(&from_list(&whole, Layout::PowerPc), 1));
+    assert!(reads_variable(
+        &from_list(&whole, of(Convention::PowerPc)),
+        1
+    ));
 }
 
 #[test]
 fn a_store_that_may_reach_the_list_ends_what_registers_hold() {
     let list = List {
-        layout: Layout::Stack { start: 0, word: 8 },
+        layout: of(Convention::AppleArm64),
         base: 0,
         sp: LIST,
         ..powerpc(false)
@@ -1373,7 +1388,7 @@ fn a_store_that_may_reach_the_list_ends_what_registers_hold() {
 
 /// The splits of `ir`, whose arguments past the parameters start at 16.
 fn splits(ir: &FunctionIr, declared: bool) -> Vec<FunctionIr> {
-    let layout = Layout::Pointer { area: 16, word: 8 };
+    let layout = joined(16);
     let facts = Facts {
         format: None,
         declared_variadic: declared,
@@ -1573,7 +1588,7 @@ fn a_register_is_read_as_what_it_holds_until_it_changes() {
 
 #[test]
 fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
-    let layout = Layout::Pointer { area: 16, word: 8 };
+    let layout = joined(16);
     let saved = |big_endian: bool, stmts: Vec<Stmt>| {
         let mut ir = function(Isa::RiscV64, big_endian, vec![stmts]);
         ir.convention = Convention::Lp64;

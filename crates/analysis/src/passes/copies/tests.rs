@@ -113,7 +113,7 @@ fn select(cond: Cond, lhs: Expr, rhs: Expr) -> Expr {
 fn a_folded_copy_reads_as_the_assigned_register_did() {
     type Pass = fn(&mut FunctionIr);
     let all: &[Pass] = &copy_passes();
-    let stack = eval::STACK_TOP + 8;
+    let stack = eval::entry_stack(Isa::X86_64) + 8;
     let v = |width| Expr::reg(VARIABLE_BASE, width);
     /// A name, the function, the passes, the address and the words it
     /// loads, and whether the copy folds.
@@ -758,4 +758,27 @@ fn an_argument_computed_from_its_own_register_stays_for_the_call_that_does_not_n
         pass(&mut ir);
         assert_eq!(ir.blocks[0].stmts[0], argument, "{}", ir.render());
     }
+}
+
+#[test]
+fn the_address_of_an_updated_object_stays_in_the_accesses() {
+    let place = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0x18));
+    let named = Expr::reg(VARIABLE_BASE, 64);
+    let update = |place: &Expr, added: &Expr| {
+        let load = Expr::Load {
+            addr: Box::new(place.clone()),
+            width: 8,
+            signed: false,
+        };
+        Stmt::store(place.clone(), Expr::bin(BinOp::Add, load, added.clone()), 8)
+    };
+    let folded = |consumer: Stmt| {
+        let mut ir = with_copy(place.clone(), 64, consumer);
+        copy_propagate(&mut ir);
+        ir.blocks.remove(0).stmts
+    };
+    let one = Expr::Const(1);
+    assert_eq!(folded(update(&named, &one)), [update(&place, &one)]);
+    // Read as a number as well, the sum keeps its name.
+    assert_eq!(folded(update(&named, &named)).len(), 2);
 }

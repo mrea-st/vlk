@@ -739,6 +739,7 @@ pub fn function_candidates(
             input.extend(ir.stack_params.iter().flat_map(|param| {
                 (0..param.size.div_ceil(u64::from(bytes))).map(move |word| {
                     incoming_stack_word(
+                        ir.isa,
                         trial as u64,
                         param.offset + (word * u64::from(bytes)) as i64,
                     )
@@ -1700,7 +1701,12 @@ pub fn assert_aggregate_oracle(
 
 pub type EntryState = (Vec<(u16, u64)>, Vec<(u64, u64)>);
 
-pub fn aggregate_state(call: &AggregateCall, arguments: &[u64], trial: u64) -> EntryState {
+pub fn aggregate_state(
+    isa: Isa,
+    call: &AggregateCall,
+    arguments: &[u64],
+    trial: u64,
+) -> EntryState {
     let abi = call.signature.abi.as_ref().expect("a supported ABI");
     let upper = call.upper_bits[trial as usize];
     let mut registers = Vec::new();
@@ -1709,7 +1715,7 @@ pub fn aggregate_state(call: &AggregateCall, arguments: &[u64], trial: u64) -> E
     let mut bind = |location, value, bytes| match location {
         AbiLocation::Register(index) => registers.push((index, value)),
         AbiLocation::Stack(offset) => {
-            let address = eval::STACK_TOP.wrapping_add_signed(offset);
+            let address = eval::entry_stack(isa).wrapping_add_signed(offset);
             for byte in 0..bytes {
                 memory.insert(address + byte, (value >> (8 * byte)) as u8);
             }
@@ -1870,28 +1876,20 @@ fn interpret_noting(
     if arguments.len() != candidate.params.len() {
         return Err("the driver gave no arguments");
     }
-    let (mut registers, mut aggregate_memory): EntryState =
-        if let Some(call) = &candidate.marshalling {
-            aggregate_state(call, arguments, trial)
-        } else {
-            (
-                candidate
-                    .ir
-                    .params
-                    .iter()
-                    .map(|param| param.index)
-                    .zip(arguments.iter().copied())
-                    .collect(),
-                Vec::new(),
-            )
-        };
-    if vlk::arch::pointer_bytes(candidate.ir.isa) == 4 {
-        for (address, _) in &mut aggregate_memory {
-            *address = address
-                .wrapping_sub(eval::STACK_TOP)
-                .wrapping_add(eval::stack_top(candidate.ir.isa));
-        }
-    }
+    let (mut registers, aggregate_memory): EntryState = if let Some(call) = &candidate.marshalling {
+        aggregate_state(candidate.ir.isa, call, arguments, trial)
+    } else {
+        (
+            candidate
+                .ir
+                .params
+                .iter()
+                .map(|param| param.index)
+                .zip(arguments.iter().copied())
+                .collect(),
+            Vec::new(),
+        )
+    };
     registers.extend_from_slice(&fixture.entry_registers);
     let mut memory = Vec::new();
     // The region holds what the trial's seed hashes, whatever seed reads
@@ -3139,8 +3137,8 @@ pub fn physical_stack_call(ir: &FunctionIr, rows: usize) -> Option<AggregateCall
     })
 }
 
-pub fn incoming_stack_word(trial: u64, offset: i64) -> u64 {
-    let address = eval::STACK_TOP.wrapping_add_signed(offset);
+pub fn incoming_stack_word(isa: Isa, trial: u64, offset: i64) -> u64 {
+    let address = eval::entry_stack(isa).wrapping_add_signed(offset);
     u64::from_le_bytes(std::array::from_fn(|byte| {
         eval::hash(trial, address + byte as u64) as u8
     }))

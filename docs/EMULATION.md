@@ -81,8 +81,8 @@ input error.
 - Sections keep their addresses and write protection; sections without file data read as
   zero, and executable sections cannot be modified.
 - The writable stack is 1 MiB around the initial stack pointer. The 16 MiB heap starts at
-  `0x10000000` when that range is free, or in another free range; for a PE image it lies above
-  the image, so that a rebuilt file can hold it. Both start zeroed. To learn `heapBase` before
+  `0x10000000` when that range is free, or in another free range; while a PE image is unpacked
+  it lies above the image, so that a rebuilt file can hold it. Both start zeroed. To learn `heapBase` before
   preparing inputs, stop at the entry address with `end`. Images that overlap the stack or
   leave no heap range are rejected. Stream objects and argv reserve heap space before
   `malloc` runs.

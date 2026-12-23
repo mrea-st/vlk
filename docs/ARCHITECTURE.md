@@ -334,9 +334,9 @@ observe the difference; atomic operations keep their ordering.
   Memory comes from the loaded sections plus zero-filled areas
   ([crates/eval/src/emulation/memory.rs](../crates/eval/src/emulation/memory.rs)). Imported C
   library calls are selected by symbol name in
-  [hooks.rs](../crates/eval/src/eval/emulation/hooks.rs). Standard streams and Linux system calls
-  are in [stdio.rs](../crates/eval/src/eval/stdio.rs) and
-  [syscalls.rs](../crates/eval/src/eval/syscalls.rs), C++ streams and strings in
+  [hooks.rs](../crates/eval/src/eval/emulation/hooks.rs). Standard streams
+  are in [stdio.rs](../crates/eval/src/eval/stdio.rs), the names of system calls in
+  [syscalls.rs](../crates/prototypes/src/prototypes/syscalls.rs), C++ streams and strings in
   [cxx.rs](../crates/eval/src/eval/cxx.rs), and the Windows process in
   [emulation/windows/](../crates/eval/src/eval/emulation/windows/).
 - [crates/eval/src/eval/symbolic.rs](../crates/eval/src/eval/symbolic.rs) evaluates the IR

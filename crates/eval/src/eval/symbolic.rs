@@ -334,9 +334,7 @@ impl State {
             self.registers
                 .insert(register, Term::constant(memory.tls_base));
         }
-        let stack = super::stack_top(image.isa)
-            - vlk_types::types::Convention::of(image.isa, image.format, image.go).pushed_by_call()
-                as u64;
+        let stack = super::entry_stack(image.isa);
         self.registers.insert(
             vlk_arch::arch::stack_pointer(image.isa),
             Term::constant(stack),
@@ -613,6 +611,21 @@ impl State {
         address: u64,
         size: usize,
     ) -> Result<Vec<Term>> {
+        let bytes = self.stored_bytes(binary, address, size)?;
+        for byte in &bytes {
+            self.require_defined(byte, 8)?;
+        }
+        Ok(bytes)
+    }
+
+    /// The bytes at `address`, among them those that hold what a register
+    /// without a value held.
+    fn stored_bytes(
+        &self,
+        binary: &dyn crate::emulation::Executable,
+        address: u64,
+        size: usize,
+    ) -> Result<Vec<Term>> {
         self.check_binary(binary)?;
         let memory = self.mapped_memory(binary.image());
         if !memory.check(address, size as u64, /* write */ false) {
@@ -818,13 +831,12 @@ impl State {
         if width == 0 || width > 8 {
             return Err(invalid("invalid memory width"));
         }
-        self.require_defined(term, u32::from(width) * 8)?;
         let memory = self.mapped_memory(image);
         if !memory.check(address, u64::from(width), /* write */ true) {
             return Err(memory_failure(&memory));
         }
         for byte in 0..width {
-            let value = match term.concrete {
+            let mut value = match term.concrete {
                 Some(value) => Term::constant((value >> (u32::from(byte) * 8)) & 255),
                 None => self.bind(smt::low(
                     &format!(
@@ -835,6 +847,7 @@ impl State {
                     8,
                 ))?,
             };
+            value.defined = term.defined >> (u32::from(byte) * 8) | !255;
             Rc::make_mut(&mut self.memory).insert(address + u64::from(byte), value);
         }
         Ok(())
@@ -876,9 +889,11 @@ impl State {
                     }
                     Err(error) => return Err(error),
                 };
-                let bytes = self.read_memory(binary, address, usize::from(*width))?;
+                let bytes = self.stored_bytes(binary, address, usize::from(*width))?;
+                let bits = u32::from(*width) * 8;
                 let mut text = smt::constant(0);
                 let mut concrete = Some(0u64);
+                let mut defined = 0;
                 for (index, byte) in bytes.iter().enumerate() {
                     text = format!(
                         "(bvor {text} (bvshl {} {}))",
@@ -888,16 +903,21 @@ impl State {
                     concrete = concrete
                         .zip(byte.concrete)
                         .map(|(sum, byte)| sum | (byte << (index * 8)));
+                    defined |= (byte.defined & 255) << (index * 8);
                 }
                 if *signed {
-                    text = smt::signed(&text, u32::from(*width) * 8);
-                    concrete = concrete
-                        .map(|value| semantics::sign_extend(value, u32::from(*width) * 8) as u64);
+                    text = smt::signed(&text, bits);
+                    concrete = concrete.map(|value| semantics::sign_extend(value, bits) as u64);
+                    defined = semantics::sign_extend(defined, bits) as u64;
+                } else {
+                    defined |= !semantics::mask(bits);
                 }
-                return Ok(match concrete {
+                let mut value = match concrete {
                     Some(value) => Term::constant(value),
                     None => self.bind(text)?,
-                });
+                };
+                value.defined = defined;
+                return Ok(value);
             }
             Expr::Select {
                 cond,
@@ -967,6 +987,7 @@ impl State {
                 seed: 0,
                 registers: rustc_hash::FxHashMap::default(),
                 memory: rustc_hash::FxHashMap::default(),
+                undefined: rustc_hash::FxHashSet::default(),
                 calls: Vec::new(),
                 blocks: &[],
                 block_indices_by_address: rustc_hash::FxHashMap::default(),
@@ -1000,10 +1021,13 @@ impl State {
                             ..
                         }
                         | vlk_ir::ir::Operation::SumLanes(8 | 16 | 32 | 64)
-                        | vlk_ir::ir::Operation::Lanes(
-                            vlk_ir::ir::LaneOp::Add | vlk_ir::ir::LaneOp::ShiftRight,
-                            8 | 16 | 32 | 64
-                        )
+                        | vlk_ir::ir::Operation::SumLanesLong {
+                            bits: 8 | 16 | 32,
+                            ..
+                        }
+                        | vlk_ir::ir::Operation::SignBits(8 | 16 | 32)
+                        | vlk_ir::ir::Operation::LaneMask(8 | 16 | 32 | 64)
+                        | vlk_ir::ir::Operation::Lanes(_, 8 | 16 | 32 | 64)
                 ))
         {
             return Err(invalid(format!("unsupported symbolic operation: {op:?}")).into());
@@ -1754,13 +1778,7 @@ impl State {
             .map(String::as_str)
             .or_else(|| library.method(target))
             .or_else(|| library.local_name(image, target))
-            .or_else(|| {
-                image
-                    .functions
-                    .get(&target)
-                    .filter(|function| function.is_import_stub())
-                    .and_then(|function| function.name.as_deref())
-            });
+            .or_else(|| library.stub(image, target));
         let identification = if name.is_none() && !until.contains(&target) {
             let identifications = binary.symbolic_identifications()?;
             identifications.get(&target)

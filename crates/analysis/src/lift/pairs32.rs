@@ -942,14 +942,9 @@ fn location_value(
             join(Expr::reg(register, 32), stack_word(image.isa, offset))
         }
         Location::Float(first) => float_argument(first, pair),
-        Location::Whole(register) if pair => Expr::reg(register, 64),
-        Location::Whole(register) if convention == Convention::PowerPc => Expr::apply(
-            vlk_ir::ir::Operation::FloatConvert {
-                from: Precision::Double,
-                to: Precision::Single,
-            },
-            vec![Expr::reg(register, 64)],
-        ),
+        Location::Whole(register) if pair || convention == Convention::PowerPc => {
+            Expr::reg(register, 64)
+        }
         Location::Whole(register) => super::arm32::low(Expr::reg(register, 64)),
         Location::Stack(offset) => {
             let offset = kind.stack_offset(image.isa, convention, offset)?;

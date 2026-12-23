@@ -1012,8 +1012,12 @@ fn incomplete_branch_search_does_not_claim_unsat() {
     let binary = binary("x86_64", 0);
     let options: Options =
         serde_json::from_value(json!({"arguments":[0],"pathLimit":1})).expect("bounded options");
+    // Its only branch goes one way, so one path is the whole search.
     let report =
-        symbolic::branch_feasibility(&binary, "even_predicate", &options).expect("bounded proof");
+        symbolic::branch_feasibility(&binary, "even_predicate", &options).expect("whole proof");
+    assert!(report.complete, "{report:?}");
+    let report =
+        symbolic::branch_feasibility(&binary, "even_then_equal", &options).expect("bounded proof");
     assert!(!report.complete, "{report:?}");
     assert!(!report.branches.is_empty());
     assert!(report.branches.iter().all(|b| {
@@ -1499,6 +1503,87 @@ fn symbolic_narrow_pack_and_leading_zeros_match_scalar_values() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn symbolic_lanes_match_concrete_values() {
+    use vlk::ir::LaneOp::*;
+    use vlk::ir::{Expr, Operation, semantics};
+
+    if !solver_available() {
+        return;
+    }
+    let binary = binary("x86_64", 0);
+    let mut state = State::new(&binary, "password", &Options::default()).unwrap();
+    let a = state.symbolic().unwrap();
+    let b = state.symbolic().unwrap();
+    state.write_register(0, a.clone()).unwrap();
+    state.write_register(1, b.clone()).unwrap();
+    let mut operations = Vec::new();
+    for bits in [8, 16, 32, 64] {
+        operations.push(Operation::LaneMask(bits));
+        for op in [
+            Add,
+            Sub,
+            Mul,
+            Equal,
+            GreaterSigned,
+            GreaterUnsigned,
+            GreaterEqualSigned,
+            GreaterEqualUnsigned,
+            MinSigned,
+            MinUnsigned,
+            MaxSigned,
+            MaxUnsigned,
+            ShiftLeft,
+            ShiftRight,
+            ShiftRightSigned,
+            ShiftVariableUnsigned,
+            ShiftVariableSigned,
+            AddSaturatingSigned,
+            AddSaturatingUnsigned,
+            SubSaturatingSigned,
+            SubSaturatingUnsigned,
+            Average,
+            MulHighSigned,
+            MulHighUnsigned,
+            PopCount,
+            CountLeadingZeros,
+        ] {
+            operations.push(Operation::Lanes(op, bits));
+        }
+    }
+    for bits in [8, 16, 32] {
+        operations.push(Operation::SignBits(bits));
+        for signed in [false, true] {
+            operations.push(Operation::SumLanesLong { bits, signed });
+        }
+    }
+    for (first, second) in [
+        (0x8000_7fff_0080_ff7f, 0x7fff_8000_0080_017f),
+        (0x0123_4567_89ab_cdef, 5),
+        (u64::MAX, 0xfff8_0001_00ff_80f9),
+    ] {
+        let mut sample = state.clone();
+        for (term, value) in [(&a, first), (&b, second)] {
+            sample
+                .constrain(Cond::Eq, term, &Term::constant(value), 64)
+                .unwrap();
+        }
+        for &op in &operations {
+            let count = op.arity().expect("a fixed count");
+            let mut args = vec![Expr::reg(0, 64), Expr::reg(1, 64)];
+            args.truncate(count);
+            let term = sample
+                .expression(&binary, &Expr::Apply { op, args })
+                .unwrap();
+            assert_eq!(
+                sample.evaluate(&term, 2).unwrap(),
+                [semantics::apply(op, &[first, second][..count])],
+                "{op:?} {first:x} {second:x}"
+            );
         }
     }
 }

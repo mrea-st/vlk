@@ -388,3 +388,94 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
         }
     }
 }
+
+/// The slot of a parameter narrower than it is a variable of its own, which starts
+/// as the caller extended the parameter to the slot.
+#[test]
+fn a_slot_written_whole_starts_with_its_narrow_parameter() {
+    let char = CType::Named("char".to_owned());
+    for (isa, convention, big_endian, ty, declaration) in [
+        (
+            Isa::Mips32,
+            Convention::O32,
+            false,
+            CType::int(1, false),
+            "uint32_t arg_10 = last;",
+        ),
+        (
+            Isa::Mips32,
+            Convention::O32,
+            true,
+            CType::int(1, false),
+            "uint32_t arg_10 = last;",
+        ),
+        (
+            Isa::Mips32,
+            Convention::O32,
+            true,
+            char,
+            "uint32_t arg_10 = (int8_t)last;",
+        ),
+        (
+            Isa::Mips64,
+            Convention::N64,
+            true,
+            CType::U32,
+            "uint64_t arg_10 = (int32_t)last;",
+        ),
+        (
+            Isa::X86_64,
+            Convention::SysV,
+            false,
+            CType::U32,
+            "uint64_t arg_10 = last;",
+        ),
+    ] {
+        let word = convention.stack_slot_bytes();
+        let width = word as u8;
+        let bytes = i64::from(ty.integer().unwrap().0 / 8);
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+        let load = |offset, width| Expr::Load {
+            addr: Box::new(at(offset)),
+            width,
+            signed: false,
+        };
+        let within = if big_endian { 16 + word - bytes } else { 16 };
+        let place = |store: bool| {
+            let mut stmts = vec![Stmt::ret(load(within, bytes as u8))];
+            if store {
+                let next = Expr::bin(BinOp::Add, load(16, width), Expr::Const(1));
+                stmts.insert(0, Stmt::store(at(16), next, width));
+            }
+            let mut ir = FunctionIr::single_block(isa, stmts);
+            ir.convention = convention;
+            ir.big_endian = big_endian;
+            ir.stack_params.push(StackParam {
+                offset: within,
+                size: if big_endian { bytes } else { word } as u64,
+                name: "last".to_owned(),
+                ty: ty.clone(),
+                position: 0,
+            });
+            stack_locals(&ir, &[Some(0)], &Default::default(), &Default::default())
+        };
+        let locals = place(true);
+        assert_eq!(locals.argument_slots.len(), 1);
+        assert_eq!(locals.argument_slots[0].declaration, declaration);
+        assert!(locals.caller_argument.is_none());
+        let read = locals.places.get((sp, within)).unwrap();
+        assert!(
+            read.address
+                .as_ref()
+                .unwrap()
+                .starts_with("(uint8_t *)&arg_10")
+        );
+        assert!(read.parts.is_empty());
+        if big_endian {
+            let whole = locals.places.get((sp, 16)).unwrap();
+            assert_eq!(whole.variable.as_ref().unwrap().name, "arg_10");
+        }
+        assert!(place(false).argument_slots.is_empty());
+    }
+}

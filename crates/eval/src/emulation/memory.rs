@@ -104,7 +104,12 @@ impl<'a> Memory<'a> {
         allow_protected_writes: bool,
         write_limit: Option<usize>,
     ) -> Result<Self, String> {
-        let layout = Self::layout(image, base)?;
+        let lowest = if allow_protected_writes {
+            Self::above_image(image)
+        } else {
+            DEFAULT_HEAP_BASE
+        };
+        let layout = Self::place(image, base, lowest)?;
         let mut memory = Self::at(image, layout);
         memory.allow_protected_writes = allow_protected_writes;
         memory.write_limit = write_limit;
@@ -112,6 +117,25 @@ impl<'a> Memory<'a> {
     }
 
     pub(crate) fn layout(image: &Image, base: Option<u64>) -> Result<Layout, String> {
+        Self::place(image, base, DEFAULT_HEAP_BASE)
+    }
+
+    /// Where the heap of a program that unpacks itself may begin: code
+    /// unpacked there can become a section of a PE file only above the image,
+    /// as sections have unsigned offsets from its base.
+    fn above_image(image: &Image) -> u64 {
+        if image.format != vlk_base::target::Format::Pe {
+            return DEFAULT_HEAP_BASE;
+        }
+        let end = Self::mappings(image)
+            .iter()
+            .map(|section| section.vaddr.saturating_add(section.size))
+            .max()
+            .unwrap_or(0);
+        DEFAULT_HEAP_BASE.max(end.saturating_add(0xffff) & !0xffff)
+    }
+
+    fn place(image: &Image, base: Option<u64>, lowest: u64) -> Result<Layout, String> {
         let tls_size = if image.format == vlk_base::target::Format::Pe
             && matches!(
                 image.isa,
@@ -140,17 +164,7 @@ impl<'a> Memory<'a> {
             ranges.push((section.vaddr, end));
         }
         ranges.sort_unstable();
-        let mut heap_base = DEFAULT_HEAP_BASE;
-        if image.format == vlk_base::target::Format::Pe {
-            // Code unpacked to the heap can become a section only above the
-            // image: sections have unsigned offsets from its base.
-            let image_end = Self::mappings(image)
-                .iter()
-                .map(|section| section.vaddr.saturating_add(section.size))
-                .max()
-                .unwrap_or(0);
-            heap_base = heap_base.max(image_end.saturating_add(0xffff) & !0xffff);
-        }
+        let mut heap_base = lowest;
         let limit = if vlk_arch::arch::pointer_bytes(image.isa) == 4 {
             1u64 << 32
         } else {
@@ -414,6 +428,11 @@ impl<'a> Memory<'a> {
         let mut at = address;
         while at < end {
             let page = at & !(PAGE_SIZE - 1);
+            let end = if self.protections.is_empty() {
+                end
+            } else {
+                end.min(page.saturating_add(PAGE_SIZE))
+            };
             if let Some(access) = self.protections.get(&page) {
                 if !access.permits(write) {
                     self.protected(at, write);
@@ -430,7 +449,7 @@ impl<'a> Memory<'a> {
                     ));
                     return false;
                 }
-                at = end.min(page.saturating_add(PAGE_SIZE));
+                at = end;
                 continue;
             }
             if let Some(region) = self

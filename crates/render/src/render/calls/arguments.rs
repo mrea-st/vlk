@@ -125,9 +125,19 @@ pub(super) fn arguments<'a>(
                     },
                 }
             };
+            let number = match (numbers[position], &kind) {
+                // The registers of a definition are declared as they hold its floats.
+                (None, Kind::Declared(ty, known)) if !known.recovered && direct.is_none() => {
+                    ty.precision().map(|precision| match value {
+                        Expr::Load { width: 4, .. } => precision,
+                        _ => precision.held(ctx.isa, ctx.ir.float_abi),
+                    })
+                }
+                (number, _) => number,
+            };
             Argument {
                 value: Some(value),
-                number: numbers[position],
+                number,
                 kind,
                 untyped: false,
                 note: None,
@@ -163,17 +173,15 @@ fn numbers(call: &Stmt, values: &[Expr], ctx: &Ctx<'_>) -> Vec<Option<Precision>
         .and_then(|callee| ctx.ir.callee(callee)?.float_bits.as_ref())
     {
         for (number, precision) in numbers.iter_mut().zip(&floats.arguments) {
-            *number = precision.or(*number);
+            *number = precision
+                .map(|precision| precision.held(ctx.isa, ctx.ir.float_abi))
+                .or(*number);
         }
     }
     // So do the parameters handed on in float registers, and the doubles a
     // variadic function takes.
-    let calls = [&ctx.ir.undecided_calls, &ctx.ir.double_arguments];
-    for position in calls
-        .iter()
-        .filter_map(|calls| calls.get(at.as_ref()?))
-        .flatten()
-    {
+    let doubles = at.as_ref().and_then(|at| ctx.ir.double_arguments.get(at));
+    for position in doubles.into_iter().flatten() {
         if let Some(number) = numbers.get_mut(*position) {
             *number = Some(Precision::Double);
         }
@@ -249,8 +257,10 @@ impl Argument<'_> {
                 let ty = CType::pointer_to(CType::Named("const void".to_owned()));
                 conformed(value, print_address(value, ctx), Some(&ty), ctx)
             }
-            Kind::Declared(ty, known) => match self.number {
-                Some(precision) if keeps_own_text(value, ty, *known, ctx) => {
+            Kind::Declared(ty, known) => match self.number.or_else(|| ty.precision()) {
+                Some(precision)
+                    if ty.precision().is_some() || keeps_own_text(value, ty, *known, ctx) =>
+                {
                     float(value, precision, ctx)
                 }
                 _ => declared_argument(value, ty, *known, ctx),
@@ -339,11 +349,6 @@ pub(super) fn declared_argument(
     {
         return printed;
     }
-    if known.recovered
-        && let Some(precision) = ty.precision()
-    {
-        return float(value, precision, ctx);
-    }
     if keeps_own_text(value, ty, known, ctx) {
         let word = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
         // A parameter of two words reads the bits above the first.
@@ -401,7 +406,7 @@ pub(super) fn declared_argument(
 /// standard prototype gives the parameter.
 fn prototype_argument(value: &Expr, ty: &CType, retyped: bool, ctx: &Ctx<'_>) -> Printed {
     if let Some(precision) = ty.precision() {
-        return float(value, precision, ctx);
+        return float(value, precision.held(ctx.isa, ctx.ir.float_abi), ctx);
     }
     if let Some(printed) = truth_value(value, ty, ctx) {
         return printed;

@@ -698,7 +698,7 @@ struct State {
 
 impl State {
     fn put(&mut self, target: &Target, location: AbiLocation, bytes: &[u8]) {
-        let base = eval::stack_top(isa(target));
+        let base = eval::entry_stack(isa(target));
         match location {
             AbiLocation::Register(register) => {
                 self.registers.insert(register, number(target, bytes));

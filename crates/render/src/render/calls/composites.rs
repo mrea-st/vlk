@@ -94,7 +94,11 @@ pub(super) fn arguments<'a>(
             continue;
         };
         if !value.aggregate && value.size <= 8 {
-            printed.push(scalar(values.next()?, ty));
+            printed.push(if in_float_register(pieces) {
+                scalar(values.next()?, &ty.held(ctx.isa, ctx.ir.float_abi))
+            } else {
+                scalar(values.next()?, ty)
+            });
             continue;
         }
         let words: Vec<&Expr> = (0..pieces.len())
@@ -103,6 +107,11 @@ pub(super) fn arguments<'a>(
         printed.push(aggregate(ty, value, pieces, &words, abi.convention, ctx));
     }
     values.next().is_none().then_some((address, printed))
+}
+
+fn in_float_register(pieces: &[AbiPiece]) -> bool {
+    matches!(pieces, [piece] if piece.class == Some(RegisterClass::Simd)
+        && matches!(piece.location, AbiLocation::Register(_)))
 }
 
 /// Whether a call passes the address of the result memory last: in a
@@ -153,6 +162,11 @@ fn aggregate(
                 if offset != 0 || leaf.width != piece.bytes {
                     return false;
                 }
+                let precision = if in_float_register(std::slice::from_ref(piece)) {
+                    precision.held(ctx.isa, ctx.ir.float_abi)
+                } else {
+                    precision
+                };
                 crate::render::expr::float_operand(value, precision, ctx, 0, false)
             } else {
                 let Some((bits, signed)) = leaf.ty.integer() else {
@@ -336,16 +350,10 @@ pub(super) fn returned(
         .collect();
     if let Some(named) = named {
         let member = |output: &CallOutput, leaf: &Leaf, value: &str| {
-            // A PowerPC register holds a float as a double.
-            let double = CType::Named("double".to_owned());
-            let ty = if ctx.isa.powerpc() && leaf.ty.precision().is_some() {
-                &double
-            } else {
-                &leaf.ty
-            };
+            let ty = leaf.ty.held(ctx.isa, ctx.ir.float_abi);
             assign(
                 output,
-                outputs::declared(format!("{value}.{}", leaf.path), ty),
+                outputs::declared(format!("{value}.{}", leaf.path), &ty),
             )
         };
         if let [(output, leaf)] = named.as_slice() {

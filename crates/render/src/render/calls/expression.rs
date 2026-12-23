@@ -142,11 +142,9 @@ pub(super) fn callee_address(call: &Stmt, ctx: &Ctx<'_>) -> Option<u64> {
 
 pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let text = typed_expression(call, ctx);
-    let text = if let Stmt {
-        at: Some(at),
-        kind: StmtKind::Call(_),
-    } = call
-        && ctx.ir.undecided_calls.contains_key(at)
+    let text = if let StmtKind::Call(Call {
+        undecided: true, ..
+    }) = &call.kind
         && !text.contains(UNKNOWN_ARGUMENTS)
     {
         format!("{UNKNOWN_ARGUMENTS} {text}")

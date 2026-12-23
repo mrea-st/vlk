@@ -1,7 +1,7 @@
 use super::*;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{FunctionIr, Stmt, StmtKind};
-use vlk_types::types::{CType, Definition, Member, Param, Structure};
+use vlk_types::types::{CType, Convention, Definition, Member, Param, Structure};
 
 fn address(offset: u64) -> Expr {
     if offset == 0 {
@@ -135,6 +135,33 @@ fn declared_member(stmts: Vec<Stmt>, ty: CType, width: u64, declaration: &str) -
         compatible_with: Vec::new(),
     }];
     ir
+}
+
+#[test]
+fn a_structure_as_wide_as_its_one_member_is_read_by_the_member() {
+    let element = Expr::Load {
+        addr: Box::new(Expr::bin(
+            BinOp::Add,
+            Expr::reg(7, 64),
+            Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(4)),
+        )),
+        width: 4,
+        signed: false,
+    };
+    for (value, expected) in [(load(0, 4), "p->value"), (element, "p[i].value")] {
+        let mut ir = declared_member(vec![ret(value)], CType::U32, 4, "uint32_t value;");
+        ir.params.push(Param {
+            index: 6,
+            name: "i".to_owned(),
+            ty: CType::int(8, false),
+        });
+        let definition = &mut ir.definitions[0];
+        definition.size = 4;
+        definition.alignment = Some(4);
+        definition.compatible_with = vec![Convention::SysV];
+        let text = rendered(&ir);
+        assert!(text.contains(expected), "{expected:?} in {text}");
+    }
 }
 
 #[test]

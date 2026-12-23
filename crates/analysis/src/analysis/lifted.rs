@@ -262,11 +262,6 @@ fn settle_register_return(
         Some(X87Result::Float(precision)) => Some(precision),
         Some(X87Result::Extended) | None => None,
     };
-    // A PowerPC float register holds a float result as a double.
-    let float = match float {
-        Some(_) if image.isa.powerpc() => Some(Precision::Double),
-        float => float,
-    };
     // Without debug info, a function whose callers all ignore the return register returns
     // nothing; a linkage stub returns what its library function does. A Go function
     // returns as many values as its callers read.
@@ -798,7 +793,6 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         big_endian: image.byte_order() == Some(object::Endianness::Big),
         float_abi,
         pointer_calls: Default::default(),
-        undecided_calls: Default::default(),
         double_arguments: Default::default(),
         value_types: std::collections::BTreeMap::new(),
         variable_registers: std::collections::BTreeMap::new(),
@@ -825,7 +819,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
             .as_deref()
             .and_then(vlk_prototypes::prototypes::runtime)
     {
-        ir.ret_type = prototype.ret.clone();
+        ir.ret_type = prototype.ret.held(ir.isa, ir.float_abi);
     }
     split_at_unwinding_calls(&mut ir);
     Ok(Lifted {

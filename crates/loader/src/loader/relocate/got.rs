@@ -1,6 +1,8 @@
 //! The global offset table a linker builds for what an object reaches through one:
 //! an entry for each symbol, holding the symbol's place.
 
+use std::collections::BTreeMap;
+
 use object::elf;
 use object::read::File as ObjFile;
 use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget};
@@ -16,6 +18,10 @@ pub(in crate::loader) struct Got {
     /// The entries of symbols other modules define, which their loader fills
     /// as it does an executable's.
     pub imports: Vec<(u64, String)>,
+    /// The entries of the other symbols the object does not define, which have
+    /// a place of their own: what the code does with one tells whether it is
+    /// a function.
+    pub outside: BTreeMap<u64, String>,
 }
 
 /// How a relocation uses the table: the entry of its symbol from the place,
@@ -160,6 +166,7 @@ pub(in crate::loader) fn build(
         slots: FxHashMap::default(),
         bytes: Vec::new(),
         imports: Vec::new(),
+        outside: BTreeMap::new(),
     };
     if !any {
         return got;
@@ -174,6 +181,9 @@ pub(in crate::loader) fn build(
         let place = if !symbol.is_undefined() {
             symbol_address(file, &symbol, bases)
         } else if let Some(place) = externals.places.get(&index) {
+            if let Ok(name) = symbol.name() {
+                got.outside.insert(entry, name.to_owned());
+            }
             *place
         } else {
             let Ok(name) = symbol.name() else {

@@ -378,7 +378,12 @@ fn build<M: Machine>(
         // What a pointer's type says of a call is not known here.
         let named = |target: Option<u64>| Some(usize::from(summaries(target?).further_from));
         let own = super::convention_of(program, start);
-        calls::guess_stack_arguments(image.isa, own, named, &mut blocks);
+        let size = image
+            .functions
+            .get(&start)
+            .and_then(|function| function.size);
+        let pads = image.landing_pads_of(start..start.saturating_add(size.unwrap_or(0)));
+        crate::analysis::call_arguments::place_stacked(image.isa, own, &pads, named, &mut blocks);
     }
     drop_unread_compare_operands(&mut blocks);
     Ok((blocks, exits, pulled))

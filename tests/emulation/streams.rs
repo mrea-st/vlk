@@ -259,7 +259,7 @@ fn descriptor_limits_and_symbolic_inputs() {
             );
             assert_eq!(pending["reason"], "return", "{pending}");
             assert_eq!(pending["files"]["input"], json!([65]), "{pending}");
-            let large_file = if matches!(architecture, "arm32" | "thumb32") {
+            let large_file = if matches!(architecture, "arm32" | "thumb32" | "aarch64") {
                 0x20000
             } else {
                 0x8000

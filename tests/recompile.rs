@@ -3420,7 +3420,11 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             9 => ir.members[1].offset = 3,
             10 => ir.members[1].width = 1,
             11 => ir.definitions.push(ir.definitions[0].clone()),
-            12 => ir.definitions[0].members[1] = "int16_t kind : 8;".into(),
+            // A bit-field, which the loader declares as bytes without a name.
+            12 => {
+                ir.definitions[0].members[1] = "uint8_t gap_0x4[0x2];".into();
+                ir.definitions[0].fields.pop();
+            }
             13 => {
                 ir.definitions[0].name = "union choice".into();
                 ir.params[0].ty = CType::pointer_to(CType::Named("union choice".into()));
@@ -6435,6 +6439,12 @@ fn aggregate_field_projection_rejects_unverified_objects() {
             _ => unreachable!(),
         }
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
+        if case == 6 {
+            // Both words go to one place, which then holds the second.
+            assert!(code.contains("= b_x + "), "{code}");
+            assert_eq!(code.matches("a_x").count(), 1, "{code}");
+            continue;
+        }
         assert!(!code.contains("uint32_t a_x = a.x;"), "case {case}: {code}");
     }
 }

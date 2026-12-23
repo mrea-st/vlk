@@ -1,6 +1,6 @@
 use super::{Capture, Plan};
 use vlk_ir::ir::FunctionIr;
-use vlk_types::types::CType;
+use vlk_types::types::{AbiPiece, CType};
 
 pub(super) fn captures(ir: &FunctionIr, plan: &mut Plan) {
     for capture in &mut plan.captures {
@@ -35,11 +35,7 @@ pub(super) fn captures(ir: &FunctionIr, plan: &mut Plan) {
     }
 }
 
-fn integer_members(
-    ir: &FunctionIr,
-    ty: &str,
-    piece: &vlk_types::types::AbiPiece,
-) -> Vec<vlk_types::types::Member> {
+fn integer_members(ir: &FunctionIr, ty: &str, piece: &AbiPiece) -> Vec<vlk_types::types::Member> {
     if piece.bytes > 8 {
         return Vec::new();
     }
@@ -103,8 +99,20 @@ fn integer_members(
     }
 }
 
+/// The bytes of each member from the start of `piece`, and its width.
+fn places(members: &[vlk_types::types::Member], piece: &AbiPiece) -> Vec<(u64, u8)> {
+    members
+        .iter()
+        .map(|member| {
+            let offset = member.offset as u64 - piece.object_offset;
+            (offset, member.width as u8)
+        })
+        .collect()
+}
+
 /// Reads each member of a word through a variable of its own where the body reads the
-/// word a member at a time, or copies it to the frame.
+/// word a member at a time, or copies it to the frame, and each member of a returned word
+/// from its own place in the frame.
 pub(super) fn split(ir: &mut FunctionIr, plan: &mut Plan) {
     let word = if plan.words { 4 } else { 8 };
     let mut captures = Vec::new();
@@ -113,13 +121,7 @@ pub(super) fn split(ir: &mut FunctionIr, plan: &mut Plan) {
         let members = &capture.parts;
         let variables = (members.len() > 1 && capture.piece.bytes <= word)
             .then(|| {
-                let places = members
-                    .iter()
-                    .map(|member| {
-                        let offset = member.offset as u64 - capture.piece.object_offset;
-                        (offset, member.width as u8)
-                    })
-                    .collect::<Vec<_>>();
+                let places = places(members, &capture.piece);
                 crate::passes::word_members::split(ir, capture.register, word as u8, &places)
             })
             .flatten();
@@ -143,6 +145,15 @@ pub(super) fn split(ir: &mut FunctionIr, plan: &mut Plan) {
         }
     }
     plan.captures = captures;
+    if let Some(result) = &plan.result {
+        for (number, (piece, members)) in result.pieces.iter().zip(&result.parts).enumerate() {
+            if members.len() > 1 && piece.bytes == word {
+                let places = places(members, piece);
+                split |=
+                    crate::passes::word_members::split_returned(ir, number, word as u8, &places);
+            }
+        }
+    }
     if split {
         crate::passes::memory::forward_stored_values(ir);
         crate::passes::frame::drop_dead_frame_stores(ir);

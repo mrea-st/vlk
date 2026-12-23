@@ -5,7 +5,7 @@
 use rustc_hash::FxHashSet;
 
 use super::{
-    Layout, List, add, address, below_frame, drop_unused_addresses, fresh_register, passed,
+    List, Variadic, add, address, below_frame, drop_unused_addresses, fresh_register, passed,
     read_registers_from_saves, references_ranges, save_areas, slot, start,
 };
 use vlk_ir::ir::{Call, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
@@ -39,8 +39,8 @@ fn count_from(expr: &mut Expr, list: u16, first: i64, sp: u16) -> Option<usize> 
     }
 }
 
-pub(super) fn recover(ir: &FunctionIr, layout: Layout) -> Option<FunctionIr> {
-    if layout.has_register_area() || matches!(layout, Layout::Aapcs64) {
+pub(super) fn recover(ir: &FunctionIr, layout: Variadic) -> Option<FunctionIr> {
+    if layout.has_register_area() {
         return None;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
@@ -63,7 +63,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout) -> Option<FunctionIr> {
         found = saved;
     }
     let saves = crate::analysis::variadic::register_saves(&found);
-    if saves.is_none() && !matches!(layout, Layout::Stack { .. }) {
+    if saves.is_none() && layout.saves.is_some() {
         return None;
     }
     let list = List {
@@ -116,7 +116,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Layout) -> Option<FunctionIr> {
     }
     let taken = Expr::Load {
         addr: Box::new(address(sp, list.base)),
-        width: layout.descriptor().pointer,
+        width: layout.list.descriptor().pointer,
         signed: false,
     };
     found.blocks[block].stmts.insert(

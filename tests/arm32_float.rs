@@ -5,16 +5,11 @@
 //! pseudocode written out here: through the interpreter and through the
 //! printed C compiled and run on the host.
 
-use crate::common;
+use crate::support::arm_instructions::{self, ByteOrder, Case};
 
-use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
-use std::fmt::Write as _;
-use std::process::Command;
 
 use vlk::eval;
-use vlk::ir::StmtKind;
-use vlk::service::Binary;
 
 const DEFAULT_NAN: u32 = 0x7fc0_0000;
 
@@ -421,161 +416,143 @@ fn saturating_narrow(
     )
 }
 
-struct Case {
-    code: &'static str,
-    arity: usize,
-    expected: fn(&[u32]) -> u32,
-}
-
 const CASES: &[Case] = &[
-    Case {
-        code: "vdup.32 d0, r0\nvdup.32 d1, r1\nvdup.32 d2, r2\nvfma.f32 d2, d0, d1\nvmov r0, s4",
-        arity: 3,
-        expected: |x| fused(x[2], x[0], x[1]),
-    },
-    Case {
-        code: "vdup.32 q0, r0\nvdup.32 q1, r1\nvdup.32 q2, r2\nvfms.f32 q2, q0, q1\nvmov r0, s11",
-        arity: 3,
-        expected: |x| fused(x[2], x[0] ^ 0x8000_0000, x[1]),
-    },
-    Case {
-        code: "vdup.32 d0, r0\nvdup.32 d1, r1\nvrecps.f32 d2, d0, d1\nvmov r0, s5",
-        arity: 2,
-        expected: |x| step(x[0], x[1], false),
-    },
-    Case {
-        code: "vdup.32 q0, r0\nvdup.32 q1, r1\nvrsqrts.f32 q2, q0, q1\nvmov r0, s10",
-        arity: 2,
-        expected: |x| step(x[0], x[1], true),
-    },
-    Case {
-        code: "vdup.32 d0, r0\nvrecpe.f32 d1, d0\nvmov r0, s3",
-        arity: 1,
-        expected: |x| float_estimate(x[0], false),
-    },
-    Case {
-        code: "vdup.32 q0, r0\nvrsqrte.f32 q1, q0\nvmov r0, s7",
-        arity: 1,
-        expected: |x| float_estimate(x[0], true),
-    },
-    Case {
-        code: "vdup.32 d0, r0\nvrecpe.u32 d1, d0\nvmov r0, s2",
-        arity: 1,
-        expected: |x| integer_estimate(x[0], false),
-    },
-    Case {
-        code: "vdup.32 q0, r0\nvrsqrte.u32 q1, q0\nvmov r0, s5",
-        arity: 1,
-        expected: |x| integer_estimate(x[0], true),
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvcvt.f16.f32 d2, q0\nvmov r0, s4",
-        arity: 2,
-        expected: |x| single_to_half(x[0], true) | single_to_half(x[1], true) << 16,
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvcvt.f16.f32 d2, q0\nvmov r0, s5",
-        arity: 2,
-        expected: |x| single_to_half(x[1], true) | single_to_half(x[0], true) << 16,
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvcvt.f32.f16 q1, d0\nvmov r0, s5",
-        arity: 2,
-        expected: |x| half_to_single(x[0] >> 16, true),
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvcvt.f32.f16 q1, d0\nvmov r0, s6",
-        arity: 2,
-        expected: |x| half_to_single(x[1], true),
-    },
-    Case {
-        code: "vmov s0, r0\nvcvtb.f32.f16 s1, s0\nvmov r0, s1",
-        arity: 1,
-        expected: |x| half_to_single(x[0], false),
-    },
-    Case {
-        code: "vmov s0, r0\nvcvtt.f32.f16 s0, s0\nvmov r0, s0",
-        arity: 1,
-        expected: |x| half_to_single(x[0] >> 16, false),
-    },
-    Case {
-        code: "vmov s0, r0\nvmov s1, r1\nvcvtb.f16.f32 s1, s0\nvmov r0, s1",
-        arity: 2,
-        expected: |x| x[1] & 0xffff_0000 | single_to_half(x[0], false),
-    },
-    Case {
-        code: "vmov s0, r0\nvmov s1, r1\nvcvtt.f16.f32 s1, s0\nvmov r0, s1",
-        arity: 2,
-        expected: |x| x[1] & 0xffff | single_to_half(x[0], false) << 16,
-    },
-    Case {
-        code: "vmov s0, r0\nvcvtb.f64.f16 d1, s0\nvmov r0, r1, d1\neor r0, r0, r1",
-        arity: 1,
-        expected: |x| folded(half_to_double(x[0])),
-    },
-    Case {
-        code: "vmov s0, r0\nvcvtt.f64.f16 d1, s0\nvmov r0, r1, d1\neor r0, r0, r1",
-        arity: 1,
-        expected: |x| folded(half_to_double(x[0] >> 16)),
-    },
-    Case {
-        code: "vmov d1, r0, r1\nvmov s0, r2\nvcvtt.f16.f64 s0, d1\nvmov r0, s0",
-        arity: 3,
-        expected: |x| x[2] & 0xffff | double_to_half(u64::from(x[1]) << 32 | u64::from(x[0])) << 16,
-    },
-    Case {
-        code: "vmov d1, r0, r1\nvmov s0, r2\nvcvtb.f16.f64 s0, d1\nvmov r0, s0",
-        arity: 3,
-        expected: |x| x[2] & 0xffff_0000 | double_to_half(u64::from(x[1]) << 32 | u64::from(x[0])),
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvqshl.s8 d1, d0, #3\nvmov r0, r1, d1\neor r0, r0, r1",
-        arity: 2,
-        expected: |x| folded(saturating_left(word_pair(x, 0), 8, 3, Lanes::Signed).0),
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvqshlu.s16 q1, q0, #5\nvmov r0, r1, d3\neor r0, r0, r1",
-        arity: 2,
-        expected: |x| {
+    Case::new(
+        "vdup.32 d0, r0\nvdup.32 d1, r1\nvdup.32 d2, r2\nvfma.f32 d2, d0, d1\nvmov r0, s4",
+        3,
+        |x| fused(x[2], x[0], x[1]),
+    ),
+    Case::new(
+        "vdup.32 q0, r0\nvdup.32 q1, r1\nvdup.32 q2, r2\nvfms.f32 q2, q0, q1\nvmov r0, s11",
+        3,
+        |x| fused(x[2], x[0] ^ 0x8000_0000, x[1]),
+    ),
+    Case::new(
+        "vdup.32 d0, r0\nvdup.32 d1, r1\nvrecps.f32 d2, d0, d1\nvmov r0, s5",
+        2,
+        |x| step(x[0], x[1], false),
+    ),
+    Case::new(
+        "vdup.32 q0, r0\nvdup.32 q1, r1\nvrsqrts.f32 q2, q0, q1\nvmov r0, s10",
+        2,
+        |x| step(x[0], x[1], true),
+    ),
+    Case::new("vdup.32 d0, r0\nvrecpe.f32 d1, d0\nvmov r0, s3", 1, |x| {
+        float_estimate(x[0], false)
+    }),
+    Case::new("vdup.32 q0, r0\nvrsqrte.f32 q1, q0\nvmov r0, s7", 1, |x| {
+        float_estimate(x[0], true)
+    }),
+    Case::new("vdup.32 d0, r0\nvrecpe.u32 d1, d0\nvmov r0, s2", 1, |x| {
+        integer_estimate(x[0], false)
+    }),
+    Case::new("vdup.32 q0, r0\nvrsqrte.u32 q1, q0\nvmov r0, s5", 1, |x| {
+        integer_estimate(x[0], true)
+    }),
+    Case::new(
+        "vmov d0, r0, r1\nvmov d1, r1, r0\nvcvt.f16.f32 d2, q0\nvmov r0, s4",
+        2,
+        |x| single_to_half(x[0], true) | single_to_half(x[1], true) << 16,
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvmov d1, r1, r0\nvcvt.f16.f32 d2, q0\nvmov r0, s5",
+        2,
+        |x| single_to_half(x[1], true) | single_to_half(x[0], true) << 16,
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvcvt.f32.f16 q1, d0\nvmov r0, s5",
+        2,
+        |x| half_to_single(x[0] >> 16, true),
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvcvt.f32.f16 q1, d0\nvmov r0, s6",
+        2,
+        |x| half_to_single(x[1], true),
+    ),
+    Case::new("vmov s0, r0\nvcvtb.f32.f16 s1, s0\nvmov r0, s1", 1, |x| {
+        half_to_single(x[0], false)
+    }),
+    Case::new("vmov s0, r0\nvcvtt.f32.f16 s0, s0\nvmov r0, s0", 1, |x| {
+        half_to_single(x[0] >> 16, false)
+    }),
+    Case::new(
+        "vmov s0, r0\nvmov s1, r1\nvcvtb.f16.f32 s1, s0\nvmov r0, s1",
+        2,
+        |x| x[1] & 0xffff_0000 | single_to_half(x[0], false),
+    ),
+    Case::new(
+        "vmov s0, r0\nvmov s1, r1\nvcvtt.f16.f32 s1, s0\nvmov r0, s1",
+        2,
+        |x| x[1] & 0xffff | single_to_half(x[0], false) << 16,
+    ),
+    Case::new(
+        "vmov s0, r0\nvcvtb.f64.f16 d1, s0\nvmov r0, r1, d1\neor r0, r0, r1",
+        1,
+        |x| folded(half_to_double(x[0])),
+    ),
+    Case::new(
+        "vmov s0, r0\nvcvtt.f64.f16 d1, s0\nvmov r0, r1, d1\neor r0, r0, r1",
+        1,
+        |x| folded(half_to_double(x[0] >> 16)),
+    ),
+    Case::new(
+        "vmov d1, r0, r1\nvmov s0, r2\nvcvtt.f16.f64 s0, d1\nvmov r0, s0",
+        3,
+        |x| x[2] & 0xffff | double_to_half(u64::from(x[1]) << 32 | u64::from(x[0])) << 16,
+    ),
+    Case::new(
+        "vmov d1, r0, r1\nvmov s0, r2\nvcvtb.f16.f64 s0, d1\nvmov r0, s0",
+        3,
+        |x| x[2] & 0xffff_0000 | double_to_half(u64::from(x[1]) << 32 | u64::from(x[0])),
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvqshl.s8 d1, d0, #3\nvmov r0, r1, d1\neor r0, r0, r1",
+        2,
+        |x| folded(saturating_left(word_pair(x, 0), 8, 3, Lanes::Signed).0),
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvmov d1, r1, r0\nvqshlu.s16 q1, q0, #5\nvmov r0, r1, d3\neor r0, r0, r1",
+        2,
+        |x| {
             let swapped = u64::from(x[0]) << 32 | u64::from(x[1]);
             folded(saturating_left(swapped, 16, 5, Lanes::SignedToUnsigned).0)
         },
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvqshl.u32 d1, d0, #31\nvmov r0, r1, d1\neor r0, r0, r1",
-        arity: 2,
-        expected: |x| folded(saturating_left(word_pair(x, 0), 32, 31, Lanes::Unsigned).0),
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvqshl.s64 d1, d0, #17\nvmov r0, r1, d1\neor r0, r0, r1",
-        arity: 2,
-        expected: |x| folded(saturating_left(word_pair(x, 0), 64, 17, Lanes::Signed).0),
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvqshlu.s64 d1, d0, #0\nvmov r0, r1, d1\neor r0, r0, r1",
-        arity: 2,
-        expected: |x| folded(saturating_left(word_pair(x, 0), 64, 0, Lanes::SignedToUnsigned).0),
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvqshrn.s16 d2, q0, #3\nvmov r0, r1, d2\neor r0, r0, r1",
-        arity: 2,
-        expected: |x| {
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvqshl.u32 d1, d0, #31\nvmov r0, r1, d1\neor r0, r0, r1",
+        2,
+        |x| folded(saturating_left(word_pair(x, 0), 32, 31, Lanes::Unsigned).0),
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvqshl.s64 d1, d0, #17\nvmov r0, r1, d1\neor r0, r0, r1",
+        2,
+        |x| folded(saturating_left(word_pair(x, 0), 64, 17, Lanes::Signed).0),
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvqshlu.s64 d1, d0, #0\nvmov r0, r1, d1\neor r0, r0, r1",
+        2,
+        |x| folded(saturating_left(word_pair(x, 0), 64, 0, Lanes::SignedToUnsigned).0),
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvmov d1, r1, r0\nvqshrn.s16 d2, q0, #3\nvmov r0, r1, d2\neor r0, r0, r1",
+        2,
+        |x| {
             let swapped = u64::from(x[0]) << 32 | u64::from(x[1]);
             folded(saturating_narrow([word_pair(x, 0), swapped], 8, 3, false, Lanes::Signed).0)
         },
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvqrshrn.u32 d2, q0, #16\nvmov r0, r1, d2\neor r0, r0, r1",
-        arity: 2,
-        expected: |x| {
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvmov d1, r1, r0\nvqrshrn.u32 d2, q0, #16\nvmov r0, r1, d2\neor r0, r0, r1",
+        2,
+        |x| {
             let swapped = u64::from(x[0]) << 32 | u64::from(x[1]);
             folded(saturating_narrow([word_pair(x, 0), swapped], 16, 16, true, Lanes::Unsigned).0)
         },
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvqshrun.s64 d2, q0, #1\nvmov r0, r1, d2\neor r0, r0, r1",
-        arity: 2,
-        expected: |x| {
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvmov d1, r1, r0\nvqshrun.s64 d2, q0, #1\nvmov r0, r1, d2\neor r0, r0, r1",
+        2,
+        |x| {
             let swapped = u64::from(x[0]) << 32 | u64::from(x[1]);
             folded(
                 saturating_narrow(
@@ -588,11 +565,11 @@ const CASES: &[Case] = &[
                 .0,
             )
         },
-    },
-    Case {
-        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvqrshrun.s16 d2, q0, #8\nvmov r0, r1, d2\neor r0, r0, r1",
-        arity: 2,
-        expected: |x| {
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvmov d1, r1, r0\nvqrshrun.s16 d2, q0, #8\nvmov r0, r1, d2\neor r0, r0, r1",
+        2,
+        |x| {
             let swapped = u64::from(x[0]) << 32 | u64::from(x[1]);
             folded(
                 saturating_narrow(
@@ -605,7 +582,7 @@ const CASES: &[Case] = &[
                 .0,
             )
         },
-    },
+    ),
 ];
 
 /// The arguments each case runs with.
@@ -671,127 +648,16 @@ fn inputs(arity: usize) -> Vec<Vec<u32>> {
 
 #[test]
 fn advanced_simd_float_instructions_match_the_pseudocode_and_printed_c() {
-    let scratch = common::scratch("arm32-float-instructions");
-    for (mode, big) in [
-        ("arm", false),
-        ("thumb", false),
-        ("arm", true),
-        ("thumb", true),
+    for (label, thumb, order) in [
+        ("simd-arm", false, ByteOrder::Little),
+        ("simd-thumb", true, ByteOrder::Little),
+        ("simd-arm-be", false, ByteOrder::Big),
+        ("simd-thumb-be", true, ByteOrder::Big),
     ] {
-        let mut assembly =
-            format!(".syntax unified\n.arch armv8-a\n.fpu neon-fp-armv8\n.{mode}\n.text\n");
-        for (index, case) in CASES.iter().enumerate() {
-            if mode == "thumb" {
-                assembly.push_str(".thumb_func\n");
-            }
-            writeln!(
-                assembly,
-                ".global case_{index}\n.type case_{index}, %function\ncase_{index}:\n{}\nbx lr\n.size case_{index}, .-case_{index}",
-                case.code
-            )
-            .unwrap();
-        }
-        let mode_name = format!("{mode}{}", if big { "-be" } else { "" });
-        let mode = mode_name.as_str();
-        let source = scratch.join(format!("{mode}.s"));
-        let object = scratch.join(format!("{mode}.o"));
-        std::fs::write(&source, assembly).unwrap();
-        // Big-endian code is linked with its instructions little-endian, as
-        // Armv7 runs it.
-        let output = if big {
-            Command::new("clang")
-                .args([
-                    "--target=armebv7a-linux-gnueabihf",
-                    "-nostdlib",
-                    "-shared",
-                    "-fuse-ld=lld",
-                    "-Wl,--be8",
-                ])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object)
-                .output()
-                .unwrap()
-        } else {
-            Command::new("clang")
-                .args(["--target=armv7a-linux-gnueabihf", "-c"])
-                .arg(&source)
-                .arg("-o")
-                .arg(&object)
-                .output()
-                .unwrap()
-        };
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut binary = Binary::open(&object).unwrap();
-        let mut code = String::new();
-        let mut checks = String::new();
-        for (index, case) in CASES.iter().enumerate() {
-            let name = format!("case_{index}");
-            let function = binary.find(&name).unwrap().clone();
-            let mut ir = binary.analysis(function.addr, None).unwrap().ir.clone();
-            ir.blocks = vlk::lift::lift(
-                binary.program(),
-                function.addr,
-                function.size.unwrap(),
-                &FxHashSet::default(),
-            )
-            .unwrap();
-            assert!(
-                !ir.blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })),
-                "{mode} {name}: {}",
-                ir.render()
-            );
-            let printed = binary.decompile(function.addr, None).unwrap();
-            assert!(!printed.contains("unsupported"), "{printed}");
-            code.push_str(&printed);
-            let parameters = ir.params.len();
-            let mut table = String::new();
-            for arguments in inputs(case.arity) {
-                let expected = (case.expected)(&arguments);
-                let registers: Vec<(u16, u64)> = arguments
-                    .iter()
-                    .enumerate()
-                    .map(|(register, value)| (register as u16, u64::from(*value)))
-                    .collect();
-                let setup = eval::Setup {
-                    seed: 0,
-                    convention: eval::Convention {
-                        arguments: &[0, 1, 2, 3],
-                        clobbered: &[0, 1, 2, 3, 12, 14],
-                    },
-                    registers: &registers,
-                    ..Default::default()
-                };
-                let result = eval::run(&ir, &setup);
-                assert!(
-                    matches!(result, eval::Outcome::Return { value, .. } if value as u32 == expected),
-                    "{mode} {name}({arguments:#x?}): {result:?}, expected {expected:#x}\n{}",
-                    ir.render()
-                );
-                let mut row: Vec<String> = arguments.iter().map(|x| format!("{x:#x}u")).collect();
-                row.resize(3, "0".into());
-                writeln!(table, "        {{ {}, {expected:#x}u }},", row.join(", ")).unwrap();
-            }
-            let arguments = ["c[0]", "c[1]", "c[2]"][..parameters].join(", ");
-            writeln!(
-                checks,
-                "    {{\n        static const uint32_t cases[][4] = {{\n{table}        }};\n        for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {{\n            const uint32_t *c = cases[i];\n            if ((uint32_t){name}({arguments}) != c[3]) return {};\n        }}\n    }}",
-                index + 1
-            )
-            .unwrap();
-        }
-        let program = format!(
-            "#include <stddef.h>\n{}int main(void) {{\n{checks}    return 0;\n}}\n",
-            vlk::render::combine(&code)
-        );
-        common::compiler::run_c_with("advanced-simd-float", &["-ffp-contract=off"], &program);
+        let codes = CASES.iter().map(|case| case.code);
+        let mut binary = arm_instructions::linked(label, thumb, order, codes, &[]);
+        arm_instructions::interpret(&mut binary, label, CASES, inputs);
+        arm_instructions::run_printed(&mut binary, label, "", CASES, inputs);
     }
 }
 
@@ -894,7 +760,7 @@ const STATUS_CASES: &[StatusCase] = &[
         },
     },
     StatusCase {
-        code: "vmov s0, r0\nvmov s1, r1\nvcmp.f32 s0, s1\ncmp r2, #0\nbeq 1f\nadd r3, r3, #1\n1:\nvmrs APSR_nzcv, fpscr\nmov r0, #0\nmovgt r0, #1\nmovvs r0, #2\nmoveq r0, #3\nmovmi r0, #4",
+        code: "vmov s0, r0\nvmov s1, r1\nvcmp.f32 s0, s1\ncmp r2, #0\nbeq 1f\nadd r3, r3, #1\n1:\nvmrs APSR_nzcv, fpscr\nmov r0, #0\nit gt\nmovgt r0, #1\nit vs\nmovvs r0, #2\nit eq\nmoveq r0, #3\nit mi\nmovmi r0, #4",
         expected: |x, _| match compare_flags(f32::from_bits(x[0]), f32::from_bits(x[1])) {
             0x8 => 4,
             0x6 => 3,
@@ -907,7 +773,7 @@ const STATUS_CASES: &[StatusCase] = &[
         expected: |x, _| x[0],
     },
     StatusCase {
-        code: "vmrs APSR_nzcv, fpscr\nmov r0, #0\nmovge r0, #1\nmovcs r0, #2\nmoveq r0, #3",
+        code: "vmrs APSR_nzcv, fpscr\nmov r0, #0\nit ge\nmovge r0, #1\nit cs\nmovcs r0, #2\nit eq\nmoveq r0, #3",
         expected: |_, status| {
             let (n, z, c, v) = (
                 status >> 31 & 1,
@@ -951,31 +817,10 @@ const STATUS_CASES: &[StatusCase] = &[
 /// through the interpreter with a status register beside it.
 #[test]
 fn status_register_reads_and_writes_match_the_architecture() {
-    for mode in ["arm", "thumb"] {
-        let mut assembly =
-            format!(".syntax unified\n.cpu cortex-a15\n.fpu neon-vfpv4\n.{mode}\n.text\n");
-        for (index, case) in STATUS_CASES.iter().enumerate() {
-            if mode == "thumb" {
-                assembly.push_str(".thumb_func\n");
-            }
-            writeln!(
-                assembly,
-                ".global case_{index}\n.type case_{index}, %function\ncase_{index}:\n{}\nbx lr\n.size case_{index}, .-case_{index}",
-                case.code
-            )
-            .unwrap();
-        }
-        let Some(mut binary) = common::compiler::object(
-            "status-register-reads",
-            &[
-                "--target=armv7a-linux-gnueabihf",
-                "-xassembler",
-                "-Wa,-mimplicit-it=always",
-            ],
-            &assembly,
-        ) else {
-            continue;
-        };
+    for (mode, thumb) in [("arm", false), ("thumb", true)] {
+        let codes = STATUS_CASES.iter().map(|case| case.code);
+        let mut binary =
+            arm_instructions::linked("status-register", thumb, ByteOrder::Little, codes, &[]);
         let mut checked = 0;
         for (index, case) in STATUS_CASES.iter().enumerate() {
             let name = format!("case_{index}");
@@ -1003,10 +848,7 @@ fn status_register_reads_and_writes_match_the_architecture() {
                             .collect();
                         let setup = eval::Setup {
                             seed: 0,
-                            convention: eval::Convention {
-                                arguments: &[0, 1, 2, 3],
-                                clobbered: &[0, 1, 2, 3, 12, 14],
-                            },
+                            convention: arm_instructions::CONVENTION,
                             registers: &registers,
                             ..Default::default()
                         };

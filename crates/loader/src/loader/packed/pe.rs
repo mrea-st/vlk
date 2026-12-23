@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::format::{Checksum, number, slice};
 use super::{DecodeError, MAX_FILE_SIZE, decompress, filter};
+use crate::loader::pe::{Headers, SECTION_HEADER};
 
 struct Section {
     address: usize,
@@ -19,59 +20,44 @@ struct Header {
 }
 
 fn header(bytes: &[u8], offset: usize) -> Result<Header, DecodeError> {
-    slice(bytes, offset, 24)?;
-    let pe_signature = slice(bytes, offset, 4)?;
-    if pe_signature != b"PE\0\0" {
-        return Err(DecodeError::invalid(offset, "invalid PE signature"));
+    let headers =
+        Headers::parse_at(bytes, offset).map_err(|error| DecodeError::invalid(offset, error))?;
+    let size = headers.section_table - headers.optional;
+    if !matches!(
+        (headers.machine, headers.wide, size),
+        (0x14c, false, 224) | (0x8664, true, 240)
+    ) {
+        return Err(DecodeError::Unsupported(
+            "PE machine or optional header layout".to_owned(),
+        ));
     }
-    let machine = number(bytes, offset + 4, 2)?;
-    let count = number(bytes, offset + 6, 2)?;
-    let optional = offset + 24;
-    let size = number(bytes, offset + 20, 2)?;
-    let magic = number(bytes, optional, 2)?;
-    let (word, directories) = match (machine, magic, size) {
-        (0x14c, 0x10b, 224) => (4, optional + 96),
-        (0x8664, 0x20b, 240) => (8, optional + 112),
-        _ => {
-            return Err(DecodeError::Unsupported(
-                "PE machine or optional header layout".to_owned(),
-            ));
-        }
-    };
-    let mut invalid_counts = count == 0 || count > 96;
-    invalid_counts = invalid_counts || number(bytes, directories - 4, 4)? != 16;
-    if invalid_counts {
+    let count = headers.sections.len();
+    if count == 0 || count > 96 || headers.tables.len() != 16 {
         return Err(DecodeError::Unsupported(
             "PE section or directory count".to_owned(),
         ));
     }
-    let end = optional + size + count * 40;
-    slice(bytes, offset, end - offset)?;
     let mut sections = Vec::new();
-    for index in 0..count {
-        let start = optional + size + index * 40;
-        let address = number(bytes, start + 12, 4)?;
-        let size = number(bytes, start + 16, 4)?;
-        let offset = number(bytes, start + 20, 4)?;
-        if address > MAX_FILE_SIZE as usize
-            || size > MAX_FILE_SIZE as usize - address
-            || offset > MAX_FILE_SIZE as usize
-            || size > MAX_FILE_SIZE as usize - offset
-        {
-            return Err(DecodeError::invalid(start, "PE section exceeds 128 MiB"));
+    for (index, section) in headers.sections.iter().enumerate() {
+        let within = |start: u32| u64::from(start) + u64::from(section.raw_size) <= MAX_FILE_SIZE;
+        if !within(section.address) || !within(section.offset) {
+            return Err(DecodeError::invalid(
+                headers.section_table + index * SECTION_HEADER,
+                "PE section exceeds 128 MiB",
+            ));
         }
         sections.push(Section {
-            address,
-            offset,
-            size,
+            address: section.address as usize,
+            offset: section.offset as usize,
+            size: section.raw_size as usize,
         });
     }
     Ok(Header {
-        end,
-        optional,
-        directories,
-        word,
-        machine,
+        end: headers.section_table + count * SECTION_HEADER,
+        optional: headers.optional,
+        directories: headers.directories,
+        word: headers.width(),
+        machine: usize::from(headers.machine),
         sections,
     })
 }

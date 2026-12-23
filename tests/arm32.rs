@@ -1,16 +1,13 @@
 use crate::common;
+use crate::support::arm_instructions::{self, Case};
 
 use rustc_hash::FxHashSet;
-use std::fmt::Write as _;
 use std::process::Command;
 
-use vlk::eval;
 use vlk::ir::StmtKind;
 use vlk::loader::ArmMode;
 use vlk::service::Binary;
 use vlk::target::Isa;
-
-const HEADER: &str = "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <math.h>\n#include <string.h>\n#include <stdlib.h>\n";
 
 #[test]
 fn thumb_function_lookup_accepts_the_mode_bit() {
@@ -119,238 +116,250 @@ fn absolute_differences(left: u32, right: u32) -> u32 {
         .sum()
 }
 
+fn single(bits: u32) -> f32 {
+    f32::from_bits(bits)
+}
+
+/// The D register of two words.
+fn vector(x: &[u32]) -> u64 {
+    u64::from(x[1]) << 32 | u64::from(x[0])
+}
+
+fn folded(value: u64) -> u32 {
+    (value ^ value >> 32) as u32
+}
+
+/// LT tests N != V: unordered also satisfies it.
+fn less_or_unordered(x: &[u32]) -> u32 {
+    let (a, b) = (single(x[0]), single(x[1]));
+    u32::from(a < b || a.is_nan() || b.is_nan())
+}
+
+const CASES: &[Case] = &[
+    Case::new("sxtb r0, r0", 1, |x| x[0] as i8 as u32),
+    Case::new("sxth r0, r0", 1, |x| x[0] as i16 as u32),
+    Case::new("uxtb r0, r0", 1, |x| x[0] & 255),
+    Case::new("uxth r0, r0", 1, |x| x[0] & 65535),
+    Case::new("sxtb r0, r0, ror #8", 1, |x| {
+        x[0].rotate_right(8) as i8 as u32
+    }),
+    Case::new("sxth r0, r0, ror #16", 1, |x| {
+        x[0].rotate_right(16) as i16 as u32
+    }),
+    Case::new("uxtb r0, r0, ror #24", 1, |x| x[0].rotate_right(24) & 255),
+    Case::new("uxth r0, r0, ror #8", 1, |x| x[0].rotate_right(8) & 65535),
+    Case::new("sdiv r0, r0, r1", 2, |x| {
+        if x[1] == 0 {
+            0
+        } else {
+            (x[0] as i32).wrapping_div(x[1] as i32) as u32
+        }
+    }),
+    Case::new("udiv r0, r0, r1", 2, |x| {
+        x[0].checked_div(x[1]).unwrap_or(0)
+    }),
+    Case::new("ubfx r0, r0, #4, #4", 1, |x| (x[0] >> 4) & 15),
+    Case::float(
+        "vmov s0, r0\nvmov s1, r1\nvadd.f32 s0, s0, s1\nvmov r0, s0",
+        2,
+        |x| (single(x[0]) + single(x[1])).to_bits(),
+    ),
+    Case::float(
+        "vmov s0, r0\nvmov s1, r1\nvsub.f32 s0, s0, s1\nvmov r0, s0",
+        2,
+        |x| (single(x[0]) - single(x[1])).to_bits(),
+    ),
+    Case::float(
+        "vmov s0, r0\nvmov s1, r1\nvmla.f32 s0, s0, s1\nvmov r0, s0",
+        2,
+        |x| (single(x[0]) + single(x[0]) * single(x[1])).to_bits(),
+    ),
+    Case::float(
+        "vmov s0, r0\nvcvt.f64.f32 d16, s0\nvmov s0, r1\nvcvt.f64.f32 d17, s0\nvadd.f64 d0, d16, d17\nvcvt.f32.f64 s0, d0\nvmov r0, s0",
+        2,
+        |x| ((f64::from(single(x[0])) + f64::from(single(x[1]))) as f32).to_bits(),
+    ),
+    Case::new(
+        "vmov s0, r0\nvcvt.f64.f32 d0, s0\nvcvt.s32.f64 s0, d0\nvmov r0, s0",
+        1,
+        |x| single(x[0]) as i32 as u32,
+    ),
+    Case::new(
+        "vmov s0, r0\nvmov s1, r1\nvcmp.f32 s0, s1\nvmrs APSR_nzcv, fpscr\nmov r0, #0\nit lt\nmovlt r0, #1",
+        2,
+        less_or_unordered,
+    ),
+    Case::new(
+        "vmov s0, r0\nvcvt.f64.f32 d0, s0\nvmov s2, r1\nvcvt.f64.f32 d1, s2\nvcmp.f64 d0, d1\nvmrs APSR_nzcv, fpscr\nmov r0, #0\nit lt\nmovlt r0, #1",
+        2,
+        less_or_unordered,
+    ),
+    Case::new("rev r0, r0", 1, |x| x[0].swap_bytes()),
+    Case::new("smlad r0, r0, r1, r0", 2, |x| {
+        (dual(x[0], x[1], false) as u32).wrapping_add(x[0])
+    }),
+    Case::new("smuad r0, r0, r1", 2, |x| dual(x[0], x[1], false) as u32),
+    Case::new("smusdx r0, r0, r1", 2, |x| {
+        dual(x[0], x[1].rotate_right(16), true) as u32
+    }),
+    Case::new("usad8 r0, r0, r1", 2, |x| absolute_differences(x[0], x[1])),
+    Case::new("usada8 r0, r0, r1, r1", 2, |x| {
+        absolute_differences(x[0], x[1]).wrapping_add(x[1])
+    }),
+    Case::new(
+        "mov r2, r0\nmov r3, r1\nsmlald r2, r3, r0, r1\neor r0, r2, r3",
+        2,
+        |x| folded(vector(x).wrapping_add(dual(x[0], x[1], false) as u64)),
+    ),
+    Case::new(
+        "msr APSR_nzcvqg, r0\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        1,
+        |x| x[0] & 0xf80f_0000,
+    ),
+    Case::new(
+        "cmp r0, r1\nmrs r0, APSR\nand r0, r0, #0xf0000000",
+        2,
+        |x| {
+            let (difference, overflow) = (x[0] as i32).overflowing_sub(x[1] as i32);
+            u32::from(difference < 0) << 31
+                | u32::from(x[0] == x[1]) << 30
+                | u32::from(x[0] >= x[1]) << 29
+                | u32::from(overflow) << 28
+        },
+    ),
+    Case::new(
+        "mov r2, #0\nmsr APSR_nzcvqg, r2\nqadd r0, r0, r1\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        2,
+        |x| u32::from((x[0] as i32).checked_add(x[1] as i32).is_none()) << 27,
+    ),
+    Case::new(
+        "mov r2, #0\nmsr APSR_nzcvqg, r2\nsmlad r2, r0, r1, r1\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        2,
+        |x| {
+            let total = dual(x[0], x[1], false) + i64::from(x[1] as i32);
+            u32::from(total != i64::from(total as i32)) << 27
+        },
+    ),
+    Case::new(
+        "mov r2, #0\nmsr APSR_nzcvqg, r2\nssat r2, #9, r0\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        1,
+        |x| u32::from(!(-256..=255).contains(&(x[0] as i32))) << 27,
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvqrshl.s8 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
+        2,
+        |x| {
+            folded(lanes(vector(x), 8, |x| {
+                saturated(shifted(signed_lane(x, 8), x, 8, true), 8, true)
+            }))
+        },
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvshl.s16 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
+        2,
+        |x| {
+            folded(lanes(vector(x), 16, |x| {
+                shifted(signed_lane(x, 16), x, 16, false) as u64
+            }))
+        },
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvqshl.u32 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
+        2,
+        |x| {
+            folded(lanes(vector(x), 32, |x| {
+                saturated(shifted(i128::from(x), x, 32, false), 32, false)
+            }))
+        },
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvqrdmulh.s16 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
+        2,
+        |x| {
+            folded(lanes(vector(x), 16, |x| {
+                let x = i64::from(x as i16);
+                ((2 * x * x + (1 << 15)) >> 16).min(0x7fff) as u64
+            }))
+        },
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvtbx.8 d0, {d0}, d0\nvmov r0, r1, d0\neor r0, r0, r1",
+        2,
+        |x| {
+            let table = vector(x);
+            folded(lanes(table, 8, |x| {
+                if x < 8 { table >> (8 * x) & 255 } else { x }
+            }))
+        },
+    ),
+    Case::new(
+        "vmov d0, r0, r1\nvmull.p8 q1, d0, d0\nvmov r0, r1, d2\neor r0, r0, r1",
+        2,
+        |x| {
+            let vector = vector(x);
+            folded((0..4).fold(0, |result, lane| {
+                let x = vector >> (8 * lane) & 255;
+                let product = (0..8)
+                    .filter(|bit| x >> bit & 1 == 1)
+                    .fold(0, |product, bit| product ^ x << bit);
+                result | product << (16 * lane)
+            }))
+        },
+    ),
+    Case::new(
+        "vmov s0, r0\nvcvt.s32.f32 s0, s0, #16\nvmov r0, s0",
+        1,
+        |x| (single(x[0]) * 65536.0) as i32 as u32,
+    ),
+    Case::new(
+        "vmov s0, r0\nvcvt.f32.u16 s0, s0, #4\nvmov r0, s0",
+        1,
+        |x| ((x[0] & 0xffff) as f32 / 16.0).to_bits(),
+    ),
+    Case::new(
+        "vmov s0, r0\nvcvt.f64.f32 d1, s0\nvcvt.s16.f64 d1, d1, #8\nvmov r0, r1, d1\neor r0, r0, r1",
+        1,
+        |x| folded((f64::from(single(x[0])) * 256.0) as i16 as i64 as u64),
+    ),
+];
+
+const EDGES: [u32; 14] = [
+    0u32,
+    1,
+    255,
+    256,
+    0x1234_5678,
+    0x3f80_0000,
+    0x3f80_0001,
+    0xbf7f_fffe,
+    0xbfc0_0000,
+    0x7f80_0000,
+    0xff80_0000,
+    0x7fff_ffff,
+    0x8000_0000,
+    u32::MAX,
+];
+
 #[test]
 fn extend_divide_bitfield_and_vfp_match_printed_c() {
-    let instructions = [
-        "sxtb r0, r0",
-        "sxth r0, r0",
-        "uxtb r0, r0",
-        "uxth r0, r0",
-        "sxtb r0, r0, ror #8",
-        "sxth r0, r0, ror #16",
-        "uxtb r0, r0, ror #24",
-        "uxth r0, r0, ror #8",
-        "sdiv r0, r0, r1",
-        "udiv r0, r0, r1",
-        "ubfx r0, r0, #4, #4",
-        "vmov s0, r0\nvmov s1, r1\nvadd.f32 s0, s0, s1\nvmov r0, s0",
-        "vmov s0, r0\nvmov s1, r1\nvsub.f32 s0, s0, s1\nvmov r0, s0",
-        "vmov s0, r0\nvmov s1, r1\nvmla.f32 s0, s0, s1\nvmov r0, s0",
-        "vmov s0, r0\nvcvt.f64.f32 d16, s0\nvmov s0, r1\nvcvt.f64.f32 d17, s0\nvadd.f64 d0, d16, d17\nvcvt.f32.f64 s0, d0\nvmov r0, s0",
-        "vmov s0, r0\nvcvt.f64.f32 d0, s0\nvcvt.s32.f64 s0, d0\nvmov r0, s0",
-        "vmov s0, r0\nvmov s1, r1\nvcmp.f32 s0, s1\nvmrs APSR_nzcv, fpscr\nmov r0, #0\n{it}movlt r0, #1",
-        "vmov s0, r0\nvcvt.f64.f32 d0, s0\nvmov s2, r1\nvcvt.f64.f32 d1, s2\nvcmp.f64 d0, d1\nvmrs APSR_nzcv, fpscr\nmov r0, #0\n{it}movlt r0, #1",
-        "rev r0, r0",
-        "smlad r0, r0, r1, r0",
-        "smuad r0, r0, r1",
-        "smusdx r0, r0, r1",
-        "usad8 r0, r0, r1",
-        "usada8 r0, r0, r1, r1",
-        "mov r2, r0\nmov r3, r1\nsmlald r2, r3, r0, r1\neor r0, r2, r3",
-        "msr APSR_nzcvqg, r0\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
-        "cmp r0, r1\nmrs r0, APSR\nand r0, r0, #0xf0000000",
-        "mov r2, #0\nmsr APSR_nzcvqg, r2\nqadd r0, r0, r1\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
-        "mov r2, #0\nmsr APSR_nzcvqg, r2\nsmlad r2, r0, r1, r1\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
-        "mov r2, #0\nmsr APSR_nzcvqg, r2\nssat r2, #9, r0\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
-        "vmov d0, r0, r1\nvqrshl.s8 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
-        "vmov d0, r0, r1\nvshl.s16 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
-        "vmov d0, r0, r1\nvqshl.u32 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
-        "vmov d0, r0, r1\nvqrdmulh.s16 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
-        "vmov d0, r0, r1\nvtbx.8 d0, {d0}, d0\nvmov r0, r1, d0\neor r0, r0, r1",
-        "vmov d0, r0, r1\nvmull.p8 q1, d0, d0\nvmov r0, r1, d2\neor r0, r0, r1",
-        "vmov s0, r0\nvcvt.s32.f32 s0, s0, #16\nvmov r0, s0",
-        "vmov s0, r0\nvcvt.f32.u16 s0, s0, #4\nvmov r0, s0",
-        "vmov s0, r0\nvcvt.f64.f32 d1, s0\nvcvt.s16.f64 d1, d1, #8\nvmov r0, r1, d1\neor r0, r0, r1",
-    ];
-    let edges = [
-        0u32,
-        1,
-        255,
-        256,
-        0x1234_5678,
-        0x3f80_0000,
-        0x3f80_0001,
-        0xbf7f_fffe,
-        0xbfc0_0000,
-        0x7f80_0000,
-        0xff80_0000,
-        0x7fff_ffff,
-        0x8000_0000,
-        u32::MAX,
-    ];
-    for mode in ["arm", "thumb"] {
-        let mut assembly =
-            format!(".syntax unified\n.cpu cortex-a15\n.fpu neon-vfpv4\n.{mode}\n.text\n");
-        for (index, instruction) in instructions.iter().enumerate() {
-            if mode == "thumb" {
-                assembly.push_str(".thumb_func\n");
-            }
-            let instruction =
-                instruction.replace("{it}", if mode == "thumb" { "it lt\n" } else { "" });
-            writeln!(assembly, ".global case_{index}\n.type case_{index}, %function\ncase_{index}:\n{instruction}\nbx lr\n.size case_{index}, .-case_{index}").unwrap();
-        }
-        let mut binary = common::compiler::assembled(
-            "extend-divide-bitfield",
-            "armv7a-linux-gnueabihf",
-            &assembly,
+    let inputs = |arity| match arity {
+        1 => EDGES.map(|a| vec![a]).into(),
+        _ => EDGES
+            .iter()
+            .flat_map(|a| EDGES.map(|b| vec![*a, b]))
+            .collect::<Vec<_>>(),
+    };
+    for (label, thumb) in [("integer-arm", false), ("integer-thumb", true)] {
+        let codes = CASES.iter().map(|case| case.code);
+        let mut binary = arm_instructions::linked(
+            label,
+            thumb,
+            arm_instructions::ByteOrder::Little,
+            codes,
+            &[],
         );
-        let mut code = String::from(HEADER);
-        let mut checks = String::new();
-        for index in 0..instructions.len() {
-            let name = format!("case_{index}");
-            let function = binary.find(&name).unwrap().clone();
-            let mut ir = binary.analysis(function.addr, None).unwrap().ir.clone();
-            ir.blocks = vlk::lift::lift(
-                binary.program(),
-                function.addr,
-                function.size.unwrap(),
-                &FxHashSet::default(),
-            )
-            .unwrap();
-            assert!(
-                !ir.blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .any(|stmt| matches!(
-                        &stmt.kind,
-                        StmtKind::Unsupported { .. } | StmtKind::BrifFlags { .. }
-                    )),
-                "{mode} {name}: {}",
-                ir.render()
-            );
-            let printed = binary.decompile(function.addr, None).unwrap();
-            assert!(!printed.contains("unsupported"), "{printed}");
-            code.push_str(&printed);
-            let parameter_count = ir.params.len();
-            for &left in &edges {
-                for &right in &edges {
-                    let a = f32::from_bits(left);
-                    let b = f32::from_bits(right);
-                    let expected = match index {
-                        0 => left as i8 as u32,
-                        1 => left as i16 as u32,
-                        2 => left & 255,
-                        3 => left & 65535,
-                        4 => left.rotate_right(8) as i8 as u32,
-                        5 => left.rotate_right(16) as i16 as u32,
-                        6 => left.rotate_right(24) & 255,
-                        7 => left.rotate_right(8) & 65535,
-                        8 if right == 0 => 0,
-                        8 => (left as i32).wrapping_div(right as i32) as u32,
-                        9 if right == 0 => 0,
-                        9 => left / right,
-                        10 => (left >> 4) & 15,
-                        11 => (a + b).to_bits(),
-                        12 => (a - b).to_bits(),
-                        13 => (a + a * b).to_bits(),
-                        14 => ((f64::from(a) + f64::from(b)) as f32).to_bits(),
-                        15 => (a as i32) as u32,
-                        // LT tests N != V: unordered also satisfies it.
-                        16 | 17 => u32::from(a < b || a.is_nan() || b.is_nan()),
-                        18 => left.swap_bytes(),
-                        19 => (dual(left, right, false) as u32).wrapping_add(left),
-                        20 => dual(left, right, false) as u32,
-                        21 => dual(left, right.rotate_right(16), true) as u32,
-                        22 => absolute_differences(left, right),
-                        23 => absolute_differences(left, right).wrapping_add(right),
-                        24 => {
-                            let total = (u64::from(right) << 32 | u64::from(left))
-                                .wrapping_add(dual(left, right, false) as u64);
-                            (total ^ (total >> 32)) as u32
-                        }
-                        25 => left & 0xf80f_0000,
-                        26 => {
-                            let (difference, overflow) =
-                                (left as i32).overflowing_sub(right as i32);
-                            u32::from(difference < 0) << 31
-                                | u32::from(left == right) << 30
-                                | u32::from(left >= right) << 29
-                                | u32::from(overflow) << 28
-                        }
-                        27 => u32::from((left as i32).checked_add(right as i32).is_none()) << 27,
-                        28 => {
-                            let total = dual(left, right, false) + i64::from(right as i32);
-                            u32::from(total != i64::from(total as i32)) << 27
-                        }
-                        29 => u32::from(!(-256..=255).contains(&(left as i32))) << 27,
-                        30..=35 => {
-                            let vector = u64::from(right) << 32 | u64::from(left);
-                            let result = match index {
-                                30 => lanes(vector, 8, |x| {
-                                    saturated(shifted(signed_lane(x, 8), x, 8, true), 8, true)
-                                }),
-                                31 => lanes(vector, 16, |x| {
-                                    shifted(signed_lane(x, 16), x, 16, false) as u64
-                                }),
-                                32 => lanes(vector, 32, |x| {
-                                    saturated(shifted(i128::from(x), x, 32, false), 32, false)
-                                }),
-                                33 => lanes(vector, 16, |x| {
-                                    let x = i64::from(x as i16);
-                                    ((2 * x * x + (1 << 15)) >> 16).min(0x7fff) as u64
-                                }),
-                                34 => lanes(vector, 8, |x| {
-                                    if x < 8 { vector >> (8 * x) & 255 } else { x }
-                                }),
-                                _ => (0..4).fold(0, |result, lane| {
-                                    let x = vector >> (8 * lane) & 255;
-                                    let product = (0..8)
-                                        .filter(|bit| x >> bit & 1 == 1)
-                                        .fold(0, |product, bit| product ^ x << bit);
-                                    result | product << (16 * lane)
-                                }),
-                            };
-                            (result ^ result >> 32) as u32
-                        }
-                        36 => (a * 65536.0) as i32 as u32,
-                        37 => ((left & 0xffff) as f32 / 16.0).to_bits(),
-                        38 => {
-                            let fixed = (f64::from(a) * 256.0) as i16 as i64 as u64;
-                            (fixed ^ fixed >> 32) as u32
-                        }
-                        _ => unreachable!(),
-                    };
-                    let expected_nan =
-                        (11..=14).contains(&index) && f32::from_bits(expected).is_nan();
-                    let registers = [(0, u64::from(left)), (1, u64::from(right))];
-                    let setup = eval::Setup {
-                        seed: 0,
-                        convention: eval::Convention {
-                            arguments: &[0, 1, 2, 3],
-                            clobbered: &[0, 1, 2, 3, 12, 14],
-                        },
-                        registers: &registers,
-                        ..Default::default()
-                    };
-                    let result = eval::run(&ir, &setup);
-                    assert!(
-                        matches!(result, eval::Outcome::Return { value, .. } if value == u64::from(expected)
-                            || (expected_nan && f32::from_bits(value as u32).is_nan())),
-                        "{mode} {name}({left:#x}, {right:#x}): {result:?}, expected {expected:#x}\n{}",
-                        ir.render()
-                    );
-                    let args = if parameter_count == 2 {
-                        format!("{left}u, {right}u")
-                    } else {
-                        format!("{left}u")
-                    };
-                    let mismatch = if expected_nan {
-                        format!(
-                            "!isnan(((union {{ uint32_t bits; float value; }}){{ .bits = (uint32_t){name}({args}) }}).value)"
-                        )
-                    } else {
-                        format!("(uint32_t){name}({args}) != {expected}u")
-                    };
-                    writeln!(checks, "if ({mismatch}) return {};", index + 1).unwrap();
-                }
-            }
-        }
-        writeln!(code, "int main(void) {{\n{checks}return 0;\n}}").unwrap();
-        common::compiler::run_c_with(
-            "extend-divide-bitfield",
-            &["-ffp-contract=off"],
-            &vlk::render::combine(&code),
-        );
+        arm_instructions::interpret(&mut binary, label, CASES, inputs);
+        arm_instructions::run_printed(&mut binary, label, "", CASES, inputs);
     }
 }
 

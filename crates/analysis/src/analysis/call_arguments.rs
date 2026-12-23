@@ -9,6 +9,8 @@ use super::abi;
 
 mod stacked;
 
+pub(crate) use stacked::place_stacked;
+
 /// `operation` is the second argument when the block set it to a constant: some
 /// calls take fewer arguments for some operations.
 pub(crate) fn system_call_arguments(
@@ -235,7 +237,6 @@ pub(super) fn set_up_arguments(
     // can follow, as in an epilogue shared by tail calls.
     let mut exits: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.blocks.len()];
     let mut pointer_calls = Vec::new();
-    let mut undecided = Vec::new();
     for (position, block) in ir.blocks.iter_mut().enumerate() {
         let mut written = if position == 0 && ir.convention == Convention::Win64 {
             incoming.clone()
@@ -320,6 +321,7 @@ pub(super) fn set_up_arguments(
                         convention,
                         args,
                         through,
+                        undecided,
                         ..
                     }),
             } = stmt
@@ -403,7 +405,6 @@ pub(super) fn set_up_arguments(
             // arguments, and one too few gives a wrong value. Where the
             // callee removes them, it would move the stack too far.
             let stacked = (certain || !convention.callee_removes_arguments()).then_some(stacked);
-            let mut doubtful = false;
             if args.is_none()
                 && let Some(count) = declared
                     .or(set.max(fixed))
@@ -414,7 +415,7 @@ pub(super) fn set_up_arguments(
                     (Some(Vec::new()), true)
                 }
             {
-                doubtful = !sure;
+                *undecided |= !sure;
                 let width = if matches!(
                     convention,
                     Convention::Aapcs32 | Convention::O32 | Convention::Ilp32 | Convention::PowerPc
@@ -440,7 +441,6 @@ pub(super) fn set_up_arguments(
             {
                 *args = Some(Vec::new());
             }
-            undecided.extend(at.filter(|_| doubtful));
             used = false;
             written.clear();
             for register in &writes {
@@ -451,8 +451,6 @@ pub(super) fn set_up_arguments(
         exits[position] = written;
     }
     ir.pointer_calls.extend(pointer_calls);
-    ir.undecided_calls
-        .extend(undecided.into_iter().map(|at| (at, Vec::new())));
 }
 
 /// `expr` in terms of the registers as the function was entered, where it
