@@ -17,6 +17,8 @@ pub enum LayoutKind {
     /// The C type `long double` where it is neither `double`: 80 bits of x87,
     /// 128 bits, or a pair of doubles.
     LongDouble,
+    /// The 16 bytes of a vector register.
+    Vector,
     Array {
         element: Box<TypeLayout>,
         count: u64,

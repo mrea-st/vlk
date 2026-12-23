@@ -156,7 +156,8 @@ pub(super) fn frame_load(frame: &[u16], expr: &Expr) -> bool {
 }
 
 /// The constant `expr` computes, where its registers are known. Under
-/// rules that fold, a word the image fixes is known too.
+/// rules that fold, a word the image fixes is known too, and under any the pointer to a
+/// guard routine.
 pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) -> Option<Constant> {
     constant(
         expr,
@@ -170,7 +171,16 @@ pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) ->
             else {
                 return None;
             };
-            if !rules.folds || *width != vlk_arch::arch::pointer_bytes(image.isa) {
+            if *width != vlk_arch::arch::pointer_bytes(image.isa) {
+                return None;
+            }
+            if !image.guards.is_empty()
+                && let Some((slot, _)) = value(known, addr, image, rules)
+                && let Some(routine) = image.guard_at(slot)
+            {
+                return Some((routine, vlk_ir::ir::Origin::Address));
+            }
+            if !rules.folds {
                 return None;
             }
             match slot(rules.frame, addr, image) {

@@ -31,6 +31,8 @@ struct Types<'a> {
     left: std::cell::Cell<usize>,
     /// Whether `long double` is the 128-bit format of IEEE 754.
     quad: bool,
+    /// The sizes of the vectors a register passes.
+    vectors: &'static [u64],
 }
 
 impl<'a> std::ops::Deref for Types<'a> {
@@ -48,6 +50,7 @@ impl<'a> Types<'a> {
             unit,
             left: (1 << 16).into(),
             quad: false,
+            vectors: &[],
         }
     }
 
@@ -58,6 +61,7 @@ impl<'a> Types<'a> {
             unit,
             left: left.into(),
             quad: false,
+            vectors: &[],
         }
     }
 
@@ -65,6 +69,7 @@ impl<'a> Types<'a> {
     fn on(self, image: &Image) -> Self {
         Self {
             quad: vlk_arch::arch::quad_long_double(image.isa, image.format),
+            vectors: vlk_arch::arch::vector_sizes(image.isa),
             ..self
         }
     }
@@ -290,6 +295,7 @@ fn type_name(
         gimli::DW_TAG_enumeration_type => {
             outer.and_then(|offset| type_name(dwarf, unit, offset, depth - 1))
         }
+        gimli::DW_TAG_array_type if let Some(ty) = layout::vector(unit, &entry) => Some(ty),
         gimli::DW_TAG_array_type => {
             let element = outer.and_then(|offset| type_name(dwarf, unit, offset, depth - 1))?;
             Some(CType::Array(Box::new(element)))
@@ -790,10 +796,13 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             (own.0, own.1 || declared.1)
         };
         // A variant that lost a parameter, or takes a part of what it points
-        // to instead, still lists it, without a place on entry.
+        // to instead, still lists it, without a place on entry, as does a
+        // function that no longer takes its parameters where the convention
+        // puts them.
+        let own_convention = stated(gimli::DW_AT_calling_convention)
+            == Some(AttributeValue::CallingConvention(gimli::DW_CC_nocall));
         let changed = of_origin(&|offset| parameter_entries(&unit, offset).0.len() > listed.len())
-            || variant
-                && !origins_of_entry.is_empty()
+            || (own_convention || variant && !origins_of_entry.is_empty())
                 && listed.iter().any(|parameter| {
                     locals::entry_place(image, &dwarf, &unit, entry, *parameter, addr).is_none()
                 });

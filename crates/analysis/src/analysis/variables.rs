@@ -349,9 +349,9 @@ pub fn variable_types(
                 bytes: (bits / 8) as u8,
                 signed: signed && ((!extended && *bits == 32) || signs.signed.contains(&index)),
             },
-            Some(Narrow::Held { bits }) => CType::Int {
+            Some(Narrow::Held { bits, signed }) => CType::Int {
                 bytes: (bits / 8) as u8,
-                signed: false,
+                signed: *signed,
             },
             None => CType::Int { bytes: 8, signed },
         };

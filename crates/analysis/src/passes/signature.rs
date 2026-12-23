@@ -146,7 +146,7 @@ pub fn physical_float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -
     super::checked_assuming(
         "passes::signature::physical_float_parameters",
         ir,
-        &callees,
+        |_| callees.clone(),
         |ir| float_parameters(ir, &callees.single_arguments),
     )
 }

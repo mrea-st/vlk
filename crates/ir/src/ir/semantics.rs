@@ -3,9 +3,11 @@
 
 mod exact;
 mod extended;
+mod parts;
 mod rounded;
 
 use extended::Format;
+pub use parts::FIXED;
 
 use super::{
     BinOp, Cond, Estimated, Expr, ExtendedOp, LaneOp, Operation, Origin, RoundedOperation,
@@ -88,7 +90,7 @@ pub fn width(expr: &Expr) -> u32 {
             Operation::String(StringFunction::Compare | StringFunction::CompareCounted) => 32,
             Operation::SumLanesLong { bits, .. } => 2 * u32::from(*bits),
             Operation::Crc32 { .. } | Operation::ReciprocalEstimate { .. } => 32,
-            Operation::HalfToFloat(precision) => u32::from(precision.bits()),
+            Operation::HalfToFloat { to, .. } => u32::from(to.bits()),
             Operation::FloatToHalf(_) | Operation::Rounded { .. } | Operation::ExtendTop(_) => 16,
             Operation::Extended(op) => match op {
                 ExtendedOp::Significand(_) | ExtendedOp::IntegerSignificand => 64,
@@ -304,6 +306,9 @@ pub fn fold(op: Operation, args: &[u64]) -> Option<u64> {
         | Operation::FloatMulAdd(p)
         | Operation::FloatScale(p)
         | Operation::FloatExtreme { precision: p, .. }
+        | Operation::FloatChoice { precision: p, .. }
+        | Operation::FloatExponent(p)
+        | Operation::FloatSignificand { precision: p, .. }
         | Operation::ReciprocalStep { precision: p, .. }
         | Operation::FloatConvert { to: p, .. } => match p {
             Precision::Double => f64::from_bits(value).is_nan(),
@@ -441,6 +446,9 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::FloatMulAdd(p)
         | Operation::FloatScale(p)
         | Operation::FloatExtreme { precision: p, .. }
+        | Operation::FloatChoice { precision: p, .. }
+        | Operation::FloatExponent(p)
+        | Operation::FloatSignificand { precision: p, .. }
         | Operation::ReciprocalStep { precision: p, .. }
         | Operation::FloatEqual(p)
         | Operation::FloatLess(p)
@@ -449,10 +457,11 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::FloatToInt { from: p, .. }
         | Operation::FloatConvert { from: p, .. }
         | Operation::FloatToHalf(p)
+        | Operation::FloatFixup(p)
         | Operation::ExtendSignificand { from: p, .. }
         | Operation::ExtendTop(p)
         | Operation::FloatQuiet(p) => p.bits(),
-        Operation::HalfToFloat(_) => 16,
+        Operation::HalfToFloat { .. } => 16,
         Operation::ReciprocalEstimate { .. } => 32,
         Operation::Lanes(..)
         | Operation::InterleaveLow(_)
@@ -618,6 +627,20 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             args,
         )
         .unwrap_or_else(|| apply(Operation::FloatAdd(precision), args)),
+        Operation::FloatChoice {
+            precision,
+            larger,
+            absolute,
+            sign,
+        } => parts::chosen(precision, (larger, absolute, sign), args),
+        Operation::FloatExponent(precision) => parts::exponent(precision, args[0]),
+        Operation::FloatSignificand {
+            precision,
+            interval,
+            positive,
+            refused,
+        } => parts::significand(precision, interval, (positive, refused), args[0]),
+        Operation::FloatFixup(precision) => parts::fixed(precision, args),
         Operation::ReciprocalStep {
             precision,
             square_root,
@@ -848,8 +871,14 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
                 .filter(|lane| (args[0] >> lane) & 1 == 1)
                 .fold(0, |out, lane| out | mask(bits) << (lane * bits))
         }
-        Operation::HalfToFloat(precision) => {
-            extended::convert(args[0], Format::HALF, precision, Rounding::NearestEven)
+        Operation::HalfToFloat { to, quiet } => {
+            let wide = extended::convert(args[0], Format::HALF, to, Rounding::NearestEven);
+            let signaling = args[0] & 0x7e00 == 0x7c00 && args[0] & 0x1ff != 0;
+            if signaling && !quiet {
+                wide & !parts::quiet_bit(to)
+            } else {
+                wide
+            }
         }
         Operation::FloatToHalf(precision) => {
             extended::convert(args[0], precision, Format::HALF, Rounding::NearestEven)

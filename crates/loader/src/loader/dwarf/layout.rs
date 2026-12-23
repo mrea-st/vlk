@@ -1,13 +1,13 @@
 use super::aggregates::parts;
 use super::{
     Types, aggregate_keyword, attribute, byte_count, is_alias, member_offset, plausible_type,
-    type_name, type_of, untagged_aggregate,
+    type_name, type_of, type_size, untagged_aggregate,
 };
 use crate::loader::aggregates::{Aggregate, Padding, laid_out};
 use crate::loader::language::Language;
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
-use vlk_types::types::{AbiIssue, Precision};
+use vlk_types::types::{AbiIssue, CType, Precision};
 
 type Reader<'a> = EndianSlice<'a, RunTimeEndian>;
 
@@ -106,6 +106,14 @@ pub fn read(
             }
             return Ok(layout);
         }
+        gimli::DW_TAG_array_type if let Some(ty) = vector(unit, &entry) => {
+            let (size, kind) = if ty.is_vector() {
+                (16, LayoutKind::Vector)
+            } else {
+                (8, LayoutKind::Float(Precision::Double))
+            };
+            (size, Some(size), kind, true)
+        }
         gimli::DW_TAG_array_type => array_layout(unit, offset, &entry, byte_size, depth)?,
         tag if aggregate_keyword(tag).is_some() => {
             aggregate_layout(unit, offset, &entry, byte_size, depth)?
@@ -122,6 +130,23 @@ pub fn read(
 
 /// The size, natural alignment, kind and triviality of a type.
 type LayoutParts = (u64, Option<u64>, LayoutKind, bool);
+
+/// The type of the array at `entry` where it is a vector that a register passes. One of
+/// eight bytes is passed as a double is.
+pub(super) fn vector(
+    unit: &Types<'_>,
+    entry: &gimli::DebuggingInformationEntry<Reader<'_>>,
+) -> Option<CType> {
+    attribute(entry, gimli::DW_AT_GNU_vector)?;
+    let size = type_size(unit, entry.offset(), 16)?;
+    unit.vectors.contains(&size).then(|| {
+        if size == 16 {
+            CType::vector()
+        } else {
+            CType::Named("double".to_owned())
+        }
+    })
+}
 
 fn array_layout(
     unit: &Types<'_>,
@@ -309,7 +334,7 @@ pub(super) fn declaration(
             let ty = type_name(dwarf, unit, offset, depth)?;
             Some(crate::loader::qualifiers::member(text, &ty))
         }
-        gimli::DW_TAG_array_type => {
+        gimli::DW_TAG_array_type if vector(unit, &entry).is_none() => {
             let count = array_count(unit, offset).ok()?;
             let element_type = type_offset(&entry).ok()?;
             declaration(
@@ -342,7 +367,9 @@ pub(super) fn generated(
             let target = type_offset(&entry)?;
             generated(dwarf, unit, target, padding, depth - 1)
         }
-        gimli::DW_TAG_array_type => generated_array(dwarf, unit, offset, &entry, padding, depth),
+        gimli::DW_TAG_array_type if vector(unit, &entry).is_none() => {
+            generated_array(dwarf, unit, offset, &entry, padding, depth)
+        }
         tag if aggregate_keyword(tag).is_some() => {
             let aggregate = Aggregate {
                 union: entry.tag() == gimli::DW_TAG_union_type,

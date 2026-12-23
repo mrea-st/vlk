@@ -1032,7 +1032,9 @@ impl Machine for Lifter<'_> {
             return false;
         }
         let from = self.out.stmts.len();
-        lift_instruction(self, instruction, pc).unwrap_or_else(|| {
+        let lifted = lift_instruction(self, instruction, pc);
+        let rounded = self.out.round_from(from);
+        lifted.filter(|_| rounded).unwrap_or_else(|| {
             let note = format!("{:?} at 0x{pc:x}", instruction.opcode);
             self.out.give_up(from, note);
             false

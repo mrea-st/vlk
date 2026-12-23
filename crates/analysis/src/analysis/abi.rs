@@ -55,7 +55,10 @@ pub(crate) fn has_aggregate(types: &FunctionTypes) -> bool {
 /// Whether a scalar of 16 bytes is among the parameters or the result.
 fn has_wide_scalar(types: &FunctionTypes) -> bool {
     let wide = |layout: &TypeLayout| {
-        matches!(layout.kind, LayoutKind::Integer | LayoutKind::LongDouble) && layout.size == 16
+        matches!(
+            layout.kind,
+            LayoutKind::Integer | LayoutKind::LongDouble | LayoutKind::Vector
+        ) && layout.size == 16
     };
     types.param_layouts.iter().flatten().any(wide)
         || matches!(&types.ret_layout, Ok(Some(layout)) if wide(layout))
@@ -316,7 +319,10 @@ pub(crate) fn callee_composite(
         let abi = crate::lift::soft_float::declared_float_abi(image, target, types.variadic);
         return Some(declared_with(&types, abi)).filter(|signature| signature.abi.is_ok());
     }
-    let signature = composite_result(program, target)?;
+    let signature = composite_result(program, target).or_else(|| {
+        let types = super::wide_values::function_types(program, target)?;
+        read_composite_result(image, &types).map(std::sync::Arc::new)
+    })?;
     let passed = passed_words(signature.abi.as_ref().ok()?);
     (args?.len() == passed).then(|| (*signature).clone())
 }

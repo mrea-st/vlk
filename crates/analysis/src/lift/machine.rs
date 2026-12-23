@@ -1,7 +1,9 @@
 use rustc_hash::FxHashSet;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::visit::{collect_reads, for_each_write, reads_memory, reads_register, unmasked};
+use vlk_ir::ir::visit::{
+    children_mut, collect_reads, for_each_write, reads_memory, reads_register, unmasked,
+};
 use vlk_ir::ir::{
     Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, Operation, Ordering, RegRef,
     ReturnInstruction, Rounding, Stmt, StmtKind,
@@ -9,7 +11,7 @@ use vlk_ir::ir::{
 
 use vlk_program::program::Program;
 
-use super::{carry, constants, flags};
+use super::{carry, constants, flags, rounding};
 
 pub(super) struct Decoded<I> {
     pub(super) pc: u64,
@@ -153,9 +155,8 @@ pub(super) struct Emitter {
     pub(super) conditional: bool,
     /// The blocks the instruction being lifted adds after its own.
     pub(super) extra: Vec<(Block, carry::Exit)>,
-    /// How the float control register has the instruction being lifted round,
-    /// where that is known.
-    pub(super) rounding: Option<Rounding>,
+    /// The float control register as the instruction being lifted finds it.
+    pub(super) control: rounding::Control,
     /// Whether a statement was built that rounds in a mode not known.
     unrounded: std::cell::Cell<bool>,
 }
@@ -176,7 +177,7 @@ impl Emitter {
     /// The mode in force. Where it is not known the statement must go, by
     /// [`Self::take_unrounded`].
     pub(super) fn current_rounding(&self) -> Rounding {
-        self.rounding.unwrap_or_else(|| {
+        self.control.rounding.unwrap_or_else(|| {
             self.unrounded.set(true);
             Rounding::NearestEven
         })
@@ -189,6 +190,27 @@ impl Emitter {
         } else {
             op.rounded(self.current_rounding())
         }
+    }
+
+    /// Has the statements from `from` on round in the mode in force. Returns
+    /// whether it is known where one rounds.
+    pub(super) fn round_from(&mut self, from: usize) -> bool {
+        fn round(out: &Emitter, expr: &mut Expr) {
+            if let Expr::Apply { op, .. } = expr {
+                *op = out.rounded(*op);
+            }
+            for child in children_mut(expr) {
+                round(out, child);
+            }
+        }
+        if self.control.rounding != Some(Rounding::NearestEven) {
+            let mut stmts = self.stmts.split_off(from.min(self.stmts.len()));
+            for operand in stmts.iter_mut().flat_map(Stmt::operands_mut) {
+                round(self, operand);
+            }
+            self.stmts.append(&mut stmts);
+        }
+        !self.unrounded.take()
     }
 
     /// Takes back the statements from `from` on if one rounds in a mode not

@@ -2943,7 +2943,7 @@ fn readonly_floating_views_reject_formals_written_or_read_after_a_clobber() {
     let low = vlk_arch::arch::aarch64::V0;
     // Whether a call may change `a` rather than the body, and whether the body
     // reads it again.
-    for (clobber, again) in [(false, false), (true, true), (true, false)] {
+    for (clobber, again) in [(false, false), (false, true), (true, true), (true, false)] {
         let mut stmts = vec![Stmt::assign(
             RegRef {
                 index: VARIABLE_BASE,
@@ -2990,6 +2990,17 @@ fn readonly_floating_views_reject_formals_written_or_read_after_a_clobber() {
             .collect();
         ir.ret_type = CType::Named("double".to_owned());
         let code = rendered(&ir);
+        if !clobber {
+            // What the body writes to the register of `a` is another variable.
+            let sum = if again {
+                "v1 = a + b;"
+            } else {
+                "return a + b;"
+            };
+            assert!(code.contains(sum), "{code}");
+            assert!(!code.contains(" a = "), "{code}");
+            continue;
+        }
         if clobber && !again {
             // The callee cannot change the parameter itself.
             assert!(code.contains("v1 = a + b"), "{code}");

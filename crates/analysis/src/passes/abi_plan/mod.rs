@@ -178,7 +178,8 @@ fn logical_type(ty: &CType, value: &ValueAbi, returned: bool) -> Option<CType> {
         CType::Named(name) => match name.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["__int128"] | ["signed", "__int128"] | ["__int128", "signed"] => Some(integer(true)),
             ["unsigned", "__int128"] | ["__int128", "unsigned"] => Some(integer(false)),
-            _ => ty.is_quad().then(CType::quad),
+            _ if ty.is_quad() || ty.is_vector() => Some(ty.unqualified()),
+            _ => None,
         },
         _ => None,
     };

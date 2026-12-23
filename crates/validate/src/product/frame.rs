@@ -247,6 +247,27 @@ impl FrameAddresses {
         self.bases.contains_key(&sp).then_some(())
     }
 
+    /// Whether `addr` may be somewhere in the frame, but not at a place that is known.
+    pub fn may_point(&self, addr: &Expr) -> bool {
+        self.offset(addr).is_none() && !self.outside(addr)
+    }
+
+    /// Whether nothing outside the function holds a frame address once `stmt` is done.
+    pub fn kept_past(&self, stmt: &Stmt, sp: u16) -> bool {
+        let mut after = self.clone();
+        after.step(stmt, sp).is_some() && !after.escaped
+    }
+
+    /// Forgets what a call of `convention` leaves in no landing pad it unwinds into: the
+    /// unwinder restores only the registers the convention keeps.
+    pub fn unwind(&mut self, convention: vlk_types::types::Convention, sp: u16) {
+        for register in convention.clobbered() {
+            if *register != sp && (self.bases.remove(register).is_some() || self.escaped) {
+                self.others.insert(*register);
+            }
+        }
+    }
+
     /// The state where ways in bringing `self` and `other` meet: a register they leave
     /// holding different frame addresses, or a frame address on one only, is no base.
     fn join(&self, other: &Self) -> Self {
@@ -334,12 +355,7 @@ impl Walk for Addresses {
             ..
         }) = &call.kind
         {
-            for register in convention.clobbered() {
-                if *register != self.sp && (state.bases.remove(register).is_some() || state.escaped)
-                {
-                    state.others.insert(*register);
-                }
-            }
+            state.unwind(*convention, self.sp);
             if let Some(at) = state.bases.get_mut(&self.sp) {
                 *at = at.wrapping_add_unsigned(*pushed_args);
             }
@@ -361,6 +377,18 @@ pub fn frame_kept(blocks: &[Block], sp: u16, narrow: bool) -> bool {
                 .stmts
                 .iter()
                 .all(|stmt| state.step(stmt, sp).is_some() && !state.escaped)
+    })
+}
+
+/// Whether the function makes a call before it hands out an address of its frame, `entries`
+/// being what is held of it on entry to each block.
+pub fn calls_first(blocks: &[Block], entries: &[FrameAddresses], sp: u16) -> bool {
+    blocks.iter().zip(entries).any(|(block, entry)| {
+        let mut state = entry.clone();
+        block.stmts.iter().any(|stmt| {
+            let first = stmt.call().is_some() && state.kept_past(stmt, sp);
+            first || state.step(stmt, sp).is_none()
+        })
     })
 }
 

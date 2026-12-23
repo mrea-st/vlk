@@ -241,9 +241,11 @@ fn result_type(ir: &FunctionIr, code: &str, name: &str) -> Option<String> {
         .filter(|line| !line.starts_with(char::is_whitespace) && line.ends_with(");"))
         .find_map(|line| {
             let before = &line[..line.find(&format!("{name}("))?];
-            before
-                .ends_with([' ', '*'])
-                .then(|| before.trim().trim_start_matches("extern ").to_owned())
+            before.ends_with([' ', '*']).then(|| {
+                let ty = before.trim();
+                let ty = ty.strip_prefix("_Noreturn ").unwrap_or(ty);
+                ty.trim_start_matches("extern ").to_owned()
+            })
         });
     declared.or_else(|| {
         let own = ir.name.as_deref().map_or_else(

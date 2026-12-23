@@ -49,6 +49,9 @@ pub(super) struct Graph {
     facts: Vec<Facts>,
     ids: FxHashMap<Node, Id>,
     leaves: usize,
+    /// The leaves of which an extension of the low bits is known: how many bits are extended,
+    /// to how many, and the extension.
+    assumed: FxHashMap<Id, (u32, u32, Id)>,
 }
 
 impl Graph {
@@ -103,6 +106,20 @@ impl Graph {
         })
     }
 
+    /// Has the low `width` bits of the leaf `id` be those of `extended`, which extends the
+    /// low `bits` bits of it.
+    pub fn assume(&mut self, id: Id, bits: u32, width: u32, extended: Id) {
+        self.assumed.insert(id, (bits, width, extended));
+    }
+
+    /// The value whose low `bits` bits are known to be those of `id`, or `id`.
+    pub fn assumed(&self, id: Id, bits: u32) -> Id {
+        match self.assumed.get(&id) {
+            Some((from, width, extended)) if (from + 1..=*width).contains(&bits) => *extended,
+            _ => id,
+        }
+    }
+
     pub fn constant(&mut self, value: u64) -> Id {
         self.intern(Node::Const(value))
     }
@@ -118,6 +135,7 @@ impl Graph {
         if bits == 0 {
             return self.constant(0);
         }
+        let id = self.assumed(id, bits);
         if self.bits(id) <= bits {
             return id;
         }

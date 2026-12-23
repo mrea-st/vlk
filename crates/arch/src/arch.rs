@@ -673,8 +673,24 @@ impl DataModel {
 
 /// Whether C's `long double` is the 128-bit format of IEEE 754 on the target.
 #[must_use]
-pub fn quad_long_double(isa: Isa, _format: vlk_base::target::Format) -> bool {
-    isa == Isa::RiscV64
+pub fn quad_long_double(isa: Isa, format: vlk_base::target::Format) -> bool {
+    use vlk_base::target::Format;
+    match isa {
+        Isa::RiscV64 => true,
+        Isa::AArch64 => !matches!(format, Format::Pe | Format::Coff | Format::MachO),
+        _ => false,
+    }
+}
+
+/// The sizes in bytes of the vectors the platforms of the instruction set pass in one
+/// vector register.
+#[must_use]
+pub fn vector_sizes(isa: Isa) -> &'static [u64] {
+    match isa {
+        Isa::AArch64 => &[8, 16],
+        Isa::X86_64 => &[16],
+        _ => &[],
+    }
 }
 
 #[cfg(test)]

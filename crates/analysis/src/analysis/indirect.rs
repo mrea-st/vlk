@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind, Table, Via, cfg};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
-use vlk_types::types::Convention;
+use vlk_types::types::{AbiLocation, CType, Convention, Passing};
 
 use crate::lift::Summaries;
 
@@ -305,7 +305,7 @@ impl Tracker<'_> {
                 then,
                 els,
                 ..
-            } if self.program.image().isa == vlk_base::target::Isa::Arm32 => {
+            } => {
                 match (
                     self.eval(state, lhs, site, loads),
                     self.eval(state, rhs, site, loads),
@@ -412,7 +412,8 @@ impl Tracker<'_> {
             }
             StmtKind::Assign { dest, value, .. } => {
                 let value = self.narrow(self.eval(state, value, site, &mut loads), dest.width);
-                let value = if dest.index < 16 {
+                let bits = vlk_arch::arch::register_bits(self.program.image().isa, dest.index);
+                let value = if bits == 32 {
                     self.pointer_value(value)
                 } else {
                     value
@@ -692,6 +693,7 @@ fn via(program: &Program, from: Option<(u64, u64)>, go: bool) -> Via {
         table,
         slot,
         candidates: Vec::new(),
+        class: None,
     };
     let Some((table, offset)) = from else {
         return make(Table::Register, 0);
@@ -1289,6 +1291,17 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
     }
 }
 
+/// The type of the parameter `types` declares and its convention passes in `register`.
+fn declared_in(types: &vlk_loader::loader::dwarf::FunctionTypes, register: u16) -> Option<&CType> {
+    let places = super::abi::places(types, types.abi.ok()?).ok()?;
+    let position = places.arguments.iter().position(|value| {
+        matches!(&value.passing, Passing::Direct(pieces)
+            if matches!(pieces.as_slice(), [piece]
+                if piece.location == AbiLocation::Register(register)))
+    })?;
+    types.params.get(position)?.1.as_ref()
+}
+
 fn decide(
     tracker: &Tracker<'_>,
     state: &State,
@@ -1309,6 +1322,7 @@ fn decide(
                 table: Table::Variable,
                 slot,
                 candidates: vec![first],
+                class: None,
             }))
         }
         Value::Sym(name @ Base::Def(..), 0) if !vtables(program).is_empty() => {
@@ -1323,31 +1337,16 @@ fn decide(
             let slot = offset / w;
             let functions = slot_functions(program, slot);
             let mut candidates: Vec<u64>;
+            let mut class = None;
             // The handler a pure virtual slot holds does not return.
             let returns = |candidate: &u64| !super::summary(program, *candidate).noreturn;
             if let Some(Value::Sym(Base::Entry(register), 0)) = loaded.get(&table)
                 && let Some(types) = types
-                && !types.variadic
-                && types.ret.as_ref().is_some_and(|ty| {
-                    ty.is_pointer()
-                        || ty.integer().is_some_and(|(bits, _)| bits <= 64)
-                        || *ty == vlk_types::types::CType::Void
-                })
-                && types.params.iter().all(|(_, ty)| {
-                    ty.as_ref().is_some_and(|ty| {
-                        ty.is_pointer() || ty.integer().is_some_and(|(bits, _)| bits <= 64)
-                    })
-                })
-                && let Ok(abi) = types.abi
-                && let Some(position) = abi
-                    .convention
-                    .arguments()
-                    .iter()
-                    .position(|arg| arg == register)
-                && let Some((_, Some(ty))) = types.params.get(position)
+                && let Some(ty) = declared_in(types, *register)
                 && let Some(name) = ty.pointee_struct()
                 && image.classes().index(name).is_some()
             {
+                class = Some(name.to_owned());
                 let targets = image.classes().virtual_targets(name, slot);
                 candidates = functions
                     .iter()
@@ -1382,6 +1381,7 @@ fn decide(
                 table: Table::Vtable,
                 slot,
                 candidates,
+                class,
             }))
         }
         _ => None,

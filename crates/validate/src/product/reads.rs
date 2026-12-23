@@ -9,21 +9,40 @@ use rustc_hash::FxHashMap;
 use vlk_ir::ir::cfg::{self, Cfg, Forward, Place};
 use vlk_ir::ir::{BinOp, Block, Expr, Parts, Stmt, StmtKind, visit};
 
-use super::dead_stores::Frame;
+use super::dead_stores::{Frame, unused};
 use super::{Application, Verdict};
 
 /// The refutation where a path of the rewritten side reads such memory more often. A load may
 /// be split, joined with its neighbours or moved to another block, as long as no path has more
 /// of them. One that is gone is left to [`super::Assumption::PlainLoads`]: the values that
-/// remain are ones the original saw.
+/// remain are ones the original saw. So is one whose value goes where nothing reads it: a pass
+/// that repeats a load in place of what holds its value leaves the first for a later pass to
+/// drop.
 pub(super) fn more(application: &Application) -> Option<Verdict> {
+    read_more(application, &|_| false)?;
+    let index = cfg::index(&application.after);
+    let frame = Frame::of(application, 1);
+    read_more(application, &|at| {
+        unused(application, frame.as_ref(), &index, at)
+    })
+}
+
+/// The same, with the loads of the statements of the rewritten side that `gone` names left out.
+fn read_more(application: &Application, gone: &dyn Fn((usize, usize)) -> bool) -> Option<Verdict> {
     let frames = [Frame::of(application, 0), Frame::of(application, 1)];
     let sides = [&application.before, &application.after];
-    let reads = [0, 1].map(|side| {
+    let mut reads = [0, 1].map(|side| {
         (0..sides[side].len())
             .map(|block| outside(application, sides[side], frames[side].as_ref(), block))
             .collect::<Vec<_>>()
     });
+    for (block, statements) in reads[1].iter_mut().enumerate() {
+        for (number, loads) in statements.iter_mut().enumerate() {
+            if !loads.is_empty() && gone((block, number)) {
+                loads.clear();
+            }
+        }
+    }
     let more = |block: usize| {
         let refuted = Verdict::NotProved {
             what: format!(
@@ -269,6 +288,8 @@ struct Values {
     /// Where the values each node is computed from are made anew: before a statement, or
     /// where a block is entered.
     made: Vec<BTreeSet<(usize, Option<usize>)>>,
+    /// The bits each node may have set.
+    ones: Vec<u64>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -292,8 +313,23 @@ impl Values {
         let number = *self.nodes.entry(node).or_insert(next);
         if number == next {
             self.made.push(made);
+            self.ones.push(u64::MAX);
         }
         (number, 0)
+    }
+
+    /// The bits `kept` of `value`, which `node` stands for where it may have others.
+    fn masked(&mut self, value: Value, kept: u64, node: Node) -> Value {
+        let ones = match value {
+            (node, 0) => self.ones[node],
+            _ => u64::MAX,
+        };
+        if ones & !kept == 0 {
+            return value;
+        }
+        let masked = self.node(node);
+        self.ones[masked.0] = ones & kept;
+        masked
     }
 
     fn register(&mut self, registers: &Registers, register: u16) -> Value {
@@ -307,7 +343,10 @@ impl Values {
     fn narrow(&mut self, value: Value, width: u8) -> Value {
         match width {
             64.. => value,
-            _ => self.node(Node::Applied(Parts::Reg(0, width), vec![value])),
+            _ => {
+                let node = Node::Applied(Parts::Reg(0, width), vec![value]);
+                self.masked(value, vlk_ir::ir::semantics::mask(width.into()), node)
+            }
         }
     }
 
@@ -334,6 +373,16 @@ impl Values {
                     _ => past.wrapping_sub(offset),
                 };
                 (node, past)
+            }
+            Expr::Bin {
+                op: BinOp::And,
+                width: 64,
+                lhs,
+                rhs,
+            } if let Expr::Const(kept, _) = **rhs => {
+                let operands = [lhs, rhs].map(|operand| self.of(registers, operand));
+                let node = Node::Applied(expr.parts(), operands.to_vec());
+                self.masked(operands[0], kept, node)
             }
             _ => {
                 let operands = visit::children(expr)

@@ -1,6 +1,7 @@
 use super::{
-    AesRound, BinOp, Call, CallOutput, Estimated, Expr, ExtendedArithmetic, ExtendedOp, FunctionIr,
-    LaneOp, Limit, Operation, Rounding, Stmt, StmtKind, StringFunction, Unrepresentable, reg_name,
+    AesRound, BinOp, Call, CallOutput, ChosenSign, Estimated, Expr, ExtendedArithmetic, ExtendedOp,
+    FunctionIr, LaneOp, Limit, Operation, Rounding, SignificandInterval, Stmt, StmtKind,
+    StringFunction, Unrepresentable, reg_name,
 };
 use vlk_base::target::Isa;
 use vlk_types::types::{Param, Precision};
@@ -163,7 +164,10 @@ pub fn operation_name(op: Operation) -> String {
             if larger { "maximum" } else { "minimum" },
             if numbers { "_number" } else { "" }
         ),
-        Operation::HalfToFloat(to) => format!("half_to_{}", precision_name(to)),
+        Operation::HalfToFloat { to, quiet } => {
+            let kept = if quiet { "" } else { "_unquieted" };
+            format!("half_to_{}{kept}", precision_name(to))
+        }
         Operation::FloatToHalf(from) => format!("{}_to_half", precision_name(from)),
         Operation::ExtendSignificand { from, quiet } => {
             let kept = if quiet { "" } else { "_unquieted" };
@@ -192,6 +196,42 @@ pub fn operation_name(op: Operation) -> String {
                 arithmetic_name(ExtendedArithmetic::PartialRemainder { nearest })
             ),
         },
+        Operation::FloatChoice {
+            precision,
+            larger,
+            absolute,
+            sign,
+        } => format!(
+            "{}_{}{}{}",
+            precision_name(precision),
+            if larger { "larger" } else { "smaller" },
+            if absolute { "_magnitude" } else { "" },
+            match sign {
+                ChosenSign::First => "_signed_as_first",
+                ChosenSign::Chosen => "",
+                ChosenSign::Positive => "_positive",
+                ChosenSign::Negative => "_negative",
+            }
+        ),
+        Operation::FloatExponent(precision) => format!("{}_exponent", precision_name(precision)),
+        Operation::FloatSignificand {
+            precision,
+            interval,
+            positive,
+            refused,
+        } => format!(
+            "{}_significand_{}{}{}",
+            precision_name(precision),
+            match interval {
+                SignificandInterval::OneToTwo => "1_to_2",
+                SignificandInterval::HalfToTwo => "half_to_2",
+                SignificandInterval::HalfToOne => "half_to_1",
+                SignificandInterval::ThreeQuartersToThreeHalves => "3_quarters_to_3_halves",
+            },
+            if positive { "_positive" } else { "" },
+            if refused { "_of_positive" } else { "" }
+        ),
+        Operation::FloatFixup(precision) => format!("{}_fixup", precision_name(precision)),
         Operation::FloatScale(precision) => format!("{}_scale", precision_name(precision)),
         Operation::ReciprocalStep {
             precision,

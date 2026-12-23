@@ -17,7 +17,7 @@ struct Method {
     class: Option<usize>,
 }
 
-fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
+fn method(call: &Stmt, symbols: &Symbols) -> Option<Method> {
     let StmtKind::Call(Call {
         target: None,
         through: Some(_),
@@ -45,12 +45,7 @@ fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
     }
     let mut owner = (!ambiguous).then_some(owner).flatten();
     if owner.is_none()
-        && let StmtKind::Call(Call {
-            args: Some(args), ..
-        }) = &call.kind
-        && let Some(Expr::Reg { index, .. }) = args.first()
-        && let Some(param) = ir.params.iter().find(|param| param.index == *index)
-        && let Some(name) = param.ty.pointee_struct()
+        && let Some(name) = &via.class
         && let Some(index) = symbols.cpp_classes.index(name)
     {
         let targets = symbols.cpp_classes.virtual_targets(name, via.slot);
@@ -102,11 +97,11 @@ fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
 
 /// Whether a call keeps the load of its target: one with a comment of its
 /// own, or printed as a method view, which needs the arguments.
-pub(super) fn keeps_target(ir: &FunctionIr, call: &Stmt, symbols: &FunctionSymbols<'_>) -> bool {
+pub(super) fn keeps_target(call: &Stmt, symbols: &FunctionSymbols<'_>) -> bool {
     let StmtKind::Call(Call { through, args, .. }) = &call.kind else {
         return false;
     };
-    (args.is_none() && method(call, symbols, ir).is_some())
+    (args.is_none() && method(call, symbols).is_some())
         || through.is_some()
             && call
                 .at
@@ -145,7 +140,7 @@ impl Tables {
             ..Self::default()
         };
         for call in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            let Some(key) = method(call, symbols, ir) else {
+            let Some(key) = method(call, symbols) else {
                 continue;
             };
             let slot = key.slot;
@@ -286,12 +281,12 @@ impl Tables {
         if self.callee(call, ctx).is_none() {
             return None;
         }
-        let key = method(call, ctx.symbols, ctx.ir)?;
+        let key = method(call, ctx.symbols)?;
         self.signatures.get(&key)
     }
 
     pub(super) fn callee(&self, call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
-        let key = method(call, ctx.symbols, ctx.ir)?;
+        let key = method(call, ctx.symbols)?;
         let Some((table, object)) = self.views.get(&key) else {
             return None;
         };

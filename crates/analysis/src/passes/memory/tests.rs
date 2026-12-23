@@ -1228,6 +1228,40 @@ fn an_update_a_landing_pad_reads_is_not_fused() {
 }
 
 #[test]
+fn a_landing_pad_loads_what_a_register_held_that_the_unwinder_does_not_restore() {
+    // The callee changes no register where it returns, as one that never does.
+    let forwarded = |register| {
+        let call = Call {
+            args: Some(Vec::new()),
+            clobbers: Some(Default::default()),
+            ..Call::to(0x1000, vlk_types::types::Convention::Aapcs64)
+        };
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                store(-8, Expr::reg(register, 64), 8),
+                Stmt {
+                    at: Some(4),
+                    kind: StmtKind::Call(call),
+                },
+                Stmt::ret(load(-8, 8)),
+            ],
+        );
+        ir.blocks.push(Block {
+            start: 0x40,
+            stmts: vec![Stmt::ret(load(-8, 8))],
+        });
+        ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+        forward_stored_values(&mut ir);
+        let returned = |block: usize| ir.blocks[block].stmts.last().cloned();
+        let held = Some(Stmt::ret(Expr::reg(register, 64)));
+        [returned(0) == held, returned(1) == held]
+    };
+    assert_eq!(forwarded(0), [true, false]);
+    assert_eq!(forwarded(19), [true, true]);
+}
+
+#[test]
 fn a_slot_becomes_a_variable_unless_code_after_an_exception_reads_it() {
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));

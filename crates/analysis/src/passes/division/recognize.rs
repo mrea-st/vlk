@@ -137,7 +137,8 @@ pub(super) fn find(graph: &Graph) -> Found {
         if !graph.may_divide(id) {
             continue;
         }
-        let sources = std::iter::successors(graph.source(id), |source| graph.source(*source));
+        let sources = std::iter::successors(graph.source(id), |source| graph.source(*source))
+            .take(form::DEPTH as usize);
         let division = sources
             .flat_map(|source| {
                 let low = move |bits| graph.find(Node::Low(source, bits)).filter(|low| *low != id);

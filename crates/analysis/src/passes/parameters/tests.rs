@@ -239,6 +239,50 @@ fn overlapping_incoming_accesses_still_invalidate_adjacent_spills() {
     }
 }
 
+#[test]
+fn a_landing_pad_reads_no_parameter_in_a_register_the_unwinder_does_not_restore() {
+    let copy = vlk_ir::ir::VARIABLE_BASE;
+    let call = Call {
+        args: Some(Vec::new()),
+        clobbers: Some(Default::default()),
+        ..Call::to(0x1000, Convention::SysV)
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::assign(
+                RegRef {
+                    index: copy,
+                    width: 64,
+                },
+                Expr::reg(7, 64),
+            ),
+            Stmt {
+                at: Some(4),
+                kind: StmtKind::Call(call),
+            },
+            Stmt::ret(Expr::reg(copy, 64)),
+        ],
+    );
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 0x40,
+        stmts: vec![Stmt::ret(Expr::reg(copy, 64))],
+    });
+    ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
+    ir.params.push(Param {
+        index: 7,
+        name: "value".into(),
+        ty: CType::U64,
+    });
+    ir.value_types.insert(copy, CType::U64);
+    fold_saved_parameters(&mut ir);
+    assert!(
+        !vlk_ir::ir::visit::statement_reads(&ir.blocks[1].stmts[0]).contains(&7),
+        "{}",
+        ir.render()
+    );
+}
+
 /// How far a stack argument reaches says nothing of a slot no statement writes in between.
 #[test]
 fn a_reload_reads_its_spill_beside_an_argument_of_any_extent() {

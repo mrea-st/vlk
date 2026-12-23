@@ -154,6 +154,18 @@ impl VolatileSlots {
                 .iter()
                 .any(|slot| slot.start < start + i128::from(bytes) && start < slot.end)
     }
+
+    /// Whether reading or writing the `bytes` at `at` may be an access the program makes
+    /// to a volatile object. One that reaches past the object is none, as a push that
+    /// makes room for it or the pop that gives the room back.
+    pub fn accessed(&self, at: Address, bytes: u8) -> bool {
+        let start = i128::from(at.offset);
+        at.base == Base::Stack
+            && self
+                .0
+                .iter()
+                .any(|slot| slot.start <= start && start + i128::from(bytes) <= slot.end)
+    }
 }
 
 /// What is known of a value.

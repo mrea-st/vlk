@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::memory::NARROW_FRAME;
+use rustc_hash::FxHashMap;
+use vlk_ir::ir::memory::{CallReach, NARROW_FRAME, call_reach, sp_offset};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind};
 
 use super::frame::{FrameAddresses, kept_frame, unwound_frame_addresses};
@@ -16,8 +17,11 @@ const PASSED: &str = "a removed store is followed by a call of unknown arguments
 /// through them.
 pub(super) struct Frame {
     sp: u16,
+    convention: vlk_types::types::Convention,
     states: Vec<Vec<FrameAddresses>>,
     loads: Vec<Vec<Vec<(i64, u8)>>>,
+    /// Whether each statement may read bytes of the frame that its loads do not name.
+    reached: Vec<Vec<bool>>,
     /// Whether other addresses may reach the frame too.
     pub(super) escaped: bool,
 }
@@ -58,8 +62,20 @@ impl Frame {
                     .collect()
             })
             .collect();
+        let reached = blocks
+            .iter()
+            .zip(&states)
+            .map(|(block, states)| {
+                let block = block.stmts.iter().zip(states);
+                block
+                    .map(|(stmt, state)| escaped && reached(stmt, state, sp))
+                    .collect()
+            })
+            .collect();
         Some(Self {
             sp,
+            convention: application.convention,
+            reached,
             states,
             loads,
             escaped,
@@ -71,6 +87,35 @@ impl Frame {
     pub(super) fn slot(&self, addr: &Expr, at: (usize, usize)) -> Option<i64> {
         slot(addr, &self.states[at.0][at.1])
     }
+
+    /// Whether the `width` bytes at `start` are where a call that names all it passes places
+    /// its stack arguments, or below. No object an address was handed out of lies there.
+    fn passed_on(&self, stmt: &Stmt, at: (usize, usize), start: i64, width: u8) -> bool {
+        let named = stmt.call().is_some_and(|call| !call.may_pass_more());
+        let reach = named
+            .then(|| call_reach(stmt, self.convention, |addr| sp_offset(addr, self.sp)))
+            .flatten();
+        let (Some(CallReach::Stack { past, kept }), Some(sp)) =
+            (reach, self.states[at.0][at.1].bases.get(&self.sp))
+        else {
+            return false;
+        };
+        let (from, to) = (start - sp, start - sp + i64::from(width));
+        let handed = |operand: &Expr| self.slot(operand, at).is_some_and(|slot| slot < sp + past);
+        to <= past && (to <= kept.0 || kept.1 <= from) && !stmt.operands().into_iter().any(handed)
+    }
+}
+
+/// Whether `stmt` may read bytes of the frame that none of its own loads names: through an
+/// address computed from one in the frame, or in code that was handed one.
+fn reached(stmt: &Stmt, state: &FrameAddresses, sp: u16) -> bool {
+    let read = stmt.machine_memory().filter(|(_, accessed)| accessed.reads);
+    stmt.operands()
+        .into_iter()
+        .flat_map(vlk_ir::ir::visit::loads)
+        .chain(read.map(|(addr, accessed)| (addr, accessed.bytes)))
+        .any(|(addr, _)| state.may_point(addr))
+        || stmt.call().is_some() && !state.kept_past(stmt, sp)
 }
 
 /// How far past the stack pointer on entry an address points that is in the frame: 32-bit
@@ -155,7 +200,9 @@ fn restored(stmt: &Stmt) -> Option<(u16, &Expr, u8)> {
 
 /// Whether the store at `at` fills a callee-save slot: it stores a register the caller
 /// keeps, with the value it entered with as no path from the entry to the store writes
-/// it, to a slot the function reloads that register from.
+/// it, to a slot the function loads nothing from but that register. It loads nothing where
+/// it leaves the register as it was, or never returns; one Swift or Go gives a meaning on
+/// entry may then have been stored for others to read.
 fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) -> bool {
     let blocks = &application.before;
     let StmtKind::Store {
@@ -174,18 +221,26 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) 
     {
         return false;
     }
-    let slot = frame.slot(addr, at);
-    let reloaded = blocks.iter().enumerate().any(|(block, contents)| {
-        contents.stmts.iter().enumerate().any(|(number, stmt)| {
-            restored(stmt).is_some_and(|(restored, addr, read)| {
-                restored == register
-                    && read == *width
-                    && slot.is_some()
-                    && frame.slot(addr, (block, number)) == slot
-            })
+    let Some(slot) = frame.slot(addr, at) else {
+        return false;
+    };
+    let reloaded = statements(blocks).any(|(at, stmt)| {
+        restored(stmt).is_some_and(|(restored, addr, read)| {
+            restored == register && read == *width && frame.slot(addr, at) == Some(slot)
         })
     });
-    if !reloaded {
+    let loaded = || {
+        frame
+            .loads
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|&(read, bytes)| overlap(slot, *width, read, bytes))
+    };
+    let convention = application.convention;
+    let meant = convention.context_registers().contains(&register)
+        || convention.goroutine() == Some(register);
+    if !reloaded && (meant || loaded()) {
         return false;
     }
     let writes = |stmt: &Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register);
@@ -379,12 +434,15 @@ pub fn separable(first: &Application, after: &[Block]) -> bool {
 /// What is assumed for the store at `at` to fill a callee-save slot with a value no call may
 /// mean to pass, or none where it may: the caller's own in a register the convention keeps
 /// and that carries no argument into the function. Nothing else is stored in the slot, and the register is reloaded from it
-/// before each return, or tail call, that a path after the store writes it on the way to.
+/// before each return, or tail call, that a path after the store writes it on the way to. A
+/// register Swift passes a value in is one where the function reloads it past `call`: a
+/// callee may write its stack arguments, so that the slot is none of them.
 fn unpassed(
     application: &Application,
     frame: &Frame,
     graph: Graph,
     at: (usize, usize),
+    call: (usize, usize),
 ) -> Option<Assumption> {
     use vlk_types::types::Convention;
     let (blocks, convention, sp) = (&application.before, application.convention, frame.sp);
@@ -406,8 +464,7 @@ fn unpassed(
         Convention::GoAmd64 | Convention::GoArm64 | Convention::GoAbi0 | Convention::GoAbi0Arm64
     ) || convention.clobbered().contains(&register)
         || convention.arguments().contains(&register)
-        || convention.fixed().contains(&register)
-        || convention.context_registers().contains(&register);
+        || convention.fixed().contains(&register);
     let assumed = if convention.link_register() == Some(register) {
         Assumption::UnpassedReturnAddress
     } else if convention.go_frame_pointer() == Some(register) {
@@ -418,6 +475,19 @@ fn unpassed(
         Assumption::UnpassedSaves
     };
     if !saves(application, frame, at, sp) {
+        return None;
+    }
+    let mut reloaded = Reloaded {
+        frame,
+        register,
+        slot: (start, width),
+    };
+    if convention.context_registers().contains(&register)
+        && !matches!(
+            walk(&mut reloaded, graph, (call.0, call.1 + 1), ()),
+            Err(true)
+        )
+    {
         return None;
     }
     let disturbed = statements(blocks).any(|(other, stmt)| {
@@ -440,6 +510,38 @@ fn unpassed(
     };
     walk(&mut saved, graph, (at.0, at.1 + 1), false).ok()?;
     Some(assumed)
+}
+
+/// Finds a way to a load of a register from a slot of the frame that was not written over:
+/// the walk stops with whether it came to one.
+struct Reloaded<'a> {
+    frame: &'a Frame,
+    register: u16,
+    slot: (i64, u8),
+}
+
+impl Walk for Reloaded<'_> {
+    type State = ();
+    type Stop = bool;
+
+    fn step(&mut self, (): &mut (), at: (usize, usize), stmt: &Stmt) -> Result<Way, bool> {
+        let (start, width) = self.slot;
+        if restored(stmt).is_some_and(|(register, addr, read)| {
+            register == self.register && read == width && self.frame.slot(addr, at) == Some(start)
+        }) {
+            return Err(true);
+        }
+        let written = matches!(&stmt.kind, StmtKind::Store { addr, width: written, .. }
+            if self
+                .frame
+                .slot(addr, at)
+                .is_some_and(|slot| overlap(start, width, slot, *written)));
+        Ok(if written { Way::Ends } else { Way::On })
+    }
+
+    fn join(&self, (): &(), (): &()) -> Result<(), bool> {
+        Ok(())
+    }
 }
 
 /// Whether a register saved in a slot of the frame is reloaded from it before each return. The
@@ -650,9 +752,8 @@ fn dead(
     if !unspecified.is_empty() {
         trusted.insert(Assumption::MeaninglessScratch);
     }
-    // Where the frame bases are followed, no address but theirs reaches the frame.
-    // Where other addresses do, none reaches a callee-save slot, so only the saves
-    // may be removed.
+    // Where other addresses than the frame bases reach the frame, none reaches a
+    // callee-save slot.
     let unfollowed = "a store was removed from a frame whose addresses are not followed";
     let Some(frame) = Frame::of(application, 0) else {
         return if unspecified.len() == removed.len() {
@@ -663,20 +764,11 @@ fn dead(
     };
     if frame.escaped
         && removed.iter().any(|&(block, position)| {
-            !unspecified.contains(&(block, position))
-                && match &blocks[block].stmts[position] {
-                    Stmt {
-                        kind: StmtKind::Store { .. },
-                        ..
-                    } => !saves(application, &frame, (block, position), sp),
-                    stmt => reload(stmt, sp).is_none(),
-                }
+            let stmt = &blocks[block].stmts[position];
+            !matches!(stmt.kind, StmtKind::Store { .. }) && reload(stmt, sp).is_none()
         })
     {
         return Err(unfollowed);
-    }
-    if frame.escaped && unspecified.len() < removed.len() {
-        trusted.insert(Assumption::UnaddressedSaves);
     }
     let moves =
         |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp);
@@ -710,6 +802,9 @@ fn dead(
             if let Err(reason) = unread(graph, &absent, (block, position), register) {
                 return Err(reason);
             }
+            if frame.escaped {
+                trusted.insert(Assumption::UnaddressedSaves);
+            }
             continue;
         }
         let StmtKind::Store { addr, width, .. } = &blocks[block].stmts[position].kind else {
@@ -725,37 +820,57 @@ fn dead(
         {
             return Err("a removed store is to the caller's frame");
         }
+        let addressed = frame.escaped && !saves(application, &frame, (block, position), sp);
+        if frame.escaped {
+            trusted.insert(if addressed {
+                Assumption::UnseenStores
+            } else {
+                Assumption::UnaddressedSaves
+            });
+        }
         let mut forgotten = Forgotten {
             frame: &frame,
             absent: &absent,
             slot: (start, *width),
-            unnamed: &mut || {
-                let assumed = unpassed(application, &frame, graph, (block, position));
+            passed_on: false,
+            unnamed: &mut |call| {
+                let assumed = unpassed(application, &frame, graph, (block, position), call);
                 trusted.insert(assumed.ok_or(PASSED)?);
                 Ok(())
             },
         };
-        walk(&mut forgotten, graph, (block, position + 1), ())?;
+        walk(&mut forgotten, graph, (block, position + 1), addressed)?;
+        if forgotten.passed_on {
+            trusted.insert(Assumption::UnaddressedArguments);
+        }
     }
     Ok(trusted)
 }
 
 /// That no way reads a slot of the frame before it is written again or the function returns.
+/// The state is whether an address handed out may reach the slot.
 struct Forgotten<'a> {
     frame: &'a Frame,
     /// The statements left out.
     absent: &'a BTreeSet<(usize, usize)>,
     /// Where the slot starts, and its bytes.
     slot: (i64, u8),
+    /// Whether the slot was taken to be of the stack arguments of a call.
+    passed_on: bool,
     /// Whether to go past a call whose arguments are not all known.
-    unnamed: &'a mut dyn FnMut() -> Result<(), &'static str>,
+    unnamed: &'a mut dyn FnMut((usize, usize)) -> Result<(), &'static str>,
 }
 
 impl Walk for Forgotten<'_> {
-    type State = ();
+    type State = bool;
     type Stop = &'static str;
 
-    fn step(&mut self, (): &mut (), at: (usize, usize), stmt: &Stmt) -> Result<Way, &'static str> {
+    fn step(
+        &mut self,
+        addressed: &mut bool,
+        at: (usize, usize),
+        stmt: &Stmt,
+    ) -> Result<Way, &'static str> {
         if self.absent.contains(&at) {
             return Ok(Way::On);
         }
@@ -772,6 +887,13 @@ impl Walk for Forgotten<'_> {
         });
         if loaded || accessed {
             return Err("a removed store is read");
+        }
+        if *addressed && frame.reached[at.0][at.1] {
+            if !frame.passed_on(stmt, at, start, width) {
+                return Err("a removed store may be read through an address of the frame");
+            }
+            self.passed_on = true;
+            *addressed = false;
         }
         if let StmtKind::Store {
             addr,
@@ -790,15 +912,15 @@ impl Walk for Forgotten<'_> {
             match passed(frame, stmt, at, start, width) {
                 Some(false) => {}
                 Some(true) => return Err(PASSED),
-                None => (self.unnamed)()?,
+                None => (self.unnamed)(at)?,
             }
         }
         followed(stmt)?;
         Ok(Way::On)
     }
 
-    fn join(&self, (): &(), (): &()) -> Result<(), &'static str> {
-        Ok(())
+    fn join(&self, known: &bool, other: &bool) -> Result<bool, &'static str> {
+        Ok(*known || *other)
     }
 
     fn outside(&self, outside: Outside) -> Result<(), &'static str> {
@@ -809,20 +931,64 @@ impl Walk for Forgotten<'_> {
     }
 }
 
-/// Which bytes of its frame the rewritten side reads after a point, where only the frame's
-/// own addresses reach the frame of either side.
+/// Which bytes of its frame the rewritten side may read after a point, and what that takes
+/// on trust.
 pub(super) struct Reread {
     frames: [Frame; 2],
-    index: rustc_hash::FxHashMap<u64, usize>,
+    index: FxHashMap<u64, usize>,
 }
 
 impl Reread {
     pub(super) fn of(application: &Application) -> Option<Self> {
-        let frames = [Frame::of(application, 0)?, Frame::of(application, 1)?];
-        frames.iter().all(|frame| !frame.escaped).then(|| Self {
-            frames,
+        Some(Self {
+            frames: [Frame::of(application, 0)?, Frame::of(application, 1)?],
             index: vlk_ir::ir::cfg::index(&application.after),
         })
+    }
+
+    /// Whether `addr`, at the statement `at` of `side`, may point somewhere in the frame.
+    pub(super) fn may_point(&self, side: usize, addr: &Expr, at: (usize, usize)) -> bool {
+        self.frames[side].states[at.0][at.1].may_point(addr)
+    }
+
+    /// Whether the `width` bytes at `addr`, at the statement `at` of `side`, are none of
+    /// those of `slot`.
+    pub(super) fn apart(
+        &self,
+        side: usize,
+        (addr, width): (&Expr, u8),
+        at: (usize, usize),
+        slot: (i64, u8),
+    ) -> bool {
+        match self.frames[side].slot(addr, at) {
+            Some(start) => !overlap(start, width, slot.0, slot.1),
+            None => !self.may_point(side, addr, at),
+        }
+    }
+
+    /// What is assumed for nothing to tell whether the store at `at` of the original was
+    /// made: it stores what a scratch register entered with, or it is a callee save, whose
+    /// `slot` the rewritten side does not read from its statement `from` on.
+    pub(super) fn idle(
+        &self,
+        application: &Application,
+        at: (usize, usize),
+        slot: (i64, u8),
+        from: (usize, usize),
+    ) -> Option<Assumption> {
+        let index = vlk_ir::ir::cfg::index(&application.before);
+        let graph = Graph {
+            blocks: &application.before,
+            landing_pads: &application.landing_pads,
+            index: &index,
+        };
+        let frame = &self.frames[0];
+        if unspecified(application, graph, &BTreeSet::from([at]), at, frame.sp) {
+            return Some(Assumption::MeaninglessScratch);
+        }
+        (saves(application, frame, at, frame.sp)
+            && self.forgets(application, slot, false, from).is_some())
+        .then_some(Assumption::UnaddressedSaves)
     }
 
     /// How far past the stack pointer on entry the store of `width` bytes at `addr`, the
@@ -831,34 +997,110 @@ impl Reread {
         &self,
         application: &Application,
         side: usize,
-        (addr, width): (&Expr, u8),
+        place: (&Expr, u8),
         at: (usize, usize),
     ) -> Option<i64> {
-        self.frames[side].slot(addr, at).filter(|&start| {
-            start + i64::from(width) <= 0 || super::slots::within(application.spills, start, width)
-        })
+        own(application, &self.frames[side], place, at)
     }
 
-    /// Whether the rewritten side reads nothing of the `width` bytes at `start` of the
-    /// frame from its statement `from` on.
+    /// Whether the store `stmt`, the statement `at` of the block `block` of `side`, writes
+    /// the function's own bytes of the frame, or lies outside the frame; none where neither
+    /// is known.
+    pub(super) fn reaches(
+        &self,
+        application: &Application,
+        &(side, at, stmt): &(usize, usize, &Stmt),
+        block: usize,
+    ) -> Option<bool> {
+        let StmtKind::Store { addr, width, .. } = &stmt.kind else {
+            return None;
+        };
+        let at = (block, at);
+        let own = self.slot(application, side, (addr, *width), at);
+        if own.is_some_and(|start| start + i64::from(*width) <= 0) {
+            return Some(true);
+        }
+        self.frames[side].states[at.0][at.1]
+            .outside(addr)
+            .then_some(false)
+    }
+
+    /// What is assumed for neither the rewritten side nor code it hands an address of the
+    /// frame to read `slot` from its statement `from` on; none where one may. `addressed` is
+    /// whether an address handed out may reach the slot.
     pub(super) fn forgets(
         &self,
         application: &Application,
         slot: (i64, u8),
+        addressed: bool,
         from: (usize, usize),
-    ) -> bool {
-        let graph = Graph {
-            blocks: &application.after,
-            landing_pads: &application.landing_pads,
-            index: &self.index,
-        };
-        let mut forgotten = Forgotten {
-            frame: &self.frames[1],
-            absent: &BTreeSet::new(),
-            slot,
-            unnamed: &mut || Err(PASSED),
-        };
-        walk(&mut forgotten, graph, from, ()).is_ok()
+    ) -> Option<Option<Assumption>> {
+        let ways = (&self.frames[1], &self.index);
+        forgets(application, ways, slot, addressed, from)
+    }
+}
+
+/// How far past the stack pointer on entry the `width` bytes at `addr` start, at the statement
+/// `at`, where they are the function's own.
+fn own(
+    application: &Application,
+    frame: &Frame,
+    (addr, width): (&Expr, u8),
+    at: (usize, usize),
+) -> Option<i64> {
+    frame.slot(addr, at).filter(|&start| {
+        start + i64::from(width) <= 0 || super::slots::within(application.spills, start, width)
+    })
+}
+
+fn forgets(
+    application: &Application,
+    (frame, index): (&Frame, &FxHashMap<u64, usize>),
+    slot: (i64, u8),
+    addressed: bool,
+    from: (usize, usize),
+) -> Option<Option<Assumption>> {
+    let graph = Graph {
+        blocks: &application.after,
+        landing_pads: &application.landing_pads,
+        index,
+    };
+    let mut forgotten = Forgotten {
+        frame,
+        absent: &BTreeSet::new(),
+        slot,
+        passed_on: false,
+        unnamed: &mut |_| Err(PASSED),
+    };
+    walk(&mut forgotten, graph, from, addressed && frame.escaped).ok()?;
+    let passed_on = forgotten.passed_on;
+    Some(passed_on.then_some(Assumption::UnaddressedArguments))
+}
+
+/// Whether the statement `at` of the rewritten side only sets a register, or bytes of its
+/// frame, that nothing reads again.
+pub(super) fn unused(
+    application: &Application,
+    frame: Option<&Frame>,
+    index: &FxHashMap<u64, usize>,
+    at: (usize, usize),
+) -> bool {
+    match &application.after[at.0].stmts[at.1].kind {
+        StmtKind::Assign { dest, .. } if dest.index != application.stack_entries.0 => {
+            let graph = Graph {
+                blocks: &application.after,
+                landing_pads: &application.landing_pads,
+                index,
+            };
+            unread(graph, &BTreeSet::new(), at, dest.index).is_ok()
+        }
+        StmtKind::Store { addr, width, .. } => frame.is_some_and(|frame| {
+            own(application, frame, (addr, *width), at).is_some_and(|start| {
+                let from = (at.0, at.1 + 1);
+                forgets(application, (frame, index), (start, *width), true, from).is_some()
+            })
+        }),
+        _ => false,
     }
 }
 

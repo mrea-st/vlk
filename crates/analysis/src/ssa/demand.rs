@@ -220,17 +220,17 @@ fn statement(
     let sources = stmt.preserved_output_sources();
     let outputs = stmt.call_outputs();
     for (register, value) in reads {
-        let needed = if !matches!(&stmt.kind, StmtKind::Call(_)) || named.contains(register) {
-            u64::MAX
-        } else {
-            sources
-                .iter()
-                .filter(|(_, source)| source == register)
-                .map(|(index, _)| &outputs[*index].dest)
-                .fold(0, |needed, dest| {
-                    needed | demand.of(dest.index) & mask(u32::from(dest.width))
-                })
+        let read = match stmt.call() {
+            Some(call) if named.contains(register) => call.convention.unnamed_bits(*register),
+            _ => 0,
         };
+        let needed = sources
+            .iter()
+            .filter(|(_, source)| source == register)
+            .map(|(index, _)| &outputs[*index].dest)
+            .fold(read, |needed, dest| {
+                needed | demand.of(dest.index) & mask(u32::from(dest.width))
+            });
         demand.need(*value, needed);
     }
 }

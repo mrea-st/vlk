@@ -11,7 +11,7 @@ use super::value::{Graph, Id, Node};
 use super::wide::Wide;
 
 /// No quotient takes more steps from its dividend; deeper values are not followed.
-const DEPTH: u32 = 64;
+pub(super) const DEPTH: u32 = 64;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Linear {
@@ -345,8 +345,25 @@ impl Forms {
         if let Some(rounded) = self.rounded.get(&key) {
             return Some(rounded.clone());
         }
+        let (whole, rest): (Vec<_>, Vec<_>) = of
+            .floors
+            .iter()
+            .copied()
+            .partition(|(_, times)| times.is_multiple_of(by));
         let rounded = match self.unrounded(of, by) {
             Some(value) => value,
+            // Whole multiples of the divisor are not rounded.
+            None if !whole.is_empty() => {
+                let rest = Linear {
+                    floors: rest,
+                    ..of.clone()
+                };
+                let whole = Linear {
+                    floors: whole,
+                    ..Linear::default()
+                };
+                self.floor(&rest, by)?.plus(&self.unrounded(&whole, by)?)?
+            }
             // A quotient of another stays one, so that what both have in common cancels.
             None if !of.floors.is_empty() => self.numbered(of, by),
             None => match self.divided(of, by).and_then(|value| self.whole(&value)) {
@@ -373,12 +390,16 @@ impl Forms {
     /// The dividend read as a number of its width.
     fn number(&self, signed: bool) -> Option<Linear> {
         let below = signed && self.first >= Wide::power_of_two(self.bits - 1);
+        let constant = if below {
+            Wide::power_of_two(self.bits).negate()?
+        } else {
+            Wide::ZERO
+        };
+        if self.first == self.last {
+            return Some(Linear::constant(constant.add(self.first)?));
+        }
         Some(Linear {
-            constant: if below {
-                Wide::power_of_two(self.bits).negate()?
-            } else {
-                Wide::ZERO
-            },
+            constant,
             unit: Wide::ONE,
             floors: Vec::new(),
         })
@@ -623,16 +644,14 @@ impl Forms {
         bits: u32,
         depth: u32,
     ) -> Option<Linear> {
+        let id = graph.assumed(id, bits);
         // The dividend may be the low part of another value, which other parts are cut from.
         let (whole, width) = match graph.node(self.dividend) {
             Node::Low(whole, width) => (whole, width),
             _ => (self.dividend, 0),
         };
         if id == self.dividend || id == whole && bits <= width {
-            return Some(Linear {
-                unit: Wide::ONE,
-                ..Linear::default()
-            });
+            return self.number(false);
         }
         if let Some(value) = graph.known(id) {
             return Some(Linear::constant(Wide::from(i128::from(sign_extend(
@@ -699,14 +718,22 @@ impl Forms {
                 width,
                 compared: [a, b],
                 chosen: [then, els],
-            } => {
-                let chosen = if self.decided(graph, found, cond, width, [a, b], depth)? {
-                    then
-                } else {
-                    els
-                };
-                self.value(graph, found, chosen, bits, depth)
-            }
+            } => match self.decided(graph, found, cond, width, [a, b], depth) {
+                Some(true) => self.value(graph, found, then, bits, depth),
+                Some(false) => self.value(graph, found, els, bits, depth),
+                None => {
+                    let then = self.value(graph, found, then, bits, depth)?;
+                    let els = self.value(graph, found, els, bits, depth)?;
+                    let a = self.exact(graph, found, a, depth)?;
+                    let b = self.exact(graph, found, b, depth)?;
+                    let apart = self.differs(&a.minus(&b)?)?;
+                    match cond {
+                        Cond::Ne => Self::chosen(&apart, &then, &els),
+                        Cond::Eq => Self::chosen(&apart, &els, &then),
+                        _ => None,
+                    }
+                }
+            },
             Node::Bin(op, width, a, b) => {
                 self.operation(graph, found, op, width, [a, b], bits, depth)
             }
@@ -792,7 +819,13 @@ impl Forms {
             }
             BinOp::And => {
                 let (value, chosen) = self.beside_constant(graph, found, a, b, bits, depth)?;
-                self.masked(&value, chosen & mask(bits))
+                // A mask of every bit the value may have keeps it.
+                let most = mask(graph.bits(a).max(graph.bits(b)));
+                if chosen & most == most {
+                    Some(value)
+                } else {
+                    self.masked(&value, chosen & mask(bits))
+                }
             }
             BinOp::Xor => {
                 let (value, chosen) = self.beside_constant(graph, found, a, b, bits, depth)?;
@@ -877,6 +910,24 @@ impl Forms {
         }
         let whole = self.low(value, below + run)?;
         whole.minus(&self.low(value, below)?)
+    }
+
+    /// One where `value`, which is never negative, is not zero, and zero where it is.
+    fn differs(&mut self, value: &Linear) -> Option<Linear> {
+        let (least, most) = self.bounds(value)?;
+        if least.is_negative() {
+            return None;
+        }
+        self.floor(&value.plus(&Linear::constant(most))?, most.add(Wide::ONE)?)
+    }
+
+    /// `then` where `condition` is one, `els` where it is zero.
+    fn chosen(condition: &Linear, then: &Linear, els: &Linear) -> Option<Linear> {
+        let more = then.minus(els)?;
+        if !more.is_constant() {
+            return None;
+        }
+        els.plus(&condition.scaled(more.constant)?)
     }
 
     /// Whether the comparison holds over the whole range, or fails over all of it.

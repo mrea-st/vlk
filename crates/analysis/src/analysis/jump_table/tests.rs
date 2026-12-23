@@ -452,8 +452,9 @@ fn registers_doubled_in_place_are_not_resolved_for_the_table() {
 
 const TABLE: u64 = START + 0x1000;
 
+/// The case of the entry at `position`; all of them lie before the table.
 fn case(position: u64) -> u64 {
-    START + 0x100 + position * 4
+    START + 0x100 + position % 960 * 4
 }
 
 /// Code with a table of 4-byte offsets from itself at `TABLE`, one to each case.

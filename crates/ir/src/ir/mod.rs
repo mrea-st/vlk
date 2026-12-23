@@ -245,6 +245,25 @@ pub enum Rounding {
     Up,
 }
 
+/// The interval a significand is scaled into by a power of two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SignificandInterval {
+    OneToTwo,
+    /// By an even power.
+    HalfToTwo,
+    HalfToOne,
+    ThreeQuartersToThreeHalves,
+}
+
+/// The sign given to the float chosen of two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ChosenSign {
+    First,
+    Chosen,
+    Positive,
+    Negative,
+}
+
 /// What a reciprocal is estimated of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Estimated {
@@ -428,6 +447,30 @@ pub enum Operation {
         larger: bool,
         numbers: bool,
     },
+    /// The float with the smaller of two values or, with `absolute`, magnitudes, or the
+    /// `larger`; where they are equal, the negative one is the smaller. A quiet NaN gives the
+    /// other operand, and a signaling one itself, made quiet, with the sign it has.
+    FloatChoice {
+        precision: Precision,
+        larger: bool,
+        absolute: bool,
+        sign: ChosenSign,
+    },
+    /// The exponent of a float as one, as if none were subnormal: of a zero the negative
+    /// infinity, and of an infinity the positive one.
+    FloatExponent(Precision),
+    /// A float times the power of two that brings it into the interval; one for a zero or an
+    /// infinity. It has the sign of the float, or none with `positive`, and is the default
+    /// NaN for one below zero with `refused`.
+    FloatSignificand {
+        precision: Precision,
+        interval: SignificandInterval,
+        positive: bool,
+        refused: bool,
+    },
+    /// The bits of a float, of the second operand, or of a constant, as the four bits of the
+    /// table in the last operand say that the class of the second operand selects.
+    FloatFixup(Precision),
     /// One when the comparison holds and zero otherwise; a NaN makes the
     /// ordered comparisons false and `FloatUnordered` true.
     FloatEqual(Precision),
@@ -585,9 +628,12 @@ pub enum Operation {
         bits: u8,
     },
     /// The half-precision float in the low 16 bits as a float of the
-    /// precision, exactly; a NaN stays one, made quiet, its payload at the
-    /// top of the wider fraction.
-    HalfToFloat(Precision),
+    /// precision, exactly; a NaN stays one, with `quiet` made quiet, its
+    /// payload at the top of the wider fraction.
+    HalfToFloat {
+        to: Precision,
+        quiet: bool,
+    },
     /// A float of the precision rounded to nearest, ties to even, to half
     /// precision in the low 16 bits; a value too large gives an infinity,
     /// and a NaN a quiet NaN keeping the top of its payload.
@@ -670,6 +716,9 @@ impl Operation {
             | Operation::FloatMulAdd(p)
             | Operation::FloatScale(p)
             | Operation::FloatExtreme { precision: p, .. }
+            | Operation::FloatChoice { precision: p, .. }
+            | Operation::FloatExponent(p)
+            | Operation::FloatSignificand { precision: p, .. }
             | Operation::ReciprocalStep { precision: p, .. }
             | Operation::IntToFloat { to: p, .. }
             | Operation::FloatConvert { to: p, .. }
@@ -694,6 +743,9 @@ impl Operation {
             | Operation::FloatMulAdd(p)
             | Operation::FloatScale(p)
             | Operation::FloatExtreme { precision: p, .. }
+            | Operation::FloatChoice { precision: p, .. }
+            | Operation::FloatExponent(p)
+            | Operation::FloatSignificand { precision: p, .. }
             | Operation::ReciprocalStep { precision: p, .. }
             | Operation::FloatEqual(p)
             | Operation::FloatLess(p)
@@ -716,8 +768,9 @@ impl Operation {
             || matches!(
                 self,
                 Operation::Extended(_)
-                    | Operation::HalfToFloat(_)
+                    | Operation::HalfToFloat { .. }
                     | Operation::FloatToHalf(_)
+                    | Operation::FloatFixup(_)
                     | Operation::Rounded { .. }
             )
     }
@@ -757,6 +810,8 @@ impl Operation {
             | Operation::FloatNegate(_)
             | Operation::FloatAbs(_)
             | Operation::FloatRound(..)
+            | Operation::FloatExponent(_)
+            | Operation::FloatSignificand { .. }
             | Operation::IntToFloat { .. }
             | Operation::FloatToInt { .. }
             | Operation::FloatConvert { .. }
@@ -767,7 +822,7 @@ impl Operation {
             | Operation::Widen { .. }
             | Operation::SignBits(_)
             | Operation::LaneMask(_)
-            | Operation::HalfToFloat(_)
+            | Operation::HalfToFloat { .. }
             | Operation::FloatToHalf(_)
             | Operation::VaList
             | Operation::ExtendSignificand { .. }
@@ -782,7 +837,9 @@ impl Operation {
             }
             Operation::Undefined => 0,
             Operation::String(StringFunction::Length) => 1,
-            Operation::FloatMulAdd(_) | Operation::String(StringFunction::CompareCounted) => 3,
+            Operation::FloatMulAdd(_)
+            | Operation::FloatFixup(_)
+            | Operation::String(StringFunction::CompareCounted) => 3,
             Operation::Aes { .. } => 4,
             Operation::WideDivide { .. } => 3,
             Operation::Extended(op) => match op {
@@ -996,6 +1053,8 @@ pub struct Via {
     /// For a call left indirect, the functions the slot holds in the
     /// tables it may read.
     pub candidates: Vec<u64>,
+    /// The class the function declares for the object whose C++ table it reads.
+    pub class: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1734,6 +1793,14 @@ impl Stmt {
             StmtKind::Call(call) => Some(call),
             _ => None,
         }
+    }
+
+    /// The registers a landing pad this call unwinds into finds nothing in: the unwinder
+    /// restores only those the convention keeps, whatever a summary says the callee leaves
+    /// where it returns.
+    #[must_use]
+    pub fn lost_unwinding(&self) -> &'static [u16] {
+        self.call().map_or(&[], |call| call.convention.clobbered())
     }
 
     pub fn call_mut(&mut self) -> Option<&mut Call> {

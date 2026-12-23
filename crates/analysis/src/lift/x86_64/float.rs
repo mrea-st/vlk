@@ -8,6 +8,7 @@ use super::vector::{
 use super::{
     BinOp, Expr, Flags, Lifter, Mnemonic, Operation, Precision, gpr, operand, operand_width,
 };
+use crate::lift::lanes::computed_as;
 use vlk_ir::ir::Rounding;
 use vlk_ir::ir::semantics::mask;
 
@@ -16,34 +17,46 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     use Precision::{Double, Single};
     let ins = form.instruction();
     let mnemonic = ins.mnemonic();
-    let read = |lifter: &mut Lifter, index: u32, precision: Precision| {
-        form.lowest(lifter, index, precision.bits().into())
-    };
-    if let Some(fused) = FusedMultiply::of(form).filter(|fused| fused.scalar) {
-        let [a, b, c] = fused.read(|index| Some(vec![read(lifter, index, fused.precision)?]))?;
+    if let Some(fused) = FusedMultiply::of(form).filter(FusedMultiply::scalar) {
+        let bits = fused.floats.bits;
+        let [a, b, c] = fused.read(|index| Some(vec![form.lowest(lifter, index, bits)?]))?;
         let (a, b, c) = (a.into_iter(), b.into_iter(), c.into_iter());
         let lane = a.zip(b).zip(c).map(|((a, b), c)| [a, b, c]).next()?;
-        let bits = fused.precision.bits();
         // The bits above are those of the destination, whichever operand is added.
-        return form.write_low_of(0, lifter, fused.value(0, lane), bits.into());
+        return form.write_low_of(0, lifter, fused.value(0, lane), bits);
     }
-    let precision = match mnemonic {
-        Cvtsi2sd | Vcvtsi2sd | Vcvtusi2sd => Some(Double),
-        Cvtsi2ss | Vcvtsi2ss | Vcvtusi2ss => Some(Single),
-        _ => Floats::scalar(ins),
-    };
-    let Some(precision) = precision else {
+    if matches!(
+        mnemonic,
+        Cvtsi2sd | Vcvtsi2sd | Vcvtusi2sd | Cvtsi2ss | Vcvtsi2ss | Vcvtusi2ss
+    ) {
+        let index = form.first + 1;
+        let to = if matches!(mnemonic, Cvtsi2sd | Vcvtsi2sd | Vcvtusi2sd) {
+            Double
+        } else {
+            Single
+        };
+        let op = Operation::IntToFloat {
+            signed: !matches!(mnemonic, Vcvtusi2sd | Vcvtusi2ss),
+            bits: operand_width(ins, index)?,
+            to,
+        };
+        let value = Expr::apply(op.rounded(form.rounding), vec![operand(ins, index)?]);
+        return form.write_low(lifter, value, to.bits().into());
+    }
+    let Some(floats) = Floats::scalar(ins) else {
         return half(form, lifter);
     };
+    let (precision, bits) = (floats.precision(), floats.bits);
+    let read = |lifter: &mut Lifter, index: u32| form.lowest(lifter, index, bits);
     // The operand after the first source is the one of the instructions with one.
-    let first = |lifter: &mut Lifter| read(lifter, form.first, precision);
-    let second = |lifter: &mut Lifter| read(lifter, form.first + 1, precision);
+    let first = |lifter: &mut Lifter| read(lifter, form.first);
+    let second = |lifter: &mut Lifter| read(lifter, form.first + 1);
     let (value, written) = match mnemonic {
-        Ucomisd | Vucomisd | Comisd | Vcomisd | Ucomiss | Vucomiss | Comiss | Vcomiss => {
-            let flags = {
-                let (a, b) = (read(lifter, 0, precision)?, read(lifter, 1, precision)?);
-                Flags::float_compare(a, b, precision)
-            };
+        Ucomisd | Vucomisd | Comisd | Vcomisd | Ucomiss | Vucomiss | Comiss | Vcomiss
+        | Vucomish | Vcomish => {
+            let lanes = vec![read(lifter, 0)?, read(lifter, 1)?];
+            let mut sides = computed_as(bits, lanes).into_iter();
+            let flags = Flags::float_compare(sides.next()?, sides.next()?, precision);
             lifter.set_flags(flags);
             return Some(());
         }
@@ -61,20 +74,9 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 Vcvttsd2usi | Vcvttss2usi | Vcvtsd2usi | Vcvtss2usi
             );
             let op = to_integer(precision, signed, bits, rounding);
-            let value = Expr::apply(op, vec![read(lifter, 1, precision)?]);
+            let value = Expr::apply(op, vec![read(lifter, 1)?]);
             lifter.assign(index, bits, value);
             return Some(());
-        }
-        Cvtsi2sd | Vcvtsi2sd | Vcvtusi2sd | Cvtsi2ss | Vcvtsi2ss | Vcvtusi2ss => {
-            let index = form.first + 1;
-            let op = Operation::IntToFloat {
-                signed: !matches!(mnemonic, Vcvtusi2sd | Vcvtusi2ss),
-                bits: operand_width(ins, index)?,
-                to: precision,
-            }
-            .rounded(form.rounding);
-            let value = operand(ins, index)?;
-            (Expr::apply(op, vec![value]), precision)
         }
         Cvtsd2ss | Vcvtsd2ss | Cvtss2sd | Vcvtss2sd => {
             let to = match precision {
@@ -86,51 +88,52 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 to,
             }
             .rounded(form.rounding);
-            (Expr::apply(op, vec![second(lifter)?]), to)
+            (Expr::apply(op, vec![second(lifter)?]), to.bits().into())
         }
-        Sqrtsd | Vsqrtsd | Sqrtss | Vsqrtss => {
-            let op = Operation::FloatSqrt(precision).rounded(form.rounding);
-            (Expr::apply(op, vec![second(lifter)?]), precision)
+        Sqrtsd | Vsqrtsd | Sqrtss | Vsqrtss | Vsqrtsh => {
+            let op = Operation::FloatSqrt(precision);
+            let value = second(lifter)?;
+            (floats.apply(op, form.rounding, vec![value]), bits)
         }
         Roundsd | Vroundsd | Roundss | Vroundss => {
             let op = Operation::FloatRound(precision, rounding(ins.immediate8()));
-            (Expr::apply(op, vec![second(lifter)?]), precision)
+            (Expr::apply(op, vec![second(lifter)?]), bits)
         }
-        Vrndscalesd | Vrndscaless => {
+        Vrndscalesd | Vrndscaless | Vrndscalesh => {
             let value = second(lifter)?;
-            (round_scaled(precision, ins.immediate8(), value), precision)
+            (round_scaled(floats, ins.immediate8(), vec![value]), bits)
         }
-        Minsd | Vminsd | Minss | Vminss => {
+        Minsd | Vminsd | Minss | Vminss | Vminsh => {
             let (a, b) = (first(lifter)?, second(lifter)?);
-            (extreme(precision, false, a, b), precision)
+            (extreme(floats, false, a, b), bits)
         }
-        Maxsd | Vmaxsd | Maxss | Vmaxss => {
+        Maxsd | Vmaxsd | Maxss | Vmaxss | Vmaxsh => {
             let (a, b) = (first(lifter)?, second(lifter)?);
-            (extreme(precision, true, a, b), precision)
+            (extreme(floats, true, a, b), bits)
         }
-        Cmpsd | Vcmpsd | Cmpss | Vcmpss => {
+        Cmpsd | Vcmpsd | Cmpss | Vcmpss | Vcmpsh => {
             let (a, b) = (first(lifter)?, second(lifter)?);
-            let holds = compared(precision, ins.immediate8(), a, b)?;
+            let holds = compared(floats, ins.immediate8(), a, b)?;
             if ins.op0_register().is_k() {
                 return form.write_bits(lifter, holds, 1);
             }
-            let ones = Expr::number(mask(precision.bits().into()));
-            (Expr::bin(BinOp::Mul, holds, ones), precision)
+            let ones = Expr::number(mask(bits));
+            (Expr::bin(BinOp::Mul, holds, ones), bits)
         }
         _ => {
             let op = match mnemonic {
-                Addsd | Vaddsd | Addss | Vaddss => Operation::FloatAdd(precision),
-                Subsd | Vsubsd | Subss | Vsubss => Operation::FloatSub(precision),
-                Mulsd | Vmulsd | Mulss | Vmulss => Operation::FloatMul(precision),
-                Divsd | Vdivsd | Divss | Vdivss => Operation::FloatDiv(precision),
-                Vscalefsd | Vscalefss => Operation::FloatScale(precision),
+                Addsd | Vaddsd | Addss | Vaddss | Vaddsh => Operation::FloatAdd(precision),
+                Subsd | Vsubsd | Subss | Vsubss | Vsubsh => Operation::FloatSub(precision),
+                Mulsd | Vmulsd | Mulss | Vmulss | Vmulsh => Operation::FloatMul(precision),
+                Divsd | Vdivsd | Divss | Vdivss | Vdivsh => Operation::FloatDiv(precision),
+                Vscalefsd | Vscalefss | Vscalefsh => Operation::FloatScale(precision),
                 _ => return half(form, lifter),
             };
             let args = vec![first(lifter)?, second(lifter)?];
-            (Expr::apply(op.rounded(form.rounding), args), precision)
+            (floats.apply(op, form.rounding, args), bits)
         }
     };
-    form.write_low(lifter, value, written.bits().into())
+    form.write_low(lifter, value, written)
 }
 
 /// The conversions of a scalar half; those to and from integers go by way of the double that
@@ -149,7 +152,10 @@ fn half(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 Double
             };
             let value = form.lowest(lifter, 2, 16)?;
-            (apply(Operation::HalfToFloat(to), value), to.bits().into())
+            (
+                apply(Operation::HalfToFloat { to, quiet: true }, value),
+                to.bits().into(),
+            )
         }
         Vcvtss2sh | Vcvtsd2sh => {
             let from = if mnemonic == Vcvtss2sh {
@@ -177,7 +183,13 @@ fn half(form: &Form, lifter: &mut Lifter) -> Option<()> {
                 form.rounding
             };
             let signed = matches!(mnemonic, Vcvtsh2si | Vcvttsh2si);
-            let double = apply(Operation::HalfToFloat(Double), form.lowest(lifter, 1, 16)?);
+            let double = apply(
+                Operation::HalfToFloat {
+                    to: Double,
+                    quiet: true,
+                },
+                form.lowest(lifter, 1, 16)?,
+            );
             let op = to_integer(Double, signed, bits, rounding);
             lifter.assign(index, bits, Expr::apply(op, vec![double]));
             return Some(());

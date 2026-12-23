@@ -14,8 +14,8 @@ fn virtual_target_substitution_smt() {
         let mut after = before.clone();
         let symbols = super::super::callee_names(&program);
         let function_symbols = FunctionSymbols::new(&symbols);
-        vlk_analysis::passes::call_targets::inline_target_loads(&mut after, |ir, call| {
-            keeps_target(ir, call, &function_symbols)
+        vlk_analysis::passes::call_targets::inline_target_loads(&mut after, |_, call| {
+            keeps_target(call, &function_symbols)
         });
         assert_eq!(
             after.blocks[0].stmts.len() + 1,

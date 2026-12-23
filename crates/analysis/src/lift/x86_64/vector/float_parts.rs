@@ -1,0 +1,114 @@
+//! The exponent, the significand and the fraction of floats, and the choices made by their
+//! class.
+
+use super::super::{Cond, Expr, Lifter, Mnemonic, Operation, Precision};
+use super::floats::{Floats, fraction_rounded, rounding};
+use super::form::{Form, lane, packed};
+use vlk_ir::ir::{ChosenSign, SignificandInterval};
+
+/// The operands an instruction reads.
+fn operands(mnemonic: Mnemonic) -> Option<&'static [u32]> {
+    use Mnemonic::*;
+    Some(match mnemonic {
+        Vgetexpph | Vgetexpps | Vgetexppd | Vgetmantph | Vgetmantps | Vgetmantpd | Vreduceph
+        | Vreduceps | Vreducepd => &[1],
+        Vgetexpsh | Vgetexpss | Vgetexpsd | Vgetmantsh | Vgetmantss | Vgetmantsd | Vreducesh
+        | Vreducess | Vreducesd => &[2],
+        Vrangeps | Vrangepd | Vrangess | Vrangesd => &[1, 2],
+        Vfixupimmps | Vfixupimmpd | Vfixupimmss | Vfixupimmsd => &[0, 1, 2],
+        _ => return None,
+    })
+}
+
+/// What an instruction computes; none for what rounding takes from a float.
+fn operation(mnemonic: Mnemonic, precision: Precision, immediate: u8) -> Option<Operation> {
+    use Mnemonic::*;
+    Some(match mnemonic {
+        Vgetexpph | Vgetexpps | Vgetexppd | Vgetexpsh | Vgetexpss | Vgetexpsd => {
+            Operation::FloatExponent(precision)
+        }
+        Vgetmantph | Vgetmantps | Vgetmantpd | Vgetmantsh | Vgetmantss | Vgetmantsd => {
+            Operation::FloatSignificand {
+                precision,
+                interval: match immediate & 3 {
+                    0 => SignificandInterval::OneToTwo,
+                    1 => SignificandInterval::HalfToTwo,
+                    2 => SignificandInterval::HalfToOne,
+                    _ => SignificandInterval::ThreeQuartersToThreeHalves,
+                },
+                positive: immediate & 4 != 0,
+                refused: immediate & 8 != 0,
+            }
+        }
+        Vrangeps | Vrangepd | Vrangess | Vrangesd => Operation::FloatChoice {
+            precision,
+            larger: immediate & 1 != 0,
+            absolute: immediate & 2 != 0,
+            sign: match immediate >> 2 & 3 {
+                0 => ChosenSign::First,
+                1 => ChosenSign::Chosen,
+                2 => ChosenSign::Positive,
+                _ => ChosenSign::Negative,
+            },
+        },
+        Vfixupimmps | Vfixupimmpd | Vfixupimmss | Vfixupimmsd => Operation::FloatFixup(precision),
+        _ => return None,
+    })
+}
+
+pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
+    let mnemonic = form.ins.mnemonic();
+    let operands = operands(mnemonic)?;
+    let floats = Floats::of(form.ins)?;
+    let (precision, bits) = (floats.precision(), floats.bits);
+    let immediate = form.ins.immediate8();
+    let operation = operation(mnemonic, precision, immediate);
+    let computed = |lanes| {
+        floats.through(rounding(immediate), lanes, |mut args| match operation {
+            Some(operation) => Expr::apply(operation, args),
+            None => reduced(precision, immediate, args.remove(0)),
+        })
+    };
+    if floats.scalar {
+        let args = operands
+            .iter()
+            .map(|index| form.lowest(lifter, *index, bits))
+            .collect::<Option<_>>()?;
+        return form.write_low(lifter, computed(args), bits);
+    }
+    let sources = operands
+        .iter()
+        .map(|index| form.read_each(lifter, *index, bits))
+        .collect::<Option<Vec<_>>>()?;
+    let lanes = (0..form.parts * (64 / bits) as usize)
+        .map(|index| {
+            computed(
+                sources
+                    .iter()
+                    .map(|source| lane(source, index, bits))
+                    .collect(),
+            )
+        })
+        .collect();
+    form.write(lifter, packed(lanes, bits), bits)
+}
+
+/// What rounding to as many bits after the point as the immediate says takes from a float;
+/// zero for an infinity.
+fn reduced(precision: Precision, immediate: u8, value: Expr) -> Expr {
+    let infinity = match precision {
+        Precision::Double => f64::INFINITY.to_bits(),
+        Precision::Single => f32::INFINITY.to_bits().into(),
+    };
+    let magnitude = Expr::apply(Operation::FloatAbs(precision), vec![value.clone()]);
+    let subtract = Operation::FloatSub(precision).rounded(rounding(immediate));
+    let kept = fraction_rounded(precision, immediate, value.clone());
+    Expr::select(
+        Cond::Eq,
+        64,
+        magnitude,
+        Expr::number(infinity),
+        Expr::number(0),
+        Expr::apply(subtract, vec![value, kept]),
+    )
+}

@@ -5,6 +5,7 @@ use vlk_ir::ir::{ExtendedOp, LaneOp, Operation, RoundedOperation, Rounding};
 use vlk_types::types::{Precision, type_of};
 mod aes;
 mod float_bits;
+mod float_parts;
 mod rounded;
 
 pub(super) const VALUE_DEFINITION: &str = "struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };\n\n";
@@ -35,6 +36,8 @@ impl Returned {
         match op {
             Operation::RoundExtended(precision)
             | Operation::FloatExtreme { precision, .. }
+            | Operation::FloatChoice { precision, .. }
+            | Operation::FloatSignificand { precision, .. }
             | Operation::FloatScale(precision)
             | Operation::ReciprocalStep { precision, .. } => Self::Float(precision),
             Operation::Rounded { operation, .. } if let Some(precision) = operation.result() => {
@@ -75,7 +78,7 @@ pub(super) fn call(op: Operation, arguments: &str, helpers: &Helpers) -> Printed
 fn definition(op: Operation) -> Option<String> {
     match op {
         Operation::Aes { round, high } => return Some(aes::definition(round, high)),
-        Operation::HalfToFloat(_)
+        Operation::HalfToFloat { .. }
         | Operation::FloatToHalf(_)
         | Operation::Rounded {
             operation: RoundedOperation::ToHalf(_),
@@ -93,6 +96,9 @@ fn definition(op: Operation) -> Option<String> {
             rounding,
         } => return Some(rounded::definition(op, operation, rounding)),
         Operation::ReciprocalStep { .. } => return float_bits::step(op),
+        Operation::FloatChoice { .. }
+        | Operation::FloatSignificand { .. }
+        | Operation::FloatFixup(_) => return float_parts::definition(op),
         Operation::FloatScale(precision) => {
             return Some(rounded::scale(&name(op), precision, Rounding::NearestEven));
         }

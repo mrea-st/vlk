@@ -1142,6 +1142,80 @@ fn a_byte_cleared_over_a_frame_address_is_returned_through_a_copy() {
     assert_eq!(returned(Expr::load(Expr::reg(7, 64), 8)), CType::U64);
 }
 
+/// `(rsp - 0x40) & ~0xff | 1`: the address stands in the merge itself, whether the return
+/// or a copy it returns holds that.
+#[test]
+fn a_byte_put_over_a_frame_address_written_out_is_all_that_is_returned() {
+    const RBX: u16 = 3;
+    let returned = |base: u16, copied: bool| {
+        let address = Expr::bin(BinOp::Sub, Expr::reg(base, 64), Expr::number(0x40));
+        let merge = Expr::bin(
+            BinOp::Or,
+            Expr::bin(BinOp::And, address, Expr::number(!0xff)),
+            Expr::number(1),
+        );
+        let stmts = if copied {
+            vec![
+                Stmt::assign(vlk_ir::ir::RegRef::new(RBX, 64), merge),
+                Stmt::ret(Expr::reg(RBX, 64)),
+            ]
+        } else {
+            vec![Stmt::ret(merge)]
+        };
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        ir.ret_type = CType::U64;
+        apply_partial_return(&mut ir, &|_, _| true);
+        ir.ret_type
+    };
+    for copied in [false, true] {
+        assert_eq!(returned(4, copied), CType::int(1, false));
+        assert_eq!(returned(7, copied), CType::U64);
+    }
+}
+
+/// `sete al; setnp cl; and eax, ecx; ret`: what `cl` leaves of `rcx` came from no argument.
+#[test]
+fn bytes_joined_over_what_a_register_held_on_entry_are_returned_as_a_byte() {
+    use vlk_types::types::Convention;
+    let returned = |params: &[u16]| {
+        let merge = |register, byte: i64| {
+            Expr::bin(
+                BinOp::Or,
+                Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(!0xff)),
+                Expr::load(
+                    Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::number(byte as u64)),
+                    1,
+                ),
+            )
+        };
+        let both = Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::reg(1, 64));
+        let set = |index, value| Stmt::assign(vlk_ir::ir::RegRef::new(index, 64), value);
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                set(0, merge(0, 0)),
+                set(1, merge(1, 1)),
+                set(0, Expr::bin(BinOp::And, both, Expr::number(0xffff_ffff))),
+                Stmt::ret(Expr::reg(0, 64)),
+            ],
+        );
+        ir.convention = Convention::GoAmd64;
+        ir.params = params
+            .iter()
+            .map(|register| vlk_types::types::Param {
+                index: *register,
+                name: format!("a{register}"),
+                ty: CType::U64,
+            })
+            .collect();
+        ir.ret_type = CType::U64;
+        apply_partial_return(&mut ir, &|_, _| false);
+        ir.ret_type
+    };
+    assert_eq!(returned(&[0, 3]), CType::int(1, false));
+    assert_eq!(returned(&[0, 1, 3]), CType::U64);
+}
+
 /// As above on two paths, of which one alone has the frame address.
 #[test]
 fn a_frame_address_on_one_path_shows_the_width_on_the_others() {

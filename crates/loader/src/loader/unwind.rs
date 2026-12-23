@@ -2,6 +2,7 @@
 //! starts in tells a function entry, where only the return address is saved,
 //! from a fragment split off a function, such as its cold part.
 
+pub(crate) mod ehabi;
 pub(crate) mod lsda;
 mod macho;
 mod pe;
@@ -193,14 +194,14 @@ pub(crate) fn stack_rows(image: &Image) -> Vec<StackRow> {
 
 pub(crate) fn exception_regions(image: &Image, rows: &mut lsda::Rows) -> Vec<Region> {
     let mut regions = macho::regions(image, rows);
-    let Some((eh_frame, bases)) = eh_frame_and_bases(image) else {
-        return regions;
-    };
-    for fde in descriptions(&eh_frame, &bases) {
-        let Some(gimli::Pointer::Direct(lsda)) = fde.lsda() else {
-            continue;
-        };
-        regions.extend(lsda::read(image, lsda, fde.initial_address(), rows));
+    regions.extend(ehabi::regions(image, rows));
+    if let Some((eh_frame, bases)) = eh_frame_and_bases(image) {
+        for fde in descriptions(&eh_frame, &bases) {
+            let Some(gimli::Pointer::Direct(lsda)) = fde.lsda() else {
+                continue;
+            };
+            regions.extend(lsda::read(image, lsda, fde.initial_address(), rows));
+        }
     }
     regions.sort_by_key(|region| {
         (

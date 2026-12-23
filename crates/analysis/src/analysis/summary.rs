@@ -214,6 +214,8 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
         return None;
     };
     let convention = crate::lift::convention_of(program, addr);
+    // Nearly every function calls this one, and from it all of the scheduler is reached: its
+    // summary is given for not walking there.
     let (integers, floats, noreturn, narrow_return, stack) = if name == "runtime.morestack_noctxt" {
         let stack = if convention == vlk_types::types::Convention::GoAbi0 {
             let Some(arg_size) = image
@@ -1091,7 +1093,7 @@ fn merge(current: Summary, next: Summary, convention: Convention) -> Summary {
     }
 }
 
-pub(super) fn by_name(image: &Image, addr: u64) -> Summary {
+pub(crate) fn by_name(image: &Image, addr: u64) -> Summary {
     let Some(function) = image.functions.get(&addr) else {
         return Summary::default();
     };
@@ -1733,7 +1735,8 @@ fn taken(
             }));
         }
     }
-    // The assembly of Go's runtime takes an argument where a closure has its variables.
+    // The assembly of Go's runtime takes an argument where a closure has its variables, a
+    // parameter before those on the stack.
     if image.go_code(addr)
         && let Some(closure) = signature
             .params
@@ -1741,11 +1744,19 @@ fn taken(
             .find(|param| param.index == signature::GO_CLOSURE_REGISTER)
         && image.isa == vlk_base::target::Isa::X86_64
     {
-        arguments.values.push(ValueAbi::scalar(
-            AbiLocation::Register(closure.index),
-            convention.stack_slot_bytes() as u64,
-            Some(RegisterClass::Integer),
-        ));
+        let on_stack = |value: &ValueAbi| {
+            matches!(&value.passing, Passing::Direct(pieces)
+                if pieces.iter().any(|piece| matches!(piece.location, AbiLocation::Stack(_))))
+        };
+        let at = arguments.values.iter().position(on_stack);
+        arguments.values.insert(
+            at.unwrap_or(arguments.values.len()),
+            ValueAbi::scalar(
+                AbiLocation::Register(closure.index),
+                convention.stack_slot_bytes() as u64,
+                Some(RegisterClass::Integer),
+            ),
+        );
     }
     if let Some((registers, stack)) = places.declared
         && places.stack <= stack

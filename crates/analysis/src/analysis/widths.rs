@@ -11,16 +11,16 @@ pub enum Narrow {
     /// may take either sign; `extended` when some reader extends them with
     /// zeros, as a variable of no sign does by itself.
     Read { bits: u32, extended: bool },
-    /// Every value assigned fits in `bits`, and must extend with zeros
-    /// when a reader looks further.
-    Held { bits: u32 },
+    /// Every value assigned fits in `bits`, and must extend with its sign or
+    /// with zeros when a reader looks further.
+    Held { bits: u32, signed: bool },
 }
 
 impl Narrow {
     pub fn bits(self) -> u32 {
         match self {
             Narrow::Read { bits, .. } => bits,
-            Narrow::Held { bits } => bits,
+            Narrow::Held { bits, .. } => bits,
         }
     }
 }
@@ -34,6 +34,7 @@ pub fn narrow_variables(
     pointers: &FxHashSet<u16>,
 ) -> FxHashMap<u16, Narrow> {
     let held = super::value_width::value_bits(ir);
+    let sign_extended = super::value_width::sign_extended(ir);
     let saved = saved_casts(ir, &held);
     let decide = |readers: &Readers| -> FxHashMap<u16, Narrow> {
         ints.iter()
@@ -45,16 +46,28 @@ pub fn narrow_variables(
                     Some(read) => [8, 16, 32].into_iter().find(|bits| read <= bits),
                 }
                 .or(narrow.contains(index).then_some(32));
-                let kind = if let Some(bits) = bits {
+                let fits = held
+                    .get(index)
+                    .and_then(|held| [8, 16, 32].into_iter().find(|bits| held <= bits));
+                let read = bits.unwrap_or(64);
+                let signed = sign_extended
+                    .get(index)
+                    .filter(|held| held.bits < read.min(fits.unwrap_or(64)) && read <= held.whole);
+                let kind = if let Some(held) = signed {
+                    Narrow::Held {
+                        bits: held.bits,
+                        signed: true,
+                    }
+                } else if let Some(bits) = bits {
                     Narrow::Read {
                         bits,
                         extended: readers.extended.contains(&(*index, bits)),
                     }
-                } else if let Some(bits) = held
-                    .get(index)
-                    .and_then(|held| [8, 16, 32].into_iter().find(|bits| held <= bits))
-                {
-                    Narrow::Held { bits }
+                } else if let Some(bits) = fits {
+                    Narrow::Held {
+                        bits,
+                        signed: false,
+                    }
                 } else {
                     return None;
                 };

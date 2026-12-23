@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::visit::{for_each_write, statement_destinations};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Origin, StmtKind};
@@ -67,6 +67,60 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
         *bits = 64;
     }
     known
+}
+
+/// The values of a variable that all extend the sign of their low `bits` up to bit `whole`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignExtended {
+    pub bits: u32,
+    pub whole: u32,
+}
+
+/// The variables that hold nothing but sign-extended values, and constants that fit beside
+/// them.
+pub fn sign_extended(ir: &FunctionIr) -> FxHashMap<u16, SignExtended> {
+    let variable = |index: u16| (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index);
+    let mut held: FxHashMap<u16, Option<SignExtended>> = FxHashMap::default();
+    let mut extends: FxHashSet<u16> = FxHashSet::default();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
+            for_each_write(stmt, |index| {
+                held.insert(index, None);
+            });
+            continue;
+        };
+        if !variable(dest.index) {
+            continue;
+        }
+        let whole = u32::from(dest.width);
+        let bits = match value {
+            Expr::Const(value, _) => {
+                let number = vlk_ir::ir::semantics::sign_extend(*value, whole);
+                [8, 16, 32]
+                    .into_iter()
+                    .find(|bits| vlk_ir::ir::semantics::sign_extend(*value, *bits) == number)
+            }
+            value => {
+                extends.insert(dest.index);
+                sign_bits(value)
+            }
+        };
+        let found = bits
+            .filter(|bits| *bits < whole)
+            .map(|bits| SignExtended { bits, whole });
+        held.entry(dest.index)
+            .and_modify(|known| {
+                *known = known.zip(found).map(|(known, found)| SignExtended {
+                    bits: known.bits.max(found.bits),
+                    whole: known.whole.min(found.whole),
+                });
+            })
+            .or_insert(found);
+    }
+    held.into_iter()
+        .filter(|(index, _)| extends.contains(index))
+        .filter_map(|(index, held)| Some((index, held?)))
+        .collect()
 }
 
 /// Whether `expr` is an address, one chosen among some, or one moved by an offset: where

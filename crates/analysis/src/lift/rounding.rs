@@ -1,9 +1,10 @@
-//! The rounding mode before each instruction of a function that writes it.
+//! What the float control register holds before each instruction of a function
+//! that writes it, the rounding mode above all.
 //!
-//! The mode is a field of the float control register, which the ABIs have hold
-//! its default, to the nearest, as a function is entered and as a call
-//! returns. Code that writes it mostly changes a few bits of what it read
-//! there, so what is followed is which bits of a register are known.
+//! The ABIs have it hold its defaults, which are zeros, as a function is
+//! entered, and a call returns with it as it was. Code that writes it mostly
+//! changes a few bits of what it read there, so what is followed is which bits
+//! of a register are known.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -13,7 +14,7 @@ use vlk_ir::ir::visit::for_each_write;
 use vlk_ir::ir::{BinOp, Block, Expr, FloatStatus, MachineInstruction, Rounding, Stmt, StmtKind};
 
 /// The bits `known` have the values in `value`, which is zero in the others.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Word {
     known: u64,
     value: u64,
@@ -99,11 +100,81 @@ impl Word {
             value: self.value & !mask | other.value & mask,
         }
     }
+
+    /// The mode that `mode` of these bits name.
+    fn rounding(self, isa: Isa, mode: u64) -> Option<Rounding> {
+        if self.known & mode != mode {
+            return None;
+        }
+        let value = (self.value & mode) >> mode.trailing_zeros();
+        match isa {
+            Isa::Arm32 | Isa::AArch64 => Some(match value {
+                0 => Rounding::NearestEven,
+                1 => Rounding::Up,
+                2 => Rounding::Down,
+                _ => Rounding::TowardZero,
+            }),
+            Isa::RiscV32 | Isa::RiscV64 => match value {
+                0 => Some(Rounding::NearestEven),
+                1 => Some(Rounding::TowardZero),
+                2 => Some(Rounding::Down),
+                3 => Some(Rounding::Up),
+                4 => Some(Rounding::NearestAway),
+                _ => None,
+            },
+            _ => Some(match value {
+                0 => Rounding::NearestEven,
+                1 => Rounding::TowardZero,
+                2 => Rounding::Up,
+                _ => Rounding::Down,
+            }),
+        }
+    }
 }
 
-/// The bits of the control register that hold the mode.
+/// What is known of the control register before an instruction. The default is
+/// what it holds as a function is entered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Control {
+    word: Word,
+    /// None where it is not known.
+    pub(super) rounding: Option<Rounding>,
+}
+
+impl Default for Control {
+    fn default() -> Self {
+        Self {
+            word: Word::constant(0),
+            rounding: Some(Rounding::NearestEven),
+        }
+    }
+}
+
+impl Control {
+    /// Whether each of `bits` is known to be zero.
+    pub(super) fn clear(self, bits: u64) -> bool {
+        self.word.known & bits == bits && self.word.value & bits == 0
+    }
+}
+
+/// `AArch64`'s FPCR as `mrs` and `msr` name it.
+const FPCR: u16 = 0x5a20;
+
+/// The bits of the control register that change what the lifted operations
+/// give.
+fn fields(isa: Isa) -> Option<u64> {
+    match isa {
+        // The vector length and stride, flushing, the default NaN and the
+        // format of halves as well.
+        Isa::Arm32 => Some(0x07f7_0000),
+        _ => mode(isa),
+    }
+}
+
+/// The bits of the control register that hold the rounding mode.
 fn mode(isa: Isa) -> Option<u64> {
     match isa {
+        Isa::Arm32 | Isa::AArch64 => Some(3 << 22),
         Isa::Mips32 | Isa::Mips64 | Isa::PowerPc | Isa::PowerPc64 => Some(3),
         Isa::RiscV32 | Isa::RiscV64 => Some(0xe0),
         _ => None,
@@ -225,6 +296,16 @@ impl State {
                 }
                 Word::UNKNOWN.with(0xffff_ffff, control)
             }
+            MachineInstruction::ArmFloatStatus { write }
+            | MachineInstruction::ArmSystem {
+                register: FPCR,
+                write,
+            } => {
+                if write {
+                    self.control = input.unwrap_or(Word::UNKNOWN);
+                }
+                control
+            }
             _ => Word::UNKNOWN,
         }
     }
@@ -251,60 +332,62 @@ impl State {
         for_each_write(stmt, |register| {
             self.registers.remove(&register);
         });
-        if let Some((dest, word)) = written
-            && dest.width == 64
-            && word.known != 0
-        {
-            self.registers.insert(dest.index, word);
-        }
-    }
-
-    fn rounding(&self, isa: Isa) -> Option<Rounding> {
-        let mode = mode(isa)?;
-        if self.control.known & mode != mode {
-            return None;
-        }
-        let value = (self.control.value & mode) >> mode.trailing_zeros();
-        match isa {
-            Isa::RiscV32 | Isa::RiscV64 => match value {
-                0 => Some(Rounding::NearestEven),
-                1 => Some(Rounding::TowardZero),
-                2 => Some(Rounding::Down),
-                3 => Some(Rounding::Up),
-                4 => Some(Rounding::NearestAway),
-                _ => None,
-            },
-            _ => Some(match value {
-                0 => Rounding::NearestEven,
-                1 => Rounding::TowardZero,
-                2 => Rounding::Up,
-                _ => Rounding::Down,
-            }),
+        if let Some((dest, word)) = written {
+            let ones = u64::MAX >> 64u32.saturating_sub(dest.width.into());
+            let word = Word::UNKNOWN.with(ones, word);
+            if word.known != 0 {
+                self.registers.insert(dest.index, word);
+            }
         }
     }
 }
 
-/// The mode before each instruction that does not round to the nearest, none
-/// where it is not known. Code that nothing seen leads to, such as a landing
-/// pad among `extra_targets`, may begin in any.
-pub(super) fn modes(
+/// Whether it writes the control register.
+fn writes_control(stmt: &Stmt) -> bool {
+    let StmtKind::Machine {
+        instruction,
+        inputs,
+        ..
+    } = &stmt.kind
+    else {
+        return false;
+    };
+    match instruction {
+        MachineInstruction::MipsFloatControl { write, .. }
+        | MachineInstruction::ArmFloatStatus { write }
+        | MachineInstruction::ArmSystem {
+            register: FPCR,
+            write,
+        } => *write,
+        MachineInstruction::RiscvCsr {
+            register: 2 | 3, ..
+        } => !inputs.is_empty(),
+        MachineInstruction::PowerPcFloatStatus(status) => *status != FloatStatus::Read,
+        _ => false,
+    }
+}
+
+/// What is known of the control register before each instruction where it need
+/// not hold its defaults. Code that nothing seen leads to, such as a landing
+/// pad among `extra_targets`, may begin with any.
+pub(super) fn controls(
     isa: Isa,
     blocks: &[Block],
     extra_targets: &FxHashSet<u64>,
-) -> FxHashMap<u64, Option<Rounding>> {
-    let mut modes = FxHashMap::default();
-    let Some(mode) = mode(isa) else {
-        return modes;
+) -> FxHashMap<u64, Control> {
+    let (Some(fields), Some(mode)) = (fields(isa), mode(isa)) else {
+        return FxHashMap::default();
     };
-    let accesses = |stmt: &Stmt| {
-        matches!(&stmt.kind, StmtKind::Machine { instruction, .. }
-            if instruction.uses_float_environment())
-    };
-    if !blocks.iter().flat_map(|block| &block.stmts).any(accesses) {
-        return modes;
+    if !blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(writes_control)
+    {
+        return FxHashMap::default();
     }
+    let mut words: FxHashMap<u64, Word> = FxHashMap::default();
     let entry = State::holding(Word {
-        known: mode,
+        known: fields,
         value: 0,
     });
     let unknown = State::holding(Word::UNKNOWN);
@@ -329,21 +412,23 @@ pub(super) fn modes(
                 && last != Some(at)
             {
                 last = Some(at);
-                let rounding = state.rounding(isa);
-                modes
+                let word = state.control;
+                words
                     .entry(at)
-                    .and_modify(|mode| {
-                        if *mode != rounding {
-                            *mode = None;
-                        }
-                    })
-                    .or_insert(rounding);
+                    .and_modify(|before| *before = before.join(word))
+                    .or_insert(word);
             }
             state.apply(stmt);
         }
     }
-    modes.retain(|_, rounding| *rounding != Some(Rounding::NearestEven));
-    modes
+    words
+        .into_iter()
+        .map(|(at, word)| {
+            let rounding = word.rounding(isa, mode);
+            (at, Control { word, rounding })
+        })
+        .filter(|(_, control)| !control.clear(fields))
+        .collect()
 }
 
 #[cfg(test)]

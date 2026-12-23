@@ -119,6 +119,9 @@ pub struct Application {
     /// The stack pointer, when the function hands out no address of its
     /// frame.
     pub private_frame: Option<u16>,
+    /// Whether a function that hands out an address of its frame makes a call before it
+    /// does, which leaves the frame as a private one.
+    pub calls_first: bool,
     /// What each side's registers and memory hold of the frame on entry to each
     /// block, where [`frame::frame_addresses`] follows them.
     pub frame_addresses: [Option<Vec<frame::FrameAddresses>>; 2],
@@ -137,6 +140,9 @@ pub struct Application {
     /// Callees the pass takes to read no result address in `AArch64`'s x8,
     /// as their summaries find them.
     pub without_result_address: BTreeSet<u64>,
+    /// The arguments, by position and the vector register that holds each, of which a
+    /// callee takes a single-precision float.
+    pub single_arguments: BTreeMap<u64, BTreeSet<(usize, u16)>>,
     /// Registers each call of the original side, by block start and
     /// position, reads unnamed that hold only scratch it passes by, as
     /// `split_variables` takes them.
@@ -220,6 +226,7 @@ impl Application {
             big_endian,
             stack_entries,
             private_frame,
+            calls_first,
             frame_addresses,
             frames,
             convention,
@@ -227,6 +234,7 @@ impl Application {
             returned,
             narrow_results,
             without_result_address,
+            single_arguments,
             scratch_reads,
             narrow_registers,
             entry_pairs,
@@ -255,11 +263,13 @@ impl Application {
              frame_disputed {frame_disputed:?}\nlanding_pads {landing_pads:?}\nnarrow_stack {narrow_stack:?}\n\
              big_endian {big_endian:?}\n\
              stack_entries {stack_entries:?}\nprivate_frame {private_frame:?}\n\
+             calls_first {calls_first:?}\n\
              frame_addresses {frame_addresses:?}\n\
              frames {frames:?}\nconvention {convention:?}\n\
              entry_alignment {entry_alignment:?}\nreturned {returned:?}\n\
              narrow_results {narrow_results:?}\n\
              without_result_address {without_result_address:?}\n\
+             single_arguments {single_arguments:?}\n\
              scratch_reads {scratch_reads:?}\nnarrow_registers {narrow_registers:?}\n\
              entry_pairs {entry_pairs:?}\nentry_halves {entry_halves:?}\n\
              entry_extensions {entry_extensions:?}\nresult_extensions {result_extensions:?}\n\
@@ -560,20 +570,26 @@ fn check_reading(
         verdict =
             verdict.unsure("the walk does not follow whether the function gives a register back");
     }
-    if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::UNRELATED_STACK)) {
-        verdict =
-            verdict.unsure("the walk does not relate the two sides' stack pointers at a call");
-    }
     if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::FREE_VALUE)) {
         verdict = verdict.unsure("the state gives an unmodeled operation a value it may not have");
     }
     // Bytes of the frame that differ may be ones no path reads again.
-    if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::FRAME_LEFT)) {
-        let reason = "bytes of the frame that differ may not be read again";
-        verdict = match walked {
-            Some(Err(reason)) => Verdict::Unchecked(reason),
-            _ => verdict.unsure(reason),
-        };
+    for (left, reason) in [
+        (
+            run::FRAME_LEFT,
+            "bytes of the frame that differ may not be read again",
+        ),
+        (
+            run::UNRELATED_STACK,
+            "the walk does not relate the two sides' stack pointers at a call",
+        ),
+    ] {
+        if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(left)) {
+            verdict = match walked {
+                Some(Err(reason)) => Verdict::Unchecked(reason),
+                _ => verdict.unsure(reason),
+            };
+        }
     }
     match (verdict, walked) {
         (Verdict::Unchecked(_), Some(Err(reason))) => Verdict::Unchecked(reason),
@@ -652,7 +668,8 @@ fn check_models(
 enum Model {
     /// A callee may write any memory, which makes queries the solver decides quickly.
     Coarse,
-    /// A private frame's bytes are kept across calls.
+    /// The frame's bytes are kept across the calls made while nothing outside the function
+    /// holds an address of it.
     Framed,
     /// Each side's private frame is kept apart from the other's.
     Separated,
@@ -663,11 +680,10 @@ impl Model {
         match self {
             Self::Coarse => Some(Application {
                 private_frame: None,
+                calls_first: false,
                 ..application.clone()
             }),
-            Self::Framed => application
-                .private_frame
-                .is_some()
+            Self::Framed => (application.private_frame.is_some() || application.calls_first)
                 .then(|| application.clone()),
             Self::Separated => slots::separated(application),
         }
@@ -1188,8 +1204,14 @@ impl Product {
         const GIVE_UP: usize = 16;
         let mut streak = 0;
         // `all` asks with every strategy rather than the first; `split`
-        // says an undecided reply is asked again in parts.
-        let mut ask = |solver: &mut Solver, query: &str, names: &[&str], all: bool, split: bool| {
+        // says an undecided reply is asked again in parts, and `share` how many
+        // such parts have one limit together.
+        let mut ask = |solver: &mut Solver,
+                       query: &str,
+                       names: &[&str],
+                       all: bool,
+                       split: bool,
+                       share: u64| {
             let mut reply = Reply::Unknown("no strategy".to_owned());
             for &(strategy, rlimit) in &strategies[..if all { strategies.len() } else { 1 }] {
                 if !matches!(reply, Reply::Unknown(_)) {
@@ -1201,7 +1223,7 @@ impl Product {
                 if bounded && (streak >= GIVE_UP || split) {
                     continue;
                 }
-                reply = match solver.values(query, rlimit, strategy, names) {
+                reply = match solver.values(query, (rlimit / share).max(1), strategy, names) {
                     // The query says that a candidate is broken: a model that names none
                     // leaves the group as it was.
                     Reply::Sat(kept) if !kept.is_empty() && kept.iter().all(|&kept| kept) => {
@@ -1323,11 +1345,13 @@ impl Product {
                     }
                 }
                 // Candidates the solver leaves undecided together are asked
-                // about in halves, so only those undecided alone are dropped.
+                // about in halves, so only those undecided alone are dropped. The halves share
+                // the limit of the whole, as one hard member would use up as much again in
+                // each group it is in; alone, a candidate has all of it.
                 let first = open(&invariants[target]);
                 let mut whole = first.len();
-                let mut groups: Vec<BTreeSet<usize>> = vec![first];
-                while let Some(group) = groups.pop() {
+                let mut groups: Vec<(BTreeSet<usize>, u64)> = vec![(first, 1)];
+                while let Some((group, share)) = groups.pop() {
                     if group.is_empty() {
                         continue;
                     }
@@ -1353,7 +1377,8 @@ impl Product {
                         .map(|&candidate| holds[candidate].as_str())
                         .collect();
                     let all = group.len() == whole || (group.len() == 1 && thorough);
-                    match ask(solver, &query, &names, all, group.len() > 1) {
+                    let share = if group.len() > 1 { share } else { 1 };
+                    match ask(solver, &query, &names, all, group.len() > 1, share) {
                         Reply::Unsat => {}
                         Reply::Sat(values) => {
                             let mut rest: BTreeSet<usize> = group
@@ -1390,7 +1415,7 @@ impl Product {
                                 if group.len() == whole {
                                     whole = rest.len();
                                 }
-                                groups.push(rest);
+                                groups.push((rest, share));
                             }
                         }
                         Reply::Unknown(_) if group.len() > 1 => {
@@ -1402,8 +1427,8 @@ impl Product {
                                     .copied()
                                     .expect("two or more"),
                             );
-                            groups.push(first);
-                            groups.push(second);
+                            groups.push((first, share * 2));
+                            groups.push((second, share * 2));
                         }
                         Reply::Unknown(reason) => {
                             undecided.get_or_insert(format!(
@@ -1461,7 +1486,7 @@ impl Product {
                         break;
                     }
                 }
-                let reply = ask(solver, &query, &[], true, false);
+                let reply = ask(solver, &query, &[], true, false, 1);
                 let what = format!("block {:#x}: {what}", before[index].start);
                 failed = match reply {
                     Reply::Unsat => continue,

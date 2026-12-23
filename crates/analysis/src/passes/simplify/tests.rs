@@ -924,6 +924,9 @@ fn a_byte_written_into_an_undefined_register_keeps_its_value() {
     for low in [0xff, 0xffff_ffff, u64::MAX] {
         assert_eq!(super::algebraic(mask(undefined(), low)), undefined());
     }
+    // It is zero wherever another value it is masked with is.
+    let masked = Expr::unfolded(BinOp::And, Expr::reg(3, 64), undefined());
+    assert_eq!(super::algebraic(masked.clone()), masked);
 }
 
 #[test]

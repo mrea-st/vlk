@@ -9,7 +9,9 @@ use vlk_base::target::{Format, Isa};
 
 use super::image_reads::{self, read_range};
 use super::symbols::demangle;
-use super::{Slice, bytes, classes, codeview, container, dwarf, go, library, packed, seh, unwind};
+use super::{
+    Slice, bytes, classes, codeview, container, dwarf, go, library, packed, pe, seh, unwind,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Section {
@@ -50,6 +52,9 @@ pub enum NameSource {
     Unwind,
     #[serde(rename = "function-starts")]
     FunctionStarts,
+    /// The load configuration of a PE image.
+    #[serde(rename = "load-config")]
+    LoadConfiguration,
     Objc,
     Swift,
     Plt,
@@ -72,6 +77,7 @@ impl fmt::Display for NameSource {
             NameSource::CodeView => "codeview",
             NameSource::Unwind => "unwind",
             NameSource::FunctionStarts => "function-starts",
+            NameSource::LoadConfiguration => "load-config",
             NameSource::Objc => "objc",
             NameSource::Swift => "swift",
             NameSource::Plt => "plt",
@@ -220,6 +226,9 @@ pub struct Image {
     pub mips: Mips,
     /// The bits x87 arithmetic keeps when a function starts, where the image tells.
     pub x87_precision: Option<super::x87::X87Precision>,
+    /// The pointers of a PE image to guard routines, and the routine each holds in the
+    /// file, which does as the one the system puts there.
+    pub guards: Vec<(u64, u64, pe::Guard)>,
     pub entry: Option<u64>,
     /// The regular symbol table has no named, defined code symbols.
     pub stripped: bool,
@@ -232,6 +241,8 @@ pub struct Image {
     pub data_symbols: BTreeMap<u64, String>,
     /// The size of each named datum whose size is known.
     pub data_sizes: BTreeMap<u64, u64>,
+    /// The places made in an object for what other objects define.
+    pub undefined: std::ops::Range<u64>,
     pub objc_selectors: BTreeMap<u64, String>,
     /// The address the Objective-C method lists of a dyld shared cache
     /// image give their selectors as offsets from.
@@ -558,6 +569,7 @@ impl Image {
             functions: Default::default(),
             data_symbols: BTreeMap::new(),
             data_sizes: BTreeMap::new(),
+            undefined: 0..0,
             objc_selectors: BTreeMap::new(),
             objc_selector_base: None,
             modules: Vec::new(),
@@ -579,6 +591,7 @@ impl Image {
             qualified_imports: FxHashMap::default(),
             import_names: std::sync::OnceLock::new(),
             local_table: None,
+            guards: Vec::new(),
             unknown_places: Default::default(),
             landing_pads: BTreeMap::new(),
             exception_regions: Vec::new(),
@@ -648,6 +661,22 @@ impl Image {
     pub fn is_code(&self, address: u64) -> bool {
         self.section_at(address)
             .is_some_and(|section| section.executable)
+    }
+
+    /// The guard routine that the pointer at `slot` holds.
+    pub fn guard_at(&self, slot: u64) -> Option<u64> {
+        self.guards
+            .iter()
+            .find(|(at, ..)| *at == slot)
+            .map(|(_, routine, _)| *routine)
+    }
+
+    /// What the guard routine at `address` does.
+    pub fn guard(&self, address: u64) -> Option<pe::Guard> {
+        self.guards
+            .iter()
+            .find(|(_, routine, _)| *routine == address)
+            .map(|(.., guard)| *guard)
     }
 
     /// The function that starts in code at `address`, whose lowest bit marks Thumb code of
@@ -809,6 +838,8 @@ impl Image {
     /// Chained rebases contain addresses. Unresolved chained imports contain zero;
     /// use `read_pointer` to retain their symbol names and byte addends.
     pub fn read_vaddr(&self, vaddr: u64, len: u64) -> Option<&[u8]> {
+        // The range stops at the last address there is.
+        vaddr.checked_add(len.saturating_sub(1))?;
         if self.unread.hides(&(vaddr..vaddr.saturating_add(len))) {
             return None;
         }

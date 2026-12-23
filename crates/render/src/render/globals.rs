@@ -108,6 +108,7 @@ pub struct Base {
     /// Named data of a known size and no known type: the places inside one
     /// are its parts.
     extents: BTreeMap<u64, u64>,
+    undefined: std::ops::Range<u64>,
 }
 
 /// The data one function names. `types`, `sizes` and `names` hold what the
@@ -196,6 +197,7 @@ impl Base {
                 })
                 .map(|(address, size)| (*address, *size))
                 .collect(),
+            undefined: symbols.undefined.clone(),
             names,
             repeated,
             bindings: symbols

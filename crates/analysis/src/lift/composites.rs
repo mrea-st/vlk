@@ -2,16 +2,19 @@
 //! structure or a union, or to take or return a scalar of 16 bytes: the call
 //! passes the words of each argument in the order of the declaration, after
 //! the address of a result returned in memory, and leaves the registers of
-//! the result.
+//! the result. A callee nothing declares is passed and returns what its code
+//! shows of 16 bytes in vector registers in both halves.
 
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::Program;
+use vlk_program::program::{Program, Summary};
 use vlk_types::types::{
     AbiLocation, AbiPiece, CallKind, Convention, Passing, RegisterClass, ValueAbi,
 };
 
-pub(super) fn call(program: &Program, stmt: &mut Stmt) {
+use crate::analysis::wide_values;
+
+pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: super::Summaries<'_>) {
     let StmtKind::Call(Call {
         kind,
         target: Some(target),
@@ -27,6 +30,16 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt) {
         return;
     };
     let Some(signature) = crate::analysis::abi::composite_result(program, *target) else {
+        if let Some(args) = args
+            && let Some(register) = widen(program, &summaries(*target), *target, args)
+        {
+            *outputs = wide_values::halves(register);
+            if let Some(clobbers) = clobbers {
+                for output in outputs.iter() {
+                    clobbers.insert(output.register);
+                }
+            }
+        }
         return;
     };
     let Ok(abi) = &signature.abi else { return };
@@ -86,6 +99,31 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt) {
             },
         })
         .collect();
+}
+
+/// Gives each argument of 16 bytes in a vector register its upper half. The register the
+/// call returns such a value in.
+fn widen(program: &Program, summary: &Summary, target: u64, args: &mut Vec<Expr>) -> Option<u16> {
+    summary.arguments.as_ref()?;
+    let values = wide_values::of(program, target)?;
+    let params = wide_values::parameters(program.image(), summary, &values)?;
+    if args.len() != params.len() {
+        return None;
+    }
+    *args = std::mem::take(args)
+        .into_iter()
+        .zip(&params)
+        .flat_map(|(arg, (ty, _))| {
+            let upper = match arg {
+                Expr::Reg { index, .. } if ty.is_quad() || ty.is_vector() => {
+                    Some(Expr::reg(index + 1, 64))
+                }
+                _ => None,
+            };
+            std::iter::once(arg).chain(upper)
+        })
+        .collect();
+    values.result.as_ref().map(|(register, _)| *register)
 }
 
 fn word(

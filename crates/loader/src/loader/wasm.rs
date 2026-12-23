@@ -10,7 +10,7 @@
 //! instantiation gives them, eight bytes each. A function pointer is an
 //! index into a table, as it is in C compiled for the module.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -82,6 +82,8 @@ pub struct Module {
     pub stack_pointer: Option<u32>,
     /// How many tables the module defines or imports.
     pub tables: usize,
+    /// The functions the tables start with, by table and index.
+    elements: BTreeMap<(u32, u32), u32>,
     by_address: BTreeMap<u64, u32>,
 }
 
@@ -102,6 +104,14 @@ impl Module {
     #[must_use]
     pub fn type_at(&self, address: u64) -> Option<&FuncType> {
         self.function_type(self.function_at(address)?)
+    }
+
+    /// The address of the function at `index` of `table` when the module starts, where no
+    /// other module reaches the table. The code of this one may still write it.
+    #[must_use]
+    pub fn element(&self, table: u32, index: u32) -> Option<u64> {
+        let function = *self.elements.get(&(table, index))?;
+        Some(self.functions.get(function as usize)?.1)
     }
 
     #[must_use]
@@ -210,7 +220,10 @@ fn constant(
                 reader.take(16)?;
                 None
             }
-            0xd2 => Some(functions.get(reader.u32()? as usize)?.1),
+            // The module's own functions have no address before the code section is read.
+            0xd2 => functions
+                .get(reader.u32()? as usize)
+                .map(|(_, address)| *address),
             0x6a..=0x6c | 0x7c..=0x7e => {
                 let rhs = stack.pop()?;
                 let lhs = stack.pop()?;
@@ -288,6 +301,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
     };
     let mut defined_types = Vec::new();
     let mut segment_names = BTreeMap::new();
+    let mut imported_tables = 0;
     let mut reader = Reader::new(bytes, 8);
     while !reader.done() {
         let (Some(id), Some(size)) = (reader.byte(), reader.u32()) else {
@@ -304,7 +318,11 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
                 Some(())
             }
             1 => types(&mut section, &mut parsed.module),
-            2 => imports(&mut section, &mut parsed),
+            2 => {
+                let read = imports(&mut section, &mut parsed);
+                imported_tables = parsed.module.tables;
+                read
+            }
             3 => (|| {
                 for _ in 0..section.u32()? {
                     defined_types.push(section.u32()?);
@@ -336,9 +354,13 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
                 Some(())
             })(),
             8 => section.u32().map(|start| parsed.start = Some(start)),
-            // The elements fill the tables, whose indices the code takes as
-            // function pointers.
-            9 => Some(()),
+            9 => {
+                let read = elements(&mut section, &mut parsed.module);
+                if read.is_none() {
+                    parsed.module.elements.clear();
+                }
+                read
+            }
             10 => (|| {
                 parsed.code = Some((start, contents.len()));
                 for _ in 0..section.u32()? {
@@ -379,6 +401,13 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
     if parsed.module.functions.len() != parsed.module.imported_functions + defined_types.len() {
         return Err(malformed("function section"));
     }
+    let exports = &parsed.exports;
+    parsed.module.elements.retain(|(table, _), _| {
+        *table as usize >= imported_tables
+            && !exports
+                .iter()
+                .any(|(_, kind, index)| (*kind, index) == (1, table))
+    });
     for (index, segment) in parsed.segments.iter_mut().enumerate() {
         segment.name = segment_names.remove(&(index as u32));
     }
@@ -497,6 +526,71 @@ fn globals(section: &mut Reader<'_>, parsed: &mut Parsed) -> Option<()> {
         parsed.module.globals.push(Global { ty, mutable, value });
     }
     Some(())
+}
+
+fn elements(section: &mut Reader<'_>, module: &mut Module) -> Option<()> {
+    // Tables a segment fills from an index only the running module knows.
+    let mut unknown = BTreeSet::new();
+    for _ in 0..section.u32()? {
+        let flags = section.u32()?;
+        if flags > 7 {
+            return None;
+        }
+        let active = flags & 1 == 0;
+        let table = if active && flags & 2 != 0 {
+            section.u32()?
+        } else {
+            0
+        };
+        let first = if active {
+            constant(section, &module.globals, &module.functions)?
+        } else {
+            None
+        };
+        // What the elements are, which is always a reference.
+        if flags & 3 != 0 {
+            section.byte()?;
+        }
+        if active && first.is_none() {
+            unknown.insert(table);
+        }
+        for index in 0..section.u32()? {
+            let function = if flags & 4 == 0 {
+                Some(section.u32()?)
+            } else {
+                function_reference(section, module)?
+            };
+            let Some(place) = first
+                .and_then(|first| u32::try_from(first).ok()?.checked_add(index))
+                .map(|index| (table, index))
+            else {
+                continue;
+            };
+            // A later segment writes over an earlier one.
+            match function {
+                Some(function) => module.elements.insert(place, function),
+                None => module.elements.remove(&place),
+            };
+        }
+    }
+    module
+        .elements
+        .retain(|(table, _), _| !unknown.contains(table));
+    Some(())
+}
+
+/// The function a constant expression refers to, or None where it gives another value.
+fn function_reference(section: &mut Reader<'_>, module: &Module) -> Option<Option<u32>> {
+    let start = section.at;
+    if section.byte()? == 0xd2 {
+        let function = section.u32()?;
+        if section.byte()? == 0x0b {
+            return Some(Some(function));
+        }
+    }
+    section.at = start;
+    constant(section, &module.globals, &module.functions)?;
+    Some(None)
 }
 
 fn data(section: &mut Reader<'_>, parsed: &mut Parsed) -> Option<()> {
@@ -779,6 +873,59 @@ mod tests {
         let mut other = vector(7);
         other[14] = 13;
         assert!(super::parse(&other).is_err());
+    }
+
+    #[test]
+    fn a_global_may_hold_a_function_of_the_module() {
+        let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+        bytes.extend([6, 6, 1, 0x70, 0, 0xd2, 0, 0x0b]);
+        let parsed = super::parse(&bytes).unwrap();
+        assert_eq!(parsed.module.globals.len(), 1);
+        assert_eq!(parsed.module.globals[0].value, None);
+    }
+
+    #[test]
+    fn the_functions_a_table_starts_with_are_known() {
+        // One type, three functions of it, two tables of eight, `exports`, `segments` and
+        // three empty bodies.
+        let module = |exports: &[u8], segments: &[u8]| {
+            let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+            bytes.extend([1, 4, 1, 0x60, 0, 0, 3, 4, 3, 0, 0, 0]);
+            bytes.extend([4, 7, 2, 0x70, 0, 8, 0x70, 0, 8]);
+            for (id, contents) in [(7, exports), (9, segments)] {
+                bytes.extend([id, contents.len() as u8]);
+                bytes.extend(contents);
+            }
+            bytes.extend([10, 10, 3, 2, 0, 0x0b, 2, 0, 0x0b, 2, 0, 0x0b]);
+            super::parse(&bytes).unwrap().module
+        };
+        let found = |module: &super::Module, table, index| {
+            let address = module.element(table, index)?;
+            module.functions.iter().position(|(_, at)| *at == address)
+        };
+        // Functions 1 and 2 from index 1 of the first table; by expressions, none and
+        // function 0 from index 2 of the second; and one that is not placed.
+        let first = [0, 0x41, 1, 0x0b, 2, 1, 2];
+        let second = [
+            6, 1, 0x41, 2, 0x0b, 0x70, 2, 0xd0, 0x70, 0x0b, 0xd2, 0, 0x0b,
+        ];
+        let passive = [1, 0, 1, 0];
+        let segments = [&[3][..], &first, &second, &passive].concat();
+        let read = module(&[0], &segments);
+        assert_eq!(found(&read, 0, 0), None);
+        assert_eq!(found(&read, 0, 1), Some(1));
+        assert_eq!(found(&read, 0, 2), Some(2));
+        assert_eq!(found(&read, 1, 2), None);
+        assert_eq!(found(&read, 1, 3), Some(0));
+        // Another module may write a table it is given.
+        let read = module(&[1, 1, b't', 1, 0], &segments);
+        assert_eq!(found(&read, 0, 1), None);
+        assert_eq!(found(&read, 1, 3), Some(0));
+        // A later segment without a function writes over the first.
+        let over = [4, 0x41, 1, 0x0b, 1, 0xd0, 0x70, 0x0b];
+        let read = module(&[0], &[&[2][..], &first, &over].concat());
+        assert_eq!(found(&read, 0, 1), None);
+        assert_eq!(found(&read, 0, 2), Some(2));
     }
 
     #[test]

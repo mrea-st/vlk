@@ -64,6 +64,8 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) return_type: String,
     pub(in crate::render) registers: super::super::registers::Registers,
     pub(in crate::render) value_bits: FxHashMap<u16, u32>,
+    pub(in crate::render) sign_extended:
+        FxHashMap<u16, vlk_analysis::analysis::value_width::SignExtended>,
     pub(in crate::render) read_once: rustc_hash::FxHashSet<u16>,
     /// The tests at the ends of loops that hold as the loop is entered, once asked for.
     pub(in crate::render) held_tests: std::cell::OnceCell<

@@ -14,7 +14,10 @@ pub(super) fn half(op: Operation) -> Option<String> {
         op => (op, Rounding::NearestEven),
     };
     let body = match op {
-        Operation::HalfToFloat(precision) => {
+        Operation::HalfToFloat {
+            to: precision,
+            quiet: quieted,
+        } => {
             let (wide, bias, shift, quiet) = match precision {
                 Precision::Single => ("uint32_t", 112, 13, "0x7fc00000u"),
                 Precision::Double => ("uint64_t", 1008, 42, "0x7ff8000000000000u"),
@@ -22,6 +25,11 @@ pub(super) fn half(op: Operation) -> Option<String> {
             let infinity = match precision {
                 Precision::Single => "0x7f800000u",
                 Precision::Double => "0x7ff0000000000000u",
+            };
+            let nonfinite = if quieted {
+                format!("(fraction ? {quiet} | fraction << {shift} : {infinity})")
+            } else {
+                format!("{infinity} | fraction << {shift}")
             };
             let (sign_shift, exponent_shift) = match precision {
                 Precision::Single => (16, 23),
@@ -31,7 +39,7 @@ pub(super) fn half(op: Operation) -> Option<String> {
                 "static inline {result} {name}(uint64_t a) {{
     {wide} sign = ({wide})(a & 0x8000) << {sign_shift}, fraction = ({wide})(a & 0x3ff);
     int exponent = (int)((a >> 10) & 31);
-    if (exponent == 31) return sign | (fraction ? {quiet} | fraction << {shift} : {infinity});
+    if (exponent == 31) return sign | {nonfinite};
     if (exponent == 0) {{
         if (!fraction) return sign;
         for (exponent = 1; !(fraction & 0x400); --exponent) fraction <<= 1;

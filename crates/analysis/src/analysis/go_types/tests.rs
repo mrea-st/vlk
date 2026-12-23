@@ -171,3 +171,37 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
     );
     crate::testing::compile_and_run("go-types", &source);
 }
+
+#[test]
+fn an_allocation_brings_the_structures_its_type_holds() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_stripped");
+    let image = crate::lift::load(&path).unwrap();
+    let types = vlk_loader::loader::go::types::read(&image);
+    let (descriptor, layout) = types
+        .layouts
+        .iter()
+        .find(|(_, layout)| layout.held.len() > 1)
+        .expect("a runtime record that holds others");
+    let functions = image.functions.values();
+    let target = functions
+        .filter(|function| function.name.as_deref() == Some("runtime.newobject"))
+        .map(|function| function.addr)
+        .next()
+        .unwrap();
+    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![allocation(target, *descriptor)]);
+    let mut code = image.functions.keys().copied();
+    ir.addr = code.find(|addr| image.go_code(*addr)).unwrap();
+    ir.convention = Convention::GoAmd64;
+    apply(&mut ir, &image);
+    // Every structure a definition holds is defined too.
+    for definition in &ir.definitions {
+        for held in &definition.contains {
+            let defined = ir.definitions.iter().any(|other| other.name == *held);
+            assert!(defined, "{held} in {}", definition.name);
+        }
+    }
+    let names = ir.definitions.iter().map(|definition| &definition.name);
+    let names: Vec<_> = names.collect();
+    assert!(layout.held.iter().all(|held| names.contains(&&held.name)));
+}

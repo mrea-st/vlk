@@ -24,7 +24,8 @@ use recognize::{Division, Written};
 use value::{Graph, Id, Node};
 
 /// Rewrites values that are quotients and remainders by a constant as `x / d` and `x % d`.
-pub fn recover_divisions(ir: &mut FunctionIr) {
+/// Says whether there was any.
+pub fn recover_divisions(ir: &mut FunctionIr) -> bool {
     crate::passes::checked(
         "passes::division::recover_divisions",
         ir,
@@ -32,21 +33,20 @@ pub fn recover_divisions(ir: &mut FunctionIr) {
     )
 }
 
-fn recover_divisions_unchecked(ir: &mut FunctionIr) {
+fn recover_divisions_unchecked(ir: &mut FunctionIr) -> bool {
     let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
     if !stmts().flat_map(Stmt::operands).any(may_divide) {
-        return;
+        return false;
     }
     let Some(ssa) = crate::ssa::build(ir) else {
-        return;
+        return false;
     };
     let values = Values::of(ir, &ssa);
     let found = recognize::find(&values.graph);
-    if found.is_empty() {
-        return;
-    }
     let edits = Rewrite::new(ir, &ssa, &values, &found).edits();
+    let any = !edits.replaced.is_empty();
     edits.apply(ir, &values);
+    any
 }
 
 /// Whether `expr` has an operation a quotient cannot be computed without.
@@ -95,9 +95,6 @@ struct Values {
     /// The expressions other than registers that compute a value, by their statement and
     /// their number in its parts, those of a block after those of the blocks before it.
     computed: FxHashMap<Id, Vec<(Place, usize)>>,
-    /// What the ABI extends in the low bits of a register, how many those are, and the
-    /// part it is of the register.
-    extended: FxHashMap<u16, (u32, Id)>,
     /// The part of each returned value that its type keeps.
     returned: FxHashMap<Place, Id>,
 }
@@ -114,7 +111,6 @@ impl Values {
             parts: FxHashMap::default(),
             names: FxHashMap::default(),
             computed: FxHashMap::default(),
-            extended: FxHashMap::default(),
             returned: FxHashMap::default(),
         };
         let extensions = crate::ssa::extended_values(ssa);
@@ -130,7 +126,7 @@ impl Values {
                 if width == 64 {
                     node = extended;
                 } else {
-                    values.extended.insert(*value, (width, extended));
+                    values.graph.assume(node, bits, width, extended);
                 }
             }
             values.define(*value, node, Definition::Start(0));
@@ -239,11 +235,9 @@ impl Values {
                     unreachable!("renaming keeps the shape of an expression")
                 };
                 let width = u32::from(*width);
-                let extended = self.extended.get(&index);
-                let node = match (extended, self.of.get(&index)) {
-                    (Some((extent, node)), _) if width <= *extent => graph.low(*node, width),
-                    (_, Some(node)) => graph.low(*node, width),
-                    (_, None) => graph.leaf(width),
+                let node = match self.of.get(&index) {
+                    Some(node) => graph.low(*node, width),
+                    None => graph.leaf(width),
                 };
                 let names = self.names.entry(node).or_default();
                 if !names.contains(&(index, width as u8)) {
@@ -429,7 +423,7 @@ impl<'a> Rewrite<'a> {
         };
         if let Some(division) = self.found.get(&node)
             && let Some(written) = division.written
-            && !self.found_within(expr, node)
+            && !self.found_within(expr, node, place, at)
         {
             divisions.push((place, at, *division, written));
             *part += expr_size(expr);
@@ -447,35 +441,35 @@ impl<'a> Rewrite<'a> {
             .is_some_and(|division| division.written.is_some())
     }
 
-    /// Whether the expression only reads a quotient or remainder that is found where it is
-    /// computed, at its width or another.
-    fn found_within(&self, expr: &Expr, node: Id) -> bool {
-        if let Expr::Reg { index, .. } = expr {
-            return self
-                .values
-                .of
-                .get(index)
-                .is_some_and(|value| self.is_written(*value));
-        }
-        let view = match expr {
-            Expr::SignExtend { .. } => true,
+    /// Whether the expression, `node` at `at` among the parts of the statement, only reads a
+    /// quotient or remainder that is found where it is computed, at its width or another.
+    fn found_within(&self, expr: &Expr, mut node: Id, place: Place, at: usize) -> bool {
+        let inner = match expr {
+            Expr::Reg { index, .. } => {
+                return self
+                    .values
+                    .of
+                    .get(index)
+                    .is_some_and(|value| self.is_written(*value));
+            }
+            Expr::SignExtend { value, .. } => value,
             Expr::Bin {
                 op: BinOp::And,
+                lhs,
                 rhs,
                 ..
-            } => matches!(rhs.as_ref(), Expr::Const(..)),
-            _ => false,
+            } if matches!(rhs.as_ref(), Expr::Const(..)) => lhs,
+            _ => return false,
         };
-        let mut node = node;
-        while view
-            && let Node::Low(inner, _) | Node::Signed(inner, _) = self.values.graph.node(node)
-        {
-            if self.is_written(inner) {
-                return true;
-            }
+        let read = self.values.parts[&place][at + 1];
+        while node != read {
+            let (Node::Low(inner, _) | Node::Signed(inner, _)) = self.values.graph.node(node)
+            else {
+                return false;
+            };
             node = inner;
         }
-        false
+        self.is_written(read) || self.found_within(inner, read, place, at + 1)
     }
 
     fn dividend(&self, division: &Division, place: Place, shared: bool) -> Option<Dividend> {

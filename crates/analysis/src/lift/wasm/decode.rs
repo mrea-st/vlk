@@ -2,6 +2,8 @@
 //! control, so that each instruction knows the stack height it starts at
 //! and where its branches go.
 
+use std::collections::BTreeSet;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::BinOp;
 use vlk_loader::loader::wasm::{FuncType, Module, Reader, ValType};
@@ -598,6 +600,26 @@ impl<'a> Validator<'a, '_> {
         }
         Ok((width, targets))
     }
+}
+
+/// Adds the tables the function whose entry is `bytes` writes; none when it does not
+/// decode.
+pub(super) fn written_tables(bytes: &[u8], written: &mut BTreeSet<u32>) -> Option<()> {
+    let mut reader = Reader::new(bytes, 0);
+    let length = reader.u32()? as usize;
+    let mut reader = Reader::new(bytes.get(..reader.at.checked_add(length)?)?, reader.at);
+    locals(&mut reader, &[])?;
+    while !reader.done() {
+        if let Op::Plain(row, immediates) = operation(&mut reader)? {
+            // The table comes last in `table.init` and first in the others.
+            match row.name {
+                "table.set" | "table.fill" | "table.copy" => written.insert(immediates[0]),
+                "table.init" => written.insert(immediates[1]),
+                _ => false,
+            };
+        }
+    }
+    Some(())
 }
 
 /// The instructions of the function whose entry in the code section is at

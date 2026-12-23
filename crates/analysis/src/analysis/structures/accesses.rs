@@ -683,6 +683,46 @@ impl Accesses {
         }
     }
 
+    /// The registers `register` is copied to whole.
+    pub(super) fn copies_of(&self, register: u16) -> &[u16] {
+        self.copies
+            .copied_to
+            .get(&register)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The width of the first access a number past `register`, which holds a pointer then.
+    /// None where a copy of it is used as a number, or an access adds it to a place in the
+    /// image, which it is an index into: `mapped` tells whether something lies at an
+    /// address.
+    pub(super) fn pointee(
+        &self,
+        ir: &FunctionIr,
+        register: u16,
+        mapped: &dyn Fn(u64) -> bool,
+    ) -> Option<u8> {
+        let copies = self.copies.among(register);
+        if !copies.iter().all(|copy| super::only_offset(ir, *copy)) {
+            return None;
+        }
+        let holders = self.holding(copies);
+        let through = self.through(&holders);
+        let indexes = through.iter().any(|access| {
+            let mut terms = Vec::new();
+            address_terms(&access.addr, false, self.pointer, &mut terms);
+            terms
+                .iter()
+                .any(|(term, _)| term.is_address() || term.place().is_some_and(mapped))
+        });
+        if indexes {
+            return None;
+        }
+        through.into_iter().find_map(|access| {
+            let place = holders.place(&access.addr, &self.constants, |_| None)?;
+            (place.fixed() && matches!(access.width, 1 | 2 | 4 | 8)).then_some(access.width)
+        })
+    }
+
     /// The registers whose value the addresses of the accesses take, or that a slot
     /// they load from holds.
     pub(super) fn pointers(&self) -> impl Iterator<Item = u16> {

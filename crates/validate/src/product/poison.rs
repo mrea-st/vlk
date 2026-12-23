@@ -6,8 +6,10 @@
 use std::collections::BTreeSet;
 
 use super::side::Side;
+use super::walk::unwinds;
 use super::{Application, Candidate};
 use crate::{BITS, Script};
+use vlk_ir::ir::cfg::{self, Cfg};
 use vlk_ir::ir::{BinOp, Cond, Expr, Operation, StmtKind};
 use vlk_smt::smt::{condition, constant, low};
 
@@ -30,8 +32,9 @@ pub(super) fn masked(registers: &[u16]) -> BTreeSet<u16> {
         .collect()
 }
 
-/// The registers the original side may give undefined bits: those assigned
-/// an undefined value or a value read from one of them. None when a register
+/// The registers the original side may give undefined bits: those assigned an undefined
+/// value, those a landing pad reads though the unwinder restores nothing there, and those
+/// assigned a value read from one of them. None when a register
 /// of either side is past [`BASE`] already, which a mask would be taken for.
 pub(super) fn registers(application: &Application) -> Option<BTreeSet<u16>> {
     let blocks = &application.before;
@@ -52,7 +55,7 @@ pub(super) fn registers(application: &Application) -> Option<BTreeSet<u16>> {
     if named {
         return None;
     }
-    let mut found = BTreeSet::new();
+    let mut found = lost_in_pads(application);
     loop {
         let before = found.len();
         for stmt in blocks.iter().flat_map(|block| &block.stmts) {
@@ -66,6 +69,31 @@ pub(super) fn registers(application: &Application) -> Option<BTreeSet<u16>> {
             return Some(found);
         }
     }
+}
+
+/// The registers some landing pad reads before it writes them that a call which unwinds there
+/// may leave changed.
+fn lost_in_pads(application: &Application) -> BTreeSet<u16> {
+    let (blocks, landing_pads) = (&application.before, &application.landing_pads);
+    if landing_pads.is_empty() {
+        return BTreeSet::new();
+    }
+    let live = super::candidates::live(blocks, &Cfg::new(blocks, landing_pads));
+    let index = cfg::index(blocks);
+    let mut lost = BTreeSet::new();
+    for (number, block) in blocks.iter().enumerate() {
+        for stmt in &block.stmts {
+            for pad in unwinds(blocks, landing_pads, number, stmt) {
+                let Some(&pad) = index.get(&pad) else {
+                    continue;
+                };
+                let changed = stmt.lost_unwinding().iter();
+                lost.extend(changed.filter(|register| live[pad].contains(*register)));
+            }
+        }
+    }
+    lost.remove(&application.stack_entries.0);
+    lost
 }
 
 fn reads_undefined(expr: &Expr, found: &BTreeSet<u16>) -> bool {

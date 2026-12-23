@@ -41,7 +41,7 @@ fn unchecked(ir: &mut FunctionIr) {
     let volatile = VolatileSlots::of(ir);
     let pushed = pushes_of_nothing(ir, &cfg);
     let droppable = |at: Address, bytes: u8, place: Place| {
-        !volatile.hold(at, bytes) || place.block == 0 && pushed.contains(&place.position)
+        !volatile.accessed(at, bytes) || place.block == 0 && pushed.contains(&place.position)
     };
     let mut numbers: FxHashMap<Address, usize> = FxHashMap::default();
     frame.visit(&ir.blocks, |state, place, stmt| {

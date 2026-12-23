@@ -1,7 +1,34 @@
 //! Values of vector registers held as 64-bit halves and computed lane by lane.
 
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Expr, LaneOp, Operation};
+use vlk_ir::ir::{BinOp, Expr, LaneOp, Operation, Rounding};
+use vlk_types::types::Precision;
+
+/// The lanes of an instruction on floats of `bits` as the floats it is computed with: for
+/// halves the doubles that hold them, a signaling NaN as one.
+pub(super) fn computed_as(bits: u32, lanes: Vec<Expr>) -> Vec<Expr> {
+    if bits != 16 {
+        return lanes;
+    }
+    let op = Operation::HalfToFloat {
+        to: Precision::Double,
+        quiet: false,
+    };
+    lanes
+        .into_iter()
+        .map(|value| Expr::apply(op, vec![value]))
+        .collect()
+}
+
+/// A result computed so, as a float of `bits`. A double has more than twice the bits of a
+/// half, so rounding both alike gives what rounding once does.
+pub(super) fn computed_from(bits: u32, value: Expr, rounding: Rounding) -> Expr {
+    if bits != 16 {
+        return value;
+    }
+    let op = Operation::FloatToHalf(Precision::Double).rounded(rounding);
+    Expr::apply(op, vec![value])
+}
 
 pub(super) fn replicated(lane: u64, bits: u8) -> u64 {
     (0..64 / u32::from(bits)).fold(0, |out, index| out | lane << (index * u32::from(bits)))

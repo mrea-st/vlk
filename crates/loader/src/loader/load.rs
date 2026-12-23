@@ -14,7 +14,7 @@ use super::{
     Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, Unread, upsert,
 };
 use super::{
-    bytes, classes, codeview, container, dyld_cache, img4, input, macho, objc, packed, plt,
+    bytes, classes, codeview, container, dyld_cache, img4, input, macho, objc, packed, pe, plt,
     relocate, seh, swift, universal, unwind,
 };
 
@@ -255,6 +255,12 @@ pub fn load_input(
                 .or_insert_with(|| symbol.name.clone());
         }
     }
+    let configuration = load_configuration(&file);
+    if let Some(cookie) = configuration.as_ref().and_then(|found| found.cookie) {
+        data_symbols
+            .entry(cookie)
+            .or_insert_with(|| "__security_cookie".to_owned());
+    }
     let stripped = !functions
         .values()
         .any(|function| function.name.is_some() && function.sources.contains(&NameSource::Symtab));
@@ -322,6 +328,7 @@ pub fn load_input(
         functions,
         data_symbols,
         data_sizes,
+        undefined: externals.start..externals.end(),
         objc_selector_base: outside.selector_base,
         modules,
         scope,
@@ -373,6 +380,18 @@ pub fn load_input(
             .is_some_and(|section| !section.executable)
         {
             image.unread.hide(place..place.saturating_add(1));
+        }
+    }
+    if let Some(configuration) = &configuration {
+        for &(slot, guard) in &configuration.guards {
+            // Only x64 code hands its target over in `rax`.
+            let known = guard == pe::Guard::Check || image.isa == Isa::X86_64;
+            if known
+                && let Some(super::Pointer::Address(routine)) = image.read_pointer(slot)
+                && image.is_code(physical(routine, arm))
+            {
+                image.guards.push((slot, routine, guard));
+            }
         }
     }
     find_global_pointer(&mut image, scan);
@@ -1406,6 +1425,9 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
     }
     let frames = unwind::frames(image);
     image.add_unwind_functions(&frames);
+    if let Some(configuration) = load_configuration(file) {
+        image.add_configured_functions(&configuration);
+    }
     image.add_arm_exception_index_functions();
     macho::add_functions(file, image);
     objc::read(image);
@@ -1445,6 +1467,7 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
                 source,
                 NameSource::Entry
                     | NameSource::Unwind
+                    | NameSource::LoadConfiguration
                     | NameSource::Plt
                     | NameSource::Objc
                     | NameSource::Swift
@@ -1641,44 +1664,28 @@ impl Image {
         }
     }
 
-    /// Adds the functions the ARM exception index lists, each entry's first
-    /// word a 31-bit offset from itself to a function's start. The index does
-    /// not tell the instruction set. Where no symbol places code in one, a
+    fn add_configured_functions(&mut self, configuration: &pe::LoadConfiguration) {
+        // Windows runs only Thumb code on 32-bit ARM.
+        let thumb = u64::from(self.isa == Isa::Arm32);
+        for &function in &configuration.functions {
+            let address = self.base.saturating_add(function.into()) | thumb;
+            if let Some(start) = self.code_start(address) {
+                let source = NameSource::LoadConfiguration;
+                upsert(&mut self.functions, start, None, None, source);
+            }
+        }
+    }
+
+    /// Adds the functions the ARM exception index lists and the personality
+    /// routines their entries name. The index does not tell the instruction set. Where no symbol places code in one, a
     /// function is ARM by the share of its words that carry the condition
     /// "always", which nearly every ARM instruction does and Thumb code read
     /// as words seldom does: over three quarters is ARM, under a fifth Thumb,
     /// and a share between, as literal pools and conditional code leave in
     /// short functions, goes by the share over all of them.
     fn add_arm_exception_index_functions(&mut self) {
-        if self.isa != Isa::Arm32 {
-            return;
-        }
-        let Some(index) = self
-            .sections
-            .iter()
-            .find(|section| section.name == ".ARM.exidx")
-        else {
-            return;
-        };
-        let Some(bytes) = self.bytes_from(index.vaddr, index.size) else {
-            return;
-        };
-        let mut starts: Vec<u64> = bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(entry, bytes)| {
-                let first = self.value(&bytes[..4]) as u32;
-                let offset = i64::from(((first << 1) as i32) >> 1);
-                (index.vaddr.wrapping_add(entry as u64 * 8)).wrapping_add_signed(offset) & !1
-            })
-            .filter(|start| {
-                self.section_at(*start).is_some_and(|section| {
-                    section.executable && *start - section.vaddr < section.size
-                })
-            })
-            .collect();
+        let entries = unwind::ehabi::index(self);
+        let mut starts: Vec<u64> = entries.iter().map(|entry| entry.function).collect();
         starts.sort_unstable();
         starts.dedup();
         if self.arm_modes.is_empty() {
@@ -1711,6 +1718,15 @@ impl Image {
                     .insert(start, if arm { ArmMode::Arm } else { ArmMode::Thumb });
             }
         }
+        let mut personalities: Vec<u64> = entries
+            .iter()
+            .filter_map(|entry| unwind::ehabi::personality(self, entry.table?))
+            .collect();
+        personalities.sort_unstable();
+        personalities.dedup();
+        for personality in personalities {
+            starts.extend(self.code_start(personality));
+        }
         for start in starts {
             upsert(&mut self.functions, start, None, None, NameSource::Unwind);
         }
@@ -1730,6 +1746,21 @@ impl Image {
                 NameSource::Dwarf,
             );
         }
+    }
+}
+
+fn load_configuration(file: &ObjFile) -> Option<pe::LoadConfiguration> {
+    fn read<Pe: object::read::pe::ImageNtHeaders>(
+        file: &object::read::pe::PeFile<'_, Pe>,
+    ) -> Option<pe::LoadConfiguration> {
+        let mapped = |address: u32| file.section_table().pe_data_at(file.data(), address);
+        let (address, _) = file.data_directory(pe::LOAD_CONFIGURATION)?.address_range();
+        pe::load_configuration(&mapped, address, file.relative_address_base(), file.is_64())
+    }
+    match file {
+        ObjFile::Pe32(file) => read(file),
+        ObjFile::Pe64(file) => read(file),
+        _ => None,
     }
 }
 

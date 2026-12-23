@@ -73,7 +73,11 @@ fn spelled(text: &str) -> String {
         name => name,
     }
     .to_owned();
-    let operands = operands.replace("- ", "-").replace("cpsr", "apsr");
+    let operands: Vec<&str> = operands.split_whitespace().collect();
+    let operands = operands
+        .join(" ")
+        .replace("- ", "-")
+        .replace("cpsr", "apsr");
     let mut operands: Vec<String> = operands
         .split(", ")
         .filter(|operand| !operand.is_empty())
@@ -402,6 +406,14 @@ const REFUSED: &[Refused] = &[
             "MRS, MSR of a banked register: bits 13, 7, 6 and 3 to 0 are zero",
         ),
         |word| word & 0x20 != 0 && word & 0x20cf != 0,
+    ),
+    refused(
+        t32(
+            0xffe0_d020,
+            0xf380_8000,
+            "MSR: bits 7 to 0 are zero, or the number of a special register of the M profile",
+        ),
+        |word| matches!(word & 0xff, 4 | 12..=15 | 21..=31),
     ),
     refused(
         t32(0xffe0_0000, 0xeac0_0000, "PKH: S, T and bit 15 are zero"),

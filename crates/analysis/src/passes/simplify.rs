@@ -1094,7 +1094,7 @@ fn combined_words(expr: &Expr) -> Option<Expr> {
 /// zero: masked to its low bits or shifted it stays undefined, and bits put in
 /// beside it, as a partial write of a register a call left undefined puts
 /// them, are the value. A mask that clears its low bits leaves those bits
-/// known: zero.
+/// known: zero. So does one that is not known, wherever it is zero.
 fn on_undefined(expr: &Expr) -> Option<Expr> {
     let Expr::Bin { op, lhs, rhs, .. } = expr else {
         return None;
@@ -1115,7 +1115,10 @@ fn on_undefined(expr: &Expr) -> Option<Expr> {
             {
                 Some(Expr::number(0))
             }
-            _ => Some(Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new())),
+            (Expr::Const(..), _) | (_, Expr::Const(..)) => {
+                Some(Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()))
+            }
+            _ => None,
         },
         BinOp::Shl | BinOp::Shr | BinOp::Sar if undefined(lhs) => Some(lhs.as_ref().clone()),
         BinOp::Or if undefined(lhs) => Some(rhs.as_ref().clone()),

@@ -222,9 +222,14 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
         .collect();
     definitions.extend(globals.into_declarations());
     definitions.declare_as(&prototypes);
-    let quad = |text: &str| super::function::code_mentions(text, "_Float128");
-    if quad(&definitions.texts()) || units.iter().any(|unit| quad(&unit.code)) {
-        definitions.add(Definition::quad());
+    for (ty, definition) in [
+        (CType::quad(), Definition::quad()),
+        (CType::vector(), Definition::vector()),
+    ] {
+        let named = |text: &str| super::function::code_mentions(text, &ty.to_string());
+        if named(&definitions.texts()) || units.iter().any(|unit| named(&unit.code)) {
+            definitions.add(definition);
+        }
     }
     let platform = units
         .first()

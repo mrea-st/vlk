@@ -8,6 +8,8 @@ pub mod decode;
 mod opcodes;
 pub mod text;
 
+use std::collections::BTreeSet;
+
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::wasm::{LOCAL0, SP};
 use vlk_ir::ir::{
@@ -15,6 +17,7 @@ use vlk_ir::ir::{
     Ordering, RegRef, Rounding, Stmt, StmtKind, Unrepresentable,
 };
 use vlk_loader::loader::wasm::{FuncType, Module, ValType};
+use vlk_program::program::Program;
 use vlk_types::types::{CType, CallKind, Convention, Precision, Registers};
 
 use decode::{Instruction, Op, Target, Whole};
@@ -22,6 +25,7 @@ use opcodes::{Meaning, Relation, Row};
 
 pub(super) struct Lifter<'a> {
     out: super::Emitter,
+    program: &'a Program,
     module: &'a Module,
     results: Vec<ValType>,
     locals: u16,
@@ -139,6 +143,17 @@ pub fn result_type(ty: &FuncType) -> Option<CType> {
     }
 }
 
+/// The tables the module's code writes; none where some of it does not decode.
+fn written_tables(program: &Program, module: &Module) -> Option<BTreeSet<u32>> {
+    let image = program.image();
+    let mut written = BTreeSet::new();
+    for (_, address) in &module.functions[module.imported_functions..] {
+        let size = image.functions.get(address)?.size?;
+        decode::written_tables(image.read_vaddr(*address, size)?, &mut written)?;
+    }
+    Some(written)
+}
+
 fn precision(bits: u8) -> Precision {
     if bits == 32 {
         Precision::Single
@@ -158,9 +173,10 @@ fn inside(pc: u64, number: u64) -> u64 {
 }
 
 impl<'a> Lifter<'a> {
-    pub(super) fn new(module: &'a Module, addr: u64) -> Self {
+    pub(super) fn new(program: &'a Program, module: &'a Module, addr: u64) -> Self {
         Self {
             out: super::Emitter::default(),
+            program,
             module,
             results: module
                 .type_at(addr)
@@ -316,6 +332,36 @@ impl<'a> Lifter<'a> {
         false
     }
 
+    /// The function of type `ty` that a call through `index` of `table` reaches, where the
+    /// block sets the index to a constant and nothing changes the table.
+    fn element(&self, table: u32, index: Expr, ty: u32) -> Option<u64> {
+        let mut index = index;
+        for stmt in self.out.stmts.iter().rev() {
+            let Expr::Reg { index: read, .. } = index else {
+                break;
+            };
+            match &stmt.kind {
+                StmtKind::Assign { dest, value } if dest.index == read => index = value.clone(),
+                _ if vlk_ir::ir::visit::statement_writes_register(stmt, read) => return None,
+                _ => {}
+            }
+        }
+        let Expr::Const(index, _) = index else {
+            return None;
+        };
+        let target = self.module.element(table, index as u32)?;
+        // A call of a function of another type traps.
+        if self.module.type_at(target)? != self.module.types.get(ty as usize)? {
+            return None;
+        }
+        let written = self
+            .program
+            .facts()
+            .written_tables
+            .get_or_init(|| written_tables(self.program, self.module));
+        (!written.as_ref()?.contains(&table)).then_some(target)
+    }
+
     fn unsupported(&mut self, op: &Op, writes: Vec<u16>) {
         self.out.stmts.push(Stmt {
             at: None,
@@ -432,6 +478,9 @@ impl<'a> Lifter<'a> {
             }
             Op::CallIndirect(ty, table) | Op::ReturnCallIndirect(ty, table) => {
                 let tail = matches!(instruction.op, Op::ReturnCallIndirect(..));
+                if let Some(target) = self.element(*table, self.read(h - 1, 32), *ty) {
+                    return self.call(tail, Some(target), None, *ty, h - 1);
+                }
                 // A C function pointer indexes the first table.
                 if *table != 0 {
                     let FuncType { params, results } = &self.module.types[*ty as usize];

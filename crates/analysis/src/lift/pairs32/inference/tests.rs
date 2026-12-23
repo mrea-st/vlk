@@ -91,6 +91,7 @@ fn floats_or_doubles_in_a_row_come_back_as_a_homogeneous_aggregate() {
 
 fn evidence() -> Evidence {
     Evidence {
+        function: 0,
         isa: Isa::I386,
         convention: Convention::Cdecl,
         high_first: false,
@@ -183,6 +184,8 @@ fn words_loaded_four_bytes_apart_through_one_value_are_placed_by_it() {
     assert_eq!(masked.place, low);
     // The argument word the address is made of is used for the word loaded.
     assert_eq!(evidence.used & 1, 1);
+    let constant = evidence.eval(&load(Expr::number(0x1004)), &state).place;
+    assert_eq!(constant, Some((Base::Zero, 0x1004)));
     // Anything else computed from it was not loaded there.
     let sum = Expr::bin(BinOp::Add, load(Expr::reg(0, 64)), Expr::number(1));
     assert_eq!(evidence.eval(&sum, &state).place, None);
@@ -720,6 +723,27 @@ fn a_float_parameter_one_path_leaves_in_place_is_a_result_another_computes() {
     let program = program_of(Isa::Arm32, FloatAbi::Double, &words, &names);
     let ret = declaration(&program, 0, 2).and_then(|declaration| declaration.ret);
     assert_eq!(ret, Some(CType::Named("double".to_owned())));
+}
+
+/// `uint64_t f(uint64_t a) { return g(g(a)); }`, where nothing declares the import `g`.
+#[test]
+fn a_function_returns_both_words_its_undeclared_callee_leaves() {
+    // push {r11, lr}; bl g; bl g; pop {r11, pc}; g: bx lr
+    let words = [
+        0xe92d_4800,
+        0xeb00_0001,
+        0xeb00_0000,
+        0xe8bd_8800,
+        0xe12f_ff1e,
+    ];
+    let names = [(0, "f"), (16, "g")];
+    let mut program = program_of(Isa::Arm32, FloatAbi::Soft, &words, &names);
+    let callee = program.image_mut().functions.get_mut(&16).unwrap();
+    callee.sources.push(vlk_loader::loader::NameSource::Plt);
+    assert_eq!(
+        types(&program, 0),
+        Some((vec![CType::U32, CType::U32], CType::U64))
+    );
 }
 
 #[test]

@@ -191,6 +191,13 @@ fn debug_information_declares_aggregates_as_the_source_does() {
     common::only_known_gaps(&[], &outcomes);
 }
 
+/// Targets whose `long double` is an IEEE quad: in two integer registers, and in one
+/// vector register.
+const QUAD_TARGETS: &[&[&str]] = &[
+    &["--target=riscv64-linux-gnu", "-march=rv64gc", "-mabi=lp64d"],
+    &["--target=aarch64-linux-gnu"],
+];
+
 /// A scalar of 16 bytes is one value where it is a parameter, an argument or a result,
 /// also where one of its halves alone is read, or passed on the stack.
 #[test]
@@ -207,49 +214,44 @@ fn scalars_of_two_registers_are_passed_whole() {
             return a + b + c + d + e + f + g + x;\n\
         }\n\
         wide split(wide x) { return last(1, 2, 3, 4, 5, 6, 7, x); }\n";
-    for (wide, printed) in [("long double", "_Float128"), ("__int128", "__int128")] {
-        for level in ["-O1", "-O2"] {
-            let Some(mut binary) = common::compiler::object(
-                "wide-scalars",
-                &[
-                    "--target=riscv64-linux-gnu",
-                    "-march=rv64gc",
-                    "-mabi=lp64d",
-                    "-g",
-                    "-fno-inline",
-                    level,
-                ],
-                &source.replace("WIDE", wide),
-            ) else {
-                continue;
-            };
-            let value = format!("union {{ uint64_t words[2]; {printed} value; }}");
-            for (name, declared, called) in [
-                ("passed", "{} passed({} x)", None),
-                ("added", "{} added({} x)", Some("passed")),
-                ("narrowed", "long narrowed({} x)", Some("passed")),
-                ("kept", "void kept({} *to, {} x)", Some("passed")),
-                ("user", "double user({} x)", Some("narrowed")),
-                ("last", "int g, {} x)", None),
-                ("split", "{} split({} x)", Some("last")),
-            ] {
-                let code = common::printed(&mut binary, name);
-                let declared = declared.replace("{}", printed);
-                assert!(code.contains(&format!("{declared} {{")), "{level}\n{code}");
-                if let Some(called) = called {
-                    let call = code
-                        .lines()
-                        .find(|line| line.starts_with(' ') && line.contains(&format!("{called}(")));
-                    assert!(
-                        call.is_some_and(|call| call.contains(&value)),
-                        "{level}\n{code}"
-                    );
-                }
-                // Nothing declares `outside`, whose result is a pair of words.
-                if name != "passed" {
-                    for loss in ["also returned by", "unknown call", "unresolved call"] {
-                        assert!(!code.contains(loss), "{level}\n{code}");
-                    }
+    let cases = QUAD_TARGETS.iter().flat_map(|target| {
+        ["-O1", "-O2"].into_iter().flat_map(move |level| {
+            [("long double", "_Float128"), ("__int128", "__int128")]
+                .map(|(wide, printed)| (*target, level, wide, printed))
+        })
+    });
+    for (target, level, wide, printed) in cases {
+        let options = [target, &["-g", "-fno-inline", level]].concat();
+        let source = source.replace("WIDE", wide);
+        let Some(mut binary) = common::compiler::object("wide-scalars", &options, &source) else {
+            continue;
+        };
+        let value = format!("union {{ uint64_t words[2]; {printed} value; }}");
+        for (name, declared, called) in [
+            ("passed", "{} passed({} x)", None),
+            ("added", "{} added({} x)", Some("passed")),
+            ("narrowed", "long narrowed({} x)", Some("passed")),
+            ("kept", "void kept({} *to, {} x)", Some("passed")),
+            ("user", "double user({} x)", Some("narrowed")),
+            ("last", "int g, {} x)", None),
+            ("split", "{} split({} x)", Some("last")),
+        ] {
+            let code = common::printed(&mut binary, name);
+            let declared = declared.replace("{}", printed);
+            assert!(code.contains(&format!("{declared} {{")), "{level}\n{code}");
+            if let Some(called) = called {
+                let call = code
+                    .lines()
+                    .find(|line| line.starts_with(' ') && line.contains(&format!("{called}(")));
+                assert!(
+                    call.is_some_and(|call| call.contains(&value)),
+                    "{level}\n{code}"
+                );
+            }
+            // Nothing declares `outside`, whose result is a pair of words.
+            if name != "passed" {
+                for loss in ["also returned by", "unknown call", "unresolved call"] {
+                    assert!(!code.contains(loss), "{level}\n{code}");
                 }
             }
         }
@@ -267,18 +269,12 @@ fn functions_on_quads_are_declared_by_their_names() {
         double narrowed(long double x) { return (double)sinl(x); }\n\
         int less(long double x, long double y) { return x < y; }\n\
         long double parts(long double x, int *e) { return frexpl(x, e); }\n";
-    for debug in ["-g", "-g0"] {
-        let Some(mut binary) = common::compiler::object(
-            "quad-names",
-            &[
-                "--target=riscv64-linux-gnu",
-                "-march=rv64gc",
-                "-mabi=lp64d",
-                "-O2",
-                debug,
-            ],
-            source,
-        ) else {
+    let cases = QUAD_TARGETS
+        .iter()
+        .flat_map(|target| ["-g", "-g0"].map(|debug| (*target, debug)));
+    for (target, debug) in cases {
+        let options = [target, &["-O2", debug]].concat();
+        let Some(mut binary) = common::compiler::object("quad-names", &options, source) else {
             continue;
         };
         for (name, expected) in [
@@ -290,9 +286,79 @@ fn functions_on_quads_are_declared_by_their_names() {
             let code = common::printed(&mut binary, name);
             assert!(code.contains(expected), "{debug}\n{code}");
             assert!(code.contains("typedef long double _Float128;"), "{code}");
+            // No code tells which integer registers belong together.
+            if name == "sum" && !target[0].contains("riscv64") {
+                assert!(code.contains("_Float128 sum(_Float128 "), "{debug}\n{code}");
+            }
             for loss in ["also returned by", "unknown call", "unresolved call"] {
                 assert!(!code.contains(loss), "{debug}\n{code}");
             }
+        }
+    }
+}
+
+/// A vector in one register is one value, which the code around a call keeps whole.
+#[test]
+fn vectors_of_one_register_are_passed_whole() {
+    let source = "\
+        typedef double wide __attribute__((vector_size(16)));\n\
+        wide twice(wide x) { return x + x; }\n\
+        wide outer(wide x) { return twice(x) * x; }\n\
+        void kept(wide *p) { *p = twice(*p); }\n";
+    for target in ["--target=aarch64-linux-gnu", "--target=x86_64-linux-gnu"] {
+        let options = [target, "-O2", "-g", "-fno-inline"];
+        let Some(mut binary) = common::compiler::object("wide-vectors", &options, source) else {
+            continue;
+        };
+        for (name, declared) in [
+            ("twice", "vlk_vector128 twice(vlk_vector128 x) {"),
+            ("outer", "vlk_vector128 outer(vlk_vector128 x) {"),
+            ("kept", "void kept(vlk_vector128 *p) {"),
+        ] {
+            let code = common::printed(&mut binary, name);
+            assert!(code.contains(declared), "{target}\n{code}");
+            assert!(code.contains("vector_size(16)"), "{target}\n{code}");
+            for loss in [
+                "also returned by",
+                "unknown call",
+                "unresolved call",
+                "undefined",
+            ] {
+                assert!(!code.contains(loss), "{target}\n{code}");
+            }
+        }
+    }
+}
+
+/// The code of `AArch64` tells a vector from a scalar, which leaves no upper half and may
+/// still be masked in a whole register.
+#[test]
+fn vectors_are_told_from_scalars_without_debug_information() {
+    let source = "\
+        typedef double wide __attribute__((vector_size(16)));\n\
+        wide twice(wide x) { return x + x; }\n\
+        wide outer(wide x) { return twice(x) * x; }\n\
+        void set(wide *p, wide x) { *p = x; }\n\
+        void kept(wide *p) { *p = twice(*p); }\n\
+        double sign(double x, double y) { return __builtin_copysign(x, y); }\n\
+        void copied(wide *p, const wide *q) { *p = *q; }\n";
+    let options = ["--target=aarch64-linux-gnu", "-O2", "-fno-inline"];
+    let Some(mut binary) = common::compiler::object("shown-vectors", &options, source) else {
+        return;
+    };
+    for (name, declared, whole) in [
+        ("twice", "vlk_vector128 twice(vlk_vector128 a0) {", true),
+        ("outer", "vlk_vector128 outer(vlk_vector128 a0) {", true),
+        ("set", "vlk_vector128 a1) {", true),
+        ("kept", "vlk_vector128 twice(vlk_vector128", true),
+        ("sign", "double sign(double a0, double a1) {", false),
+        ("copied", "copied(", false),
+    ] {
+        let code = common::printed(&mut binary, name);
+        assert!(code.contains(declared), "{code}");
+        assert_eq!(code.contains("vlk_vector128"), whole, "{code}");
+        for loss in ["also returned by", "unknown call", "undefined"] {
+            assert!(!code.contains(loss), "{code}");
         }
     }
 }

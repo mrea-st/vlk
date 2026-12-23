@@ -506,16 +506,31 @@ fn differ(before: &FunctionIr, after: &FunctionIr) -> bool {
     !same_blocks(&before.blocks, &after.blocks) || Meaning::of(before) != Meaning::of(after)
 }
 
-/// Why the rewrites of the passes that make a function ready to print are not checked,
-/// for those the checks do not relate to the function's meaning.
-fn unrelated(site: &str) -> Option<&'static str> {
-    match site {
-        "passes::signature::physical_float_parameters" => {
-            Some("the parameters' relation to the entry state is not stated")
+/// Of the arguments `positions` gives for each callee, those that calls in `ir` read from a
+/// vector register, with that register.
+fn single_arguments(
+    ir: &FunctionIr,
+    positions: &BTreeMap<u64, Vec<usize>>,
+) -> BTreeMap<u64, BTreeSet<(usize, u16)>> {
+    let mut found: BTreeMap<u64, BTreeSet<(usize, u16)>> = BTreeMap::new();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let StmtKind::Call(vlk_ir::ir::Call {
+            target: Some(target),
+            args: Some(args),
+            ..
+        }) = &stmt.kind
+        else {
+            continue;
+        };
+        for &position in positions.get(target).into_iter().flatten() {
+            if let Some(&Expr::Reg { index, width: 64 }) = args.get(position)
+                && vlk_arch::arch::vector_half(ir.isa, index) == Some(false)
+            {
+                found.entry(*target).or_default().insert((position, index));
+            }
         }
-        vlk_analysis::passes::UNREPORTED => Some("rewritten to print outside a reported pass"),
-        _ => None,
     }
+    found
 }
 
 /// What the `va_arg` instructions of a rewrite read and give, which the statements they stand
@@ -781,8 +796,17 @@ fn whole(
             .unwrap_or_default()
     });
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
-    let frame_addresses =
-        [before, &ir.blocks].map(|blocks| product::frame::frame_addresses(blocks, sp, narrow));
+    let frame_addresses = [
+        (before, &original.landing_pads),
+        (&ir.blocks, &ir.landing_pads),
+    ]
+    .map(|(blocks, landing_pads)| {
+        product::frame::unwound_frame_addresses(blocks, sp, narrow, landing_pads)
+    });
+    let calls_first = private_frame.is_none()
+        && frame_addresses[0]
+            .as_ref()
+            .is_some_and(|entries| product::frame::calls_first(before, entries, sp));
     let scratch_reads = product::scratch_reads(before, &original.landing_pads, original.isa);
     let frame_disputed = private_frame.is_none()
         && (!vlk_ir::ir::memory::frame_addresses_escape(before, sp)
@@ -862,12 +886,14 @@ fn whole(
         big_endian: original.big_endian,
         stack_entries: (sp, stack_entries),
         private_frame,
+        calls_first,
         frame_addresses,
         frames,
         convention: original.convention,
         entry_alignment: original.entry_alignment.map(|alignment| (sp, alignment)),
         narrow_results: callees.narrow_results.iter().copied().collect(),
         without_result_address: callees.without_result_address.iter().copied().collect(),
+        single_arguments: single_arguments(original, &callees.single_arguments),
         scratch_reads,
         narrow_registers: vlk_arch::arch::narrow_registers(original.isa)
             .chain(vlk_arch::arch::word_registers(original.isa))
@@ -920,7 +946,9 @@ fn record(
         (before, ir)
     };
     let (meaning, after_meaning) = (Meaning::of(&original), Meaning::of(ir));
-    let unmodeled = unrelated(site).or_else(|| meaning.unmodeled(&after_meaning));
+    let unmodeled = (site == vlk_analysis::passes::UNREPORTED)
+        .then_some("rewritten to print outside a reported pass")
+        .or_else(|| meaning.unmodeled(&after_meaning));
     let before = &original.blocks;
     let revisiting = {
         let mut state = STATE.lock().expect("validation state");
@@ -1278,6 +1306,10 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::FloatMulAdd(_)
         | Operation::FloatScale(_)
         | Operation::FloatExtreme { .. }
+        | Operation::FloatChoice { .. }
+        | Operation::FloatExponent(_)
+        | Operation::FloatSignificand { .. }
+        | Operation::FloatFixup(_)
         | Operation::ReciprocalStep { .. }
         | Operation::FloatEqual(_)
         | Operation::FloatLess(_)
@@ -1307,7 +1339,7 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::Expand { .. }
         | Operation::LaneMask(_)
         | Operation::SumAbsoluteDifferences
-        | Operation::HalfToFloat(_)
+        | Operation::HalfToFloat { .. }
         | Operation::FloatToHalf(_)
         | Operation::ExtendSignificand { .. }
         | Operation::ExtendTop(_)

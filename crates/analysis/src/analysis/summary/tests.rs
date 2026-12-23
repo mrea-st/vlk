@@ -387,7 +387,7 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
 /// graph stops at a known prototype.
 #[test]
 fn known_go_runtime_summaries() {
-    use vlk_types::types::Registers;
+    use vlk_types::types::{AbiLocation, Passing, Registers};
     let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .join("tests/fixtures/go_probe");
     let mut program =
@@ -459,6 +459,21 @@ fn known_go_runtime_summaries() {
             );
         }
     }
+    // The closure's register comes before the words of the stack, as the function declares it.
+    let addr = address(&program, "runtime.morestack");
+    let places: Vec<_> = super::summary(&program, addr)
+        .arguments
+        .expect("known arguments")
+        .values
+        .iter()
+        .map(|value| value.passing.clone())
+        .collect();
+    let in_closure = |passing: &Passing| {
+        matches!(passing, Passing::Direct(pieces)
+            if pieces[0].location == AbiLocation::Register(vlk_arch::arch::x86::RDX))
+    };
+    assert_eq!(places.iter().position(in_closure), Some(0), "{places:?}");
+    assert!(places.len() > 1, "{places:?}");
 }
 
 #[test]

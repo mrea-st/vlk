@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Rounding, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
@@ -189,12 +189,12 @@ fn build_carrying<M: Machine>(
             if rules.folds || blocks.iter().any(|block| block.stmts.iter().any(through)) {
                 next.constants = constants::entries(image, blocks, extra_targets, &rules);
             }
-            next.rounding = rounding::modes(image.isa, blocks, extra_targets);
+            next.controls = rounding::controls(image.isa, blocks, extra_targets);
         } else {
             next.constants = std::mem::take(&mut carried.constants);
-            next.rounding = std::mem::take(&mut carried.rounding);
+            next.controls = std::mem::take(&mut carried.controls);
         }
-        let news = first && !(next.constants.is_empty() && next.rounding.is_empty());
+        let news = first && !(next.constants.is_empty() && next.controls.is_empty());
         if next.passes_as(&carried) && !news {
             return Ok(built);
         }
@@ -295,13 +295,12 @@ fn build<M: Machine>(
         }
         let from = machine.out().stmts.len();
         machine.out().flags.written = false;
-        let rounding = carried.rounding.get(&d.pc).copied();
-        machine.out().rounding = rounding.unwrap_or(Some(Rounding::NearestEven));
+        let origin = machine.origin(&d.instruction, d.pc);
+        machine.out().control = carried.controls.get(&origin).copied().unwrap_or_default();
         if mode == Mode::Execution {
             machine.out().stmts.push(execution::marker(d.pc));
         }
         let mut ended = machine.step(&d.instruction, d.pc);
-        let origin = machine.origin(&d.instruction, d.pc);
         finish_instruction(&mut machine, &d.instruction, from);
         let facts = (mode == Mode::Execution).then(|| execution::Facts::of(&machine, d));
         let out = machine.out();

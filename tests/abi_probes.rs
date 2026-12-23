@@ -172,21 +172,9 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
     ),
     (
         "further",
-        &["powerpc"],
-        &["few", "many"],
-        "the callee keeps the address of its list, so whether it takes doubles is not known",
-    ),
-    (
-        "further",
         &["i386"],
         &["many -O2"],
         "two integers stored at once are passed as one, which only an i386 callee reads as two",
-    ),
-    (
-        "further",
-        &["mips64", "mips64be", "mips64r6"],
-        &["many -O2"],
-        "the saved global pointer is taken for one more argument",
     ),
 ];
 

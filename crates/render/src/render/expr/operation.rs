@@ -327,7 +327,10 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
             Printed::float(text, p, 12)
         }
         Operation::FloatMulAdd(p) => function("fma", p),
+        Operation::FloatExponent(p) => function("logb", p),
         Operation::FloatExtreme { precision, .. }
+        | Operation::FloatChoice { precision, .. }
+        | Operation::FloatSignificand { precision, .. }
         | Operation::FloatScale(precision)
         | Operation::ReciprocalStep { precision, .. } => helper(Some(precision)),
         Operation::FloatRound(p, rounding) => {
@@ -390,8 +393,9 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         | Operation::Compress { .. }
         | Operation::Expand { .. }
         | Operation::LaneMask(_)
-        | Operation::HalfToFloat(_)
+        | Operation::HalfToFloat { .. }
         | Operation::FloatToHalf(_)
+        | Operation::FloatFixup(_)
         | Operation::ReciprocalEstimate { .. } => helper(None),
         Operation::Results => Printed::opaque(call(&vlk_ir::ir::operation_name(op), None), 13),
         Operation::LongDouble => {

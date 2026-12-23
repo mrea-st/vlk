@@ -7,7 +7,7 @@ interface Func {
   size: number | null;
   /** The size was guessed from the next function's start. */
   sizeEstimated?: true;
-  /** Where the function was found: "symtab", "dynamic", "entry", "pclntab", "dwarf", "codeview", "unwind", "function-starts", "objc", "swift", "plt", "prologue", "signature". */
+  /** Where the function was found: "symtab", "dynamic", "entry", "pclntab", "dwarf", "codeview", "unwind", "function-starts", "load-config", "objc", "swift", "plt", "prologue", "signature". */
   nameSources: string[];
   /** Exact library evidence or unresolved candidates. Only exact evidence supplies a name. */
   library?: LibraryEvidence;

@@ -2,7 +2,6 @@ mod decode;
 mod disassembly;
 mod execute;
 mod float;
-mod float_control;
 mod instruction;
 mod literals;
 mod media;
@@ -46,7 +45,6 @@ pub(super) struct Lifter<'a> {
     /// Whether the floating-point flags are those of the block's last
     /// comparison, whose operands are still at hand.
     float_compared: bool,
-    float_controls: float_control::FloatControls,
     /// Whether the block came here past the branch of the run of
     /// conditional instructions it is in.
     guarded: bool,
@@ -62,7 +60,6 @@ impl<'a> Lifter<'a> {
             image: program.image(),
             out: super::Emitter::default(),
             float_compared: false,
-            float_controls: Default::default(),
             guarded: false,
             frames: 0,
         }
@@ -250,14 +247,8 @@ impl Machine for Lifter<'_> {
         }
     }
 
-    fn prepare(
-        &mut self,
-        decoded: &[Decoded<Step>],
-        extra_targets: &FxHashSet<u64>,
-        _: &dyn Fn(u64) -> bool,
-    ) {
+    fn prepare(&mut self, decoded: &[Decoded<Step>], _: &FxHashSet<u64>, _: &dyn Fn(u64) -> bool) {
         self.frames = frame_registers(decoded);
-        self.float_controls = float_control::FloatControls::of(decoded, extra_targets);
     }
 
     fn resolve_jumps(

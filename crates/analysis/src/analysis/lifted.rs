@@ -718,7 +718,13 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     if image.isa.mips() {
         keep_registers_read_after_calls(&mut blocks);
     }
-    let declaration = lift::pairs32::declared(program, function.addr);
+    let declaration = lift::pairs32::declared(program, function.addr).or_else(|| {
+        let types = super::wide_values::function_types(program, function.addr)?;
+        Some(lift::pairs32::Declared {
+            types: types.into(),
+            unit: std::sync::Arc::default(),
+        })
+    });
     let types = declaration.as_ref().map(|declaration| &declaration.types);
     let float_abi = lift::soft_float::declared_float_abi(
         image,

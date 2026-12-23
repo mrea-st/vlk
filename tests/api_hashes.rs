@@ -226,12 +226,19 @@ fn printed_calls_execute_with_matching_and_missing_exports() {
                 let name = format!("case_{routine}");
                 let address = binary.find(&name).unwrap().addr;
                 let mut code = binary.decompile(address, None).unwrap();
+                let declared = format!(" resolve_{routine}(");
+                let resolver = code
+                    .lines()
+                    .find(|line| !line.starts_with(' ') && line.contains(&declared))
+                    .and_then(|line| line.strip_suffix(';'))
+                    .unwrap_or_else(|| panic!("no declaration of resolve_{routine}: {code}"))
+                    .replace("unused_arg_0", "hash");
                 code.push_str(&format!(
                     r#"
 static int missing;
 static uint64_t callback(uint32_t value) {{ return (value * 33u) ^ 0xa5a5a5a5u; }}
-{} resolve_{routine}(uint32_t hash) {{
-    if (hash != {hash} || missing) return 0;
+{resolver} {{
+    if ((uint32_t)hash != {hash} || missing) return 0;
     return {};
 }}
 int main(void) {{
@@ -246,7 +253,6 @@ int main(void) {{
     return 0;
 }}
 "#,
-                    common::result_register(binary.image().isa),
                     if architecture == "i386" {
                         "0x12345678"
                     } else {

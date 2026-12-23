@@ -344,7 +344,10 @@ fn a_solver_that_ends_between_two_queries_is_an_error() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let code = format!("vlk.open({}).symbolic('password').constant(1)", json!(path));
+    let code = format!(
+        "vlk.open({}).symbolic('password').satisfiable()",
+        json!(path)
+    );
     let mut input = server.stdin.take().unwrap();
     for request in [
         json!({"id": 0, "code": code}),

@@ -309,6 +309,44 @@ fn only_one_frame_pointer_setup_goes_with_its_save() {
 }
 
 #[test]
+fn keeps_the_goroutine_stored_for_a_callee() {
+    // A closure of three words on the frame, whose address the callee is passed.
+    for (isa, convention, sp, goroutine, frame) in [
+        (Isa::X86_64, Convention::GoAmd64, RSP, 14, RBP),
+        (Isa::AArch64, Convention::GoArm64, 31, 28, 29),
+    ] {
+        let place = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
+        let stored = |register| {
+            let call = Stmt {
+                at: None,
+                kind: StmtKind::Call(Call {
+                    target: Some(0x100),
+                    args: Some(vec![place(8)]),
+                    ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+                }),
+            };
+            let block = Block {
+                start: 0,
+                stmts: vec![
+                    assign(sp, place(-32_i64 as u64)),
+                    Stmt::store(place(8), Expr::number(0x4000), 8),
+                    Stmt::store(place(16), Expr::reg(register, 64), 8),
+                    call,
+                    assign(sp, place(32)),
+                    Stmt::ret(Expr::number(0)),
+                ],
+            };
+            let mut ir = FunctionIr::new(isa, convention, vec![block]);
+            elide_callee_saves(&mut ir);
+            ir.blocks[0].stmts.len() == 6
+        };
+        assert!(stored(goroutine));
+        // The caller's frame pointer means nothing to a callee.
+        assert!(!stored(frame));
+    }
+}
+
+#[test]
 fn keeps_a_spill_a_later_path_clobbers() {
     // *slot = rax; loop: rax = *slot; if (rdi == 0) return; call; goto loop;
     let mut ir = FunctionIr::single_block(

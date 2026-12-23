@@ -28,6 +28,7 @@ fn scalar(ty: &CType) -> bool {
         || plain.is_sse_float()
         || plain.is_long_double()
         || plain.is_quad()
+        || plain.is_vector()
 }
 
 /// The type of an object the code gives its value after its declaration, which

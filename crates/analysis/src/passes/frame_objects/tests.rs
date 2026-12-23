@@ -272,14 +272,13 @@ fn slots_reached_through_a_copied_address_are_one_object() {
     }
 }
 
-/// A pointer walks the sixteen bytes at `sp - 32` until it is the address `sp - 16`, where
-/// another object starts whose address goes to a call.
+/// A pointer kept at `sp - 40` walks the sixteen bytes at `sp - 32` until it is the address
+/// `sp - 16`, where another object starts whose address goes to a call.
 #[test]
 fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
     for named in [false, true] {
-        let (pointer, end) = (vlk_ir::ir::VARIABLE_BASE, vlk_ir::ir::VARIABLE_BASE + 1);
-        let register = |index| Expr::reg(index, 64);
-        let set = |index, value| Stmt::assign(vlk_ir::ir::RegRef { index, width: 64 }, value);
+        let end = vlk_ir::ir::RegRef::new(vlk_ir::ir::VARIABLE_BASE, 64);
+        let pointer = || Expr::load(slot(-40), 8);
         let call = |argument| Stmt {
             at: Some(0x200),
             kind: StmtKind::Call(Call {
@@ -294,22 +293,33 @@ fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
         let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
         let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
         ir.blocks = vec![
-            block(0, vec![set(pointer, slot(-32)), set(end, slot(-16))]),
+            block(
+                0,
+                vec![
+                    Stmt::store(slot(-40), slot(-32), 8),
+                    Stmt::assign(end, slot(-16)),
+                ],
+            ),
             block(
                 0x10,
                 vec![
-                    Stmt::store(register(pointer), Expr::number(1), 8),
-                    set(
-                        pointer,
-                        Expr::bin(BinOp::Add, register(pointer), Expr::number(8)),
+                    Stmt::store(pointer(), Expr::number(1), 8),
+                    Stmt::store(
+                        slot(-40),
+                        Expr::bin(BinOp::Add, pointer(), Expr::number(8)),
+                        8,
                     ),
                     Stmt {
                         at: None,
                         kind: StmtKind::Brif {
                             cond: vlk_ir::ir::Cond::Ne,
                             width: 64,
-                            lhs: register(pointer),
-                            rhs: if named { register(end) } else { slot(-16) },
+                            lhs: pointer(),
+                            rhs: if named {
+                                Expr::reg(end.index, end.width)
+                            } else {
+                                slot(-16)
+                            },
                             target: 0x10,
                         },
                     },

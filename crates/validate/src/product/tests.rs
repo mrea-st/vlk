@@ -81,6 +81,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         big_endian: false,
         stack_entries: (4, Default::default()),
         private_frame: None,
+        calls_first: false,
         frame_addresses: Default::default(),
         frames: None,
         convention: vlk_types::types::Convention::SysV,
@@ -88,6 +89,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         returned: Some(64),
         narrow_results: BTreeSet::new(),
         without_result_address: BTreeSet::new(),
+        single_arguments: BTreeMap::new(),
         scratch_reads: BTreeMap::new(),
         narrow_registers: BTreeSet::new(),
         entry_pairs: BTreeMap::new(),
@@ -6286,6 +6288,37 @@ fn an_unmodeled_operation_in_a_store_or_branch_is_one_function_on_both_sides() {
 }
 
 #[test]
+fn a_landing_pad_may_find_any_value_where_the_unwinder_restores_none() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // A register set before a call that throws is handed to another in the landing pad.
+    let checked = |set: u16, before: Expr, after: Expr| {
+        let function = |handed: Expr| {
+            let mut call = call();
+            call.at = Some(0x10);
+            let handing = call_of(Convention::SysV, Some(vec![handed]));
+            vec![
+                block(
+                    0,
+                    vec![assign(set, Expr::number(5)), call, ret(Expr::number(0))],
+                ),
+                block(0x40, vec![handing, ret(Expr::number(0))]),
+            ]
+        };
+        let mut application = application(function(before), function(after));
+        application.landing_pads = vec![(0x40, vec![(0, 0x20)])];
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    // rsi (6) is lost, so that the original may hand on what the rewrite does.
+    assert_eq!(checked(6, r(6), Expr::number(5)), Verdict::Proved);
+    assert!(not_proved(&checked(6, Expr::number(5), r(6))));
+    // rbx (3) is restored.
+    assert_eq!(checked(3, r(3), Expr::number(5)), Verdict::Proved);
+    assert!(not_proved(&checked(3, r(3), Expr::number(6))));
+}
+
+#[test]
 fn a_call_that_throws_goes_on_in_its_landing_pad() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
@@ -6581,19 +6614,19 @@ fn stores_one_side_adds_or_removes_in_its_private_frame_are_its_own() {
     )];
     let kept = vec![block(0, vec![entered(), call(), ret(r(3))])];
     assert!(not_proved(&checked(below, kept)));
-    // A frame that escapes is one memory for both sides.
-    let leaked = |stored: bool| {
+    // A frame that escapes is one memory for both sides, which code that runs later reads.
+    let leaked = |stored: bool, after: &[Stmt]| {
         let mut stmts = vec![entered(), store(r(2), r(4))];
         if stored {
-            stmts.push(store(plus(4, 8), r(3)));
+            stmts.push(store(plus(4, 8), r(1)));
         }
+        stmts.extend_from_slice(after);
         stmts.push(ret(r(3)));
         vec![block(0, stmts)]
     };
-    assert!(matches!(
-        checked(leaked(true), leaked(false)),
-        Verdict::Unchecked(_)
-    ));
+    let removed = |after: &[Stmt]| checked(leaked(true, after), leaked(false, after));
+    assert_eq!(removed(&[call()]), Verdict::Unchecked(REACHED));
+    assert_eq!(removed(&[]), Verdict::Proved);
 }
 
 #[test]
@@ -6858,6 +6891,35 @@ fn a_callee_writes_the_slots_the_original_has_below_its_stack_pointer() {
 }
 
 #[test]
+fn a_call_leaves_the_frame_until_an_address_of_it_is_handed_out() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let handing = || call_of(Convention::SysV, Some(vec![plus(4, 16)]));
+    let checked = |calls: Vec<Stmt>| {
+        let function = |returned: Expr| {
+            let entry = vec![assign(4, plus(4, -32)), store(plus(4, 8), r(3))];
+            let leave = vec![assign(3, returned), handing(), ret(r(3))];
+            vec![block(0, [entry, calls.clone(), leave].concat())]
+        };
+        let (before, after) = (function(load_of(plus(4, 8), 8)), function(r(3)));
+        let entries = frame::frame_addresses(&before, 4, false).expect("followed");
+        let application = Application {
+            private_frame: private_frame(&before, &[], 4),
+            calls_first: frame::calls_first(&before, &entries, 4),
+            ..followed(before, after)
+        };
+        assert_eq!(application.private_frame, None);
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(vec![call()]), Verdict::Proved);
+    assert!(not_proved(&checked(vec![handing(), call()])));
+    // Memory may hold the address, which the callee finds there.
+    let stored = store(r(12), plus(4, 16));
+    assert!(not_proved(&checked(vec![stored, call()])));
+}
+
+#[test]
 fn the_private_frame_is_slots_where_every_access_is_one_whole() {
     let separated = |stmts: Vec<Stmt>, after: Vec<Stmt>| {
         let (before, after) = (vec![block(0, stmts)], vec![block(0, after)]);
@@ -7079,6 +7141,42 @@ fn a_branch_is_left_out_by_what_another_register_was_set_to_before_a_loop() {
         let verdict = checked(apart, limit, &step);
         assert!(not_proved(&verdict), "{verdict:?}");
     }
+}
+
+#[test]
+fn a_branch_is_left_out_by_the_low_bits_a_loop_keeps_of_its_counter() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // An even number is compared with the counter and one more, which goes up by `step`.
+    let function = |step: i64, scale: u64, folded: bool| {
+        let next = if folded {
+            when(Cond::Eq, Expr::number(0), 0, 0x30)
+        } else {
+            Stmt::brif(Cond::Ne, r(3), r(7), 0x30)
+        };
+        let product = raw_bin(BinOp::Mul, r(2), Expr::number(scale));
+        vec![
+            block(0, vec![assign(5, Expr::number(0)), assign(3, product)]),
+            block(0x10, vec![assign(7, plus(5, 1)), next]),
+            block(0x20, vec![store(r(1), r(7))]),
+            block(
+                0x30,
+                vec![
+                    assign(5, plus(7, step - 1)),
+                    Stmt::brif(Cond::Cc, r(5), r(6), 0x10),
+                ],
+            ),
+            block(0x40, vec![ret(r(5))]),
+        ]
+    };
+    let checked = |step, scale| {
+        let [before, after] = [false, true].map(|folded| function(step, scale, folded));
+        check(&application(before, after), 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(4, 2), Verdict::Proved);
+    assert!(not_proved(&checked(3, 2)));
+    assert!(not_proved(&checked(4, 3)));
 }
 
 #[test]
@@ -8042,23 +8140,149 @@ fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assump
         vec![saved(), escape(), assign(0, frame_load(8)), reload()],
         vec![escape(), assign(0, frame_load(8))],
     )));
-    // A store of anything but a register the caller keeps, as it entered, is no save.
-    let unfollowed =
-        Verdict::Unchecked("a store was removed from a frame whose addresses are not followed");
+    // A store of anything but a register the caller keeps, as it entered, is no save: a
+    // callee may read it once the address is handed out.
+    let kept = |start: Vec<Stmt>| {
+        let end = vec![escape(), call()];
+        let after = [start[..start.len() - 1].to_vec(), end.clone()].concat();
+        checked(&application([start, end].concat(), after))
+    };
+    let reached = Verdict::Unchecked(REACHED);
+    assert_eq!(kept(vec![store(plus(4, 8), r(1))]), reached);
+    assert_eq!(kept(vec![body(), saved()]), reached);
+}
+
+const REACHED: &str = "a removed store may be read through an address of the frame";
+
+#[test]
+fn a_store_may_go_where_no_address_handed_out_is_used_after_it() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let escape = || store(r(9), plus(4, 16));
+    let stored = |slot: i64| store(plus(4, slot), r(1));
+    let through = |addr: Expr| assign(0, load_of(addr, 8));
+    let removing = |start: Vec<Stmt>, end: Vec<Stmt>, slot: i64| {
+        let before = in_frame([start.clone(), vec![stored(slot)], end.clone()].concat());
+        let after = in_frame([start, end].concat());
+        Application {
+            frame_addresses: [&before, &after]
+                .map(|blocks| frame::frame_addresses(blocks, 4, false)),
+            ..framed_unfollowed(before, after)
+        }
+    };
+    let checked = |start: Vec<Stmt>, end: Vec<Stmt>, slot: i64| {
+        check(&removing(start, end, slot), 50_000_000, 1_000_000_000)
+    };
+    let reached = Verdict::Unchecked(REACHED);
+    // Nothing runs after the address is handed out that could use it, or the store is
+    // written over before.
+    assert_eq!(checked(vec![], vec![call(), escape()], 8), Verdict::Proved);
     assert_eq!(
-        checked(&application(
-            vec![store(plus(4, 8), r(1)), escape()],
-            vec![escape()]
-        )),
-        unfollowed
+        checked(vec![], vec![escape(), stored(8), call()], 8),
+        Verdict::Proved
+    );
+    assert_eq!(checked(vec![], vec![escape(), call()], 8), reached);
+    assert_eq!(checked(vec![escape()], vec![call()], 8), reached);
+    // A load through what memory holds may find the address, one through a register the
+    // function was entered with does not.
+    assert_eq!(
+        checked(vec![escape()], vec![through(r(10))], 8),
+        Verdict::Proved
     );
     assert_eq!(
-        checked(&application(
-            vec![body(), saved(), escape(), reload()],
-            vec![body(), escape()]
-        )),
-        unfollowed
+        checked(vec![escape()], vec![through(load_of(r(10), 8))], 8),
+        reached
     );
+    // Where a call places its stack arguments no address handed out points, unless the
+    // call passes one.
+    let passing = |first: Expr| {
+        let args = [vec![first], vec![Expr::number(0); 6]].concat();
+        call_of(Convention::SysV, Some(args))
+    };
+    let argument = removing(vec![escape()], vec![passing(Expr::number(0)), call()], 0);
+    assert_eq!(check(&argument, 50_000_000, 1_000_000_000), Verdict::Proved);
+    assert!(assumed(&argument).contains(&Assumption::UnaddressedArguments));
+    assert_eq!(checked(vec![escape()], vec![passing(r(4))], 0), reached);
+    assert_eq!(
+        checked(vec![escape()], vec![passing(Expr::number(0))], 8),
+        reached
+    );
+    let read = vec![passing(Expr::number(0)), assign(0, frame_load(0))];
+    assert_eq!(
+        checked(vec![escape()], read, 0),
+        Verdict::Unchecked("a removed store is read")
+    );
+}
+
+#[test]
+fn a_save_that_is_never_reloaded_may_go_from_a_frame_whose_addresses_escape() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // sp + 16 is stored to memory before a call. `set` is a register the rewrite sets, so
+    // that it does more than remove statements.
+    let checked = |convention, start: Vec<Stmt>, end: Vec<Stmt>, set: bool| {
+        let (escape, call) = (store(r(9), plus(4, 16)), call_of(convention, Some(vec![])));
+        let end = [vec![escape, call], end].concat();
+        let set = set.then(|| assign(11, Expr::number(0)));
+        let before = in_frame([start[..].to_vec(), end.clone()].concat());
+        let after = in_frame([set.into_iter().collect(), start[1..].to_vec(), end].concat());
+        let application = Application {
+            convention,
+            frame_addresses: [&before, &after]
+                .map(|blocks| frame::frame_addresses(blocks, 4, false)),
+            ..framed_unfollowed(before, after)
+        };
+        (
+            check(&application, 50_000_000, 1_000_000_000) == Verdict::Proved,
+            assumed(&application).contains(&Assumption::UnaddressedSaves),
+        )
+    };
+    let saved = |register: u16| store(plus(4, 8), r(register));
+    let read = || vec![assign(0, frame_load(8))];
+    for set in [false, true] {
+        assert_eq!(
+            checked(Convention::SysV, vec![saved(5)], vec![], set),
+            (true, true)
+        );
+        assert!(!checked(Convention::SysV, vec![saved(5)], read(), set).0);
+        // Swift's context and Go's goroutine may be stored for the callee to read, as may
+        // what the function was passed.
+        assert!(!checked(Convention::SysV, vec![saved(13)], vec![], set).0);
+        assert!(!checked(Convention::GoAmd64, vec![saved(14)], vec![], set).0);
+        assert!(!checked(Convention::SysV, vec![saved(7)], vec![], set).0);
+    }
+    // Another store may be to the slot.
+    let other = store(plus(4, 12), r(7));
+    let start = vec![saved(5), other];
+    assert!(!checked(Convention::SysV, start, vec![], true).0);
+}
+
+#[test]
+fn bytes_of_a_frame_that_differ_where_no_address_handed_out_is_used_again_are_left() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // The rewrite sets a register besides leaving the store out, so that the walk over
+    // removed statements alone does not take it.
+    let checked = |end: Vec<Stmt>| {
+        let function = |first: Stmt| {
+            let start = vec![first, store(r(9), plus(4, 16))];
+            in_frame([start, end.clone()].concat())
+        };
+        let before = function(store(plus(4, 8), r(1)));
+        let after = function(assign(11, Expr::number(0)));
+        let application = Application {
+            frame_addresses: [&before, &after]
+                .map(|blocks| frame::frame_addresses(blocks, 4, false)),
+            ..framed_unfollowed(before, after)
+        };
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(Vec::new()), Verdict::Proved);
+    let used = checked(vec![call()]);
+    assert!(matches!(used, Verdict::Unsure { .. }), "{used:?}");
 }
 
 #[test]
@@ -8423,13 +8647,26 @@ fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
         assert!(!saving(convention, register, changed).1);
     }
 
+    // Swift passes values in some registers the convention keeps. A slot such a register is
+    // reloaded from past the call is none a callee is passed, as it may write those.
+    for (convention, register, reloaded) in [
+        (Convention::SysV, 12, (false, false)),
+        (Convention::SysV, 13, (false, false)),
+        (Convention::Aapcs64, 20, (false, false)),
+        (Convention::Aapcs64, 21, (false, false)),
+        (Convention::SysV, 3, (true, true)),
+    ] {
+        assert_eq!(saving(convention, register, plain()), (true, true));
+        let stored = [vec![store(slot(), r(register))], plain()].concat();
+        assert_eq!(
+            checked(convention, in_frame(stored), in_frame(plain())),
+            reloaded,
+            "{convention:?} r{register}"
+        );
+    }
     // Registers that may carry something in, and conventions that keep none.
     for (convention, register) in [
-        (Convention::SysV, 12),
-        (Convention::SysV, 13),
         (Convention::SysV, 7),
-        (Convention::Aapcs64, 20),
-        (Convention::Aapcs64, 21),
         (Convention::GoAmd64, 3),
         (Convention::GoAmd64, 14),
         (Convention::GoArm64, 28),
@@ -8764,18 +9001,22 @@ fn a_save_may_go_from_a_frame_that_escapes_where_the_landing_pads_leave_its_slot
         checked(unwinding(vec![assign(0, frame_load(8))])).0,
         Verdict::Unchecked("a removed store is read")
     );
-    // The landing pad writes the register before it is stored.
-    let store_after_pad = vec![
-        block(0, entered(vec![call.clone()])),
-        block(
-            0x20,
-            [vec![saved.clone(), reload.clone()], leave()].concat(),
-        ),
-        block(0x40, vec![body.clone(), Stmt::branch(0x20)]),
-    ];
+    // The landing pad writes the register before it is stored, so that the store is no save.
+    let store_after_pad = |stmts: Vec<Stmt>| {
+        vec![
+            block(0, entered(vec![call.clone()])),
+            block(0x20, [stmts, leave()].concat()),
+            block(0x40, vec![body.clone(), Stmt::branch(0x20)]),
+        ]
+    };
     assert_eq!(
-        checked(store_after_pad).0,
-        Verdict::Unchecked("a store was removed from a frame whose addresses are not followed")
+        checked(store_after_pad(vec![saved.clone(), reload.clone()])).0,
+        Verdict::Proved
+    );
+    let read = vec![saved.clone(), call.clone(), reload.clone()];
+    assert_eq!(
+        checked(store_after_pad(read)).0,
+        Verdict::Unchecked(REACHED)
     );
 }
 
@@ -9920,6 +10161,37 @@ fn a_register_saved_and_set_is_not_what_it_was_set_to_after_its_reload_goes() {
 /// A second read of memory outside the frame may give a value that the original never saw,
 /// where another thread writes there.
 #[test]
+fn a_read_whose_value_goes_where_nothing_reads_it_is_not_counted() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // A value kept in the frame or a register is read from memory again where it is used.
+    let read = || load_of(r(7), 8);
+    let checked = |kept: Stmt, held: Expr, again: Vec<Stmt>| {
+        let function = |used: Expr| {
+            let value = assign(0, raw_bin(BinOp::Add, used, r(11)));
+            in_frame([vec![kept.clone()], again.clone(), vec![value]].concat())
+        };
+        let application = Application {
+            private_frame: Some(4),
+            ..followed(function(held), function(read()))
+        };
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    for (kept, held) in [
+        (store(plus(4, 8), read()), frame_load(8)),
+        (assign(10, read()), r(10)),
+    ] {
+        assert_eq!(
+            checked(kept.clone(), held.clone(), Vec::new()),
+            Verdict::Proved
+        );
+        let used = vec![assign(11, held.clone())];
+        assert!(not_proved(&checked(kept, held, used)));
+    }
+}
+
+#[test]
 fn memory_outside_the_frame_is_not_read_more_often_on_a_path() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
@@ -9979,7 +10251,15 @@ fn memory_outside_the_frame_is_not_read_more_often_on_a_path() {
                     branch(2),
                 ],
             ),
-            block(1, vec![ret(used)]),
+            // Both are read again, though the second counts for nothing.
+            block(
+                1,
+                vec![ret(raw_bin(
+                    BinOp::Or,
+                    used,
+                    raw_bin(BinOp::And, r(6), Expr::number(0)),
+                ))],
+            ),
             block(2, vec![ret(Expr::number(0))]),
         ]
     };
@@ -10116,5 +10396,38 @@ fn a_wide_division_of_an_extended_dividend_is_the_narrow_one() {
                 assert!(not_proved(&sides(signed, remainder, bits, operands)));
             }
         }
+    }
+}
+
+#[test]
+fn a_callee_that_takes_a_float_reads_the_low_half_of_its_register() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let float = vlk_arch::arch::x86::XMM0;
+    let low = |value| raw_bin(BinOp::And, value, Expr::number(0xffff_ffff));
+    let calling = |args| {
+        let call = call_of(Convention::SysV, Some(args));
+        vec![block(0, vec![call, ret(Expr::number(0))])]
+    };
+    let checked = |singles: &[(usize, u16)], after: Vec<Expr>| {
+        let application = Application {
+            single_arguments: BTreeMap::from([(0x2000, singles.iter().copied().collect())]),
+            ..application(calling(vec![r(7), r(float)]), calling(after))
+        };
+        let check = check_measured(&application, 50_000_000, 1_000_000_000, None, None);
+        let single = check.assumed.contains(&Assumption::SingleArgument);
+        (check.verdict, single)
+    };
+    let taken = [(1, float)];
+    let halved = || vec![r(7), low(r(float))];
+    assert_eq!(checked(&taken, halved()), (Verdict::Proved, true));
+    assert!(not_proved(&checked(&[], halved()).0));
+    for wrong in [
+        vec![low(r(7)), r(float)],
+        vec![r(7), raw_bin(BinOp::And, r(float), Expr::number(0xffff))],
+        vec![r(7), r(float + 2)],
+    ] {
+        assert!(not_proved(&checked(&taken, wrong).0));
     }
 }

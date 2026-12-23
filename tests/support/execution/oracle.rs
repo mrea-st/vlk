@@ -2421,7 +2421,10 @@ fn fill(isa: Isa, layout: &TypeLayout, seed: u64, at: u64, position: &mut usize,
             bits: 8 * layout.size as u32,
             signed: false,
         },
-        LayoutKind::Float(_) | LayoutKind::LongDouble | LayoutKind::Integer => return,
+        LayoutKind::Float(_)
+        | LayoutKind::LongDouble
+        | LayoutKind::Vector
+        | LayoutKind::Integer => return,
     };
     let key = 0x4000 + *position as u64;
     let (value, _) = scalar(isa, seed, *position, kind, || eval::hash(seed, key));
@@ -4203,12 +4206,8 @@ fn check_batch(
                     ));
                 }
             }
-            let foreign = !same_run(
-                unit,
-                case,
-                &run,
-                &interpret(unit, &unit.data, case, trial, &others, Flip::None),
-            );
+            let other = interpret(unit, &unit.data, case, trial, &others, Flip::None);
+            let foreign = !same_run_without(unit, case, [&run, &other], &run.unset);
             let framed = interpret(
                 unit,
                 &unit.framed,

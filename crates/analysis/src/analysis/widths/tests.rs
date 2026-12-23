@@ -63,7 +63,72 @@ fn variables_take_the_bits_their_readers_need() {
         (
             "a zero-extended 32-bit load compared at 64 bits",
             vec![assign(V1, load32()), compared(Expr::reg(V1, 64))],
-            vec![(V1, Some(Narrow::Held { bits: 32 }))],
+            vec![(
+                V1,
+                Some(Narrow::Held {
+                    bits: 32,
+                    signed: false,
+                }),
+            )],
+        ),
+        (
+            "a sign-extended byte, or -1, compared at 64 bits",
+            vec![
+                assign(
+                    V1,
+                    Expr::Load {
+                        addr: Box::new(Expr::reg(7, 64)),
+                        width: 1,
+                        signed: true,
+                    },
+                ),
+                assign(V1, Expr::number(u64::MAX)),
+                compared(Expr::reg(V1, 64)),
+            ],
+            vec![(
+                V1,
+                Some(Narrow::Held {
+                    bits: 8,
+                    signed: true,
+                }),
+            )],
+        ),
+        (
+            "a sign-extended byte, or 200, compared at 64 bits",
+            vec![
+                assign(
+                    V1,
+                    Expr::Load {
+                        addr: Box::new(Expr::reg(7, 64)),
+                        width: 1,
+                        signed: true,
+                    },
+                ),
+                assign(V1, Expr::number(200)),
+                compared(Expr::reg(V1, 64)),
+            ],
+            vec![(
+                V1,
+                Some(Narrow::Held {
+                    bits: 16,
+                    signed: true,
+                }),
+            )],
+        ),
+        (
+            "a sign-extended byte stored as a byte",
+            vec![
+                assign(
+                    V1,
+                    Expr::Load {
+                        addr: Box::new(Expr::reg(7, 64)),
+                        width: 1,
+                        signed: true,
+                    },
+                ),
+                store(Expr::reg(V1, 64), 1),
+            ],
+            vec![(V1, read(8, false))],
         ),
         (
             "a wide value compared whole",
@@ -177,8 +242,20 @@ fn an_address_takes_a_whole_pointer_however_small() {
     assert_eq!(
         narrow(&ir(&[])),
         [
-            (V1, Narrow::Held { bits: 16 }),
-            (V2, Narrow::Held { bits: 16 })
+            (
+                V1,
+                Narrow::Held {
+                    bits: 16,
+                    signed: false
+                }
+            ),
+            (
+                V2,
+                Narrow::Held {
+                    bits: 16,
+                    signed: false
+                }
+            )
         ]
         .into_iter()
         .collect()

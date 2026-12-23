@@ -32,6 +32,9 @@ pub enum Assumption {
     ExtendedResult,
     /// A callee takes no result address, as its summary has it.
     NoResultAddress,
+    /// A callee takes a single-precision float in the low half of a register, as its
+    /// declaration or summary has it.
+    SingleArgument,
     /// A call takes no argument in scratch it passes by.
     PassedByScratch,
     /// A call passes no vector argument in registers that hold vector data.
@@ -40,6 +43,9 @@ pub enum Assumption {
     KeptFrame,
     /// No address computed from the frame or handed out reaches a callee-save slot.
     UnaddressedSaves,
+    /// No address computed from the frame or handed out reaches the stack arguments of a
+    /// call.
+    UnaddressedArguments,
     /// A return goes back to the function's own caller, so that the stack pointer is there
     /// where it was on entry, also where the function took it from memory.
     OwnReturn,
@@ -69,7 +75,7 @@ pub enum Assumption {
 }
 
 impl Assumption {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 31] = [
         Self::UnreadResult,
         Self::UnseenCallers,
         Self::AlignedStack,
@@ -83,10 +89,12 @@ impl Assumption {
         Self::NarrowCallee,
         Self::ExtendedResult,
         Self::NoResultAddress,
+        Self::SingleArgument,
         Self::PassedByScratch,
         Self::VectorScratch,
         Self::KeptFrame,
         Self::UnaddressedSaves,
+        Self::UnaddressedArguments,
         Self::OwnReturn,
         Self::UnpassedSaves,
         Self::UnpassedFramePointer,
@@ -130,6 +138,7 @@ impl Assumption {
             Self::NarrowCallee => "a callee's summary: it returns a 32-bit value",
             Self::ExtendedResult => "a callee extends a narrow result",
             Self::NoResultAddress => "a callee's summary: it takes no result address",
+            Self::SingleArgument => "a callee's parameters: it takes a single-precision float",
             Self::PassedByScratch => "a call takes no argument in scratch it passes by",
             Self::VectorScratch => {
                 "a call passes no vector argument in registers that hold vector data"
@@ -137,6 +146,9 @@ impl Assumption {
             Self::KeptFrame => "a callee writes the caller's frame only up to its stack arguments",
             Self::UnaddressedSaves => {
                 "no address computed from the frame or handed out reaches a callee-save slot"
+            }
+            Self::UnaddressedArguments => {
+                "no address computed from the frame or handed out reaches a call's stack arguments"
             }
             Self::OwnReturn => "a return goes back to the function's own caller",
             Self::UnpassedSaves => {

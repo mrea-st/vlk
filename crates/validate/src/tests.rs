@@ -102,6 +102,7 @@ fn application_of_blocks(
         big_endian,
         stack_entries: (vlk_arch::arch::stack_pointer(isa), Default::default()),
         private_frame: None,
+        calls_first: false,
         frame_addresses: Default::default(),
         frames: None,
         convention: vlk_types::types::Convention::SysV,
@@ -109,6 +110,7 @@ fn application_of_blocks(
         returned: Some(64),
         narrow_results: BTreeSet::new(),
         without_result_address: BTreeSet::new(),
+        single_arguments: BTreeMap::new(),
         scratch_reads: BTreeMap::new(),
         narrow_registers: BTreeSet::new(),
         entry_pairs: BTreeMap::new(),
@@ -1080,14 +1082,10 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
     // takes.
     assert_eq!(
         recorded.unchecked,
-        BTreeSet::from([at(0), at(2), at(3)]),
+        BTreeSet::from([at(0), at(3)]),
         "{:?}",
         recorded.skipped
     );
-    assert!(recorded.skipped.contains_key(&(
-        "passes::signature::physical_float_parameters",
-        "the parameters' relation to the entry state is not stated".to_owned()
-    )));
     assert!(recorded.skipped.contains_key(&(
         vlk_analysis::passes::UNREPORTED,
         "rewritten to print outside a reported pass".to_owned()
@@ -1553,6 +1551,72 @@ fn loads_from_loaded_addresses_are_written_by_name() {
         &written(chain(16)),
         &written(chain(24))
     )));
+}
+
+#[test]
+fn a_store_from_outside_misses_the_frame_of_a_function_with_landing_pads() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let r = |index| Expr::reg(index, 64);
+    let plus = |index, offset: i64| raw_bin(BinOp::Add, r(index), Expr::number(offset as u64));
+    let store = |addr, value| Stmt {
+        at: None,
+        kind: StmtKind::Store {
+            addr,
+            value,
+            width: 8,
+        },
+    };
+    let load = |addr| Expr::Load {
+        addr: Box::new(addr),
+        width: 8,
+        signed: false,
+    };
+    let call = Stmt {
+        at: Some(0x10),
+        kind: StmtKind::Call(vlk_ir::ir::Call {
+            target: Some(0x2000),
+            args: Some(Vec::new()),
+            ..vlk_ir::ir::Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::SysV,
+            )
+        }),
+    };
+    let leave = || [assign(4, 64, plus(4, 32)), Stmt::ret(Expr::number(0))];
+    let function = |slot: Expr, stored: Expr| {
+        let entry = [
+            assign(4, 64, plus(4, -32)),
+            store(slot, r(3)),
+            store(r(7), r(6)),
+            store(r(2), stored),
+            call.clone(),
+        ];
+        let mut function = returning(Expr::number(0));
+        function.blocks = vec![
+            vlk_ir::ir::Block {
+                start: 0,
+                stmts: entry.into_iter().chain(leave()).collect(),
+            },
+            vlk_ir::ir::Block {
+                start: 0x40,
+                stmts: leave().into(),
+            },
+        ];
+        function.landing_pads = vec![(0x40, vec![(0, 0x20)])];
+        function
+    };
+    let checked = |slot: Expr| {
+        let before = function(slot.clone(), load(slot.clone()));
+        let application = whole_application(before, &function(slot, r(3)));
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(plus(4, 8)), product::Verdict::Proved);
+    assert!(matches!(
+        checked(plus(1, 8)),
+        product::Verdict::NotProved { .. }
+    ));
 }
 
 /// The digest kept verdicts are tied to leaves out modules built only for tests, so

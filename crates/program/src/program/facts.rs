@@ -61,6 +61,10 @@ pub struct Facts {
     /// value of several words, with where its convention places each word.
     #[serde(skip)]
     pub composite_results: Memo<u64, Option<Arc<vlk_types::types::DeclaredSignature>>>,
+    /// The values of 16 bytes each function shows it passes in vector registers, for each
+    /// number of calls in a row that may pass one on.
+    #[serde(skip)]
+    pub wide_values: Memo<(u64, u8), Option<Arc<super::WideValues>>>,
     /// Whether the known declaration of a runtime function holds for the
     /// function of its name at each address.
     #[serde(skip)]
@@ -80,6 +84,10 @@ pub struct Facts {
     /// Go functions called through the assembly ABI.
     #[serde(with = "whole")]
     pub go_assembly: OnceLock<FxHashSet<u64>>,
+    /// The tables the code of a WebAssembly module writes; none where some of it does not
+    /// decode.
+    #[serde(skip)]
+    pub written_tables: OnceLock<Option<BTreeSet<u32>>>,
     #[serde(skip)]
     pub i386: I386,
     pub virtual_tables: VirtualTables,

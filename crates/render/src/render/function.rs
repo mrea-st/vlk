@@ -143,9 +143,8 @@ fn prepare_function<'a>(
     deadline: Option<Instant>,
 ) -> Result<PreparedFunction<'a>> {
     passed(deadline)?;
-    let keeps_target = |ir: &FunctionIr, call: &vlk_ir::ir::Stmt| {
-        super::virtual_calls::keeps_target(ir, call, symbols)
-    };
+    let keeps_target =
+        |_: &FunctionIr, call: &vlk_ir::ir::Stmt| super::virtual_calls::keeps_target(call, symbols);
     let prototypes = |ir: &FunctionIr| variables::prototypes(ir, symbols);
     let call_names = super::locals::call_names(ir.isa, symbols);
     let takes_list = |call: &vlk_ir::ir::Stmt| super::variadic::takes_list(call, symbols);
@@ -618,6 +617,7 @@ fn render_with(
         names.insert(value.register, &value.read);
     }
     let mut value_bits = vlk_analysis::analysis::value_width::value_bits(ir);
+    let mut sign_extended = vlk_analysis::analysis::value_width::sign_extended(ir);
     for index in &float_entries {
         value_bits.remove(index);
     }
@@ -627,6 +627,7 @@ fn render_with(
                 declared.param = capture.extended();
                 registers.at(capture.register).declared = Some(declared);
                 value_bits.remove(&capture.register);
+                sign_extended.remove(&capture.register);
             }
         }
     }
@@ -701,6 +702,7 @@ fn render_with(
             .then(|| interface.ret_type.clone()),
         return_type: interface.ret_type.to_string().trim_end().to_owned(),
         value_bits,
+        sign_extended,
         read_once: Default::default(),
         held_tests: Default::default(),
         exact_steps: vlk_analysis::analysis::counters::exact_steps(ir),

@@ -387,3 +387,127 @@ fn the_methods_of_a_map_type_follow_its_descriptor() {
     assert!(methods(Some(136)).is_empty());
     assert!(methods(None).is_empty());
 }
+
+#[test]
+fn a_field_c_cannot_name_leaves_the_others_known() {
+    // The first field takes a word of C for its name; the second, that of the first.
+    for (at, name, left) in [(0x200, "short", "Items.ptr"), (0x210, "Title", "Title.ptr")] {
+        let mut image = sample();
+        image.bytes[at + 1] = name.len() as u8;
+        image.bytes[at + 2..at + 2 + name.len()].copy_from_slice(name.as_bytes());
+        let reader = Reader {
+            image: &image,
+            start: 0x1000,
+            end: 0x1800,
+            map: None,
+        };
+        let layout = reader.structure(0x1000).unwrap();
+        assert_eq!(layout.members[0].name, left);
+        assert_eq!(layout.members.last().unwrap().name, "Count");
+        assert_eq!(layout.members.last().unwrap().offset, 56);
+        let gaps = layout.definition.members.iter();
+        assert_eq!(gaps.filter(|line| line.contains("go_padding_")).count(), 1);
+    }
+}
+
+#[test]
+fn a_float_is_a_member() {
+    let mut image = sample();
+    image.bytes[0x3c0 + 23] = 14;
+    let reader = Reader {
+        image: &image,
+        start: 0x1000,
+        end: 0x1800,
+        map: None,
+    };
+    let layout = reader.structure(0x1000).unwrap();
+    let float = layout.members.last().unwrap();
+    assert_eq!((float.name.as_str(), float.offset), ("Count", 56));
+    assert_eq!(float.ty, CType::Named("double".into()));
+    assert!(!layout.definition.contains.contains(&"double".to_owned()));
+}
+
+#[test]
+fn an_array_of_numbers_is_a_member() {
+    let mut image = sample();
+    let mut put =
+        |at: usize, bytes: &[u8]| image.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+    // The value becomes an array of four integers of 32 bits.
+    put(312, &0x1480u64.to_le_bytes());
+    put(0x480, &16u64.to_le_bytes());
+    put(0x480 + 21, &[4, 4, 17]);
+    put(0x480 + 48, &0x1400u64.to_le_bytes());
+    put(0x480 + 64, &4u64.to_le_bytes());
+    put(0x400, &4u64.to_le_bytes());
+    put(0x400 + 21, &[4, 4, 5]);
+    let structure = |image: &Image| {
+        let reader = Reader {
+            image,
+            start: 0x1000,
+            end: 0x1800,
+            map: None,
+        };
+        reader.structure(0x1000).unwrap()
+    };
+    let layout = structure(&image);
+    assert_eq!(layout.definition.members[2], "int32_t Value[4];");
+    let array = layout.members.iter().find(|member| member.name == "Value");
+    let array = array.unwrap();
+    assert_eq!(array.ty, CType::Array(Box::new(CType::I32)));
+    assert_eq!((array.offset, array.width), (40, 16));
+    // Its size is not that of its elements.
+    image.bytes[0x480 + 64] = 5;
+    let gap = &structure(&image).definition.members[2];
+    assert_eq!(gap, "uint8_t go_padding_28[16];");
+}
+
+#[test]
+fn a_structure_held_by_value_gives_its_fields() {
+    let mut image = sample();
+    let mut put =
+        |at: usize, bytes: &[u8]| image.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+    // The value becomes a structure of two counts.
+    put(312, &0x1500u64.to_le_bytes());
+    put(0x500, &16u64.to_le_bytes());
+    put(0x500 + 20, &[2, 8, 8, 25]);
+    put(0x500 + 40, &0x5f0i32.to_le_bytes());
+    for (at, value) in [
+        (56, 0x1580u64),
+        (64, 2),
+        (72, 2),
+        (0x80, 0x15e0),
+        (0x88, 0x13c0),
+        (0x90, 0),
+        (0x98, 0x1230),
+        (0xa0, 0x13c0),
+        (0xa8, 8),
+    ] {
+        put(0x500 + at, &value.to_le_bytes());
+    }
+    put(0x5e0, b"\0\x05First");
+    put(0x5f0, b"\0\x0a*demo.Pair");
+    let reader = Reader {
+        image: &image,
+        start: 0x1000,
+        end: 0x1800,
+        map: None,
+    };
+    let layout = reader.structure(0x1000).unwrap();
+    let pair = "struct go_demo_Pair_1500".to_owned();
+    assert_eq!(layout.definition.members[2], format!("{pair} Value;"));
+    assert!(layout.definition.contains.contains(&pair));
+    let [held] = &layout.held[..] else {
+        panic!("{:?}", layout.held);
+    };
+    assert_eq!((&held.name, held.size), (&pair, 16));
+    assert_eq!(held.members, ["int64_t First;", "int64_t Count;"]);
+    let members = layout.members.iter();
+    let members: Vec<_> = members
+        .map(|member| (member.name.as_str(), member.offset))
+        .skip(5)
+        .collect();
+    assert_eq!(
+        members,
+        [("Value.First", 40), ("Value.Count", 48), ("Count", 56)]
+    );
+}

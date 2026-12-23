@@ -1629,6 +1629,7 @@ fn aggregate_field_projection_rejects_unverified_objects() {
         ("argument of no size", |ir| abi(ir).arguments[0].size = 0),
         ("argument in a vector register", |ir| {
             if let Passing::Direct(pieces) = &mut abi(ir).arguments[0].passing {
+                pieces[0].location = AbiLocation::Register(vlk::arch::x86::XMM0);
                 pieces[0].class = Some(RegisterClass::Simd);
             }
         }),

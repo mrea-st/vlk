@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::loader::Image;
 use crate::loader::classes;
+use vlk_base::target::{Format, Isa};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Region {
@@ -255,17 +256,20 @@ fn catch_type(image: &Image, table: Option<u64>, encoding: u8, filter: u64) -> O
         .checked_mul(size)
         .and_then(|offset| table.and_then(|table| table.checked_sub(offset)))?;
     let mut reader = Reader::new(image, at)?;
+    let absolute = encoding & 0x7f == 0;
+    if absolute && image.isa == Isa::Arm32 && image.format == Format::Elf {
+        return match reader.take(size)? {
+            0 => Some("...".to_owned()),
+            _ => arm_type(image, at),
+        };
+    }
     let mut type_info_address = reader.encoded(encoding)?;
     if type_info_address == 0 {
         return Some("...".to_owned());
     }
     if encoding & 0x80 != 0 {
         if let Some(name) = image.imports.get(&type_info_address) {
-            let name = crate::loader::demangle_name(name);
-            return name
-                .trim_start_matches('_')
-                .strip_prefix("typeinfo for ")
-                .map(str::to_owned);
+            return described_type(name);
         }
         let pointer = classes::word(
             image,
@@ -277,10 +281,32 @@ fn catch_type(image: &Image, table: Option<u64>, encoding: u8, filter: u64) -> O
     classes::itanium_type_name(image, type_info_address)
 }
 
+/// The type that the symbol `name` of a type description is for.
+fn described_type(name: &str) -> Option<String> {
+    crate::loader::demangle_name(name)
+        .trim_start_matches('_')
+        .strip_prefix("typeinfo for ")
+        .map(str::to_owned)
+}
+
+/// The type whose description the word at `at` of an ARM exception table refers to by its
+/// distance: directly, or on systems with shared libraries through the global offset table.
+pub(super) fn arm_type(image: &Image, at: u64) -> Option<String> {
+    let distance = classes::word(image, at, 4)?;
+    let mut address = at.wrapping_add(distance) & 0xffff_ffff;
+    if let Some(name) = image.imports.get(&address) {
+        return described_type(name);
+    }
+    if image.section_at(address)?.name == ".got" {
+        address = classes::word(image, address, 4)?;
+    }
+    classes::itanium_type_name(image, address)
+        .or_else(|| described_type(image.data_symbols.get(&address)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_base::target::Isa;
 
     #[test]
     fn leb_overflow_and_unterminated_values_are_rejected() {
@@ -300,7 +326,6 @@ mod tests {
 #[cfg(test)]
 mod malformed {
     use super::*;
-    use vlk_base::target::Isa;
 
     fn image(bytes: Vec<u8>) -> Image {
         Image::from_code(Isa::X86_64, 0x1000, bytes)

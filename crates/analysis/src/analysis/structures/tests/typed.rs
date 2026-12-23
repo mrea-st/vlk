@@ -703,6 +703,65 @@ fn an_exclusive_load_reads_a_field_of_its_width() {
     }
 }
 
+#[test]
+fn an_integer_parameter_the_code_reaches_memory_through_is_a_pointer() {
+    let typed = |stmts: Vec<Stmt>| {
+        let mut ir = pointer_function(stmts);
+        ir.params[0].ty = CType::I64;
+        recover(&mut ir);
+        let fields = ir.structures.first().map(|found| found.fields.clone());
+        (ir.params[0].ty.clone(), fields)
+    };
+    let filled = |offset: u64| Stmt::store(at(7, offset), Expr::number(1), 8);
+    let two = Some(vec![(0, CType::U64), (16, CType::U64)]);
+    let (ty, fields) = typed(vec![filled(16), filled(0)]);
+    assert!(ty.pointee_struct().is_some(), "{ty:?}");
+    assert_eq!(fields, two);
+    // One place alone gives what it points to.
+    assert_eq!(
+        typed(vec![filled(0)]),
+        (CType::pointer_to(CType::U64), None)
+    );
+    // Its variable may hold other pointers too.
+    let (variable, other) = (VARIABLE_BASE, VARIABLE_BASE + 1);
+    let through = |offset: u64| Stmt::store(at(variable, offset), Expr::number(1), 8);
+    let (ty, fields) = typed(vec![
+        assign(other, load(at(6, 0), 8, false)),
+        assign(variable, Expr::reg(other, 64)),
+        assign(variable, Expr::reg(7, 64)),
+        through(16),
+        through(0),
+    ]);
+    assert!(ty.pointee_struct().is_some(), "{ty:?}");
+    assert_eq!(fields, two);
+    // A copy of it is used as a number.
+    let shifted = Expr::bin(BinOp::Shr, Expr::reg(variable, 64), Expr::number(13));
+    let copied = assign(variable, Expr::reg(7, 64));
+    assert_eq!(
+        typed(vec![copied, filled(0), Stmt::ret(shifted)]),
+        (CType::I64, None)
+    );
+    // It is the index of a table at an address, which code at a fixed address does not
+    // say of a constant: what lies there does.
+    let byte = |constant: Expr| {
+        let addr = Expr::bin(BinOp::Add, Expr::reg(7, 64), constant);
+        typed(vec![Stmt::store(addr, Expr::number(1), 1)])
+    };
+    let bytes = (CType::pointer_to(CType::int(1, false)), None);
+    let index = (CType::I64, None);
+    let unknown = |value| Expr::literal(value, vlk_ir::ir::Origin::Unknown);
+    assert_eq!(byte(Expr::address(TABLE + 1)), index);
+    assert_eq!(byte(unknown(TABLE)), index);
+    assert_eq!(byte(unknown(TABLE + 1)), bytes);
+    assert_eq!(byte(Expr::number(TABLE)), bytes);
+    // A number is multiplied.
+    let product = Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(3));
+    assert_eq!(
+        typed(vec![filled(0), Stmt::ret(product)]),
+        (CType::I64, None)
+    );
+}
+
 fn indexed(base: u16, index: u16, scale: u64, offset: u64) -> Expr {
     element(Expr::reg(base, 64), Expr::reg(index, 64), scale, offset)
 }

@@ -223,11 +223,13 @@ fn call_inputs(
     old: &Stmt,
     new: &Stmt,
     (sp, pointer_bits, big_endian): (u16, u32, bool),
+    singles: &BTreeMap<u64, BTreeSet<(usize, u16)>>,
 ) -> Result<(Vec<Input>, Vec<u16>), &'static str> {
     let (
         Stmt {
             kind:
                 StmtKind::Call(Call {
+                    target,
                     through: old_through,
                     args: old_args,
                     convention,
@@ -255,10 +257,16 @@ fn call_inputs(
         .collect();
     let named = match (old_args, new_args) {
         (Some(old), Some(new)) if old.len() == new.len() => {
+            let singles = target.and_then(|target| singles.get(&target));
             inputs.extend(
                 old.iter()
                     .zip(new)
-                    .map(|(old, new)| (old.clone(), new.clone(), 64)),
+                    .enumerate()
+                    .map(|(position, (old, new))| {
+                        let single = matches!(old, Expr::Reg { index, width: 64 }
+                    if singles.is_some_and(|singles| singles.contains(&(position, *index))));
+                        (old.clone(), new.clone(), if single { 32 } else { 64 })
+                    }),
             );
             return Ok((inputs, Vec::new()));
         }
@@ -453,6 +461,39 @@ fn compare_memory(
     }
     after.defined.clone_from(&before.defined);
     obligations
+}
+
+/// That each of `stores`, at the places `stored`, that `reaches` tells is outside the frame
+/// shares no byte with one it tells is to the function's own frame: that memory is new when the
+/// function starts, so that no address it takes from elsewhere points there.
+fn frame_apart(
+    stores: &[(usize, usize, &Stmt)],
+    stored: &[Place],
+    pointer_bits: u32,
+    reaches: impl Fn(&(usize, usize, &Stmt)) -> Option<bool>,
+) -> String {
+    let places = |own: bool| -> BTreeSet<(&str, u8)> {
+        let stores = stores.iter().zip(stored);
+        stores
+            .filter(|(store, _)| reaches(store) == Some(own))
+            .map(|(_, place)| place.span())
+            .collect()
+    };
+    let frame = places(true);
+    let mut apart = Vec::new();
+    for (address, width) in places(false) {
+        for (slot, bytes) in &frame {
+            for (from, to, past) in [(address, *slot, *bytes), (*slot, address, width)] {
+                let distance = format!("(bvsub {from} {to})");
+                apart.push(format!(
+                    "(bvuge {} {})",
+                    vlk_smt::smt::wrapped(&distance, pointer_bits),
+                    constant(u64::from(past))
+                ));
+            }
+        }
+    }
+    format!("(and true {})", apart.join(" "))
 }
 
 /// That a store at `place`, the address `addr` of `side`, reaches no loaded section, where
@@ -656,6 +697,16 @@ pub(super) fn run(
                     .flat_map(|(side, stmts, range)| range.map(move |at| (side, at, &stmts[at])))
                     .filter(|(.., stmt)| matches!(stmt.kind, StmtKind::Store { .. }))
                     .collect();
+            if before.memory != after.memory
+                && let Some(reread) = reread.get_or_init(|| Reread::of(application))
+            {
+                let apart = frame_apart(&stores, &stored, before.pointer_bits, |store| {
+                    reread.reaches(application, store, index)
+                });
+                before.assume(&mut script, &apart);
+                after.assume(&mut script, &apart);
+            }
+            let trusted = std::cell::RefCell::new(BTreeSet::new());
             let left = |number: usize| {
                 let (side, at, stmt) = stores[number];
                 let StmtKind::Store { addr, width, .. } = &stmt.kind else {
@@ -665,10 +716,40 @@ pub(super) fn run(
                     return Some(format!("{stmt:?} {FRAME_LEFT}"));
                 };
                 let Some(slot) = reread.slot(application, side, (addr, *width), (index, at)) else {
-                    return Some(format!("{stmt:?} leaves the memory otherwise"));
+                    let left = if reread.may_point(side, addr, (index, at)) {
+                        FRAME_LEFT
+                    } else {
+                        "leaves the memory otherwise"
+                    };
+                    return Some(format!("{stmt:?} {left}"));
                 };
-                (!reread.forgets(application, (slot, *width), (index, at_new)))
-                    .then(|| format!("{stmt:?} {FRAME_LEFT}"))
+                if let Some(assumed) =
+                    reread.forgets(application, (slot, *width), true, (index, at_new))
+                {
+                    trusted.borrow_mut().extend(assumed);
+                    return None;
+                }
+                let alone = stores.iter().enumerate().all(|(other, (side, at, stmt))| {
+                    let StmtKind::Store {
+                        addr,
+                        width: written,
+                        ..
+                    } = &stmt.kind
+                    else {
+                        unreachable!("a store");
+                    };
+                    let place = (addr, *written);
+                    other == number || reread.apart(*side, place, (index, *at), (slot, *width))
+                });
+                if side == 0
+                    && alone
+                    && let Some(assumed) =
+                        reread.idle(application, (index, at), (slot, *width), (index, at_new))
+                {
+                    trusted.borrow_mut().insert(assumed);
+                    return None;
+                }
+                Some(format!("{stmt:?} {FRAME_LEFT}"))
             };
             obligations.extend(compare_memory(
                 &mut script,
@@ -678,6 +759,9 @@ pub(super) fn run(
                 &stored,
                 left,
             ));
+            for assumption in trusted.into_inner() {
+                script.trust(assumption);
+            }
         }
         match (old.get(at_old), new.get(at_new)) {
             (Some(_), Some(_)) => {}
@@ -1073,7 +1157,15 @@ pub(super) fn run(
                         u32::from(pointer_bits),
                         application.big_endian,
                     ),
+                    &application.single_arguments,
                 )?;
+                if paired.is_empty()
+                    && inputs
+                        .iter()
+                        .any(|(old, new, bits)| *bits < 64 && old != new)
+                {
+                    script.trust(Assumption::SingleArgument);
+                }
                 // Where one side names the arguments, the other hands on whole registers.
                 if !paired.is_empty() && inputs.iter().any(|(.., bits)| *bits < pointer_bits.into())
                 {
@@ -1188,6 +1280,18 @@ pub(super) fn run(
                                 )
                             }
                             None => (old, new),
+                        };
+                        let bits = old_stmt
+                            .call()
+                            .map_or(u64::MAX, |call| call.convention.unnamed_bits(register));
+                        let (old, new) = if bits == u64::MAX {
+                            (old, new)
+                        } else {
+                            let bits = constant(bits);
+                            (
+                                format!("(bvand {old} {bits})"),
+                                format!("(bvand {new} {bits})"),
+                            )
                         };
                         obligations.push((
                             format!("{what}: register {register} read by the callee"),
@@ -1344,33 +1448,39 @@ pub(super) fn run(
                 // callee may write below: where the call was made, which a settled
                 // frame records, or where the function entered; and how far past that
                 // the frame is kept.
-                let owned = application.private_frame.and_then(|sp| {
-                    match call_reach(old_stmt, application.convention, |addr| sp_offset(addr, sp))?
-                    {
-                        CallReach::Stack { past, kept } => {
-                            let depth = (stack_depth(old_stmt), stack_depth(new_stmt));
-                            let kept = Kept::Past {
-                                bound: past + depth.0,
-                                gap: (kept.0 + depth.0, kept.1 + depth.0),
-                            };
-                            Some((sp, depth, kept))
-                        }
-                        CallReach::Entry => {
-                            let frames = application.frames.as_ref()?;
-                            match (frames.before[index][at_old], frames.after[index][at_new]) {
-                                (Some(old), Some(new)) => Some((
-                                    sp,
-                                    (old, new),
-                                    Kept::Past {
-                                        bound: 0,
-                                        gap: (0, 0),
-                                    },
-                                )),
-                                _ => None,
+                let first = || {
+                    let frame = before.frame.as_ref().filter(|_| application.calls_first)?;
+                    frame.kept_past(old_stmt, *sp).then_some(*sp)
+                };
+                let owned =
+                    application.private_frame.or_else(first).and_then(|sp| {
+                        match call_reach(old_stmt, application.convention, |addr| {
+                            sp_offset(addr, sp)
+                        })? {
+                            CallReach::Stack { past, kept } => {
+                                let depth = (stack_depth(old_stmt), stack_depth(new_stmt));
+                                let kept = Kept::Past {
+                                    bound: past + depth.0,
+                                    gap: (kept.0 + depth.0, kept.1 + depth.0),
+                                };
+                                Some((sp, depth, kept))
+                            }
+                            CallReach::Entry => {
+                                let frames = application.frames.as_ref()?;
+                                match (frames.before[index][at_old], frames.after[index][at_new]) {
+                                    (Some(old), Some(new)) => Some((
+                                        sp,
+                                        (old, new),
+                                        Kept::Past {
+                                            bound: 0,
+                                            gap: (0, 0),
+                                        },
+                                    )),
+                                    _ => None,
+                                }
                             }
                         }
-                    }
-                });
+                    });
                 // The callee may write from the stack pointer to past its stack arguments, but
                 // what its convention keeps. A pass may move one side's stack pointer, so a
                 // byte is kept only where both sides place it so.
@@ -1427,6 +1537,9 @@ pub(super) fn run(
                             }
                         }
                         side.follow_frame(stmt, *sp);
+                        if let Some(frame) = &mut side.frame {
+                            frame.unwind(*convention, *sp);
+                        }
                         // The unwinder takes the arguments pushed for the call off the
                         // stack before it enters the landing pad.
                         if let StmtKind::Call(Call { pushed_args, .. }) = &stmt.kind
@@ -1449,9 +1562,13 @@ pub(super) fn run(
                         }
                     }
                     let [mut old_side, mut new_side] = unwinding;
-                    for (&register, _) in fresh.iter().chain(thrown.iter().map(|(r, t)| (r, t))) {
+                    // The original finds nothing it relies on in what the unwinder loses.
+                    let lost = fresh.keys().map(|&register| (register, u64::MAX));
+                    let given = thrown.iter().map(|&(register, _)| (register, 0));
+                    for (register, undefined) in lost.chain(given) {
                         if masked.contains(&register) {
-                            poison::set(&mut old_side, &mut new_side, register, &constant(0));
+                            let undefined = constant(undefined);
+                            poison::set(&mut old_side, &mut new_side, register, &undefined);
                         }
                     }
                     let throws = script.havoc("Bool");

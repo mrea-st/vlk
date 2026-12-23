@@ -1165,3 +1165,136 @@ fn a_part_of_a_register_set_over_another_value_is_joined() {
     let after = recovered(&ir, 0..256);
     assert_eq!(divisors(&after), [(BinOp::DivU, 3)], "{}", after.render());
 }
+
+#[test]
+fn an_extended_argument_read_whole_and_cut_is_its_extension() {
+    let low = by(BinOp::And, Expr::reg(0, 64), 0xffff_ffff);
+    let mut ir = returned(Vec::new(), by(BinOp::Shr, by(BinOp::Mul, low, 0xaaab), 17));
+    ir.entry_extensions.insert(
+        0,
+        vlk_types::types::Extension {
+            bits: 16,
+            width: 32,
+            signed: false,
+        },
+    );
+    let after = recovered(&ir, 0..1 << 16);
+    assert_eq!(divisors(&after), [(BinOp::DivU, 3)], "{}", after.render());
+}
+
+#[test]
+fn a_remainder_of_a_quotient_that_is_extended_is_found() {
+    let product = by(BinOp::Mul, extended(Expr::reg(0, 32), 32), 0x5555_5556);
+    let ir = returned(
+        vec![
+            assign(1, 64, product),
+            assign(
+                2,
+                64,
+                op(
+                    BinOp::Add,
+                    by(BinOp::Shr, Expr::reg(1, 64), 32),
+                    by(BinOp::Shr, Expr::reg(1, 64), 63),
+                ),
+            ),
+            assign(3, 64, extended(Expr::reg(2, 32), 32)),
+            assign(
+                4,
+                32,
+                op(
+                    BinOp::Sub,
+                    Expr::reg(0, 32),
+                    by(BinOp::Mul, Expr::reg(3, 32), 3),
+                ),
+            ),
+        ],
+        Expr::reg(4, 32),
+    );
+    let after = recovered(&ir, dividends(32, 3));
+    assert_eq!(divisors(&after), [(BinOp::ModS, 3)], "{}", after.render());
+}
+
+#[test]
+fn a_lowest_bit_with_the_sign_of_the_dividend_is_a_remainder() {
+    let bit = || by(BinOp::And, Expr::reg(0, 32), 1);
+    let ir = returned(
+        Vec::new(),
+        Expr::choice(
+            Cond::Ge,
+            Expr::reg(0, 32),
+            Expr::number(0),
+            bit(),
+            op(BinOp::Sub, Expr::number(0), bit()),
+        ),
+    );
+    let after = recovered(&ir, dividends(32, 2));
+    assert_eq!(divisors(&after), [(BinOp::ModS, 2)], "{}", after.render());
+}
+
+#[test]
+fn a_shift_rounded_up_by_its_carry_is_a_division() {
+    let one_where = |cond, value| {
+        Expr::choice(
+            cond,
+            value,
+            Expr::number(0),
+            Expr::number(1),
+            Expr::number(0),
+        )
+    };
+    let x = || Expr::reg(0, 32);
+    let carry = op(
+        BinOp::And,
+        one_where(Cond::Lt, x()),
+        one_where(Cond::Ne, by(BinOp::And, x(), 7)),
+    );
+    let ir = returned(
+        vec![assign(1, 32, op(BinOp::Add, by(BinOp::Sar, x(), 3), carry))],
+        Expr::reg(1, 32),
+    );
+    let after = recovered(&ir, dividends(32, 8));
+    assert_eq!(divisors(&after), [(BinOp::DivS, 8)], "{}", after.render());
+}
+
+#[test]
+fn a_long_chain_of_values_read_twice_is_read_once() {
+    let x = || Expr::reg(1, 64);
+    let step = || {
+        let rounded = Expr::choice(Cond::Lt, x(), Expr::number(0), by(BinOp::Add, x(), 7), x());
+        assign(1, 64, by(BinOp::Sar, rounded, 3))
+    };
+    let mut stmts = vec![assign(1, 64, Expr::reg(0, 64))];
+    stmts.extend((0..300).map(|_| step()));
+    let mut ir = returned(stmts, x());
+    recover_divisions(&mut ir);
+    assert_eq!(ir.render().matches("/s #0x8").count(), 300);
+}
+
+#[test]
+fn a_long_chain_of_joins_is_read_once() {
+    let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+    let mut ir = returned(Vec::new(), Expr::reg(1, 64));
+    let exit = std::mem::take(&mut ir.blocks[0].stmts);
+    let mut blocks = Vec::new();
+    for join in 0..300 {
+        let start = join * 8;
+        let quotient = by(BinOp::MulHigh, Expr::reg(1, 64), 0xaaaa_aaaa_aaaa_aaab);
+        blocks.push(block(
+            start,
+            vec![Stmt::brif(
+                Cond::Eq,
+                Expr::reg(1, 64),
+                Expr::number(0),
+                start + 8,
+            )],
+        ));
+        blocks.push(block(
+            start + 4,
+            vec![assign(1, 64, by(BinOp::Shr, quotient, 1))],
+        ));
+    }
+    blocks.push(block(2400, exit));
+    ir.blocks = blocks;
+    recover_divisions(&mut ir);
+    assert_eq!(ir.render().matches("/ #0x3").count(), 300);
+}

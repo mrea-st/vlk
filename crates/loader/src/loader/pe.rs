@@ -2,7 +2,7 @@
 //! them: each field is within the file and each table within the image.
 
 use super::discover::read_word;
-use super::image_reads::unsigned;
+use super::image_reads::{field, unsigned};
 use object::LittleEndian as LE;
 use object::pe::{ImageDosHeader, ImageNtHeaders32, ImageNtHeaders64};
 use object::read::ReadRef;
@@ -14,6 +14,7 @@ pub const EXPORTS: usize = 0;
 pub const IMPORTS: usize = 1;
 pub const SIGNATURES: usize = 4;
 pub const THREAD_STORAGE: usize = 9;
+pub const LOAD_CONFIGURATION: usize = 10;
 pub const DELAYED_IMPORTS: usize = 13;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,6 +318,83 @@ pub fn exports(mapped: Mapped<'_, '_>, table: (u32, u32)) -> Result<Vec<Export>,
     Ok(exports)
 }
 
+/// A routine that a call through a pointer goes by where the system checks the targets of
+/// such calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guard {
+    /// Checks the target it is given and returns; the call follows.
+    Check,
+    /// Checks the target in `rax` and goes on there.
+    Dispatch,
+}
+
+/// What the load configuration of an image tells of its code.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LoadConfiguration {
+    /// The address of the value that functions keep below their return address to notice
+    /// when it is overwritten.
+    pub cookie: Option<u64>,
+    /// The relative addresses of the functions that calls through pointers may reach, and
+    /// of the handlers that may receive exceptions.
+    pub functions: Vec<u32>,
+    /// The addresses of the pointers to guard routines.
+    pub guards: Vec<(u64, Guard)>,
+}
+
+/// Reads the load configuration at `address` of an image based at `base`. Its first word is
+/// its size, which tells the fields it has.
+pub fn load_configuration(
+    mapped: Mapped<'_, '_>,
+    address: u32,
+    base: u64,
+    wide: bool,
+) -> Option<LoadConfiguration> {
+    const TABLE_PRESENT: u32 = 0x400;
+    let bytes = mapped(address)?;
+    let bytes = &bytes[..bytes.len().min(read_word(bytes, 0)? as usize)];
+    let value = |narrow, at_wide| {
+        let (at, width) = if wide { (at_wide, 8) } else { (narrow, 4) };
+        field(bytes, at, width, true).filter(|value| *value != 0)
+    };
+    let starts = |table: Option<u64>, count: Option<u64>, stride: usize| {
+        let table = table
+            .and_then(|table| u32::try_from(table.checked_sub(base)?).ok())
+            .and_then(mapped)
+            .unwrap_or_default();
+        let count = count.and_then(|count| usize::try_from(count).ok());
+        table
+            .chunks_exact(stride)
+            .take(count.unwrap_or_default())
+            .filter_map(|entry| read_word(entry, 0))
+            .collect::<Vec<u32>>()
+    };
+    let flags = read_word(bytes, if wide { 144 } else { 88 }).unwrap_or_default();
+    let mut functions = Vec::new();
+    if flags & TABLE_PRESENT != 0 {
+        // The top bits count the bytes that follow each address.
+        let stride = 4 + (flags >> 28) as usize;
+        functions = starts(value(80, 128), value(84, 136), stride);
+    }
+    if !wide {
+        functions.extend(starts(value(64, 96), value(68, 104), 4));
+    }
+    let guards = [
+        (value(72, 112), Guard::Check),
+        (value(76, 120), Guard::Dispatch),
+        (value(172, 280), Guard::Check),
+        (value(176, 288), Guard::Dispatch),
+        (value(180, 296), Guard::Dispatch),
+    ]
+    .into_iter()
+    .filter_map(|(slot, guard)| Some((slot?, guard)))
+    .collect();
+    Some(LoadConfiguration {
+        cookie: value(60, 88),
+        functions,
+        guards,
+    })
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -381,6 +459,77 @@ pub(super) mod tests {
         put(&mut bytes, 0x340 + width, &[9]);
         put(&mut bytes, 0x340 + 2 * width - 1, &[0x80]);
         bytes
+    }
+
+    /// The image with a load configuration that names a cookie, guard routines and
+    /// functions, or handlers where addresses have 32 bits.
+    pub(in crate::loader) fn configured(wide: bool) -> Vec<u8> {
+        let mut bytes = image(wide);
+        bytes.resize(0x800, 0xcc);
+        if !wide {
+            put(&mut bytes, 0x44, &[0x4c, 0x01]);
+        }
+        put(&mut bytes, 0x58 + 56, &0x800u32.to_le_bytes());
+        let (tables, header) = if wide { (112, 240) } else { (96, 224) };
+        let directory = 0x58 + tables + LOAD_CONFIGURATION * 8;
+        put(&mut bytes, directory, &0x400u32.to_le_bytes());
+        put(&mut bytes, directory + 4, &0x140u32.to_le_bytes());
+        let section = 0x58 + header;
+        for (offset, value) in [(8, 0x680u32), (16, 0x680), (36, 0x6000_0020)] {
+            put(&mut bytes, section + offset, &value.to_le_bytes());
+        }
+        bytes[0x400..0x540].fill(0);
+        let fields: &[(usize, u32)] = if wide {
+            &[
+                (0, 0x140),
+                (88, 0x700),
+                (112, 0x6f0),
+                (120, 0x6f8),
+                (128, 0x600),
+                (136, 2),
+                (144, 0x1000_0400),
+            ]
+        } else {
+            &[(0, 72), (60, 0x700), (64, 0x600), (68, 2), (72, 0x6f0)]
+        };
+        for (offset, value) in fields {
+            put(&mut bytes, 0x400 + offset, &value.to_le_bytes());
+        }
+        // An entry for a call target has a byte of flags after it.
+        put(&mut bytes, 0x600, &0x740u32.to_le_bytes());
+        put(
+            &mut bytes,
+            if wide { 0x605 } else { 0x604 },
+            &0x760u32.to_le_bytes(),
+        );
+        put(&mut bytes, 0x6f0, &0x720u64.to_le_bytes());
+        put(&mut bytes, 0x6f8, &0x730u64.to_le_bytes());
+        put(&mut bytes, 0x720, &[0xc3]);
+        put(&mut bytes, 0x730, &[0xff, 0xe0]);
+        put(&mut bytes, 0x740, &[0xc3]);
+        put(&mut bytes, 0x760, &[0xc3]);
+        bytes
+    }
+
+    #[test]
+    fn the_load_configuration_has_the_fields_within_its_size() {
+        for wide in [false, true] {
+            let bytes = configured(wide);
+            let mapped = |address: u32| bytes.get(address as usize..);
+            let guards = if wide {
+                vec![(0x6f0, Guard::Check), (0x6f8, Guard::Dispatch)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                load_configuration(&mapped, 0x400, 0, wide),
+                Some(LoadConfiguration {
+                    cookie: Some(0x700),
+                    functions: vec![0x740, 0x760],
+                    guards,
+                })
+            );
+        }
     }
 
     #[test]

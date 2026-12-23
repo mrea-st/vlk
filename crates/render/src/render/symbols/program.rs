@@ -118,6 +118,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             )
             .collect(),
         data_sizes: image.data_sizes.clone(),
+        undefined: image.undefined.clone(),
         ..Symbols::default()
     };
     super::super::classes::name_tables(image, &mut symbols);

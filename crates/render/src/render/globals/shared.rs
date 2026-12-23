@@ -332,7 +332,8 @@ fn groups(
         part_of.or_else(|| base.extents.contains_key(&address).then_some(address))
     };
     // Only a datum read as one array keeps its parts together: other
-    // parts read as themselves, without a cast each.
+    // parts read as themselves, without a cast each. Those of a datum another
+    // object defines have no address of their own.
     let mut layouts: FxHashMap<u64, Option<u8>> = FxHashMap::default();
     for ((address, _), (view, _)) in views {
         if let Some(start) = datum_of(*address, *view) {
@@ -352,8 +353,9 @@ fn groups(
     let mut groups: Vec<Group> = Vec::new();
     let mut end = 0;
     for ((address, _), (view, array)) in views {
-        let datum = datum_of(*address, *view)
-            .filter(|start| layouts.get(start).is_some_and(Option::is_some));
+        let datum = datum_of(*address, *view).filter(|start| {
+            base.undefined.contains(start) || layouts.get(start).is_some_and(Option::is_some)
+        });
         let joins = groups.last().is_some_and(|group| {
             datum == Some(group.base)
                 || *address < end
@@ -416,6 +418,7 @@ fn outside_places(code: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vlk_types::types::Precision;
 
     /// A function that reads the datum at 0xb50 as an array of `width`-byte elements,
     /// whose values are known when there are `values`.
@@ -486,6 +489,46 @@ mod tests {
         assert_eq!(declarations(&[&part, &whole]), [defined]);
         let declared = "extern const int words[]; /* address: 0xb50 */";
         assert_eq!(declarations(&[&part]), [declared]);
+    }
+
+    #[test]
+    fn a_part_of_what_another_object_defines_is_a_place_in_it() {
+        let written = |undefined| {
+            let base = Base {
+                extents: [(0x2000, 0x100)].into(),
+                names: [(0x2000, "g0".to_owned())].into_iter().collect(),
+                undefined,
+                ..Base::default()
+            };
+            let uses = Uses {
+                base: Arc::new(base),
+                views: [
+                    ("g0".to_owned(), (0x2000, View::Unsigned(8), true)),
+                    (
+                        "g_2028".to_owned(),
+                        (0x2028, View::Float(Precision::Double), false),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                names: [(0x2000, "g0".to_owned()), (0x2028, "g_2028".to_owned())].into(),
+                ..Uses::default()
+            };
+            let code = format!("*{OPEN}g_2028{CLOSE} = {OPEN}g0{CLOSE}[a0];");
+            let shared = Shared::of([(&uses, code.as_str())].into_iter());
+            (
+                shared.written(&uses, &code),
+                shared.into_declarations().len(),
+            )
+        };
+        assert_eq!(
+            written(0x2000..0x2100),
+            (
+                "*((double *)((uint8_t *)g0 + 40)) = ((uint64_t *)g0)[a0];".to_owned(),
+                1
+            )
+        );
+        assert_eq!(written(0..0), ("g_2028 = g0[a0];".to_owned(), 2));
     }
 
     #[test]

@@ -1087,6 +1087,306 @@ fn floats_are_rounded_to_a_fraction_and_scaled_as_documented() {
     }
 }
 
+/// The exponent, the significand, the fraction, the range and the fix-up of doubles.
+#[test]
+fn parts_of_floats_are_as_documented() {
+    use Register::{ZMM0, ZMM1, ZMM2};
+    const QUIET: u64 = 0x7ff8_0000_0000_0001;
+    const SIGNALING: u64 = 0xfff4_0000_0000_0001;
+    const DEFAULT: u64 = 0xfff8_0000_0000_0000;
+    const INFINITY: f64 = f64::INFINITY;
+    let least = f64::from_bits(1);
+    let numbers = [6.5, -3.0, 0.75, -0.0, 0.0, -INFINITY, least, 1.0].map(f64::to_bits);
+    let unary = |code, immediate: Option<i32>, source: [u64; 8]| {
+        let instruction = match immediate {
+            Some(immediate) => Instruction::with3(code, ZMM0, ZMM1, immediate),
+            None => Instruction::with2(code, ZMM0, ZMM1),
+        }
+        .expect("an instruction");
+        slots(&run_lifted(&[instruction], &zmm(1, source)), 0)
+    };
+    let exponents = [2.0, 1.0, -1.0, -INFINITY, -INFINITY, INFINITY, -1074.0, 0.0];
+    assert_eq!(
+        unary(Code::EVEX_Vgetexppd_zmm_k1z_zmmm512b64_sae, None, numbers),
+        exponents.map(f64::to_bits)
+    );
+    let refused = f64::from_bits(DEFAULT);
+    for (immediate, expected) in [
+        (0b0000, [1.625, -1.5, 1.5, -1.0, 1.0, -1.0, 1.0, 1.0]),
+        (0b0001, [1.625, -0.75, 0.75, -1.0, 1.0, -1.0, 1.0, 1.0]),
+        (0b0010, [0.8125, -0.75, 0.75, -1.0, 1.0, -1.0, 0.5, 0.5]),
+        (0b0011, [0.8125, -0.75, 0.75, -1.0, 1.0, -1.0, 1.0, 1.0]),
+        (0b0100, [1.625, 1.5, 1.5, 1.0, 1.0, 1.0, 1.0, 1.0]),
+        (0b1000, [1.625, refused, 1.5, -1.0, 1.0, refused, 1.0, 1.0]),
+        (0b1100, [1.625, refused, 1.5, 1.0, 1.0, refused, 1.0, 1.0]),
+    ] {
+        assert_eq!(
+            unary(
+                Code::EVEX_Vgetmantpd_zmm_k1z_zmmm512b64_imm8_sae,
+                Some(immediate),
+                numbers
+            ),
+            expected.map(f64::to_bits),
+            "immediate {immediate:#06b}"
+        );
+    }
+    let numbers = [1.3125, -1.3125, 2.5, -INFINITY, 0.0, -0.0, f64::MAX, 0.25].map(f64::to_bits);
+    for (immediate, expected) in [
+        (0x00, [0.3125, -0.3125, 0.5, 0.0, 0.0, 0.0, 0.0, 0.25]),
+        (0x11, [0.3125, 0.1875, -0.0, 0.0, -0.0, -0.0, -0.0, 0.25]),
+        (0x22, [-0.1875, -0.0625, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ] {
+        assert_eq!(
+            unary(
+                Code::EVEX_Vreducepd_zmm_k1z_zmmm512b64_imm8_sae,
+                Some(immediate),
+                numbers
+            ),
+            expected.map(f64::to_bits),
+            "immediate {immediate:#x}"
+        );
+    }
+
+    let bits = f64::to_bits;
+    let mut registers = zmm(
+        1,
+        [
+            bits(1.0),
+            bits(-2.0),
+            bits(0.0),
+            bits(2.0),
+            QUIET,
+            bits(3.0),
+            SIGNALING,
+            QUIET,
+        ],
+    );
+    registers.extend(zmm(
+        2,
+        [
+            bits(-2.0),
+            bits(1.0),
+            bits(-0.0),
+            bits(-2.0),
+            bits(-3.0),
+            QUIET,
+            bits(1.0),
+            SIGNALING,
+        ],
+    ));
+    let made_quiet = f64::from_bits(SIGNALING | 1 << 51);
+    for (immediate, expected) in [
+        (
+            0b0100,
+            [-2.0, -2.0, -0.0, -2.0, -3.0, 3.0, made_quiet, made_quiet],
+        ),
+        (
+            0b0101,
+            [1.0, 1.0, 0.0, 2.0, -3.0, 3.0, made_quiet, made_quiet],
+        ),
+        (
+            0b0110,
+            [1.0, 1.0, -0.0, -2.0, -3.0, 3.0, made_quiet, made_quiet],
+        ),
+        (
+            0b0111,
+            [-2.0, -2.0, 0.0, 2.0, -3.0, 3.0, made_quiet, made_quiet],
+        ),
+        (
+            0b0000,
+            [2.0, -2.0, 0.0, 2.0, 3.0, 3.0, made_quiet, made_quiet],
+        ),
+        (
+            0b1000,
+            [2.0, 2.0, 0.0, 2.0, 3.0, 3.0, made_quiet, made_quiet],
+        ),
+        (
+            0b1100,
+            [-2.0, -2.0, -0.0, -2.0, -3.0, -3.0, made_quiet, made_quiet],
+        ),
+    ] {
+        let instruction = Instruction::with4(
+            Code::EVEX_Vrangepd_zmm_k1z_zmm_zmmm512b64_imm8_sae,
+            ZMM0,
+            ZMM1,
+            ZMM2,
+            immediate,
+        )
+        .expect("an instruction");
+        assert_eq!(
+            slots(&run_lifted(&[instruction], &registers), 0),
+            expected.map(f64::to_bits),
+            "{instruction}"
+        );
+    }
+
+    // A value of each class, in the order the table has them.
+    let classes = [
+        QUIET,
+        SIGNALING,
+        bits(-0.0),
+        bits(1.0),
+        bits(-INFINITY),
+        bits(INFINITY),
+        bits(-3.0),
+        bits(5.0),
+    ];
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    for (table, expected) in [
+        (
+            0x7654_3210,
+            [
+                bits(9.0),
+                SIGNALING,
+                0xfff8_0000_0000_0000,
+                DEFAULT,
+                bits(-INFINITY),
+                bits(INFINITY),
+                bits(-INFINITY),
+                bits(-0.0),
+            ],
+        ),
+        (
+            0xfedc_ba98,
+            [0.0, -1.0, 1.0, 0.5, 90.0, half_pi, f64::MAX, f64::MIN].map(bits),
+        ),
+        // Itself, made quiet, for the signaling one and the infinity of its sign elsewhere.
+        (
+            0x6666_6622,
+            [
+                QUIET,
+                SIGNALING | 1 << 51,
+                bits(-INFINITY),
+                bits(INFINITY),
+                bits(-INFINITY),
+                bits(INFINITY),
+                bits(-INFINITY),
+                bits(INFINITY),
+            ],
+        ),
+    ] {
+        let mut registers = zmm(0, [bits(9.0); 8]);
+        registers.extend(zmm(1, classes));
+        registers.extend(zmm(2, [table; 8]));
+        let instruction = Instruction::with4(
+            Code::EVEX_Vfixupimmpd_zmm_k1z_zmm_zmmm512b64_imm8_sae,
+            ZMM0,
+            ZMM1,
+            ZMM2,
+            0,
+        )
+        .expect("an instruction");
+        assert_eq!(
+            slots(&run_lifted(&[instruction], &registers), 0),
+            expected,
+            "table {table:#x}"
+        );
+    }
+}
+
+/// Halves are computed in a wider format and rounded once, signaling NaNs told from quiet
+/// ones.
+#[test]
+fn arithmetic_on_halves_gives_the_documented_results() {
+    use Register::{EAX, K1, XMM0, XMM1, XMM2, ZMM0, ZMM1, ZMM2};
+    let lanes = |low: [u64; 4], next: u64| {
+        let slot = (0..).zip(low).map(|(at, half)| half << (16 * at)).sum();
+        [slot, next, 0, 0, 0, 0, 0, 0]
+    };
+    let computed = |instruction: Instruction, old: [u64; 8], a: [u64; 8], b: [u64; 8]| {
+        let registers = [zmm(0, old), zmm(1, a), zmm(2, b)].concat();
+        run_lifted(&[instruction], &registers)
+    };
+    let of = |code| Instruction::with3(code, ZMM0, ZMM1, ZMM2).expect("an instruction");
+    // 1.5 and itself, the largest and itself, a signaling NaN and one, both zeros, and one
+    // and the least number.
+    let a = lanes([0x3e00, 0x7bff, 0x7d01, 0x8000], 0x3c00);
+    let b = lanes([0x3e00, 0x7bff, 0x3c00, 0x0000], 0x0001);
+    for (rounding, largest, zero, one) in [
+        (RoundingControl::RoundToNearest, 0x7c00, 0, 0x3c00),
+        (RoundingControl::RoundDown, 0x7bff, 0x8000, 0x3c00),
+        (RoundingControl::RoundUp, 0x7c00, 0, 0x3c01),
+        (RoundingControl::RoundTowardZero, 0x7bff, 0, 0x3c00),
+    ] {
+        let mut add = of(Code::EVEX_Vaddph_zmm_k1z_zmm_zmmm512b16_er);
+        add.set_rounding_control(rounding);
+        assert_eq!(
+            slots(&computed(add, [0; 8], a, b), 0),
+            lanes([0x4200, largest, 0x7f01, zero], one),
+            "{add}"
+        );
+    }
+    // The product less one is exact only where it is not rounded before.
+    let near_one = lanes([0x3c01; 4], 0);
+    let fused = of(Code::EVEX_Vfmadd231ph_zmm_k1z_zmm_zmmm512b16_er);
+    let after = computed(fused, lanes([0xbc02; 4], 0), near_one, near_one);
+    assert_eq!(slots(&after, 0), lanes([0x0010; 4], 0), "{fused}");
+    // The second where either is a NaN or both are zeros, as it is.
+    let a = lanes([0x7d01, 0x3c00, 0x0000, 0xc000], 0);
+    let b = lanes([0x3c00, 0x7d01, 0x8000, 0x3c00], 0);
+    let least = of(Code::EVEX_Vminph_zmm_k1z_zmm_zmmm512b16_sae);
+    assert_eq!(
+        slots(&computed(least, [0; 8], a, b), 0),
+        lanes([0x3c00, 0x7d01, 0x8000, 0xc000], 0),
+        "{least}"
+    );
+    // An infinite power decides over a quiet NaN alone.
+    let a = lanes([0x3e00, 0x7e01, 0x7d01, 0x3c00], 0);
+    let b = lanes([0x4100, 0x7c00, 0x7c00, 0xfc00], 0);
+    let scale = of(Code::EVEX_Vscalefph_zmm_k1z_zmm_zmmm512b16_er);
+    assert_eq!(
+        slots(&computed(scale, [0; 8], a, b), 0),
+        lanes([0x4600, 0x7c00, 0x7f01, 0x0000], 0),
+        "{scale}"
+    );
+    let numbers = lanes([0x3d33, 0x0001, 0xc500, 0x7d01], 0);
+    for (instruction, expected) in [
+        (
+            Instruction::with2(Code::EVEX_Vsqrtph_zmm_k1z_zmmm512b16_er, ZMM0, ZMM1),
+            [0x3c8f, 0x0c00, 0xfe00, 0x7f01],
+        ),
+        (
+            Instruction::with2(Code::EVEX_Vgetexpph_zmm_k1z_zmmm512b16_sae, ZMM0, ZMM1),
+            [0x0000, 0xce00, 0x4000, 0x7f01],
+        ),
+        (
+            Instruction::with3(
+                Code::EVEX_Vrndscaleph_zmm_k1z_zmmm512b16_imm8_sae,
+                ZMM0,
+                ZMM1,
+                0x10,
+            ),
+            [0x3e00, 0x0000, 0xc500, 0x7f01],
+        ),
+    ] {
+        let instruction = instruction.expect("an instruction");
+        let after = slots(&computed(instruction, [0; 8], numbers, [0; 8]), 0);
+        assert_eq!(after[0], lanes(expected, 0)[0], "{instruction}");
+    }
+    let classes = Instruction::with3(
+        Code::EVEX_Vfpclassph_kr_k1_zmmm512b16_imm8,
+        K1,
+        ZMM1,
+        // Signaling NaNs, subnormal numbers and numbers below zero.
+        0x80 | 0x20 | 0x40,
+    )
+    .expect("an instruction");
+    let after = computed(classes, [0; 8], numbers, [0; 8]);
+    assert_eq!(after[&(K0 + 1)], 0b1110, "{classes}");
+    // The other lanes of the lowest 128 bits stay those of the first source.
+    let add = Instruction::with3(Code::EVEX_Vaddsh_xmm_k1z_xmm_xmmm16_er, XMM0, XMM1, XMM2)
+        .expect("an instruction");
+    let after = computed(add, [9; 8], [0x7777_3e00, 5, 6, 7, 8, 9, 1, 2], [0x3e00; 8]);
+    assert_eq!(
+        slots(&after, 0),
+        [0x7777_4200, 5, 0, 0, 0, 0, 0, 0],
+        "{add}"
+    );
+    let word = Instruction::with2(Code::EVEX_Vmovw_xmm_r32m16, XMM0, EAX).expect("a move");
+    let after = run_lifted(&[word], &[vec![(0, 0x1234_5678)], zmm(0, [9; 8])].concat());
+    assert_eq!(slots(&after, 0), [0x5678, 0, 0, 0, 0, 0, 0, 0], "{word}");
+}
+
 /// Halves are rounded as the immediate or the instruction names, and what is left of the
 /// slot they do not fill is cleared.
 #[test]

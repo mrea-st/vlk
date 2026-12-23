@@ -8,7 +8,7 @@ use vlk_types::types::{CType, CallKind, Convention, Param};
 
 fn recover(ir: &mut FunctionIr) {
     let prefix = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
-    super::super::structures::recover(ir, &prefix);
+    super::super::structures::recover(ir, &prefix, &|_| false);
 }
 
 /// Shares the layouts of whole pointer values whose register has a single definition

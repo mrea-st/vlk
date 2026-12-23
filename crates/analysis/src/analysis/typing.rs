@@ -1,6 +1,6 @@
 use vlk_arch::arch;
-use vlk_ir::ir::FunctionIr;
 use vlk_ir::ir::semantics::mask;
+use vlk_ir::ir::{BinOp, Expr, FunctionIr};
 use vlk_types::types::{CType, Param};
 
 pub(crate) fn apply_width_types(
@@ -959,6 +959,47 @@ enum Kept {
     Frame,
 }
 
+/// What is kept, the new bits and their width in bytes, for `(kept & keep) | value`.
+fn partial_write(value: &Expr) -> Option<(&Expr, &Expr, u8)> {
+    let Expr::Bin {
+        op: BinOp::Or,
+        lhs,
+        rhs,
+        ..
+    } = value
+    else {
+        return None;
+    };
+    let Expr::Bin {
+        op: BinOp::And,
+        lhs: kept,
+        rhs: keep,
+        ..
+    } = lhs.as_ref()
+    else {
+        return None;
+    };
+    let bytes = match keep.as_ref() {
+        Expr::Const(0xffff_ffff_ffff_ff00, _) => 1,
+        Expr::Const(0xffff_ffff_ffff_0000, _) => 2,
+        _ => return None,
+    };
+    Some((kept.as_ref(), rhs.as_ref(), bytes))
+}
+
+/// The same where a copy of the register's low half, as `mov eax, ebx` makes, holds it.
+fn copied_partial_write(value: &Expr) -> Option<(&Expr, &Expr, u8)> {
+    match value {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask >= 0xffff) => partial_write(lhs),
+        value => partial_write(value),
+    }
+}
+
 /// A function whose every return writes only the low byte or half-word of its return
 /// register (`sete al; ret`) returns that narrow value: the rest is what other code
 /// left there. Only x86 writes part of a register; elsewhere the merge is computed.
@@ -966,7 +1007,7 @@ enum Kept {
 /// takes whether callers that are not known count as reading more.
 pub(crate) fn apply_partial_return(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool) -> bool) {
     use vlk_base::target::Isa;
-    use vlk_ir::ir::{BinOp, Expr, Stmt, StmtKind};
+    use vlk_ir::ir::{Stmt, StmtKind};
     if !matches!(ir.isa, Isa::I386 | Isa::X86_64) {
         return;
     }
@@ -977,54 +1018,16 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr, read_alone: &dyn Fn(u64,
                 value: Expr::Bin { op: BinOp::Or, .. },
                 ..
             } | StmtKind::Ret {
-                value: Expr::Bin { op: BinOp::Or, .. },
+                value: Expr::Bin {
+                    op: BinOp::And | BinOp::Or | BinOp::Xor,
+                    ..
+                },
                 ..
             }
         )
     }) {
         return;
     }
-    // The register, the new bits and their width in bytes, for `(r & keep) | value`,
-    // the rest being the register's earlier value.
-    let partial = |value: &Expr| -> Option<(u16, Expr, u8)> {
-        let Expr::Bin {
-            op: BinOp::Or,
-            lhs,
-            rhs,
-            ..
-        } = value
-        else {
-            return None;
-        };
-        let Expr::Bin {
-            op: BinOp::And,
-            lhs: kept,
-            rhs: keep,
-            ..
-        } = lhs.as_ref()
-        else {
-            return None;
-        };
-        let Expr::Reg { index: kept, .. } = kept.as_ref() else {
-            return None;
-        };
-        let bytes = match keep.as_ref() {
-            Expr::Const(0xffff_ffff_ffff_ff00, _) => 1,
-            Expr::Const(0xffff_ffff_ffff_0000, _) => 2,
-            _ => return None,
-        };
-        Some((*kept, rhs.as_ref().clone(), bytes))
-    };
-    // The same where a copy of the register's low half, as `mov eax, ebx` makes, holds it.
-    let merged = |value: &Expr| match value {
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask >= 0xffff) => partial(lhs),
-        value => partial(value),
-    };
     let returned = |value: &Expr| -> Option<(u16, u64)> {
         match value {
             Expr::Reg { index, .. } => Some((*index, u64::MAX)),
@@ -1064,8 +1067,11 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr, read_alone: &dyn Fn(u64,
     let mut used = rustc_hash::FxHashSet::default();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
         for operand in stmt.operands() {
-            let new = merged(operand).map(|(_, new, _)| new);
-            vlk_ir::ir::visit::collect_reads(new.as_ref().unwrap_or(operand), &mut used);
+            let read = match copied_partial_write(operand) {
+                Some((Expr::Reg { .. }, new, _)) => new,
+                _ => operand,
+            };
+            vlk_ir::ir::visit::collect_reads(read, &mut used);
         }
     }
     let arguments = ir.convention.arguments();
@@ -1129,12 +1135,16 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr, read_alone: &dyn Fn(u64,
             }
             let computed = match definitions.get(&value) {
                 Some(Expr::Const(0..=0xff, _)) if read => false,
-                Some(definition) => match merged(definition) {
-                    Some((kept, ..)) => {
-                        pending.push((kept, read));
+                Some(definition) => match copied_partial_write(definition) {
+                    Some((Expr::Reg { index, .. }, ..)) => {
+                        pending.push((*index, read));
                         false
                     }
-                    None => true,
+                    Some((kept, ..)) if in_frame(kept) => {
+                        sure = Kept::Frame;
+                        false
+                    }
+                    _ => true,
                 },
                 None => entered,
             };
@@ -1144,6 +1154,56 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr, read_alone: &dyn Fn(u64,
             guessed |= computed;
         }
         Some((sure, guessed))
+    };
+    // The width of the new bits where `value` is made of such merges alone by bitwise
+    // operations, and one of them keeps what is sure to be no result: neither is then what
+    // the operations make of it.
+    let combined = |value: &Expr| -> Option<u8> {
+        let mut pending = vec![value];
+        let mut seen = rustc_hash::FxHashSet::default();
+        let (mut width, mut unset, mut merges) = (None, false, 0);
+        while let Some(value) = pending.pop() {
+            if let Some((kept, _, bytes)) = copied_partial_write(value) {
+                if width.is_some_and(|width| width != bytes) {
+                    return None;
+                }
+                width = Some(bytes);
+                merges += 1;
+                unset |= match kept {
+                    Expr::Reg { index, .. } if crate::ssa::Ssa::is_value(*index) => {
+                        let register = ssa.register_of(*index);
+                        ssa.entry.get(&register) == Some(index)
+                            && !ir.params.iter().any(|param| param.index == register)
+                            || left_over(*index).is_some_and(|(sure, _)| sure != Kept::Unknown)
+                    }
+                    kept => in_frame(kept),
+                };
+                continue;
+            }
+            match value {
+                Expr::Bin {
+                    op: BinOp::And,
+                    lhs,
+                    rhs,
+                    ..
+                } if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask >= 0xffff) => {
+                    pending.push(lhs)
+                }
+                Expr::Bin {
+                    op: BinOp::And | BinOp::Or | BinOp::Xor,
+                    lhs,
+                    rhs,
+                    ..
+                } => pending.extend([lhs.as_ref(), rhs.as_ref()]),
+                Expr::Reg { index, .. } => {
+                    if seen.insert(*index) {
+                        pending.push(definitions.get(index)?);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        width.filter(|_| unset && merges > 1)
     };
     let result = ir.convention.results().first().copied();
     let mut width = None;
@@ -1199,20 +1259,33 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr, read_alone: &dyn Fn(u64,
             if matches!(value, Expr::Const(constant, _) if *constant <= 0xff) {
                 continue;
             }
-            let Some((kept, _, bytes)) = merged(value) else {
-                return;
+            let Some((kept, _, bytes)) = copied_partial_write(value) else {
+                match combined(value) {
+                    Some(bytes) if width.is_none_or(|width| width == bytes) => {
+                        width = Some(bytes);
+                        continue;
+                    }
+                    _ => return,
+                }
             };
-            if !crate::ssa::Ssa::is_value(kept) || width.is_some_and(|width| width != bytes) {
+            if width.is_some_and(|width| width != bytes) {
                 return;
             }
-            let Some((sure, guessed)) = left_over(kept) else {
-                return;
+            let sure = match kept {
+                Expr::Reg { index, .. } if crate::ssa::Ssa::is_value(*index) => {
+                    let Some((sure, guessed)) = left_over(*index) else {
+                        return;
+                    };
+                    // A merge in another register may be computed as a whole.
+                    if written != Some(ssa.register_of(*index)) {
+                        computed_whole |= guessed;
+                        passed = true;
+                    }
+                    sure
+                }
+                kept if in_frame(kept) => Kept::Frame,
+                _ => return,
             };
-            // A merge in another register may be computed as a whole.
-            if written != Some(ssa.register_of(kept)) {
-                computed_whole |= guessed;
-                passed = true;
-            }
             unset = unset.max(sure);
             width = Some(bytes);
         }
@@ -1239,10 +1312,12 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr, read_alone: &dyn Fn(u64,
             ..
         }) = block.stmts.last_mut()
         {
-            if let Some((_, low, _)) = merged(value) {
-                *value = Expr::bin(BinOp::And, low, Expr::number(mask));
+            if let Some((_, low, _)) = copied_partial_write(value) {
+                *value = Expr::bin(BinOp::And, low.clone(), Expr::number(mask));
             } else if let Some((register, _)) = returned(value) {
                 *value = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(mask));
+            } else if !matches!(value, Expr::Const(..)) {
+                *value = Expr::bin(BinOp::And, value.clone(), Expr::number(mask));
             }
         }
     }

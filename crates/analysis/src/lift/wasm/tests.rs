@@ -38,6 +38,11 @@ struct Function {
 /// A module of the functions, each exported as `f` and its number, with one
 /// page of memory and the stack pointer.
 fn module(functions: &[Function]) -> Vec<u8> {
+    module_with(functions, &[0], &[0])
+}
+
+/// As `module`, with the contents of a table section and of an element section.
+fn module_with(functions: &[Function], tables: &[u8], elements: &[u8]) -> Vec<u8> {
     let mut types = Vec::new();
     let mut indexes = Vec::new();
     let mut exports = Vec::new();
@@ -62,11 +67,13 @@ fn module(functions: &[Function]) -> Vec<u8> {
     let globals = vec![1, I32, 1, 0x41, 0x80, 0x80, 4, 0x0b];
     let mut out = b"\0asm\x01\0\0\0".to_vec();
     for (id, content) in [
-        (1, &types),
+        (1, &types[..]),
         (3, &indexes),
-        (5, &vec![1, 0, 1]),
+        (4, tables),
+        (5, &[1, 0, 1]),
         (6, &globals),
         (7, &exports),
+        (9, elements),
         (10, &bodies),
     ] {
         out.push(id);
@@ -76,10 +83,14 @@ fn module(functions: &[Function]) -> Vec<u8> {
 }
 
 fn loaded(name: &str, functions: &[Function]) -> vlk_program::program::Program {
+    loaded_bytes(name, &module(functions))
+}
+
+fn loaded_bytes(name: &str, bytes: &[u8]) -> vlk_program::program::Program {
     let directory = std::env::temp_dir().join(format!("vlk-wasm-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("a scratch directory");
     let path = directory.join("module.wasm");
-    std::fs::write(&path, module(functions)).expect("the module is written");
+    std::fs::write(&path, bytes).expect("the module is written");
     let program = vlk_program::program::Program::new(
         crate::lift::load(&path).unwrap_or_else(|error| panic!("{error}")),
     );
@@ -89,8 +100,11 @@ fn loaded(name: &str, functions: &[Function]) -> vlk_program::program::Program {
 
 /// Loads the module and lifts each function, by its number.
 fn lifted(name: &str, functions: &[Function]) -> Vec<FunctionIr> {
-    let program = loaded(name, functions);
-    (0..functions.len())
+    lifted_of(&loaded(name, functions), functions.len())
+}
+
+fn lifted_of(program: &vlk_program::program::Program, count: usize) -> Vec<FunctionIr> {
+    (0..count)
         .map(|index| {
             let name = format!("f{index}");
             let function = program
@@ -101,7 +115,7 @@ fn lifted(name: &str, functions: &[Function]) -> Vec<FunctionIr> {
                 .expect("an exported function");
             let mut ir = FunctionIr::single_block(program.image().isa, Vec::new());
             ir.blocks = crate::lift::lift(
-                &program,
+                program,
                 function.addr,
                 function.size.expect("a body of known size"),
                 &FxHashSet::default(),
@@ -992,4 +1006,56 @@ fn the_size_of_the_memory_is_asked_of_the_machine() {
         })
         .collect();
     assert_eq!(grows, [true, false]);
+}
+
+#[test]
+fn a_call_through_a_constant_index_names_the_function_the_table_keeps() {
+    let function = |results: &[u8], code: &[u8]| Function {
+        params: Vec::new(),
+        results: results.to_vec(),
+        code: code.to_vec(),
+    };
+    // The second function calls index 1 of the table as its own type; the third, of
+    // another type, does what each case has it do.
+    let named = |name: &str, called: &[u8], third: &[u8]| {
+        let functions = [
+            function(&[I32], &[0x41, 7]),
+            function(&[I32], called),
+            function(&[], third),
+        ];
+        // One table of four with functions 0 and 2 from index 1.
+        let table = [1, 0x70, 0, 4];
+        let elements = [1, 0, 0x41, 1, 0x0b, 2, 0, 2];
+        let program = loaded_bytes(name, &module_with(&functions, &table, &elements));
+        let first = program
+            .image()
+            .wasm
+            .as_ref()
+            .and_then(|module| module.functions.first())
+            .map(|(_, address)| *address);
+        lifted_of(&program, 3)[1]
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::Call(call) => Some(call.target.is_some() && call.target == first),
+                _ => None,
+            })
+    };
+    let through = |index: u8| [0x41, index, 0x11, 1, 0];
+    assert_eq!(named("element", &through(1), &[]), Some(true));
+    // The entry of another type and one that is not there.
+    assert_eq!(named("element-type", &through(2), &[]), Some(false));
+    assert_eq!(named("element-none", &through(3), &[]), Some(false));
+    // An index the code does not fix: the byte at 0.
+    let loaded = [0x41, 0, 0x2d, 0, 0, 0x11, 1, 0];
+    assert_eq!(named("element-loaded", &loaded, &[]), Some(false));
+    for (name, changes, found) in [
+        ("set", &[0x41, 1, 0xd2, 0, 0x26, 0][..], false),
+        ("fill", &[0x41, 1, 0xd0, 0x70, 0x41, 1, 0xfc, 17, 0], false),
+        ("grow", &[0xd0, 0x70, 0x41, 1, 0xfc, 15, 0, 0x1a], true),
+    ] {
+        let found_name = named(&format!("element-{name}"), &through(1), changes);
+        assert_eq!(found_name, Some(found), "{name}");
+    }
 }

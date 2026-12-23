@@ -14,7 +14,7 @@ pub use facts::{
 };
 pub use lifts::{Body, Lifts};
 pub use memo::Memo;
-pub use summary::{ParameterKinds, Returned, Summary};
+pub use summary::{ParameterKinds, Returned, Summary, WideValues};
 
 /// An image and what is derived from it. The derived facts hold for the image as it is,
 /// so changing it drops them all.

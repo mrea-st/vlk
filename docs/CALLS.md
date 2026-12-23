@@ -87,13 +87,13 @@ test of an extended value's low bits, or of their sign extension, as a test of t
 
 ## Parameter recovery
 
-On x86 and ARM32, parameters of calls to internal functions are recovered from the registers
-the callee may change; a register the callee preserves can still hold an argument read after
-the call. When the analysis that tells paths apart at a join runs out of its state budget, vlk
+Parameters are recovered from what the code reads before it writes it, and a call to an
+internal function writes the registers its callee may change; one the callee preserves can
+still hold an argument read after the call. When the analysis that tells paths apart at a join runs out of its state budget, vlk
 keeps the conservative estimate.
 
-For AArch64 and Go, every call counts as writing all registers the convention lets it change,
-so save and restore code does not add parameters. Go lists, for tracebacks, the registers that
+For Go, every call counts as writing all registers the convention lets it change, as its
+compiler assumes. Go lists, for tracebacks, the registers that
 pass each function's arguments; where that list is complete, a later register is neither a
 parameter nor a call argument.
 

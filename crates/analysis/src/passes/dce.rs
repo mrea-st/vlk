@@ -1,6 +1,7 @@
+use rustc_hash::FxHashSet;
 use vlk_ir::ir::cfg::{Cfg, Place, unneeded};
 use vlk_ir::ir::visit::{faults, reads_memory};
-use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 use crate::passes::frame::MayBeVolatile;
 
@@ -13,12 +14,53 @@ pub fn dce(ir: &mut FunctionIr) {
 fn dce_unchecked(ir: &mut FunctionIr) {
     drop_self_copies_unchecked(ir);
     let volatile = MayBeVolatile::of(ir);
+    let popped = pops(ir);
     // A read that may be volatile stays; dead arithmetic, even a division, is removed.
     let dropped = unneeded(ir, &Cfg::of(ir), |stmt| match &stmt.kind {
-        StmtKind::Assign { value, .. } => !volatile.reads(value),
+        StmtKind::Assign { value, .. } => {
+            !volatile.reads(value) || stmt.at.is_some_and(|at| popped.contains(&at))
+        }
         _ => reads_state(stmt),
     });
     remove(ir, |place| dropped.contains(&place));
+}
+
+/// The instructions that read the word at the stack pointer and move the pointer past it. One
+/// whose word nothing uses only gives back the room of a local, volatile or not.
+fn pops(ir: &FunctionIr) -> FxHashSet<u64> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let is_sp = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if *index == sp);
+    ir.blocks
+        .iter()
+        .flat_map(|block| block.stmts.windows(2))
+        .filter_map(|pair| {
+            let [read, moved] = pair else { return None };
+            let (
+                StmtKind::Assign {
+                    value: Expr::Load { addr, width, .. },
+                    ..
+                },
+                StmtKind::Assign {
+                    dest,
+                    value:
+                        Expr::Bin {
+                            op: BinOp::Add,
+                            lhs,
+                            rhs,
+                            ..
+                        },
+                    ..
+                },
+            ) = (&read.kind, &moved.kind)
+            else {
+                return None;
+            };
+            let past = matches!(**rhs, Expr::Const(by, _) if by == u64::from(*width));
+            (read.at == moved.at && is_sp(addr) && dest.index == sp && is_sp(lhs) && past)
+                .then_some(read.at)
+                .flatten()
+        })
+        .collect()
 }
 
 /// Drops each branch whose two ways come to the same place with nothing on them.

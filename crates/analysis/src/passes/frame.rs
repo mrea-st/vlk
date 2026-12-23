@@ -32,7 +32,7 @@ impl MayBeVolatile {
             || children(expr).into_iter().any(|child| self.reads(child))
     }
 
-    /// Whether one of the `width` bytes at `addr` may be volatile.
+    /// Whether an access to the `width` bytes at `addr` may be volatile.
     pub fn holds(&self, addr: &Expr, width: u8) -> bool {
         if self.slots.is_empty() {
             return !uses_stack(addr, self.sp);
@@ -40,7 +40,7 @@ impl MayBeVolatile {
         let addr = vlk_ir::ir::visit::low_word(addr);
         !self.settled
             || super::frame_slots::frame_slot(addr, 0, self.sp)
-                .is_none_or(|offset| self.slots.hold(Address::stack(offset), width))
+                .is_none_or(|offset| self.slots.accessed(Address::stack(offset), width))
     }
 }
 

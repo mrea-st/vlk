@@ -468,7 +468,7 @@ fn calls_absent(image: &Image, stmt: &Stmt) -> bool {
 }
 
 /// Calls, by their block and position, with the registers they hand on.
-pub(super) type Handed = Vec<((usize, usize), Vec<u16>)>;
+pub(crate) type Handed = Vec<((usize, usize), Vec<u16>)>;
 
 /// The calls in `blocks` that show no argument themselves and hand on what the function
 /// was given, each with the argument registers that still hold it: those of code the
@@ -525,7 +525,7 @@ pub(super) fn handed_unseen(
 
 /// Lists the parameters each call in `blocks` that may pass more still has in the next
 /// argument registers, and those of the calls `unseen`.
-pub(super) fn hand_on(program: &Program, unseen: Handed, blocks: &mut [Block]) {
+pub(crate) fn hand_on(program: &Program, unseen: Handed, blocks: &mut [Block]) {
     let image = program.image();
     for ((block, position), handed) in unseen {
         if let StmtKind::Call(Call { args, .. }) = &mut blocks[block].stmts[position].kind {
@@ -588,7 +588,7 @@ fn may_pass_more<'a>(program: &'a Program, stmt: &Stmt) -> Option<&'a Undecided>
 
 /// `summary`, that of the import at `addr`, with what the calls of it show
 /// where nothing declares it.
-pub(super) fn shown(program: &Program, addr: u64, summary: Summary) -> Summary {
+pub(crate) fn shown(program: &Program, addr: u64, summary: Summary) -> Summary {
     if summary.arguments.is_some() {
         return summary;
     }
@@ -914,8 +914,8 @@ fn lifted(program: &Program, addr: u64) -> Option<Vec<Block>> {
     };
     let size = super::size_of(image, image.functions.get(&addr)?);
     let targets = FxHashSet::default();
-    // On ARM the calls of imports get their registers from what this finds.
-    let mut blocks = if image.isa == vlk_base::target::Isa::Arm32 {
+    // Which registers make a pair, and on ARM hold a float, is inferred from what this finds.
+    let mut blocks = if vlk_arch::arch::register_pairs(image.isa) {
         crate::lift::lift_unpaired(program, addr, size, &targets, &noreturn).ok()?
     } else {
         crate::lift::lift_shared(program, addr, size, &noreturn)

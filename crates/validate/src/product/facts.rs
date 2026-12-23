@@ -153,6 +153,10 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::FloatMulAdd(_)
                 | Operation::FloatScale(_)
                 | Operation::FloatExtreme { .. }
+                | Operation::FloatChoice { .. }
+                | Operation::FloatExponent(_)
+                | Operation::FloatSignificand { .. }
+                | Operation::FloatFixup(_)
                 | Operation::ReciprocalStep { .. }
                 | Operation::FloatEqual(_)
                 | Operation::FloatLess(_)

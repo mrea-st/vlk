@@ -190,6 +190,9 @@ impl Forward for Follow<'_> {
             .as_ref()
             .expect("a block that is entered has a frame");
         known.step(at, call, state, self.convention, self.volatile);
+        for register in call.lost_unwinding() {
+            known.registers.remove(register);
+        }
     }
 }
 

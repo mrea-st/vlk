@@ -505,10 +505,12 @@ fn drop_stored(inputs: &mut RegisterInputs, blocks: &[Block], stored: Registers)
     inputs.remove(dropped);
 }
 
-/// Takes from `inputs` the registers that are `unset` as the function is called. A
-/// compiler stores what a register happens to hold where the source leaves a value
+/// Takes from `inputs` the registers whose value on entry the body only stores and nobody
+/// set. A compiler stores what a register happens to hold where the source leaves a value
 /// unset: such a register follows one that nothing reads, or is a vector register
-/// stored with its upper half, which is not the caller's to set for a float.
+/// stored with its upper half, which is not the caller's to set for a float. The calls
+/// have to show it `unset`, unless each instruction that stores it stores registers in a
+/// row and the one before it is no argument either.
 fn drop_unset(
     inputs: &mut RegisterInputs,
     blocks: &[Block],
@@ -516,10 +518,11 @@ fn drop_unset(
     float_arguments: &[u16],
     unset: &dyn Fn(u16) -> bool,
 ) {
-    let follows_unread = |register: u16| {
-        arguments
+    let unread_before = |registers: &[u16], register: u16| {
+        registers
             .windows(2)
-            .any(|pair| pair[1] == register && !inputs.inputs.contains(&pair[0]))
+            .find(|pair| pair[1] == register && !inputs.inputs.contains(&pair[0]))
+            .map(|pair| pair[0])
     };
     let dropped: Vec<u16> = inputs
         .inputs
@@ -529,11 +532,19 @@ fn drop_unset(
             let Some(stores) = stored_at(blocks, &inputs.read_at[register], *register) else {
                 return false;
             };
-            let whole = float_arguments.contains(register)
-                && stores.iter().all(|(block, position)| {
-                    stored_whole(&blocks[*block].stmts, *position, &[*register])
-                });
-            (whole || follows_unread(*register)) && unset(*register)
+            let whole = |registers: &[u16]| {
+                stores.iter().all(|(block, position)| {
+                    stored_whole(&blocks[*block].stmts, *position, registers)
+                })
+            };
+            if let Some(before) = unread_before(float_arguments, *register)
+                && whole(&[before, *register])
+            {
+                return true;
+            }
+            (float_arguments.contains(register) && whole(&[*register])
+                || unread_before(arguments, *register).is_some())
+                && unset(*register)
         })
         .collect();
     inputs.remove(dropped);
@@ -712,19 +723,12 @@ fn recover_in(
     drop_stored(&mut recovered, blocks, stored);
     drop_unset(&mut recovered, blocks, arguments, float_arguments, unset);
     let RegisterInputs {
-        mut inputs,
+        inputs,
         read_at,
-        mut incoming,
+        incoming,
         wide_inputs,
         known_inputs,
     } = recovered;
-    if isa == Isa::AArch64
-        && let Some(register) = stored_unset(blocks, float_arguments, &read_at)
-    {
-        inputs.remove(&register);
-        incoming.remove(register);
-    }
-
     // Arguments are passed in order, so every register before the last one
     // the body reads is a parameter too, even one only passed on.
     let count = arguments
@@ -952,33 +956,6 @@ fn recover_in(
             .is_some_and(|register| inputs.contains(&register)),
         aggregate,
     }
-}
-
-/// The only floating-point argument register the body reads as the caller left it, by
-/// `read_at`, where it does so just to store all of it, in one instruction with the
-/// register before it. Such an instruction stores registers that follow each other, and
-/// compilers leave one unset whose bytes they have no value for; an argument there
-/// would leave the ones before it unread, and its upper half is not the caller's to
-/// set. A call that names no arguments does not tell that it passes the register on.
-fn stored_unset(
-    blocks: &[Block],
-    float_arguments: &[u16],
-    read_at: &FxHashMap<u16, Vec<(usize, usize)>>,
-) -> Option<u16> {
-    let mut read = float_arguments
-        .iter()
-        .filter(|register| read_at.contains_key(register));
-    let (Some(&register), None) = (read.next(), read.next()) else {
-        return None;
-    };
-    let before = float_arguments
-        .iter()
-        .take_while(|argument| **argument != register)
-        .last()?;
-    stored_at(blocks, &read_at[&register], register)?
-        .into_iter()
-        .all(|(block, position)| stored_whole(&blocks[block].stmts, position, &[*before, register]))
-        .then_some(register)
 }
 
 fn parameter_types(
@@ -1468,15 +1445,18 @@ fn register_inputs(
                 };
                 written = before;
             }
+            // What is left in a result register after a call may be there for no caller.
+            let left_by_call =
+                matches!(&stmt.kind, StmtKind::Ret { .. }) && written.contains(CALLED);
             // Results can pass incoming values through without an explicit read.
-            if known_inputs && matches!(&stmt.kind, StmtKind::Ret { .. }) {
+            if known_inputs && matches!(&stmt.kind, StmtKind::Ret { .. }) && !left_by_call {
                 for register in convention.results() {
                     if !written.contains(*register) {
                         incoming.insert(*register);
                     }
                 }
             }
-            if known_inputs && needed[index][position] {
+            if known_inputs && needed[index][position] && !left_by_call {
                 for register in &registers[index][position].1 {
                     if !written.contains(*register) {
                         incoming.insert(*register);
@@ -1598,7 +1578,7 @@ fn register_inputs(
                 _ => {}
             }
             for register in used.drain() {
-                if !written.contains(register) {
+                if !written.contains(register) && !left_by_call {
                     inputs.insert(register);
                     read_at.entry(register).or_default().push((index, position));
                     // A write of the low bits keeps the rest without reading it.
@@ -1649,16 +1629,22 @@ pub(super) fn results_take_first_arguments(convention: Convention) -> bool {
     )
 }
 
+/// Stands among the registers written for a call before: no convention whose results come
+/// back in the registers of arguments has a register of this number.
+const CALLED: u16 = Registers::LIMIT - 1;
+
 fn call_writes(stmt: &Stmt, go: bool) -> Registers {
-    // Internal calls can preserve argument registers the ABI permits them
-    // to change. Their summaries determine which entry values survive.
+    // A compiler that knows the callee leaves arguments in the registers it keeps, also
+    // those the convention lets it change. Go's does not.
     let mut written = Registers::default();
     let StmtKind::Call(Call { convention, .. }) = &stmt.kind else {
         return written;
     };
     vlk_ir::ir::visit::for_each_write(stmt, |register| written.insert(register));
-    if go || results_take_first_arguments(*convention) {
-        // Save/restore reads can otherwise introduce extra arguments.
+    if results_take_first_arguments(*convention) {
+        written.insert(CALLED);
+    }
+    if go {
         let mut clobbered: Registers = convention.clobbered().iter().copied().collect();
         for output in stmt.call_outputs() {
             clobbered.remove(output.register);

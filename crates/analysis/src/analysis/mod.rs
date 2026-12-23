@@ -52,6 +52,7 @@ pub mod typing;
 pub mod value_width;
 pub mod variables;
 pub mod variadic;
+pub(crate) mod wide_values;
 pub mod widths;
 pub(crate) mod x87_result;
 

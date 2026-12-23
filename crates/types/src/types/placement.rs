@@ -44,6 +44,7 @@ enum LeafKind {
     Integer,
     Float(Precision),
     LongDouble,
+    Vector,
 }
 
 /// What the rules ask of a value's type.
@@ -194,6 +195,7 @@ impl Shape {
                 LeafKind::Float(*precision)
             }
             LayoutKind::LongDouble if matches!(layout.size, 12 | 16) => LeafKind::LongDouble,
+            LayoutKind::Vector if layout.size == 16 => LeafKind::Vector,
             LayoutKind::Pointer if matches!(layout.size, 4 | 8) => LeafKind::Integer,
             LayoutKind::Boolean if layout.size == 1 => LeafKind::Integer,
             LayoutKind::Integer if matches!(layout.size, 1 | 2 | 4 | 8 | 16) => LeafKind::Integer,
@@ -641,7 +643,7 @@ impl Abi {
             Convention::SysV => self.system_v_result(shape)?,
             Convention::Win64 => match scalar {
                 Some(LeafKind::Float(_)) => Some(direct(self.float_piece(18, 0, 0, shape.size))),
-                Some(LeafKind::Integer) if shape.size == 16 => {
+                Some(LeafKind::Integer | LeafKind::Vector) if shape.size == 16 => {
                     Some(Passing::Direct(self.vector(18, 0)))
                 }
                 _ if matches!(shape.size, 1 | 2 | 4 | 8) => general(1),
@@ -1314,6 +1316,10 @@ impl Abi {
         {
             return self.by_reference(cursor);
         }
+        // The first three vectors have registers, which are not followed.
+        if shape.scalar() == Some(LeafKind::Vector) {
+            return Err(AbiIssue::UnsupportedType);
+        }
         let registers = self.convention.arguments();
         let integer = if shape.composite {
             shape.lone_float().is_none()
@@ -1349,6 +1355,7 @@ impl Abi {
         match shape.scalar() {
             Some(LeafKind::Float(precision)) => return Some(float(precision)),
             Some(LeafKind::LongDouble) => return Some(Passing::Direct(x87(RegisterClass::X87))),
+            Some(LeafKind::Vector) => return Some(Passing::Direct(self.vector(18, 0))),
             Some(LeafKind::Integer) if shape.size > 8 => return None,
             Some(LeafKind::Integer) => {}
             // System V returns every composite in memory. Windows and Apple
@@ -1500,6 +1507,8 @@ fn x87(class: RegisterClass) -> Vec<AbiPiece> {
 enum Eightbyte {
     Integer,
     Sse,
+    /// The upper half of the vector whose lower half precedes it.
+    SseUp,
     X87,
 }
 
@@ -1515,8 +1524,14 @@ fn eightbytes(shape: &Shape) -> Option<[Option<Eightbyte>; 2]> {
             LeafKind::Integer => Eightbyte::Integer,
             LeafKind::Float(_) => Eightbyte::Sse,
             LeafKind::LongDouble => Eightbyte::X87,
+            LeafKind::Vector => Eightbyte::Sse,
         };
         for (at, merged) in (0u64..).zip(&mut classes) {
+            let class = if at == 1 && leaf.kind == LeafKind::Vector {
+                Eightbyte::SseUp
+            } else {
+                class
+            };
             if leaf.offset < (at + 1) * 64 && leaf.offset + leaf.bits > at * 64 {
                 *merged = Some(match *merged {
                     None => class,
@@ -1524,10 +1539,16 @@ fn eightbytes(shape: &Shape) -> Option<[Option<Eightbyte>; 2]> {
                     Some(before) if [before, class].contains(&Eightbyte::Integer) => {
                         Eightbyte::Integer
                     }
+                    Some(Eightbyte::Sse | Eightbyte::SseUp) if class != Eightbyte::X87 => {
+                        Eightbyte::Sse
+                    }
                     Some(_) => return None,
                 });
             }
         }
+    }
+    if classes[1] == Some(Eightbyte::SseUp) && classes[0] != Some(Eightbyte::Sse) {
+        classes[1] = Some(Eightbyte::Sse);
     }
     // The second half of a `long double` alone has no place.
     let x87 = |class: Option<Eightbyte>| class == Some(Eightbyte::X87);
@@ -1539,21 +1560,20 @@ fn classed(
     classes: &[Option<Eightbyte>; 2],
     mut next: impl FnMut(RegisterClass) -> u16,
 ) -> Vec<AbiPiece> {
+    let mut upper = None;
     (0u64..)
         .step_by(8)
         .zip(classes)
         .filter_map(|(from, class)| {
             let class = match (*class)? {
                 Eightbyte::Integer => RegisterClass::Integer,
-                Eightbyte::Sse | Eightbyte::X87 => RegisterClass::Simd,
+                Eightbyte::Sse | Eightbyte::SseUp | Eightbyte::X87 => RegisterClass::Simd,
             };
-            Some(register(
-                next(class),
-                0,
-                from,
-                (shape.size - from).min(8),
-                class,
-            ))
+            let index = upper
+                .filter(|_| classes[1] == Some(Eightbyte::SseUp))
+                .unwrap_or_else(|| next(class));
+            upper = Some(index + 1);
+            Some(register(index, 0, from, (shape.size - from).min(8), class))
         })
         .collect()
 }

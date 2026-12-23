@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use vlk_arch::arch::x86::X87_RESULT;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt, StmtKind, Table, Via};
-use vlk_loader::loader::Image;
+use vlk_loader::loader::{Image, pe::Guard};
 use vlk_program::program::{Arguments, Source, Summary};
 use vlk_types::types::abi::{LayoutKind, TypeLayout};
 use vlk_types::types::{
@@ -265,6 +265,52 @@ impl Calls {
         }
     }
 
+    /// Makes a call or jump to a guard routine that goes on at the target in `rax` one to
+    /// that target, and removes the call of one that only checks the target of the call
+    /// after it, which changes no register. Returns whether it removed the statement.
+    fn pass_guard(&self, image: &Image, stmts: &mut Vec<Stmt>, index: usize) -> bool {
+        if image.guards.is_empty() {
+            return false;
+        }
+        let origin = stmts[index].at;
+        let (routine, pointer) = match &stmts[index].kind {
+            StmtKind::Call(Call {
+                target: Some(target),
+                ..
+            })
+            | StmtKind::Br { target } => (Some(*target), false),
+            StmtKind::Call(Call {
+                through: Some(through),
+                ..
+            })
+            | StmtKind::BrIndirect { target: through } => {
+                let routine = value(&self.known, through, image, &self.rules);
+                (routine.map(|(address, _)| address), true)
+            }
+            _ => return false,
+        };
+        let target = Expr::reg(vlk_arch::arch::RETURN, 64);
+        let made = match (routine.and_then(|at| image.guard(at)), &stmts[index].kind) {
+            // An empty function may share the routine's code, so that only a call through
+            // the pointer is known to be a check.
+            (Some(Guard::Check), StmtKind::Call(_)) if pointer => {
+                stmts.remove(index);
+                return true;
+            }
+            (Some(Guard::Dispatch), StmtKind::Call(Call { kind, .. })) => {
+                let convention = crate::lift::language_convention(image, self.start);
+                super::call_through_as(*kind, image, target, convention)
+            }
+            (Some(Guard::Dispatch), _) => Stmt {
+                at: None,
+                kind: StmtKind::BrIndirect { target },
+            },
+            _ => return false,
+        };
+        stmts[index] = made.with_origin(origin);
+        false
+    }
+
     /// Completes the call at `index`. Returns the index of the statement
     /// after what the call became, or nothing where the call ends the
     /// block: its function does not return.
@@ -338,6 +384,7 @@ impl Calls {
                 table: Table::Register,
                 slot: 0,
                 candidates: Vec::new(),
+                class: None,
             }));
         }
         apply(&mut self.known, &call, image, &self.rules);
@@ -406,6 +453,9 @@ impl Calls {
         while index < stmts.len() {
             if self.rules.folds {
                 self.fold(image, stmts, index);
+            }
+            if self.pass_guard(image, stmts, index) {
+                continue;
             }
             // The words it reads on the stack are parameters of a function
             // that does not store them.
@@ -1662,7 +1712,11 @@ pub(crate) fn pointer_target(image: &Image, through: &Expr) -> Option<u64> {
     let Some(section) = image.section_at(slot) else {
         return None;
     };
-    if section.executable || !section.read_only || image.imports.contains_key(&slot) {
+    if section.executable
+        || !section.read_only
+        || image.imports.contains_key(&slot)
+        || image.guard_at(slot).is_some()
+    {
         return None;
     }
     let word = vlk_arch::arch::pointer_bytes(image.isa);

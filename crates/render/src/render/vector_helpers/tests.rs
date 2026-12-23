@@ -1,6 +1,6 @@
 use super::{called, definition};
 use crate::render::helpers::Helpers;
-use vlk_ir::ir::{Estimated, LaneOp, Operation, semantics};
+use vlk_ir::ir::{ChosenSign, Estimated, LaneOp, Operation, SignificandInterval, semantics};
 
 #[test]
 fn a_checksum_step_is_defined_where_it_is_called() {
@@ -195,6 +195,108 @@ fn reciprocal_steps_compute_what_the_interpreter_does() {
         }
     }
     run_floats("reciprocal-steps", &helpers, &checks);
+}
+
+#[test]
+fn choices_by_class_compute_what_the_interpreter_does() {
+    use vlk_types::types::Precision::{Double, Single};
+    let helpers = Helpers::default();
+    let mut checks = String::new();
+    let single = |value: f32| u64::from(value.to_bits());
+    let singles = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        1.75,
+        -3.0,
+        6.5,
+        1e-40,
+        f32::MAX,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ]
+    .map(single);
+    let doubles = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        1.75,
+        -3.0,
+        6.5,
+        1e-310,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ]
+    .map(f64::to_bits);
+    for (precision, values, nans) in [
+        (Single, singles, [0x7fc0_0001, 0xffa0_0001]),
+        (
+            Double,
+            doubles,
+            [0x7ff8_0000_0000_0001, 0xfff4_0000_0000_0001],
+        ),
+    ] {
+        let values: Vec<u64> = values.into_iter().chain(nans).collect();
+        for sign in [
+            ChosenSign::First,
+            ChosenSign::Chosen,
+            ChosenSign::Positive,
+            ChosenSign::Negative,
+        ] {
+            for (larger, absolute) in [(false, false), (false, true), (true, false), (true, true)] {
+                let op = Operation::FloatChoice {
+                    precision,
+                    larger,
+                    absolute,
+                    sign,
+                };
+                for &a in &values {
+                    for &b in &values {
+                        checks.push_str(&float_check(op, &[a, b], &helpers));
+                    }
+                }
+            }
+        }
+        for interval in [
+            SignificandInterval::OneToTwo,
+            SignificandInterval::HalfToTwo,
+            SignificandInterval::HalfToOne,
+            SignificandInterval::ThreeQuartersToThreeHalves,
+        ] {
+            for (positive, refused) in [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let op = Operation::FloatSignificand {
+                    precision,
+                    interval,
+                    positive,
+                    refused,
+                };
+                for &value in &values {
+                    checks.push_str(&float_check(op, &[value], &helpers));
+                }
+            }
+        }
+        let op = Operation::FloatFixup(precision);
+        let name = called(op, &helpers);
+        for value in values {
+            for response in 0..16 {
+                let table = response * 0x1111_1111;
+                let expected = semantics::apply(op, &[7, value, table]);
+                checks.push_str(&format!(
+                    "    if ({name}(7, {value:#x}u, {table:#x}u) != {expected:#x}u) return puts(\"{name} {value:#x} {response}\"), 1;\n"
+                ));
+            }
+            // Which place of the table the class selects.
+            let expected = semantics::apply(op, &[7, value, 0xfedc_ba98]);
+            checks.push_str(&format!(
+                "    if ({name}(7, {value:#x}u, 0xfedcba98u) != {expected:#x}u) return puts(\"{name} {value:#x}\"), 1;\n"
+            ));
+        }
+    }
+    run_floats("choices-by-class", &helpers, &checks);
 }
 
 #[test]

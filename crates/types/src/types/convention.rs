@@ -753,6 +753,16 @@ impl Convention {
         }
     }
 
+    /// The register Go's register convention keeps the running goroutine in.
+    #[must_use]
+    pub fn goroutine(self) -> Option<u16> {
+        match self {
+            Self::GoAmd64 => Some(14),
+            Self::GoArm64 => Some(28),
+            _ => None,
+        }
+    }
+
     /// The registers the convention keeps that Swift passes its context, error and self in.
     #[must_use]
     pub fn context_registers(self) -> &'static [u16] {
@@ -769,6 +779,17 @@ impl Convention {
     #[must_use]
     pub fn indirect_result(self) -> Option<u16> {
         matches!(self, Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64).then_some(8)
+    }
+
+    /// The bits a call reads of a register it does not name: `SysV` passes the vector
+    /// count in al alone.
+    #[must_use]
+    pub fn unnamed_bits(self, register: u16) -> u64 {
+        if matches!(self, Self::SysV) && self.call_extra().contains(&register) {
+            0xff
+        } else {
+            u64::MAX
+        }
     }
 
     /// Registers a call may read besides its arguments: `AArch64`'s indirect

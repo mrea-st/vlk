@@ -52,7 +52,11 @@ pub(super) fn lift_move(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     {
         let half = match from {
             Operand::ImmediateDouble(value) => {
-                let pattern = pattern(value, precision(dest.bits.into())?);
+                let pattern = if dest.bits == 16 {
+                    half_immediate(value)?
+                } else {
+                    pattern(value, precision(dest.bits.into())?)
+                };
                 Expr::number(replicated(pattern, dest.bits))
             }
             Operand::ImmShift(..) | Operand::ImmShiftMSL(..) => {

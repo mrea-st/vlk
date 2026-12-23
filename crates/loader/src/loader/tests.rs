@@ -268,3 +268,28 @@ fn an_address_held_as_a_distance_from_the_table_is_known() {
     });
     assert_eq!(image.relocated.addresses, [(text + 2, data + 6)].into());
 }
+
+#[test]
+fn the_load_configuration_of_a_pe_image_gives_functions_and_names_the_cookie() {
+    use crate::loader::{NameSource, pe};
+    for wide in [false, true] {
+        let name = format!("vlk-load-config-{wide}-{}.dll", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, pe::tests::configured(wide)).expect("scratch image");
+        let image = crate::loader::load_file(&path);
+        std::fs::remove_file(&path).expect("remove scratch image");
+        let image = image.expect("parsed PE image");
+        for start in [0x740, 0x760] {
+            let sources = &image.functions[&start].sources;
+            assert!(sources.contains(&NameSource::LoadConfiguration));
+        }
+        assert_eq!(image.data_symbols[&0x700], "__security_cookie");
+        let guard = |slot| {
+            image
+                .guard_at(slot)
+                .and_then(|routine| image.guard(routine))
+        };
+        assert_eq!(guard(0x6f0), wide.then_some(pe::Guard::Check));
+        assert_eq!(guard(0x6f8), wide.then_some(pe::Guard::Dispatch));
+    }
+}

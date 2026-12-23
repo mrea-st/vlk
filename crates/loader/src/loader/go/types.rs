@@ -27,6 +27,8 @@ pub struct Types {
 pub struct Layout {
     pub definition: Definition,
     pub members: Vec<Member>,
+    /// The definitions of the structures it holds by value, at any depth.
+    pub held: Vec<Definition>,
 }
 
 struct Reader<'a> {
@@ -383,7 +385,25 @@ impl Reader<'_> {
         Some((ty, size, align))
     }
 
+    /// The type of the elements of an array of integers, floats or pointers, and how
+    /// many it has.
+    fn array(&self, addr: u64) -> Option<(CType, u64)> {
+        let (size, _, 17) = self.header(addr)? else {
+            return None;
+        };
+        let (element, width, _) = self.scalar(self.word(addr + 48)?)?;
+        let count = self.word(addr + 64)?;
+        (count > 0 && width <= 8 && count.checked_mul(width) == Some(size))
+            .then_some((element, count))
+    }
+
     fn structure(&self, addr: u64) -> Option<Layout> {
+        self.nested(addr, 0, &mut 4096)
+    }
+
+    /// As `structure`, for one held `depth` structures deep; reads no more than `left`
+    /// fields.
+    fn nested(&self, addr: u64, depth: u8, left: &mut u64) -> Option<Layout> {
         let Some((size, align, 25)) = self.header(addr) else {
             return None;
         };
@@ -399,13 +419,15 @@ impl Reader<'_> {
         let fields = u64::from_le_bytes(header[56..64].try_into().expect("eight bytes"));
         let count = u64::from_le_bytes(header[64..72].try_into().expect("eight bytes"));
         let capacity = u64::from_le_bytes(header[72..80].try_into().expect("eight bytes"));
-        if count == 0 || count > 4096 || count > capacity {
+        if count == 0 || count > capacity {
             return None;
         }
+        *left = left.checked_sub(count)?;
         let mut declarations = Vec::new();
         let mut members = Vec::new();
         let mut names = BTreeSet::new();
         let mut contains = BTreeSet::new();
+        let mut held: Vec<Definition> = Vec::new();
         let mut end = 0;
         let mut max_align = 1;
         for index in 0..count {
@@ -414,14 +436,6 @@ impl Reader<'_> {
             let word = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
             let field_name = self.name(word(0))?;
             let field_name = vlk_types::types::sanitize(&field_name);
-            if field_name.is_empty()
-                || field_name.starts_with(|c: char| c.is_ascii_digit())
-                || field_name.starts_with("go_padding_")
-                || vlk_types::types::reserved_identifier(&field_name)
-                || !names.insert(field_name.clone())
-            {
-                return None;
-            }
             let (width, field_align, _) = self.header(word(8))?;
             let offset = word(16);
             let next = offset.checked_add(width)?;
@@ -429,21 +443,56 @@ impl Reader<'_> {
                 return None;
             }
             max_align = max_align.max(field_align);
-            // A field without a model leaves a gap of its bytes.
-            let Some((ty, ..)) = self.scalar(word(8)) else {
+            // A field without a model, or with a name C cannot give it, leaves a gap of
+            // its bytes.
+            let scalar = self.scalar(word(8)).map(|(ty, ..)| (ty, None));
+            let array = || self.array(word(8)).map(|(ty, count)| (ty, Some(count)));
+            let inner = (depth < 8)
+                .then(|| self.nested(word(8), depth + 1, left))
+                .flatten()
+                .filter(|inner| !inner.members.is_empty());
+            let structure = || {
+                let inner = inner.as_ref()?;
+                Some((CType::Named(inner.definition.name.clone()), None))
+            };
+            let Some((ty, count)) = scalar.or_else(array).or_else(structure) else {
                 continue;
             };
+            if field_name.is_empty()
+                || field_name.starts_with(|c: char| c.is_ascii_digit())
+                || field_name.starts_with("go_padding_")
+                || vlk_types::types::reserved_identifier(&field_name)
+                || !names.insert(field_name.clone())
+            {
+                continue;
+            }
             if offset > end {
                 declarations.push(format!("uint8_t go_padding_{end:x}[{}];", offset - end));
             }
-            declarations.push(format!("{ty} {field_name};"));
+            declarations.push(match count {
+                Some(count) => format!("{ty} {field_name}[{count}];"),
+                None => format!("{ty} {field_name};"),
+            });
             let shape = match &ty {
-                CType::Named(name) => Some(name.clone()),
+                CType::Named(name) if name.starts_with("struct ") => Some(name),
                 _ => None,
             };
-            if let Some(shape) = shape {
+            if let Some(inner) = inner {
+                contains.insert(inner.definition.name.clone());
+                members.extend(inner.members.into_iter().map(|member| Member {
+                    structure: name.clone(),
+                    offset: offset as i64 + member.offset,
+                    name: format!("{field_name}.{}", member.name),
+                    ..member
+                }));
+                for definition in inner.held.into_iter().chain([inner.definition]) {
+                    if held.iter().all(|known| known.name != definition.name) {
+                        held.push(definition);
+                    }
+                }
+            } else if let Some(shape) = shape {
                 contains.insert(shape.clone());
-                for (part, part_ty, part_offset) in shape_fields(&shape) {
+                for (part, part_ty, part_offset) in shape_fields(shape) {
                     members.push(Member {
                         structure: name.clone(),
                         offset: (offset + part_offset) as i64,
@@ -457,7 +506,10 @@ impl Reader<'_> {
                     structure: name.clone(),
                     offset: offset as i64,
                     name: field_name,
-                    ty,
+                    ty: match count {
+                        Some(_) => CType::Array(Box::new(ty)),
+                        None => ty,
+                    },
                     width,
                 });
             }
@@ -480,6 +532,7 @@ impl Reader<'_> {
                 compatible_with: Vec::new(),
             },
             members,
+            held,
         })
     }
 }
@@ -672,6 +725,7 @@ impl Types {
             Some(Layout {
                 definition,
                 members,
+                held: Vec::new(),
             })
         })
     }

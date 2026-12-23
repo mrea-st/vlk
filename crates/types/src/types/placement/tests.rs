@@ -58,6 +58,42 @@ fn locations(passing: &Passing) -> Vec<AbiLocation> {
 }
 
 #[test]
+fn a_vector_is_passed_in_the_two_halves_of_one_register() {
+    let vector = TypeLayout {
+        size: 16,
+        alignment: Some(16),
+        kind: LayoutKind::Vector,
+        trivial: true,
+    };
+    let held = |members| TypeLayout {
+        alignment: Some(16),
+        ..object(members)
+    };
+    let pair = held(vec![vector.clone(), vector.clone()]);
+    let arguments = [float(), vector.clone(), held(vec![vector.clone()])];
+    let registers = |registers: &[u16]| -> Vec<_> {
+        let registers = registers.iter().copied();
+        registers.map(AbiLocation::Register).collect()
+    };
+    let placed = |convention, result| {
+        let placed = allocate(convention, &arguments, Some(result)).unwrap();
+        let result = locations(&placed.result.unwrap().passing);
+        (placed.arguments, result)
+    };
+    let (taken, returned) = placed(Convention::SysV, &vector);
+    assert_eq!(locations(&taken[1].passing), registers(&[20, 21]));
+    assert_eq!(locations(&taken[2].passing), registers(&[22, 23]));
+    assert_eq!(returned, registers(&[18, 19]));
+    let (taken, returned) = placed(Convention::Aapcs64, &pair);
+    assert_eq!(locations(&taken[1].passing), registers(&[34, 35]));
+    assert_eq!(locations(&taken[2].passing), registers(&[36, 37]));
+    assert_eq!(returned, registers(&[32, 33, 34, 35]));
+    let (taken, returned) = placed(Convention::Win64, &vector);
+    assert!(matches!(taken[1].passing, Passing::Indirect { .. }));
+    assert_eq!(returned, registers(&[18, 19]));
+}
+
+#[test]
 fn sysv_mixed_pieces_use_independent_banks_and_result_registers() {
     let mixed = object(vec![float(), integer()]);
     let abi = allocate(

@@ -854,37 +854,6 @@ fn scalar_half_immediates_preserve_exact_bits_and_other_registers() {
     assert_eq!(checked, 768);
 }
 
-#[test]
-fn scalar_half_immediate_does_not_enable_other_half_operations() {
-    use yaxpeax_arm::armv8::a64::Opcode;
-
-    for (word, opcode) in [
-        (0x1ee2_2820u32, Opcode::FADD),
-        (0x1ee2_4020, Opcode::FCVT),
-        (0x0f03_fe00, Opcode::FMOV),
-    ] {
-        let (decoded, issue) = super::decode(&word.to_le_bytes(), 0);
-        assert!(issue.is_none(), "{word:#010x}: {issue:?}");
-        assert_eq!(decoded.len(), 1);
-        assert_eq!(decoded[0].instruction.opcode, opcode, "{word:#010x}");
-        let mut ir = lifted(&[word, RET]);
-        for optimized in [false, true] {
-            if optimized {
-                crate::passes::optimize(&mut ir);
-            }
-            assert!(
-                ir.blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .any(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. })),
-                "{word:#010x}, optimized={optimized}: {}",
-                ir.render()
-            );
-            assert!(matches!(eval::run(&ir, &setup(&[])), Outcome::Unknown(_)));
-        }
-    }
-}
-
 fn precise_calls(ir: &mut FunctionIr, changed: &[u16]) {
     let mut registers = vlk_types::types::Registers::default();
     for register in changed {

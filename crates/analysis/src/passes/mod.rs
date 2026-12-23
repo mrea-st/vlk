@@ -39,7 +39,7 @@ pub(crate) fn checked<R>(
     ir: &mut FunctionIr,
     run: impl FnOnce(&mut FunctionIr) -> R,
 ) -> R {
-    checked_assuming(site, ir, &Callees::default(), run)
+    checked_assuming(site, ir, |_| Callees::default(), run)
 }
 
 /// The first branch, or end of the function, that is not the last statement
@@ -68,7 +68,7 @@ pub struct Callees {
 pub(crate) fn checked_assuming<R>(
     site: &'static str,
     ir: &mut FunctionIr,
-    callees: &Callees,
+    callees: impl FnOnce(&FunctionIr) -> Callees,
     run: impl FnOnce(&mut FunctionIr) -> R,
 ) -> R {
     let run = |ir: &mut FunctionIr| {
@@ -93,8 +93,9 @@ pub(crate) fn checked_assuming<R>(
         })
     {
         let before = ir.clone();
+        let callees = callees(&before);
         let result = run(ir);
-        (validation.applied)(site, index, before, ir, callees);
+        (validation.applied)(site, index, before, ir, &callees);
         return result;
     }
     #[cfg(feature = "validate")]
@@ -103,6 +104,7 @@ pub(crate) fn checked_assuming<R>(
         && PRINTING.with(|printing| printing.borrow().is_some())
     {
         let before = ir.clone();
+        let callees = callees(&before);
         // The passes within this one are part of its rewrite, or of a copy it tries.
         let steps = PRINTING.with(std::cell::RefCell::take);
         let result = run(ir);
@@ -112,7 +114,7 @@ pub(crate) fn checked_assuming<R>(
                 site,
                 before,
                 after: ir.clone(),
-                callees: callees.clone(),
+                callees,
             };
             PRINTING.with(|printing| {
                 if let Some(steps) = printing.borrow_mut().as_mut() {

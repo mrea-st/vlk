@@ -1,11 +1,18 @@
 use super::{
-    BinOp, Expr, Flags, Instruction, LaneParity, Lifter, Operand, Operation, Precision, Rounding,
-    Stmt, Vector, a64, immediate, register_width, simd, source_halves, unzip, vector, write_narrow,
+    BinOp, Cond, Expr, Flags, Instruction, LaneParity, Lifter, Operand, Operation, Precision,
+    Rounding, Stmt, Vector, a64, immediate, register_width, simd, source_halves, unzip, vector,
+    write_narrow,
 };
+use crate::lift::lanes::{computed_as, computed_from};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{Estimated, Limit, Unrepresentable};
 
-fn unary_operation(opcode: a64::Opcode, precision: Precision) -> Option<Operation> {
+/// `current` is the mode in force.
+fn unary_operation(
+    opcode: a64::Opcode,
+    precision: Precision,
+    current: Rounding,
+) -> Option<Operation> {
     use a64::Opcode as O;
     Some(match opcode {
         O::FABS => Operation::FloatAbs(precision),
@@ -15,9 +22,8 @@ fn unary_operation(opcode: a64::Opcode, precision: Precision) -> Option<Operatio
         O::FRINTM => Operation::FloatRound(precision, Rounding::Down),
         O::FRINTP => Operation::FloatRound(precision, Rounding::Up),
         O::FRINTZ => Operation::FloatRound(precision, Rounding::TowardZero),
-        O::FRINTN | O::FRINTX | O::FRINTI => {
-            Operation::FloatRound(precision, Rounding::NearestEven)
-        }
+        O::FRINTN => Operation::FloatRound(precision, Rounding::NearestEven),
+        O::FRINTX | O::FRINTI => Operation::FloatRound(precision, current),
         _ => return None,
     })
 }
@@ -82,13 +88,29 @@ pub(super) fn precision(bits: u16) -> Option<Precision> {
 /// by a power of two adds no rounding.
 fn from_integer(value: Expr, signed: bool, bits: u8, fraction: u64, to: Precision) -> Expr {
     let converted = Expr::apply(Operation::IntToFloat { signed, bits, to }, vec![value]);
+    divided(converted, fraction, to)
+}
+
+fn divided(value: Expr, fraction: u64, precision: Precision) -> Expr {
     if fraction == 0 {
-        return converted;
+        return value;
     }
     Expr::apply(
-        Operation::FloatDiv(to),
-        vec![converted, power_of_two(fraction, to)],
+        Operation::FloatDiv(precision),
+        vec![value, power_of_two(fraction, precision)],
     )
+}
+
+/// An integer of 64 bits as a double, one that no double holds as the neighbour whose last
+/// bit is set, so that rounding it to fewer bits gives what rounding once does.
+fn integer_to_odd(value: Expr, signed: bool) -> Expr {
+    let (bits, to) = (64, Precision::Double);
+    let narrow = Operation::IntToFloat { signed, bits, to }.rounded(Rounding::TowardZero);
+    let double = Expr::apply(narrow, vec![value.clone()]);
+    let form = (signed, Rounding::TowardZero);
+    let back = to_integer(double.clone(), form, bits, 0, to);
+    let inexact = Expr::holds(Cond::Ne, 64, back, value);
+    Expr::bin(BinOp::Or, double, inexact)
 }
 
 fn to_integer(
@@ -116,34 +138,23 @@ fn to_integer(
     Expr::apply(op, vec![value])
 }
 
-/// `f` on each float lane of `bits` of `args`, taken lane by lane: a
-/// double in each half, or two singles. A scalar keeps only the lowest.
-fn float_lanes(
+/// `f` on the bits of each lane of `bits` of `args`. A scalar keeps only the lowest.
+fn bit_lanes(
     (bits, full, scalar): (u8, bool, bool),
     args: &[(Expr, Expr)],
     f: impl Fn(Vec<Expr>) -> Expr,
 ) -> (Expr, Expr) {
     let half = |part: fn(&(Expr, Expr)) -> Expr| {
-        let parts: Vec<Expr> = args.iter().map(part).collect();
-        if bits == 64 {
-            return f(parts);
-        }
-        let low = f(parts
-            .iter()
-            .map(|part| Expr::bin(BinOp::And, part.clone(), Expr::number(0xffff_ffff)))
-            .collect());
-        if scalar {
-            return low;
-        }
-        let high = f(parts
-            .iter()
-            .map(|part| Expr::bin(BinOp::Shr, part.clone(), Expr::number(32)))
-            .collect());
-        Expr::bin(
-            BinOp::Or,
-            low,
-            Expr::bin(BinOp::Shl, high, Expr::number(32)),
-        )
+        let count = if scalar { 1 } else { 64 / bits };
+        let lanes = (0..count)
+            .map(|index| {
+                f(args
+                    .iter()
+                    .map(|arg| lane(part(arg), index, bits))
+                    .collect())
+            })
+            .collect();
+        packed(lanes, bits)
     };
     let low = half(|part| part.0.clone());
     let high = if full {
@@ -154,11 +165,69 @@ fn float_lanes(
     (low, high)
 }
 
+/// The same on the floats of the lanes, for a float. One of half precision is computed as
+/// a double and rounded again, which gives what rounding once does.
+fn float_lanes(
+    shape: (u8, bool, bool),
+    args: &[(Expr, Expr)],
+    f: impl Fn(Vec<Expr>) -> Expr,
+) -> (Expr, Expr) {
+    bit_lanes(shape, args, |lane| {
+        narrowed(shape.0, f(widened(shape.0, lane)))
+    })
+}
+
+/// What `op` gives on the bits of lanes of `bits`.
+fn operation(op: Operation, bits: u8, mut lane: Vec<Expr>) -> Expr {
+    match op {
+        // They keep a NaN as it is.
+        Operation::FloatNegate(_) if bits == 16 => {
+            Expr::bin(BinOp::Xor, lane.remove(0), Expr::number(0x8000))
+        }
+        Operation::FloatAbs(_) if bits == 16 => {
+            Expr::bin(BinOp::And, lane.remove(0), Expr::number(0x7fff))
+        }
+        _ => narrowed(bits, Expr::apply(op, widened(bits, lane))),
+    }
+}
+
+fn widened(bits: u8, lane: Vec<Expr>) -> Vec<Expr> {
+    computed_as(bits.into(), lane)
+}
+
+fn narrowed(bits: u8, value: Expr) -> Expr {
+    computed_from(bits.into(), value, Rounding::NearestEven)
+}
+
+/// Lane `index` of `bits` of a 64-bit half.
+fn lane(half: Expr, index: u8, bits: u8) -> Expr {
+    let start = index * bits;
+    let lane = Expr::bin(BinOp::Shr, half, Expr::number(start.into()));
+    if start + bits == 64 {
+        lane
+    } else {
+        Expr::bin(BinOp::And, lane, Expr::number(mask(bits.into())))
+    }
+}
+
+/// The lanes of `bits` side by side in a 64-bit half.
+fn packed(lanes: Vec<Expr>, bits: u8) -> Expr {
+    (0..)
+        .zip(lanes)
+        .map(|(index, lane)| {
+            let shift = u64::from(bits) * index;
+            Expr::bin(BinOp::Shl, lane, Expr::number(shift))
+        })
+        .reduce(|all, lane| Expr::bin(BinOp::Or, all, lane))
+        .unwrap_or(Expr::number(0))
+}
+
 /// The float lanes an instruction writes.
 struct Shape {
     dest: Vector,
     /// Whether it writes one lane and clears the rest of the register.
     scalar: bool,
+    /// What its lanes are computed in: for halves, doubles.
     precision: Precision,
 }
 
@@ -175,7 +244,11 @@ fn shape(operand: Operand) -> Option<Shape> {
     Some(Shape {
         dest,
         scalar,
-        precision: precision(dest.bits.into())?,
+        precision: if dest.bits == 16 {
+            Precision::Double
+        } else {
+            precision(dest.bits.into())?
+        },
     })
 }
 
@@ -189,6 +262,16 @@ fn source(operand: Operand) -> Option<(Expr, Expr)> {
 pub(super) fn lift_float(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
     use a64::Opcode as O;
     let ops = ins.operands;
+    let current = match ins.opcode {
+        O::FRINTX | O::FRINTI => lifter.out.current_rounding(),
+        // What stands for these rounds to the nearest alone.
+        O::FRECPE | O::FRECPS | O::FRSQRTS
+            if lifter.out.control.rounding != Some(Rounding::NearestEven) =>
+        {
+            return None;
+        }
+        _ => Rounding::NearestEven,
+    };
     if let Some(form) = integer_conversion(ins.opcode)
         && let Some(bits) = register_width(ops[0])
     {
@@ -225,27 +308,23 @@ pub(super) fn lift_float(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
             lifter.write_simd(to, bits, (value, zero()));
             return Some(());
         }
-        // An integer a double does not hold is past the range of the halves; one with bits
-        // after the point may not be.
-        O::SCVTF | O::UCVTF
-            if let (Some((slot, 16)), Some(bits)) = (simd(ops[0]), register_width(ops[1])) =>
-        {
-            let fraction = immediate(ops[2]).unwrap_or(0);
-            if bits == 64 && fraction != 0 {
-                return None;
-            }
-            let value = lifter.operand(ops[1], bits)?;
-            let signed = ins.opcode == O::SCVTF;
-            let double = from_integer(value, signed, bits, fraction, Precision::Double);
-            lifter.write_simd(slot, 16, (convert(64, 16, double)?, zero()));
-            return Some(());
-        }
         // Each lane at half its width, into the low half or, for fcvtn2, the high one.
         O::FCVTN | O::FCVTN2 => {
             let dest = vector(ops[0])?;
             let (low, high) = source(ops[1])?;
             let value = converted_lanes(&[low, high], 2 * dest.bits, dest.bits)?.pop()?;
             write_narrow(lifter, dest, ins.opcode == O::FCVTN2, value);
+            return Some(());
+        }
+        O::FCVTXN | O::FCVTXN2 => {
+            if let Some((slot, 32)) = simd(ops[0]) {
+                let value = to_odd(lifter.read_simd(simd(ops[1])?.0, 64));
+                lifter.write_simd(slot, 32, (value, zero()));
+            } else {
+                let (low, high) = source(ops[1])?;
+                let value = packed(vec![to_odd(low), to_odd(high)], 32);
+                write_narrow(lifter, vector(ops[0])?, ins.opcode == O::FCVTXN2, value);
+            }
             return Some(());
         }
         // At twice its width, from the low half or, for fcvtl2, the high one.
@@ -269,10 +348,17 @@ pub(super) fn lift_float(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
             ));
             return Some(());
         };
-        lifter.write_simd(shape.dest.slot, shape.dest.bits.into(), (value, zero()));
+        let bits = shape.dest.bits;
+        // It chooses bits, whatever float they are.
+        let value = if ins.opcode == O::FCSEL {
+            value
+        } else {
+            narrowed(bits, value)
+        };
+        lifter.write_simd(shape.dest.slot, bits.into(), (value, zero()));
         return Some(());
     }
-    let (low, high) = lanes(ins, &shape)?;
+    let (low, high) = lanes(ins, &shape, current)?;
     if shape.scalar {
         lifter.write_simd(shape.dest.slot, shape.dest.bits.into(), (low, high));
     } else {
@@ -289,7 +375,7 @@ fn zero() -> Expr {
 fn convert(from: u16, to: u16, value: Expr) -> Option<Expr> {
     let op = match (precision(from), precision(to)) {
         (Some(from), Some(to)) => Operation::FloatConvert { from, to },
-        (None, Some(to)) if from == 16 => Operation::HalfToFloat(to),
+        (None, Some(to)) if from == 16 => Operation::HalfToFloat { to, quiet: true },
         (Some(from), None) if to == 16 => Operation::FloatToHalf(from),
         _ => return None,
     };
@@ -300,29 +386,47 @@ fn convert(from: u16, to: u16, value: Expr) -> Option<Expr> {
 fn converted_lanes(halves: &[Expr], from: u8, to: u8) -> Option<Vec<Expr>> {
     let lanes: Vec<Expr> = halves
         .iter()
-        .flat_map(|half| {
-            (0..64 / from).map(move |index| {
-                let start = index * from;
-                let lane = Expr::bin(BinOp::Shr, half.clone(), Expr::number(start.into()));
-                if start + from == 64 {
-                    lane
-                } else {
-                    Expr::bin(BinOp::And, lane, Expr::number(mask(from.into())))
-                }
-            })
-        })
+        .flat_map(|half| (0..64 / from).map(move |index| lane(half.clone(), index, from)))
         .map(|lane| convert(from.into(), to.into(), lane))
         .collect::<Option<_>>()?;
-    let packed = lanes.chunks(usize::from(64 / to)).map(|lanes| {
-        (0..)
-            .zip(lanes)
-            .map(|(index, lane)| {
-                let shift = u64::from(to) * index;
-                Expr::bin(BinOp::Shl, lane.clone(), Expr::number(shift))
-            })
-            .reduce(|all, lane| Expr::bin(BinOp::Or, all, lane))
-    });
-    packed.collect()
+    let halves = lanes.chunks(usize::from(64 / to));
+    Some(halves.map(|lanes| packed(lanes.to_vec(), to)).collect())
+}
+
+/// A double as a single, one that no single holds as the neighbour whose last bit is set.
+fn to_odd(value: Expr) -> Expr {
+    let (from, to) = (Precision::Double, Precision::Single);
+    let narrow = Operation::FloatConvert { from, to }.rounded(Rounding::TowardZero);
+    let single = Expr::apply(narrow, vec![value.clone()]);
+    let widen = Operation::FloatConvert { from: to, to: from };
+    let back = Expr::apply(widen, vec![single.clone()]);
+    let less = |a, b| Expr::apply(Operation::FloatLess(from), vec![a, b]);
+    let inexact = Expr::bin(
+        BinOp::Or,
+        less(back.clone(), value.clone()),
+        less(value, back),
+    );
+    Expr::bin(BinOp::Or, single, inexact)
+}
+
+/// The product, but two with its sign for an infinity times zero.
+fn product_extended(p: Precision, lane: Vec<Expr>) -> Expr {
+    let sign = 1 << (p.bits() - 1);
+    let signs = Expr::bin(BinOp::Xor, lane[0].clone(), lane[1].clone());
+    let signs = Expr::bin(BinOp::And, signs, Expr::number(sign));
+    let two = Expr::bin(BinOp::Or, signs, Expr::number(pattern(2.0, p)));
+    let unordered = |args| Expr::apply(Operation::FloatUnordered(p), args);
+    let product = Expr::apply(Operation::FloatMul(p), lane.clone());
+    let numbers = Expr::bin(BinOp::Xor, unordered(lane), Expr::number(1));
+    let none = unordered(vec![product.clone(), product.clone()]);
+    Expr::select(
+        Cond::Ne,
+        64,
+        Expr::bin(BinOp::And, none, numbers),
+        Expr::number(0),
+        two,
+        product,
+    )
 }
 
 /// A scalar and its precision; a half as the double that holds it.
@@ -330,7 +434,8 @@ fn scalar(lifter: &Lifter, operand: Operand) -> Option<(Expr, Precision)> {
     let (slot, bits) = simd(operand)?;
     let value = lifter.read_simd(slot, bits);
     if bits == 16 {
-        return Some((convert(16, 64, value)?, Precision::Double));
+        let value = computed_as(16, vec![value]).pop()?;
+        return Some((value, Precision::Double));
     }
     Some((value, precision(bits)?))
 }
@@ -363,13 +468,20 @@ fn scalar_value(lifter: &Lifter, ins: &Instruction, precision: Precision) -> Opt
             let Operand::ConditionCode(code) = ops[3] else {
                 return None;
             };
-            let (then, els) = (read(ops[1])?, read(ops[2])?);
+            let bits = |operand| simd(operand).map(|(slot, bits)| lifter.read_simd(slot, bits));
+            let (then, els) = (bits(ops[1])?, bits(ops[2])?);
             return Some(lifter.test_code(code).select(then, els));
         }
         O::SCVTF | O::UCVTF => {
             let bits = register_width(ops[1])?;
             let value = lifter.operand(ops[1], bits)?;
             let fraction = immediate(ops[2]).unwrap_or(0);
+            // A double may round what the half would round again. One that does so for an
+            // integer is past the range of the halves.
+            if bits == 64 && fraction != 0 && simd(ops[0])?.1 == 16 {
+                let double = integer_to_odd(value, ins.opcode == O::SCVTF);
+                return Some(Some(divided(double, fraction, precision)));
+            }
             from_integer(value, ins.opcode == O::SCVTF, bits, fraction, precision)
         }
         _ => return None,
@@ -393,7 +505,7 @@ fn comparison(opcode: a64::Opcode, p: Precision) -> Option<(Operation, bool, boo
 }
 
 /// The result of an instruction that treats each float lane alike.
-fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
+fn lanes(ins: &Instruction, shape: &Shape, current: Rounding) -> Option<(Expr, Expr)> {
     use a64::Opcode as O;
     let ops = ins.operands;
     let &Shape {
@@ -405,24 +517,32 @@ fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
     let fraction = immediate(ops[2]).unwrap_or(0);
     if let Some(op) = binary_operation(ins.opcode, p) {
         let args = [source(ops[1])?, source(ops[2])?];
-        return Some(float_lanes(shape, &args, |lane| Expr::apply(op, lane)));
+        return Some(bit_lanes(shape, &args, |lane| {
+            operation(op, dest.bits, lane)
+        }));
     }
-    if let Some(op) = unary_operation(ins.opcode, p) {
-        return Some(float_lanes(shape, &[source(ops[1])?], |lane| {
-            Expr::apply(op, lane)
+    if let Some(op) = unary_operation(ins.opcode, p, current) {
+        return Some(bit_lanes(shape, &[source(ops[1])?], |lane| {
+            operation(op, dest.bits, lane)
         }));
     }
     if let Some(form) = integer_conversion(ins.opcode) {
-        return Some(float_lanes(shape, &[source(ops[1])?], |mut lane| {
-            to_integer(lane.remove(0), form, dest.bits, fraction, p)
+        return Some(bit_lanes(shape, &[source(ops[1])?], |lane| {
+            let value = widened(dest.bits, lane).remove(0);
+            to_integer(value, form, dest.bits, fraction, p)
         }));
     }
     let abs = |value| Expr::apply(Operation::FloatAbs(p), vec![value]);
     Some(match ins.opcode {
-        O::SCVTF | O::UCVTF => float_lanes(shape, &[source(ops[1])?], |mut lane| {
+        O::SCVTF | O::UCVTF => bit_lanes(shape, &[source(ops[1])?], |mut lane| {
             let signed = ins.opcode == O::SCVTF;
-            from_integer(lane.remove(0), signed, dest.bits, fraction, p)
+            let value = from_integer(lane.remove(0), signed, dest.bits, fraction, p);
+            narrowed(dest.bits, value)
         }),
+        O::FMULX => {
+            let args = [source(ops[1])?, source(ops[2])?];
+            float_lanes(shape, &args, |lane| product_extended(p, lane))
+        }
         O::FABD => {
             let args = [source(ops[1])?, source(ops[2])?];
             float_lanes(shape, &args, |lane| {
@@ -445,7 +565,8 @@ fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
         // All ones where the comparison holds.
         opcode if let Some((op, swapped, absolute)) = comparison(opcode, p) => {
             let args = [source(ops[1])?, source(ops[2])?];
-            float_lanes(shape, &args, |mut lane| {
+            bit_lanes(shape, &args, |lane| {
+                let mut lane = widened(dest.bits, lane);
                 if swapped {
                     lane.swap(0, 1);
                 }
@@ -470,6 +591,24 @@ fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
                 of: Estimated::Single { flushed: false },
             };
             float_lanes(shape, &[source(ops[1])?], |lane| Expr::apply(op, lane))
+        }
+        // The estimate has fewer bits than a half, and its table is the same.
+        O::FRECPE | O::FRSQRTE if dest.bits == 16 => {
+            let (single, half) = (Precision::Single, Operation::FloatToHalf(Precision::Single));
+            let widen = Operation::HalfToFloat {
+                to: single,
+                quiet: true,
+            };
+            let estimate = Operation::ReciprocalEstimate {
+                square_root: ins.opcode == O::FRSQRTE,
+                of: Estimated::Single { flushed: false },
+            };
+            bit_lanes(shape, &[source(ops[1])?], |lane| {
+                [widen, estimate, half]
+                    .into_iter()
+                    .fold(lane, |lane, op| vec![Expr::apply(op, lane)])
+                    .remove(0)
+            })
         }
         O::URECPE | O::URSQRTE if dest.bits == 32 => {
             let op = Operation::ReciprocalEstimate {
@@ -498,18 +637,42 @@ fn lanes(ins: &Instruction, shape: &Shape) -> Option<(Expr, Expr)> {
                 let pair = if dest.bits == 64 {
                     vec![a.0, a.1]
                 } else {
-                    vec![
-                        Expr::bin(BinOp::And, a.0.clone(), Expr::number(mask(32))),
-                        Expr::bin(BinOp::Shr, a.0, Expr::number(32)),
-                    ]
+                    vec![lane(a.0.clone(), 0, dest.bits), lane(a.0, 1, dest.bits)]
                 };
-                (Expr::apply(op, pair), zero())
+                (operation(op, dest.bits, pair), zero())
             } else {
                 let b = source(ops[2])?;
                 let even = unzip(a.clone(), b.clone(), dest.bits, dest.full, LaneParity::Even);
                 let odd = unzip(a, b, dest.bits, dest.full, LaneParity::Odd);
-                float_lanes(shape, &[even, odd], |lane| Expr::apply(op, lane))
+                bit_lanes(shape, &[even, odd], |lane| operation(op, dest.bits, lane))
             }
+        }
+        O::FMAXV | O::FMINV | O::FMAXNMV | O::FMINNMV => {
+            let op = Operation::FloatExtreme {
+                precision: p,
+                larger: matches!(ins.opcode, O::FMAXV | O::FMAXNMV),
+                numbers: matches!(ins.opcode, O::FMAXNMV | O::FMINNMV),
+            };
+            let from = vector(ops[1])?;
+            let (low, high) = source(ops[1])?;
+            let halves = if from.full {
+                vec![low, high]
+            } else {
+                vec![low]
+            };
+            let mut values: Vec<Expr> = halves
+                .into_iter()
+                .flat_map(|half| {
+                    (0..64 / from.bits).map(move |index| lane(half.clone(), index, from.bits))
+                })
+                .collect();
+            while values.len() > 1 {
+                values = values
+                    .chunks(2)
+                    .map(|pair| operation(op, from.bits, pair.to_vec()))
+                    .collect();
+            }
+            (values.pop()?, zero())
         }
         _ => return None,
     })

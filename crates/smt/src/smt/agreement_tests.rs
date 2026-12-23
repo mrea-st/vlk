@@ -6,7 +6,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use super::{Value, constant, memory_value, memory_value_resolved};
-use vlk_ir::ir::{BinOp, Estimated, Expr, ExtendedOp, LaneOp, Operation, Rounding};
+use vlk_ir::ir::{
+    BinOp, ChosenSign, Estimated, Expr, ExtendedOp, LaneOp, Operation, Rounding,
+    SignificandInterval,
+};
 use vlk_types::types::Precision;
 
 struct Random(u64);
@@ -707,6 +710,67 @@ fn constant_operations_agree_with_the_interpreter() {
                 applications.push((op, args));
             }
         }
+        let quiet = encode(f64::NAN);
+        let classes: Vec<u64> = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            1.75,
+            -3.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+        ]
+        .into_iter()
+        .map(encode)
+        // The least number, one below the normal ones, and NaNs of either kind.
+        .chain([1, encode(f64::INFINITY) / 0x7ff, quiet, quiet - 1])
+        .collect();
+        for sign in [
+            ChosenSign::First,
+            ChosenSign::Chosen,
+            ChosenSign::Positive,
+            ChosenSign::Negative,
+        ] {
+            for (larger, absolute) in [(false, false), (false, true), (true, false), (true, true)] {
+                let op = Operation::FloatChoice {
+                    precision,
+                    larger,
+                    absolute,
+                    sign,
+                };
+                for &a in &classes {
+                    for &b in &classes {
+                        applications.push((op, vec![a, b]));
+                    }
+                }
+            }
+        }
+        for &value in &classes {
+            applications.push((Operation::FloatExponent(precision), vec![value]));
+            for interval in [
+                SignificandInterval::OneToTwo,
+                SignificandInterval::HalfToTwo,
+                SignificandInterval::HalfToOne,
+                SignificandInterval::ThreeQuartersToThreeHalves,
+            ] {
+                for (positive, refused) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let op = Operation::FloatSignificand {
+                        precision,
+                        interval,
+                        positive,
+                        refused,
+                    };
+                    applications.push((op, vec![value]));
+                }
+            }
+            for table in [0x7654_3210, 0xfedc_ba98] {
+                applications.push((Operation::FloatFixup(precision), vec![7, value, table]));
+            }
+        }
         for square_root in [false, true] {
             let op = Operation::ReciprocalStep {
                 precision,
@@ -820,7 +884,12 @@ fn constant_operations_agree_with_the_interpreter() {
     }
     operations.push(Operation::SumAbsoluteDifferences);
     for precision in [Precision::Single, Precision::Double] {
-        operations.push(Operation::HalfToFloat(precision));
+        for quiet in [false, true] {
+            operations.push(Operation::HalfToFloat {
+                to: precision,
+                quiet,
+            });
+        }
         operations.extend(
             [
                 Rounding::NearestEven,
@@ -907,7 +976,7 @@ fn constant_operations_agree_with_the_interpreter() {
     for op in operations {
         let float = matches!(
             op,
-            Operation::HalfToFloat(_)
+            Operation::HalfToFloat { .. }
                 | Operation::FloatToHalf(_)
                 | Operation::Rounded { .. }
                 | Operation::ExtendSignificand { .. }

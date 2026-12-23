@@ -665,11 +665,14 @@ fn print_copy(
 ) -> Option<Transfer> {
     let record = copyable_record_type(source, destination, bytes, ctx);
     // Statements for each member name them, and the bytes of several name none.
-    if record.is_none()
-        && [source, destination].into_iter().any(|address| {
-            naming::member_pointer(address, ctx).is_some_and(|(_, width)| width < bytes)
-        })
-    {
+    let beyond_member = |address| {
+        let member = naming::member_pointer(address, ctx).or_else(|| {
+            let starts_element = naming::element_index(address, ctx).is_some();
+            naming::array_field(address, ctx).filter(|_| !starts_element)
+        });
+        member.is_some_and(|(_, width)| width < bytes)
+    };
+    if record.is_none() && [source, destination].into_iter().any(beyond_member) {
         return None;
     }
     let direct =

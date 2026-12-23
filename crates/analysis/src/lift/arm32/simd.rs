@@ -18,7 +18,7 @@ use std::fmt;
 use rustc_hash::FxHashSet;
 
 use super::Lifter;
-use super::float_control::FloatControl;
+use super::float;
 use super::instruction::Name;
 use crate::lift::lanes::{
     Halving, absolute, absolute_difference, complement, doubling_multiply_high, every_other,
@@ -1263,7 +1263,13 @@ fn half_convert(to_half: bool, d: u8, m: u8) -> Vec<(u8, Expr)> {
         .map(|offset| {
             let value = (0..2).fold(Expr::number(0), |value, index| {
                 let x = lane(m, 2 * offset + index, 16);
-                let converted = quieted(single(Operation::HalfToFloat(Precision::Single), vec![x]));
+                let converted = quieted(single(
+                    Operation::HalfToFloat {
+                        to: Precision::Single,
+                        quiet: true,
+                    },
+                    vec![x],
+                ));
                 Expr::bin(BinOp::Or, value, placed(converted, 32 * index))
             });
             (d + offset as u8, value)
@@ -1545,16 +1551,15 @@ impl Instruction {
             Self::Narrow { op, bits, d, n, m } => vec![(d, value(narrow(op, bits, n, m)))],
             // The standard status value takes the half-precision format
             // from the status register.
-            Self::HalfConvert { to_half, d, m } => match lifter.float_controls.at(pc) {
-                FloatControl::Unwritten => half_convert(to_half, d, m),
-                FloatControl::Written(value) if value & 1 << 26 == 0 => half_convert(to_half, d, m),
-                _ => {
+            Self::HalfConvert { to_half, d, m } => {
+                if !lifter.out.control.clear(float::HALF_FORMAT) {
                     lifter.out.stmts.push(Stmt::unsupported(format!(
                         "ARM {self} after a write of the floating-point status register's half-precision format"
                     )));
                     return;
                 }
-            },
+                half_convert(to_half, d, m)
+            }
             Self::Immediate {
                 kind,
                 value,

@@ -240,7 +240,7 @@ pub fn lift_with(
             }
         } else {
             for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                composites::call(program, stmt);
+                composites::call(program, stmt, summaries);
             }
         }
         drop_stack_probes(&mut blocks, image);
@@ -404,7 +404,7 @@ fn lift_bytes(
             };
             lift_continuing(
                 request,
-                || wasm::Lifter::new(module, addr),
+                || wasm::Lifter::new(program, module, addr),
                 addr,
                 bytes,
                 &|bytes, at| wasm::decode::decode(module, bytes, at),

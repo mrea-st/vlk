@@ -81,8 +81,8 @@ pub struct Value {
     carry_of: Option<u32>,
     /// The sum or product whose high word this is.
     high_of: Option<u32>,
-    /// Where a word loaded through an argument word or a computed value
-    /// was: that word or value, and the offset from it.
+    /// Where a word loaded from a constant address or through an argument word or a
+    /// computed value was: that word or value, or zero, and the offset from it.
     place: Option<(Base, i64)>,
     /// The number of the low word this is, where it is computed from
     /// argument words and constants.
@@ -227,6 +227,7 @@ impl Sum {
 /// What an address is an offset from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Base {
+    Zero,
     Word(u32),
     Value(u32),
     Number(u32),
@@ -574,6 +575,8 @@ struct Observed {
 const JOINED: u32 = 1 << 31;
 
 struct Evidence {
+    /// The address of the function.
+    function: u64,
     isa: Isa,
     convention: Convention,
     high_first: bool,
@@ -820,7 +823,11 @@ impl Evidence {
                 let address = self.eval(addr, state);
                 let Some(offset) = address.frame else {
                     self.used |= address.inputs;
-                    let place = if *width == 4 {
+                    let place = if *width != 4 {
+                        None
+                    } else if let Some(constant) = address.constant {
+                        Some((Base::Zero, constant as i64))
+                    } else {
                         let (base, offset) = base_and_offset(addr);
                         let base = self.eval(base, state);
                         base.word
@@ -828,8 +835,6 @@ impl Evidence {
                             .or(base.number.map(Base::Number))
                             .or(base.low_of.map(Base::Value))
                             .map(|base| (base, offset))
-                    } else {
-                        None
                     };
                     return Value {
                         known: address.constant.is_some(),
@@ -1377,8 +1382,21 @@ impl Evidence {
             // Either result register may hold what the callee returned.
             if target.is_none_or(|target| super::undeclared(image, target)) {
                 let (low, high) = super::result_registers(image);
-                state.registers.insert(low, Value::default());
-                state.registers.insert(high, Value::default());
+                // Both do where a caller reads the second word.
+                let wide = target.is_some_and(|target| {
+                    super::callers::reads_high_result(program, self.function, target)
+                });
+                self.values += 1;
+                for (register, high) in [(low, false), (high, true)] {
+                    let call = wide.then_some((self.values, high));
+                    state.registers.insert(
+                        register,
+                        Value {
+                            call,
+                            ..Value::default()
+                        },
+                    );
+                }
             }
             state.floats_written = u16::MAX;
             state.results = Results::returned(None, 0);
@@ -1896,7 +1914,7 @@ impl Evidence {
 
 fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declaration> {
     let image = program.image();
-    let Ok(blocks) =
+    let Ok(mut blocks) =
         crate::lift::lift_unpaired(program, address, size, &FxHashSet::default(), &|_| {
             vlk_program::program::Summary::default()
         })
@@ -1919,6 +1937,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     }
     let convention = crate::lift::convention_of(program, address);
     let mut evidence = Evidence {
+        function: address,
         isa: image.isa,
         convention,
         high_first: super::high_first(image),
@@ -2128,6 +2147,22 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         evidence.pairs &= evidence.parameter_pairs | evidence.carry_pairs;
         if ret.is_none() && evidence.pairs == 0 && evidence.stack_floats.is_empty() {
             return None;
+        }
+        // A call of a function nothing declares takes what the calls of it show.
+        if partial {
+            use crate::analysis::{import_arguments, summary};
+            blocks = crate::lift::lift_unpaired(
+                program,
+                address,
+                size,
+                &FxHashSet::default(),
+                &|target| {
+                    let named = summary::by_name(image, target);
+                    import_arguments::shown(program, target, named)
+                },
+            )
+            .ok()?;
+            import_arguments::hand_on(program, Vec::new(), &mut blocks);
         }
         let signature = crate::analysis::signature::recover_with(
             &blocks,

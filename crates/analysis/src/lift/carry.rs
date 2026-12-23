@@ -2,11 +2,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::temporaries::{CONDITION_BYTE, CONDITION_OVERFLOW, FLAG_DISPLACED, ZERO_CARRIED};
-use vlk_ir::ir::{
-    Block, Cond, Expr, FLAG_CARRIED, FLAG_OPERANDS, RegRef, Rounding, Stmt, StmtKind,
-};
+use vlk_ir::ir::{Block, Cond, Expr, FLAG_CARRIED, FLAG_OPERANDS, RegRef, Stmt, StmtKind};
 
-use super::{constants, flags};
+use super::{constants, flags, rounding};
 
 /// How a block leaves the flags: as its own code set them, if it changed
 /// them, or else as they came in.
@@ -143,9 +141,9 @@ fn received(unknown: u16, undefined: u16) -> flags::Flags {
 #[derive(Default)]
 pub(super) struct Carried {
     pub(super) constants: FxHashMap<u64, constants::Facts>,
-    /// The rounding mode before each instruction, where it is not to the
-    /// nearest: none where it is not known.
-    pub(super) rounding: FxHashMap<u64, Option<Rounding>>,
+    /// What is known of the float control register before each instruction where
+    /// it need not hold its defaults.
+    pub(super) controls: FxHashMap<u64, rounding::Control>,
     pub(super) entry: FxHashMap<u64, (Form, flags::Flags)>,
     exporters: FxHashMap<u64, Vec<Form>>,
     /// The flags that blocks read and did not know in some lift.

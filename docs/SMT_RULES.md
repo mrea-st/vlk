@@ -247,7 +247,8 @@ a time, the application is checked as a whole:
   is compared with the register the other call reads it from, and every other register the
   original's call reads is compared as it is. The stack pointer the callee is entered with is
   compared too, less how far down each call records it was made; where the walk does not relate
-  the two sides' stack pointers, a difference is reported as unsure. Both sides make one call: a pass may name a register
+  the two sides' stack pointers, a difference is reported as unsure, or as unchecked with the
+  walk's reason where the application only removes. Both sides make one call: a pass may name a register
   anew, as the one a call goes through, without changing what the callee reads.
 - A call in a code range a landing pad covers may throw there instead of returning, on both sides
   alike. The landing pad then starts with no output of the call written, every register the call
@@ -266,7 +267,9 @@ a time, the application is checked as a whole:
   addresses known to differ, each side makes its stores there alone and the memories they leave
   are compared: both sides entered with one memory, so the two are the same when every byte either
   side wrote is the same. Stores joined, split, reordered or written over are all checked so, on
-  the assumption that nothing outside the function sees the memory between them. Where only the
+  the assumption that nothing outside the function sees the memory between them. An address that
+  is computed from nothing of the frame shares no byte with the function's own frame, which is new
+  when the function starts. Where only the
   frame's own addresses reach the frame of either side, bytes of it may differ that a walk over the
   rewritten side shows no path to read before they are written again. Other bytes of the frame
   that differ may still be ones nothing reads, so they refute nothing: the application counts as
@@ -346,13 +349,15 @@ a time, the application is checked as a whole:
 - Each block is checked from entry states related by inferred invariants: equations between the
   two sides that every edge preserves. Candidates come from where paired statements differ, from
   registers joined by copies, masks or renaming, from values kept within a mask, from the bits a
-  partial write `r = (r & m) | x` keeps, which may agree where the written bits do not, and from
-  bounds that branches place on compared registers. A masked value keeps within the low bits it
+  partial write `r = (r & m) | x` keeps, which may agree where the written bits do not, from
+  bounds that branches place on compared registers, and, where the rewritten side decides a
+  branch, from the low bits that hold one value on every way into a block. A masked value keeps within the low bits it
   can set: a narrow load sets those it reads, and a register every write of which sets only some
   low bits sets no others, so a byte masked to 32 bits keeps within a byte. On an edge with many candidates, a few states
   of the edge's premises are found first, with the first side's inputs guessed, and the candidates
   false in them are dropped; the solver keeps the premises between these states and is sent only
-  the guesses. The rest are tested together and then in halves, and those not proved are dropped;
+  the guesses. The rest are tested together and then in halves, which share the limit of the whole until a
+  candidate is alone, and those not proved are dropped;
   when a model drops some of a group, the rest of the group is tested again at once. The inference
   first runs with a tenth of the solver limits, and only an application left unproved is checked
   again with the full limits.
@@ -447,7 +452,8 @@ a time, the application is checked as a whole:
   function hands a value on, as a returned value, a call argument or a register a call reads, the
   rewritten value may differ in those bits, each place apart from the others, which is recorded as
   an assumption; branches, addresses, stored values and switch indexes are still compared whole.
-  No bit of a register is undefined where the function starts.
+  No bit of a register is undefined where the function starts. In a landing pad every bit is of
+  a register that a call which unwinds there may leave changed: the unwinder restores none of it.
 - An operation without an SMT model is one unknown function of its arguments, the same on both
   sides, in an assignment and in what a store, branch, switch, return or call takes alike.
   A division of a double-width dividend is the narrow division where the high half only extends
@@ -527,17 +533,28 @@ The whole-function check assumes the following:
 - The area of a function's stack arguments is its own. Where the function hands out no address of
   its frame, a store of the original through an address from elsewhere reaches none of those bytes.
 - No address the function computes from its frame or hands out reaches a callee-save slot, so a
-  save and its reload may be removed from a frame whose addresses escape. The ways calls
+  save and its reload may be removed from a frame whose addresses escape. A slot nothing loads
+  is one where it holds a register the convention keeps, but not one Swift passes its self, error
+  or context in, nor Go's goroutine, which the function may store for a callee to read. The ways calls
   unwind are followed too: a landing pad that reads the slot other than to reload the register
   keeps the save.
+- Memory and callees hold no address of a frame before a statement stores one, passes it to a
+  callee or hands it to a machine instruction. A store to the frame may be removed, and two sides
+  may leave its bytes different, where on every way the bytes are written again or the function
+  returns before they are loaded and before a statement that may use an address handed out: a call,
+  or an access at an address that is not known to be outside the frame. A call made before the
+  first address is handed out leaves the frame as in a function that hands out none.
+- No address the function computes from its frame or hands out reaches the bytes where a call that
+  names its arguments places them on the stack, unless an argument is an address there or below.
 - An atomic or exclusive instruction reads and writes no more than the bytes at the address it is
   given, twice the width of one value at most, and a machine instruction without an address no
   memory. Clearing a cache block and the variable argument instructions may read anything.
 - A callee whose arguments are not known takes no saved register as a stack argument. The slot
   holds the value the function's own caller left in the register, which the C of the function
   cannot name. This is assumed only of a register the function's convention keeps and that carries
-  nothing into the function, so not of those Swift passes its self, error and context in, and not
-  of Go's; only while the slot holds nothing else; and only where the register
+  nothing into the function, so not of Go's, and of those Swift passes its self, error and context
+  in only where the function reloads the register after the call, which may write its stack
+  arguments; only while the slot holds nothing else; and only where the register
   is reloaded before every return and tail call that comes after a write of it. Where the call
   says how many bytes of stack arguments it takes, that decides instead.
 - The same is assumed, under the same limits, of two registers that carry no argument under any
@@ -650,7 +667,10 @@ Two reads of one place with no store or call between them give one value in the 
 the memory is volatile or another thread writes it, the second read may give a value the original
 never saw. So an application is also refuted where a path of the rewritten side loads from outside
 the frame more often than the same path of the original. Loads from constant addresses in constant
-data do not count, and a load split into adjoining parts counts once. The same is asked of the
+data do not count, and a load split into adjoining parts counts once. Nor does a load of the
+rewritten side whose value goes only to a register or to bytes of the frame that nothing reads
+again: a pass that repeats a load where its value is used leaves the first to a later pass that
+drops what is not used. The same is asked of the
 loads that read a byte again that the path has read before, each side naming a place by how its
 address is computed. Two addresses computed in different ways may still be one, so a path with
 more of these is reported as unsure.

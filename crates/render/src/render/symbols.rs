@@ -75,6 +75,8 @@ pub struct Symbols {
     pub data: FxHashMap<u64, String>,
     /// The size of each named datum whose size the symbol table gives.
     pub data_sizes: std::collections::BTreeMap<u64, u64>,
+    /// Where data other objects define has places that mean nothing outside this one.
+    pub undefined: std::ops::Range<u64>,
     /// Exact constant-table names used only for already identified global accesses.
     pub constant_names: FxHashMap<u64, String>,
     /// Header declarations for data objects stored at their symbol addresses.

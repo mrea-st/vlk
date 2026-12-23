@@ -1,5 +1,6 @@
 use super::{Value, constant, low};
-use vlk_ir::ir::{ExtendedOp, Operation, Rounding};
+use vlk_ir::ir::semantics::{FIXED, mask};
+use vlk_ir::ir::{ChosenSign, ExtendedOp, Operation, Rounding, SignificandInterval};
 use vlk_types::types::Precision;
 
 fn format_widths(precision: Precision) -> (u32, u32) {
@@ -37,6 +38,181 @@ fn rounding(rounding: Rounding) -> &'static str {
     }
 }
 
+/// The field of the exponent and the fraction of a number other than zero were it not
+/// subnormal, and by how much the field is then too large.
+fn normal(value: &str, precision: Precision) -> (String, String, String) {
+    let (exponent, significand) = format_widths(precision);
+    let fraction = significand - 1;
+    let factor = format!("((_ to_fp {exponent} {significand}) RNE 18446744073709551616.0)");
+    let subnormal = format!("(fp.isSubnormal {value})");
+    let scaled = bits(
+        &format!("(ite {subnormal} (fp.mul RNE {value} {factor}) {value})"),
+        precision,
+    );
+    let field = format!(
+        "(bvand (bvlshr {scaled} {}) {})",
+        constant(fraction.into()),
+        constant(mask(exponent))
+    );
+    let moved = format!("(ite {subnormal} {} {})", constant(64), constant(0));
+    (field, low(&scaled, fraction), moved)
+}
+
+fn encoded(value: f64, precision: Precision) -> u64 {
+    match precision {
+        Precision::Single => (value as f32).to_bits().into(),
+        Precision::Double => value.to_bits(),
+    }
+}
+
+fn scaled_significand(
+    value: &str,
+    raw: &str,
+    precision: Precision,
+    (interval, positive, refused): (SignificandInterval, bool, bool),
+) -> String {
+    let (exponent, significand) = format_widths(precision);
+    let (field, fraction, _) = normal(value, precision);
+    let [one, half] = [1.0, 0.5].map(|value| constant(encoded(value, precision)));
+    let first = |value: &str| format!("((_ extract 0 0) {value})");
+    let start = match interval {
+        SignificandInterval::OneToTwo => one.clone(),
+        // The bias is odd.
+        SignificandInterval::HalfToTwo => {
+            format!("(ite (= {} #b1) {one} {half})", first(&field))
+        }
+        SignificandInterval::HalfToOne => half,
+        SignificandInterval::ThreeQuartersToThreeHalves => {
+            let top = significand - 2;
+            format!("(ite (= ((_ extract {top} {top}) {fraction}) #b1) {half} {one})")
+        }
+    };
+    let magnitude = format!(
+        "(ite (or (fp.isZero {value}) (fp.isInfinite {value})) {one} (bvor {start} {fraction}))"
+    );
+    let signed = if positive {
+        magnitude
+    } else {
+        let sign = constant(1 << (precision.bits() - 1));
+        format!("(bvor {magnitude} (bvand {raw} {sign}))")
+    };
+    let mut none = format!("(fp.isNaN {value})");
+    if refused {
+        none = format!("(or {none} (and (fp.isNegative {value}) (not (fp.isZero {value}))))");
+    }
+    let nan = bits(&format!("(_ NaN {exponent} {significand})"), precision);
+    format!("(ite {none} {nan} {signed})")
+}
+
+/// The one of two floats, each given as itself and as its bits, that the operation takes.
+fn chosen(
+    precision: Precision,
+    (larger, absolute, sign): (bool, bool, ChosenSign),
+    [(a, first), (b, second)]: [(&str, &str); 2],
+) -> String {
+    let width = u32::from(precision.bits());
+    let quiet = format_widths(precision).1 - 2;
+    let (first, second) = (low(first, width), low(second, width));
+    let magnitude = |value: &str| low(value, width - 1);
+    let top = constant(1 << (width - 1));
+    let negative = format!("(fp.isNegative {a})");
+    let (equal, less) = if absolute {
+        let (a, b) = (magnitude(&first), magnitude(&second));
+        (format!("(= {a} {b})"), format!("(bvult {a} {b})"))
+    } else {
+        (format!("(fp.eq {a} {b})"), format!("(fp.lt {a} {b})"))
+    };
+    let smaller = format!("(ite {equal} {negative} {less})");
+    let (then, otherwise) = if larger {
+        (&second, &first)
+    } else {
+        (&first, &second)
+    };
+    let number = format!(
+        "(ite (fp.isNaN {b}) {first} (ite (fp.isNaN {a}) {second} (ite {smaller} {then} {otherwise})))"
+    );
+    let signed = match sign {
+        ChosenSign::First => format!("(bvor (bvand {first} {top}) {})", magnitude(&number)),
+        ChosenSign::Chosen => number,
+        ChosenSign::Positive => magnitude(&number),
+        ChosenSign::Negative => format!("(bvor {top} {})", magnitude(&number)),
+    };
+    let signaling = |value: &str, raw: &str| {
+        format!("(and (fp.isNaN {value}) (= ((_ extract {quiet} {quiet}) {raw}) #b0))")
+    };
+    let quieted = |raw: &str| format!("(bvor {raw} {})", constant(1 << quiet));
+    format!(
+        "(ite {} {} (ite {} {} {signed}))",
+        signaling(a, &first),
+        quieted(&first),
+        signaling(b, &second),
+        quieted(&second)
+    )
+}
+
+fn fixed(precision: Precision, args: &[Value]) -> String {
+    let width = u32::from(precision.bits());
+    let quiet = format_widths(precision).1 - 2;
+    let (old, value) = (low(&args[0].term, width), low(&args[1].term, width));
+    let sign = 1u64 << (width - 1);
+    let infinity = encoded(f64::INFINITY, precision);
+    let nan = infinity | 1 << quiet;
+    let magnitude = low(&value, width - 1);
+    let is = |term: &str, bits: u64| format!("(= {term} {})", constant(bits));
+    let place = |class: u64| constant(4 * class);
+    let of_sign = |class: u64| {
+        format!(
+            "(ite {} {} {})",
+            is(&format!("(bvand {value} {})", constant(sign)), 0),
+            place(class),
+            place(class - 1)
+        )
+    };
+    let shift = format!(
+        "(ite (bvugt {magnitude} {}) (ite (= ((_ extract {quiet} {quiet}) {value}) #b1) {} {}) (ite {} {} (ite {} {} (ite {} {} {}))))",
+        constant(infinity),
+        place(0),
+        place(1),
+        is(&magnitude, 0),
+        place(2),
+        is(&value, encoded(1.0, precision)),
+        place(3),
+        is(&magnitude, infinity),
+        of_sign(5),
+        of_sign(7)
+    );
+    let response = format!("(bvand (bvlshr {} {shift}) {})", args[2].term, constant(15));
+    let mut responses = vec![
+        old,
+        value.clone(),
+        format!("(bvor {value} {})", constant(nan)),
+        constant(sign | nan),
+        constant(sign | infinity),
+        constant(infinity),
+        format!(
+            "(bvor (bvand {value} {}) {})",
+            constant(sign),
+            constant(infinity)
+        ),
+        constant(sign),
+        constant(0),
+    ];
+    responses.extend(
+        FIXED
+            .iter()
+            .map(|value| constant(encoded(*value, precision))),
+    );
+    responses.extend([constant(infinity - 1), constant(sign | (infinity - 1))]);
+    let last = responses.pop().expect("sixteen responses");
+    responses
+        .into_iter()
+        .enumerate()
+        .rev()
+        .fold(last, |others, (index, result)| {
+            format!("(ite {} {result} {others})", is(&response, index as u64))
+        })
+}
+
 /// The conversions to and from half precision; a NaN keeps the top of its
 /// payload, made quiet.
 fn half(op: Operation, toward: &str, raw: &str) -> Option<String> {
@@ -51,7 +227,7 @@ fn half(op: Operation, toward: &str, raw: &str) -> Option<String> {
         )
     };
     Some(match op {
-        Operation::HalfToFloat(to) => {
+        Operation::HalfToFloat { to, quiet: quieted } => {
             let (exponent, significand) = format_widths(to);
             let (quiet, shift) = match to {
                 Precision::Single => (0x7fc0_0000, 13),
@@ -61,10 +237,12 @@ fn half(op: Operation, toward: &str, raw: &str) -> Option<String> {
                 format!("((_ zero_extend 63) {})", bit(raw, 15)),
                 u32::from(to.bits()) - 1,
             );
+            // The lowest bit of the pattern of a quiet NaN tells it from an infinity.
+            let pattern = if quieted { quiet } else { quiet & (quiet << 1) };
             let nan = format!(
                 "(bvor {sign} {} {})",
-                constant(quiet),
-                shifted(format!("(bvand {raw} {})", constant(0x1ff)), shift)
+                constant(pattern),
+                shifted(format!("(bvand {raw} {})", constant(0x3ff)), shift)
             );
             let value = bits(
                 &format!(
@@ -515,6 +693,10 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
         | Operation::FloatLessEqual(p)
         | Operation::FloatUnordered(p)
         | Operation::FloatExtreme { precision: p, .. }
+        | Operation::FloatChoice { precision: p, .. }
+        | Operation::FloatExponent(p)
+        | Operation::FloatSignificand { precision: p, .. }
+        | Operation::FloatFixup(p)
         | Operation::ReciprocalStep { precision: p, .. } => p,
         Operation::IntToFloat { to, .. } => to,
         Operation::FloatConvert { from, .. } | Operation::FloatToInt { from, .. } => from,
@@ -580,6 +762,45 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
                 b.expect("binary float operation")
             )));
         }
+        Operation::FloatChoice {
+            larger,
+            absolute,
+            sign,
+            ..
+        } => {
+            let b = b.expect("binary float operation");
+            return Some(chosen(
+                precision,
+                (larger, absolute, sign),
+                [(&a, raw), (&b, &args[1].term)],
+            ));
+        }
+        Operation::FloatExponent(_) => {
+            let (exponent, significand) = format_widths(precision);
+            let (field, _, moved) = normal(&a, precision);
+            let bias = (1u64 << (exponent - 1)) - 1;
+            let number = format!(
+                "((_ to_fp {exponent} {significand}) RNE (bvsub {field} (bvadd {} {moved})))",
+                constant(bias)
+            );
+            format!(
+                "(ite (fp.isNaN {a}) {a} (ite (fp.isZero {a}) (_ -oo {exponent} {significand}) (ite (fp.isInfinite {a}) (_ +oo {exponent} {significand}) {number})))"
+            )
+        }
+        Operation::FloatSignificand {
+            interval,
+            positive,
+            refused,
+            ..
+        } => {
+            return Some(scaled_significand(
+                &a,
+                &low(raw, u32::from(precision.bits())),
+                precision,
+                (interval, positive, refused),
+            ));
+        }
+        Operation::FloatFixup(_) => return Some(fixed(precision, args)),
         Operation::FloatAdd(_) => two(&format!("fp.add {toward}")),
         Operation::FloatSub(_) => two(&format!("fp.sub {toward}")),
         Operation::FloatMul(_) => two(&format!("fp.mul {toward}")),

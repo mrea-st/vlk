@@ -1,11 +1,11 @@
-use super::{Calls, bare};
+use super::{Calls, bare, pointer_target};
 use crate::lift::call_through_as;
 use crate::lift::constants::{Known, Rules};
 use crate::testing::assign;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, Origin, Stmt, StmtKind, Table};
-use vlk_loader::loader::Image;
+use vlk_loader::loader::{Image, NameSource, Section, pe::Guard, upsert};
 use vlk_program::program::{Arguments, Further, Program, Source, Summary};
 use vlk_types::types::{CType, CallKind, Convention, Registers};
 
@@ -109,6 +109,73 @@ fn a_call_through_a_register_with_a_known_address_is_direct() {
         ),
         "{stmts:?}"
     );
+}
+
+#[test]
+fn a_guarded_call_goes_to_the_target_it_checks() {
+    let mut bytes = vec![0; 64];
+    for routine in [0x1020u64, 0x1030] {
+        bytes.extend(routine.to_le_bytes());
+    }
+    let mut image = Image::from_code(Isa::X86_64, START, bytes);
+    image.sections[0].size = 64;
+    image.sections[0].file_size = 64;
+    image.sections.push(Section {
+        name: ".rdata".to_owned(),
+        vaddr: 0x3000,
+        size: 16,
+        file_offset: Some(64),
+        file_size: 16,
+        executable: false,
+        loaded: true,
+        read_only: true,
+    });
+    upsert(
+        &mut image.functions,
+        0x1020,
+        None,
+        Some(16),
+        NameSource::Symtab,
+    );
+    let slot = |address| Expr::Load {
+        addr: Box::new(Expr::number(address)),
+        width: 8,
+        signed: false,
+    };
+    // Any other pointer that nothing writes leads to its function.
+    assert_eq!(pointer_target(&image, &slot(0x3000)), Some(0x1020));
+    image.guards = vec![
+        (0x3000, 0x1020, Guard::Check),
+        (0x3008, 0x1030, Guard::Dispatch),
+    ];
+    assert_eq!(pointer_target(&image, &slot(0x3000)), None);
+    let program = Program::new(image);
+    let image = program.image();
+    let through = |target| call_through_as(CallKind::Invoke, image, target, Convention::Win64);
+    let mut stmts = vec![
+        assign(3, slot(0x3000)),
+        through(Expr::reg(3, 64)),
+        through(Expr::reg(6, 64)),
+        through(slot(0x3008)),
+        bare(CallKind::Invoke, &program, Some(0x1030)),
+        Stmt {
+            at: None,
+            kind: StmtKind::BrIndirect {
+                target: slot(0x3008),
+            },
+        },
+    ];
+    settle(&program, Rules::default(), Summary::default(), &mut stmts);
+    let targets: Vec<&Expr> = stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Call(call) => call.through.as_ref(),
+            StmtKind::BrIndirect { target } => Some(target),
+            _ => None,
+        })
+        .collect();
+    let rax = Expr::reg(vlk_arch::arch::RETURN, 64);
+    assert_eq!(targets, [&Expr::reg(6, 64), &rax, &rax, &rax]);
 }
 
 #[test]

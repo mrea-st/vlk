@@ -81,7 +81,6 @@ pub(crate) fn function_types(program: &Program, address: u64) -> Option<Arc<Func
 /// registers of one belong together.
 pub(crate) fn quad_function(image: &Image, address: u64) -> Option<FunctionTypes> {
     use vlk_prototypes::prototypes::{quad_library, quad_runtime};
-    use vlk_types::types::abi::LayoutKind;
     if !vlk_arch::arch::quad_long_double(image.isa, image.format)
         || !image.functions.contains_key(&address)
     {
@@ -92,23 +91,7 @@ pub(crate) fn quad_function(image: &Image, address: u64) -> Option<FunctionTypes
     let prototype = quad_runtime(name)
         .cloned()
         .or_else(|| quad_library(name).filter(|_| outside))?;
-    let layout = |ty: &CType| {
-        let (size, kind) = if ty.is_quad() {
-            (16, LayoutKind::LongDouble)
-        } else if ty.to_string().ends_with("__int128") {
-            (16, LayoutKind::Integer)
-        } else if let Some((bits, _)) = ty.integer() {
-            (u64::from(bits / 8), LayoutKind::Integer)
-        } else {
-            return scalar_layout(ty, vlk_arch::arch::pointer_bytes(image.isa));
-        };
-        Some(TypeLayout {
-            size,
-            alignment: Some(size),
-            kind,
-            trivial: true,
-        })
-    };
+    let layout = |ty: &CType| value_layout(ty, vlk_arch::arch::pointer_bytes(image.isa));
     let params = prototype.params.into_iter();
     let params = params.map(|ty| {
         let layout = layout(&ty).ok_or(AbiIssue::UnsupportedType);
@@ -117,20 +100,43 @@ pub(crate) fn quad_function(image: &Image, address: u64) -> Option<FunctionTypes
     let returned = layout(&prototype.ret)?;
     Some(undescribed(
         params.collect(),
-        (prototype.ret, returned),
+        Some((prototype.ret, returned)),
         abi,
     ))
 }
 
+/// The layout of a scalar in memory, one of 16 bytes included.
+pub(crate) fn value_layout(ty: &CType, word: u8) -> Option<TypeLayout> {
+    use vlk_types::types::abi::LayoutKind;
+    let (size, kind) = if ty.is_quad() {
+        (16, LayoutKind::LongDouble)
+    } else if ty.is_vector() {
+        (16, LayoutKind::Vector)
+    } else if ty.to_string().ends_with("__int128") {
+        (16, LayoutKind::Integer)
+    } else if let Some((bits, _)) = ty.integer() {
+        (u64::from(bits / 8), LayoutKind::Integer)
+    } else {
+        return scalar_layout(ty, word);
+    };
+    Some(TypeLayout {
+        size,
+        alignment: Some(size),
+        kind,
+        trivial: true,
+    })
+}
+
 /// The declaration of a function that no entry of debug information describes.
-fn undescribed(
+pub(crate) fn undescribed(
     params: Vec<(CType, Result<TypeLayout, AbiIssue>)>,
-    (ret, ret_layout): (CType, TypeLayout),
+    ret: Option<(CType, TypeLayout)>,
     abi: Abi,
 ) -> FunctionTypes {
     use vlk_types::types::calls::{FunctionSource, TypeSource};
     let count = params.len();
     let (types, param_layouts): (Vec<_>, Vec<_>) = params.into_iter().unzip();
+    let (ret, ret_layout) = ret.unzip();
     FunctionTypes {
         locals: Vec::new(),
         registers: Vec::new(),
@@ -138,10 +144,13 @@ fn undescribed(
         param_aggregate_sizes: vec![None; count],
         param_function_results: Vec::new(),
         params: types.into_iter().map(|ty| (None, Some(ty))).collect(),
-        ret: Some(ret),
-        ret_aggregate_size: ret_layout.is_composite().then_some(ret_layout.size),
+        ret,
+        ret_aggregate_size: ret_layout
+            .as_ref()
+            .filter(|layout| layout.is_composite())
+            .map(|layout| layout.size),
         variadic: false,
-        ret_layout: Ok(Some(ret_layout)),
+        ret_layout: Ok(ret_layout),
         abi: Ok(abi),
         source: FunctionSource {
             function: TypeSource { unit: 0, die: 0 },
@@ -243,7 +252,7 @@ fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8) -> Dec
     });
     let types = undescribed(
         params.collect(),
-        (CType::Named(format!("struct {structure}")), ret_layout),
+        Some((CType::Named(format!("struct {structure}")), ret_layout)),
         Abi::new(Convention::Aapcs32, Format::Elf),
     );
     Declared {

@@ -38,7 +38,8 @@ fn additions(isa: Isa, words: &[u32]) -> (Vec<Option<Rounding>>, FunctionIr) {
     let ir = testing::lifted(isa, bytes);
     let mut found = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if matches!(&stmt.kind, StmtKind::Unsupported { text, .. } if text.contains("add")) {
+        if matches!(&stmt.kind, StmtKind::Unsupported { text, .. } if text.to_lowercase().contains("add"))
+        {
             found.push(None);
         }
         for operand in stmt.operands() {
@@ -97,6 +98,20 @@ fn arithmetic_rounds_as_the_control_register_says_until_it_is_restored() {
                 0x4e80_0020,
             ],
         ),
+        // mrs x8, fpcr; orr x9, x8, #0xc00000; msr fpcr, x9; fadd d0, d0, d1;
+        // msr fpcr, x8; fadd d0, d0, d1; ret
+        (
+            Isa::AArch64,
+            &[
+                0xd53b_4408,
+                0xb26a_0509,
+                0xd51b_4409,
+                0x1e61_2800,
+                0xd51b_4408,
+                0x1e61_2800,
+                0xd65f_03c0,
+            ],
+        ),
     ] {
         let (found, ir) = additions(isa, words);
         assert_eq!(found, ZERO_THEN_NEAREST, "{isa:?}: {}", ir.render());
@@ -124,6 +139,12 @@ fn arithmetic_is_left_as_it_is_where_the_mode_is_not_known() {
             Isa::PowerPc,
             &[0xfc02_158e, 0xfc21_102a, 0x4e80_0020],
         ),
+        // msr fpcr, x0; fadd d0, d0, d1; ret
+        (
+            "written from an argument on aarch64",
+            Isa::AArch64,
+            &[0xd51b_4400, 0x1e61_2800, 0xd65f_03c0],
+        ),
     ] {
         let (found, ir) = additions(isa, words);
         assert_eq!(found, [None], "{name}: {}", ir.render());
@@ -146,5 +167,28 @@ fn the_float_status_of_powerpc_prints_as_its_instructions() {
     let printed = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     for expected in ["mffs %0", "mtfsb1 31", "mtfsf 1, %0", "mtfsf 255, %0"] {
         assert!(printed.contains(expected), "{expected}: {printed}");
+    }
+}
+
+#[test]
+fn rounding_to_an_integral_float_takes_the_mode_where_the_instruction_names_none() {
+    // mrs x8, fpcr; orr x9, x8, #0xc00000; msr fpcr, x9; frintx or frintn d0, d0; ret
+    for (word, rounding) in [
+        (0x1e67_4000, Rounding::TowardZero),
+        (0x1e64_4000, Rounding::NearestEven),
+    ] {
+        let words = [0xd53b_4408, 0xb26a_0509, 0xd51b_4409, word, 0xd65f_03c0];
+        let (_, ir) = additions(Isa::AArch64, &words);
+        let expected = Operation::FloatRound(Precision::Double, rounding);
+        let rounds = |operand: &Expr| matches!(operand, Expr::Apply { op, .. } if *op == expected);
+        assert!(
+            ir.blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .flat_map(vlk_ir::ir::Stmt::operands)
+                .any(rounds),
+            "{word:#x}: {}",
+            ir.render()
+        );
     }
 }

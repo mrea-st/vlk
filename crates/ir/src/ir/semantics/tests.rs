@@ -101,13 +101,30 @@ fn halves_round_trip_and_round_to_the_nearest_half() {
     use vlk_types::types::Precision::{Double, Single};
     for half in 0..=u16::MAX {
         for precision in [Single, Double] {
-            let wide = apply(Operation::HalfToFloat(precision), &[u64::from(half)]);
-            let back = apply(Operation::FloatToHalf(precision), &[wide]);
             let nan = half & 0x7c00 == 0x7c00 && half & 0x3ff != 0;
-            assert_eq!(back, u64::from(if nan { half | 0x200 } else { half }));
+            let quiet = Operation::HalfToFloat {
+                to: precision,
+                quiet: true,
+            };
+            let kept = Operation::HalfToFloat {
+                to: precision,
+                quiet: false,
+            };
+            let wide = apply(quiet, &[u64::from(half)]);
+            let unquieted = apply(kept, &[u64::from(half)]);
+            let expected = u64::from(if nan { half | 0x200 } else { half });
+            for wide in [wide, unquieted] {
+                assert_eq!(apply(Operation::FloatToHalf(precision), &[wide]), expected);
+            }
+            assert_eq!(apply(Operation::FloatQuiet(precision), &[unquieted]), wide);
+            assert_eq!(unquieted == wide, !nan || half & 0x200 != 0);
         }
     }
-    let value = |half: u64| f64::from_bits(apply(Operation::HalfToFloat(Double), &[half]));
+    let widen = Operation::HalfToFloat {
+        to: Double,
+        quiet: true,
+    };
+    let value = |half: u64| f64::from_bits(apply(widen, &[half]));
     let mut seed = 0x1234_5678_9abc_def0u64;
     for index in 0..400_000 {
         seed ^= seed << 13;

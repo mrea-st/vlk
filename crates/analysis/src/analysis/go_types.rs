@@ -65,12 +65,14 @@ pub(super) fn apply(ir: &mut FunctionIr, image: &Image) {
             continue;
         }
         ir.members.extend(layout.members);
-        if !ir
-            .definitions
-            .iter()
-            .any(|definition| definition.name == layout.definition.name)
-        {
-            ir.definitions.push(layout.definition);
+        for definition in layout.held.into_iter().chain([layout.definition]) {
+            if !ir
+                .definitions
+                .iter()
+                .any(|existing| existing.name == definition.name)
+            {
+                ir.definitions.push(definition);
+            }
         }
     }
     if ir

@@ -162,6 +162,14 @@ impl Definition {
         Self::of(Group::Other, text)
     }
 
+    /// The type of [`CType::vector`].
+    pub(in crate::render) fn vector() -> Self {
+        Self::of(
+            Group::Builtin,
+            "typedef uint64_t vlk_vector128 __attribute__((vector_size(16)));",
+        )
+    }
+
     /// `_Float128`, never as a type of another format.
     pub(in crate::render) fn quad() -> Self {
         Self::of(Group::Builtin, QUAD_DEFINITION)

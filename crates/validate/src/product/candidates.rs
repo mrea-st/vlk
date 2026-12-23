@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::run::observable;
+use super::walk::{Graph, Walk, Way, walk};
 use super::{Application, Candidate};
 use crate::{determined, registers_read, shape};
 use rustc_hash::FxHashSet;
 use vlk_ir::ir::cfg::{Cfg, backward};
-use vlk_ir::ir::visit::reads_memory;
-use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
+use vlk_ir::ir::semantics::mask;
+use vlk_ir::ir::visit::{for_each_write, reads_memory};
+use vlk_ir::ir::{BinOp, Block, Expr, Stmt, StmtKind};
 
 /// The statements of the two sides that come from the same instruction, in
 /// order, when the statements of an instruction both sides keep are as many
@@ -814,8 +816,8 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
 }
 
 /// What may say why a branch goes the one way the rewritten side leaves it: the registers it
-/// compares may be copies of others or stay a constant apart from them, and other branches on
-/// any of these may have gone either way.
+/// compares may be copies of others or stay a constant apart from them, or never be equal in
+/// their low bits, and other branches on any of these may have gone either way.
 fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate)) {
     let constant = |stmt: &&Stmt| {
         matches!(
@@ -848,6 +850,14 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
     }
     let sp = application.stack_entries.0;
     let stmts = || application.before.iter().flat_map(|block| &block.stmts);
+    for (register, bits, value) in low_bits(application, compared.clone()) {
+        let low = Expr::bin(
+            BinOp::And,
+            Expr::reg(register, 64),
+            Expr::number(mask(bits)),
+        );
+        push((low, Expr::number(value)));
+    }
     // An earlier branch may have compared the register one of these is a copy of.
     loop {
         let known = compared.len();
@@ -910,6 +920,114 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
     }
 }
 
+/// The low bits that hold one value on every way into some block, as those of the counter of an
+/// unrolled loop do, of `registers` and those they are computed from: how many and the value.
+fn low_bits(application: &Application, mut registers: BTreeSet<u16>) -> BTreeSet<(u16, u32, u64)> {
+    let blocks = &application.before;
+    loop {
+        let known = registers.len();
+        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+                && registers.contains(&dest.index)
+            {
+                registers_read(value, &mut registers);
+            }
+        }
+        if registers.len() == known {
+            break;
+        }
+    }
+    let graph = Graph {
+        blocks,
+        landing_pads: &application.landing_pads,
+        index: &vlk_ir::ir::cfg::index(blocks),
+    };
+    let Ok(entries) = walk(&mut LowBits, graph, (0, 0), BTreeMap::new());
+    entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|(register, _)| registers.contains(register))
+        .map(|(register, (bits, value))| {
+            let bits = bits.min(32);
+            (register, bits, value & mask(bits))
+        })
+        .collect()
+}
+
+/// Follows how many low bits of each register are known, and their value.
+struct LowBits;
+
+impl LowBits {
+    fn of(expr: &Expr, registers: &BTreeMap<u16, (u32, u64)>) -> (u32, u64) {
+        let (bits, value) = match expr {
+            Expr::Const(value, _) => (64, *value),
+            Expr::Reg { index, width } => {
+                let (bits, value) = registers.get(index).copied().unwrap_or_default();
+                if bits >= u32::from(*width) {
+                    (64, value & mask(u32::from(*width)))
+                } else {
+                    (bits, value)
+                }
+            }
+            Expr::Bin { op, lhs, rhs, .. } => {
+                let (a, b) = (Self::of(lhs, registers), Self::of(rhs, registers));
+                let both = a.0.min(b.0);
+                match op {
+                    BinOp::Add => (both, a.1.wrapping_add(b.1)),
+                    BinOp::Sub => (both, a.1.wrapping_sub(b.1)),
+                    BinOp::Mul => (both, a.1.wrapping_mul(b.1)),
+                    BinOp::Or => (both, a.1 | b.1),
+                    BinOp::Xor => (both, a.1 ^ b.1),
+                    BinOp::And => {
+                        let cleared = |(bits, value): (u32, u64)| value.trailing_zeros().min(bits);
+                        (both.max(cleared(a)).max(cleared(b)), a.1 & b.1)
+                    }
+                    BinOp::Shl if b.0 == 64 && b.1 < 64 => ((a.0 + b.1 as u32).min(64), a.1 << b.1),
+                    _ => (0, 0),
+                }
+            }
+            _ => (0, 0),
+        };
+        (bits, value & mask(bits))
+    }
+}
+
+impl Walk for LowBits {
+    type State = BTreeMap<u16, (u32, u64)>;
+    type Stop = std::convert::Infallible;
+
+    fn step(
+        &mut self,
+        registers: &mut Self::State,
+        _: (usize, usize),
+        stmt: &Stmt,
+    ) -> Result<Way, Self::Stop> {
+        let assigned = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. } => {
+                let (bits, value) = Self::of(value, registers);
+                let bits = bits.min(u32::from(dest.width));
+                Some((dest.index, (bits, value & mask(bits))))
+            }
+            _ => None,
+        };
+        for_each_write(stmt, |register| {
+            registers.remove(&register);
+        });
+        registers.extend(assigned.filter(|(_, (bits, _))| *bits > 0));
+        Ok(Way::On)
+    }
+
+    fn join(&self, known: &Self::State, other: &Self::State) -> Result<Self::State, Self::Stop> {
+        let same = known.iter().filter_map(|(register, &(bits, value))| {
+            let &(others, other) = other.get(register)?;
+            let bits = bits.min(others).min((value ^ other).trailing_zeros());
+            (bits > 0).then(|| (*register, (bits, value & mask(bits))))
+        });
+        Ok(same.collect())
+    }
+}
+
 pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u8>>) {
     match expr {
         Expr::Reg { index, width } => {
@@ -939,7 +1057,6 @@ pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u
 /// The low bits `expr` can set, given the low bits each register in
 /// `bounds` can hold.
 fn settable(expr: &Expr, bounds: &BTreeMap<u16, u64>) -> u64 {
-    use vlk_ir::ir::semantics::mask;
     match expr {
         Expr::Const(value, _) => mask(64 - value.leading_zeros()),
         Expr::Reg { index, width } => {

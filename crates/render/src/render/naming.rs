@@ -537,7 +537,7 @@ fn field_of<'c>(
 
 /// An address inside an element of an array of structures, as the field
 /// there, `p[i].f_8` or `p->f_8`, and the field's width.
-fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
+pub(crate) fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
     let Some((name, _, index, offset, base)) = element_terms(addr, ctx) else {
         return None;
     };

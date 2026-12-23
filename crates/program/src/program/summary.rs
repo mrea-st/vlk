@@ -64,6 +64,14 @@ impl Returned {
     }
 }
 
+/// The values of 16 bytes a function takes and returns in vector registers, each by the
+/// register of its low half and its type.
+#[derive(Debug, Clone, Default)]
+pub struct WideValues {
+    pub params: Vec<(u16, vlk_types::types::CType)>,
+    pub result: Option<(u16, vlk_types::types::CType)>,
+}
+
 /// What the types of a function's parameters tell the analysis of a caller
 /// about the arguments it passes. Unlike a summary, nothing lifted or
 /// summarized reads these.

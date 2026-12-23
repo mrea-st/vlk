@@ -248,6 +248,44 @@ fn a_changed_copy_keeps_only_what_its_own_entry_shows() {
     );
 }
 
+/// The first parameter of a local function went, and the second moved to its register.
+#[test]
+fn a_function_with_a_convention_of_its_own_is_typed_where_each_parameter_has_a_place() {
+    // 1: a unit, language (data1); 2: an int; 3: a function, name, low_pc, type (ref4) and
+    // convention (data1); 4: a parameter, type; 5: one with a location (exprloc) too.
+    let abbreviations = [
+        1, 0x11, 1, 0x13, 0x0b, 0, 0, 2, 0x24, 0, 0x03, 0x08, 0x3e, 0x0b, 0x0b, 0x0b, 0, 0, 3,
+        0x2e, 1, 0x03, 0x08, 0x11, 0x01, 0x49, 0x13, 0x36, 0x0b, 0, 0, 4, 5, 0, 0x49, 0x13, 0, 0,
+        5, 5, 0, 0x49, 0x13, 0x02, 0x18, 0, 0, 0,
+    ];
+    let int = vlk_types::types::CType::Named("int".to_owned());
+    let (normal, own) = (1, 3);
+    for (convention, both, known) in [
+        (normal, false, true),
+        (own, true, true),
+        (own, false, false),
+    ] {
+        let mut dies = vec![1, 0x0c];
+        let ty = (dies.len() as u32 + 11).to_le_bytes();
+        dies.extend(b"\x02int\0\x05\x04\x03f\0");
+        dies.extend(0x1000u64.to_le_bytes());
+        dies.extend(ty);
+        dies.push(convention);
+        dies.push(if both { 5 } else { 4 });
+        dies.extend(ty);
+        if both {
+            dies.extend([1, 0x51]);
+        }
+        dies.push(5);
+        dies.extend(ty);
+        dies.extend([1, 0x50, 0, 0]);
+        let image = image(&information(&dies), &abbreviations);
+        let types = super::function_types(&image, 0x1000).expect("the function has types");
+        let parameters: Vec<_> = types.params.iter().map(|(_, ty)| ty.clone()).collect();
+        assert_eq!(parameters, vec![known.then(|| int.clone()); 2]);
+    }
+}
+
 #[test]
 fn an_entry_without_a_name_or_a_type_declares_nothing() {
     // 1: a unit, language (data1); 2: a function, name and low_pc; 3: one with

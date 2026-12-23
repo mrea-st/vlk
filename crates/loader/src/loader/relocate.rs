@@ -625,7 +625,9 @@ pub(super) fn apply(
                         {
                             distances.insert(pc);
                         }
-                        object::elf::R_ARM_REL32 | object::elf::R_ARM_PREL31 => {}
+                        object::elf::R_ARM_REL32
+                        | object::elf::R_ARM_TARGET2
+                        | object::elf::R_ARM_PREL31 => {}
                         _ => put(value),
                     }
                     break 'applied true;
@@ -1599,7 +1601,9 @@ fn patch_arm(
     big: bool,
 ) -> Option<u64> {
     use object::elf;
-    if r_type == elf::R_ARM_REL32 {
+    // An exception table refers to a type by its distance, which a linker may take through
+    // a table of addresses.
+    if matches!(r_type, elf::R_ARM_REL32 | elf::R_ARM_TARGET2) {
         let Some(addend) = read_u32(bytes, place) else {
             return Some(symbol);
         };

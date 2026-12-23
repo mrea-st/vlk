@@ -52,6 +52,8 @@ pub(super) fn result(isa: Isa, op: Operation, args: &[u64], result: u64) -> u64 
         | Operation::FloatRound(p, _)
         | Operation::FloatMulAdd(p)
         | Operation::FloatScale(p)
+        | Operation::FloatExponent(p)
+        | Operation::FloatSignificand { precision: p, .. }
         | Operation::ReciprocalStep { precision: p, .. } => (p, p),
         Operation::FloatConvert { from, to } => (from, to),
         _ => return result,

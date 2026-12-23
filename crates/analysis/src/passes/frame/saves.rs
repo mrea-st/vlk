@@ -79,10 +79,12 @@ fn elide(ir: &mut FunctionIr) {
             .collect();
         // A register that holds no parameter on entry is stored for nothing where nothing
         // loads it, as a push that only aligns the stack does. What one that a call may
-        // change holds on entry is nothing a callee could be passed.
+        // change holds on entry is nothing a callee could be passed. Go's goroutine is one
+        // the function has a use for, such as a closure on its frame.
         let idle = restores.is_empty()
             && (passed || ir.convention.clobbers_register(None, register))
             && !ir.convention.arguments().contains(&register)
+            && ir.convention.goroutine() != Some(register)
             && !ir.params.iter().any(|param| param.index == register);
         let last = |place: &Place| unread.contains(place) || returns_through(ir, *place, register);
         if !idle && !(!restores.is_empty() && restores.iter().all(last)) {

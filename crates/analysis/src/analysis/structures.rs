@@ -37,10 +37,11 @@ pub(crate) fn prefix(program: &Program, name: Option<&str>, addr: u64) -> String
 
 /// A pointer parameter read at several fixed offsets gets a structure, one field per
 /// offset; one indexed or stepped by multiples of one size points into an array of them.
-/// The names of the structures start with `function`.
-pub(crate) fn recover(ir: &mut FunctionIr, function: &str) {
+/// The names of the structures start with `function`; `mapped` tells whether something of
+/// the image lies at an address.
+pub(crate) fn recover(ir: &mut FunctionIr, function: &str, mapped: &dyn Fn(u64) -> bool) {
     let mut accesses = Accesses::of(ir, FrameSlots::of(ir));
-    let mut structures = parameter_structures(ir, function, &mut accesses);
+    let mut structures = parameter_structures(ir, function, &mut accesses, mapped);
     let declared = declared_slots(ir);
     let variables = declared_variables(ir, &declared);
     let declared_types: Vec<CType> = declared
@@ -58,6 +59,7 @@ pub(crate) fn recover(ir: &mut FunctionIr, function: &str) {
         &mut structures,
         &declared_types,
     );
+    copied_parameters(ir, &accesses);
     declare_stack_parameters(ir);
     ir.slot_types.extend(declared);
     slot_structures(ir, function, &accesses, &mut structures);
@@ -72,6 +74,7 @@ fn parameter_structures(
     ir: &mut FunctionIr,
     function: &str,
     accesses: &mut Accesses,
+    mapped: &dyn Fn(u64) -> bool,
 ) -> Vec<Structure> {
     let assigned: FxHashSet<u16> = ir
         .blocks
@@ -86,7 +89,12 @@ fn parameter_structures(
     let pointer = pointer_bytes(ir.isa);
     for at in 0..ir.params.len() {
         let param = &ir.params[at];
-        // An integer only ever offset may be the pointer into an array too.
+        let untyped = matches!(&param.ty, CType::Int { bytes, .. } if *bytes == pointer);
+        let plain = (untyped && pointer == 8 && !assigned.contains(&param.index))
+            .then(|| accesses.pointee(ir, param.index, mapped))
+            .flatten();
+        // An integer only ever offset may be the pointer into an array too, and is a
+        // pointer where the code reaches memory a number past it.
         let integer = match &param.ty {
             CType::Pointer(target)
                 if matches!(target.unqualified(), CType::Int { .. } | CType::Void) =>
@@ -95,7 +103,7 @@ fn parameter_structures(
             }
             // A 32-bit target keeps its pointers in integers, so there one tells nothing.
             CType::Int { bytes, .. } if *bytes == pointer && only_offset(ir, param.index) => {
-                pointer == 8
+                pointer == 8 && plain.is_none()
             }
             _ => continue,
         };
@@ -107,6 +115,9 @@ fn parameter_structures(
             (false, false) => Held::Throughout,
         };
         let Some(pointed) = accesses.pointed(ir, index, held) else {
+            if let Some(width) = plain {
+                ir.params[at].ty = CType::pointer_to(CType::int(width, false));
+            }
             continue;
         };
         let ty = pointer_to(&name);
@@ -121,6 +132,30 @@ fn parameter_structures(
         structures.push(structure);
     }
     structures
+}
+
+/// An integer parameter that is only copied or offset is the pointer that a variable it is
+/// copied to holds, though that may hold others as well.
+fn copied_parameters(ir: &mut FunctionIr, accesses: &Accesses) {
+    let pointer = pointer_bytes(ir.isa);
+    for at in 0..ir.params.len() {
+        let param = &ir.params[at];
+        if !matches!(&param.ty, CType::Int { bytes, .. } if *bytes == pointer)
+            || !only_offset(ir, param.index)
+        {
+            continue;
+        }
+        let mut types = accesses
+            .copies_of(param.index)
+            .iter()
+            .map(|copy| ir.value_types.get(copy));
+        if let Some(Some(ty)) = types.next()
+            && matches!(ty, CType::Pointer(_))
+            && types.all(|other| other == Some(ty))
+        {
+            ir.params[at].ty = ty.clone();
+        }
+    }
 }
 
 /// Whether `width` bits of a register hold a whole pointer where pointers have `bits`:

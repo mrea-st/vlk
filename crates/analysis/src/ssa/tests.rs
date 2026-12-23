@@ -1430,7 +1430,10 @@ fn scratch_call_reads_name_vector_data_in_a_float_argument_register() {
         );
     }
     // A scalar there may be a float argument.
-    let widened = Operation::HalfToFloat(Precision::Single);
+    let widened = Operation::HalfToFloat {
+        to: Precision::Single,
+        quiet: true,
+    };
     for scalar in [load(0), Expr::apply(widened, vec![load(0)])] {
         assert!(super::split::scratch_call_reads(&block(scalar)).is_empty());
     }
@@ -1621,7 +1624,7 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
             width: 64,
         },
     };
-    let ir = with_blocks(
+    let mut ir = with_blocks(
         FunctionIr::single_block(
             Isa::X86_64,
             vec![
@@ -1653,6 +1656,24 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
         ],
     );
     assert!(super::split::scratch_call_reads(&ir).is_empty());
+    // The branch compares the whole; the call reads al alone.
+    assert_eq!(super::result_demands(&ir, 0x2000, 0), Some(u64::MAX));
+    let StmtKind::Brif { lhs, .. } = &mut ir.blocks[0].stmts[1].kind else {
+        unreachable!()
+    };
+    *lhs = Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(1));
+    assert_eq!(super::result_demands(&ir, 0x2000, 0), Some(0xff));
+    // Where that call leaves rax as it was, what reads it later counts too.
+    let Some(second) = ir.blocks[1].stmts[0].call_mut() else {
+        unreachable!()
+    };
+    second.outputs = vec![returned];
+    second.clobbers = Some(std::iter::empty().collect());
+    ir.blocks[1].stmts[1] = ret(Expr::reg(0, 64));
+    assert_eq!(
+        super::result_demands(&ir, 0x2000, 0xffff_ffff),
+        Some(0xffff_ffff)
+    );
 }
 
 /// A landing pad's reads are demands on the entry values that reach it,

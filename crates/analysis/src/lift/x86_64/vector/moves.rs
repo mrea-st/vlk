@@ -36,11 +36,9 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         return form.write(lifter, values, bits);
     }
     match mnemonic {
-        Movd | Vmovd | Movq | Vmovq | Movss | Vmovss | Movsd | Vmovsd => scalar(
-            form,
-            lifter,
-            matches!(mnemonic, Movd | Vmovd | Movss | Vmovss),
-        ),
+        Vmovw | Vmovsh => scalar(form, lifter, 16),
+        Movd | Vmovd | Movss | Vmovss => scalar(form, lifter, 32),
+        Movq | Vmovq | Movsd | Vmovsd => scalar(form, lifter, 64),
         Movlps | Movlpd | Movhps | Movhpd | Vmovlps | Vmovlpd | Vmovhps | Vmovhpd => {
             let part = usize::from(matches!(mnemonic, Movhps | Movhpd | Vmovhps | Vmovhpd));
             if ins.op0_kind() == OpKind::Memory {
@@ -168,12 +166,11 @@ fn extend(form: &Form, lifter: &mut Lifter, from: u32, to: u32, signed: bool) ->
     form.write(lifter, packed(lanes, to), to)
 }
 
-/// One element of 32 or 64 bits from or to memory, a general register or the low bits
+/// One element of `bits` from or to memory, a general register or the low bits
 /// of a vector.
-fn scalar(form: &Form, lifter: &mut Lifter, narrow: bool) -> Option<()> {
+fn scalar(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
     use Mnemonic::*;
     let ins = form.ins;
-    let bits = if narrow { 32 } else { 64 };
     if form.destination().is_none() {
         let value = form.lowest(lifter, 1, bits)?;
         return if ins.op0_kind() == OpKind::Memory {
@@ -186,7 +183,7 @@ fn scalar(form: &Form, lifter: &mut Lifter, narrow: bool) -> Option<()> {
     }
     // Between registers a move of a float keeps the first source's other bits; any
     // other clears them.
-    let keeps = matches!(ins.mnemonic(), Movss | Vmovss | Movsd | Vmovsd)
+    let keeps = matches!(ins.mnemonic(), Movss | Vmovss | Movsd | Vmovsd | Vmovsh)
         && ins.op1_kind() == OpKind::Register;
     if !keeps {
         let value = form.lowest(lifter, 1, bits)?;

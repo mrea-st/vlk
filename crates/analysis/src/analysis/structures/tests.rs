@@ -6,9 +6,12 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Param};
 
+/// An address at which the images of these tests hold something.
+const TABLE: u64 = 0x40_2000;
+
 fn recover(ir: &mut FunctionIr) {
     let prefix = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
-    super::recover(ir, &prefix);
+    super::recover(ir, &prefix, &|at| at == TABLE);
 }
 
 fn store(offset: u64, width: u8) -> Stmt {

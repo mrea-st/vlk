@@ -1103,6 +1103,7 @@ fn conversions_of_halves_match_the_processor() {
         &[0x1ed8_f420],              // fcvtzs w0, h1, #3
         &[0x1ee1_2040, 0x1a9f_97e0], // fcmp h2, h1; cset w0, hi
         &[0x1ee0_2028, 0x1a9f_57e0], // fcmp h1, #0.0; cset w0, mi
+        &[0x1ee2_1425, 0x1a9f_97e0], // fccmp h1, h2, #5, ne; cset w0, hi
     ] {
         let ir = lift_words(&[words, &[RET]].concat()).expect("lifts");
         assert!(unsupported(&ir).is_none(), "{words:08x?}: {}", ir.render());
@@ -1125,6 +1126,171 @@ fn conversions_of_halves_match_the_processor() {
                     assert_eq!(
                         after[&register], processor,
                         "{words:08x?} of {a:#x} and {b:#x}, register {register}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The extended product, the narrowing to odd, extremes across a vector and arithmetic on
+/// halves.
+#[test]
+fn float_forms_match_the_processor() {
+    let page = Page::new();
+    let singles = |a: f32, b: f32| u64::from(a.to_bits()) | u64::from(b.to_bits()) << 32;
+    let mut values = vec![
+        0,
+        1 << 63,
+        1.5f64.to_bits(),
+        // Between two singles, near and halfway, and past the range at either end.
+        (1.0 + 2f64.powi(-40)).to_bits(),
+        (-1.0 - 2f64.powi(-24)).to_bits(),
+        1e300f64.to_bits(),
+        (-1e-300f64).to_bits(),
+        1e-40f64.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        0x7ff4_0000_0000_0001,
+        0xfff8_0000_0000_0007,
+        singles(f32::INFINITY, -0.0),
+        singles(-0.0, f32::NEG_INFINITY),
+        singles(2.5, f32::MAX),
+        singles(f32::from_bits(0x7fa0_0001), -3.0),
+        // Halves: numbers, both zeros, the infinities, the least, NaNs of both kinds.
+        0x3e00_c100_7bff_0400,
+        0x7c00_8000_0000_fc00,
+        0x0000_7c00_fc00_8000,
+        0x7d01_fe01_0001_83ff,
+        0x3c00_3c01_4248_b555,
+        0xfd02_3800_7e05_4900,
+    ];
+    values.extend((0..12).map(|index| hash(0x4a1f, index)));
+    for word in [
+        0x5e62_dc20, // fmulx d0, d1, d2
+        0x5e22_dc20, // fmulx s0, s1, s2
+        0x5e42_1c20, // fmulx h0, h1, h2
+        0x4e62_dc20, // fmulx v0.2d, v1.2d, v2.2d
+        0x4e22_dc20, // fmulx v0.4s, v1.4s, v2.4s
+        0x0e22_dc20, // fmulx v0.2s, v1.2s, v2.2s
+        0x4e42_1c20, // fmulx v0.8h, v1.8h, v2.8h
+        0x7fc2_9820, // fmulx d0, d1, v2.d[1]
+        0x7fa2_9820, // fmulx s0, s1, v2.s[3]
+        0x6fa2_9020, // fmulx v0.4s, v1.4s, v2.s[1]
+        0x6f12_9820, // fmulx v0.8h, v1.8h, v2.h[5]
+        0x7e61_6820, // fcvtxn s0, d1
+        0x2e61_6820, // fcvtxn v0.2s, v1.2d
+        0x6e61_6820, // fcvtxn2 v0.4s, v1.2d
+        0x0f03_ff00, // fmov v0.4h, #1.5
+        0x4f06_fc00, // fmov v0.8h, #-0.125
+        0x1ee2_2820, // fadd h0, h1, h2
+        0x1ee2_3820, // fsub h0, h1, h2
+        0x1ee2_0820, // fmul h0, h1, h2
+        0x1ee2_1820, // fdiv h0, h1, h2
+        0x1ee2_8820, // fnmul h0, h1, h2
+        0x1ee2_4820, // fmax h0, h1, h2
+        0x1ee2_5820, // fmin h0, h1, h2
+        0x1ee2_6820, // fmaxnm h0, h1, h2
+        0x1ee2_7820, // fminnm h0, h1, h2
+        0x1ee1_c020, // fsqrt h0, h1
+        0x1ee0_c020, // fabs h0, h1
+        0x1ee1_4020, // fneg h0, h1
+        0x5f32_9820, // fmul h0, h1, v2.h[7]
+        0x1fc2_0c20, // fmadd h0, h1, h2, h3
+        0x1fc2_8c20, // fmsub h0, h1, h2, h3
+        0x1fe2_0c20, // fnmadd h0, h1, h2, h3
+        0x1fe2_8c20, // fnmsub h0, h1, h2, h3
+        0x1ee2_1c20, // fcsel h0, h1, h2, ne
+        0x7ec2_1420, // fabd h0, h1, h2
+        0x5e42_2420, // fcmeq h0, h1, h2
+        0x7ec2_2c20, // facgt h0, h1, h2
+        0x5e42_3c20, // frecps h0, h1, h2
+        0x5ec2_3c20, // frsqrts h0, h1, h2
+        0x1ee4_4020, // frintn h0, h1
+        0x1ee6_4020, // frinta h0, h1
+        0x1ee5_4020, // frintm h0, h1
+        0x1ee4_c020, // frintp h0, h1
+        0x1ee5_c020, // frintz h0, h1
+        0x7e79_a820, // fcvtnu h0, h1
+        0x5ef9_b820, // fcvtzs h0, h1
+        0x5f1b_fc20, // fcvtzs h0, h1, #5
+        0x5e79_d820, // scvtf h0, h1
+        0x7f1d_e420, // ucvtf h0, h1, #3
+        0x1ec3_e420, // ucvtf h0, w1, #7
+        0x9ee2_0020, // scvtf h0, x1
+        0x4e42_1420, // fadd v0.8h, v1.8h, v2.8h
+        0x0e42_1420, // fadd v0.4h, v1.4h, v2.4h
+        0x4ec2_1420, // fsub v0.8h, v1.8h, v2.8h
+        0x6e42_1c20, // fmul v0.8h, v1.8h, v2.8h
+        0x4f32_9020, // fmul v0.8h, v1.8h, v2.h[3]
+        0x6e42_3c20, // fdiv v0.8h, v1.8h, v2.8h
+        0x6ef9_f820, // fsqrt v0.8h, v1.8h
+        0x4ef8_f820, // fabs v0.8h, v1.8h
+        0x6ef8_f820, // fneg v0.8h, v1.8h
+        0x4e42_3420, // fmax v0.8h, v1.8h, v2.8h
+        0x4ec2_3420, // fmin v0.8h, v1.8h, v2.8h
+        0x4e42_0420, // fmaxnm v0.8h, v1.8h, v2.8h
+        0x0ec2_0420, // fminnm v0.4h, v1.4h, v2.4h
+        0x4e42_0c20, // fmla v0.8h, v1.8h, v2.8h
+        0x4f12_5820, // fmls v0.8h, v1.8h, v2.h[5]
+        0x5f22_1020, // fmla h0, h1, v2.h[2]
+        0x6ec2_1420, // fabd v0.8h, v1.8h, v2.8h
+        0x4e42_2420, // fcmeq v0.8h, v1.8h, v2.8h
+        0x6e42_2420, // fcmge v0.8h, v1.8h, v2.8h
+        0x2ec2_2420, // fcmgt v0.4h, v1.4h, v2.4h
+        0x4ef8_e820, // fcmlt v0.8h, v1.8h, #0.0
+        0x7ef8_d820, // fcmle h0, h1, #0.0
+        0x6e42_2c20, // facge v0.8h, v1.8h, v2.8h
+        0x4e42_3c20, // frecps v0.8h, v1.8h, v2.8h
+        0x4ec2_3c20, // frsqrts v0.8h, v1.8h, v2.8h
+        0x6e79_8820, // frinta v0.8h, v1.8h
+        0x2e79_9820, // frintx v0.4h, v1.4h
+        0x4ef9_b820, // fcvtzs v0.8h, v1.8h
+        0x6e79_c820, // fcvtau v0.8h, v1.8h
+        0x6f17_fc20, // fcvtzu v0.8h, v1.8h, #9
+        0x4e79_d820, // scvtf v0.8h, v1.8h
+        0x2f10_e420, // ucvtf v0.4h, v1.4h, #16
+        0x6e42_1420, // faddp v0.8h, v1.8h, v2.8h
+        0x5e30_d820, // faddp h0, v1.2h
+        0x2e42_3420, // fmaxp v0.4h, v1.4h, v2.4h
+        0x6ec2_0420, // fminnmp v0.8h, v1.8h, v2.8h
+        0x5e30_c820, // fmaxnmp h0, v1.2h
+        0x4e30_f820, // fmaxv h0, v1.8h
+        0x0eb0_f820, // fminv h0, v1.4h
+        0x4e30_c820, // fmaxnmv h0, v1.8h
+        0x0eb0_c820, // fminnmv h0, v1.4h
+        0x6e30_f820, // fmaxv s0, v1.4s
+        0x6eb0_f820, // fminv s0, v1.4s
+        0x6e30_c820, // fmaxnmv s0, v1.4s
+        0x6eb0_c820, // fminnmv s0, v1.4s
+        0x5ef9_d820, // frecpe h0, h1
+        0x7ef9_d820, // frsqrte h0, h1
+        0x4ef9_d820, // frecpe v0.8h, v1.8h
+        0x2ef9_d820, // frsqrte v0.4h, v1.4h
+        0x9ec2_6020, // scvtf h0, x1, #40
+        0x9ec2_3020, // scvtf h0, x1, #52
+        0x9ec3_1020, // ucvtf h0, x1, #60
+    ] {
+        let ir = lift_words(&[word, RET]).expect("lifts");
+        assert!(unsupported(&ir).is_none(), "{word:08x}: {}", ir.render());
+        for (index, &a) in values.iter().enumerate() {
+            for (other, &b) in values.iter().enumerate() {
+                let (c, d) = (
+                    values[(index + other) % values.len()],
+                    values[(3 * index + 7 * other + 1) % values.len()],
+                );
+                let mut state = [0; 46];
+                state[1] = a;
+                state[NZCV] = (index as u64 & 15) << 28;
+                state[VECTORS..VECTORS + 8].copy_from_slice(&[c, d, a, c, b, d, d, a]);
+                let registers = registers(&state);
+                assert!(page.run(&[word], &mut state), "{word:08x}");
+                let (after, _) =
+                    eval::state_after(&ir, &super::setup(&registers)).expect("evaluation");
+                let v0 = vlk_arch::arch::aarch64::V0;
+                for (register, processor) in [(v0, state[VECTORS]), (v0 + 1, state[VECTORS + 1])] {
+                    assert_eq!(
+                        after[&register], processor,
+                        "{word:08x} of {a:#x} and {b:#x} with {c:#x} and {d:#x}, register {register}"
                     );
                 }
             }

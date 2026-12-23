@@ -316,6 +316,18 @@ impl CType {
         self.unqualified() == Self::quad()
     }
 
+    /// A vector of 16 bytes, whatever its lanes: the compiler's own type, which it passes
+    /// in a vector register as it does no structure.
+    #[must_use]
+    pub fn vector() -> Self {
+        CType::Named("vlk_vector128".to_owned())
+    }
+
+    #[must_use]
+    pub fn is_vector(&self) -> bool {
+        self.unqualified() == Self::vector()
+    }
+
     #[must_use]
     pub fn precision(&self) -> Option<Precision> {
         let CType::Named(name) = self else {

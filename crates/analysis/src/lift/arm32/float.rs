@@ -14,7 +14,6 @@
 use std::fmt;
 
 use super::Lifter;
-use super::float_control::FloatControl;
 use super::instruction::Name;
 use vlk_arch::arch::arm32::{D0, FPSCR_FLAGS, QC};
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, Rounding, Stmt};
@@ -28,11 +27,11 @@ use vlk_ir::ir::temporaries::{
 /// instructions compute: the vector length and stride, which make the
 /// arithmetic and moves operate on short vectors, the rounding mode, flush
 /// to zero, default NaN and the half-precision format.
-const LENGTH_AND_STRIDE: u32 = 0x0037_0000;
-const ROUNDING: u32 = 3 << 22;
-const FLUSH: u32 = 1 << 24;
-const DEFAULT_NAN: u32 = 1 << 25;
-const HALF_FORMAT: u32 = 1 << 26;
+const LENGTH_AND_STRIDE: u64 = 0x0037_0000;
+const ROUNDING: u64 = 3 << 22;
+const FLUSH: u64 = 1 << 24;
+const DEFAULT_NAN: u64 = 1 << 25;
+pub(super) const HALF_FORMAT: u64 = 1 << 26;
 
 /// An S register, or a D register.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -608,7 +607,7 @@ impl Instruction {
     /// payloads and act on single registers, so these are lifted only with
     /// those fields at their defaults, but for VCVTR, which takes the
     /// rounding mode from the status register.
-    fn mode_fields(&self) -> u32 {
+    fn mode_fields(&self) -> u64 {
         let rounds = |p: Precision, bits: u8| {
             let digits = match p {
                 Precision::Single => 24,
@@ -654,14 +653,16 @@ impl Instruction {
     }
 
     pub(super) fn execute(self, lifter: &mut Lifter<'_>, pc: u64, thumb: bool) {
-        let mode = match lifter.float_controls.at(pc) {
-            FloatControl::Unwritten => Some(0),
-            FloatControl::Written(value) => Some(value),
-            FloatControl::Unknown => None,
-        };
-        if mode.map_or(self.mode_fields() != 0, |mode| {
-            mode & self.mode_fields() != 0
-        }) {
+        let control = lifter.out.control;
+        let unrounded = control.rounding.is_none()
+            && matches!(
+                self,
+                Self::ToInteger {
+                    rounding: Rounding::NearestEven,
+                    ..
+                }
+            );
+        if unrounded || !control.clear(self.mode_fields()) {
             lifter.out.stmts.push(Stmt::unsupported(format!(
                 "ARM {self} after a write of the floating-point status register's vector length, rounding, flushing or NaN handling, which the lifted operations do not follow"
             )));
@@ -749,13 +750,8 @@ impl Instruction {
                 signed,
                 rounding,
             } => {
-                let rounding = match (rounding, mode) {
-                    (Rounding::NearestEven, Some(mode)) => match (mode >> 22) & 3 {
-                        0 => Rounding::NearestEven,
-                        1 => Rounding::Up,
-                        2 => Rounding::Down,
-                        _ => Rounding::TowardZero,
-                    },
+                let rounding = match (rounding, control.rounding) {
+                    (Rounding::NearestEven, Some(current)) => current,
                     _ => rounding,
                 };
                 d.write(
@@ -1045,7 +1041,13 @@ impl Instruction {
                 );
                 d.write(
                     lifter,
-                    apply(Operation::HalfToFloat(d.precision), vec![half]),
+                    apply(
+                        Operation::HalfToFloat {
+                            to: d.precision,
+                            quiet: true,
+                        },
+                        vec![half],
+                    ),
                 );
             }
             Self::Half {

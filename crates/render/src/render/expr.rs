@@ -940,6 +940,18 @@ fn selected(
     }
     chosen = chosen.address_integer();
     other = other.address_integer();
+    // The bound of a signed value is a number of that sign.
+    let compared = u32::from(width);
+    if matches!(cond, Cond::Lt | Cond::Le | Cond::Gt | Cond::Ge) && bits <= compared {
+        let bound = |arm: &Expr, beside: &Printed| match arm {
+            Expr::Const(value, _) if beside.ty.signed && beside.ty.bits <= compared => {
+                Some(signed_constant(*value, compared))
+            }
+            _ => None,
+        };
+        chosen = bound(then, &other).unwrap_or(chosen);
+        other = bound(els, &chosen).unwrap_or(other);
+    }
     let keeps = |then: &Printed, els: &Printed| {
         let ty = then.ty.common(els.ty);
         converted(then, ty).min(converted(els, ty))
@@ -1156,6 +1168,13 @@ fn register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
         && ctx.value_bits.get(&index).is_some_and(|bits| {
             *bits < declared.bits || (*bits == declared.bits && !declared.signed)
         });
+    // A signed variable extends its values just as those of a register do that all extend
+    // their sign.
+    let extended = ctx
+        .sign_extended
+        .get(&index)
+        .filter(|held| !declared.param && declared.signed && held.bits <= declared.bits)
+        .map(|held| read.min(held.whole));
     let truncated = read < declared.bits
         && !(fits && ctx.value_bits.get(&index).is_some_and(|bits| *bits <= read));
     let exact = if truncated {
@@ -1165,7 +1184,7 @@ fn register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
     } else if declared.param {
         read
     } else {
-        declared.bits
+        extended.unwrap_or(declared.bits)
     };
     match call {
         Some(call) => call.cast(declared.bits, declared.signed, exact),

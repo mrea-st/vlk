@@ -34,14 +34,7 @@ fn argument_reads_after_internal_calls_follow_the_callee_clobbers() {
                 ],
             }];
             let signature = recover(&blocks, isa, convention, false);
-            assert_eq!(
-                signature.params.len(),
-                if preserved && convention != Convention::Aapcs64 {
-                    2
-                } else {
-                    0
-                }
-            );
+            assert_eq!(signature.params.len(), if preserved { 2 } else { 0 });
         }
     }
 }
