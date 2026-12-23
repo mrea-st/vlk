@@ -19,7 +19,7 @@ mod nan;
 mod random;
 mod results;
 mod stdio;
-pub(crate) mod symbolic;
+pub mod symbolic;
 pub mod trials;
 
 use machine::{Machine, Seeded};

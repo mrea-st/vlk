@@ -97,6 +97,13 @@ fn stored_words_follow_the_registers() {
     let read = set(4, word(4));
     let address = Stmt::store(Expr::number(0x3000), at(4), 4);
     let link = store(0, Expr::reg(14, 32));
+    let low = |register| {
+        Expr::bin(
+            BinOp::And,
+            Expr::reg(register, 64),
+            Expr::number(0xffff_ffff),
+        )
+    };
     for (what, before, after, expected) in [
         (
             "two words",
@@ -149,6 +156,12 @@ fn stored_words_follow_the_registers() {
         (
             "a saved register",
             with(vec![link], registers(4)),
+            vec![],
+            vec![],
+        ),
+        (
+            "a register stored to make room",
+            with(vec![store(0, low(12))], registers(4)),
             vec![],
             vec![],
         ),

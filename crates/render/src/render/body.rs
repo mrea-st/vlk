@@ -66,9 +66,7 @@ fn merged_effect_origin(nodes: &[Node]) -> Option<u64> {
         if stores && !matches!(&stmt.kind, StmtKind::Store { .. }) {
             continue;
         }
-        let Some(origin) = stmt.origin() else {
-            return None;
-        };
+        let origin = stmt.origin()?;
         if at.is_some_and(|at| at != origin) {
             return None;
         }
@@ -201,7 +199,7 @@ fn compare_exchange(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
         int::ALL,
         13,
     );
-    let pointer = ctx.pointer_types.get(&dest.index);
+    let pointer = ctx.known(dest.index).pointer.as_ref();
     let value = narrow_write(
         dest.index,
         dest.width,
@@ -348,21 +346,17 @@ fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<Code> {
         return calls::returned(call, value, ctx)
             .map(|text| format!("{text}{}", via_comment(call, ctx)).into());
     }
-    let Some(result) = calls::scalar_fusion(call, ctx) else {
-        return None;
-    };
+    let result = calls::scalar_fusion(call, ctx)?;
     if result.width != 64
-        || ctx.floats.contains_key(&result.index)
+        || ctx.known(result.index).float.is_some()
         || ctx
+            .known(result.index)
             .declared
-            .get(&result.index)
             .is_some_and(|declared| declared.bits < 64)
     {
         return None;
     }
-    let Some(call_text) = calls::captured(call, ctx) else {
-        return None;
-    };
+    let call_text = calls::captured(call, ctx)?;
     let comment = via_comment(call, ctx);
     let takes = |value: &Expr| *value == Expr::reg(result.index, result.width);
     match &next.kind {

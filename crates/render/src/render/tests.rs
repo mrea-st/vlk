@@ -1052,10 +1052,10 @@ fn stack_slot_locals_take_the_type_their_uses_give() {
     }
 }
 
-/// An address integer spilled below the stack pointer and read back with an offset is a
-/// pointer to what it reads.
+/// An address integer spilled below the stack pointer and read back with an offset is the
+/// parameter it was spilled from, which keeps its type.
 #[test]
-fn a_spilled_address_integer_used_for_an_offset_keeps_its_pointer_type() {
+fn a_spilled_address_integer_used_for_an_offset_is_read_as_the_parameter() {
     let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
     let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
     let address = Expr::bin(BinOp::Add, load(slot.clone(), 8), Expr::number(8));
@@ -1073,8 +1073,11 @@ fn a_spilled_address_integer_used_for_an_offset_keeps_its_pointer_type() {
     }];
     ir.ret_type = CType::U64;
     let text = rendered(&ir);
-    assert!(text.contains("uint64_t *local_0;"), "{text}");
-    assert!(text.contains("return local_0[1];"), "{text}");
+    assert!(!text.contains("local_0"), "{text}");
+    assert!(
+        text.contains("return *(uint64_t *)(address + 0x8);"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1814,9 +1817,12 @@ fn returned_values_take_the_width_and_sign_their_bits_need() {
 }
 
 #[test]
-fn a_register_that_is_no_parameter_is_declared() {
+fn a_register_that_is_no_parameter_is_declared_as_what_it_holds_on_entry() {
     let text = returning(&[], CType::I64, Expr::reg(29, 64));
-    assert!(text.contains("    uint64_t v1;\n"), "{text}");
+    assert!(
+        text.contains("    uint64_t v1; /* x29 on entry */\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2133,7 +2139,7 @@ fn segment_bindings_keep_real_calls_parameters_and_data_distinct() {
             rendered.code
         );
     }
-    let body = crate::render::Prelude::default().extract(&rendered.code);
+    let body = crate::render::unit::body(&rendered.code);
     assert_eq!(
         body.matches("vlk_x86_fs_base();").count(),
         1,

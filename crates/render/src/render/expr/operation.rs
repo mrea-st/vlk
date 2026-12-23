@@ -64,13 +64,13 @@ pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed
         }
         Expr::Reg { index, width }
             if *width >= precision.bits()
-                && let Some((text, known)) = ctx.readonly_floats.get(index)
+                && let Some((text, known)) = &ctx.known(*index).constant
                 && *known == precision =>
         {
             value(text.clone(), 13)
         }
         Expr::Reg { index, width }
-            if *width >= precision.bits() && ctx.floats.get(index) == Some(&precision) =>
+            if *width >= precision.bits() && ctx.known(*index).float == Some(precision) =>
         {
             value(ctx.register(*index, 64), 13)
         }
@@ -150,7 +150,7 @@ fn declared_single(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Option<S
         _ => return None,
     };
     match register {
-        Expr::Reg { index, width: 64 } => ctx.singles.get(index).cloned(),
+        Expr::Reg { index, width: 64 } => ctx.known(*index).single.clone(),
         _ => None,
     }
 }
@@ -177,8 +177,8 @@ fn is_float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> bool {
     match unmasked_float(expr, precision).unwrap_or(expr) {
         Expr::Reg { index, width } => {
             *width >= precision.bits()
-                && ctx.floats.get(index) == Some(&precision)
-                && !ctx.singles.contains_key(index)
+                && ctx.known(*index).float == Some(precision)
+                && ctx.known(*index).single.is_none()
         }
         Expr::Load { width, .. } => u32::from(*width) * 8 == u32::from(precision.bits()),
         Expr::Apply { op, .. } => op.result_precision() == Some(precision),
@@ -353,7 +353,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
             None => Printed::float(call(&helper_name(), None), to, 13),
         },
         Operation::Extended(op) => super::extended::operation(op, args, ctx),
-        Operation::ExtendSignificand(p) | Operation::ExtendTop(p) => helper(Some(p)),
+        Operation::ExtendSignificand { from: p, .. } | Operation::ExtendTop(p) => helper(Some(p)),
         Operation::Lanes(vlk_ir::ir::LaneOp::Add, 64) if let [lhs, rhs] = args => binary(
             BinOp::Add,
             (integral(lhs, ctx, 64), lhs),
@@ -380,6 +380,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         | Operation::Lookup { .. }
         | Operation::Gf2Affine(_)
         | Operation::Compress { .. }
+        | Operation::Expand { .. }
         | Operation::LaneMask(_)
         | Operation::HalfToFloat(_)
         | Operation::FloatToHalf(_)
@@ -537,7 +538,7 @@ fn wide_division(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
 pub(super) fn widened(args: &[Expr]) -> Option<(Precision, &Expr)> {
     let [
         Expr::Apply {
-            op: Operation::ExtendSignificand(from),
+            op: Operation::ExtendSignificand { from, .. },
             args: value,
         },
         Expr::Apply {

@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn printed_stored_comparisons_and_carry_flags_keep_the_instruction_width() {
+    let program = common::Program::default();
     let mut source = String::from(".text\n");
     let mut names = Vec::new();
     for (suffix, instruction, memory) in [
@@ -47,7 +48,7 @@ fn printed_stored_comparisons_and_carry_flags_keep_the_instruction_width() {
     let mut text = String::from(HEADER);
     for name in &names {
         let addr = binary.find(name).unwrap().addr;
-        let code = binary.decompile(addr, None).unwrap();
+        let code = program.decompile(&mut binary, addr, None).unwrap();
         assert!(!code.contains("unsupported"), "{code}");
         text.push_str(&code);
     }
@@ -65,5 +66,5 @@ fn printed_stored_comparisons_and_carry_flags_keep_the_instruction_width() {
         "for (uint64_t i = 0; i < 100; ++i) if (saved_frame_after_sbb(i) != 2*i) return 5;\n",
     );
     text.push_str("for (unsigned a = 0; a < 256; ++a) for (unsigned b = 0; b < 256; ++b) for (unsigned c = 0; c < 2; ++c) { if (flags_adc_b(a,b,c) != expected(a,b,c,8,0)) return 3; if (flags_sbb_b(a,b,c) != expected(a,b,c,8,1)) return 4; } return 0; }\n");
-    common::compiler::run_c("x64-flags", &vlk::render::combine(&text));
+    common::compiler::run_c("x64-flags", &program.joined(&text));
 }

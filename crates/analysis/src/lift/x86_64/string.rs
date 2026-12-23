@@ -89,19 +89,7 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
         64
     };
     let read = |index| Lifter::read_reg(index, bits);
-    let source = match ins.segment_prefix() {
-        super::Register::FS => Expr::bin(
-            BinOp::Add,
-            Expr::reg(vlk_arch::arch::x86::FS_BASE, 64),
-            read(6),
-        ),
-        super::Register::GS => Expr::bin(
-            BinOp::Add,
-            Expr::reg(vlk_arch::arch::x86::GS_BASE, 64),
-            read(6),
-        ),
-        _ => read(6),
-    };
+    let source = super::in_segment(ins, read(6));
     let narrow = |value| {
         if bits == 32 {
             Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))

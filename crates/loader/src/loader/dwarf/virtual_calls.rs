@@ -48,7 +48,7 @@ pub fn function_types(image: &Image, address: u64) -> Option<Arc<FunctionTypes>>
     let Some(AttributeValue::UnitRef(result)) = result else {
         return None;
     };
-    let ret = super::type_name(&dwarf, &unit, result, 16)?;
+    let ret = super::type_name(&dwarf, &unit, result, 16)?.unqualified();
     if !ret.is_pointer()
         && !ret
             .integer()

@@ -108,7 +108,12 @@ fn scaled_register_sums_preserve_wrapping_and_comparison_widths() {
                 let mut optimized = original.clone();
                 optimized = common::optimized(optimized);
                 let mut candidate = printed_candidate(original, inputs.clone());
-                candidate.code = vlk::render::render(&optimized, &[], &Default::default(), &[]);
+                candidate.print(vlk::render::render_with_dependencies(
+                    &optimized,
+                    &[],
+                    &Default::default(),
+                    &[],
+                ));
                 if width == 64 && case == "sum" && !compare {
                     assert!(
                         candidate.code.contains("return x * 3;"),

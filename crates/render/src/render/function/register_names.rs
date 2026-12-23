@@ -1,9 +1,9 @@
 use super::{
-    CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, SegmentBase, abi, declared, expr,
-    naming, stack_bytes,
+    CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, abi, declared, naming, stack_bytes,
 };
 use crate::render::interface::Interface;
 use crate::render::names::{Names, vacant_name, variable_name};
+use crate::render::{SegmentBase, SegmentBaseRead};
 
 /// Adds the names in the types the function is printed with.
 pub(super) fn add_types(
@@ -83,17 +83,29 @@ pub(super) fn return_slot_provider(ir: &FunctionIr, reserved: &mut Names<'_>) ->
 
 /// For each register a landing pad receives: its index, the call that
 /// reads it in the body, and the name of the external function called.
+/// A value a landing pad receives, which a function of the caller gives.
+pub(super) struct ReceivedValue {
+    pub(super) register: u16,
+    pub(super) provider: String,
+    /// The call that reads it.
+    pub(super) read: String,
+}
+
 pub(super) fn exception_providers(
     reserved: &mut impl super::super::names::Taken,
-) -> Vec<(u16, String, String)> {
+) -> Vec<ReceivedValue> {
     [
         (vlk_ir::ir::EXCEPTION, "vlk_exception_value"),
         (vlk_ir::ir::SELECTOR, "vlk_exception_selector"),
     ]
     .into_iter()
-    .map(|(index, base)| {
+    .map(|(register, base)| {
         let provider = vacant_name(base, reserved);
-        (index, format!("{provider}()"), provider)
+        ReceivedValue {
+            register,
+            read: format!("{provider}()"),
+            provider,
+        }
     })
     .collect()
 }
@@ -228,14 +240,22 @@ pub(super) fn machine_names(
         .collect()
 }
 
+/// The base of an x86 segment as the function was entered.
+pub(super) struct SegmentValue {
+    pub(super) register: u16,
+    pub(super) base: SegmentBaseRead,
+    /// The variable that holds it.
+    pub(super) name: String,
+}
+
 /// Names a provider and a variable for each x86 segment base the body
 /// reads, and declares the register that holds it.
 pub(super) fn name_segment_bases(
     ir: &FunctionIr,
     names: &FxHashMap<u16, &str>,
     reserved: &mut Names<'_>,
-    declared_registers: &mut FxHashMap<u16, expr::Declared>,
-) -> Vec<(SegmentBase, u16, String, String)> {
+    registers: &mut super::super::registers::Registers,
+) -> Vec<SegmentValue> {
     let mut reads = rustc_hash::FxHashSet::default();
     if matches!(
         ir.isa,
@@ -253,11 +273,14 @@ pub(super) fn name_segment_bases(
     ]
     .into_iter()
     .filter(|(_, index, _)| reads.contains(index) && !names.contains_key(index))
-    .map(|(segment, index, base)| {
+    .map(|(segment, register, base)| {
         let provider = vacant_name(&format!("vlk_x86_{base}_base"), reserved);
-        let snapshot = vacant_name(&format!("{base}_base"), reserved);
-        declared_registers.insert(index, declared(&CType::U64, false).expect("an integer"));
-        (segment, index, provider, snapshot)
+        registers.at(register).declared = declared(&CType::U64, false);
+        SegmentValue {
+            register,
+            base: SegmentBaseRead { segment, provider },
+            name: vacant_name(&format!("{base}_base"), reserved),
+        }
     })
     .collect()
 }

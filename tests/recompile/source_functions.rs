@@ -50,69 +50,102 @@ const FUNCTIONS: [(&str, u8, &str); 42] = [
     ("checked_add", 4, "IIW"),
 ];
 
-/// Compiles `printed` beside the source and the driver, and runs them.
+type Case = (&'static str, u8, &'static str);
+
+/// Builds whose function does not do what the source does, and the reason.
+const KNOWN: &[(&str, &str)] = &[(
+    "powerpc.O0 collatz_steps",
+    "the low byte of a local prints as its fourth byte, which it is only on a big-endian host",
+)];
+
+/// Compiles the printed functions beside the source and the driver, and runs them.
 fn compare(
     scratch: &Path,
     name: &str,
-    returns: u8,
-    kinds: &str,
-    printed: &str,
+    functions: &[(Case, vlk::render::Unit)],
 ) -> Result<(), String> {
-    let mut reference = String::new();
+    let mut source = String::from(HEADER);
     for (function, _, _) in FUNCTIONS {
-        writeln!(reference, "#define {function} reference_{function}").expect("write to a string");
+        writeln!(source, "#define {function} reference_{function}").expect("write to a string");
     }
-    reference.push_str(include_str!("../cases/source_functions/functions.c"));
+    source.push_str(include_str!("../cases/source_functions/functions.c"));
     for (function, _, _) in FUNCTIONS {
-        writeln!(reference, "\n#undef {function}").expect("write to a string");
+        writeln!(source, "\n#undef {function}").expect("write to a string");
     }
-    let source = scratch.join(format!("{name}.c"));
-    std::fs::write(
-        &source,
-        format!(
-            "{HEADER}{reference}\n{}\n{}\nint main(void) {{ return run((fn4)reference_{name}, (fn4){name}, {returns}, \"{kinds}\"); }}\n",
-            include_str!("../cases/source_functions/driver.c"),
-            vlk::render::combine(printed),
-        ),
-    )
-    .expect("the generated test files must be writable");
-    common::compiler::compile_and_run(&source)
+    source.push_str(include_str!("../cases/source_functions/driver.c"));
+    source.push_str(&vlk::render::join(functions.iter().map(|(_, unit)| unit)));
+    source.push_str("\nint main(void) {\n    int failed = 0;\n");
+    for ((function, returns, kinds), _) in functions {
+        writeln!(
+            source,
+            "    failed |= run((fn4)reference_{function}, (fn4){function}, {returns}, \"{kinds}\");"
+        )
+        .expect("write to a string");
+    }
+    source.push_str("    return failed;\n}\n");
+    let path = scratch.join(format!("{name}.c"));
+    std::fs::write(&path, source).expect("the generated test files must be writable");
+    common::compiler::compile_and_run(&path)
 }
 
-fn check(label: &str) {
+/// What each function of a build gives beside its source: all in one program, and where
+/// that fails, each in its own.
+fn check(scratch: &Path, label: &str) -> Vec<(String, Result<(), String>)> {
     let path = common::root().join(format!("tests/data/source_functions/{label}.so"));
     let mut binary = Binary::open(&path).expect("the fixture opens");
-    let scratch = scratch_dir(&format!("source-functions-{label}"));
-    let mut wrong = Vec::new();
-    for (name, returns, kinds) in FUNCTIONS {
-        let address = binary.find(name).expect("the function is exported").addr;
-        let printed = binary
-            .decompile(address, None)
-            .expect("the function decompiles");
-        if let Err(error) = compare(&scratch, name, returns, kinds, &printed) {
-            wrong.push(format!("{name}: {error}\n{printed}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{label}:\n{}", wrong.join("\n"));
-    std::fs::remove_dir_all(scratch).ok();
+    let narrow = vlk::arch::pointer_bytes(binary.image().isa) == 4;
+    let functions: Vec<(Case, vlk::render::Unit)> = FUNCTIONS
+        .into_iter()
+        // On this host an address does not fit in 32 bits, and a `long` has 64.
+        .filter(|(_, returns, kinds)| {
+            !narrow || (*returns <= 4 && kinds.chars().all(|kind| "iursk".contains(kind)))
+        })
+        .map(|case| {
+            let address = binary.find(case.0).expect("the function is exported").addr;
+            let printed = binary
+                .decompile_unit(address, None)
+                .expect("the function decompiles");
+            (case, printed)
+        })
+        .collect();
+    let together = compare(scratch, label, &functions).is_ok();
+    functions
+        .chunks(1)
+        .map(|function| {
+            let ((name, _, _), printed) = &function[0];
+            let outcome = if together {
+                Ok(())
+            } else {
+                compare(scratch, &format!("{label}.{name}"), function)
+                    .map_err(|error| format!("{error}\n{}", printed.code()))
+            };
+            (format!("{label} {name}"), outcome)
+        })
+        .collect()
 }
 
 #[test]
-fn x86_64_unoptimized_functions_run_as_their_source() {
-    check("x86_64.O0");
-}
-
-#[test]
-fn x86_64_optimized_functions_run_as_their_source() {
-    check("x86_64.O2");
-}
-
-#[test]
-fn aarch64_unoptimized_functions_run_as_their_source() {
-    check("aarch64.O0");
-}
-
-#[test]
-fn aarch64_optimized_functions_run_as_their_source() {
-    check("aarch64.O2");
+fn functions_of_every_target_run_as_their_source() {
+    let scratch = common::scratch("source-functions");
+    let labels: Vec<String> = [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "mips64",
+        "powerpc64",
+        "i386",
+        "arm32",
+        "riscv32",
+        "mips32",
+        "mips32be",
+        "powerpc",
+    ]
+    .iter()
+    .flat_map(|target| ["O0", "O2"].map(|level| format!("{target}.{level}")))
+    .collect();
+    let outcomes: Vec<_> = common::in_parallel(&labels, |label| check(&scratch, label))
+        .into_iter()
+        .flatten()
+        .collect();
+    common::only_known_gaps(KNOWN, &outcomes);
 }

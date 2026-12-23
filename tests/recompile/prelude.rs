@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn combined_vector_prelude_compiles_and_runs() {
+    let program = common::Program::default();
     let mut code = String::new();
     for name in ["first", "second"] {
         let ir = synthetic_ir(
@@ -13,7 +14,7 @@ fn combined_vector_prelude_compiles_and_runs() {
                 args: vec![Expr::reg(7, 64), Expr::number(0x0000_0001_0000_0001)],
             })],
         );
-        let standalone = vlk::render::render(&ir, &[], &Default::default(), &[]);
+        let standalone = program.render(&ir, &[], &Default::default(), &[]);
         assert!(standalone.starts_with("/* vlk prelude */\n"));
         assert_eq!(
             standalone
@@ -23,7 +24,7 @@ fn combined_vector_prelude_compiles_and_runs() {
         );
         code.push_str(&standalone);
     }
-    let combined = vlk::render::combine(&code);
+    let combined = program.joined(&code);
     assert_eq!(
         combined
             .matches("static inline uint64_t vlk_add_lanes32")
@@ -39,6 +40,7 @@ fn combined_vector_prelude_compiles_and_runs() {
 
 #[test]
 fn table_operation_definitions_match_the_interpreter() {
+    let program = common::Program::default();
     use vlk::ir::Operation;
     let mut operations = Vec::new();
     for bits in [8, 16, 32, 64] {
@@ -79,13 +81,13 @@ fn table_operation_definitions_match_the_interpreter() {
             let expected = vlk::ir::semantics::evaluate(&value, &|_| None).expect("a value");
             let name = format!("f{number}_{sample}");
             let ir = synthetic_ir(&name, Vec::new(), CType::U64, vec![Stmt::ret(value)]);
-            code.push_str(&vlk::render::render(&ir, &[], &Default::default(), &[]));
+            code.push_str(&program.render(&ir, &[], &Default::default(), &[]));
             checks.push_str(&format!(
                 "    if ({name}() != UINT64_C({expected})) {{ printf(\"{name} %llx\\n\", (unsigned long long){name}()); failed = 1; }}\n"
             ));
         }
     }
-    let combined = vlk::render::combine(&code);
+    let combined = program.joined(&code);
     let source = format!(
         "#include <stdint.h>\n#include <stdio.h>\n{combined}\nint main(void) {{\n    int failed = 0;\n{checks}    return failed;\n}}\n"
     );

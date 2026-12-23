@@ -323,6 +323,7 @@ pub(super) fn recover_for(
     let image = program.image();
     let convention = crate::lift::convention_of(program, function.addr);
     let stored = crate::lift::only_stored(program, function.addr);
+    let unset = |register| super::import_arguments::left_unset(program, function.addr, register);
     let mut signature = recover_in(
         blocks,
         landing_pads,
@@ -331,6 +332,7 @@ pub(super) fn recover_for(
         image.go_code(function.addr),
         &|stmt| vlk_prototypes::prototypes::called(image, stmt),
         stored,
+        &unset,
         typing,
     );
     if function
@@ -420,7 +422,13 @@ pub(super) fn declare_registers_before_stack(
         signature.stack_pair = true;
         return;
     }
-    let floats = signature.params.split_off(count);
+    // A register left out to align a pair has no parameter.
+    let held = signature
+        .params
+        .iter()
+        .rposition(|param| arguments[..count].contains(&param.index))
+        .map_or(0, |last| last + 1);
+    let floats = signature.params.split_off(held);
     signature
         .params
         .extend(arguments[count..].iter().map(|register| Param {
@@ -481,29 +489,108 @@ fn follow_wasm_type(signature: &mut Signature, ty: &vlk_loader::loader::wasm::Fu
     };
 }
 
-/// Takes from `inputs` the registers in `stored` that the body reads only to store:
-/// nothing reads the value then.
+/// Whether the body reads what `register` holds on entry only to store it: nothing reads
+/// the value then.
+fn only_stores(inputs: &RegisterInputs, blocks: &[Block], register: u16) -> bool {
+    inputs.read_at[&register].iter().all(|(block, position)| {
+        let StmtKind::Store { addr, .. } = &blocks[*block].stmts[*position].kind else {
+            return false;
+        };
+        let mut address = FxHashSet::default();
+        vlk_ir::ir::visit::collect_reads(addr, &mut address);
+        !address.contains(&register)
+    })
+}
+
+/// Takes from `inputs` the registers in `stored` that the body reads only to store.
 fn drop_stored(inputs: &mut RegisterInputs, blocks: &[Block], stored: Registers) {
-    let only_stores = |register: u16| {
-        inputs.read_at[&register].iter().all(|(block, position)| {
-            let StmtKind::Store { addr, .. } = &blocks[*block].stmts[*position].kind else {
-                return false;
-            };
-            let mut address = FxHashSet::default();
-            vlk_ir::ir::visit::collect_reads(addr, &mut address);
-            !address.contains(&register)
-        })
+    let dropped: Vec<u16> = inputs
+        .inputs
+        .iter()
+        .copied()
+        .filter(|register| stored.contains(*register) && only_stores(inputs, blocks, *register))
+        .collect();
+    inputs.remove(dropped);
+}
+
+/// Takes from `inputs` the registers that are `unset` as the function is called. A
+/// compiler stores what a register happens to hold where the source leaves a value
+/// unset: such a register follows one that nothing reads, or is a vector register
+/// stored with its upper half, which is not the caller's to set for a float.
+fn drop_unset(
+    inputs: &mut RegisterInputs,
+    blocks: &[Block],
+    arguments: &[u16],
+    float_arguments: &[u16],
+    unset: &dyn Fn(u16) -> bool,
+) {
+    let follows_unread = |register: u16| {
+        arguments
+            .windows(2)
+            .any(|pair| pair[1] == register && !inputs.inputs.contains(&pair[0]))
     };
     let dropped: Vec<u16> = inputs
         .inputs
         .iter()
         .copied()
-        .filter(|register| stored.contains(*register) && only_stores(*register))
+        .filter(|register| {
+            let Some(stores) = stored_at(blocks, &inputs.read_at[register], *register) else {
+                return false;
+            };
+            let whole = float_arguments.contains(register)
+                && stores.iter().all(|(block, position)| {
+                    stored_whole(&blocks[*block].stmts, *position, &[*register])
+                });
+            (whole || follows_unread(*register)) && unset(*register)
+        })
         .collect();
-    for register in dropped {
-        inputs.inputs.remove(&register);
-        inputs.incoming.remove(register);
+    inputs.remove(dropped);
+}
+
+/// Where the body stores what `register` holds on entry, if of the statements `read_at`
+/// none does anything else with it. A call that names no arguments does not tell that it
+/// passes the register on.
+fn stored_at(
+    blocks: &[Block],
+    read_at: &[(usize, usize)],
+    register: u16,
+) -> Option<Vec<(usize, usize)>> {
+    let mut stores = Vec::new();
+    for &(block, position) in read_at {
+        let stmt = &blocks[block].stmts[position];
+        let reads = |expr: &Expr| {
+            let mut read = FxHashSet::default();
+            vlk_ir::ir::visit::collect_reads(expr, &mut read);
+            read.contains(&register)
+        };
+        match &stmt.kind {
+            StmtKind::Store { addr, .. } if !reads(addr) => stores.push((block, position)),
+            StmtKind::Call(_) if !stmt.operands().into_iter().any(reads) => {}
+            _ => return None,
+        }
     }
+    (!stores.is_empty()).then_some(stores)
+}
+
+/// Whether the instruction of the statement at `position` stores both halves of each of
+/// the vector registers whose low halves are `registers`.
+fn stored_whole(stmts: &[Stmt], position: usize, registers: &[u16]) -> bool {
+    let Stmt {
+        at: Some(at),
+        kind: StmtKind::Store { .. },
+    } = &stmts[position]
+    else {
+        return false;
+    };
+    let mut together = FxHashSet::default();
+    for stmt in stmts.iter().filter(|stmt| stmt.at == Some(*at)) {
+        if let StmtKind::Store { value, .. } = &stmt.kind {
+            vlk_ir::ir::visit::collect_reads(value, &mut together);
+        }
+    }
+    registers
+        .iter()
+        .all(|low| together.contains(low) && together.contains(&(low + 1)))
 }
 
 #[expect(
@@ -594,11 +681,13 @@ pub fn recover_with(
         go,
         callees,
         Registers::default(),
+        &|_| false,
         Typing::Typed,
     )
 }
 
-/// `stored` are the registers whose value on entry the body stores and never reads.
+/// `stored` are the registers whose value on entry the body stores and never reads, and
+/// `unset` tells of another whether the calls show that nothing passes one.
 #[expect(
     clippy::too_many_arguments,
     reason = "The registers a body reads depend on its blocks, its convention and the prototypes of the functions it calls together."
@@ -611,6 +700,7 @@ fn recover_in(
     go: bool,
     callees: CalleePrototypeLookup<'_>,
     stored: Registers,
+    unset: &dyn Fn(u16) -> bool,
     typing: Typing,
 ) -> Signature {
     let (arguments, float_arguments) = match isa {
@@ -628,6 +718,7 @@ fn recover_in(
         callees,
     );
     drop_stored(&mut recovered, blocks, stored);
+    drop_unset(&mut recovered, blocks, arguments, float_arguments, unset);
     let RegisterInputs {
         mut inputs,
         read_at,
@@ -873,51 +964,14 @@ fn stored_unset(
     let (Some(&register), None) = (read.next(), read.next()) else {
         return None;
     };
-    let whole = |first: u16| [first, first + 1];
     let before = float_arguments
         .iter()
         .take_while(|argument| **argument != register)
         .last()?;
-    let mut stored = false;
-    for &(block, position) in &read_at[&register] {
-        let stmts = &blocks[block].stmts;
-        let mut reads = FxHashSet::default();
-        for operand in stmts[position].operands() {
-            vlk_ir::ir::visit::collect_reads(operand, &mut reads);
-        }
-        match &stmts[position] {
-            Stmt {
-                kind: StmtKind::Call(_),
-                ..
-            } if !reads.contains(&register) => continue,
-            Stmt {
-                at: Some(at),
-                kind: StmtKind::Store { .. },
-            } => {
-                let mut together = FxHashSet::default();
-                for stmt in stmts {
-                    if let Stmt {
-                        at: Some(other),
-                        kind: StmtKind::Store { value, .. },
-                    } = stmt
-                        && other == at
-                    {
-                        vlk_ir::ir::visit::collect_reads(value, &mut together);
-                    }
-                }
-                if !whole(*before)
-                    .iter()
-                    .chain(&whole(register))
-                    .all(|half| together.contains(half))
-                {
-                    return None;
-                }
-                stored = true;
-            }
-            _ => return None,
-        }
-    }
-    stored.then_some(register)
+    stored_at(blocks, &read_at[&register], register)?
+        .into_iter()
+        .all(|(block, position)| stored_whole(&blocks[block].stmts, position, &[*before, register]))
+        .then_some(register)
 }
 
 fn parameter_types(
@@ -1313,6 +1367,15 @@ struct RegisterInputs {
     incoming: vlk_types::types::Registers,
     wide_inputs: FxHashSet<u16>,
     known_inputs: bool,
+}
+
+impl RegisterInputs {
+    fn remove(&mut self, registers: impl IntoIterator<Item = u16>) {
+        for register in registers {
+            self.inputs.remove(&register);
+            self.incoming.remove(register);
+        }
+    }
 }
 
 #[expect(
@@ -1727,14 +1790,14 @@ fn inherited_call_arguments(
     for earlier in &block.stmts[since..position] {
         let mut read = FxHashSet::default();
         for operand in earlier.operands() {
-            vlk_ir::ir::visit::collect_reads(operand, &mut read);
+            super::call_arguments::collect_used(operand, &mut read);
         }
         set.retain(|register| !read.contains(register));
         set.extend(vlk_ir::ir::visit::statement_writes(earlier));
     }
     if let Some(through) = through {
         let mut read = FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(through, &mut read);
+        super::call_arguments::collect_used_by_target(through, &mut read);
         set.retain(|register| !read.contains(register));
     }
     if let Some(last) = registers
@@ -2405,8 +2468,9 @@ fn base_register(expr: &Expr, pointer: u8) -> Option<u16> {
         Expr::Bin {
             op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
             lhs,
+            rhs,
             ..
-        } => base_register(lhs, pointer),
+        } if !rhs.is_address() => base_register(lhs, pointer),
         _ => None,
     }
 }

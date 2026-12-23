@@ -412,6 +412,29 @@ fn a_register_the_machine_code_uses_only_at_32_bits_is_a_32_bit_parameter() {
     }
 }
 
+#[test]
+fn a_parameter_divided_as_a_word_stays_one() {
+    let register = || Expr::reg(6, 64);
+    let word = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
+    let extended = Expr::SignExtend {
+        value: Box::new(register()),
+        width: 4,
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::assign(
+                vlk_ir::ir::RegRef::new(6, 64),
+                Expr::op(BinOp::DivS, 32, word(extended), Expr::number(12)),
+            ),
+            Stmt::ret(word(Expr::bin(BinOp::Mul, register(), Expr::number(5)))),
+        ],
+    );
+    ir.params = vec![vlk_types::types::Param::new(6, "a1", CType::U64)];
+    apply_width_types(&mut ir, &rustc_hash::FxHashSet::default(), &|_| false);
+    assert_eq!(ir.params[0].ty, CType::I32);
+}
+
 fn apply_width_types(
     ir: &mut FunctionIr,
     uniform_32: &rustc_hash::FxHashSet<u16>,
@@ -1600,16 +1623,14 @@ fn arithmetic_wraps_a_register_unless_a_narrow_mask_takes_its_bits() {
 
 #[test]
 fn an_offset_compared_unsigned_with_a_constant_says_nothing_of_the_sign_of_what_it_offsets() {
-    let offset = || {
-        assign(
-            8,
-            Expr::bin(
-                BinOp::And,
-                Expr::bin(BinOp::Sub, Expr::reg(7, 32), Expr::number(10)),
-                Expr::number(0xffff_ffff),
-            ),
+    let value = || {
+        Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Sub, Expr::reg(7, 32), Expr::number(10)),
+            Expr::number(0xffff_ffff),
         )
     };
+    let offset = || assign(8, value());
     let checked = |rhs: Expr| {
         vec![
             offset(),
@@ -1618,6 +1639,12 @@ fn an_offset_compared_unsigned_with_a_constant_says_nothing_of_the_sign_of_what_
     };
     // `x - 10 <=u 15` tests `10 <= x <= 25`, whatever the sign of `x`.
     assert_eq!(sign_of_seven(checked(Expr::number(15))), (false, false));
+    // So it does where the offset has no name, and where the answer is a value.
+    let unnamed = |rhs: Expr| vec![Stmt::brif(vlk_ir::ir::Cond::Ls, value(), rhs, 0x10)];
+    assert_eq!(sign_of_seven(unnamed(Expr::number(15))), (false, false));
+    let answer = Expr::truth(vlk_ir::ir::Cond::Ls, value(), Expr::number(15));
+    assert_eq!(sign_of_seven(self::returned(answer)), (false, false));
+    assert_eq!(sign_of_seven(unnamed(Expr::reg(9, 32))), (true, true));
     // Compared with another value, or used otherwise, the offset wraps `x`.
     assert_eq!(sign_of_seven(checked(Expr::reg(9, 32))), (false, true));
     let mut returned = vec![offset()];

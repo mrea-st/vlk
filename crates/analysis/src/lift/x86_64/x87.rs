@@ -45,7 +45,10 @@ impl Stack {
         target: &dyn Fn(&Instruction) -> Option<u64>,
         keeps_stack: &dyn Fn(&Instruction) -> bool,
     ) -> Self {
-        if !decoded.iter().any(|decoded| is_x87(&decoded.instruction)) {
+        if !decoded
+            .iter()
+            .any(|decoded| is_x87(&decoded.instruction) || is_multimedia(&decoded.instruction))
+        {
             return Self::default();
         }
         let depths = Depths::find(decoded, extra_targets, target, returns);
@@ -112,6 +115,14 @@ fn restores_registers(mnemonic: Mnemonic) -> bool {
     )
 }
 
+/// Whether the instruction works on multimedia registers, which are the significands of
+/// the x87 ones: it makes register 0 the top of the stack.
+pub(super) fn is_multimedia(instruction: &Instruction) -> bool {
+    (0..instruction.op_count()).any(|operand| {
+        instruction.op_kind(operand) == OpKind::Register && instruction.op_register(operand).is_mm()
+    })
+}
+
 fn is_x87(instruction: &Instruction) -> bool {
     instruction.mnemonic() == Mnemonic::Fisttp
         || instruction.cpuid_features().iter().any(|feature| {
@@ -120,6 +131,57 @@ fn is_x87(instruction: &Instruction) -> bool {
                 CpuidFeature::FPU | CpuidFeature::FPU287 | CpuidFeature::FPU387
             )
         })
+}
+
+impl Lifter<'_> {
+    /// The slot of the multimedia register `register` where `instruction` works on it.
+    /// None where a value on the stack leaves open which register is its top.
+    pub(super) fn multimedia(&self, instruction: &Instruction, register: Register) -> Option<u16> {
+        let depths = self.x87.depths.as_ref()?;
+        depths
+            .at_first(instruction.ip())
+            .then(|| st(register.number() as u16, false))
+    }
+
+    /// Writes the multimedia register `instruction` has as its destination, and with it
+    /// ones to the sign and exponent of the x87 register.
+    pub(super) fn write_multimedia(
+        &mut self,
+        instruction: &Instruction,
+        value: Expr,
+    ) -> Option<()> {
+        let register = instruction.op0_register();
+        let slot = self.multimedia(instruction, register)?;
+        self.assign(slot, 64, value);
+        let top = st(register.number() as u16, true);
+        self.assign(top, 64, Expr::number(0xffff));
+        Some(())
+    }
+}
+
+/// The registers an instruction on multimedia registers may write that is not modeled.
+pub(super) fn multimedia_writes(lifter: &mut Lifter, instruction: &Instruction) -> Vec<u16> {
+    let first = lifter
+        .x87
+        .depths
+        .as_ref()
+        .is_some_and(|depths| depths.at_first(instruction.ip()));
+    let written = lifter
+        .info
+        .info(instruction)
+        .used_registers()
+        .iter()
+        .filter(|used| !matches!(used.access(), OpAccess::Read | OpAccess::CondRead))
+        .filter(|used| used.register().is_mm())
+        .map(|used| used.register().number() as u16)
+        .collect::<Vec<_>>();
+    // Another top gives every position another register.
+    let positions = if first { written } else { (0..8).collect() };
+    positions
+        .into_iter()
+        .flat_map(|position| [st(position, false), st(position, true)])
+        .chain([X87_STATUS])
+        .collect()
 }
 
 pub(super) fn lift_x87(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
@@ -270,7 +332,7 @@ fn loaded_integer(lifter: &mut Lifter, instruction: &Instruction, at: u16) -> Op
         register,
         Expr::apply(double, vec![load]),
     );
-    Some(widened(Precision::Double, &Expr::reg(register, 64)))
+    Some(widened(Precision::Double, &Expr::reg(register, 64), true))
 }
 
 fn stored_integer(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
@@ -364,7 +426,11 @@ fn calculated(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Opti
                 ExtendedArithmetic::Sqrt => Operation::FloatSqrt(Precision::Double),
             };
             assign(out, low, Expr::apply(op, doubles));
-            set(out, target, widened(Precision::Double, &Expr::reg(low, 64)));
+            set(
+                out,
+                target,
+                widened(Precision::Double, &Expr::reg(low, 64), true),
+            );
         }
     }
     if instruction.fpu_stack_increment_info().increment() > 0 {
@@ -382,7 +448,8 @@ fn operand(lifter: &mut Lifter, instruction: &Instruction, at: u16) -> Option<Ex
     match narrower(instruction) {
         Some(precision) => {
             let address = memory_address(instruction)?;
-            Some(loaded_float(lifter, address, precision, at))
+            // The instruction chooses between NaNs before it makes one quiet.
+            Some(loaded_float(lifter, address, precision, at, false))
         }
         None => loaded_integer(lifter, instruction, at),
     }
@@ -498,11 +565,11 @@ fn slot(position: u16) -> Extended {
     )
 }
 
-fn widened(precision: Precision, value: &Expr) -> Extended {
+fn widened(from: Precision, value: &Expr, quiet: bool) -> Extended {
     let of = |op| Expr::apply(op, vec![value.clone()]);
     (
-        of(Operation::ExtendSignificand(precision)),
-        of(Operation::ExtendTop(precision)),
+        of(Operation::ExtendSignificand { from, quiet }),
+        of(Operation::ExtendTop(from)),
     )
 }
 
@@ -577,13 +644,19 @@ fn loaded(lifter: &mut Lifter, instruction: &Instruction) -> Option<Extended> {
             let Some(precision) = narrower(instruction) else {
                 return (instruction.memory_size() == MemorySize::Float80).then(|| memory(address));
             };
-            Some(loaded_float(lifter, address, precision, 0))
+            Some(loaded_float(lifter, address, precision, 0, true))
         }
         _ => None,
     }
 }
 
-fn loaded_float(lifter: &mut Lifter, address: Expr, precision: Precision, at: u16) -> Extended {
+fn loaded_float(
+    lifter: &mut Lifter,
+    address: Expr,
+    precision: Precision,
+    at: u16,
+    quiet: bool,
+) -> Extended {
     let (register, _) = held_registers(at);
     assign(
         &mut lifter.out.stmts,
@@ -594,7 +667,7 @@ fn loaded_float(lifter: &mut Lifter, address: Expr, precision: Precision, at: u1
             signed: false,
         },
     );
-    widened(precision, &Expr::reg(register, precision.bits()))
+    widened(precision, &Expr::reg(register, precision.bits()), quiet)
 }
 
 /// The precision of the single or double in memory that `instruction` names.
@@ -735,7 +808,7 @@ pub(crate) fn unknown_result(stmt: &Stmt) -> bool {
 pub(in crate::lift) fn returned_float(precision: Precision) -> Vec<Stmt> {
     let mut out = Vec::new();
     let value = Expr::reg(X87_RESULT, precision.bits());
-    set(&mut out, 0, widened(precision, &value));
+    set(&mut out, 0, widened(precision, &value, true));
     out
 }
 

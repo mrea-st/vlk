@@ -80,6 +80,7 @@ fn big_endian_code_reads_and_writes_words_in_its_byte_order() {
 
 #[test]
 fn extend_add_printed_c_compiles_and_matches_integer_reference() {
+    let program = common::Program::default();
     use std::fmt::Write as _;
 
     let edges = [0u32, 1, 127, 128, 255, 65535, 0x8000_0000, u32::MAX];
@@ -95,7 +96,9 @@ fn extend_add_printed_c_compiles_and_matches_integer_reference() {
             ("extend_signed_half", 24, 16, true),
         ] {
             let address = binary.find(name).expect("extension function").addr;
-            let code = binary.decompile(address, None).expect("printed extension");
+            let code = program
+                .decompile(&mut binary, address, None)
+                .expect("printed extension");
             assert!(!code.contains("__asm__"), "{code}");
             printed.push_str(&code);
             for addend in edges {
@@ -121,7 +124,7 @@ fn extend_add_printed_c_compiles_and_matches_integer_reference() {
         }
         let source = format!(
             "{}\nint main(void) {{\n{checks}return 0;\n}}\n",
-            vlk::render::combine(&printed)
+            program.joined(&printed)
         );
 
         common::compiler::run_c_with("extend-add-printed", &["-Werror"], &source);

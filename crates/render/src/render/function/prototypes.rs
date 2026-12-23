@@ -95,11 +95,11 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
             Some((callee, declared))
         })
         .collect();
-    for (callee, prototype) in &symbols.library_prototypes {
-        if callee == input.own
-            || declared_callees.contains_key(callee)
-            || !mentions.contains(callee)
-        {
+    let mentioned = mentions
+        .words()
+        .filter_map(|word| symbols.library_prototypes.get_key_value(word));
+    for (callee, prototype) in mentioned {
+        if callee == input.own || declared_callees.contains_key(callee) {
             continue;
         }
         declared_callees.insert(

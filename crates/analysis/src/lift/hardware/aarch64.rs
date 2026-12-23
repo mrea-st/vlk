@@ -442,7 +442,7 @@ fn check_after_compare(
     for code in 0..14 {
         let tail = [0x5400_0060 | code, 0xd280_0000, RET, 0xd280_0020, RET];
         let Some(ir) = lift_words(&[body.as_slice(), &tail].concat()) else {
-            findings.unknown += 1;
+            Findings::note(&mut findings.unknown, kind.clone(), String::new);
             continue;
         };
         if branches_on_unknown_flags(&ir) {
@@ -453,7 +453,11 @@ fn check_after_compare(
                     || ir.render(),
                 );
             }
-            findings.unknown += 1;
+            Findings::note(
+                &mut findings.unknown,
+                format!("{kind}, condition {code}"),
+                || ir.render(),
+            );
             continue;
         }
         let expected = condition(code, state[NZCV]);
@@ -751,7 +755,7 @@ fn lifted_memory_accesses_match_the_processor() {
             continue;
         };
         let Some(ir) = lift_words(&[word, RET]) else {
-            findings.unknown += 1;
+            Findings::note(&mut findings.unknown, format!("{decoded:?}"), String::new);
             continue;
         };
         if let Some(name) = unsupported(&ir) {

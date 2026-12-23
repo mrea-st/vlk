@@ -1,4 +1,4 @@
-use super::structure;
+use super::{laid_out, structure};
 use crate::render::structure::Node;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
@@ -18,20 +18,22 @@ fn cleanup_joins() -> FunctionIr {
         statements.push(branch(60));
         statements
     };
-    function(vec![
+    let mut ir = function(vec![
         (0, vec![brif(40)]),
         (10, vec![branch(60)]),
         (20, vec![branch(40)]),
         (30, vec![branch(60)]),
         (40, cleanup(100)),
         (60, vec![ret()]),
-    ])
+    ]);
+    ir.landing_pads = vec![(20, vec![(0, 10)]), (30, vec![(10, 20)])];
+    ir
 }
 
 #[test]
 fn normal_cleanup_precedes_handlers_and_shared_tails_follow_predecessors() {
     let ir = cleanup_joins();
-    let nodes = structure(&ir).unwrap();
+    let nodes = laid_out(&ir).0;
     let labels: Vec<u64> = nodes
         .iter()
         .filter_map(|node| match node {
@@ -39,8 +41,9 @@ fn normal_cleanup_precedes_handlers_and_shared_tails_follow_predecessors() {
             _ => None,
         })
         .collect();
-    assert_eq!(labels, [0, 40, 60, 30, 20]);
-    assert_eq!(gotos(&nodes), 1, "{nodes:#?}");
+    assert_eq!(labels, [0, 60, 20, 30]);
+    // The way through the function has none; each of the two landing pads takes one to join it.
+    assert_eq!(gotos(&nodes), 2, "{nodes:#?}");
 }
 
 #[test]
@@ -49,7 +52,7 @@ fn cleanup_layout_preserves_each_entry_and_memory() {
     use crate::render::structure::lower;
 
     let ir = cleanup_joins();
-    let nodes = structure(&ir).unwrap();
+    let nodes = laid_out(&ir).0;
     let lowered = lower::lower(&ir, &nodes);
     for entry in [0, 20, 30, 40, 60] {
         let start = Block {
@@ -67,111 +70,6 @@ fn cleanup_layout_preserves_each_entry_and_memory() {
             &[(1, &[0x1000]), (6, &[0x1000, 0x2000])],
         );
     }
-}
-
-#[test]
-fn structure_variants_reset_options_when_reusing_the_graph() {
-    let ir = function(vec![
-        (0, vec![brif(40)]),
-        (
-            8,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::reg(0, 64),
-                    cases: vec![(0, 16), (1, 24)],
-                    default: Some(32),
-                    open: false,
-                },
-            }],
-        ),
-        (16, vec![assign(0, Expr::number(1)), Stmt::branch(0)]),
-        (24, vec![assign(0, Expr::number(2)), Stmt::branch(48)]),
-        (32, vec![ret()]),
-        (40, vec![assign(0, Expr::number(3)), Stmt::branch(48)]),
-        (48, vec![ret()]),
-        (56, vec![Stmt::trap()]),
-        (64, vec![ret()]),
-    ]);
-    let mut reused = super::Graph::new(&ir);
-    assert_eq!(reused.entries(), vec![64]);
-    for _ in 0..2 {
-        for absorb in [
-            super::Absorb::Every,
-            super::Absorb::Nothing,
-            super::Absorb::Private,
-        ] {
-            for switch_cases in [true, false] {
-                for order in [super::RootOrder::Address, super::RootOrder::Flow] {
-                    let expected = super::Graph::new(&ir).structure(absorb, switch_cases, order);
-                    let actual = reused.structure(absorb, switch_cases, order);
-                    assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-                    assert_eq!(reused.entries(), vec![64]);
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn equal_settings_structure_alike_and_merge_options_without_effect() {
-    let ir = cleanup_joins();
-    let mut graph = super::Graph::new(&ir);
-    let mut settings = Vec::new();
-    for absorb in [
-        super::Absorb::Nothing,
-        super::Absorb::Private,
-        super::Absorb::Every,
-    ] {
-        for switch_cases in [false, true] {
-            for order in [super::RootOrder::Address, super::RootOrder::Flow] {
-                settings.push(graph.setting(absorb, switch_cases, order));
-            }
-        }
-    }
-    // Without loops or switches only absorbing every exit changes anything.
-    let distinct = settings
-        .iter()
-        .enumerate()
-        .filter(|(position, setting)| !settings[..*position].contains(setting))
-        .count();
-    assert!(distinct < settings.len(), "{distinct}");
-    assert!(settings[0] == settings[4]);
-    assert!(settings[0] == settings[2]);
-    for first in &settings {
-        for second in &settings {
-            if first == second {
-                assert_eq!(graph.structure_with(first), graph.structure_with(second));
-            }
-        }
-    }
-}
-
-#[test]
-fn indexed_edges_preserve_duplicates_and_stop_unknown_branches() {
-    let ir = function(vec![
-        (
-            0,
-            vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::reg(0, 64),
-                    cases: vec![(0, 16), (1, 8), (2, 16), (3, 99)],
-                    default: Some(8),
-                    open: false,
-                },
-            }],
-        ),
-        (8, vec![Stmt::jump(Expr::reg(0, 64))]),
-        (16, vec![ret()]),
-    ]);
-    let known = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors;
-    assert_eq!(known[0], vec![2, 1, 2, 1]);
-    assert!(known[1].is_empty());
-    let open = vlk_ir::ir::cfg::Cfg::open(&ir.blocks, &[]).successors;
-    assert_eq!(open, [vec![0, 1, 2], vec![0, 1, 2], vec![]]);
 }
 
 fn function(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
@@ -196,26 +94,11 @@ fn ret() -> Stmt {
 }
 
 fn count(nodes: &[Node], matches: &dyn Fn(&Node) -> bool) -> usize {
-    nodes
-        .iter()
-        .map(|node| {
-            usize::from(matches(node))
-                + match node {
-                    Node::If { then, els, .. } => count(then, matches) + count(els, matches),
-                    Node::Forever { body } | Node::DoWhile { body, .. } => count(body, matches),
-                    Node::While { prefix, body, .. } => {
-                        count(prefix, matches) + count(body, matches)
-                    }
-                    Node::Switch { arms, default, .. } => {
-                        arms.iter()
-                            .map(|(_, body)| count(body, matches))
-                            .sum::<usize>()
-                            + default.as_ref().map_or(0, |body| count(body, matches))
-                    }
-                    _ => 0,
-                }
-        })
-        .sum()
+    let mut found = 0;
+    crate::render::structure::node::for_each(nodes, &mut |node| {
+        found += usize::from(matches(node));
+    });
+    found
 }
 
 fn gotos(nodes: &[Node]) -> usize {
@@ -245,7 +128,7 @@ fn a_loop_entered_at_its_test_is_a_while() {
         (0x20, vec![brif(0x10)]),
         (0x30, vec![ret()]),
     ]);
-    let nodes = structure(&ir).expect("structures");
+    let nodes = structure(&ir).0;
     assert_eq!(
         count(&nodes, &|node| matches!(node, Node::While { .. })),
         1,
@@ -267,7 +150,7 @@ fn a_block_entered_past_its_dominator_keeps_its_code() {
         (0x70, vec![brif(0x60)]),
         (0x80, vec![ret()]),
     ]);
-    let nodes = structure(&ir).expect("structures");
+    let nodes = structure(&ir).0;
     assert_eq!(
         count(&nodes, &|node| matches!(
             node,
@@ -289,7 +172,7 @@ fn a_shared_return_reads_in_place() {
         (0x10, vec![assign(0, Expr::number(1))]),
         (0x20, vec![ret()]),
     ]);
-    let nodes = structure(&ir).expect("structures");
+    let nodes = structure(&ir).0;
     assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
 }
 
@@ -313,7 +196,7 @@ fn switch_values_sharing_a_case_enter_it_once() {
         (0x10, vec![assign(0, Expr::number(1)), Stmt::branch(0x20)]),
         (0x20, vec![ret()]),
     ]);
-    let nodes = structure(&ir).expect("structures");
+    let nodes = structure(&ir).0;
     assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
 }
 
@@ -507,10 +390,7 @@ fn a_loop_exit_breaks_to_a_join_the_code_before_the_loop_dominates() {
     // place it leaves to still makes two, so that exit's code sits at its branch.
     let graph = super::Graph::new(&ir);
     let exit = ir.blocks.iter().position(|block| block.start == 0x20);
-    assert_eq!(
-        graph.absorbed_exits(super::Absorb::Every),
-        exit.into_iter().collect(),
-    );
+    assert_eq!(graph.placed, exit.into_iter().collect(),);
     let nodes = crate::render::structure::structure_best(&ir);
     assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
 }
@@ -521,11 +401,428 @@ fn a_loop_leaving_to_one_place_keeps_its_exit_after_it() {
     let mut ir = loop_leaving_to_its_dominator_join(vec![assign(8, Expr::reg(4, 64))]);
     ir.blocks[1].stmts.pop();
     let graph = super::Graph::new(&ir);
-    assert!(graph.absorbed_exits(super::Absorb::Every).is_empty());
+    assert!(graph.placed.is_empty());
     // An exit that is itself a join stays where its paths meet.
     let mut joined =
         loop_leaving_to_its_dominator_join(vec![assign(8, Expr::reg(4, 64)), Stmt::branch(0x50)]);
     joined.blocks[0].stmts[0] = Stmt::brif(Cond::Eq, Expr::reg(5, 64), Expr::reg(6, 64), 0x20);
     let graph = super::Graph::new(&joined);
-    assert!(graph.absorbed_exits(super::Absorb::Every).is_empty());
+    assert!(graph.placed.is_empty());
+}
+
+/// Small numbers that look random and are the same on every run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % limit
+    }
+}
+
+/// Blocks that each add their number to a trace and take the next bits of `r1` for where to
+/// go on.
+fn generated(numbers: &mut Numbers) -> FunctionIr {
+    let count = 3 + numbers.below(9);
+    let blocks = (0..count).map(|block| {
+        let trace = Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::number(31));
+        let mut stmts = Vec::new();
+        for _ in 0..numbers.below(4) {
+            stmts.push(assign(
+                0,
+                Expr::bin(BinOp::Add, trace.clone(), Expr::number(block + 1)),
+            ));
+        }
+        let bits = || Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::number(3));
+        stmts.push(assign(2, Expr::reg(1, 64)));
+        stmts.push(assign(
+            1,
+            Expr::bin(BinOp::Shr, Expr::reg(1, 64), Expr::number(2)),
+        ));
+        let mut target = || numbers.below(count) * 16;
+        let one = target();
+        let other = target();
+        match if block + 1 == count { 0 } else { target() % 11 } {
+            0 | 1 => stmts.push(ret()),
+            2 | 3 => stmts.push(Stmt::branch(one)),
+            4 => stmts.push(Stmt {
+                at: None,
+                kind: StmtKind::Switch {
+                    width: 64,
+                    index: bits(),
+                    cases: vec![(0, one), (1, other), (2, target())],
+                    default: Some(target()),
+                    open: false,
+                },
+            }),
+            5 => {}
+            6 | 7 => {
+                stmts.clear();
+                stmts.push(Stmt::brif(
+                    Cond::Eq,
+                    Expr::reg(2, 64),
+                    Expr::number(one / 16),
+                    other,
+                ));
+            }
+            _ => stmts.push(Stmt::brif(
+                Cond::Ne,
+                bits(),
+                Expr::number(one / 16 % 4),
+                other,
+            )),
+        }
+        (block * 16, stmts)
+    });
+    function(blocks.collect())
+}
+
+#[test]
+fn structured_code_runs_as_its_blocks_do() {
+    use vlk_eval::eval;
+
+    let mut numbers = Numbers(7);
+    let mut compared = 0;
+    for case in 0..2000 {
+        let ir = generated(&mut numbers);
+        let nodes = crate::render::structure::structure_best(&ir);
+        let lowered = crate::render::structure::lower::lower(&ir, &nodes);
+        for path in 0..6 {
+            let registers = [
+                (0, 0),
+                (1, numbers.below(1 << 30) << 30 | numbers.below(1 << 30)),
+                (2, path),
+            ];
+            let setup = eval::Setup {
+                seed: 1,
+                convention: eval::Convention {
+                    arguments: &[0, 1, 2],
+                    clobbered: &[],
+                },
+                registers: &registers,
+                memory: &[],
+                step_limit: 2000,
+            };
+            let expected = eval::run(&ir, &setup);
+            if matches!(expected, eval::Outcome::Unknown(_)) {
+                continue;
+            }
+            compared += 1;
+            assert_eq!(
+                eval::run(&lowered, &setup),
+                expected,
+                "case {case} {registers:?}\n{ir:#?}\n{nodes:#?}"
+            );
+        }
+    }
+    assert!(compared > 4000, "{compared} runs ended");
+}
+
+#[test]
+fn code_of_any_depth_nests_no_deeper_than_a_compiler_takes() {
+    use crate::render::structure::node::height;
+
+    let mut numbers = Numbers(3);
+    let count = 6000_u64;
+    // Each test skips a different distance ahead, or goes back to where a loop starts.
+    let mut blocks: Vec<(u64, Vec<Stmt>)> = (0..count)
+        .map(|block| {
+            let target = if block % 40 == 39 {
+                block - 39 + numbers.below(3)
+            } else {
+                (block + 2 + numbers.below(300)).min(count)
+            };
+            (
+                block * 16,
+                vec![assign(0, Expr::number(block)), brif(target * 16)],
+            )
+        })
+        .collect();
+    blocks.push((count * 16, vec![ret()]));
+    let nested: Vec<(u64, Vec<Stmt>)> = (0..count)
+        .map(|block| {
+            // Every other test starts a loop that a later one closes.
+            let target = if block < count / 2 {
+                block + 1
+            } else {
+                count - 1 - block
+            };
+            (
+                block * 16,
+                vec![assign(0, Expr::number(block)), brif(target * 16)],
+            )
+        })
+        .chain([(count * 16, vec![ret()])])
+        .collect();
+    for blocks in [blocks, nested] {
+        let nodes = crate::render::structure::structure_best(&function(blocks));
+        assert!(height(&nodes) <= 127, "{}", height(&nodes));
+    }
+}
+
+/// Two tests that go to one short store, the first on flags when `flags`, at `base`.
+fn shared_store(base: u64, flags: bool) -> FunctionIr {
+    let store = Stmt::store(Expr::reg(7, 64), Expr::number(1), 8);
+    let shared = base + 32;
+    let first = if flags {
+        Stmt::branch_on_flags(Cond::Eq, shared)
+    } else {
+        brif(shared)
+    };
+    function(vec![
+        (base, vec![first]),
+        (base + 16, vec![assign(3, Expr::number(2)), brif(shared)]),
+        (base + 24, vec![ret()]),
+        (shared, vec![store]),
+        (base + 40, vec![ret()]),
+    ])
+}
+
+#[test]
+fn every_jump_left_has_its_label() {
+    let nodes = crate::render::structure::structure_best(&shared_store(0x1000, true));
+    let jumps = crate::render::structure::node::jumps(&nodes);
+    assert!(!jumps.is_empty(), "the branch on flags stays: {nodes:#?}");
+    for target in jumps.into_keys() {
+        let labels = count(
+            &nodes,
+            &|node| matches!(node, Node::Label(label) if *label == target),
+        );
+        assert_eq!(labels, 1, "{target:#x}: {nodes:#?}");
+    }
+}
+
+#[test]
+fn code_at_a_high_address_reads_like_any_other() {
+    let shape = |base| {
+        let nodes = crate::render::structure::structure_best(&shared_store(base, false));
+        let size = crate::render::structure::node::size(&nodes);
+        (gotos(&nodes), size)
+    };
+    assert_eq!(shape(0x1000), shape(0xffff_ffff_8100_0000));
+    assert_eq!(shape(0x1000), shape(0xf000_0000_0000_0000));
+}
+
+/// `trace = trace * 31 + number`, a line that shows which way the code went.
+fn mark(number: u64) -> Stmt {
+    let before = Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::number(31));
+    assign(0, Expr::bin(BinOp::Add, before, Expr::number(number)))
+}
+
+/// Goes to `target` when bit `bit` of `r1` is set.
+fn bit(bit: u64, target: u64) -> Stmt {
+    Stmt::brif(
+        Cond::Ne,
+        Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(1 << bit)),
+        Expr::number(0),
+        target,
+    )
+}
+
+/// Goes to `target` as long as the count in this register has not run out.
+fn again(counter: u16, target: u64) -> [Stmt; 2] {
+    let count = Expr::bin(BinOp::Sub, Expr::reg(counter, 64), Expr::number(1));
+    let left = Stmt::brif(Cond::Ne, Expr::reg(counter, 64), Expr::number(0), target);
+    [assign(counter, count), left]
+}
+
+/// Structures the blocks, checks that every path does what it did, and gives the tree.
+fn read(name: &str, blocks: Vec<(u64, Vec<Stmt>)>) -> Vec<Node> {
+    use crate::render::structure::{equivalence::assert_same_runs, lower, structure_best};
+
+    let ir = function(blocks);
+    let nodes = structure_best(&ir);
+    let bits: Vec<u64> = (0..32).collect();
+    assert_same_runs(
+        name,
+        &ir,
+        &lower::lower(&ir, &nodes),
+        &[(0, &[0]), (1, &bits), (2, &[1, 2, 3]), (6, &[0, 1])],
+    );
+    nodes
+}
+
+#[test]
+fn a_loop_entered_at_two_blocks_starts_at_one() {
+    // The first test may skip the first half of the loop.
+    let nodes = read(
+        "two entries",
+        vec![
+            (0x00, vec![bit(0, 0x20)]),
+            (0x10, vec![mark(1), mark(2), mark(3), Stmt::branch(0x20)]),
+            (0x20, vec![mark(4), bit(1, 0x40)]),
+            (0x30, [mark(5)].into_iter().chain(again(2, 0x10)).collect()),
+            (0x40, vec![ret()]),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn an_inner_loop_that_leaves_the_outer_one_too_is_one_loop_with_it() {
+    let nodes = read(
+        "one start",
+        vec![
+            (0x00, vec![mark(1), bit(2, 0x60)]),
+            (0x10, vec![assign(3, Expr::number(2))]),
+            (0x20, vec![mark(2), bit(0, 0x60)]),
+            (0x30, again(3, 0x20).into()),
+            (0x40, [mark(3)].into_iter().chain(again(2, 0x10)).collect()),
+            (0x50, vec![mark(4)]),
+            (0x60, (5..20).map(mark).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn a_line_some_ways_pass_by_is_made_again_for_the_others() {
+    let nodes = read(
+        "own lines",
+        vec![
+            (0x00, vec![bit(0, 0x40)]),
+            (0x10, vec![mark(1), bit(1, 0x40)]),
+            (0x20, vec![mark(2), bit(2, 0x40)]),
+            (0x30, vec![mark(3), Stmt::branch(0x50)]),
+            (0x40, vec![mark(4)]),
+            (0x50, (5..20).map(mark).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn ways_out_that_cross_leave_by_code_of_their_own() {
+    let nodes = read(
+        "crossing",
+        vec![
+            (0x00, vec![bit(0, 0x20)]),
+            (0x10, vec![mark(1), bit(1, 0x40)]),
+            (0x18, vec![Stmt::branch(0x30)]),
+            (0x20, vec![mark(2), bit(2, 0x40)]),
+            (0x30, vec![mark(3), mark(4), ret()]),
+            (0x40, (5..20).map(mark).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn a_test_made_before_a_loop_and_in_it_is_where_the_loop_starts() {
+    let nodes = read(
+        "test at the start",
+        vec![
+            (0x00, vec![mark(1), bit(0, 0x30)]),
+            (0x10, vec![mark(2), bit(1, 0x30)]),
+            (
+                0x20,
+                (3..15).map(mark).chain([Stmt::branch(0x40)]).collect(),
+            ),
+            (0x30, (15..27).map(mark).collect()),
+            (0x40, vec![mark(27)]),
+            (0x50, again(2, 0x70).into()),
+            (0x60, vec![ret()]),
+            (0x70, vec![mark(28), bit(0, 0x30)]),
+            (0x80, vec![Stmt::branch(0x10)]),
+        ],
+    );
+    assert!(gotos(&nodes) <= 1, "{nodes:#?}");
+}
+
+#[test]
+fn a_short_end_that_branches_of_a_loop_share_does_not_follow_it() {
+    let nodes = read(
+        "short end",
+        vec![
+            (0x00, vec![mark(1), bit(4, 0x50)]),
+            (0x10, vec![mark(2), bit(0, 0x60)]),
+            (0x20, vec![mark(3), bit(1, 0x60)]),
+            (0x30, again(2, 0x10).into()),
+            (0x40, vec![mark(4), Stmt::branch(0x70)]),
+            (0x50, vec![mark(5), Stmt::branch(0x70)]),
+            (
+                0x60,
+                vec![
+                    Stmt::store(Expr::reg(6, 64), Expr::number(1), 8),
+                    Stmt::trap(),
+                ],
+            ),
+            (0x70, (6..20).map(mark).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn an_edge_doubled_by_a_branch_to_the_next_block_is_one() {
+    let nodes = read(
+        "doubled",
+        vec![
+            (0x00, vec![mark(1), bit(0, 0x10)]),
+            (0x10, vec![mark(2), ret()]),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn lines_that_cases_share_in_a_row_are_made_again_for_every_way() {
+    // 0x30 goes on to 0x40, which other ways enter too.
+    let nodes = read(
+        "steps in a row",
+        vec![
+            (0x00, vec![bit(0, 0x20)]),
+            (0x08, vec![bit(1, 0x30)]),
+            (0x10, vec![mark(1), bit(2, 0x40)]),
+            (0x18, vec![mark(2), Stmt::branch(0x50)]),
+            (0x20, vec![mark(3), bit(3, 0x30)]),
+            (0x28, vec![mark(4), Stmt::branch(0x40)]),
+            (0x30, vec![mark(5)]),
+            (0x40, vec![mark(6)]),
+            (0x50, (7..20).map(mark).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn a_return_two_ways_out_of_a_loop_share_leaves_the_way_on_to_a_break() {
+    // 0x50 follows the loop and is entered from before it as well.
+    let nodes = read(
+        "shared return",
+        vec![
+            (0x00, vec![bit(0, 0x50)]),
+            (0x10, vec![mark(1), bit(1, 0x40)]),
+            (0x20, vec![mark(2), bit(2, 0x50)]),
+            (0x30, vec![mark(3), bit(3, 0x40)]),
+            (0x38, again(2, 0x10).to_vec()),
+            (0x3c, vec![Stmt::branch(0x50)]),
+            (0x40, vec![ret()]),
+            (0x50, (7..20).map(mark).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn a_test_before_a_loop_and_at_its_end_is_where_the_loop_starts() {
+    // Both tests choose between 0x20 and 0x30, which are in the loop.
+    let nodes = read(
+        "test at both ends",
+        vec![
+            (0x00, vec![bit(0, 0x30)]),
+            (0x20, vec![mark(1), mark(2), mark(3), mark(4), bit(1, 0x60)]),
+            (0x28, (20..30).map(mark).collect()),
+            (0x30, vec![mark(5), bit(2, 0x60)]),
+            (0x38, again(2, 0x50).to_vec()),
+            (0x40, vec![Stmt::branch(0x60)]),
+            (0x50, vec![mark(6), bit(0, 0x30)]),
+            (0x58, vec![Stmt::branch(0x20)]),
+            (0x60, (7..20).map(mark).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
 }

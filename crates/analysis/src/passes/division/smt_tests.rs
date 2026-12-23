@@ -1,7 +1,7 @@
 //! What becomes a division is one for every dividend, asked of the solver.
 
 use super::form::{Forms, Single};
-use super::recognize::{Division, holds};
+use super::recognize::{Quotient, apart};
 use super::tests::{
     assign, by, op, returned, signed_quotients, unsigned_quotients, with_remainder,
 };
@@ -121,7 +121,7 @@ fn signed_powers_of_two_are_equivalent() {
 }
 
 /// Whether `floor((multiplier * x + offset) / 2^shift)` is `x / divisor` over a range is
-/// what [`holds`] says from a few dividends; the solver is asked about every one, and for a
+/// what [`apart`] says from a few dividends; the solver is asked about every one, and for a
 /// dividend that refutes each quotient that is refused.
 #[test]
 fn a_few_dividends_decide_a_whole_range() {
@@ -160,16 +160,14 @@ fn a_few_dividends_decide_a_whole_range() {
                                 offset,
                                 by: Wide::power_of_two(shift),
                             };
-                            let division = Division {
-                                dividend: 0,
+                            let sought = Quotient {
                                 bits,
                                 signed,
-                                divisor,
-                                remainder: false,
-                                width: bits,
+                                divisor: divisor as u64,
+                                negated: false,
                             };
-                            let range = Forms::new(0, wide(first), wide(last));
-                            let holds = holds(&division, &range, &value).expect("within 256 bits");
+                            let range = Forms::new(0, bits, wide(first), wide(last));
+                            let holds = apart(&sought, &range, &value) == Some(Wide::ZERO);
                             let magnitude = format!("(+ (* q {divisor}) r)");
                             let (x, quotient) = if below {
                                 (format!("(- {magnitude})"), "(- q)")

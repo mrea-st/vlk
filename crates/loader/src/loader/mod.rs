@@ -1,3 +1,4 @@
+mod aggregates;
 pub mod arm_linkage;
 mod bytes;
 pub mod classes;
@@ -22,6 +23,7 @@ pub mod pe;
 mod plt;
 #[cfg(kani)]
 mod proofs;
+mod qualifiers;
 mod relocate;
 mod sections;
 pub mod seh;

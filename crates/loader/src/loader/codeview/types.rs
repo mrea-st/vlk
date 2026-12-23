@@ -1,15 +1,84 @@
-use super::records::{Reader, records};
-use rustc_hash::{FxHashMap, FxHashSet};
+use super::records::{Reader, leaf, records};
+use crate::loader::aggregates::{
+    Aggregate, Members, Padding, Part, StructureFields, Walk, arranged, definition, laid_out,
+};
+use crate::loader::qualifiers::{assignable, member, qualified};
+use rustc_hash::FxHashMap;
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
-use vlk_types::types::{CType, Convention, Definition, Member, Precision};
+use vlk_types::types::calls::{CallMember, TypeSource};
+use vlk_types::types::{Abi, AbiIssue, CType, Convention, Definition, Precision};
+
+/// The properties of a structure, union or enumeration.
+mod property {
+    pub const NESTED: u16 = 0x8;
+    pub const CONTAINS_NESTED: u16 = 0x10;
+    pub const FORWARD: u16 = 0x80;
+    pub const SCOPED: u16 = 0x100;
+    pub const UNIQUE_NAME: u16 = 0x200;
+    pub const SEALED: u16 = 0x400;
+    /// Those that say nothing of the layout or of how a value is passed.
+    pub const PLAIN: u16 = NESTED | CONTAINS_NESTED | SCOPED | UNIQUE_NAME | SEALED;
+}
 
 #[derive(Debug, Default)]
 pub struct Types {
     pub records: BTreeMap<u32, (u16, Vec<u8>)>,
-    /// The complete record of each structure by name, none where several
-    /// records have the name. Read on first use, once the records are settled.
-    complete: std::sync::OnceLock<FxHashMap<String, Option<u32>>>,
+    /// The complete record of each tagged type by its kind and name, none
+    /// where several records have the name. Read on first use, once the
+    /// records are settled.
+    complete: OnceLock<FxHashMap<(Tag, String), Option<u32>>>,
+    definitions: OnceLock<BTreeMap<u32, (Definition, Vec<CallMember>)>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Tag {
+    Structure,
+    Union,
+    Enumeration,
+}
+
+/// The record of a structure, union or enumeration.
+pub(super) struct Tagged {
+    pub tag: Tag,
+    count: u16,
+    properties: u16,
+    pub fields: u32,
+    /// Of an enumeration, zero: it is as large as its underlying type.
+    size: u64,
+    /// Of an enumeration.
+    pub underlying: Option<u32>,
+    pub name: String,
+}
+
+impl Tagged {
+    fn is_forward(&self) -> bool {
+        self.properties & property::FORWARD != 0
+    }
+
+    /// `None` for an enumeration, which is written as its underlying type,
+    /// and for one without a name C can give.
+    fn spelling(&self) -> Option<String> {
+        let keyword = match self.tag {
+            Tag::Structure => "struct",
+            Tag::Union => "union",
+            Tag::Enumeration => return None,
+        };
+        valid_identifier(&self.name).then(|| format!("{keyword} {}", self.name))
+    }
+}
+
+/// A data member of a structure or union.
+pub(super) struct Field {
+    /// `None` where C cannot give it.
+    pub name: Option<String>,
+    /// Of a bit-field, the type of the unit that holds it.
+    pub ty: u32,
+    pub at: u64,
+    /// The first bit of a bit-field in its unit, and the number of its bits.
+    pub bits: Option<(u8, u8)>,
 }
 
 pub(super) fn valid_identifier(text: &str) -> bool {
@@ -21,11 +90,26 @@ pub(super) fn valid_identifier(text: &str) -> bool {
         && !vlk_types::types::reserved_identifier(text)
 }
 
-fn modifier(mut data: Reader<'_>) -> Option<u32> {
+const CONST: u16 = 1;
+const VOLATILE: u16 = 2;
+
+/// The type a modifier changes, and its flags.
+fn modifier(mut data: Reader<'_>) -> Option<(u32, u16)> {
     let (Some(inner), Some(flags)) = (data.u32(), data.u16()) else {
         return None;
     };
-    (flags & !7 == 0).then_some(inner)
+    (flags & !7 == 0).then_some((inner, flags))
+}
+
+/// The type a pointer of the platform's width points to.
+fn pointed(mut data: Reader<'_>) -> Option<u32> {
+    let (inner, attributes) = (data.u32()?, data.u32()?);
+    let (kind, mode, size) = (
+        attributes & 0x1f,
+        attributes >> 5 & 7,
+        attributes >> 13 & 0x3f,
+    );
+    (kind == 12 && mode == 0 && size == 8).then_some(inner)
 }
 
 impl Types {
@@ -39,7 +123,7 @@ impl Types {
         }
         Self {
             records: found,
-            complete: Default::default(),
+            ..Self::default()
         }
     }
 
@@ -71,11 +155,11 @@ impl Types {
         let (spelling, size, kind) = match index {
             3 => (CType::Void, 0, LayoutKind::Integer),
             0x10 | 0x68 | 0x70 => (CType::int(1, true), 1, LayoutKind::Integer),
-            0x20 | 0x69 => (CType::int(1, false), 1, LayoutKind::Integer),
+            0x20 | 0x69 | 0x7c => (CType::int(1, false), 1, LayoutKind::Integer),
             0x11 | 0x72 => (CType::int(2, true), 2, LayoutKind::Integer),
-            0x21 | 0x73 | 0x71 => (CType::int(2, false), 2, LayoutKind::Integer),
-            0x12 | 0x74 => (CType::I32, 4, LayoutKind::Integer),
-            0x22 | 0x75 => (CType::U32, 4, LayoutKind::Integer),
+            0x21 | 0x73 | 0x71 | 0x7a => (CType::int(2, false), 2, LayoutKind::Integer),
+            0x08 | 0x12 | 0x74 => (CType::I32, 4, LayoutKind::Integer),
+            0x22 | 0x75 | 0x7b => (CType::U32, 4, LayoutKind::Integer),
             0x13 | 0x76 => (CType::I64, 8, LayoutKind::Integer),
             0x23 | 0x77 => (CType::U64, 8, LayoutKind::Integer),
             0x30 => (CType::Named("_Bool".into()), 1, LayoutKind::Boolean),
@@ -111,31 +195,40 @@ impl Types {
         }
         let (kind, mut data) = self.record(index)?;
         match kind {
-            0x1001 => {
-                let inner = modifier(data)?;
-                self.spelling(inner, depth - 1)
-            }
-            0x1002 => {
-                let (Some(inner), Some(attributes)) = (data.u32(), data.u32()) else {
-                    return None;
-                };
-                if attributes & 0x1f != 12
-                    || (attributes >> 5) & 7 != 0
-                    || (attributes >> 13) & 0x3f != 8
-                {
-                    return None;
+            leaf::MODIFIER => {
+                let (inner, flags) = modifier(data)?;
+                let mut ty = self.spelling(inner, depth - 1)?;
+                for (flag, name) in [(VOLATILE, "volatile"), (CONST, "const")] {
+                    if flags & flag != 0 {
+                        ty = qualified(ty, name);
+                    }
                 }
-                match self.spelling(inner, depth - 1) {
-                    Some(CType::Array(_)) => None,
-                    Some(target) => Some(CType::pointer_to(target)),
-                    None => None,
-                }
+                Some(ty)
             }
-            0x1505 | 0x1504 => {
-                let (_, _, text, _) = self.structure(index)?;
-                valid_identifier(&text).then(|| CType::Named(format!("struct {text}")))
+            leaf::POINTER => {
+                let target = self.spelling(pointed(data)?, depth - 1);
+                Some(CType::pointer_to(target.unwrap_or(CType::Void)))
             }
-            0x1503 => {
+            leaf::PROCEDURE => {
+                let (ret, params, variadic) = self.procedure(index)?;
+                let params = params.into_iter().map(|ty| self.spelling(ty, depth - 1));
+                Some(CType::Function {
+                    params: params
+                        .map(|ty| Some(ty?.unqualified()))
+                        .collect::<Option<_>>()?,
+                    ret: Box::new(self.spelling(ret, depth - 1)?.unqualified()),
+                    variadic,
+                    convention: Convention::Cdecl,
+                })
+            }
+            leaf::STRUCTURE | leaf::CLASS | leaf::UNION => {
+                Some(CType::Named(self.tagged(index)?.spelling()?))
+            }
+            leaf::ENUM => {
+                let complete = self.tagged(self.complete(index)?)?;
+                self.spelling(complete.underlying?, depth - 1)
+            }
+            leaf::ARRAY => {
                 let inner = data.u32()?;
                 self.spelling(inner, depth - 1)
                     .map(|ty| CType::Array(Box::new(ty)))
@@ -144,69 +237,180 @@ impl Types {
         }
     }
 
-    pub(super) fn structure(&self, index: u32) -> Option<(u16, u32, String, u64)> {
+    pub(super) fn tagged(&self, index: u32) -> Option<Tagged> {
         let (kind, mut data) = self.record(index)?;
-        if !matches!(kind, 0x1504 | 0x1505) {
-            return None;
-        }
-        let (Some(_count), Some(properties), Some(fields)) = (data.u16(), data.u16(), data.u32())
-        else {
-            return None;
+        let tag = match kind {
+            leaf::STRUCTURE | leaf::CLASS => Tag::Structure,
+            leaf::UNION => Tag::Union,
+            leaf::ENUM => Tag::Enumeration,
+            _ => return None,
         };
-        if data.take(8).is_none() {
-            return None;
-        }
-        let (Some(size), Some(name)) = (data.number(), data.name()) else {
-            return None;
+        let (count, properties) = (data.u16()?, data.u16()?);
+        let underlying = match tag {
+            Tag::Enumeration => Some(data.u32()?),
+            _ => None,
         };
-        Some((properties, fields, name, size))
+        let fields = data.u32()?;
+        // The list of base classes and the shape of the virtual table.
+        if tag == Tag::Structure {
+            data.take(8)?;
+        }
+        let size = match tag {
+            Tag::Enumeration => 0,
+            _ => data.number()?,
+        };
+        Some(Tagged {
+            tag,
+            count,
+            properties,
+            fields,
+            size,
+            underlying,
+            name: data.name()?,
+        })
     }
 
+    /// The record that completes the one at `index`: itself where it has no
+    /// name to find another by.
     pub(super) fn complete(&self, index: u32) -> Option<u32> {
-        let (_, _, name, _) = self.structure(index)?;
+        let tagged = self.tagged(index)?;
+        if !valid_identifier(&tagged.name) && !tagged.is_forward() {
+            return Some(index);
+        }
         let complete = self.complete.get_or_init(|| {
             let mut complete = FxHashMap::default();
             for index in self.records.keys().copied() {
-                if let Some((flags, _, name, _)) = self.structure(index)
-                    && flags & 0x80 == 0
+                if let Some(tagged) = self.tagged(index)
+                    && !tagged.is_forward()
                 {
                     complete
-                        .entry(name)
+                        .entry((tagged.tag, tagged.name))
                         .and_modify(|known| *known = None)
                         .or_insert(Some(index));
                 }
             }
             complete
         });
-        complete.get(&name).copied().flatten()
+        complete.get(&(tagged.tag, tagged.name)).copied().flatten()
     }
 
-    pub fn fields(&self, index: u32) -> Option<Vec<(String, u32, u64)>> {
-        let (kind, mut data) = self.record(index)?;
-        if kind != 0x1203 {
-            return None;
-        }
-        let mut fields = Vec::new();
-        while !data.0.is_empty() {
-            if data.0[0] >= 0xf0 {
-                let count = usize::from(data.0[0] & 0xf);
-                if count == 0 || data.take(count).is_none() {
-                    return None;
-                }
-                continue;
-            }
-            if data.u16() != Some(0x150d) || data.u16().is_none() {
-                return None;
-            }
-            let (Some(ty), Some(at), Some(text)) = (data.u32(), data.number(), data.name()) else {
+    /// Calls `visit` with the kind of each entry of the list of fields at
+    /// `index`, and with what follows the kind and the two bytes that every
+    /// entry has after it.
+    fn entries(
+        &self,
+        mut index: u32,
+        mut visit: impl FnMut(u16, &mut Reader<'_>) -> Option<()>,
+    ) -> Option<()> {
+        loop {
+            let (leaf::FIELDLIST, mut data) = self.record(index)? else {
                 return None;
             };
-            if !valid_identifier(&text) {
+            let mut next = None;
+            while let Some(&first) = data.0.first() {
+                if first >= 0xf0 {
+                    let count = usize::from(first & 0xf);
+                    if count == 0 {
+                        return None;
+                    }
+                    data.take(count)?;
+                    continue;
+                }
+                let kind = data.u16()?;
+                data.u16()?;
+                if kind == leaf::INDEX {
+                    next = Some(data.u32()?);
+                } else {
+                    visit(kind, &mut data)?;
+                }
+            }
+            // A record refers only to those before it.
+            match next {
+                Some(next) if next < index => index = next,
+                Some(_) => return None,
+                None => return Some(()),
+            }
+        }
+    }
+
+    /// The data members of a structure or union that has nothing else but the
+    /// types defined in it.
+    pub fn fields(&self, aggregate: &Tagged) -> Option<Vec<Field>> {
+        let mut fields = Vec::new();
+        let mut count = 0;
+        self.entries(aggregate.fields, |kind, data| {
+            count += 1;
+            let ty = data.u32()?;
+            if kind == leaf::NESTTYPE {
+                return data.name().map(drop);
+            }
+            if kind != leaf::MEMBER {
                 return None;
             }
-            fields.push((text, ty, at));
+            let mut field = Field {
+                ty,
+                at: data.number()?,
+                name: data.name().filter(|name| valid_identifier(name)),
+                bits: None,
+            };
+            if let Some((leaf::BITFIELD, mut data)) = self.record(ty) {
+                field.ty = data.u32()?;
+                let [length, position] = data.take(2)?.try_into().ok()?;
+                field.bits = Some((position, length));
+            }
+            fields.push(field);
+            Some(())
+        })?;
+        (count == usize::from(aggregate.count)).then_some(fields)
+    }
+
+    /// Whether C code reads an object of the type as it is written the way the
+    /// source does, which one whose `volatile` is lost does not.
+    pub(super) fn faithful(&self, index: u32, volatile: bool) -> bool {
+        let inner = |inner: Option<u32>, volatile| {
+            inner.is_some_and(|inner| inner < index && self.faithful(inner, volatile))
+        };
+        match self.record(index) {
+            None => Self::primitive(index).is_some_and(|(ty, _)| !volatile || !ty.is_pointer()),
+            Some((leaf::MODIFIER, data)) => match modifier(data) {
+                Some((target, flags)) => inner(Some(target), volatile || flags & VOLATILE != 0),
+                None => false,
+            },
+            Some((leaf::ARRAY, mut data)) => inner(data.u32(), volatile),
+            Some((leaf::POINTER, data)) => !volatile && inner(pointed(data), false),
+            Some((leaf::ENUM | leaf::PROCEDURE, _)) => true,
+            Some((kind, _)) => {
+                !volatile && matches!(kind, leaf::STRUCTURE | leaf::CLASS | leaf::UNION)
+            }
         }
-        Some(fields)
+    }
+
+    /// The names of the values of the enumeration at `index`.
+    pub fn enumerators(&self, index: u32) -> Option<Vec<(String, i128)>> {
+        let enumeration = self.tagged(self.complete(index)?)?;
+        let mut found = Vec::new();
+        if enumeration.count == 0 {
+            return Some(found);
+        }
+        let underlying = self.spelling(enumeration.underlying?, DEPTH)?;
+        self.entries(enumeration.fields, |kind, data| {
+            if kind != leaf::ENUMERATE {
+                return None;
+            }
+            let mut value = data.signed()?;
+            // A negative value may be written as the unsigned one of its bits.
+            if let CType::Int {
+                bytes,
+                signed: true,
+            } = underlying
+                && value >> (u32::from(bytes) * 8 - 1) == 1
+            {
+                value -= 1 << (u32::from(bytes) * 8);
+            }
+            found.push((data.name()?, value));
+            Some(())
+        })?;
+        (found.len() == usize::from(enumeration.count)).then_some(found)
     }
 
     pub fn layout(&self, index: u32, depth: usize) -> Option<TypeLayout> {
@@ -231,14 +435,12 @@ impl Types {
         }
         let (kind, mut data) = self.record(index)?;
         match kind {
-            0x1001 => {
-                let inner = modifier(data)?;
+            leaf::MODIFIER => {
+                let inner = modifier(data)?.0;
                 self.layout_with_budget(inner, depth - 1, budget)
             }
-            0x1002 => {
-                if self.spelling(index, depth).is_none() {
-                    return None;
-                }
+            leaf::POINTER => {
+                pointed(data)?;
                 Some(TypeLayout {
                     size: 8,
                     alignment: Some(8),
@@ -246,7 +448,7 @@ impl Types {
                     trivial: true,
                 })
             }
-            0x1503 => {
+            leaf::ARRAY => {
                 let (Some(inner), Some(_)) = (data.u32(), data.u32()) else {
                     return None;
                 };
@@ -265,76 +467,76 @@ impl Types {
                     trivial: true,
                 })
             }
-            0x1504 | 0x1505 => self.structure_layout(index, depth, budget),
+            leaf::CLASS | leaf::STRUCTURE | leaf::UNION => {
+                self.aggregate_layout(index, depth, budget)
+            }
+            leaf::ENUM => {
+                let complete = self.tagged(self.complete(index)?)?;
+                self.layout_with_budget(complete.underlying?, depth - 1, budget)
+                    .filter(|layout| matches!(layout.kind, LayoutKind::Integer))
+            }
             _ => None,
         }
     }
 
-    /// `None` for a packed or non-trivial record, where members overlap or are misaligned,
-    /// or where the size is not the end of the last member rounded up to the alignment.
-    fn structure_layout(&self, index: u32, depth: usize, budget: &mut usize) -> Option<TypeLayout> {
-        let index = self.complete(index)?;
-        let (flags, fields, _, size) = self.structure(index)?;
+    /// `None` for a packed or non-trivial record, where members are misaligned,
+    /// or where the size is not the end of the last member rounded up to the
+    /// alignment.
+    fn aggregate_layout(&self, index: u32, depth: usize, budget: &mut usize) -> Option<TypeLayout> {
+        let aggregate = self.tagged(self.complete(index)?)?;
         // Packed and nontrivial C++ layouts require more than member offsets.
-        if flags & !0x600 != 0 {
-            return None;
-        }
-        let fields = self.fields(fields)?;
-        let (_, mut header) = self.record(index)?;
-        if header.u16().map(usize::from) != Some(fields.len()) {
-            return None;
-        }
-        let names: rustc_hash::FxHashSet<_> =
-            fields.iter().map(|(name, _, _)| name.clone()).collect();
-        if names.len() != fields.len() {
+        if aggregate.properties & !property::PLAIN != 0 {
             return None;
         }
         let mut layouts = Vec::new();
         let mut end = 0u64;
         let mut alignment = 1;
-        for (_, ty, at) in fields {
-            if at > end && names.contains(&format!("gap_0x{end:x}")) {
-                return None;
-            }
-            let layout = self.layout_with_budget(ty, depth - 1, budget)?;
+        for field in self.fields(&aggregate)? {
+            let layout = self.layout_with_budget(field.ty, depth - 1, budget)?;
             let align = layout.alignment?;
-            if layout.size == 0 || at < end || at % align != 0 {
+            if layout.size == 0 || field.at % align != 0 {
                 return None;
             }
-            let next = at.checked_add(layout.size)?;
-            if next > size {
+            let next = field.at.checked_add(layout.size)?;
+            if next > aggregate.size {
                 return None;
             }
-            end = next;
+            let mut bit_offset = field.at.checked_mul(8)?;
+            if let Some((position, length)) = field.bits {
+                let last = u64::from(position) + u64::from(length);
+                let integer = matches!(layout.kind, LayoutKind::Integer | LayoutKind::Boolean);
+                if !integer || length == 0 || last > layout.size * 8 {
+                    return None;
+                }
+                bit_offset = bit_offset.checked_add(position.into())?;
+            }
+            end = end.max(next);
             alignment = alignment.max(align);
-            let bit_offset = at.checked_mul(8)?;
             layouts.push(LayoutField {
                 bit_offset,
-                bit_size: None,
-                defined: true,
+                bit_size: field.bits.map(|(_, length)| length.into()),
+                defined: field.bits.is_none() || field.name.is_some(),
                 layout,
             });
         }
-        let rounded = end
-            .checked_add(alignment - 1)
-            .map(|end| end / alignment * alignment);
-        if size == 0
-            || rounded != Some(size)
-            || (size > end && names.contains(&format!("gap_0x{end:x}")))
-        {
+        if aggregate.size == 0 || end.checked_next_multiple_of(alignment) != Some(aggregate.size) {
             return None;
         }
         Some(TypeLayout {
-            size,
+            size: aggregate.size,
             alignment: Some(alignment),
-            kind: LayoutKind::Struct(layouts),
+            kind: if aggregate.tag == Tag::Union {
+                LayoutKind::Union(alternatives(layouts)?)
+            } else {
+                LayoutKind::Struct(nested(layouts)?)
+            },
             trivial: true,
         })
     }
 
     pub fn procedure(&self, index: u32) -> Option<(u32, Vec<u32>, bool)> {
         let (kind, mut data) = self.record(index)?;
-        if kind != 0x1008 {
+        if kind != leaf::PROCEDURE {
             return None;
         }
         let ret = data.u32()?;
@@ -345,7 +547,7 @@ impl Types {
         let (Some(count), Some(args)) = (data.u16(), data.u32()) else {
             return None;
         };
-        let Some((0x1201, mut data)) = self.record(args) else {
+        let Some((leaf::ARGLIST, mut data)) = self.record(args) else {
             return None;
         };
         let length = data.u32().map(|n| n as usize)?;
@@ -367,160 +569,291 @@ impl Types {
         Some((ret, args, variadic))
     }
 
-    pub fn definitions(&self) -> (Vec<Definition>, Vec<Member>) {
-        let mut definitions = Vec::new();
-        let mut budget = self
-            .records
-            .values()
-            .map(|(_, bytes)| bytes.len() / 4)
-            .sum();
-        for index in self.records.keys().copied() {
-            let Some((flags, fields, text, size)) = self.structure(index) else {
-                continue;
-            };
-            if flags & 0x80 != 0 || !valid_identifier(&text) {
-                continue;
-            }
-            let Some(layout) = self.layout_with_budget(index, 16, &mut budget) else {
-                continue;
-            };
-            let Some(fields) = self.fields(fields) else {
-                continue;
-            };
-            let structure = format!("struct {text}");
-            let mut declarations = Vec::new();
-            let mut names = Vec::new();
-            let mut contains = Vec::new();
-            let mut end = 0;
-            let mut valid = true;
-            for (text, ty, at) in fields {
-                let (Some(spelling), Some(layout)) = (self.spelling(ty, 16), self.layout(ty, 16))
-                else {
-                    valid = false;
-                    break;
-                };
-                let Some(declaration) = self.declaration(ty, &text, 16) else {
-                    valid = false;
-                    break;
-                };
-                if names.contains(&text) {
-                    valid = false;
-                    break;
-                }
-                if at > end {
-                    declarations.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", at - end));
-                }
-                declarations.push(declaration);
-                names.push(text.clone());
-                let mut inner = &spelling;
-                while let CType::Array(element) = inner {
-                    inner = element;
-                }
-                if let CType::Named(named) = inner
-                    && named.starts_with("struct ")
-                {
-                    contains.push(named.clone());
-                }
-                end = at.saturating_add(layout.size);
-            }
-            if !valid {
-                continue;
-            }
-            if end < size {
-                declarations.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", size - end));
-            }
-            definitions.push(Definition {
-                name: structure,
-                members: declarations,
-                fields: names,
-                contains,
-                size,
-                alignment: layout.alignment,
-                compatible_with: vec![Convention::Win64],
-            });
-        }
-        let defined: FxHashSet<&str> = definitions
-            .iter()
-            .map(|definition: &Definition| definition.name.as_str())
-            .collect();
-        let mut members = Vec::new();
-        for index in self.records.keys().copied() {
-            let Some((flags, _, text, _)) = self.structure(index) else {
-                continue;
-            };
-            if flags & 0x80 != 0 || !defined.contains(format!("struct {text}").as_str()) {
-                continue;
-            }
-            self.flatten(index, &text, "", 0, 8, &mut members);
-        }
-        (definitions, members)
+    /// How many records the types of all of them may be read from together.
+    pub(super) fn budget(&self) -> usize {
+        let bytes: usize = self.records.values().map(|(_, bytes)| bytes.len()).sum();
+        bytes.saturating_mul(16).max(1 << 20)
     }
 
-    fn flatten(
+    /// The C definition of each structure and union with a name and a known
+    /// layout, by its record, and its members as calls compare them.
+    pub fn definitions(&self) -> &BTreeMap<u32, (Definition, Vec<CallMember>)> {
+        self.definitions.get_or_init(|| {
+            let mut budget = self.budget();
+            let indices = self.records.keys().copied();
+            indices
+                .filter_map(|index| Some((index, self.definition(index, &mut budget)?)))
+                .collect()
+        })
+    }
+
+    fn definition(&self, index: u32, budget: &mut usize) -> Option<(Definition, Vec<CallMember>)> {
+        let name = self.tagged(index)?.spelling()?;
+        if self.complete(index) != Some(index) {
+            return None;
+        }
+        let original = self.layout_with_budget(index, DEPTH, budget)?;
+        let aggregate = aggregate(&original);
+        let parts = self.parts(index, aggregate, DEPTH, budget)?;
+        let abi = Abi::new(Convention::Win64, vlk_base::target::Format::Pe);
+        let compatible = self
+            .generated(index, DEPTH, budget)
+            .and_then(|generated| vlk_types::types::abi::compatible(abi, &original, &generated))
+            .is_ok();
+        let compatible_with = compatible.then_some(Convention::Win64);
+        definition(
+            name,
+            parts,
+            aggregate,
+            compatible_with.into_iter().collect(),
+        )
+    }
+
+    /// The parts of the definition of the complete structure or union at `index`.
+    fn parts(
         &self,
         index: u32,
-        structure: &str,
-        prefix: &str,
-        base: u64,
+        aggregate: Aggregate,
         depth: usize,
-        members: &mut Vec<Member>,
-    ) {
-        if depth == 0 {
-            return;
-        }
-        let Some(index) = self.complete(index) else {
-            return;
-        };
-        let Some((_, fields, _, _)) = self.structure(index) else {
-            return;
-        };
-        let Some(fields) = self.fields(fields) else {
-            return;
-        };
-        for (text, ty, at) in fields {
-            let Some(at) = base.checked_add(at) else {
-                continue;
-            };
-            let path = format!("{prefix}{text}");
-            let (Some(spelling), Some(layout)) = (self.spelling(ty, 16), self.layout(ty, 16))
-            else {
-                continue;
-            };
-            if matches!(&spelling, CType::Named(text) if text.starts_with("struct ")) {
-                self.flatten(ty, structure, &format!("{path}."), at, depth - 1, members);
-            } else if let Ok(offset) = i64::try_from(at) {
-                members.push(Member {
-                    structure: structure.into(),
-                    offset,
-                    name: path,
-                    ty: spelling,
-                    width: layout.size,
+        budget: &mut usize,
+    ) -> Option<Vec<Part>> {
+        let mut members: Vec<Part> = Vec::new();
+        for field in self.fields(&self.tagged(index)?)? {
+            let (ty, mut at) = (field.ty, field.at);
+            let mut width = self.layout_with_budget(ty, depth, budget)?.size;
+            // One of a structure without a name, which began with the last.
+            if aggregate.union && at != 0 {
+                members.pop();
+                members.push(Part::Gap {
+                    at: 0,
+                    width: at + width,
                 });
+                continue;
             }
+            let mut shared = field.bits.is_some();
+            // The bytes of a union without a name are a gap, as those of any
+            // member without one.
+            while !aggregate.union
+                && let Some(end) = members.last().map(Part::end).filter(|end| *end > at)
+                && let Some(last) = members.pop()
+            {
+                width = end.max(at + width) - at.min(last.start());
+                at = at.min(last.start());
+                shared = true;
+            }
+            let name = field.name.filter(|_| !shared);
+            members.push(match name.zip(self.spelling(ty, DEPTH).map(assignable)) {
+                Some((name, spelling)) => Part::Field {
+                    declaration: self.declaration(ty, &name, DEPTH)?,
+                    name,
+                    spelling,
+                    ty: source(ty),
+                    at,
+                    width,
+                    layout: self.generated(ty, depth - 1, budget),
+                },
+                None => Part::Gap { at, width },
+            });
         }
+        Some(arranged(members, aggregate))
+    }
+
+    /// The layout of a type as the definitions written for it have it.
+    fn generated(
+        &self,
+        index: u32,
+        depth: usize,
+        budget: &mut usize,
+    ) -> Result<TypeLayout, AbiIssue> {
+        let layout = self.layout_with_budget(index, depth, budget);
+        let layout = layout.ok_or(AbiIssue::UnknownLayout)?;
+        let inner = self.record(index).and_then(|(_, mut data)| data.u32());
+        let inner = inner.ok_or(AbiIssue::UnknownLayout);
+        if self
+            .record(index)
+            .is_some_and(|(kind, _)| kind == leaf::MODIFIER)
+        {
+            return self.generated(inner?, depth - 1, budget);
+        }
+        match layout.kind {
+            LayoutKind::Array { count, .. } => {
+                let element = self.generated(inner?, depth - 1, budget)?;
+                Ok(TypeLayout {
+                    size: layout.size,
+                    alignment: element.alignment,
+                    trivial: element.trivial,
+                    kind: LayoutKind::Array {
+                        count,
+                        element: Box::new(element),
+                    },
+                })
+            }
+            LayoutKind::Struct(_) | LayoutKind::Union(_) => {
+                let parts = self
+                    .complete(index)
+                    .and_then(|index| self.parts(index, aggregate(&layout), depth, budget));
+                laid_out(parts.ok_or(AbiIssue::UnknownLayout)?, &layout)
+            }
+            _ => Ok(layout),
+        }
+    }
+
+    /// The fields the definitions declare.
+    pub fn members(&self) -> Members {
+        let mut fields: StructureFields<u32> = FxHashMap::default();
+        for (&index, (definition, _)) in self.definitions() {
+            let Some(aggregate) = self.tagged(index) else {
+                continue;
+            };
+            let mut list = Vec::new();
+            for field in self.fields(&aggregate).unwrap_or_default() {
+                if field.bits.is_none()
+                    && let Some(name) = field.name
+                    && definition.fields.contains(&name)
+                {
+                    list.push((field.at, name, field.ty));
+                }
+            }
+            fields.insert(index, (Some(aggregate.name), list));
+        }
+        let left = Cell::new(self.budget());
+        Walk {
+            fields: &fields,
+            resolve: &|mut index| {
+                while let Some((leaf::MODIFIER, data)) = self.record(index)
+                    && let Some((inner, _)) = modifier(data).filter(|(inner, _)| *inner < index)
+                {
+                    index = inner;
+                }
+                self.complete(index).unwrap_or(index)
+            },
+            describe: &|index| {
+                let layout = self.layout(index, DEPTH)?;
+                Some((assignable(self.spelling(index, DEPTH)?), layout.size))
+            },
+            count: &|| {
+                left.set(left.get().checked_sub(1)?);
+                Some(())
+            },
+        }
+        .members()
     }
 
     fn declaration(&self, index: u32, text: &str, depth: usize) -> Option<String> {
         if depth == 0 {
             return None;
         }
-        if let Some((kind, mut data)) = self.record(index) {
-            if kind == 0x1001 {
-                let inner = data.u32()?;
-                return self.declaration(inner, text, depth - 1);
+        match self.record(index) {
+            Some((leaf::MODIFIER, data)) => {
+                let declaration = self.declaration(modifier(data)?.0, text, depth - 1)?;
+                Some(member(declaration, &self.spelling(index, depth)?))
             }
-            if kind == 0x1503 {
+            Some((leaf::ARRAY, mut data)) => {
                 let inner = data.u32()?;
-                let layout = self.layout(index, depth)?;
-                let LayoutKind::Array { count, .. } = layout.kind else {
+                let LayoutKind::Array { count, .. } = self.layout(index, depth)?.kind else {
                     return None;
                 };
-                return self.declaration(inner, &format!("{text}[{count}]"), depth - 1);
+                self.declaration(inner, &format!("{text}[{count}]"), depth - 1)
             }
+            _ => Some(format!(
+                "{};",
+                self.spelling(index, depth)?.declaration(text)
+            )),
         }
-        self.spelling(index, depth).map(|ty| {
-            let separator = if ty.is_pointer() { "" } else { " " };
-            format!("{ty}{separator}{text};")
-        })
+    }
+}
+
+/// How many types deep a type is followed.
+const DEPTH: usize = 16;
+
+pub(super) fn source(index: u32) -> TypeSource {
+    TypeSource {
+        unit: super::SOURCE,
+        die: index as usize,
+    }
+}
+
+/// The fields of a structure, from its members in the order of their
+/// declaration. The members of a structure or union without a name are listed
+/// among those of the one that holds it: those that overlap were in a union.
+fn nested(members: Vec<LayoutField>) -> Option<Vec<LayoutField>> {
+    let mut groups: Vec<Vec<LayoutField>> = Vec::new();
+    for member in members {
+        let start = member.bit_offset;
+        let mut group = vec![member];
+        while let Some(mut last) = groups.pop_if(|last| last.iter().any(|field| end(field) > start))
+        {
+            last.append(&mut group);
+            group = last;
+        }
+        groups.push(group);
+    }
+    let union = |mut group: Vec<LayoutField>| {
+        if group.len() == 1 {
+            return group.pop();
+        }
+        // A union has more than one member at its start.
+        let start = group[0].bit_offset;
+        let members = group.iter().filter(|field| field.bit_offset == start);
+        if members.count() < 2 {
+            return None;
+        }
+        Some(unnamed(start, alternatives(group)?, LayoutKind::Union))
+    };
+    groups.into_iter().map(union).collect()
+}
+
+/// The fields of a union, from its members in the order of their declaration:
+/// one that is not at the start is in a structure without a name.
+fn alternatives(members: Vec<LayoutField>) -> Option<Vec<LayoutField>> {
+    let base = members.first()?.bit_offset;
+    let mut found: Vec<Vec<LayoutField>> = Vec::new();
+    for mut member in members {
+        member.bit_offset = member.bit_offset.checked_sub(base)?;
+        match found.last_mut() {
+            Some(last) if member.bit_offset != 0 => last.push(member),
+            _ => found.push(vec![member]),
+        }
+    }
+    let structure = |mut fields: Vec<LayoutField>| {
+        if fields.len() == 1 {
+            return fields.pop();
+        }
+        Some(unnamed(0, nested(fields)?, LayoutKind::Struct))
+    };
+    found.into_iter().map(structure).collect()
+}
+
+fn end(field: &LayoutField) -> u64 {
+    field.bit_offset + field.bit_size.unwrap_or(field.layout.size * 8)
+}
+
+fn unnamed(
+    bit_offset: u64,
+    fields: Vec<LayoutField>,
+    kind: fn(Vec<LayoutField>) -> LayoutKind,
+) -> LayoutField {
+    let alignment = fields.iter().filter_map(|field| field.layout.alignment);
+    let alignment = alignment.max().unwrap_or(1);
+    let bytes = fields.iter().map(end).max().unwrap_or(0).div_ceil(8);
+    LayoutField {
+        bit_offset,
+        bit_size: None,
+        defined: true,
+        layout: TypeLayout {
+            size: bytes.next_multiple_of(alignment),
+            alignment: Some(alignment),
+            kind: kind(fields),
+            trivial: true,
+        },
+    }
+}
+
+fn aggregate(layout: &TypeLayout) -> Aggregate {
+    Aggregate {
+        union: matches!(layout.kind, LayoutKind::Union(_)),
+        size: layout.size,
+        alignment: layout.alignment,
+        padding: Padding::Declared,
     }
 }

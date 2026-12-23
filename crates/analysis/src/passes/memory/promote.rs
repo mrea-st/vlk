@@ -1,5 +1,7 @@
 //! Slots of the frame that hold one value at a time, turned into variables.
 
+use std::collections::BTreeMap;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, common, forward, opaque, visit};
@@ -7,12 +9,12 @@ use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State};
 use vlk_ir::ir::visit::{children_mut, statement_loads};
 use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
-use super::forward::loaded;
+use super::forward::{below, part};
 use super::writes::Writes;
 
-/// Turns each slot of the function's own frame that is stored before it is loaded on every
-/// path, each time whole, into variables, but for those read after an exception. Settles the frame
-/// first.
+/// Turns each slot of the function's own frame that is stored whole before it or a part of
+/// it is loaded, on every path, into variables, but for those read after an exception.
+/// Settles the frame first.
 pub fn promote_frame_slots(ir: &mut FunctionIr) {
     crate::passes::checked("passes::memory::promote_frame_slots", ir, |ir| {
         let ends_here =
@@ -33,21 +35,35 @@ pub fn promote_frame_slots(ir: &mut FunctionIr) {
 
 type Slot = (Address, u8);
 
-/// The slots that nothing but whole loads and stores of them touches, in order.
+/// The one of `slots` that holds the `bytes` at `at`, and how far into it they start.
+fn holding<T>(slots: &BTreeMap<Slot, T>, at: Address, bytes: u8) -> Option<(Slot, &T, u8)> {
+    let ((start, size), found) = slots.range(..=(at, u8::MAX)).next_back()?;
+    let within = u8::try_from(at.offset.checked_sub(start.offset)?).ok()?;
+    (start.base == at.base && within.checked_add(bytes)? <= *size).then_some((
+        (*start, *size),
+        found,
+        within,
+    ))
+}
+
+/// The slots that nothing but stores of them whole and loads inside them touches, in order.
 fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
     let spills = super::spill_range(ir);
-    let mut accessed: FxHashSet<Slot> = FxHashSet::default();
+    let mut stored: FxHashSet<Slot> = FxHashSet::default();
+    let mut loaded: FxHashSet<Slot> = FxHashSet::default();
     let mut machine: Vec<Slot> = Vec::new();
     let mut known = true;
     frame.visit(&ir.blocks, |state, place, stmt| {
-        let store = match &stmt.kind {
-            StmtKind::Store { addr, width, .. } => Some((addr, *width)),
-            _ => None,
-        };
-        for (addr, bytes) in statement_loads(stmt).into_iter().chain(store) {
+        let mut access = |addr: &Expr, bytes: u8, slots: &mut FxHashSet<Slot>| {
             let at = state.value(addr);
             known &= !at.may_point() || at.stack().is_some();
-            accessed.extend(at.in_frame().map(|at| (at, bytes)));
+            slots.extend(at.in_frame().map(|at| (at, bytes)));
+        };
+        for (addr, bytes) in statement_loads(stmt) {
+            access(addr, bytes, &mut loaded);
+        }
+        if let StmtKind::Store { addr, width, .. } = &stmt.kind {
+            access(addr, *width, &mut stored);
         }
         if let Some((addr, reached)) = stmt.machine_memory() {
             let at = state.value(addr);
@@ -69,7 +85,23 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
                 .iter()
                 .any(|(start, end)| (*start..*end).contains(&at.offset))
     };
-    let mut slots: Vec<Slot> = accessed
+    let inside = |(part, width): Slot, (at, bytes): Slot| {
+        part.base == at.base
+            && part.offset >= at.offset
+            && part.offset + i64::from(width) <= at.offset + i64::from(bytes)
+    };
+    // A structure the debug information declares keeps its members.
+    let one_value = |(at, bytes): Slot| {
+        at.base != Base::Stack
+            || ir.debug_locals.iter().all(|local| {
+                let end = i128::from(local.slot) + i128::from(local.size);
+                end <= i128::from(at.offset)
+                    || i128::from(at.offset) + i128::from(bytes) <= i128::from(local.slot)
+                    || local.ty.integer().is_some()
+                    || local.ty.is_pointer()
+            })
+    };
+    let mut slots: Vec<Slot> = stored
         .iter()
         .copied()
         .filter(|&(at, bytes)| {
@@ -79,8 +111,13 @@ fn slots(ir: &FunctionIr, frame: &Frame) -> Vec<Slot> {
                 && machine
                     .iter()
                     .all(|&(other, width)| other.apart(width, at, bytes))
-                && accessed.iter().all(|&(other, width)| {
+                && stored.iter().all(|&(other, width)| {
                     (other, width) == (at, bytes) || other.apart(width, at, bytes)
+                })
+                && loaded.iter().all(|&(other, width)| {
+                    (other, width) == (at, bytes)
+                        || other.apart(width, at, bytes)
+                        || inside((other, width), (at, bytes)) && one_value((at, bytes))
                 })
         })
         .collect();
@@ -141,7 +178,7 @@ fn promote(ir: &mut FunctionIr) {
         .collect();
     let after_pads = cfg.after(pads.iter().copied());
     let frame = Frame::new(&ir.blocks, &cfg, Rules::of(ir));
-    let mut slots = slots(ir, &frame);
+    let slots = slots(ir, &frame);
     if slots.is_empty() {
         return;
     }
@@ -155,7 +192,8 @@ fn promote(ir: &mut FunctionIr) {
         &cfg,
         [(0, FxHashSet::default())],
     );
-    let mut unset: FxHashSet<Slot> = FxHashSet::default();
+    // Whether each slot is stored before every load of it.
+    let mut set: BTreeMap<Slot, bool> = slots.into_iter().map(|slot| (slot, true)).collect();
     let mut states: Vec<Vec<State>> = vec![Vec::new(); ir.blocks.len()];
     frame.visit(&ir.blocks, |state, place, _| {
         states[place.block].push(state.clone())
@@ -169,16 +207,17 @@ fn promote(ir: &mut FunctionIr) {
             let unwound = pads.contains(&place.block) || after_pads[place.block];
             for (addr, bytes) in statement_loads(stmt) {
                 if let Some(at) = state.value(addr).in_frame()
-                    && (unwound || !stored.contains(&(at, bytes)))
+                    && let Some((slot, ..)) = holding(&set, at, bytes)
+                    && (unwound || !stored.contains(&slot))
                 {
-                    unset.insert((at, bytes));
+                    set.insert(slot, false);
                 }
             }
         },
     );
-    slots.retain(|slot| !unset.contains(slot));
-    let registers: FxHashMap<Slot, u16> = slots
+    let registers: BTreeMap<Slot, u16> = set
         .into_iter()
+        .filter_map(|(slot, set)| set.then_some(slot))
         .zip(vlk_ir::ir::visit::unused_temporaries(ir))
         .collect();
     if registers.is_empty() {
@@ -189,17 +228,24 @@ fn promote(ir: &mut FunctionIr) {
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_)));
+    let big_endian = ir.big_endian;
     for (block, states) in ir.blocks.iter_mut().zip(states) {
         for (stmt, state) in block.stmts.iter_mut().zip(states) {
+            let stored = match &stmt.kind {
+                StmtKind::Store { addr, width, .. } => state
+                    .value(addr)
+                    .in_frame()
+                    .and_then(|slot| registers.get(&(slot, *width))),
+                _ => None,
+            };
             for operand in stmt.operands_mut() {
-                read(operand, &state, &registers);
+                read(operand, &state, &registers, big_endian);
             }
             if let Stmt {
                 at,
-                kind: StmtKind::Store { addr, value, width },
+                kind: StmtKind::Store { value, width, .. },
             } = stmt
-                && let Some(slot) = state.value(addr).in_frame()
-                && let Some(&index) = registers.get(&(slot, *width))
+                && let Some(&index) = stored
             {
                 let width = width.saturating_mul(8);
                 *stmt = Stmt {
@@ -232,23 +278,21 @@ fn promote(ir: &mut FunctionIr) {
     }
 }
 
-fn read(expr: &mut Expr, state: &State, registers: &FxHashMap<Slot, u16>) {
+fn read(expr: &mut Expr, state: &State, registers: &BTreeMap<Slot, u16>, big_endian: bool) {
     if let Expr::Load {
         addr,
         width,
         signed,
     } = expr
         && let Some(at) = state.value(addr).in_frame()
-        && let Some(&register) = registers.get(&(at, *width))
+        && let Some(((_, size), &register, within)) = holding(registers, at, *width)
     {
-        *expr = loaded(
-            &Expr::reg(register, width.saturating_mul(8)),
-            *width,
-            *signed,
-        );
+        let whole = Expr::reg(register, size.saturating_mul(8));
+        let below = below((size, within), *width, big_endian);
+        *expr = part(&whole, below, *width, *signed);
         return;
     }
     for child in children_mut(expr) {
-        read(child, state, registers);
+        read(child, state, registers, big_endian);
     }
 }

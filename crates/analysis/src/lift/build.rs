@@ -9,7 +9,7 @@ use vlk_program::program::Program;
 use super::carry::{self, Carried, Exit, drop_unread_compare_operands, finish_block};
 use super::execution::{self, Mode};
 use super::machine::{Decoded, Machine};
-use super::{Summaries, arm32, calls, constants, exits};
+use super::{Summaries, calls, constants, exits, origins};
 
 /// Fills in what an instruction's statements leave open: the registers an unsupported
 /// instruction may write, and unknown flags where the lifter did not say.
@@ -89,18 +89,24 @@ pub(super) fn lift_continuing<M: Machine>(
 ) -> Result<Vec<Block>, LiftError> {
     let image = request.program.image();
     let mut pulled = exits::ContinuedCode::new();
+    let mut targets = request.extra_targets.clone();
     loop {
         let (decoded, stop) =
             decode_with_fragments(image, &machine(), addr, bytes, decode, &pulled);
-        let (mut blocks, more) = build_carrying(request, &machine, addr, &decoded, stop)?;
-        let known = pulled.len();
-        pulled.extend(more);
-        if pulled.len() == known {
+        let known_targets = Request {
+            extra_targets: &targets,
+            ..request
+        };
+        let mut built = build_carrying(known_targets, &machine, addr, &decoded, stop)?;
+        let known = (pulled.len(), targets.len());
+        targets.extend(built.jumps);
+        pulled.extend(built.pulled);
+        if known == (pulled.len(), targets.len()) {
             match request.mode {
-                Mode::Analysis => machine().finish(&mut blocks),
-                Mode::Execution => execution::drop_unknown_results(&mut blocks),
+                Mode::Analysis => machine().finish(&mut built.blocks),
+                Mode::Execution => execution::drop_unknown_results(&mut built.blocks),
             }
-            return Ok(blocks);
+            return Ok(built.blocks);
         }
     }
 }
@@ -151,15 +157,15 @@ fn build_carrying<M: Machine>(
     start: u64,
     decoded: &[Decoded<M::Instruction>],
     stop: Option<String>,
-) -> Result<(Vec<Block>, exits::ContinuedCode), LiftError> {
+) -> Result<Built, LiftError> {
     let image = request.program.image();
     let extra_targets = request.extra_targets;
     let mut carried = Carried::default();
     let mut first = true;
     loop {
-        let (blocks, exits, pulled) =
-            build(request, machine(), start, decoded, stop.clone(), &carried)?;
-        let mut next = carry::flags(image.isa, &blocks, &exits, extra_targets, &carried);
+        let built = build(request, machine(), start, decoded, stop.clone(), &carried)?;
+        let blocks = &built.blocks;
+        let mut next = carry::flags(image.isa, blocks, &built.exits, extra_targets, &carried);
         if first {
             // Constants matter to a second lift only where a call through a
             // register is left that they may resolve.
@@ -175,20 +181,27 @@ fn build_carrying<M: Machine>(
             };
             let rules = machine().rules();
             if rules.folds || blocks.iter().any(|block| block.stmts.iter().any(through)) {
-                next.constants = constants::entries(image, &blocks, extra_targets, &rules);
+                next.constants = constants::entries(image, blocks, extra_targets, &rules);
             }
         } else {
             next.constants = std::mem::take(&mut carried.constants);
         }
         if next.passes_as(&carried) && (!first || next.constants.is_empty()) {
-            return Ok((blocks, pulled));
+            return Ok(built);
         }
         carried = next;
         first = false;
     }
 }
 
-type BuiltBlocks = (Vec<Block>, FxHashMap<u64, Exit>, exits::ContinuedCode);
+struct Built {
+    blocks: Vec<Block>,
+    exits: FxHashMap<u64, Exit>,
+    /// The code outside the function that its branches go on in.
+    pulled: exits::ContinuedCode,
+    /// The targets of resolved jumps that begin no block.
+    jumps: Vec<u64>,
+}
 
 fn build<M: Machine>(
     request: Request<'_>,
@@ -197,7 +210,7 @@ fn build<M: Machine>(
     decoded: &[Decoded<M::Instruction>],
     stop: Option<String>,
     carried: &Carried,
-) -> Result<BuiltBlocks, LiftError> {
+) -> Result<Built, LiftError> {
     let Request {
         program,
         summaries,
@@ -280,7 +293,12 @@ fn build<M: Machine>(
         let origin = machine.origin(&d.instruction, d.pc);
         finish_instruction(&mut machine, &d.instruction, from);
         let facts = (mode == Mode::Execution).then(|| execution::Facts::of(&machine, d));
-        let stmts = &mut machine.out().stmts;
+        let out = machine.out();
+        let new = from.min(out.stmts.len());
+        // Flags of an earlier instruction were marked by it.
+        let flags = out.flags.pending.as_mut().filter(|_| out.flags.written);
+        origins::mark(image, d.pc, d.next, &mut out.stmts[new..], flags);
+        let stmts = &mut out.stmts;
         ended |= calls.settle(program, summaries, stmts, from);
         // Each statement names its instruction; a temporary's assignment
         // and the mark of an instruction's address do not.
@@ -365,10 +383,8 @@ fn build<M: Machine>(
             }
         }
     }
-    if image.isa == Isa::Arm32 {
-        let starts = blocks.iter().map(|block| block.start).collect();
-        arm32::resolve_internal_pc_loads(program, &mut blocks, &starts);
-    }
+    let mut jumps = machine.resolve_jumps(program, &mut blocks, decoded);
+    jumps.retain(|target| blocks.iter().all(|block| block.start != *target));
     let pulled = exits::resolve_exits(program, summaries, start, &mut blocks, &ends);
     super::formats::split_shared_calls(summaries, extra_targets, &mut blocks);
     calls::count_formats(
@@ -379,7 +395,8 @@ fn build<M: Machine>(
         extra_targets,
         &mut blocks,
     );
-    if image.isa == Isa::I386 {
+    // Code that runs takes its arguments from the stack itself.
+    if image.isa == Isa::I386 && mode == Mode::Analysis {
         // What a pointer's type says of a call is not known here.
         let named = |target: Option<u64>| {
             let target = target?;
@@ -396,7 +413,12 @@ fn build<M: Machine>(
         crate::analysis::call_arguments::place_stacked(image.isa, own, &pads, named, &mut blocks);
     }
     drop_unread_compare_operands(&mut blocks);
-    Ok((blocks, exits, pulled))
+    Ok(Built {
+        blocks,
+        exits,
+        pulled,
+        jumps,
+    })
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use super::*;
 use vlk_arch::arch::stack_pointer;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{BinOp, RegRef};
+use vlk_ir::ir::{BinOp, CallOutput, RegRef};
 use vlk_types::types::{CType, Convention, Param, StackParam};
 
 const OLD: u64 = 0x0706_0504_0302_0100;
@@ -218,28 +218,34 @@ fn only_private_spills_fold() {
 
 #[test]
 fn overlapping_incoming_accesses_still_invalidate_adjacent_spills() {
-    let mut ir = function(
-        8,
-        vec![
-            Stmt::store(address(0), Expr::reg(0, 64), 8),
-            Stmt::store(address(4), Expr::reg(1, 64), 8),
-            Stmt::ret(load(0)),
-        ],
-    );
-    let expected = eval::Outcome::Return {
-        value: (NEW & 0xffff_ffff) | ((OTHER & 0xffff_ffff) << 32),
-        calls: Vec::new(),
-        memory: Default::default(),
-    };
-    assert_eq!(outcome(&ir, 0), expected);
-    fold_saved_parameters(&mut ir);
-    assert_eq!(outcome(&ir, 0), expected);
+    // The second store starts past the greatest offset in the last case.
+    for slot in [0, -8, i64::MAX - 3] {
+        let mut ir = function(
+            8,
+            vec![
+                Stmt::store(address(slot), Expr::reg(0, 64), 8),
+                Stmt::store(address(slot.wrapping_add(4)), Expr::reg(1, 64), 8),
+                Stmt::ret(load(slot)),
+            ],
+        );
+        let expected = outcome(&ir, slot);
+        assert!(
+            matches!(&expected, eval::Outcome::Return { value, .. }
+                if *value == (NEW & 0xffff_ffff) | ((OTHER & 0xffff_ffff) << 32)),
+            "{expected:?}"
+        );
+        fold_saved_parameters(&mut ir);
+        assert_eq!(outcome(&ir, slot), expected, "{slot}");
+    }
 }
 
+/// How far a stack argument reaches says nothing of a slot no statement writes in between.
 #[test]
-fn unbounded_storage_does_not_become_a_spill_alias() {
+fn a_reload_reads_its_spill_beside_an_argument_of_any_extent() {
     for (input, size, slot) in [
         (i64::MAX - 3, 8, -8),
+        // Reaches the first byte of the slot, half the address space further.
+        (i64::MAX - 3, i64::MAX as u64 - 2, -8),
         (0, u64::MAX, -8),
         (8, 0, 0),
         (0, 8, i64::MAX - 3),
@@ -252,9 +258,13 @@ fn unbounded_storage_does_not_become_a_spill_alias() {
             ],
         );
         ir.stack_params[0].size = size;
-        let before = format!("{ir:?}");
+        let expected = outcome(&ir, slot);
         fold_saved_parameters(&mut ir);
-        assert_eq!(format!("{ir:?}"), before);
+        assert_eq!(outcome(&ir, slot), expected, "{slot}");
+        let (last, before) = ir.blocks[0].stmts.split_last().unwrap();
+        assert_eq!(last, &Stmt::ret(Expr::reg(0, 64)), "{slot}");
+        // The caller may read what lies above the stack pointer it calls with.
+        assert_eq!(before.len(), usize::from(slot >= 0), "{slot}");
     }
 }
 
@@ -264,10 +274,18 @@ fn unbounded_storage_does_not_become_a_spill_alias() {
 fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
     let isa = Isa::Arm32;
     let sp = stack_pointer(isa);
-    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number((-8i64) as u64));
+    let above = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
+    let slot = above(8);
     let mut ir = FunctionIr::single_block(
         isa,
         vec![
+            Stmt::assign(
+                RegRef {
+                    index: sp,
+                    width: 64,
+                },
+                above(-16),
+            ),
             Stmt::store(slot.clone(), Expr::reg(0, 32), 4),
             Stmt {
                 at: None,
@@ -300,6 +318,7 @@ fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
             },
             ..
         },
+        _,
         Stmt {
             kind: StmtKind::Call(Call { clobbers: None, .. }),
             ..
@@ -561,4 +580,70 @@ fn a_narrow_parameter_copy_in_wider_arithmetic_keeps_its_width() {
         )
     };
     assert_eq!(returned(&ir), returned(&original), "{}", ir.render());
+}
+
+const PASSED: u16 = vlk_arch::arch::x86::XMM0 + 2;
+
+/// `f(register); return value;`, the call returning in `outputs`.
+fn passed_on(outputs: Vec<CallOutput>, value: Expr) -> FunctionIr {
+    let call = Stmt {
+        at: Some(0),
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            args: Some(vec![Expr::reg(PASSED, 64)]),
+            floats_named: true,
+            outputs,
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+        }),
+    };
+    FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            call,
+            Stmt {
+                at: Some(4),
+                kind: StmtKind::Ret {
+                    released: None,
+                    value,
+                },
+            },
+        ],
+    )
+}
+
+#[test]
+fn a_register_a_call_may_change_holds_its_parameter_until_it_is_read_again() {
+    let replaced = |outputs, value| {
+        super::replaced(&passed_on(outputs, value), &[PASSED].into_iter().collect())
+            .contains(&PASSED)
+    };
+    let output = CallOutput {
+        register: PASSED,
+        dest: RegRef {
+            index: PASSED,
+            width: 64,
+        },
+    };
+    assert!(!replaced(Vec::new(), Expr::number(0)));
+    assert!(replaced(Vec::new(), Expr::reg(PASSED, 64)));
+    assert!(replaced(vec![output], Expr::number(0)));
+}
+
+#[test]
+fn a_call_in_a_loop_replaces_a_parameter_the_next_turn_passes_again() {
+    let mut ir = passed_on(Vec::new(), Expr::number(0));
+    let entry = ir.blocks[0].start;
+    let after = ir.blocks[0].stmts.split_off(1);
+    ir.blocks[0].stmts.push(Stmt::brif(
+        vlk_ir::ir::Cond::Ne,
+        Expr::reg(0, 64),
+        Expr::number(0),
+        entry,
+    ));
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: entry + 0x10,
+        stmts: after,
+    });
+    let parameters = [PASSED].into_iter().collect();
+    assert!(super::replaced(&ir, &parameters).contains(&PASSED));
 }

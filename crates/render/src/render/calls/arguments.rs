@@ -4,6 +4,7 @@ use super::super::expr::{
     float, float_argument, print_address, print_declared_value, print_value_at,
 };
 use super::super::int::{ALL, Int, Printed, ValueKind};
+use super::super::naming::whole;
 use super::super::stmt::value_precision;
 use super::super::{argument, conformed, variadic};
 use super::{Call, Ctx, Expr, Stmt, StmtKind};
@@ -219,6 +220,22 @@ impl Argument<'_> {
     }
 
     pub(super) fn text(&self, ctx: &Ctx<'_>) -> String {
+        self.noted_text(&self.converted(ctx))
+    }
+
+    /// The text of an argument whose parameter the definition of `callee` types.
+    pub(super) fn open_text(&self, callee: &str, position: usize, ctx: &Ctx<'_>) -> String {
+        let printed = self.converted(ctx);
+        let text = whole(self.noted_text(&printed));
+        match self.kind {
+            Kind::Value | Kind::Undeclared { .. } if self.value.is_some() => {
+                super::open::argument(callee, position, &printed, text, &ctx.opened)
+            }
+            _ => text,
+        }
+    }
+
+    fn converted(&self, ctx: &Ctx<'_>) -> Printed {
         let mut printed = match self.value {
             Some(value) => self.printed(value, ctx),
             None => Printed::new("0".to_owned(), Int::INT, ALL, 13),
@@ -229,9 +246,13 @@ impl Argument<'_> {
         {
             printed = printed.pointing(&CType::Void);
         }
+        printed
+    }
+
+    fn noted_text(&self, printed: &Printed) -> String {
         match &self.note {
             Some(note) => format!("{} /* {note} */", printed.text),
-            None => printed.text,
+            None => printed.text.clone(),
         }
     }
 
@@ -333,7 +354,7 @@ fn truth_value(value: &Expr, ty: &CType, ctx: &Ctx<'_>) -> Option<Printed> {
 fn keeps_own_text(value: &Expr, ty: &CType, known: ParameterTypes, ctx: &Ctx<'_>) -> bool {
     known.recovered
         && ty.integer().is_some()
-        && !matches!(value, Expr::Reg { index, .. } if ctx.go_word_types.contains_key(index))
+        && !matches!(value, Expr::Reg { index, .. } if ctx.known(*index).go_word.is_some())
         && (ty.is_bool() || !print_value_at(value, ctx, 64, false).is_pointer())
 }
 

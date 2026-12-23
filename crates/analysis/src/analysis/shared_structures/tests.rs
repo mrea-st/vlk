@@ -54,19 +54,20 @@ fn function(addr: u64, fields: &[(u64, u8)]) -> FunctionIr {
 }
 
 fn call(target: u64, arg: Expr) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(target),
-            args: Some(vec![arg]),
-            floats_named: true,
-            ..Call::new(CallKind::Invoke, Convention::SysV)
-        }),
-    }
+    Stmt::from(Call {
+        floats_named: true,
+        ..Call::to(target, Convention::SysV).with_args(vec![arg])
+    })
 }
 
 fn render(ir: &FunctionIr) -> String {
     vlk_render::render::render(ir, &[], &Default::default(), &[])
+}
+
+fn unit(ir: &FunctionIr) -> vlk_render::render::Unit {
+    let symbols = vlk_render::render::Symbols::default();
+    let symbols = vlk_render::render::FunctionSymbols::new(&symbols);
+    vlk_render::render::render_with_symbols(ir, &[], &symbols, &[], None).unwrap()
 }
 
 #[test]
@@ -393,11 +394,7 @@ fn shared_array_fields_compile_and_match_byte_stores_on_many_elements() {
     first.blocks[0].stmts.pop();
     let mut source =
         String::from("#include <stdint.h>\n#include <stddef.h>\n#include <string.h>\n");
-    source.push_str(&vlk_render::render::combine(&format!(
-        "{}{}",
-        render(&first),
-        render(&second)
-    )));
+    source.push_str(&vlk_render::render::join(&[unit(&first), unit(&second)]));
     assert_eq!(
         source
             .matches(&format!("struct {} {{", first.structures[0].name))
@@ -510,7 +507,7 @@ fn equal_layouts_share_one_declaration_within_a_function() {
 }
 
 #[test]
-fn adding_fields_keeps_the_tag_and_combined_declarations_are_distinct() {
+fn adding_fields_keeps_the_tag() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     let mut middle = function(2, &[(16, 4)]);
     let mut last = function(3, &[(24, 4)]);
@@ -523,13 +520,8 @@ fn adding_fields_keeps_the_tag_and_combined_declarations_are_distinct() {
     assert_eq!(partial.structures[0].name, "S1");
     assert_eq!(partial.structures[0].name, first.structures[0].name);
     assert_eq!(first.structures[0].name, last.structures[0].name);
-    let code = vlk_render::render::combine(&format!("{}{}", render(&partial), render(&last)));
-    assert!(
-        code.contains(&format!("struct {} {{", partial.structures[0].name)),
-        "{code}"
-    );
-    assert!(code.contains("struct S2 {"), "{code}");
-    assert!(code.contains("f3(struct S2 *a0)"), "{code}");
+    let code = render(&last);
+    assert!(code.contains("f3(struct S1 *a0)"), "{code}");
 }
 
 #[test]
@@ -705,28 +697,6 @@ fn field_loads_through_a_whole_pointer_copy_share_their_layout() {
         "{code}"
     );
     assert!(code.contains("->f_10 = 17;"), "{code}");
-}
-
-#[test]
-fn distinct_recovered_layouts_with_the_same_tag_compile_together() {
-    for tag in ["parse_s1", "parse_a0", "Socket_s1"] {
-        let first = format!(
-            "/* vlk prelude */\nstruct {tag} {{ uint32_t f_0; }};\n/* end vlk prelude */\nuint32_t first(void) {{ struct {tag} value = {{7}}; return value.f_0; }}\n"
-        );
-        let second = format!(
-            "/* vlk prelude */\nstruct {tag} {{ uint64_t f_8; }};\n/* end vlk prelude */\nuint64_t second(void) {{ struct {tag} value = {{11}}; return value.f_8; }}\n"
-        );
-        let code = vlk_render::render::combine(&format!("{first}{second}"));
-        assert_eq!(
-            code.matches(&format!("struct {tag} {{")).count(),
-            1,
-            "{code}"
-        );
-        let source = format!(
-            "#include <stdint.h>\n{code}\nint main(void) {{ return first() != 7 || second() != 11; }}\n"
-        );
-        compile_and_run("structure-tags", &source);
-    }
 }
 
 fn frame_slot(offset: u64) -> Expr {

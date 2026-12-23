@@ -149,7 +149,8 @@ fn a_structure_held_by_value_is_listed_beside_its_fields() {
     .unwrap();
     let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
-    let (members, embedded, _) = super::structure_members(&dwarf, &unit, &definitions);
+    let found = super::structure_members(&dwarf, &unit, &definitions);
+    let (members, embedded) = (found.first, found.embedded);
     let outer: Vec<_> = members
         .iter()
         .filter(|member| member.structure == "outer")
@@ -248,7 +249,8 @@ fn the_members_of_a_union_beyond_the_first_are_listed_apart() {
     .unwrap();
     let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
-    let (members, _, others) = super::structure_members(&dwarf, &unit, &definitions);
+    let found = super::structure_members(&dwarf, &unit, &definitions);
+    let (members, others) = (found.first, found.others);
     let token = |list: &[vlk_types::types::Member]| -> Vec<(i64, String)> {
         list.iter()
             .filter(|member| member.structure == "token")
@@ -335,7 +337,7 @@ fn a_pointer_without_a_size_is_as_wide_as_the_units_addresses() {
     let definitions = super::definitions(&dwarf, &unit, None);
     assert_eq!(definitions.len(), 1);
     assert_eq!(definitions[0].members, ["char *name;", "int count;"]);
-    let (members, _, _) = super::structure_members(&dwarf, &unit, &definitions);
+    let members = super::structure_members(&dwarf, &unit, &definitions).first;
     let layout: Vec<_> = members
         .iter()
         .map(|member| (member.offset, member.name.as_str(), member.width))

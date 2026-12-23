@@ -7,6 +7,9 @@ use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind, Table};
 use super::expr::Ctx;
 use super::{FunctionSymbols, Symbols};
 
+/// No class has so many methods: a call through a slot past this one reads something else.
+const LAST_SLOT: u64 = 4096;
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Method {
     slot: u64,
@@ -80,9 +83,7 @@ fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
         }
         signature = Some(source);
     }
-    let Some(signature) = signature else {
-        return None;
-    };
+    let signature = signature?;
     let Some((name, _)) = signature.split_once('(') else {
         return None;
     };
@@ -148,7 +149,7 @@ impl Tables {
                 continue;
             };
             let slot = key.slot;
-            if slot > 4096 || tables.views.contains_key(&key) {
+            if slot > LAST_SLOT || tables.views.contains_key(&key) {
                 continue;
             }
             let class = key.class.map(|index| &symbols.cpp_classes[index]);
@@ -285,16 +286,12 @@ impl Tables {
         if self.callee(call, ctx).is_none() {
             return None;
         }
-        let Some(key) = method(call, ctx.symbols, ctx.ir) else {
-            return None;
-        };
+        let key = method(call, ctx.symbols, ctx.ir)?;
         self.signatures.get(&key)
     }
 
     pub(super) fn callee(&self, call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
-        let Some(key) = method(call, ctx.symbols, ctx.ir) else {
-            return None;
-        };
+        let key = method(call, ctx.symbols, ctx.ir)?;
         let Some((table, object)) = self.views.get(&key) else {
             return None;
         };

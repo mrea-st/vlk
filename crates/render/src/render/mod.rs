@@ -27,8 +27,8 @@ mod machine;
 mod names;
 mod naming;
 mod places;
-mod prelude;
 mod provenance;
+mod registers;
 mod results;
 mod rewrites;
 pub mod seh;
@@ -56,13 +56,12 @@ pub use function::render_with_symbols;
 pub use function::{element_size, structure_definition};
 pub use function::{render, render_with_dependencies};
 use names::{vacant_name, variable_name};
-pub use prelude::{Prelude, combine, combine_owned};
 use stmt::render_stmt;
 use stmt::{argument, conformed, narrow_write, returned};
 pub use symbols::FunctionSymbols;
 pub use symbols::Symbols;
 pub use symbols::callee_names;
-pub use unit::{Unit, join};
+pub use unit::{Joined, Printed, Unit, join, joined};
 
 /// An x86 segment base supplied by the target execution context.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -78,10 +77,37 @@ pub struct SegmentBaseRead {
     pub provider: String,
 }
 
+/// Data the printed code declares and leaves its caller to define.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Global {
+    pub name: String,
+    pub address: u64,
+}
+
+/// Where in the frame of its caller a function starts, as its body reads it.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum EntryState {
+    /// `uint64_t name(void)`, the stack pointer.
+    StackPointer,
+    /// `uint64_t *name(void)`, where the return address is stored.
+    ReturnSlot,
+    /// `extern uint8_t *name`, the stack pointer and this many bytes.
+    Stack(i64),
+}
+
+/// The external C binding for a part of the entry state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EntryRead {
+    pub state: EntryState,
+    pub provider: String,
+}
+
 /// Printed code and the target state it requires from its caller.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Rendered {
     pub code: String,
+    pub globals: Vec<Global>,
+    pub entry_reads: Vec<EntryRead>,
     pub segment_bases: Vec<SegmentBaseRead>,
     /// Memory and string effects replaced by standard function calls.
     pub inline_functions: Vec<InlineFunction>,

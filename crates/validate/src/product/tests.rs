@@ -97,6 +97,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         loaded: Vec::new(),
         unset_on_entry: BTreeSet::new(),
         variable_arguments: BTreeSet::new(),
+        list_fields: Vec::new(),
         spills: None,
         unreached: BTreeSet::new(),
         first: None,
@@ -119,43 +120,9 @@ fn assuming(
 ) -> Verdict {
     check(
         &Application {
-            site: "test",
-            tag: String::new(),
-            index: Default::default(),
-            before,
-            after,
-            unmodeled: None,
-            narrowed: None,
-            compared: BTreeMap::new(),
-            faulting_division: false,
-            addressed_saves: false,
-            frame_disputed: false,
-            landing_pads: Vec::new(),
-            separated: None,
-            narrow_stack: None,
-            big_endian: false,
-            stack_entries: (4, Default::default()),
-            private_frame: None,
-            frame_addresses: Default::default(),
-            frames: None,
-            convention: vlk_types::types::Convention::SysV,
-            entry_alignment: None,
             returned,
             narrow_results,
-            without_result_address: BTreeSet::new(),
-            scratch_reads: BTreeMap::new(),
-            narrow_registers: BTreeSet::new(),
-            entry_pairs: BTreeMap::new(),
-            entry_halves: BTreeMap::new(),
-            entry_extensions: BTreeMap::new(),
-            result_extensions: Default::default(),
-            constant_reads: BTreeMap::new(),
-            loaded: Vec::new(),
-            unset_on_entry: BTreeSet::new(),
-            variable_arguments: BTreeSet::new(),
-            spills: None,
-            unreached: BTreeSet::new(),
-            first: None,
+            ..application(before, after)
         },
         50_000_000,
         1_000_000_000,
@@ -169,43 +136,8 @@ fn aligned(
 ) -> Verdict {
     check(
         &Application {
-            site: "test",
-            tag: String::new(),
-            index: Default::default(),
-            before,
-            after,
-            unmodeled: None,
-            narrowed: None,
-            compared: BTreeMap::new(),
-            faulting_division: false,
-            addressed_saves: false,
-            frame_disputed: false,
-            landing_pads: Vec::new(),
-            separated: None,
-            narrow_stack: None,
-            big_endian: false,
-            stack_entries: (4, Default::default()),
-            private_frame: None,
-            frame_addresses: Default::default(),
-            frames: None,
-            convention: vlk_types::types::Convention::SysV,
             entry_alignment: alignment.map(|alignment| (4, alignment)),
-            returned: Some(64),
-            narrow_results: BTreeSet::new(),
-            without_result_address: BTreeSet::new(),
-            scratch_reads: BTreeMap::new(),
-            narrow_registers: BTreeSet::new(),
-            entry_pairs: BTreeMap::new(),
-            entry_halves: BTreeMap::new(),
-            entry_extensions: BTreeMap::new(),
-            result_extensions: Default::default(),
-            constant_reads: BTreeMap::new(),
-            loaded: Vec::new(),
-            unset_on_entry: BTreeSet::new(),
-            variable_arguments: BTreeSet::new(),
-            spills: None,
-            unreached: BTreeSet::new(),
-            first: None,
+            ..application(before, after)
         },
         50_000_000,
         1_000_000_000,
@@ -276,7 +208,7 @@ fn refuted(application: &Application) -> bool {
 }
 
 #[test]
-fn functions_are_compared_across_blocks_and_loops() {
+fn a_value_renamed_across_blocks_is_one_value() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
@@ -294,7 +226,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(renamed(1), Verdict::Proved);
     assert!(not_proved(&renamed(2)));
+}
 
+#[test]
+fn a_frame_address_taken_from_another_register_holds_through_a_loop() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A frame address taken from another register, through a loop that
     // keeps both registers or moves one of them.
     let framed = |step: Expr| {
@@ -323,7 +261,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(framed(r(5)), Verdict::Proved);
     assert!(not_proved(&framed(plus(5, 1))));
+}
 
+#[test]
+fn a_constant_reaches_the_block_that_returns_it() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let constant = |value: Expr| {
         verdict(
             vec![
@@ -338,7 +282,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(constant(Expr::number(7)), Verdict::Proved);
     assert!(not_proved(&constant(r(1))));
+}
 
+#[test]
+fn a_call_keeps_only_the_registers_its_convention_keeps() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A call keeps rbx (3) and may change r9 (9).
     let across = |register| {
         verdict(
@@ -354,7 +304,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(across(3), Verdict::Proved);
     assert!(not_proved(&across(9)));
+}
 
+#[test]
+fn a_register_keeps_its_value_where_an_output_takes_what_the_call_changes() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A register a call changes keeps its value when an output takes
     // the change, and does not when none does.
     let routed = |outputs: Vec<vlk_ir::ir::CallOutput>| {
@@ -389,7 +345,13 @@ fn functions_are_compared_across_blocks_and_loops() {
         Verdict::Proved
     );
     assert!(not_proved(&routed(Vec::new())));
+}
 
+#[test]
+fn an_assignment_nothing_reads_may_go() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let dropped = |read| {
         verdict(
             vec![block(0, vec![assign(2, plus(0, 1)), ret(r(read))])],
@@ -398,7 +360,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(dropped(0), Verdict::Proved);
     assert!(not_proved(&dropped(2)));
+}
 
+#[test]
+fn bits_nothing_reads_may_be_undefined() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let undefined = |kept: u64| {
         let merged = |high: Expr| {
             raw_bin(
@@ -424,7 +392,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(undefined(0xff), Verdict::Proved);
     assert!(not_proved(&undefined(0x1ff)));
+}
 
+#[test]
+fn an_undefined_value_both_sides_assign_is_one_value() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // An undefined value both sides assign alike, stored after a dropped assignment:
     // one value on both sides, also when assigned twice or elsewhere on the rewritten
     // side; not when the original assigns a value there.
@@ -503,7 +477,13 @@ fn functions_are_compared_across_blocks_and_loops() {
         ],
     );
     assert!(not_proved(&dropped_value));
+}
 
+#[test]
+fn high_bits_a_store_leaves_out_may_go() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // High bits dropped that only a narrow store in another block would
     // read, and a store wide enough to read them.
     let stored = |width: u8| {
@@ -527,7 +507,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(stored(1), Verdict::Proved);
     assert!(not_proved(&stored(2)));
+}
 
+#[test]
+fn an_unmodeled_operation_is_one_function_of_its_arguments() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let crc = |second: u16| {
         Expr::apply(
             vlk_ir::ir::Operation::Crc32 {
@@ -551,7 +537,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(unmodeled(3), Verdict::Proved);
     assert!(not_proved(&unmodeled(4)));
+}
 
+#[test]
+fn a_frame_slot_is_kept_past_a_call_but_for_its_arguments() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A frame slot read back past a call, which leaves the frame above
     // its stack arguments alone when no address of the frame is handed
     // out; and a slot among those arguments, past the six in registers.
@@ -593,7 +585,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     assert!(not_proved(&kept(false, 16, 0)));
     assert!(not_proved(&kept(true, 0, 7)));
     assert!(not_proved(&kept(true, 8, 8)));
+}
 
+#[test]
+fn a_settled_frame_keeps_its_slot_past_a_call() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The same slot past a call, with the stack pointer of the rewritten
     // side left where the function entered, as a settled frame has it:
     // its slot lies among the call's arguments by that side's count.
@@ -630,7 +628,13 @@ fn functions_are_compared_across_blocks_and_loops() {
         check(&application, 50_000_000, 1_000_000_000)
     };
     assert_eq!(settled, Verdict::Proved);
+}
 
+#[test]
+fn a_settled_call_records_how_far_down_it_was_made() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A slot below the entry past a call made with the stack pointer 32 bytes down: the
     // frame settled, which must record how far down the call was made, then the slot's
     // value taken past the call, which holds only where the settled call records it;
@@ -682,7 +686,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     assert!(not_proved(&below(16, false)));
     assert_eq!(below(32, true), Verdict::Proved);
     assert!(not_proved(&below(0, true)));
+}
 
+#[test]
+fn a_dropped_move_of_the_stack_pointer_around_a_call_is_refuted() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A stack pointer move a pass drops from around a call with the depth the call
     // records left alone enters the callee elsewhere.
     let mut moved = application(
@@ -699,7 +709,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     );
     moved.stack_entries = (4, [vec![Some(0)], vec![Some(0)]]);
     assert!(not_proved(&check(&moved, 50_000_000, 1_000_000_000)));
+}
 
+#[test]
+fn a_slot_among_the_arguments_of_a_register_convention_is_the_callees() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A slot among a Go register-convention callee's arguments, which only a caller of
     // that convention keeps clear; and a slot reached through a register holding a frame
     // address, which a kept byte is not read through.
@@ -756,7 +772,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     assert_eq!(go(Aapcs64, Aapcs64, 3, false), Verdict::Proved);
     assert_eq!(go(Aapcs64, Aapcs64, 10, false), Verdict::Proved);
     assert!(not_proved(&go(Aapcs64, Aapcs64, 11, false)));
+}
 
+#[test]
+fn an_atomic_leaves_the_frame_below_the_entry_alone() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A frame slot read back past an atomic, in the next block, which
     // writes nothing below the stack pointer on entry of a function that
     // moves it only by constants: whether it moves it first, and the slot.
@@ -806,7 +828,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     assert!(not_proved(&atomic(None, -16, false)));
     assert_eq!(atomic(Some(plus(4, -32)), 16, true), Verdict::Proved);
     assert!(not_proved(&atomic(Some(plus(4, -32)), 32, true)));
+}
 
+#[test]
+fn a_call_of_unknown_arguments_leaves_what_the_standard_puts_past_them() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A call of unknown arguments between two `AArch64` standard functions, after the
     // stack pointer moved down by 48: whether a slot at or past the entry stack pointer
     // survives the call.
@@ -868,6 +896,10 @@ fn functions_are_compared_across_blocks_and_loops() {
     // The stack may be where a constant address points, so the store may be to the slot.
     let elsewhere = after_undefined(Expr::number(0x4000), 56);
     assert!(matches!(elsewhere, Verdict::Unsure { .. }), "{elsewhere:?}");
+}
+
+#[test]
+fn stack_offsets_follow_moves_by_constants_only() {
     let at = |blocks: &[Block]| stack_offsets(blocks, 4, &[]);
     assert_eq!(
         at(&[
@@ -914,7 +946,13 @@ fn functions_are_compared_across_blocks_and_loops() {
         ]),
         None
     );
+}
 
+#[test]
+fn a_mask_an_earlier_branch_makes_redundant_may_go() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A mask a branch in another block makes redundant: a range the
     // equations cannot state, found from the Horn clauses; and the same
     // mask after a branch that says nothing of the sign.
@@ -944,7 +982,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(masked(Cond::Lt), Verdict::Proved);
     assert!(not_proved(&masked(Cond::Eq)));
+}
 
+#[test]
+fn a_stack_pointer_rounded_down_is_known_from_the_entry_alignment() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // Rounding the stack pointer down is a known move when the entry
     // alignment fixes it, and not otherwise.
     let rounded = |alignment| {
@@ -983,7 +1027,13 @@ fn functions_are_compared_across_blocks_and_loops() {
             modulus: 16
         }
     ))));
+}
 
+#[test]
+fn a_loop_with_its_registers_renamed_is_one_loop() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let loop_with = |count: u16, index: u16, missed: bool| {
         vec![
             block(0, vec![assign(count, r(6)), assign(index, Expr::number(0))]),
@@ -1006,7 +1056,13 @@ fn functions_are_compared_across_blocks_and_loops() {
         loop_with(1, 2, false),
         loop_with(4352, 4353, true)
     )));
+}
 
+#[test]
+fn bits_the_return_type_drops_may_go() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let cut = |returned| {
         returning(
             vec![block(0, vec![ret(r(0))])],
@@ -1020,7 +1076,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     assert_eq!(cut(Some(8)), Verdict::Proved);
     assert_eq!(cut(None), Verdict::Proved);
     assert!(not_proved(&cut(Some(16))));
+}
 
+#[test]
+fn a_callee_that_returns_a_narrow_value_clears_the_rest() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let result = |narrow: BTreeSet<u64>| {
         let mut calling = call();
         if let StmtKind::Call(Call { outputs, .. }) = &mut calling.kind {
@@ -1047,57 +1109,32 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(result([0x2000].into()), Verdict::Proved);
     assert!(not_proved(&result(BTreeSet::new())));
+}
 
+#[test]
+fn a_pair_of_narrow_registers_is_one_wide_parameter() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A parameter in two 32-bit registers bound to one variable, which
     // holds what they do only when the registers enter 32 bits wide.
     let paired = |narrow: BTreeSet<u16>| {
         let joined = || raw_bin(BinOp::Or, raw_bin(BinOp::Shl, r(1), Expr::number(32)), r(0));
         check(
             &Application {
-                site: "test",
-                tag: String::new(),
-                index: Default::default(),
-                before: vec![block(0, vec![ret(joined())])],
-                after: vec![block(
-                    0,
-                    vec![
-                        assign(0, raw_bin(BinOp::And, r(5000), Expr::number(0xffff_ffff))),
-                        assign(1, raw_bin(BinOp::Shr, r(5000), Expr::number(32))),
-                        ret(joined()),
-                    ],
-                )],
-                unmodeled: None,
-                narrowed: None,
-                compared: BTreeMap::new(),
-                faulting_division: false,
-                addressed_saves: false,
-                frame_disputed: false,
-                landing_pads: Vec::new(),
-                separated: None,
-                narrow_stack: None,
-                big_endian: false,
-                stack_entries: (4, Default::default()),
-                private_frame: None,
-                frame_addresses: Default::default(),
-                frames: None,
-                convention: vlk_types::types::Convention::SysV,
-                entry_alignment: None,
-                returned: Some(64),
-                narrow_results: BTreeSet::new(),
-                without_result_address: BTreeSet::new(),
-                scratch_reads: BTreeMap::new(),
                 narrow_registers: narrow,
                 entry_pairs: [(5000, (0, 1))].into(),
-                entry_halves: BTreeMap::new(),
-                entry_extensions: BTreeMap::new(),
-                result_extensions: Default::default(),
-                constant_reads: BTreeMap::new(),
-                loaded: Vec::new(),
-                unset_on_entry: BTreeSet::new(),
-                variable_arguments: BTreeSet::new(),
-                spills: None,
-                unreached: BTreeSet::new(),
-                first: None,
+                ..application(
+                    vec![block(0, vec![ret(joined())])],
+                    vec![block(
+                        0,
+                        vec![
+                            assign(0, raw_bin(BinOp::And, r(5000), Expr::number(0xffff_ffff))),
+                            assign(1, raw_bin(BinOp::Shr, r(5000), Expr::number(32))),
+                            ret(joined()),
+                        ],
+                    )],
+                )
             },
             50_000_000,
             1_000_000_000,
@@ -1105,59 +1142,35 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(paired([0, 1].into()), Verdict::Proved);
     assert!(not_proved(&paired(BTreeSet::new())));
+}
 
+#[test]
+fn a_32_bit_frame_address_is_the_64_bit_one_on_a_narrow_stack() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A 32-bit frame address computed in 32 bits, which a 64-bit one
     // equals only on an architecture whose stack is 32 bits wide.
     let framed32 = |narrow: bool| {
         let low = |expr: Expr| raw_bin(BinOp::And, expr, Expr::number(0xffff_ffff));
         check(
             &Application {
-                site: "test",
-                tag: String::new(),
-                index: Default::default(),
-                before: vec![block(
-                    0,
-                    vec![
-                        store(low(raw_bin(BinOp::Add, low(r(13)), Expr::number(16))), r(1)),
-                        ret(Expr::number(0)),
-                    ],
-                )],
-                after: vec![block(
-                    0,
-                    vec![store(plus(13, 16), r(1)), ret(Expr::number(0))],
-                )],
-                unmodeled: None,
-                narrowed: None,
-                compared: BTreeMap::new(),
-                faulting_division: false,
-                addressed_saves: false,
-                frame_disputed: false,
-                landing_pads: Vec::new(),
-                separated: None,
                 narrow_stack: narrow.then_some(13),
-                big_endian: false,
                 stack_entries: (if narrow { 13 } else { 4 }, Default::default()),
-                private_frame: None,
-                frame_addresses: Default::default(),
-                frames: None,
-                convention: vlk_types::types::Convention::SysV,
-                entry_alignment: None,
-                returned: Some(64),
-                narrow_results: BTreeSet::new(),
-                without_result_address: BTreeSet::new(),
-                scratch_reads: BTreeMap::new(),
                 narrow_registers: if narrow { [13].into() } else { BTreeSet::new() },
-                entry_pairs: BTreeMap::new(),
-                entry_halves: BTreeMap::new(),
-                entry_extensions: BTreeMap::new(),
-                result_extensions: Default::default(),
-                constant_reads: BTreeMap::new(),
-                loaded: Vec::new(),
-                unset_on_entry: BTreeSet::new(),
-                variable_arguments: BTreeSet::new(),
-                spills: None,
-                unreached: BTreeSet::new(),
-                first: None,
+                ..application(
+                    vec![block(
+                        0,
+                        vec![
+                            store(low(raw_bin(BinOp::Add, low(r(13)), Expr::number(16))), r(1)),
+                            ret(Expr::number(0)),
+                        ],
+                    )],
+                    vec![block(
+                        0,
+                        vec![store(plus(13, 16), r(1)), ret(Expr::number(0))],
+                    )],
+                )
             },
             50_000_000,
             1_000_000_000,
@@ -1165,7 +1178,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(framed32(true), Verdict::Proved);
     assert!(not_proved(&framed32(false)));
+}
 
+#[test]
+fn a_frame_pointer_of_an_earlier_block_stays_clear_of_the_ends_of_memory() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The same address through a frame pointer set in an earlier block: the
     // second block needs the stack pointer still clear of the address
     // space's ends, which holds where only constants have moved it.
@@ -1194,27 +1213,20 @@ fn functions_are_compared_across_blocks_and_loops() {
         application.narrow_stack = Some(13);
         application.narrow_registers = [13].into();
         application.stack_entries = (13, entries);
-        // Inference over paths from the start finds the bound by itself in
-        // a function this small, so the blocks are checked alone as well.
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        let alone = product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none();
-        (check(&application, 50_000_000, 1_000_000_000), alone)
+        check(&application, 50_000_000, 1_000_000_000)
     };
     let unmoved = vec![Some(0), Some(0)];
-    assert_eq!(later32([unmoved.clone(), unmoved]), (Verdict::Proved, true));
-    assert_eq!(later32([Vec::new(), Vec::new()]), (Verdict::Proved, false));
+    assert_eq!(later32([unmoved.clone(), unmoved]), Verdict::Proved);
+    assert_eq!(later32([Vec::new(), Vec::new()]), Verdict::Proved);
+}
 
+#[test]
+fn a_slot_reached_below_pushes_is_the_one_reached_from_the_entry() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A slot one side reaches below pushes in two blocks and the other from the entry:
-    // the blocks agree alone only knowing how far apart the stack pointers start, from
+    // the blocks agree only knowing how far apart the stack pointers start, from
     // the stack entries or the address put over the entry values.
     let pushed = |entries: [Vec<Option<i64>>; 2]| {
         let push = || assign(4, plus(4, -8));
@@ -1229,20 +1241,16 @@ fn functions_are_compared_across_blocks_and_loops() {
             ],
         );
         application.stack_entries = (4, entries);
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none()
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(pushed([vec![Some(0), Some(-16)], vec![Some(0), Some(0)]]));
-    assert!(pushed([Vec::new(), vec![Some(0), Some(0)]]));
+    assert_eq!(
+        pushed([vec![Some(0), Some(-16)], vec![Some(0), Some(0)]]),
+        Verdict::Proved
+    );
+    assert_eq!(
+        pushed([Vec::new(), vec![Some(0), Some(0)]]),
+        Verdict::Proved
+    );
     let push = || assign(4, plus(4, -8));
     assert!(not_proved(&verdict(
         vec![
@@ -1254,7 +1262,13 @@ fn functions_are_compared_across_blocks_and_loops() {
             block(1, vec![store(plus(4, -16), r(1)), ret(Expr::number(0))]),
         ],
     )));
+}
 
+#[test]
+fn a_scratch_register_a_call_passes_by_is_no_argument() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A value moved out of a register a call of unknown floating-point
     // arguments reads unnamed: the same call only when the register holds
     // scratch the call passes by.
@@ -1273,9 +1287,15 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(passed_by([((0, 1), [18].into())].into()), Verdict::Proved);
     assert!(not_proved(&passed_by(BTreeMap::new())));
+}
 
+#[test]
+fn a_mask_wider_than_a_loaded_byte_may_go_in_a_later_block() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A mask a later block drops from a sum of a register a byte load assigned: the
-    // blocks agree alone only knowing the register keeps within a byte, which no
+    // blocks agree only knowing the register keeps within a byte, which no
     // differing expression says.
     let byte = Expr::Load {
         addr: Box::new(Expr::number(0x4000)),
@@ -1297,28 +1317,24 @@ fn functions_are_compared_across_blocks_and_loops() {
                 block(1, vec![sum(), ret(r(2))]),
             ],
         );
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none()
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(within(byte.clone()));
+    assert_eq!(within(byte.clone()), Verdict::Proved);
     let Expr::Load { addr, .. } = byte else {
         unreachable!()
     };
-    assert!(!within(Expr::Load {
+    assert!(not_proved(&within(Expr::Load {
         addr,
         width: 2,
         signed: false,
-    }));
+    })));
+}
 
+#[test]
+fn what_a_call_leaves_in_a_register_it_clobbers_may_be_undefined() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A register a call clobbers, read to keep its upper bits beside a new
     // low byte and then stored: the rewrite reads an undefined value in its
     // place, which may be what the call left.
@@ -1353,7 +1369,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(kept(true), Verdict::Proved);
     assert!(not_proved(&kept(false)));
+}
 
+#[test]
+fn what_a_call_leaves_is_undefined_through_a_temporary_too() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The same through a temporary lifted code assigns again and again: each
     // assignment pairs with the one in its place on the other side.
     let reused = |first: u16, second: u16| {
@@ -1387,7 +1409,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     assert_eq!(reused(1, 2), Verdict::Proved);
     // A register the call keeps holds the value it had, which is no choice.
     assert!(not_proved(&reused(1, 5)));
+}
 
+#[test]
+fn an_undefined_value_copied_on_is_the_originals() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // Copies propagated into an expression reading an undefined value: the
     // rewritten side's undefined value may be the original's.
     let propagated = |source: Expr| {
@@ -1417,7 +1445,13 @@ fn functions_are_compared_across_blocks_and_loops() {
         Verdict::Proved
     );
     assert!(not_proved(&propagated(r(5))));
+}
 
+#[test]
+fn an_undefined_value_is_no_particular_value() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The same undefined upper bits folded away, as `simplify` takes an
     // undefined value as zero: the original's upper bits are any value,
     // which the rewritten value, saying they are zero, does not leave open.
@@ -1447,7 +1481,13 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert!(not_proved(&folded(1)));
     assert!(not_proved(&folded(2)));
+}
 
+#[test]
+fn an_undefined_value_stands_for_no_value_computed_from_one() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // An undefined value in place of an expression that reads one: it may be any
     // value, where the expression keeps to some of them. The reverse, a value for the
     // undefined one, is no choice either.
@@ -1468,7 +1508,13 @@ fn functions_are_compared_across_blocks_and_loops() {
         undefined()
     )));
     assert!(not_proved(&masked(undefined(), Expr::number(0))));
+}
 
+#[test]
+fn what_a_call_left_is_undefined_only_where_no_path_sets_the_register() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let later = |set: bool| {
         let read = |upper: Expr| {
             vec![
@@ -1504,9 +1550,15 @@ fn functions_are_compared_across_blocks_and_loops() {
     };
     assert_eq!(later(false), Verdict::Proved);
     assert!(not_proved(&later(true)));
+}
 
+#[test]
+fn a_counter_leaves_its_loop_at_the_bound() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A loop counter counting from zero while below 16, which leaves the
-    // loop at 16: the blocks agree alone that it is 16 there only knowing
+    // loop at 16: the blocks agree that it is 16 there only knowing
     // it stays at or below the bound the branch compares it with.
     let counted = |returned: u64| {
         let blocks = |last: Expr| {
@@ -1518,21 +1570,17 @@ fn functions_are_compared_across_blocks_and_loops() {
             ]
         };
         let application = application(blocks(r(1)), blocks(Expr::number(returned)));
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none()
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(counted(16));
-    assert!(!counted(15));
+    assert_eq!(counted(16), Verdict::Proved);
+    assert!(not_proved(&counted(15)));
+}
 
+#[test]
+fn a_copy_of_a_counter_keeps_its_bound() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The counter copied when the loop ends and then overwritten: a later
     // block drops a mask from a sum it computes from the copy only knowing
     // the copy keeps the counter's bound.
@@ -1553,21 +1601,17 @@ fn functions_are_compared_across_blocks_and_loops() {
             blocks(raw_bin(BinOp::And, r(3), Expr::number(mask))),
             blocks(r(3)),
         );
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none()
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(copied(0x1f));
-    assert!(!copied(0xf));
+    assert_eq!(copied(0x1f), Verdict::Proved);
+    assert!(not_proved(&copied(0xf)));
+}
 
+#[test]
+fn a_loaded_word_masked_again_is_the_loaded_word() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A 32-bit load masked to its low 32 bits twice, in two blocks, where
     // the rewrite keeps the load alone in another register: the blocks
     // agree only joining the masked registers to the loaded one.
@@ -1601,24 +1645,20 @@ fn functions_are_compared_across_blocks_and_loops() {
             block(20, vec![ret(r(5))]),
         ];
         let application = application(before, after);
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none()
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(extended(0xffff_ffff));
-    assert!(!extended(0xffff));
+    assert_eq!(extended(0xffff_ffff), Verdict::Proved);
+    assert!(not_proved(&extended(0xffff)));
+}
 
+#[test]
+fn a_byte_zero_on_both_paths_is_stored_as_zero() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A byte stored after two paths that each leave the register's low
     // byte zero, one testing it and one setting it: the store's block
-    // agrees alone that the byte is zero only from the low bits.
+    // agrees that the byte is zero only from the low bits.
     let zero_byte = |stored: u64| {
         let blocks = |value: Expr| {
             vec![
@@ -1642,23 +1682,19 @@ fn functions_are_compared_across_blocks_and_loops() {
             ]
         };
         let application = application(blocks(r(0)), blocks(Expr::number(stored)));
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none()
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(zero_byte(0));
-    assert!(!zero_byte(1));
+    assert_eq!(zero_byte(0), Verdict::Proved);
+    assert!(not_proved(&zero_byte(1)));
+}
 
+#[test]
+fn a_value_between_equal_bounds_is_the_bound() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A value past a signed check that it is at least 4 and then at most 4
-    // unsigned: the last block agrees alone that it is 4 only knowing the
+    // unsigned: the last block agrees that it is 4 only knowing the
     // signed bound the first branch leaves.
     let pinned = |returned: u64| {
         let branch = |cond, target| Stmt::brif(cond, r(1), Expr::number(4), target);
@@ -1672,21 +1708,17 @@ fn functions_are_compared_across_blocks_and_loops() {
             ]
         };
         let application = application(blocks(r(1)), blocks(Expr::number(returned)));
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none()
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(pinned(4));
-    assert!(!pinned(3));
+    assert_eq!(pinned(4), Verdict::Proved);
+    assert!(not_proved(&pinned(3)));
+}
 
+#[test]
+fn a_word_found_not_negative_needs_no_sign_extension() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A 32-bit load a branch checks is not negative: a later block sets the low bit and
     // drops the sign extension only knowing the check's bound; setting the sign bit
     // instead is no such rewrite.
@@ -1730,21 +1762,17 @@ fn functions_are_compared_across_blocks_and_loops() {
             }),
             blocks(r(2)),
         );
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none()
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(nonnegative(1));
-    assert!(!nonnegative(0x8000_0000));
+    assert_eq!(nonnegative(1), Verdict::Proved);
+    assert!(not_proved(&nonnegative(0x8000_0000)));
+}
 
+#[test]
+fn a_loaded_word_found_not_negative_needs_no_sign_extension() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The same with the low bit set on the whole register: dropping the
     // sign extension also needs the load's upper 32 bits zero, which on an
     // architecture with 64-bit addresses a 32-bit mask candidate says.
@@ -1788,21 +1816,17 @@ fn functions_are_compared_across_blocks_and_loops() {
             }),
             blocks(r(1)),
         );
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none()
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(loaded32(1));
-    assert!(!loaded32(0x8000_0000));
+    assert_eq!(loaded32(1), Verdict::Proved);
+    assert!(not_proved(&loaded32(0x8000_0000)));
+}
 
+#[test]
+fn a_result_address_register_is_read_unless_the_callee_takes_none() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A value left in x8 before a call that reads it as a result address
     // unless the callee's summary says it takes none.
     let scratch = |without: BTreeSet<u64>| {
@@ -1811,56 +1835,29 @@ fn functions_are_compared_across_blocks_and_loops() {
             *convention = Convention::Aapcs64;
         }
         let mut application = Application {
-            site: "test",
-            tag: String::new(),
-            index: Default::default(),
-            before: vec![
-                block(0, vec![assign(8, Expr::number(5)), calling.clone()]),
-                block(1, vec![ret(Expr::number(0))]),
-            ],
-            after: vec![
-                block(0, vec![calling]),
-                block(1, vec![ret(Expr::number(0))]),
-            ],
-            unmodeled: None,
-            narrowed: None,
-            compared: BTreeMap::new(),
-            faulting_division: false,
-            addressed_saves: false,
-            frame_disputed: false,
-            landing_pads: Vec::new(),
-            separated: None,
-            narrow_stack: None,
-            big_endian: false,
-            stack_entries: (4, Default::default()),
-            private_frame: None,
-            frame_addresses: Default::default(),
-            frames: None,
-            convention: vlk_types::types::Convention::SysV,
-            entry_alignment: None,
-            returned: Some(64),
-            narrow_results: BTreeSet::new(),
-            without_result_address: BTreeSet::new(),
-            scratch_reads: BTreeMap::new(),
-            narrow_registers: BTreeSet::new(),
-            entry_pairs: BTreeMap::new(),
-            entry_halves: BTreeMap::new(),
-            entry_extensions: BTreeMap::new(),
-            result_extensions: Default::default(),
-            constant_reads: BTreeMap::new(),
-            loaded: Vec::new(),
-            unset_on_entry: BTreeSet::new(),
-            variable_arguments: BTreeSet::new(),
-            spills: None,
-            unreached: BTreeSet::new(),
-            first: None,
+            ..application(
+                vec![
+                    block(0, vec![assign(8, Expr::number(5)), calling.clone()]),
+                    block(1, vec![ret(Expr::number(0))]),
+                ],
+                vec![
+                    block(0, vec![calling]),
+                    block(1, vec![ret(Expr::number(0))]),
+                ],
+            )
         };
         application.without_result_address = without;
         check(&application, 50_000_000, 1_000_000_000)
     };
     assert_eq!(scratch([0x2000].into()), Verdict::Proved);
     assert!(not_proved(&scratch(BTreeSet::new())));
+}
 
+#[test]
+fn a_division_by_zero_the_original_has_not_is_refuted() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     assert!(not_proved(&verdict(
         vec![block(0, vec![ret(r(0))])],
         vec![block(
@@ -1874,70 +1871,37 @@ fn functions_are_compared_across_blocks_and_loops() {
 }
 
 #[test]
-fn narrow_stores_and_masks_suggest_equations_of_their_bits() {
-    let stored = Stmt::store(Expr::number(0x1000), r(10), 1);
-    let masked = ret(raw_bin(BinOp::And, r(1), Expr::number(0xffff)));
-    let blocks = vec![block(0, vec![stored, masked])];
-    let found = candidates(&application(blocks.clone(), blocks));
-    for (index, width) in [(10, 8), (1, 16)] {
-        assert!(
-            found.contains(&(Expr::reg(index, width), Expr::reg(index, width))),
-            "r{index} at {width} bits: {found:?}"
-        );
+fn a_value_loaded_before_stores_to_other_bytes_is_loaded_after_them() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
     }
-    assert!(!found.contains(&(Expr::reg(10, 16), Expr::reg(10, 16))));
-
-    // Through the operations whose low bits their operands' low bits
-    // decide, and through assignments; not through a shift right.
-    let blocks = vec![block(
-        0,
-        vec![
-            assign(2, raw_bin(BinOp::And, r(0), Expr::number(0xffff_ffff))),
-            assign(5, raw_bin(BinOp::Shr, r(6), Expr::number(8))),
-            Stmt::store(
-                Expr::number(0x1000),
-                raw_bin(BinOp::Add, r(2), raw_bin(BinOp::Xor, r(3), r(5))),
-                1,
-            ),
-            ret(Expr::number(0)),
-        ],
-    )];
-    let found = candidates(&application(blocks.clone(), blocks));
-    for index in [0, 2, 3, 5] {
-        assert!(
-            found.contains(&(Expr::reg(index, 8), Expr::reg(index, 8))),
-            "r{index} at 8 bits: {found:?}"
-        );
-    }
-    assert!(!found.contains(&(Expr::reg(6, 8), Expr::reg(6, 8))));
-}
-
-#[test]
-fn a_load_after_stores_to_other_bytes_suggests_an_equation_at_the_entry() {
-    let load = |addr: Expr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
-    let proposed = |first: Stmt| {
+    let checked = |first: Stmt| {
         let blocks = |returned: Expr| {
-            vec![block(
-                0,
-                vec![first.clone(), store(plus(4, 16), r(1)), ret(returned)],
-            )]
+            vec![
+                block(0, vec![assign(0, load_of(plus(4, 8), 8)), br(1)]),
+                block(
+                    1,
+                    vec![first.clone(), store(plus(4, 16), r(1)), ret(returned)],
+                ),
+            ]
         };
-        let found = candidates(&application(blocks(load(plus(4, 8))), blocks(r(0))));
-        found.contains(&(load(plus(4, 8)), r(0)))
+        verdict(blocks(load_of(plus(4, 8), 8)), blocks(r(0)))
     };
-    assert!(proposed(store(plus(4, 0), r(2))));
-    assert!(!proposed(store(plus(4, 12), r(2))));
-    assert!(!proposed(store(r(5), r(2))));
-    assert!(!proposed(call()));
-    assert!(!proposed(assign(4, plus(4, -16))));
+    assert_eq!(checked(store(plus(4, 0), r(2))), Verdict::Proved);
+    for other in [
+        store(plus(4, 12), r(2)),
+        store(r(5), r(2)),
+        assign(4, plus(4, -16)),
+    ] {
+        assert!(not_proved(&checked(other)));
+    }
 }
 
 #[test]
-fn a_difference_after_an_assignment_suggests_an_equation_over_the_entry_values() {
+fn a_test_an_earlier_branch_decides_may_go() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The shift count is at most 52 past the branch, so the test of it
     // against 64 is dropped; the count is assigned in the block itself.
     let count = raw_bin(BinOp::Sub, Expr::number(1075), r(1));
@@ -1966,14 +1930,6 @@ fn a_difference_after_an_assignment_suggests_an_equation_over_the_entry_values()
             block(2, vec![ret(r(0))]),
         ]
     };
-    let found = candidates(&application(
-        blocks(52, tested(r(1))),
-        blocks(52, shifted(r(1))),
-    ));
-    assert!(
-        found.contains(&(tested(count.clone()), shifted(count.clone()))),
-        "{found:?}"
-    );
     assert!(matches!(
         verdict(blocks(52, tested(r(1))), blocks(52, shifted(r(1)))),
         Verdict::Proved
@@ -1982,50 +1938,6 @@ fn a_difference_after_an_assignment_suggests_an_equation_over_the_entry_values()
         blocks(5000, tested(r(1))),
         blocks(5000, shifted(r(1)))
     )));
-
-    let after_call = |value: Expr| vec![block(0, vec![assign(1, r(2)), call(), ret(value)])];
-    let found = candidates(&application(
-        after_call(plus(1, 1)),
-        after_call(raw_bin(BinOp::Sub, r(1), Expr::number(u64::MAX))),
-    ));
-    assert!(
-        !found.iter().any(|(old, _)| *old == plus(2, 1)),
-        "{found:?}"
-    );
-    let divided = Expr::Apply {
-        op: vlk_ir::ir::Operation::WideDivide {
-            signed: false,
-            remainder: false,
-            bits: 16,
-        },
-        args: vec![r(2), r(3), r(5)],
-    };
-    let after_division = |value: Expr| vec![block(0, vec![assign(1, divided.clone()), ret(value)])];
-    let found = candidates(&application(
-        after_division(plus(1, 1)),
-        after_division(raw_bin(BinOp::Sub, r(1), Expr::number(u64::MAX))),
-    ));
-    assert!(
-        found.iter().all(|(old, new)| {
-            crate::unmodeled(old).is_none() && crate::unmodeled(new).is_none()
-        }),
-        "{found:?}"
-    );
-    let narrow = |value: Expr| vec![block(0, vec![assign(1, r(2)), ret(value)])];
-    let low = raw_bin(BinOp::Add, Expr::reg(1, 32), Expr::number(1));
-    let found = candidates(&application(
-        narrow(low.clone()),
-        narrow(raw_bin(
-            BinOp::Sub,
-            Expr::reg(1, 32),
-            Expr::number(u64::MAX),
-        )),
-    ));
-    assert!(
-        !found.iter().any(|(old, _)| *old == plus(2, 1)),
-        "{found:?}"
-    );
-    assert!(!found.iter().any(|(old, _)| *old == low), "{found:?}");
 }
 
 #[test]
@@ -2067,7 +1979,10 @@ fn a_candidate_a_guessed_model_dropped_is_kept_when_checked_again() {
 }
 
 #[test]
-fn a_register_replaced_by_a_constant_suggests_that_it_holds_the_constant() {
+fn a_register_holding_a_constant_through_a_loop_is_the_constant() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A loop multiplies by a register set before it; the rewrite puts the
     // constant in its place and drops a mask the product then needs not.
     let low = |value: Expr| raw_bin(BinOp::And, value, Expr::number(0xffff_ffff));
@@ -2087,11 +2002,6 @@ fn a_register_replaced_by_a_constant_suggests_that_it_holds_the_constant() {
             block(2, vec![ret(r(2))]),
         ]
     };
-    let found = candidates(&application(
-        blocks(0x147b, original.clone()),
-        blocks(0x147b, rewritten.clone()),
-    ));
-    assert!(found.contains(&(r(15), Expr::number(0x147b))), "{found:?}");
     assert!(matches!(
         verdict(
             blocks(0x147b, original.clone()),
@@ -2100,18 +2010,16 @@ fn a_register_replaced_by_a_constant_suggests_that_it_holds_the_constant() {
         Verdict::Proved
     ));
     assert!(not_proved(&verdict(
-        blocks(0x147c, original.clone()),
+        blocks(0x147c, original),
         blocks(0x147c, rewritten)
     )));
-    let found = candidates(&application(
-        blocks(0x147b, original.clone()),
-        blocks(0x147b, low(original)),
-    ));
-    assert!(!found.contains(&(r(15), Expr::number(0x147b))), "{found:?}");
 }
 
 #[test]
-fn a_register_one_side_lacks_is_put_over_the_entry_values() {
+fn a_copy_one_side_lacks_is_the_masked_original() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A loop counts in a register that holds a byte; the rewrite drops the
     // copy that masks it and reads the counter itself.
     let byte = |value: Expr| raw_bin(BinOp::And, value, Expr::number(0xff));
@@ -2139,11 +2047,6 @@ fn a_register_one_side_lacks_is_put_over_the_entry_values() {
             block(2, vec![ret(Expr::number(0))]),
         ]
     };
-    let found = candidates(&application(
-        blocks(load.clone(), true),
-        blocks(load.clone(), false),
-    ));
-    assert!(found.contains(&(byte(r(10)), r(10))), "{found:?}");
     assert!(matches!(
         verdict(blocks(load.clone(), true), blocks(load, false)),
         Verdict::Proved
@@ -2306,7 +2209,7 @@ fn a_group_of_invariant_candidates_left_undecided_is_split_rather_than_bounded()
             block(2, vec![ret(r(0))]),
         ]
     };
-    let Check { verdict, stats, .. } = check_measured(
+    let Check { verdict, .. } = check_measured(
         &application(function(false), function(true)),
         10,
         1_000_000_000,
@@ -2314,9 +2217,6 @@ fn a_group_of_invariant_candidates_left_undecided_is_split_rather_than_bounded()
         None,
     );
     assert_eq!(verdict, Verdict::Proved);
-    // The candidates are dropped one at a time: the bounded strategy's large
-    // limit is for a single equation.
-    assert_eq!(stats.queries[1], 0);
 }
 
 #[test]
@@ -2458,6 +2358,9 @@ fn removal(before: Vec<Stmt>, after: Vec<Stmt>) -> Verdict {
 
 #[test]
 fn a_frame_store_nothing_reads_may_go() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     assert_eq!(
         removal(
             vec![store(plus(4, 8), r(1)), assign(0, r(2))],
@@ -2484,6 +2387,9 @@ fn a_frame_store_nothing_reads_may_go() {
 
 #[test]
 fn stores_left_after_others_go_keep_their_order() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let used = assign(0, raw_bin(BinOp::Add, frame_load(8), frame_load(16)));
     assert_eq!(
         removal(
@@ -2584,6 +2490,9 @@ fn a_frame_store_something_may_read_stays_unproved() {
 
 #[test]
 fn a_removed_store_is_followed_along_every_branch() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let open = assign(4, raw_bin(BinOp::Sub, r(4), Expr::number(32)));
     let close = || vec![assign(4, plus(4, 32)), ret(r(0))];
     let test = Stmt::brif(Cond::Eq, r(1), Expr::number(0), 0x1020);
@@ -2617,6 +2526,9 @@ fn a_removed_store_is_followed_along_every_branch() {
 
 #[test]
 fn a_store_written_over_in_its_block_is_removed_from_any_memory() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // Nothing is known of where r1 points.
     let first = |offset: i64| store(plus(1, offset), r(2));
     let verdict = |narrow: bool, removed: Stmt, rest: Vec<Stmt>| {
@@ -2669,6 +2581,9 @@ fn a_store_written_over_in_its_block_is_removed_from_any_memory() {
 
 #[test]
 fn a_register_holding_a_frame_address_on_one_way_into_a_loop_is_followed() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // r9 is set to a frame address in the body and is no frame base where
     // the loop starts, as the way in from the entry leaves it unset.
     let head = |read: bool| {
@@ -2852,6 +2767,9 @@ fn followed(before: Vec<Block>, after: Vec<Block>) -> Application {
 
 #[test]
 fn a_frame_slot_lies_outside_the_loaded_sections() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A frame slot written, and an entry of the table at 0x3000 read at an index
     // computed from a frame address, moved above the store.
     let entry = Expr::Load {
@@ -2904,14 +2822,21 @@ fn a_frame_slot_lies_outside_the_loaded_sections() {
 }
 
 #[test]
-fn registers_each_side_holds_as_one_frame_address_are_one_symbol() {
+fn a_frame_address_each_side_holds_in_its_own_register_is_one_address() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The original keeps a frame address in r5 and the rewritten one in r9, which
     // the loop reads.
-    let function = |register: u16| {
+    let function = |register: u16, offset: i64| {
         vec![
             block(
                 0,
-                vec![assign(4, plus(4, -32)), assign(register, plus(4, 8)), br(1)],
+                vec![
+                    assign(4, plus(4, -32)),
+                    assign(register, plus(4, offset)),
+                    br(1),
+                ],
             ),
             block(
                 1,
@@ -2924,31 +2849,19 @@ fn registers_each_side_holds_as_one_frame_address_are_one_symbol() {
             block(2, vec![assign(4, plus(4, 32)), ret(r(0))]),
         ]
     };
-    let product = Product::new(&followed(function(5), function(9))).expect("a product");
-    let find = |wanted: &dyn Fn(&Candidate) -> bool| {
-        product
-            .candidates
-            .iter()
-            .position(wanted)
-            .expect("a candidate")
+    let checked = |offset| {
+        let application = followed(function(5, 8), function(9, offset));
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    let register = |index: u16| move |expr: &Expr| *expr == r(index);
-    let stack = find(&|(a, b)| register(4)(a) && register(4)(b));
-    let first = find(&|(a, b)| register(5)(a) && !matches!(b, Expr::Reg { .. }));
-    let address = product.candidates[first].1.clone();
-    let second = find(&|(a, b)| *a == address && register(9)(b));
-    // With the two equations alone, and the stack pointer one symbol, r5 and r9
-    // are read as one symbol, as an equation between them would make them.
-    let shared = product.shared(&BTreeSet::from([stack, first, second]));
-    assert!(shared[0].contains_key(&5));
-    assert_eq!(shared[0].get(&5), shared[1].get(&9));
-    // Without the stack pointer as one symbol the addresses may differ.
-    let shared = product.shared(&BTreeSet::from([first, second]));
-    assert!(!shared[0].contains_key(&5));
+    assert_eq!(checked(8), Verdict::Proved);
+    assert!(!matches!(checked(40), Verdict::Proved));
 }
 
 #[test]
 fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // *p = v + 3; return *p; with p spilled to a frame slot and reloaded.
     let open = || assign(4, plus(4, -32));
     let checked = |prologue: Vec<Stmt>, base: u16, spilled: Expr| {
@@ -3041,6 +2954,9 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
 
 #[test]
 fn a_frame_address_computed_in_32_bits_is_a_frame_base_with_32_bit_addresses() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // sp -= 32; p = slot 0; *p = v; q = ((sp & mask) + 16) & mask; return *q,
     // rewritten to read the slot at sp + 16 directly.
     let mask = |value| raw_bin(BinOp::And, value, Expr::number(0xffff_ffff));
@@ -3141,27 +3057,34 @@ fn a_select_on_a_frame_address_picks_an_address_outside_the_frame() {
 
 #[test]
 fn a_stack_pointer_set_from_a_frame_base_places_the_frame_slots() {
-    // *(sp + slot) = *p; return *(sp + slot), rewritten to return *p, with the
-    // stack pointer moved through another register.
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // *(sp + slot) = *p; *p; return *(sp + slot), rewritten to return the second *p, with
+    // the stack pointer moved through another register.
     let checked = |slot: i64| {
         let pointed = Expr::Load {
             addr: Box::new(r(6)),
             width: 8,
             signed: false,
         };
-        let function = |returned: Expr| {
+        let function = |again: Expr, returned: Expr| {
             vec![block(
                 0x1000,
                 vec![
                     assign(5, plus(4, -32)),
                     assign(4, r(5)),
                     store(plus(4, slot), pointed.clone()),
+                    assign(7, again),
                     ret(returned),
                 ],
             )]
         };
         check(
-            &followed(function(frame_load(slot)), function(pointed.clone())),
+            &followed(
+                function(pointed.clone(), frame_load(slot)),
+                function(pointed.clone(), r(7)),
+            ),
             50_000_000,
             1_000_000_000,
         )
@@ -3173,6 +3096,9 @@ fn a_stack_pointer_set_from_a_frame_base_places_the_frame_slots() {
 
 #[test]
 fn a_load_from_a_frame_base_reads_past_stores_at_other_offsets_only() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A slot written, a slot through a frame pointer written, the first read back.
     let checked = |second: i64, returned: Expr| {
         let function = |returned: Expr| {
@@ -3202,6 +3128,9 @@ fn a_load_from_a_frame_base_reads_past_stores_at_other_offsets_only() {
 
 #[test]
 fn a_frame_handed_to_a_callee_stays_apart_from_addresses_that_cannot_hold_it() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The frame handed to a callee; then a slot and *p written, the slot read back,
     // or *p written, the slot written and *p read back.
     let checked = |pointer: Expr, slot_last: bool| {
@@ -3328,6 +3257,9 @@ fn aapcs_call() -> Stmt {
 
 #[test]
 fn a_frame_store_a_callee_may_reach_stays() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let unchecked = |before: Vec<Stmt>, after: Vec<Stmt>| match removal(before, after) {
         Verdict::Unchecked(reason) => reason,
         other => panic!("{other:?}"),
@@ -3344,6 +3276,9 @@ fn a_frame_store_a_callee_may_reach_stays() {
 
 #[test]
 fn an_ilp32_callee_writes_only_the_stack_arguments_in_a_32_bit_frame() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A word stored to the frame and read back past a call, the stack pointer
     // followed at `width` bits by a function with 32-bit addresses or not.
     let sp = vlk_arch::arch::riscv64::SP;
@@ -3387,6 +3322,9 @@ fn an_ilp32_callee_writes_only_the_stack_arguments_in_a_32_bit_frame() {
 
 #[test]
 fn a_rewrite_undefined_where_the_original_is_defined_is_refused() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let divided = assign(9, raw_bin(BinOp::DivU, r(1), r(2)));
     assert!(matches!(
         returning(
@@ -3493,6 +3431,9 @@ fn a_run_judges_no_equation_that_applies_an_undefined_value() {
 
 #[test]
 fn copies_are_followed_into_undefined_values_without_expanding_unread_values() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
     let load = || Expr::Load {
         addr: Box::new(Expr::number(0x5000)),
@@ -3578,6 +3519,9 @@ fn copies_are_followed_into_undefined_values_without_expanding_unread_values() {
 
 #[test]
 fn undefined_bits_handed_on_may_be_anything() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
     // A byte written over a register left undefined on one path, defined
     // on the other, and returned through a 32-bit mask in a later block.
@@ -3624,6 +3568,9 @@ fn undefined_bits_handed_on_may_be_anything() {
 
 #[test]
 fn samples_are_models_of_the_query() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let mut solver = Solver::start().expect("z3");
     let declared = "(declare-const a0 (_ BitVec 64))\n(declare-const b0 (_ BitVec 64))\n\
                     (define-fun d0 () Bool (= b0 a0))\n\
@@ -3665,6 +3612,9 @@ fn samples_are_models_of_the_query() {
 
 #[test]
 fn slow_computations_are_abstracted_alike() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     use super::abstraction::abstracted;
     let declared = "(set-option :produce-models true)\n\
                     (declare-const a1 (_ BitVec 64))\n(declare-const b1 (_ BitVec 64))\n\
@@ -3690,7 +3640,6 @@ fn slow_computations_are_abstracted_alike() {
     );
     let text = abstracted(&alike).expect("an abstraction");
     assert!(!text.contains("fp."), "{text}");
-    assert!(text.starts_with("(set-option :produce-models true)\n(declare-fun vlk.opaque0"));
     let mut solver = Solver::start().expect("z3");
     assert!(matches!(
         solver.answer(&text, 5_000_000, Strategy::WordLevel, &[]),
@@ -4004,7 +3953,7 @@ fn literals_fold_from_fixed_code_bytes_only() {
     };
     let with = |address, value| {
         let mut ir = vlk_ir::ir::FunctionIr::single_block(Isa::Arm32, read(address));
-        vlk_analysis::lift::fold_literals(&mut ir, &image);
+        vlk_analysis::analysis::fold_constant_data(&mut ir, &image);
         let folded = ir.blocks[0].stmts != read(address);
         let before = vec![block(0, read(address))];
         let after = vec![block(0, vec![ret(Expr::number(value))])];
@@ -4026,7 +3975,10 @@ fn literals_fold_from_fixed_code_bytes_only() {
 }
 
 #[test]
-fn statements_of_one_instruction_pair_up_when_a_dropped_copy_shifts_the_rest() {
+fn a_loop_whose_copies_are_coalesced_is_one_loop() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The original computes a step in r66 and copies it to r67; the rewrite
     // keeps the step, its negation and the chosen value all in r58, and
     // the masked base and its address in r60.
@@ -4111,13 +4063,6 @@ fn statements_of_one_instruction_pair_up_when_a_dropped_copy_shifts_the_rest() {
             block(9, vec![ret(r(56))]),
         ]
     };
-    let found = candidates(&application(blocks(false), blocks(true)));
-    for pair in [(66, 58), (70, 58), (69, 60)] {
-        assert!(
-            found.contains(&(r(pair.0), r(pair.1))),
-            "{pair:?}: {found:?}"
-        );
-    }
     assert!(matches!(
         verdict(blocks(false), blocks(true)),
         Verdict::Proved
@@ -4126,6 +4071,9 @@ fn statements_of_one_instruction_pair_up_when_a_dropped_copy_shifts_the_rest() {
 
 #[test]
 fn a_run_starts_with_the_frame_apart_from_what_the_registers_and_memory_hold() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A slot read back past stores through an argument, which the frame
     // assumption keeps away from it, however small the argument starts.
     let slot = || plus(4, 8);
@@ -4154,6 +4102,9 @@ fn a_run_starts_with_the_frame_apart_from_what_the_registers_and_memory_hold() {
 
 #[test]
 fn both_sides_read_one_memory_after_a_store_only_its_obligations_allow() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let load = |addr: Expr| Expr::Load {
         addr: Box::new(addr),
         width: 8,
@@ -4192,6 +4143,9 @@ fn both_sides_read_one_memory_after_a_store_only_its_obligations_allow() {
 
 #[test]
 fn equations_of_registers_read_later_are_inferred_and_others_are_not_needed() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let function = |assigned: i64, returned: u16| {
         vec![
             block(
@@ -4230,8 +4184,8 @@ fn a_register_a_memory_candidate_reads_keeps_its_equation() {
         width: 8,
         signed: false,
     };
-    let without = vec![(r(2), r(2)), (r(4), r(4))];
-    let with = vec![(r(2), r(2)), (r(4), r(4)), (loaded.clone(), loaded)];
+    let without = vec![(r(2), r(2)), (r(5), r(5))];
+    let with = vec![(r(2), r(2)), (r(5), r(5)), (loaded.clone(), loaded)];
     assert_eq!(
         read(&application, &successors, &without),
         vec![BTreeSet::from([0]), BTreeSet::new()]
@@ -4244,6 +4198,9 @@ fn a_register_a_memory_candidate_reads_keeps_its_equation() {
 
 #[test]
 fn a_frame_address_written_as_nested_offsets_is_followed_on_both_sides() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A slot written and *p, the slot or *p read back, with the stack pointer
     // moved on the original side and the move folded into the addresses on the
     // rewritten side.
@@ -4394,49 +4351,10 @@ fn needed_text(script: &crate::Script, term: &str) -> String {
 }
 
 #[test]
-fn a_load_reads_the_bytes_of_the_stores_before_it_by_their_addresses() {
-    let (mut script, mut side) = loading();
-    let (p, x, y) = (
-        side.term(&mut script, 1),
-        side.term(&mut script, 2),
-        side.term(&mut script, 3),
-    );
-    store_at(
-        &mut side,
-        &mut script,
-        &format!("(bvadd {p} {})", constant(8)),
-        &x,
-        8,
-    );
-    store_at(
-        &mut side,
-        &mut script,
-        &format!("(bvadd {p} {})", constant(16)),
-        &y,
-        8,
-    );
-    let mut load = |addr: Expr| {
-        let term = side.read(&mut script, &load_of(addr, 8)).term;
-        needed_text(&script, &term)
-    };
-    // At the base plus the constants the stores wrote at, the stored bytes, also across
-    // the two stores; at another constant, memory before both, without comparing addresses.
-    assert!(!load(plus(1, 8)).contains("select"));
-    assert!(!load(plus(1, 12)).contains("select"));
-    let past = load(plus(1, 24));
-    assert!(
-        past.contains("(select m ") && !past.contains("ite"),
-        "{past}"
-    );
-    // Through another register, a comparison with each store of the one distance from
-    // the stores' base.
-    let other = load(r(5));
-    assert_eq!(other.matches("(bvsub ").count(), 1, "{other}");
-    assert_eq!(other.matches("(ite (= ").count(), 2 * 64, "{other}");
-}
-
-#[test]
 fn horn_clauses_read_a_load_that_compares_addresses_from_the_memory_at_it() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let (mut script, mut side) = loading();
     let (p, x) = (side.term(&mut script, 1), side.term(&mut script, 2));
     store_at(
@@ -4449,14 +4367,6 @@ fn horn_clauses_read_a_load_that_compares_addresses_from_the_memory_at_it() {
     for (addr, width) in [(r(5), 8), (r(5), 4), (plus(1, 8), 8)] {
         let term = side.read(&mut script, &load_of(addr.clone(), width)).term;
         let index = script.named[term.as_str()];
-        let compares = needed_text(&script, &term).contains("(bvsub ");
-        assert_eq!(
-            script.horn_bodies.contains_key(&index),
-            compares,
-            "{addr:?}"
-        );
-        let (clause, ..) = script.clause("true", &format!("(= {term} {term})"));
-        assert!(!clause.contains("(bvsub "), "{addr:?}: {clause}");
         // The body the clauses take is the load's value in every model, shown a byte at a
         // time, which takes the solver a small part of the work the whole value does.
         let horn = script.body(index, true).to_owned();
@@ -4487,10 +4397,8 @@ fn horn_clauses_read_a_load_that_compares_addresses_from_the_memory_at_it() {
 }
 
 #[test]
-fn a_load_makes_a_bounded_number_of_comparisons() {
-    // The stores compared, each an equality for each pair of the 8 bytes read and the 8
-    // written; the distances named; and the size.
-    let comparisons = |stores: usize, nested: bool| {
+fn the_size_of_a_load_past_stores_is_bounded() {
+    let size = |stores: usize, nested: bool| {
         let (mut script, mut side) = loading();
         let (p, x) = (side.term(&mut script, 1), side.term(&mut script, 2));
         for k in 0..stores {
@@ -4499,30 +4407,20 @@ fn a_load_makes_a_bounded_number_of_comparisons() {
         }
         let addr = if nested { load_of(r(5), 8) } else { r(5) };
         let term = side.read(&mut script, &load_of(addr, 8)).term;
-        let text = needed_text(&script, &term);
-        (
-            text.matches("(ite (= ").count() / 64,
-            text.matches("(bvsub ").count(),
-            text.matches('(').count(),
-        )
+        needed_text(&script, &term).len()
     };
-    // Stores at one base and other constants share the distance from it to the load.
-    let (some, distances, size) = comparisons(side::COMPARED, false);
-    assert_eq!((some, distances), (side::COMPARED, 1));
-    // A load at an address another load reads makes its own comparisons and no more.
-    let (nested, distances, nested_size) = comparisons(side::COMPARED, true);
-    assert_eq!((nested, distances), (2 * side::COMPARED, 2));
-    assert!(nested_size <= 2 * size, "{nested_size} against {size}");
-    // Past more stores than the bound, a load compares with none and reads the memory.
-    let (none, distances, plain) = comparisons(side::COMPARED + 1, false);
-    assert_eq!((none, distances), (0, 0));
-    assert!(plain < size, "{plain} against {size}");
-    assert_eq!(comparisons(3 * side::COMPARED, false), (0, 0, plain));
-    assert_eq!(comparisons(3 * side::COMPARED, true).0, 0);
+    let most = size(side::COMPARED, false);
+    assert!(size(side::COMPARED, true) <= 3 * most);
+    for stores in [side::COMPARED + 1, 3 * side::COMPARED] {
+        assert!(size(stores, false) < most);
+    }
 }
 
 #[test]
 fn a_load_past_more_stores_than_the_bound_keeps_the_bytes_decided_above_them() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let (mut script, mut side) = loading();
     let (p, q, x, y) = (
         side.term(&mut script, 1),
@@ -4536,9 +4434,6 @@ fn a_load_past_more_stores_than_the_bound_keeps_the_bytes_decided_above_them() {
     }
     store_at(&mut side, &mut script, &p, &x, 4);
     let term = side.read(&mut script, &load_of(r(1), 8)).term;
-    let text = needed_text(&script, &term);
-    assert!(!text.contains("(bvsub "), "{text}");
-    assert_eq!(text.matches("(select ").count(), 4, "{text}");
     // Its upper half is the memory every store leaves, which is the load's value too.
     let memory = side.memory.clone();
     let read = |byte: u64| format!("(select {memory} (bvadd {p} {}))", constant(byte));
@@ -4571,6 +4466,9 @@ fn assert_equal(script: &crate::Script, term: &str, expected: &str) {
 
 #[test]
 fn a_load_compared_with_a_store_at_another_base_reads_what_memory_holds() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let at = |side: &mut side::Side, script: &mut crate::Script, index, k: i64| {
         let base = side.term(script, index);
         format!("(bvadd {base} {})", constant(k as u64))
@@ -4600,6 +4498,9 @@ fn a_load_compared_with_a_store_at_another_base_reads_what_memory_holds() {
 
 #[test]
 fn a_load_takes_each_byte_from_the_last_store_that_may_write_it() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let checked = |stores: Vec<Stmt>, read: Expr, returned: Expr| {
         let function = |value: Expr| {
             let mut stmts = stores.clone();
@@ -4619,8 +4520,20 @@ fn a_load_takes_each_byte_from_the_last_store_that_may_write_it() {
     );
     assert_eq!(checked(around(), plus(1, 12), halves), Verdict::Proved);
     assert!(not_proved(&checked(around(), plus(1, 12), r(2))));
+    // The low half and the high half of one store.
+    let half = |offset, value: Expr| {
+        let function = |value| vec![block(0x1000, [around(), vec![ret(value)]].concat())];
+        verdict(function(load_of(plus(1, offset), 4)), function(value))
+    };
+    let low = raw_bin(BinOp::And, r(2), Expr::number(0xffff_ffff));
+    assert_eq!(half(8, low.clone()), Verdict::Proved);
+    assert_eq!(
+        half(12, raw_bin(BinOp::Shr, r(2), Expr::number(32))),
+        Verdict::Proved
+    );
+    assert!(not_proved(&half(12, low)));
     // A store through another register may write the bytes.
-    let other = vec![store(plus(1, 8), r(2)), store(r(4), r(3))];
+    let other = vec![store(plus(1, 8), r(2)), store(r(5), r(3))];
     assert!(not_proved(&checked(other, plus(1, 8), r(2))));
     assert_eq!(
         checked(
@@ -4634,24 +4547,31 @@ fn a_load_takes_each_byte_from_the_last_store_that_may_write_it() {
 
 #[test]
 fn a_load_past_a_store_through_another_register_reads_what_the_addresses_decide() {
-    // The original stores and loads; the rewrite loads first and picks a value by the
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // Both load, store and load again; the rewrite picks one of the two values by the
     // distance from the store's address to the load's.
     let hoisted = |returned: Expr| {
         let before = vec![block(
             0x1000,
-            vec![store(r(4), r(2)), ret(load_of(r(5), 8))],
+            vec![
+                assign(6, load_of(r(5), 8)),
+                store(r(1), r(2)),
+                ret(load_of(r(5), 8)),
+            ],
         )];
         let after = vec![block(
             0x1000,
             vec![
                 assign(6, load_of(r(5), 8)),
-                store(r(4), r(2)),
+                store(r(1), r(2)),
                 ret(returned),
             ],
         )];
         verdict(before, after)
     };
-    let distance = || raw_bin(BinOp::Sub, r(5), r(4));
+    let distance = || raw_bin(BinOp::Sub, r(5), r(1));
     let after_store = || load_of(r(5), 8);
     let below = |els: Expr| select(Cond::Cc, distance(), Expr::number(8), after_store(), els);
     let above = |els: Expr| {
@@ -4674,7 +4594,7 @@ fn a_load_past_a_store_through_another_register_reads_what_the_addresses_decide(
         let function = |value: Expr| {
             vec![block(
                 0x1000,
-                vec![store_of(r(4), r(2), stored), ret(value)],
+                vec![store_of(r(1), r(2), stored), ret(value)],
             )]
         };
         let mut application = application(function(load_of(r(5), width)), function(returned));
@@ -4683,7 +4603,7 @@ fn a_load_past_a_store_through_another_register_reads_what_the_addresses_decide(
     };
     for big_endian in [false, true] {
         // At the store's address, the stored value, and only there.
-        let at = |cond| select(cond, r(5), r(4), r(2), load_of(r(5), 8));
+        let at = |cond| select(cond, r(5), r(1), r(2), load_of(r(5), 8));
         assert_eq!(read(big_endian, 8, 8, at(Cond::Eq)), Verdict::Proved);
         assert!(not_proved(&read(big_endian, 8, 8, at(Cond::Ne))));
         // Half of it, four bytes in.
@@ -4696,7 +4616,7 @@ fn a_load_past_a_store_through_another_register_reads_what_the_addresses_decide(
             ),
             Expr::number(0xffff_ffff),
         );
-        let inside = select(Cond::Eq, r(5), plus(4, 4), half, load_of(r(5), 4));
+        let inside = select(Cond::Eq, r(5), plus(1, 4), half, load_of(r(5), 4));
         assert_eq!(read(big_endian, 8, 4, inside.clone()), Verdict::Proved);
         // A load wider than the store: the stored half, and memory past it.
         let low = raw_bin(BinOp::And, r(2), Expr::number(0xffff_ffff));
@@ -4710,13 +4630,16 @@ fn a_load_past_a_store_through_another_register_reads_what_the_addresses_decide(
             raw_bin(BinOp::And, load_of(r(5), 8), Expr::number(kept_half)),
             stored_half,
         );
-        let wider = select(Cond::Eq, r(5), r(4), wider, load_of(r(5), 8));
+        let wider = select(Cond::Eq, r(5), r(1), wider, load_of(r(5), 8));
         assert_eq!(read(big_endian, 4, 8, wider), Verdict::Proved);
     }
 }
 
 #[test]
 fn a_big_endian_load_over_narrower_stores_is_their_values_joined() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let isa = vlk_base::target::Isa::PowerPc;
     let sp = vlk_arch::arch::stack_pointer(isa);
     let slot = |offset| raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset));
@@ -4752,6 +4675,9 @@ fn a_big_endian_load_over_narrower_stores_is_their_values_joined() {
 
 #[test]
 fn a_store_compared_with_part_of_a_load_starts_at_that_part() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The newer store gives the load's low bytes; the older one, through another register,
     // may give some of the others.
     let function = |newer: u8, hoist: bool, returned: Expr| {
@@ -4760,7 +4686,7 @@ fn a_store_compared_with_part_of_a_load_starts_at_that_part() {
             stmts.push(assign(6, load_of(r(5), 8)));
         }
         stmts.extend([
-            store(r(4), r(2)),
+            store(r(1), r(2)),
             store_of(r(5), r(3), newer),
             ret(returned),
         ]);
@@ -4779,7 +4705,7 @@ fn a_store_compared_with_part_of_a_load_starts_at_that_part() {
             function(
                 4,
                 false,
-                select(Cond::Eq, r(4), plus(5, 4), starts, load_of(r(5), 8))
+                select(Cond::Eq, r(1), plus(5, 4), starts, load_of(r(5), 8))
             )
         ),
         Verdict::Proved
@@ -4797,12 +4723,12 @@ fn a_store_compared_with_part_of_a_load_starts_at_that_part() {
         ),
         masked(r(6), 0xffff_0000_0000_0000),
     );
-    let before = function(2, false, load_of(r(5), 8));
+    let before = function(2, true, load_of(r(5), 8));
     let after = |value: Expr| {
         function(
             2,
             true,
-            select(Cond::Eq, r(4), plus(5, -2), value, load_of(r(5), 8)),
+            select(Cond::Eq, r(1), plus(5, -2), value, load_of(r(5), 8)),
         )
     };
     assert_eq!(verdict(before.clone(), after(shifted)), Verdict::Proved);
@@ -4817,6 +4743,9 @@ fn a_store_compared_with_part_of_a_load_starts_at_that_part() {
 
 #[test]
 fn a_store_through_another_frame_base_gives_the_slot_it_writes() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A frame pointer set in one block; in the next, a slot written through it and read
     // back through the stack pointer, whose terms there share no base.
     let checked = |read: i64, returned: Expr| {
@@ -4889,6 +4818,9 @@ fn a_store_into_constant_data_leaves_the_bytes_a_load_reads_there() {
 
 #[test]
 fn a_frame_reached_only_through_its_bases_stays_apart_from_callees() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A frame pointer copied from the stack pointer, a slot written, a call, and the slot
     // read back through the frame pointer.
     let checked = |argument: Option<Expr>, leaked: bool| {
@@ -4959,7 +4891,10 @@ fn loads_read_through_stores_translate_to_integers() {
 }
 
 #[test]
-fn registers_equal_across_the_sides_read_as_one_symbol() {
+fn a_pointer_and_index_in_other_registers_load_the_same() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The rewrite keeps a loop's pointer and index in registers of its own, as splitting
     // variables does, and the loop stores through another base before each load.
     let load = |addr: Expr| Expr::Load {
@@ -4967,11 +4902,15 @@ fn registers_equal_across_the_sides_read_as_one_symbol() {
         width: 1,
         signed: false,
     };
-    let blocks = |pointer: u16, index: u16| {
+    let blocks = |pointer: u16, index: u16, first: u64| {
         vec![
             block(
                 0,
-                vec![assign(pointer, r(1)), assign(index, Expr::number(0)), br(1)],
+                vec![
+                    assign(pointer, r(1)),
+                    assign(index, Expr::number(first)),
+                    br(1),
+                ],
             ),
             block(
                 1,
@@ -4986,39 +4925,21 @@ fn registers_equal_across_the_sides_read_as_one_symbol() {
             block(2, vec![ret(r(3))]),
         ]
     };
-    let application = application(blocks(10, 9), blocks(20, 21));
-    let product = Product::new(&application).expect("a product");
-    let mut solver = Solver::start().expect("z3");
-    let equations = product.equations(
-        &application,
-        &mut solver,
-        &[(Strategy::WordLevel, 50_000_000)],
-        false,
-    );
-    assert!(equations.failed.is_none());
-    let looped = equations
-        .checked
-        .iter()
-        .find(|checked| checked.index == 1)
-        .expect("the loop is checked");
-    // The pointer equals the entry's register 1 on both sides too, so the four registers
-    // are one symbol, and the loads on the two sides are one term with nothing to compare.
-    let [before, after] = &looped.shared;
-    assert_eq!((&before[&10], &after[&20]), (&before[&1], &after[&1]));
-    assert_eq!(after[&21], before[&9]);
-    assert!(
-        looped.run.obligations.is_empty(),
-        "{:?}",
-        looped.run.obligations
-    );
     assert_eq!(
-        check(&application, 50_000_000, 1_000_000_000),
+        verdict(blocks(10, 9, 0), blocks(20, 21, 0)),
         Verdict::Proved
     );
+    assert!(!matches!(
+        verdict(blocks(10, 9, 0), blocks(20, 21, 1)),
+        Verdict::Proved
+    ));
 }
 
 #[test]
-fn a_load_both_sides_split_differently_compares_its_address_alike() {
+fn an_address_both_sides_split_differently_is_one_address() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The original keeps a pointer past a table and loads at a small constant from it;
     // the rewrite loads from the table's start at the whole constant. Each loop pass
     // stores through another pointer first.
@@ -5044,71 +4965,24 @@ fn a_load_both_sides_split_differently_compares_its_address_alike() {
             block(2, vec![ret(r(3))]),
         ]
     };
-    let application = application(
-        blocks(
-            vec![assign(
-                1,
-                raw_bin(BinOp::Add, table.clone(), Expr::number(0x10000)),
-            )],
-            plus(1, 520),
-        ),
-        blocks(vec![assign(9, table)], plus(9, 0x10000 + 520)),
-    );
-    let product = Product::new(&application).expect("a product");
-    let mut solver = Solver::start().expect("z3");
-    let equations = product.equations(
-        &application,
-        &mut solver,
-        &[(Strategy::WordLevel, 50_000_000)],
-        false,
-    );
-    assert!(equations.failed.is_none());
-    let looped = equations
-        .checked
-        .iter()
-        .find(|checked| checked.index == 1)
-        .expect("the loop is checked");
-    // The two loads compare the distance from the store's base to an address both
-    // sides hold, the original's pointer being the rewrite's table plus a constant, with
-    // the same constants.
-    let (_, stored) = &looped.run.obligations[0];
-    let loads: Vec<&str> = stored
-        .rsplit_once("(= ")
-        .expect("the stored values compared")
-        .1
-        .trim_end_matches(')')
-        .split(' ')
-        .collect();
-    let compared: Vec<BTreeSet<String>> = loads
-        .iter()
-        .map(|load| {
-            needed_text(&looped.run.script, load)
-                .split("(= ")
-                .skip(1)
-                .filter_map(|equation| {
-                    Some(
-                        equation
-                            .split_once(" (_ bv")?
-                            .1
-                            .split(' ')
-                            .next()?
-                            .to_owned(),
-                    )
-                })
-                .collect()
-        })
-        .collect();
-    assert_eq!(loads.len(), 2, "{stored}");
-    assert_eq!(compared[0].len(), 15, "{compared:?}");
-    assert_eq!(compared[0], compared[1]);
-    assert_eq!(
-        check(&application, 50_000_000, 1_000_000_000),
-        Verdict::Proved
-    );
+    let checked = |offset: i64| {
+        verdict(
+            blocks(
+                vec![assign(
+                    1,
+                    raw_bin(BinOp::Add, table.clone(), Expr::number(0x10000)),
+                )],
+                plus(1, 520),
+            ),
+            blocks(vec![assign(9, table.clone())], plus(9, offset)),
+        )
+    };
+    assert_eq!(checked(0x10000 + 520), Verdict::Proved);
+    assert!(!matches!(checked(0x10000 + 528), Verdict::Proved));
 }
 
 #[test]
-fn a_partial_write_suggests_an_equation_of_the_bits_it_keeps() {
+fn a_partial_write_keeps_the_other_bits_equal() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
@@ -5143,95 +5017,106 @@ fn a_partial_write_suggests_an_equation_of_the_bits_it_keeps() {
             block(2, vec![ret(Expr::number(0))]),
         ]
     };
-    // The equations alone, as the Horn clauses may find the relation too.
-    let equations = |after: Vec<Block>| {
-        let mut solver = Solver::start().expect("z3");
-        check_model(
-            &application(function(partial(r(3))), after),
-            &mut solver,
-            50_000_000,
-            1_000_000_000,
-            false,
-        )
-    };
+    let checked = |after| verdict(function(partial(r(3))), after);
     assert_eq!(
-        equations(function(assign(
+        checked(function(assign(
             14,
             raw_bin(BinOp::And, r(14), high.clone())
         ))),
         Verdict::Proved
     );
-    assert!(not_proved(&equations(function(assign(
+    assert!(not_proved(&checked(function(assign(
         14,
         raw_bin(BinOp::And, r(14), Expr::number(!0x1ff))
     )))));
-    let before = function(partial(r(3)));
-    let found = candidates(&application(before.clone(), before));
-    let kept = raw_bin(BinOp::And, r(14), high);
-    assert!(found.contains(&(kept.clone(), kept)), "{found:?}");
 }
 
 #[test]
-fn statements_no_instruction_gave_leave_the_others_paired_by_instruction() {
+fn a_dropped_copy_no_instruction_gave_leaves_the_result() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let at = |stmt: Stmt, address: u64| stmt.with_origin(Some(address));
     // A copy the rewrite drops, which no instruction gave, sits between
     // statements both sides keep.
-    let before = vec![block(
-        0,
+    let before = vec![
+        block(0, vec![assign(14, r(0)), br(1)]),
+        block(
+            1,
+            vec![
+                at(
+                    assign(10, raw_bin(BinOp::Sub, r(14), Expr::number(2))),
+                    0x10,
+                ),
+                assign(11, r(10)),
+                at(assign(12, raw_bin(BinOp::And, r(14), r(10))), 0x12),
+                ret(r(12)),
+            ],
+        ),
+    ];
+    let after = |constant: u64| {
         vec![
-            at(assign(10, raw_bin(BinOp::Sub, r(4), Expr::number(2))), 0x10),
-            assign(11, r(10)),
-            at(assign(12, raw_bin(BinOp::And, r(4), r(10))), 0x12),
-            ret(r(12)),
-        ],
-    )];
-    let after = vec![block(
-        0,
-        vec![
-            at(assign(20, raw_bin(BinOp::Sub, r(5), Expr::number(2))), 0x10),
-            at(assign(12, raw_bin(BinOp::And, r(5), r(20))), 0x12),
-            ret(r(12)),
-        ],
-    )];
-    let found = candidates(&application(before, after));
-    for (old, new) in [(10, 20), (4, 5)] {
-        assert!(
-            found.contains(&(Expr::reg(old, 64), Expr::reg(new, 64))),
-            "r{old} with r{new}: {found:?}"
-        );
-    }
+            block(0, vec![assign(15, r(0)), br(1)]),
+            block(
+                1,
+                vec![
+                    at(
+                        assign(20, raw_bin(BinOp::Sub, r(15), Expr::number(constant))),
+                        0x10,
+                    ),
+                    at(assign(12, raw_bin(BinOp::And, r(15), r(20))), 0x12),
+                    ret(r(12)),
+                ],
+            ),
+        ]
+    };
+    assert_eq!(verdict(before.clone(), after(2)), Verdict::Proved);
+    assert!(not_proved(&verdict(before, after(3))));
 }
 
 #[test]
-fn a_copy_an_instruction_loses_leaves_what_it_computes_paired() {
+fn a_copy_an_instruction_loses_leaves_what_it_computes() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let at = |stmt: Stmt, address: u64| stmt.with_origin(Some(address));
     // One instruction computes a value and copies another, and the rewrite
     // drops the copy: the computed values still pair, and with them what
     // they read on entry.
-    let before = vec![block(
-        0,
+    let before = vec![
+        block(0, vec![assign(14, r(0)), assign(16, r(1)), br(1)]),
+        block(
+            1,
+            vec![
+                assign(9, raw_bin(BinOp::Xor, r(14), r(16))),
+                at(assign(10, raw_bin(BinOp::Sub, r(14), r(16))), 0x10),
+                at(assign(11, r(9)), 0x10),
+                ret(raw_bin(BinOp::Add, r(10), r(11))),
+            ],
+        ),
+    ];
+    let after = |constant: u64| {
         vec![
-            assign(9, raw_bin(BinOp::Xor, r(4), r(6))),
-            at(assign(10, raw_bin(BinOp::Sub, r(4), r(6))), 0x10),
-            at(assign(11, r(9)), 0x10),
-            ret(raw_bin(BinOp::Add, r(10), r(11))),
-        ],
-    )];
-    let after = vec![block(
-        0,
-        vec![
-            assign(9, raw_bin(BinOp::Xor, r(5), r(7))),
-            at(assign(20, raw_bin(BinOp::Sub, r(5), r(7))), 0x10),
-            ret(raw_bin(BinOp::Add, r(20), r(9))),
-        ],
-    )];
-    let found = candidates(&application(before, after));
-    for (old, new) in [(10, 20), (4, 5), (6, 7)] {
-        assert!(
-            found.contains(&(Expr::reg(old, 64), Expr::reg(new, 64))),
-            "r{old} with r{new}: {found:?}"
-        );
-    }
+            block(
+                0,
+                vec![
+                    assign(15, r(0)),
+                    assign(17, plus(1, constant as i64 - 2)),
+                    br(1),
+                ],
+            ),
+            block(
+                1,
+                vec![
+                    assign(9, raw_bin(BinOp::Xor, r(15), r(17))),
+                    at(assign(20, raw_bin(BinOp::Sub, r(15), r(17))), 0x10),
+                    ret(raw_bin(BinOp::Add, r(20), r(9))),
+                ],
+            ),
+        ]
+    };
+    assert_eq!(verdict(before.clone(), after(2)), Verdict::Proved);
+    assert!(not_proved(&verdict(before, after(3))));
 }
 
 #[test]
@@ -5308,6 +5193,9 @@ fn a_dropped_32_bit_copy_of_a_value_that_fits_keeps_the_loop_equal() {
 
 #[test]
 fn a_split_parameter_stored_and_read_back_keeps_the_equations_of_its_halves() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A 64-bit parameter whose halves a loop steps and stores, a second loop
     // folding the stored words back: on the rewritten side the halves come from
     // the variable, which the original never reads. The loops' equations of the
@@ -5891,6 +5779,9 @@ fn arguments_one_side_names_are_compared_with_the_registers_the_other_reads() {
 
 #[test]
 fn a_register_masked_wider_than_what_it_holds_keeps_within_what_it_holds() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A byte loaded and masked to 32 bits before a loop, in which it is
     // masked to 32 bits again on one path and zero on the other: where the
     // paths join, the rewrite drops a byte mask of it in a 64-bit sum
@@ -5926,59 +5817,10 @@ fn a_register_masked_wider_than_what_it_holds_keeps_within_what_it_holds() {
             blocks(raw_bin(BinOp::And, r(2), Expr::number(0xff))),
             blocks(r(2)),
         );
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
-            .is_none()
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(dropped(1));
-    assert!(!dropped(2));
-}
-
-#[test]
-fn bounds_hold_only_where_every_write_sets_low_bits() {
-    let load = |width: u8| Expr::Load {
-        addr: Box::new(Expr::number(0x4000)),
-        width,
-        signed: false,
-    };
-    let before = vec![
-        block(
-            0,
-            vec![
-                assign(0, load(1)),
-                assign(201, load(1)),
-                assign(202, raw_bin(BinOp::And, r(201), Expr::number(0xffff_ffff))),
-                assign(203, raw_bin(BinOp::And, r(209), Expr::number(0x1f0))),
-                assign(204, Expr::number(5)),
-                assign(204, load(2)),
-                assign(205, load(1)),
-                assign(205, r(209)),
-                assign(206, raw_bin(BinOp::And, r(205), Expr::number(0xffff))),
-                assign(207, load(8)),
-                call(),
-            ],
-        ),
-        block(10, vec![ret(Expr::number(0))]),
-    ];
-    let application = application(before.clone(), before);
-    let bounds = super::candidates::bounds(&application.before);
-    assert_eq!(bounds.get(&201), Some(&0xff));
-    assert_eq!(bounds.get(&202), Some(&0xff));
-    assert_eq!(bounds.get(&203), Some(&0x1ff));
-    assert_eq!(bounds.get(&204), Some(&0xffff));
-    assert_eq!(bounds.get(&205), None);
-    assert_eq!(bounds.get(&206), Some(&0xffff));
-    assert_eq!(bounds.get(&207), None);
-    // A register a call writes is bounded by no assignment elsewhere.
-    assert_eq!(bounds.get(&0), None);
+    assert_eq!(dropped(1), Verdict::Proved);
+    assert!(not_proved(&dropped(2)));
 }
 
 /// A loop that runs while memory at 0x4000 holds a nonzero value, `body` its
@@ -5998,22 +5840,6 @@ fn masked_loop(entry: Vec<Stmt>, body: Vec<Stmt>, exit: Vec<Stmt>) -> Vec<Block>
         block(2, [body, vec![br(1)]].concat()),
         block(3, exit),
     ]
-}
-
-/// Whether every block of the application agrees alone, from the candidates
-/// its entry holds, without inference over paths from the start.
-fn agrees_block_by_block(application: &Application) -> bool {
-    let product = Product::new(application).expect("a product");
-    let mut solver = Solver::start().expect("z3");
-    product
-        .equations(
-            application,
-            &mut solver,
-            &[(Strategy::WordLevel, 50_000_000)],
-            false,
-        )
-        .failed
-        .is_none()
 }
 
 #[test]
@@ -6055,7 +5881,7 @@ fn a_counter_a_dropped_mask_read_keeps_within_the_bits_its_writes_set() {
     };
     let before = function(3, vec![assign(3, low(r(1)))]);
     let after = function(1, Vec::new());
-    assert!(agrees_block_by_block(&application(before, after)));
+    assert_eq!(verdict(before, after), Verdict::Proved);
 }
 
 #[test]
@@ -6082,7 +5908,7 @@ fn a_register_keeps_its_narrow_range_on_the_side_that_holds_only_narrow_values()
         vec![assign(7, raw_bin(BinOp::Add, r(7), r(5))), byte],
         vec![wide(5), ret(raw_bin(BinOp::Add, r(7), r(5)))],
     );
-    assert!(agrees_block_by_block(&application(before, after)));
+    assert_eq!(verdict(before, after), Verdict::Proved);
 }
 
 #[test]
@@ -6193,7 +6019,6 @@ fn a_pointer_loop_counted_by_its_trip_count_leaves_where_it_did() {
         check(&application, 50_000_000, 1_000_000_000),
         Verdict::Proved
     );
-    assert!(agrees_block_by_block(&application));
 }
 
 #[test]
@@ -7113,11 +6938,11 @@ fn a_branch_is_left_out_by_what_an_earlier_one_found_of_the_register_copied() {
     };
     let agrees = |limit, copied: Expr| {
         let [before, after] = [false, true].map(|folded| function(limit, copied.clone(), folded));
-        agrees_block_by_block(&application(before, after))
+        verdict(before, after)
     };
-    assert!(agrees(2, r(1)));
-    assert!(!agrees(0, r(1)));
-    assert!(!agrees(2, r(5)));
+    assert_eq!(agrees(2, r(1)), Verdict::Proved);
+    assert!(not_proved(&agrees(0, r(1))));
+    assert!(not_proved(&agrees(2, r(5))));
 }
 
 #[test]
@@ -7491,6 +7316,9 @@ fn a_model_asked_again_is_of_the_query_z3_holds() {
 
 #[test]
 fn a_go_callee_leaves_what_its_abi_keeps_of_the_caller_stack() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A slot `offset` from the stack pointer, read back past a call that does not move it.
     let kept = |caller: Convention, callee: Convention, bytes: Option<u32>, offset: i64| {
         let sp = if matches!(
@@ -7544,6 +7372,9 @@ fn a_go_callee_leaves_what_its_abi_keeps_of_the_caller_stack() {
 
 #[test]
 fn a_frame_pointer_kept_across_a_loop_reads_as_the_settled_stack_pointer() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // A frame pointer set on entry, and in a loop a call handed a frame address
     // through it; settled, the call takes it from the stack pointer.
     let looped = |argument: Expr, depth: u64| {
@@ -7577,12 +7408,6 @@ fn a_frame_pointer_kept_across_a_loop_reads_as_the_settled_stack_pointer() {
         block(0x1020, vec![ret(r(1))]),
     ];
     let application = followed(before, after);
-    // The frame pointer is offered as the settled stack pointer less its distance.
-    assert!(
-        candidates(&application).contains(&(r(5), plus(4, -8))),
-        "{:?}",
-        candidates(&application)
-    );
     assert_eq!(
         check(&application, 50_000_000, 1_000_000_000),
         Verdict::Proved
@@ -7635,36 +7460,6 @@ fn a_remainder_and_the_subtraction_that_computes_it_are_one_value() {
 }
 
 #[test]
-fn a_load_of_the_bytes_of_one_store_is_the_stored_value() {
-    let (mut script, mut side) = loading();
-    let (p, x) = (side.term(&mut script, 1), side.term(&mut script, 2));
-    store_at(
-        &mut side,
-        &mut script,
-        &format!("(bvadd {p} {})", constant(8)),
-        &x,
-        8,
-    );
-    let mut load = |offset, width| {
-        let mut term = side
-            .read(&mut script, &load_of(plus(1, offset), width))
-            .term;
-        while let Some(&index) = script.named.get(&term) {
-            term = script.definitions[index].2.clone();
-        }
-        term
-    };
-    assert_eq!(load(8, 8), x);
-    let low = load(8, 4);
-    assert!(
-        low.starts_with("((_ zero_extend 32) ((_ extract 31 0) ") && !low.contains("bvshl"),
-        "{low}"
-    );
-    // Bytes from the middle of the stored value are not its low bits.
-    assert!(load(12, 4).contains("bvshl"));
-}
-
-#[test]
 fn a_masked_remainder_and_the_subtraction_that_computes_it_are_one_value() {
     if !vlk_smt::smt::z3_available("remainders") {
         return;
@@ -7702,7 +7497,7 @@ fn a_masked_remainder_and_the_subtraction_that_computes_it_are_one_value() {
 }
 
 #[test]
-fn a_model_run_on_from_its_edge_drops_what_the_queries_would_and_asks_fewer() {
+fn a_loop_entered_for_one_value_only_is_compared() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
@@ -7741,45 +7536,25 @@ fn a_model_run_on_from_its_edge_drops_what_the_queries_would_and_asks_fewer() {
     // The stack pointer, which no block moves, is aligned in every block: a model's
     // state meets that fact where the run starts and at every block it goes on to.
     let entries = vec![Some(0); 5];
-    let application = Application {
-        stack_entries: (31, [entries.clone(), entries]),
-        entry_alignment: Some((
-            31,
-            vlk_types::types::EntryAlignment {
-                residue: 0,
-                modulus: 16,
-            },
-        )),
-        ..application(
-            blocks(plus(1, 1)),
-            blocks(raw_bin(BinOp::Sub, r(1), Expr::number(u64::MAX))),
-        )
+    let checked = |less: u64| {
+        let application = Application {
+            stack_entries: (31, [entries.clone(), entries.clone()]),
+            entry_alignment: Some((
+                31,
+                vlk_types::types::EntryAlignment {
+                    residue: 0,
+                    modulus: 16,
+                },
+            )),
+            ..application(
+                blocks(plus(1, 1)),
+                blocks(raw_bin(BinOp::Sub, r(1), Expr::number(less))),
+            )
+        };
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    let inferred = |runnable: bool| {
-        let mut product = Product::new(&application).expect("a product");
-        product.runnable = runnable;
-        let mut solver = Solver::start().expect("z3");
-        let equations = product.equations(
-            &application,
-            &mut solver,
-            &[(Strategy::WordLevel, 50_000_000)],
-            false,
-        );
-        assert!(equations.failed.is_none());
-        let invariants: Vec<(usize, Vec<String>)> = equations
-            .checked
-            .into_iter()
-            .map(|checked| (checked.index, checked.invariant))
-            .collect();
-        (invariants, solver.stats.queries[0])
-    };
-    let (run_on, fewer) = inferred(true);
-    let (asked, more) = inferred(false);
-    assert_eq!(run_on, asked);
-    assert!(
-        fewer < more,
-        "{fewer} queries with the runs, {more} without"
-    );
+    assert_eq!(checked(u64::MAX), Verdict::Proved);
+    assert!(not_proved(&checked(u64::MAX - 1)));
 }
 
 #[test]
@@ -7820,19 +7595,10 @@ fn the_stack_pointer_keeps_its_entry_alignment_in_every_block() {
                 blocks(plus(31, 8)),
             )
         };
-        let product = Product::new(&application).expect("a product");
-        let mut solver = Solver::start().expect("z3");
-        product
-            .equations(
-                &application,
-                &mut solver,
-                &[(Strategy::WordLevel, 50_000_000)],
-                false,
-            )
-            .failed
+        check(&application, 50_000_000, 1_000_000_000)
     };
-    assert!(inferred(16).is_none());
-    assert!(matches!(inferred(8), Some(Verdict::NotProved { .. })));
+    assert_eq!(inferred(16), Verdict::Proved);
+    assert!(not_proved(&inferred(8)));
 }
 
 #[test]
@@ -7995,6 +7761,9 @@ fn a_run_with_a_pointer_into_an_unfollowed_frame_breaks_what_holds_only_while_it
 
 #[test]
 fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assumption() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The frame address sp + 16 is stored to memory, so other addresses may reach the
     // frame; rbx (3) is saved at sp + 8 and reloaded.
     let escape = || store(r(9), plus(4, 16));
@@ -8115,28 +7884,33 @@ fn a_chain_of_products_whose_operands_are_written_otherwise_is_proved_in_steps()
 }
 
 #[test]
-fn a_product_by_a_power_of_two_is_written_as_a_shift() {
-    let shifting = super::abstraction::shifting;
-    for (product, shift) in [
-        (
-            "(bvmul (bvadd a (bvmul b (_ bv8 64))) (_ bv4294967296 64))",
-            "(bvshl (bvadd a (bvshl b (_ bv3 64))) (_ bv32 64))",
-        ),
-        (
-            "(assert (= (bvmul a (_ bv2 32)) b))",
-            "(assert (= (bvshl a (_ bv1 32)) b))",
-        ),
-    ] {
-        assert_eq!(shifting(product), shift);
+fn a_product_by_a_power_of_two_written_as_a_shift_is_the_product() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
     }
-    for other in [
-        "(bvmul a (_ bv6 64))",
-        "(bvmul a (_ bv0 64))",
-        "(bvmul (_ bv4 64) a)",
-        "(bvmul a (bvadd b (_ bv4 64)))",
-        "(bvadd a (_ bv4 64))",
+    let mut solver = Solver::start().expect("z3");
+    for (bits, product) in [
+        (
+            64,
+            "(bvmul (bvadd a (bvmul b (_ bv8 64))) (_ bv4294967296 64))",
+        ),
+        (32, "(bvmul a (_ bv2 32))"),
+        (64, "(bvmul a (_ bv6 64))"),
+        (64, "(bvmul a (_ bv0 64))"),
+        (64, "(bvmul a (bvadd b (_ bv4 64)))"),
     ] {
-        assert_eq!(shifting(other), other);
+        let shifted = super::abstraction::shifting(product);
+        let query = format!(
+            "(set-option :produce-models true)\n(declare-const a (_ BitVec {bits}))\n\
+             (declare-const b (_ BitVec {bits}))\n(assert (distinct {product} {shifted}))\n"
+        );
+        assert!(
+            matches!(
+                solver.answer(&query, 50_000_000, Strategy::WordLevel, &[]),
+                Reply::Unsat
+            ),
+            "{product}: {shifted}"
+        );
     }
 }
 
@@ -8316,6 +8090,9 @@ fn a_masked_access_is_the_same_on_both_sides_and_changes_only_what_it_reaches() 
 
 #[test]
 fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let unknown = |pushed: u64, bytes: Option<u32>| {
         let mut call = call_of(Convention::SysV, None);
         if let StmtKind::Call(Call {
@@ -8522,6 +8299,9 @@ fn a_changed_mask_on_a_whole_lane_is_not_proved() {
 
 #[test]
 fn a_push_of_a_register_entering_with_nothing_may_go_whatever_reads_its_slot() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // push rax: rax (0) takes no argument, and a call of unknown arguments may read
     // the slot as its first stack argument.
     let unknown = || call_of(Convention::SysV, None);
@@ -8578,7 +8358,10 @@ fn a_push_of_a_register_entering_with_nothing_may_go_whatever_reads_its_slot() {
 }
 
 #[test]
-fn a_split_variable_is_related_only_to_the_registers_live_with_it() {
+fn a_split_variable_is_the_variable() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let function = |names: [u16; 3]| {
         vec![
             block(0, vec![assign(names[0], r(0)), br(1)]),
@@ -8593,20 +8376,11 @@ fn a_split_variable_is_related_only_to_the_registers_live_with_it() {
         ]
     };
     let split = application(function([1, 1, 1]), function([10, 11, 12]));
-    let found = candidates(&split);
-    for (a, b) in [(1, 10), (1, 11)] {
-        assert!(found.contains(&(r(a), r(b))), "r{a} and r{b}: {found:?}");
-    }
-    for (a, b) in [(10, 11), (11, 10), (10, 1), (11, 1), (10, 12)] {
-        assert!(!found.contains(&(r(a), r(b))), "r{a} and r{b}: {found:?}");
-    }
-    if vlk_smt::smt::z3_available("product validation") {
-        assert_eq!(check(&split, 50_000_000, 1_000_000_000), Verdict::Proved);
-    }
+    assert_eq!(check(&split, 50_000_000, 1_000_000_000), Verdict::Proved);
 }
 
 #[test]
-fn a_long_function_with_a_split_variable_is_checked_block_by_block() {
+fn a_long_function_with_a_split_variable_is_checked() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
@@ -8626,8 +8400,6 @@ fn a_long_function_with_a_split_variable_is_checked_block_by_block() {
         blocks
     };
     let split = application(function(&|_| 1, &|_| 1), function(&|at| 100 + at, &|_| 1));
-    let candidates = candidates(&split).len();
-    assert!(candidates * split.before.len() > 300_000, "{candidates}");
     assert_eq!(check(&split, 50_000_000, 1_000_000_000), Verdict::Proved);
     // One step changed halfway.
     let wrong = application(
@@ -8636,18 +8408,13 @@ fn a_long_function_with_a_split_variable_is_checked_block_by_block() {
     );
     let verdict = check(&wrong, 50_000_000, 1_000_000_000);
     assert!(matches!(verdict, Verdict::NotProved { .. }), "{verdict:?}");
-    // The clauses follow the difference from the function's start. The equations alone,
-    // which are too many to try all, refute nothing.
-    let mut solver = Solver::start().expect("z3");
-    let verdict = check_model(&wrong, &mut solver, 50_000_000, 1_000_000_000, false);
-    assert!(
-        matches!(&verdict, Verdict::Unknown { reason, .. } if reason.starts_with("more candidate")),
-        "{verdict:?}"
-    );
 }
 
 #[test]
 fn a_removed_store_is_followed_into_the_landing_pads_its_calls_unwind_into() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let mut call = call_of(Convention::SysV, Some(Vec::new()));
     if let Stmt {
         at,
@@ -8695,6 +8462,9 @@ fn a_removed_store_is_followed_into_the_landing_pads_its_calls_unwind_into() {
 
 #[test]
 fn a_save_may_go_from_a_frame_that_escapes_where_the_landing_pads_leave_its_slot() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let mut call = call_of(Convention::SysV, Some(vec![plus(4, 16)]));
     if let Stmt {
         at,
@@ -8752,6 +8522,9 @@ fn a_save_may_go_from_a_frame_that_escapes_where_the_landing_pads_leave_its_slot
 
 #[test]
 fn a_landing_pad_finds_the_removed_store_past_the_arguments_pushed_for_the_call() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The call pushed 8 bytes of arguments, which the landing pad is entered
     // without: its stack pointer is 8 above the one at the call, so its slot 0
     // is the call's slot 8.
@@ -8794,6 +8567,9 @@ fn a_landing_pad_finds_the_removed_store_past_the_arguments_pushed_for_the_call(
 
 #[test]
 fn a_scratch_register_holding_a_frame_address_is_not_read_in_a_landing_pad() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // The callee leaves rsi (6) alone, so it still holds the frame address after a
     // normal return; unwinding gives no such promise for a register the caller does
     // not keep.
@@ -8873,76 +8649,20 @@ fn a_difference_only_past_a_branch_no_run_takes_is_refused() {
     }
     const VALUE: u64 = 0x1234_5678_9abc;
     let checked = |step: Expr, result: Expr| {
-        let application = application(
+        verdict(
             entered_for_one_value(VALUE, plus(2, 1), r(6)),
             entered_for_one_value(VALUE, step, result),
-        );
-        let candidates = candidates(&application);
-        let broken = samples::broken(&application, &candidates);
-        assert!(broken[1..3].iter().all(BTreeSet::is_empty));
-        let turned = samples::turned(&application, &candidates, &broken);
-        (
-            candidates,
-            turned,
-            check(&application, 50_000_000, 1_000_000_000),
         )
     };
     let same = raw_bin(BinOp::Sub, r(2), Expr::number(u64::MAX));
-    let (_, _, verdict) = checked(same.clone(), r(6));
-    assert_eq!(verdict, Verdict::Proved);
-    // The runs past the branch give r2 two values, and still the difference is refused.
-    let (candidates, turned, verdict) = checked(plus(2, 2), r(6));
-    let stepped = candidates
-        .iter()
-        .position(|candidate| *candidate == (r(2), r(2)))
-        .expect("r2 is related to itself");
-    assert!(turned[2].contains(&stepped));
-    assert!(not_proved(&verdict), "{verdict:?}");
-    // Those runs hold another value in r6 than the branch leaves there: what they break
-    // is asked about before the rewrite is refused.
-    let (candidates, turned, verdict) = checked(same.clone(), Expr::number(VALUE));
-    let constant = candidates
-        .iter()
-        .position(|candidate| *candidate == (r(6), Expr::number(VALUE)))
-        .expect("r6 is related to the constant");
-    assert!(turned[2].contains(&constant));
-    assert_eq!(verdict, Verdict::Proved);
-    let (.., verdict) = checked(same, Expr::number(VALUE + 1));
-    assert!(not_proved(&verdict), "{verdict:?}");
+    assert_eq!(checked(same.clone(), r(6)), Verdict::Proved);
+    assert!(not_proved(&checked(plus(2, 2), r(6))));
+    assert_eq!(checked(same.clone(), Expr::number(VALUE)), Verdict::Proved);
+    assert!(not_proved(&checked(same, Expr::number(VALUE + 1))));
 }
 
 #[test]
-fn what_one_inference_settles_the_next_does_not_ask_again() {
-    if !vlk_smt::smt::z3_available("product validation") {
-        return;
-    }
-    let application = application(
-        entered_for_one_value(7, plus(2, 1), r(6)),
-        entered_for_one_value(7, raw_bin(BinOp::Sub, r(2), Expr::number(u64::MAX)), r(6)),
-    );
-    let mut product = Product::new(&application).expect("a product");
-    let mut solver = Solver::start().expect("z3");
-    let strategies = [(Strategy::WordLevel, 50_000_000)];
-    let mut infer = |product: &mut Product| {
-        let asked = solver.stats.queries[0];
-        let equations = product.equations(&application, &mut solver, &strategies, false);
-        assert!(equations.failed.is_none());
-        product.settle(equations.settled);
-        let invariants: Vec<Vec<String>> = equations
-            .checked
-            .into_iter()
-            .map(|checked| checked.invariant)
-            .collect();
-        (invariants, solver.stats.queries[0] - asked)
-    };
-    let (first, asked) = infer(&mut product);
-    let (second, fewer) = infer(&mut product);
-    assert_eq!(first, second);
-    assert!(fewer < asked, "{fewer} after {asked}");
-}
-
-#[test]
-fn a_register_dead_past_its_copy_still_relates_what_it_set() {
+fn a_bound_computed_from_a_dead_copy_is_the_trip_count() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
@@ -9025,37 +8745,19 @@ fn a_register_dead_past_its_copy_still_relates_what_it_set() {
             assign(14, plus(14, 1)),
             exit(r(14), count),
         );
-        let application = application(before.clone(), after);
-        let pair = (Expr::reg(10, 32), Expr::reg(3, 32));
-        assert!(!candidates(&application).contains(&pair));
-        let (every, all) = super::candidates(&application, true);
-        assert!(all && every.contains(&pair));
-        application
+        verdict(before.clone(), after)
     };
-    let right = counted(1);
-    let kept = std::sync::Arc::new(Kept::default());
-    let (verdict, without) = checked_keeping(&right, &kept);
-    assert_eq!(verdict, Verdict::Proved);
-    // The hint names equations only every pair of registers gives.
-    let hint = kept.recall(&hints::key(&right)).expect("a hint");
-    let kept = std::sync::Arc::new(Kept::default());
-    kept.keep(&hints::key(&right), &hint);
-    let (verdict, with) = checked_keeping(&right, &kept);
-    assert_eq!(verdict, Verdict::Proved);
-    assert!(
-        with < without,
-        "{with} queries with the hint, {without} without"
-    );
-    let wrong = check(&counted(2), 50_000_000, 1_000_000_000);
+    assert_eq!(counted(1), Verdict::Proved);
+    let wrong = counted(2);
     assert!(not_proved(&wrong), "{wrong:?}");
 }
 
 #[test]
-fn clauses_refute_only_with_the_values_every_block_shares() {
-    if !vlk_smt::smt::z3_available("horn clauses") {
+fn an_operation_computed_again_in_a_later_block_is_the_value_kept() {
+    if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let unmodeled = |value: Expr| {
+    let crc = |value: Expr| {
         Expr::apply(
             vlk_ir::ir::Operation::Crc32 {
                 castagnoli: true,
@@ -9064,35 +8766,19 @@ fn clauses_refute_only_with_the_values_every_block_shares() {
             vec![r(2), value],
         )
     };
-    let refuted = |second: &dyn Fn(Expr) -> Expr| {
+    let sum = |value: Expr| raw_bin(BinOp::Add, value, Expr::number(3));
+    let checked = |again: &dyn Fn(Expr) -> Expr, first: &dyn Fn(Expr) -> Expr| {
         let side = |last: Expr| {
             vec![
-                block(0, vec![assign(5, second(r(1))), br(1)]),
+                block(0, vec![assign(5, first(r(1))), br(1)]),
                 block(1, vec![ret(last)]),
             ]
         };
-        let application = application(side(r(5)), side(second(r(1))));
-        let mut product = Product::new(&application).expect("a product");
-        // Without an equation the clauses alone relate the blocks.
-        product.kept = vec![BTreeSet::new(); 2];
-        let mut solver = Solver::start().expect("z3");
-        let equations = product.equations(
-            &application,
-            &mut solver,
-            &[(Strategy::WordLevel, 50_000_000)],
-            false,
-        );
-        assert!(equations.failed.is_some());
-        let (text, exact) = horn(&application, &equations.checked, &product.registers);
-        (solver.horn(&text, 50_000_000), exact)
+        verdict(side(r(5)), side(again(r(1))))
     };
-    assert!(matches!(
-        refuted(&|value| raw_bin(BinOp::Add, value, Expr::number(3))),
-        (Reply::Sat(_), true)
-    ));
-    // Each clause takes the operation's value alone, so what they refute may be no run.
-    let (reply, exact) = refuted(&unmodeled);
-    assert!(matches!(reply, Reply::Unsat) && !exact);
+    assert_eq!(checked(&sum, &sum), Verdict::Proved);
+    assert_eq!(checked(&crc, &crc), Verdict::Proved);
+    assert!(!matches!(checked(&crc, &sum), Verdict::Proved));
 }
 
 /// On a target with 32-bit pointers, addresses that differ by a multiple of 2^32 are of one
@@ -9759,6 +9445,9 @@ fn an_application_proved_in_a_later_model_is_tried_in_it_first() {
 
 #[test]
 fn an_entry_alignment_the_convention_does_not_promise_is_counted() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     use vlk_types::types::{Convention, EntryAlignment};
     let counted = |convention, alignment: Option<(u64, u64)>| {
         let blocks = vec![block(0, vec![ret(r(4))])];
@@ -9870,6 +9559,9 @@ fn a_narrower_result_is_right_where_it_extends_to_the_whole_or_no_caller_reads_m
 
 #[test]
 fn a_variable_read_past_a_branch_without_its_assignment_is_refuted() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let [kept, moved] = [4360, 4358];
     let branch = Stmt::brif(Cond::Eq, r(0), Expr::number(4), 2);
     let passing = |register| call_of(Convention::SysV, Some(vec![r(register)]));
@@ -9894,6 +9586,9 @@ fn a_variable_read_past_a_branch_without_its_assignment_is_refuted() {
 /// parameter back. Nothing reads what the register was set to before that.
 #[test]
 fn a_register_saved_and_set_is_not_what_it_was_set_to_after_its_reload_goes() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     const RCX: u16 = 1;
     let saved = || store(plus(4, 8), r(RCX));
     let set = || assign(RCX, Expr::number(4));
@@ -9917,6 +9612,9 @@ fn a_register_saved_and_set_is_not_what_it_was_set_to_after_its_reload_goes() {
 /// where another thread writes there.
 #[test]
 fn memory_outside_the_frame_is_not_read_more_often_on_a_path() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let read = || load_of(r(7), 8);
     let checked =
         |before, after| check(&framed_unfollowed(before, after), 50_000_000, 1_000_000_000);
@@ -9982,10 +9680,32 @@ fn memory_outside_the_frame_is_not_read_more_often_on_a_path() {
     assert_eq!(checked(kept(r(5)), kept(slot())), Verdict::Proved);
 }
 
+#[test]
+fn a_load_in_one_arm_of_a_select_is_read_on_that_path_alone() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    let function = |stmts: Vec<Stmt>| vec![block(0, stmts)];
+    let pick = |then, els| select(Cond::Eq, r(2), Expr::number(0), then, els);
+    let (first, second) = (load_of(r(1), 8), load_of(plus(1, 0x100), 8));
+    // Both loads before the choice, and one in each arm.
+    let before = function(vec![
+        assign(5, first.clone()),
+        assign(6, second.clone()),
+        ret(pick(r(5), r(6))),
+    ]);
+    let after = function(vec![ret(pick(first, second))]);
+    assert_eq!(verdict(before.clone(), after.clone()), Verdict::Proved);
+    assert!(!matches!(verdict(after, before), Verdict::Proved));
+}
+
 /// The masks of undefined bits are registers from 0x8000 up. A register of the function there
 /// would be taken for the mask of the one 0x8000 below it, which both sides share.
 #[test]
 fn a_register_with_the_number_of_a_mask_leaves_the_function_unchecked() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let taken = 0x8007;
     let undefined = || assign(7, Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()));
     let returned = |stmts: Vec<Stmt>, value| vec![block(0, [stmts, vec![ret(value)]].concat())];

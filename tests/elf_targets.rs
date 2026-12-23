@@ -66,15 +66,12 @@ fn imports_are_named_and_unnamed_code_is_found() {
             assert!(names.contains(name), "{directory} {name}: {names:?}");
         }
         // Two static functions carry no name; calls and the scan find them.
-        // On 64-bit PowerPC the scan also takes three words between the last
-        // function and the stubs for functions.
         let unnamed: Vec<u64> = functions
             .iter()
             .filter(|function| function.name.is_none())
             .map(|function| function.addr)
             .collect();
-        let expected = if directory == "powerpc64" { 5 } else { 2 };
-        assert_eq!(unnamed.len(), expected, "{directory}: {unnamed:x?}");
+        assert_eq!(unnamed.len(), 2, "{directory}: {unnamed:x?}");
         if global_pointer {
             let table = binary
                 .image()
@@ -107,11 +104,8 @@ fn imports_are_named_and_unnamed_code_is_found() {
             })
             .collect();
         assert!(!all.contains("vlk_jump_target"), "{directory}: {all}");
-        // The variable the library defines, which RISC-V code reaches by an
-        // address the stripped file has no name for.
-        if !directory.starts_with("riscv") {
-            assert!(all.contains("sink = "), "{directory}: {all}");
-        }
+        // The variable the library defines, reached through the table.
+        assert!(all.contains("sink = "), "{directory}: {all}");
     }
 }
 
@@ -154,17 +148,19 @@ fn object_files_are_relocated() {
             continue;
         }
         let linked = common::fixture(format!("{directory}/memory.O2.nodebug.elf"));
-        // The stubs an object's calls of other files go through are not its own.
-        let own = |binary: &Binary| {
+        // The stubs an object's calls of other files go through are not its own,
+        // and have no code there.
+        let own = |binary: &Binary| -> Vec<u64> {
             let functions = binary.image().functions.values();
             functions
                 .filter(|function| !function.is_import_stub())
-                .count()
+                .map(|function| function.addr)
+                .collect()
         };
-        assert_eq!(own(&binary), own(&linked), "{directory}");
-        for function in binary.functions() {
+        assert_eq!(own(&binary).len(), own(&linked).len(), "{directory}");
+        for address in own(&binary) {
             let code = binary
-                .decompile(function.addr, None)
+                .decompile(address, None)
                 .unwrap_or_else(|error| panic!("{directory}: {error}"));
             assert!(
                 !code.contains("unsupported") && !code.contains("vlk_jump_target"),

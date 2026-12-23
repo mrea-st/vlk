@@ -187,7 +187,6 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
 fn go_interface_conversions_return_full_pointers_and_copy_values() {
     for fixture in ["go_probe", "go_stripped"] {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
-        let mut prelude = vlk::render::Prelude::default();
         let mut bodies = String::new();
         for name in ["runtime.convT", "runtime.convTnoptr"] {
             let address = binary.find(name).unwrap().addr;
@@ -198,7 +197,7 @@ fn go_interface_conversions_return_full_pointers_and_copy_values() {
             );
             assert!(code.contains("return v"), "{code}");
             assert!(!code.contains("return (uintptr_t)"), "{code}");
-            bodies.push_str(&prelude.extract(&code));
+            bodies.push_str(common::body(&code));
         }
         let code = format!(
             "#include <stdint.h>\n#include <string.h>\n\

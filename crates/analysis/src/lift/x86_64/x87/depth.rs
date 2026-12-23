@@ -2,9 +2,7 @@
 //! it empty at a function's entry and at a call, and after a call it holds only what the
 //! callee returns there, which the caller always takes off again.
 
-use iced_x86::{
-    FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
-};
+use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, Register};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::lift::Decoded;
@@ -20,17 +18,26 @@ enum State {
         /// where the code takes more off the stack than it put there.
         calls: Vec<u64>,
     },
+    /// The top is register 0, as an empty stack has it and as an instruction on
+    /// multimedia registers makes it, and the number of values unknown.
+    AtFirst,
     Unknown,
 }
 
 pub(super) struct Depths {
     /// The depth before each instruction, where every way there agrees.
     before: FxHashMap<u64, u8>,
+    /// The instructions before which the top is register 0.
+    at_first: FxHashSet<u64>,
 }
 
 impl Depths {
     pub(super) fn before(&self, address: u64) -> Option<u8> {
         self.before.get(&address).copied()
+    }
+
+    pub(super) fn at_first(&self, address: u64) -> bool {
+        self.at_first.contains(&address)
     }
 
     /// `target` gives where a branch or call goes, and `returns` whether the
@@ -63,6 +70,14 @@ impl Depths {
                 walk.results.extend(walk.shown.drain());
                 continue;
             }
+            let at_first = decoded
+                .iter()
+                .zip(&states)
+                .filter(|(_, state)| {
+                    matches!(state, Some(State::Holds { values: 0, .. } | State::AtFirst))
+                })
+                .map(|(decoded, _)| decoded.pc)
+                .collect();
             let before = decoded
                 .iter()
                 .zip(states)
@@ -75,7 +90,7 @@ impl Depths {
                     _ => None,
                 })
                 .collect();
-            return Some(Self { before });
+            return Some(Self { before, at_first });
         }
         None
     }
@@ -161,14 +176,24 @@ impl Walk<'_> {
     }
 
     fn step(&mut self, pc: u64, next: u64, instruction: &Instruction, state: State) -> State {
-        let State::Holds { values, calls } = state else {
-            return match instruction.mnemonic() {
-                Mnemonic::Fninit | Mnemonic::Fnsave | Mnemonic::Emms => State::Holds {
-                    values: 0,
-                    calls: Vec::new(),
-                },
-                _ => State::Unknown,
+        if matches!(
+            instruction.mnemonic(),
+            Mnemonic::Fninit | Mnemonic::Fnsave | Mnemonic::Emms
+        ) {
+            return State::Holds {
+                values: 0,
+                calls: Vec::new(),
             };
+        }
+        let State::Holds { values, calls } = state else {
+            let kept = state == State::AtFirst
+                && !super::is_x87(instruction)
+                && !super::restores_registers(instruction.mnemonic())
+                && !matches!(
+                    instruction.flow_control(),
+                    FlowControl::Call | FlowControl::IndirectCall
+                );
+            return if kept { State::AtFirst } else { State::Unknown };
         };
         if matches!(
             instruction.flow_control(),
@@ -186,22 +211,18 @@ impl Walk<'_> {
                 calls: vec![pc],
             };
         }
-        let multimedia = (0..instruction.op_count()).any(|operand| {
-            instruction.op_kind(operand) == OpKind::Register
-                && instruction.op_register(operand).is_mm()
-        });
         match instruction.mnemonic() {
-            Mnemonic::Fninit | Mnemonic::Fnsave | Mnemonic::Emms => {
-                return State::Holds {
-                    values: 0,
-                    calls: Vec::new(),
-                };
-            }
             other if super::restores_registers(other) => return State::Unknown,
             Mnemonic::Fldenv | Mnemonic::Ffree | Mnemonic::Fincstp | Mnemonic::Fdecstp => {
                 return State::Unknown;
             }
-            _ if multimedia => return State::Unknown,
+            _ if super::is_multimedia(instruction) => {
+                return if values == 0 {
+                    State::AtFirst
+                } else {
+                    State::Unknown
+                };
+            }
             _ => {}
         }
         if !super::is_x87(instruction) {
@@ -242,6 +263,15 @@ impl Walk<'_> {
     }
 
     fn join(&mut self, held: State, other: State) -> State {
+        let at_first =
+            |state: &State| matches!(state, State::Holds { values: 0, .. } | State::AtFirst);
+        if held == State::AtFirst || other == State::AtFirst {
+            return if at_first(&held) && at_first(&other) {
+                State::AtFirst
+            } else {
+                State::Unknown
+            };
+        }
         let (
             State::Holds { values, mut calls },
             State::Holds {

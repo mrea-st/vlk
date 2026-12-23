@@ -209,7 +209,7 @@ impl Snapshot {
                 .constants
                 .retain(|value| binary.image().section_at(*value).is_none());
             match code {
-                Ok(code) => entry.code = Some(code),
+                Ok(unit) => entry.code = Some(unit.code()),
                 Err(error) => snapshot
                     .failures
                     .push(format!("0x{:x}: {error}", entry.function.addr)),

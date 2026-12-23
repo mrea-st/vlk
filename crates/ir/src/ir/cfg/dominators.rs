@@ -103,7 +103,7 @@ impl Dominators {
 
 /// The blocks the entry reaches, each before those it leads to but where the
 /// edge closes a loop.
-pub(super) fn reverse_postorder(successors: &[Vec<usize>]) -> Vec<usize> {
+pub fn reverse_postorder(successors: &[Vec<usize>]) -> Vec<usize> {
     let mut order = Vec::with_capacity(successors.len());
     let mut visited = vec![false; successors.len()];
     // An explicit stack, so deep graphs do not overflow.

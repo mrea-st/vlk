@@ -8,7 +8,7 @@ use crate::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 mod dominators;
 mod flow;
 mod liveness;
-pub use dominators::Dominators;
+pub use dominators::{Dominators, reverse_postorder};
 pub use flow::{
     Forward, Place, agree, analysis, backward, common, forward, forward_on_known_ways, leaving,
     replace, visit,
@@ -27,6 +27,28 @@ pub fn index(blocks: &[Block]) -> FxHashMap<u64, usize> {
         index.entry(block.start).or_insert(position);
     }
     index
+}
+
+/// Where control goes from `start`, past blocks that only jump or are empty.
+pub fn end_of_jumps(blocks: &[Block], index: &FxHashMap<u64, usize>, start: u64) -> u64 {
+    let mut end = start;
+    let mut passed = Vec::new();
+    while let Some(block) = index.get(&end)
+        && !passed.contains(block)
+    {
+        passed.push(*block);
+        end = match blocks[*block].stmts.as_slice() {
+            [
+                Stmt {
+                    kind: StmtKind::Br { target, .. },
+                    ..
+                },
+            ] => *target,
+            [] if let Some(next) = blocks.get(block + 1) => next.start,
+            _ => break,
+        };
+    }
+    end
 }
 
 /// The blocks each block is entered from, in block order, one entry per edge.

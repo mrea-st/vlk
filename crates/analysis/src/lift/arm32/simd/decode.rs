@@ -27,7 +27,7 @@ pub(in crate::lift::arm32) fn decode(word: u32, thumb: bool) -> Option<Instructi
     match word >> 24 {
         0xf2 | 0xf3 => data_processing(word),
         0xf4 if word & (1 << 20) == 0 => structures(word),
-        _ if word >> 28 != 0xf => transfer(word, thumb),
+        _ if word >> 28 != 0xf => transfer(word),
         _ => None,
     }
 }
@@ -318,9 +318,16 @@ fn immediate(word: u32) -> Option<Instruction> {
         (true, 0..14) => (super::Immediate::Not, !value),
         _ => (super::Immediate::Move, value),
     };
+    let element = match cmode {
+        0..8 | 12 | 13 => ('i', 32),
+        8..12 => ('i', 16),
+        14 => ('i', if op { 64 } else { 8 }),
+        _ => ('f', 32),
+    };
     Some(Instruction::Immediate {
         kind,
         value,
+        element,
         d,
         count,
     })
@@ -707,9 +714,9 @@ fn lane_field(word: u32) -> Option<(u8, u8)> {
     })
 }
 
-fn transfer(word: u32, thumb: bool) -> Option<Instruction> {
+fn transfer(word: u32) -> Option<Instruction> {
     let core = ((word >> 12) & 15) as u8;
-    if (word >> 8) & 15 != 0b1011 || word & 15 != 0 || core == 15 || (thumb && core == 13) {
+    if (word >> 8) & 15 != 0b1011 || word & 15 != 0 || core == 15 {
         return None;
     }
     let register = vn(word);
@@ -761,7 +768,7 @@ fn structures(word: u32) -> Option<Instruction> {
     if base == 15 {
         return None;
     }
-    let (access, structures, registers, spacing, size) = if word & (1 << 23) == 0 {
+    let (access, structures, registers, spacing, size, align) = if word & (1 << 23) == 0 {
         let size = (word >> 6) & 3;
         let align = (word >> 4) & 3;
         let narrow = size != 3;
@@ -776,7 +783,15 @@ fn structures(word: u32) -> Option<Instruction> {
             kind @ (0b0000 | 0b0001) if narrow => (4, 1, kind + 1),
             _ => return None,
         };
-        (Access::Multiple, structures, registers, spacing, size)
+        let align = if align == 0 { 0 } else { 32 << align };
+        (
+            Access::Multiple,
+            structures,
+            registers,
+            spacing,
+            size,
+            align,
+        )
     } else if (word >> 10) & 3 != 3 {
         let size = (word >> 10) & 3;
         let structures = ((word >> 8) & 3) + 1;
@@ -797,7 +812,22 @@ fn structures(word: u32) -> Option<Instruction> {
             (4, 2) if index_align & 3 != 3 => (index_align >> 2) & 1,
             _ => return None,
         };
-        (Access::Lane(index as u8), structures, 1, spacing, size)
+        let align = match (structures, size) {
+            (1, 1) if index_align & 1 != 0 => 16,
+            (1, 2) if index_align & 3 != 0 => 32,
+            (2, _) if index_align & 1 != 0 => 16 << size,
+            (4, 0 | 1) if index_align & 1 != 0 => 32 << size,
+            (4, 2) if index_align & 3 != 0 => 32 << (index_align & 3),
+            _ => 0,
+        };
+        (
+            Access::Lane(index as u8),
+            structures,
+            1,
+            spacing,
+            size,
+            align,
+        )
     } else {
         let size = (word >> 6) & 3;
         let structures = ((word >> 8) & 3) + 1;
@@ -814,7 +844,20 @@ fn structures(word: u32) -> Option<Instruction> {
         if !load {
             return None;
         }
-        (Access::AllLanes, structures, registers, spacing, size)
+        let align = match (structures, (word >> 6) & 3) {
+            _ if !a => 0,
+            (4, 2) => 64,
+            (4, 3) => 128,
+            (_, size) => (8 << size) * structures,
+        };
+        (
+            Access::AllLanes,
+            structures,
+            registers,
+            spacing,
+            size,
+            align,
+        )
     };
     if u32::from(first) + (structures - 1) * spacing + registers > 32 {
         return None;
@@ -828,6 +871,7 @@ fn structures(word: u32) -> Option<Instruction> {
         bits: 8 << size,
         first,
         base,
+        align: align as u16,
         writeback,
     }))
 }

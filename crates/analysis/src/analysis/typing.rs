@@ -148,11 +148,7 @@ impl SignEvidence {
                     self.walk(addr);
                     self.walk_demanded(value, mask(u32::from(*width) * 8));
                 }
-                StmtKind::Brif { cond, lhs, rhs, .. } => {
-                    self.compare(*cond, lhs, rhs);
-                    self.walk(lhs);
-                    self.walk(rhs);
-                }
+                StmtKind::Brif { cond, lhs, rhs, .. } => self.compare(*cond, lhs, rhs),
                 StmtKind::Switch { index, .. } => self.walk(index),
                 StmtKind::Call(_) => {
                     for value in stmt.operands() {
@@ -251,6 +247,13 @@ impl SignEvidence {
 
     fn compare(&mut self, cond: vlk_ir::ir::Cond, lhs: &vlk_ir::ir::Expr, rhs: &vlk_ir::ir::Expr) {
         use vlk_ir::ir::Cond;
+        // The test of a range, as in `collect`.
+        if matches!(cond, Cond::Cc | Cond::Cs | Cond::Hi | Cond::Ls)
+            && matches!(rhs, vlk_ir::ir::Expr::Const(..))
+            && let Some(offset) = constant_offset(lhs)
+        {
+            return self.walk(offset);
+        }
         match cond {
             Cond::Lt | Cond::Le | Cond::Gt | Cond::Ge => self.note(true, &[lhs, rhs]),
             Cond::Cc | Cond::Cs | Cond::Hi | Cond::Ls => {
@@ -266,6 +269,8 @@ impl SignEvidence {
             }
             _ => {}
         }
+        self.walk(lhs);
+        self.walk(rhs);
     }
 
     fn walk(&mut self, expr: &vlk_ir::ir::Expr) {
@@ -278,6 +283,20 @@ impl SignEvidence {
     /// as in a field taken from the top of a word, tells nothing.
     fn walk_demanded(&mut self, expr: &vlk_ir::ir::Expr, demanded: u64) {
         use vlk_ir::ir::{BinOp, Expr};
+        if let Expr::Select {
+            cond,
+            lhs,
+            rhs,
+            then,
+            els,
+            ..
+        } = expr
+        {
+            self.compare(*cond, lhs, rhs);
+            self.walk(then);
+            self.walk(els);
+            return;
+        }
         let shifted_in = |op: BinOp, lhs: &Expr, rhs: &Expr| match rhs {
             Expr::Const(count @ 1..64, _) => {
                 // What carries out of a word stays in the value until a mask cuts it off.
@@ -328,7 +347,6 @@ impl SignEvidence {
                 }
             }
             Expr::SignExtend { value, .. } => self.note(true, &[value]),
-            Expr::Select { cond, lhs, rhs, .. } => self.compare(*cond, lhs, rhs),
             _ => {}
         }
         // A rotation moves bits around whatever their sign, though C
@@ -650,7 +668,7 @@ fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses:
             if dest.index == register {
                 uses.writes = true;
                 uses.seen = true;
-                if dest.width > 32 && !masked_wide(value) {
+                if dest.width > 32 && !fits_32_bits(value) {
                     uses.wide_write = true;
                 }
             }
@@ -805,18 +823,6 @@ pub(crate) fn scan_reads(
     }
 }
 
-fn masked_wide(value: &vlk_ir::ir::Expr) -> bool {
-    use vlk_ir::ir::Expr;
-    if matches!(
-        value,
-        Expr::Bin { op: vlk_ir::ir::BinOp::And, rhs, .. }
-            if matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0xffff_ffff)
-    ) {
-        return true;
-    }
-    fits_32_bits(value)
-}
-
 fn fits_32_bits(value: &vlk_ir::ir::Expr) -> bool {
     use vlk_ir::ir::Expr;
     match value {
@@ -824,7 +830,8 @@ fn fits_32_bits(value: &vlk_ir::ir::Expr) -> bool {
         Expr::Reg { width, .. } => u32::from(*width) <= 32,
         Expr::Load { width, .. } => u32::from(*width) * 8 <= 32,
         Expr::Bin { op, lhs, rhs, .. } => match op {
-            vlk_ir::ir::BinOp::And | vlk_ir::ir::BinOp::Or | vlk_ir::ir::BinOp::Xor => {
+            vlk_ir::ir::BinOp::And => fits_32_bits(lhs) || fits_32_bits(rhs),
+            vlk_ir::ir::BinOp::Or | vlk_ir::ir::BinOp::Xor => {
                 fits_32_bits(lhs) && fits_32_bits(rhs)
             }
             // A quotient and a remainder are bounded by their operands, and

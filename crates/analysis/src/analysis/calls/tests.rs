@@ -5,8 +5,8 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::dwarf::calls::CallIndex;
 use vlk_program::program::{Program, Summary};
+use vlk_types::types::Convention;
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
-use vlk_types::types::{CallKind, Convention};
 
 fn declaration_for(profile: Convention, count: usize) -> Arc<CallDeclaration> {
     let layout = vlk_types::types::abi::TypeLayout {
@@ -31,16 +31,11 @@ fn declaration_for(profile: Convention, count: usize) -> Arc<CallDeclaration> {
 }
 
 fn call(args: Vec<Expr>) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(args),
-            floats_named: true,
-            clobbers: Some(Default::default()),
-            ..Call::new(CallKind::Invoke, Convention::Aapcs64)
-        }),
-    }
+    Stmt::from(Call {
+        floats_named: true,
+        clobbers: Some(Default::default()),
+        ..Call::to(0x1000, Convention::Aapcs64).with_args(args)
+    })
 }
 
 /// A program whose function at 0x1000 has `declaration`.

@@ -533,18 +533,10 @@ fn a_slot_whose_address_escapes_holds_no_parameter() {
     let kept = || load(frame_slot(8), 8, false);
     let mut ir = pointer_function(vec![
         spill(8, Expr::reg(7, 64)),
-        Stmt {
-            at: None,
-            kind: StmtKind::Call(Call {
-                target: Some(0x1000),
-                args: Some(vec![frame_slot(8)]),
-                floats_named: true,
-                ..Call::new(
-                    vlk_types::types::CallKind::Invoke,
-                    vlk_types::types::Convention::SysV,
-                )
-            }),
-        },
+        Stmt::from(Call {
+            floats_named: true,
+            ..Call::to(0x1000, vlk_types::types::Convention::SysV).with_args(vec![frame_slot(8)])
+        }),
         put(at(kept(), 0), 4),
         put(at(kept(), 8), 8),
     ]);

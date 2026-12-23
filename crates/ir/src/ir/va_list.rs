@@ -154,6 +154,19 @@ impl Start {
 }
 
 impl Arg {
+    /// The address and width of each field of the list at `list` that this may read.
+    #[must_use]
+    pub fn fields(self, list: &Expr) -> Vec<(Expr, u8)> {
+        let descriptor = self.layout.descriptor();
+        let class = usize::from(self.float);
+        let mut fields = vec![(offset(list, descriptor.stack), descriptor.pointer)];
+        if let Some(count) = descriptor.offsets[class] {
+            fields.push((offset(list, count), descriptor.counter));
+            fields.push((offset(list, descriptor.tops[class]), descriptor.pointer));
+        }
+        fields
+    }
+
     /// Whether the argument is an integer that takes two registers: a
     /// `long long` in the 32-bit `PowerPC` list.
     #[must_use]

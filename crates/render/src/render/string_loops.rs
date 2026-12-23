@@ -70,9 +70,7 @@ pub(super) fn render(
     };
     let bytes = match n {
         Some(n) => {
-            let Some(bytes) = n.checked_mul(u64::from(*width)) else {
-                return None;
-            };
+            let bytes = n.checked_mul(u64::from(*width))?;
             Expr::number(bytes)
         }
         None if *width == 1 => Expr::reg(count.index, 64),
@@ -83,9 +81,7 @@ pub(super) fn render(
         let Node::Stmt(stmt) = step else {
             return None;
         };
-        let Some(pointer) = advanced_register(stmt, u64::from(*width)) else {
-            return None;
-        };
+        let pointer = advanced_register(stmt, u64::from(*width))?;
         if pointer.index == count.index || pointers.contains(&pointer) {
             return None;
         }
@@ -103,7 +99,7 @@ pub(super) fn render(
     }
     let address = |value: &Expr| {
         let text = render_expr(value, ctx);
-        if matches!(value, Expr::Reg { index, .. } if ctx.pointer_types.contains_key(index)) {
+        if matches!(value, Expr::Reg { index, .. } if ctx.known(*index).pointer.is_some()) {
             format!("(void *)({text})")
         } else {
             format!("(void *)(uint64_t)({text})")
@@ -143,9 +139,7 @@ pub(super) fn render(
             {
                 return None;
             }
-            let Some(byte) = fill_byte(value, *width, ctx) else {
-                return None;
-            };
+            let byte = fill_byte(value, *width, ctx)?;
             format!(
                 "__builtin_memset({}, {byte}, {});",
                 address(addr),

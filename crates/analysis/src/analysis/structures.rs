@@ -89,7 +89,7 @@ fn parameter_structures(
         // An integer only ever offset may be the pointer into an array too.
         let integer = match &param.ty {
             CType::Pointer(target)
-                if matches!(target.as_ref(), CType::Int { .. } | CType::Void) =>
+                if matches!(target.unqualified(), CType::Int { .. } | CType::Void) =>
             {
                 false
             }
@@ -620,7 +620,7 @@ fn declare_stack_parameters(ir: &mut FunctionIr) {
         let open = match &param.ty {
             CType::Int { .. } => true,
             CType::Pointer(target) => {
-                matches!(target.as_ref(), CType::Int { .. } | CType::Void)
+                matches!(target.unqualified(), CType::Int { .. } | CType::Void)
             }
             _ => false,
         };

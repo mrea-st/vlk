@@ -4,6 +4,10 @@ use rustc_hash::FxHashSet;
 
 /// The depth before each instruction of `code`, 32-bit code.
 fn depths(code: &[u8]) -> Vec<Option<u8>> {
+    found(code, |found, address| found.before(address))
+}
+
+fn found<T: Default>(code: &[u8], of: impl Fn(&Depths, u64) -> T) -> Vec<T> {
     let decoded: Vec<Decoded<Instruction>> =
         Decoder::with_ip(32, code, 0x1000, DecoderOptions::NONE)
             .into_iter()
@@ -20,7 +24,12 @@ fn depths(code: &[u8]) -> Vec<Option<u8>> {
     let found = Depths::find(&decoded, &FxHashSet::default(), &target, &|_| true);
     decoded
         .iter()
-        .map(|decoded| found.as_ref().and_then(|found| found.before(decoded.pc)))
+        .map(|decoded| {
+            found
+                .as_ref()
+                .map(|found| of(found, decoded.pc))
+                .unwrap_or_default()
+        })
         .collect()
 }
 
@@ -72,5 +81,23 @@ fn a_depth_the_code_does_not_settle_is_unknown() {
     assert_eq!(
         depths(&[0xd9, 0xee, 0xe8, 0xf9, 0, 0, 0, 0xc3]),
         [Some(0), Some(1), None]
+    );
+}
+
+#[test]
+fn multimedia_registers_start_the_stack_at_the_first() {
+    let at_first = |code: &[u8]| found(code, Depths::at_first);
+    // cvtps2pi mm0, xmm1; dec ecx; jne -6; fstp st(0); cvtps2pi mm0, xmm1; emms; ret
+    let code = [
+        0x0f, 0x2d, 0xc1, 0x49, 0x75, 0xfa, 0xdd, 0xd8, 0x0f, 0x2d, 0xc1, 0x0f, 0x77, 0xc3,
+    ];
+    assert_eq!(
+        at_first(&code),
+        [true, true, true, true, false, false, true]
+    );
+    // fldz; cvtps2pi mm0, xmm1; ret
+    assert_eq!(
+        at_first(&[0xd9, 0xee, 0x0f, 0x2d, 0xc1, 0xc3]),
+        [true, false, false]
     );
 }

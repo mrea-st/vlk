@@ -3,8 +3,10 @@
 //! Where it is volatile or another thread writes it, the second may give a value that the
 //! original never saw.
 
+use std::collections::BTreeSet;
+
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{Block, Expr, visit};
+use vlk_ir::ir::{Block, Expr, Stmt, StmtKind, visit};
 
 use super::dead_stores::Frame;
 use super::{Application, Verdict};
@@ -80,38 +82,117 @@ pub(super) fn more(application: &Application) -> Option<Verdict> {
 }
 
 /// The address and width of each load of a block that is neither from the frame nor from the
-/// binary's constant data.
+/// binary's constant data, on the path through its selects that has the most.
 fn outside<'a>(
     application: &Application,
     blocks: &'a [Block],
     frame: Option<&Frame>,
     block: usize,
 ) -> Vec<(&'a Expr, u8)> {
-    fn loads<'a>(expr: &'a Expr, found: &mut Vec<(&'a Expr, u8)>) {
-        if let Expr::Load { addr, width, .. } = expr {
-            found.push((addr, *width));
-        }
-        for child in visit::children(expr) {
-            loads(child, found);
-        }
-    }
     let constant = |addr: &Expr, width: u8| {
         matches!(addr, Expr::Const(address, _) if (0..u64::from(width))
             .all(|byte| application.constant_reads.contains_key(&address.wrapping_add(byte))))
     };
     let mut kept = Vec::new();
+    let mut fields = Fields {
+        all: &application.list_fields,
+        read: BTreeSet::new(),
+    };
     for (number, stmt) in blocks[block].stmts.iter().enumerate() {
-        let mut found = Vec::new();
-        for operand in stmt.operands() {
-            loads(operand, &mut found);
-        }
-        found.retain(|&(addr, width)| {
+        let counted = |addr: &Expr, width: u8| {
             !constant(addr, width)
                 && frame.is_none_or(|frame| frame.slot(addr, (block, number)).is_none())
-        });
-        kept.extend(found);
+        };
+        for operand in stmt.operands() {
+            let back = match &stmt.kind {
+                StmtKind::Store { addr, value, width } if std::ptr::eq(operand, value) => {
+                    Some((addr, *width))
+                }
+                _ => None,
+            };
+            loads(operand, back, &counted, &mut fields, &mut kept);
+        }
+        fields.pass(stmt);
     }
     kept
+}
+
+/// The fields of argument lists `va_arg` reads. The statements it stands for name a field
+/// again wherever they need its value, where the code reads it once.
+struct Fields<'a> {
+    all: &'a [(Expr, u8)],
+    /// Which of them were read or written on the way, with no call since.
+    read: BTreeSet<usize>,
+}
+
+impl Fields<'_> {
+    /// Whether the load is one of a field whose value is known.
+    fn known(&mut self, addr: &Expr, width: u8) -> bool {
+        let field = self
+            .all
+            .iter()
+            .position(|(at, of)| at == addr && *of == width);
+        field.is_some_and(|field| !self.read.insert(field))
+    }
+
+    fn pass(&mut self, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::Assign { dest, .. } => self
+                .read
+                .retain(|&field| !visit::reads_register(&self.all[field].0, dest.index)),
+            StmtKind::Store { addr, width, .. } => {
+                self.known(addr, *width);
+            }
+            StmtKind::Call(_) | StmtKind::Machine { .. } => self.read.clear(),
+            _ => {}
+        }
+    }
+}
+
+/// Adds the loads of `expr` that are `counted`. One that is the whole value stored `back` where it was read
+/// stands for a store not made.
+fn loads<'a>(
+    expr: &'a Expr,
+    back: Option<(&Expr, u8)>,
+    counted: &dyn Fn(&Expr, u8) -> bool,
+    fields: &mut Fields,
+    found: &mut Vec<(&'a Expr, u8)>,
+) {
+    match expr {
+        Expr::Load { addr, width, .. }
+            if back.is_some_and(|(at, of)| *at == **addr && of == *width) => {}
+        Expr::Load { addr, width, .. } => {
+            loads(addr, None, counted, fields, found);
+            if !fields.known(addr, *width) && counted(addr, *width) {
+                found.push((addr, *width));
+            }
+        }
+        Expr::Select {
+            lhs,
+            rhs,
+            then,
+            els,
+            ..
+        } => {
+            loads(lhs, None, counted, fields, found);
+            loads(rhs, None, counted, fields, found);
+            let before = fields.read.clone();
+            let mut arms = [Vec::new(), Vec::new()];
+            loads(then, back, counted, fields, &mut arms[0]);
+            let read = std::mem::replace(&mut fields.read, before);
+            loads(els, back, counted, fields, &mut arms[1]);
+            // The next select on the same comparison takes the same arm, which has read
+            // what that arm needs again.
+            fields.read.extend(read);
+            let [then, els] = arms;
+            found.extend(if then.len() > els.len() { then } else { els });
+        }
+        _ => {
+            for child in visit::children(expr) {
+                loads(child, None, counted, fields, found);
+            }
+        }
+    }
 }
 
 /// How many loads these are where one that starts at the byte another ends at counts with it,

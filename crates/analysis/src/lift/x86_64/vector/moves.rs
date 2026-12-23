@@ -1,7 +1,9 @@
 //! Moves of whole vectors, of their elements and of what is made of these.
 
-use super::super::{BinOp, Expr, Flags, Lifter, Mnemonic, OpKind, Operation, gpr, operand};
-use super::form::{Form, lane, low_bits, packed};
+use super::super::{
+    BinOp, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, Operation, gpr, in_segment, operand,
+};
+use super::form::{Form, lane, low_bits, packed, store_selected};
 use crate::lift::lanes::complement;
 use vlk_ir::ir::Cond;
 use vlk_ir::ir::semantics::mask;
@@ -13,7 +15,8 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     if let Some(bits) = whole(mnemonic) {
         let values = form.read_each(lifter, 1, bits)?;
         return if ins.op0_kind() == OpKind::Memory {
-            form.store_lanes(lifter, values, bits)
+            let lanes = values.len() * (64 / bits) as usize;
+            form.store_lanes(lifter, values, (lanes, bits))
         } else {
             form.write(lifter, values, bits)
         };
@@ -31,10 +34,6 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         };
         let values = element.iter().cloned().cycle().take(form.parts).collect();
         return form.write(lifter, values, bits);
-    }
-    // The others have no form with an opmask that is lifted.
-    if form.mask.is_some() {
-        return None;
     }
     match mnemonic {
         Movd | Vmovd | Movq | Vmovq | Movss | Vmovss | Movsd | Vmovsd => scalar(
@@ -174,19 +173,11 @@ fn extend(form: &Form, lifter: &mut Lifter, from: u32, to: u32, signed: bool) ->
 fn scalar(form: &Form, lifter: &mut Lifter, narrow: bool) -> Option<()> {
     use Mnemonic::*;
     let ins = form.ins;
-    let (bits, bytes) = if narrow { (32, 4) } else { (64, 8) };
-    let take = |index| {
-        let value = form.element(index, bytes)?;
-        Some(if narrow && ins.op_kind(index) == OpKind::Register {
-            low_bits(value, 32)
-        } else {
-            value
-        })
-    };
+    let bits = if narrow { 32 } else { 64 };
     if form.destination().is_none() {
-        let value = take(1)?;
+        let value = form.lowest(lifter, 1, bits)?;
         return if ins.op0_kind() == OpKind::Memory {
-            form.store(lifter, vec![value], bytes)
+            form.store_lanes(lifter, vec![value], (1, bits))
         } else {
             let (index, width) = gpr(ins.op0_register())?;
             lifter.assign(index, width, value);
@@ -198,9 +189,10 @@ fn scalar(form: &Form, lifter: &mut Lifter, narrow: bool) -> Option<()> {
     let keeps = matches!(ins.mnemonic(), Movss | Vmovss | Movsd | Vmovsd)
         && ins.op1_kind() == OpKind::Register;
     if !keeps {
-        return form.write(lifter, vec![take(1)?, Expr::number(0)], 64);
+        let value = form.lowest(lifter, 1, bits)?;
+        return form.write_lowest(lifter, value, bits);
     }
-    let value = take(form.first + 1)?;
+    let value = form.lowest(lifter, form.first + 1, bits)?;
     form.write_low(lifter, value, bits)
 }
 
@@ -250,12 +242,34 @@ fn signs(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
 /// first source is set; a load clears the others.
 fn by_signs(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
     let selected = sign_bits(form.read(1)?, bits)?;
+    let lanes = (form.parts * (64 / bits) as usize, bits);
     if form.ins.op0_kind() == OpKind::Memory {
-        return form.store_selected(lifter, selected, form.read(2)?, bits);
+        return form.store_selected(lifter, selected, form.read(2)?, lanes);
     }
-    let lanes = form.parts * (64 / bits) as usize;
-    let values = form.load_lanes(lifter, 2, selected, (lanes, bits))?;
+    let values = form.load_lanes(lifter, 2, selected, lanes)?;
     form.write(lifter, values, 64)
+}
+
+/// The bytes of the first source stored at the address in the destination index register
+/// where the sign of the same byte of the second is set.
+pub(super) fn masked_bytes(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
+    let bits = match ins.op0_kind() {
+        OpKind::MemorySegRDI => 64,
+        OpKind::MemorySegEDI => 32,
+        _ => return None,
+    };
+    let address = in_segment(ins, Lifter::read_reg(7, bits));
+    let read = |index| {
+        let register = ins.op_register(index);
+        if register.is_mm() {
+            return Some(vec![Expr::reg(lifter.multimedia(ins, register)?, 64)]);
+        }
+        Form::new(ins)?.read(index)
+    };
+    let (values, signs) = (read(1)?, read(2)?);
+    let lanes = 8 * values.len();
+    store_selected(lifter, address, sign_bits(signs, 8)?, values, (lanes, 8));
+    Some(())
 }
 
 fn sign_bits(slots: Vec<Expr>, bits: u32) -> Option<Expr> {

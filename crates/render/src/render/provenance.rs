@@ -179,9 +179,7 @@ impl Facts {
                 created_at: 0,
             }),
             Expr::Bin { op, lhs, rhs, .. } if matches!(op, BinOp::Add | BinOp::Sub) => {
-                let Some(mut pointer) = self.pointer(lhs) else {
-                    return None;
-                };
+                let mut pointer = self.pointer(lhs)?;
                 let Expr::Const(offset, _) = rhs.as_ref() else {
                     return None;
                 };
@@ -258,9 +256,7 @@ pub(super) fn frame_origins(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, i64> 
 }
 
 fn allocation_size(name: &str, args: Option<&[Expr]>, facts: &Facts) -> Option<u64> {
-    let Some(args) = args else {
-        return None;
-    };
+    let args = args?;
     let constant = |index| match args.get(index).and_then(|arg| facts.pointer(arg)) {
         Some(Pointer {
             base: Base::Absolute,

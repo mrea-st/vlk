@@ -2,26 +2,26 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::render::expr::Ctx;
 use crate::render::int::{ALL, Printed};
-use crate::render::lines::Body;
+use crate::render::lines::{Body, WIDTH};
 use crate::render::structure::Node;
 use vlk_analysis::analysis::pointer_results;
 use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{BinOp, Call, CallOutput, Cond, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
 
-/// The longest statement, without its indentation, a call may be written
-/// into.
-const LINE: usize = 100;
+/// The longest call written into a condition, which has other operands to hold.
 const CONDITION_CALL: usize = 60;
 
 mod arguments;
 pub(super) mod composites;
 mod expression;
 pub(super) mod formats;
+mod open;
 mod outputs;
 pub(super) mod system;
 
 pub(super) use expression::expression;
+pub(super) use open::{Opened, Parts};
 pub(super) use outputs::{captured, render, returned};
 
 #[derive(Default)]
@@ -275,9 +275,7 @@ fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types
         }
         Some(_) => pointer_function(call, ctx).map(|(_, ret)| ret),
         None => {
-            let Some(target) = target else {
-                return None;
-            };
+            let target = target.as_ref()?;
             if let Some(signature) = ctx.ir.callee_composite(*target) {
                 return Some(&signature.ret);
             }
@@ -339,13 +337,11 @@ fn members(call: &Stmt, ctx: &Ctx<'_>) -> Option<usize> {
 }
 
 pub(super) fn scalar_fusion(call: &Stmt, ctx: &Ctx<'_>) -> Option<vlk_ir::ir::RegRef> {
-    let Some(output) = scalar_output(call, ctx) else {
-        return None;
-    };
+    let output = scalar_output(call, ctx)?;
     if !matches!(output.dest.width, 32 | 64)
         || ctx
+            .known(output.dest.index)
             .declared
-            .get(&output.dest.index)
             .is_some_and(|declared| declared.integer && !matches!(declared.bits, 8 | 16 | 32 | 64))
         || return_type(call, ctx).and_then(CType::precision).is_some()
         || call
@@ -374,8 +370,8 @@ fn identity_output(call: &Stmt, output: &CallOutput, ctx: &Ctx<'_>) -> bool {
             .any(|(index, _)| call.call_outputs()[*index] == *output);
     if void_clobber
         && ctx
+            .known(output.dest.index)
             .declared
-            .get(&output.dest.index)
             .is_some_and(|ty| ty.param)
     {
         return true;
@@ -422,16 +418,12 @@ pub(super) fn call_in_reader(
     if !matches!(&call.kind, StmtKind::Call(Call { args: Some(_), .. })) {
         return None;
     }
-    let Some(result) = scalar_fusion(call, ctx) else {
-        return None;
-    };
+    let result = scalar_fusion(call, ctx)?;
     let dest = result.index;
     if dest < VARIABLE_BASE || !ctx.read_once.contains(&dest) {
         return None;
     }
-    let Some(declared) = ctx.declared.get(&dest) else {
-        return None;
-    };
+    let declared = ctx.known(dest).declared?;
     if !declared.integer {
         return None;
     }
@@ -472,9 +464,7 @@ pub(super) fn call_in_reader(
                 }),
             ..
         }) => {
-            let Some(at) = args.iter().position(is_result_or_masked_result) else {
-                return None;
-            };
+            let at = args.iter().position(is_result_or_masked_result)?;
             let others: Vec<&Expr> = through
                 .iter()
                 .chain(
@@ -518,10 +508,8 @@ pub(super) fn call_in_reader(
     if !super::via_comment(call, ctx).is_empty() {
         return None;
     }
-    let Some(captured) = captured(call, ctx) else {
-        return None;
-    };
-    if condition && captured.text.len() > CONDITION_CALL {
+    let captured = captured(call, ctx)?;
+    if condition && open::length(&captured.text) > CONDITION_CALL {
         return None;
     }
     // A byte or halfword kept from a call not known to return it reads
@@ -543,7 +531,7 @@ pub(super) fn call_in_reader(
     let first = rendered.lines.first()?.code.text();
     if !reads_once([first.as_ref()], &value, &ctx.register(dest, 64))
         || (!condition && rendered.lines.len() > 1)
-        || first.len() > LINE
+        || open::length(&first) > WIDTH
         || cast_text.is_some_and(|cast| first.contains(&cast))
     {
         return None;
@@ -592,9 +580,7 @@ pub(super) fn reads_once<'a>(
 /// Where `word` stands in `line` as a whole word, when it does just once.
 pub(super) fn only_word(line: &str, word: &str) -> Option<usize> {
     let mut found = words(line, word);
-    let Some(at) = found.next() else {
-        return None;
-    };
+    let at = found.next()?;
     found.next().is_none().then_some(at)
 }
 

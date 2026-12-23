@@ -207,20 +207,14 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                 Stmt::ret(Expr::load(Expr::number(REGION + 0x2000), 8)),
             ],
         );
-        let code = vlk::render::render(&ir, &[], &Default::default(), &[(base, 0x1_0001_0000)]);
-        updates.push(Candidate {
-            marshalling: None,
-            label: name.to_owned(),
-            segment_bases: Vec::new(),
-            states: Vec::new(),
-            params: ir.params.iter().map(|param| param.ty.to_string()).collect(),
-            inputs: (0..trials::TRIALS).map(|_| vec![input, 0]).collect(),
-            void: false,
-            member: 0,
-            callees: BTreeMap::new(),
-            ir,
-            code,
-        });
+        let rendered = vlk::render::render_with_dependencies(
+            &ir,
+            &[],
+            &Default::default(),
+            &[(base, 0x1_0001_0000)],
+        );
+        let inputs = (0..trials::TRIALS).map(|_| vec![input, 0]).collect();
+        updates.push(Candidate::new(ir, rendered, inputs));
     }
     assert_eq!(updates.len(), 22);
     let sanitizer = [

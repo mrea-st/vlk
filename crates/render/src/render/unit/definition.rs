@@ -28,6 +28,8 @@ pub struct Definition {
     /// What a header may declare in its place, and whether it agrees with the
     /// platform's own header.
     library: Option<(Declared, String, bool)>,
+    /// What a function returns, where that is known.
+    ret: Option<CType>,
     /// The records it needs defined before it.
     needs: BTreeSet<String>,
     /// The records its parameters are the first to name otherwise: a tag declared
@@ -42,6 +44,7 @@ impl Definition {
             group,
             header: None,
             library: None,
+            ret: None,
             needs: BTreeSet::new(),
             names: BTreeSet::new(),
         }
@@ -58,7 +61,7 @@ impl Definition {
     pub(in crate::render) fn project(declarations: &str) -> Self {
         Self::of(
             Group::Project,
-            super::super::prelude::project_definition(declarations),
+            format!("/* vlk project declarations */\n#include <stdint.h>\n{declarations}"),
         )
     }
 
@@ -115,6 +118,7 @@ impl Definition {
         let mut function = Self::of(Group::Other, text);
         if let Some(ret) = ret {
             function.uses(ret);
+            function.ret = Some(ret.clone());
         }
         function.library = Some((Declared::Function, name.to_owned(), false));
         function.taking(params)
@@ -227,7 +231,7 @@ fn record(name: &str) -> Option<&str> {
 }
 
 /// The definitions of a program, each once, in an order C takes.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(in crate::render) struct Definitions {
     /// By group and text, the order they are printed in where none needs another.
     known: BTreeMap<(Group, String), Definition>,
@@ -286,16 +290,65 @@ impl Definitions {
 
     /// Declares each function of `prototypes` that a caller declares as its definition
     /// does.
-    pub(in crate::render) fn declare_as(&mut self, prototypes: &FxHashMap<&str, &Definition>) {
+    pub(in crate::render) fn declare_as(
+        &mut self,
+        prototypes: &FxHashMap<&str, &super::Prototype>,
+    ) {
         let mut called = Vec::new();
         self.known.retain(|_, definition| {
             let own = definition
                 .declares(Declared::Function)
                 .and_then(|name| prototypes.get(name));
-            called.extend(own.copied().cloned());
+            called.extend(own.map(|own| own.definition.clone()));
             own.is_none()
         });
         self.extend(called);
+    }
+
+    /// One declaration of each function of no known definition that its callers declare
+    /// differently: the library's own, or the one that returns the most, of which each
+    /// caller takes the part it reads. A float is returned apart from the integers, so
+    /// declarations that disagree on that stay as they are.
+    pub(in crate::render) fn reconciled(
+        &self,
+        defined: &FxHashMap<&str, &super::Prototype>,
+    ) -> Vec<(String, super::Prototype)> {
+        let mut declared: BTreeMap<&str, Vec<(&Definition, &CType)>> = BTreeMap::new();
+        for definition in self.known.values() {
+            if let (Some(name), Some(ret)) =
+                (definition.declares(Declared::Function), &definition.ret)
+                && !defined.contains_key(name)
+            {
+                declared.entry(name).or_default().push((definition, ret));
+            }
+        }
+        declared
+            .into_iter()
+            .filter(|(_, declared)| declared.len() > 1)
+            .filter_map(|(name, declared)| {
+                let ranked: Option<Vec<_>> = declared
+                    .iter()
+                    .map(|(definition, ret)| {
+                        let bits = match ret {
+                            CType::Void => 0,
+                            CType::Pointer(_) => 64,
+                            ret => ret.integer()?.0,
+                        };
+                        let typed = matches!(definition.library, Some((_, _, true)));
+                        Some(((typed, bits), *definition, *ret))
+                    })
+                    .collect();
+                let (_, definition, ret) = ranked?.into_iter().max_by_key(|(rank, ..)| *rank)?;
+                Some((
+                    name.to_owned(),
+                    super::Prototype {
+                        definition: definition.clone(),
+                        params: Vec::new(),
+                        ret: ret.clone(),
+                    },
+                ))
+            })
+            .collect()
     }
 
     /// Notes `types` as those of a function's parameters.
@@ -497,6 +550,32 @@ mod tests {
         // <fcntl.h> defines it on Linux only; <sys/stat.h> does on either.
         let linux = printed([Definition::include("fcntl.h"), stat()], Platform::Linux);
         assert_eq!(linux, "#include <fcntl.h>\n#include <sys/stat.h>\n");
+    }
+
+    #[test]
+    fn a_function_declared_differently_by_its_callers_is_declared_once() {
+        let double = named("double");
+        let function = |text: &str, ret: &CType| Definition::function("f", text, Some(ret), []);
+        let unused = function("void f();", &CType::Void);
+        let half = function("uint32_t f();", &CType::U32);
+        let whole = function("uint64_t f();", &CType::U64);
+        let library = function("int (f)(void);", &CType::I32).typed();
+        let float = function("double f();", &double);
+        for (declared, chosen) in [
+            (vec![&unused, &half], Some("uint32_t f();")),
+            (vec![&unused, &half, &whole], Some("uint64_t f();")),
+            (vec![&whole, &library], Some("int (f)(void);")),
+            (vec![&whole, &float], None),
+            (vec![&whole], None),
+        ] {
+            let definitions: Definitions = declared.into_iter().cloned().collect();
+            let reconciled = definitions.reconciled(&FxHashMap::default());
+            let texts: Vec<_> = reconciled
+                .iter()
+                .map(|(_, prototype)| prototype.definition.text())
+                .collect();
+            assert_eq!(texts, chosen.as_slice());
+        }
     }
 
     #[test]

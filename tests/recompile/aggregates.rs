@@ -10,15 +10,14 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
         );
     }
     let (inputs, upper) = aggregate_inputs(&[4, 8], 1);
-    let candidates = aggregate_candidates(ir.clone(), inputs, upper);
-    assert_eq!(candidates.len(), 1);
-    let call = candidates[0]
+    let candidate = aggregate_candidate(ir.clone(), inputs, upper);
+    let call = candidate
         .marshalling
         .as_ref()
         .expect("the focused object path");
     assert!(call.signature.abi.as_ref().unwrap().arguments[0].aggregate);
-    assert_eq!(candidates[0].inputs.len(), 3);
-    assert!(candidates[0].code.contains("struct bytes value"));
+    assert_eq!(candidate.inputs.len(), 3);
+    assert!(candidate.code.contains("struct bytes value"));
 
     for ty in [
         CType::Named("struct missing".into()),
@@ -105,8 +104,8 @@ fn printed_aggregate_integer_objects_preserve_bounded_pieces() {
         for aggregate_return in [false, true] {
             let ir = integer_object_ir(size, aggregate_return);
             let (inputs, upper) = aggregate_inputs(&[size, 8], 12);
-            let batch = aggregate_candidates(ir, inputs, upper);
-            assert_aggregate_oracle(&batch, |input, slice| {
+            let candidate = aggregate_candidate(ir, inputs, upper);
+            assert_aggregate_oracle(&candidate, |input, slice| {
                 let words = size.div_ceil(8) as usize;
                 let tail = input[words];
                 if aggregate_return {
@@ -121,7 +120,7 @@ fn printed_aggregate_integer_objects_preserve_bounded_pieces() {
                         })
                 }
             });
-            candidates.extend(batch);
+            candidates.push(candidate);
         }
     }
     check_candidates(
@@ -151,9 +150,9 @@ fn printed_aggregate_capture_tracks_narrow_register_writes() {
             )),
         ];
         let (inputs, upper) = aggregate_inputs(&[8, 8], 12);
-        let batch = aggregate_candidates(ir, inputs, upper);
-        assert_aggregate_oracle(&batch, |input, _| input[0] ^ (written & 0xffff_ffff));
-        candidates.extend(batch);
+        let candidate = aggregate_candidate(ir, inputs, upper);
+        assert_aggregate_oracle(&candidate, |input, _| input[0] ^ (written & 0xffff_ffff));
+        candidates.push(candidate);
     }
     let mut ir = integer_object_ir(4, false);
     ir.name = Some("aggregate_capture_wide_write".into());
@@ -171,9 +170,9 @@ fn printed_aggregate_capture_tracks_narrow_register_writes() {
         )),
     ];
     let (inputs, upper) = aggregate_inputs(&[4, 8], 12);
-    let batch = aggregate_candidates(ir, inputs, upper);
-    assert_aggregate_oracle(&batch, |input, _| (input[0] & 0xffff_ffff) ^ written);
-    candidates.extend(batch);
+    let candidate = aggregate_candidate(ir, inputs, upper);
+    assert_aggregate_oracle(&candidate, |input, _| (input[0] & 0xffff_ffff) ^ written);
+    candidates.push(candidate);
     check_candidates("aggregate-narrow-write", candidates, Mode::Registers, &[]);
 }
 
@@ -229,8 +228,8 @@ fn printed_scalar_stack_parameter_views_preserve_loaded_values() {
             let mask = byte_mask(width) << (8 * offset);
             input[8] = (input[8] & !mask) | ((raw << (8 * offset)) & mask);
         }
-        let batch = aggregate_candidates(ir, inputs, upper);
-        assert_aggregate_oracle(&batch, |input, _| {
+        let candidate = aggregate_candidate(ir, inputs, upper);
+        assert_aggregate_oracle(&candidate, |input, _| {
             let raw = (input[8] >> (8 * offset)) & byte_mask(width);
             match kind {
                 "i32" => (raw as i32) as i64 as u64,
@@ -239,7 +238,7 @@ fn printed_scalar_stack_parameter_views_preserve_loaded_values() {
                 _ => raw,
             }
         });
-        candidates.extend(batch);
+        candidates.push(candidate);
     }
     assert_eq!(candidates.len(), 6);
     check_candidates(
@@ -272,47 +271,45 @@ fn printed_scalar_stack_parameter_stores_preserve_surrounding_bytes() {
             input[8] =
                 0xfedc_ba98_7654_3210 ^ (trial as u64 / 3).wrapping_mul(0x0101_0101_0101_0101);
         }
-        let batch = aggregate_candidates(ir, inputs, upper);
+        let candidate = aggregate_candidate(ir, inputs, upper);
         let fixture = Fixture {
             name: "scalar stack store oracle".into(),
             convention: Default::default(),
             entry_registers: Vec::new(),
             initial_memory: Vec::new(),
-            functions: batch.len(),
+            functions: 1,
             excluded: BTreeMap::new(),
             candidates: Vec::new(),
         };
-        for candidate in &batch {
-            for (trial, input) in candidate.inputs.iter().enumerate() {
-                let before = input[8].to_le_bytes();
-                let mut after = before;
-                after[1..1 + usize::from(width)].copy_from_slice(&before[..usize::from(width)]);
-                let changed = u64::from_le_bytes(after);
-                let memory = [input[7], changed, input[9]]
-                    .into_iter()
-                    .enumerate()
-                    .flat_map(|(part, word)| {
-                        word.to_le_bytes()
-                            .into_iter()
-                            .enumerate()
-                            .map(move |(byte, value)| {
-                                (REGION + 0x1800 + part as u64 * 8 + byte as u64, value)
-                            })
-                    })
-                    .collect();
-                let outcome =
-                    interpret(&fixture, candidate, trial as u64, input, Mode::Registers).unwrap();
-                assert_eq!(
-                    outcome,
-                    Outcome::Return {
-                        value: changed,
-                        calls: Vec::new(),
-                        memory
-                    }
-                );
-            }
+        for (trial, input) in candidate.inputs.iter().enumerate() {
+            let before = input[8].to_le_bytes();
+            let mut after = before;
+            after[1..1 + usize::from(width)].copy_from_slice(&before[..usize::from(width)]);
+            let changed = u64::from_le_bytes(after);
+            let memory = [input[7], changed, input[9]]
+                .into_iter()
+                .enumerate()
+                .flat_map(|(part, word)| {
+                    word.to_le_bytes()
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(byte, value)| {
+                            (REGION + 0x1800 + part as u64 * 8 + byte as u64, value)
+                        })
+                })
+                .collect();
+            let outcome =
+                interpret(&fixture, &candidate, trial as u64, input, Mode::Registers).unwrap();
+            assert_eq!(
+                outcome,
+                Outcome::Return {
+                    value: changed,
+                    calls: Vec::new(),
+                    memory
+                }
+            );
         }
-        candidates.extend(batch);
+        candidates.push(candidate);
     }
     assert_eq!(candidates.len(), 3);
     check_candidates(
@@ -467,8 +464,8 @@ fn printed_aggregate_unaligned_object_accesses_preserve_bits() {
                         | ((raw >> (byte * 8)) & 0xff) << shift;
                 }
             }
-            let batch = aggregate_candidates(ir, inputs, upper);
-            assert_aggregate_oracle(&batch, |input, _| {
+            let candidate = aggregate_candidate(ir, inputs, upper);
+            assert_aggregate_oracle(&candidate, |input, _| {
                 let bytes: Vec<_> = input[..3]
                     .iter()
                     .flat_map(|word| word.to_le_bytes())
@@ -485,7 +482,7 @@ fn printed_aggregate_unaligned_object_accesses_preserve_bits() {
                     _ => raw,
                 }
             });
-            candidates.extend(batch);
+            candidates.push(candidate);
         }
     }
     check_candidates(
@@ -600,24 +597,15 @@ fn printed_aggregate_arguments_preserve_scalar_128_bit_results() {
             input[1] = boundaries[(row + 3) % boundaries.len()];
             input[2] = boundaries[(row + 1) % boundaries.len()];
         }
-        let batch = aggregate_candidates(ir, inputs, upper);
-        assert_eq!(batch.len(), 2);
-        assert_aggregate_oracle(&batch, |input, slice| {
+        let candidate = aggregate_candidate(ir, inputs, upper);
+        assert_aggregate_oracle(&candidate, |input, slice| {
             if slice.offset == 0 {
                 input[0].wrapping_add(input[2])
             } else {
                 input[1] ^ input[2]
             }
         });
-        let high = batch
-            .iter()
-            .find(|candidate| candidate.marshalling.as_ref().unwrap().result.offset == 8)
-            .unwrap();
-        assert_ne!(
-            high.inputs[0][1] ^ high.inputs[0][2],
-            high.inputs[3][1] ^ high.inputs[3][2]
-        );
-        candidates.extend(batch);
+        candidates.push(candidate);
     }
     check_candidates(
         "aggregate-scalar-wide-results",
@@ -683,8 +671,8 @@ fn printed_aggregate_parameter_names_preserve_execution() {
             _ => {}
         }
         let (inputs, upper) = aggregate_inputs(&[8, 8], 12);
-        let batch = aggregate_candidates(ir, inputs, upper);
-        assert_aggregate_oracle(&batch, |input, _| {
+        let candidate = aggregate_candidate(ir, inputs, upper);
+        assert_aggregate_oracle(&candidate, |input, _| {
             let first = match case {
                 "stack" => input[0].wrapping_add(1),
                 "typedef" => input[0].wrapping_add(1) & 0xffff_ffff,
@@ -694,24 +682,24 @@ fn printed_aggregate_parameter_names_preserve_execution() {
         });
         if case == "free" {
             assert!(
-                batch[0].code.contains("struct bytes bytes"),
+                candidate.code.contains("struct bytes bytes"),
                 "{}",
-                batch[0].code
+                candidate.code
             );
         } else if case == "stack" {
             assert!(
-                batch[0].code.contains("uint64_t local_0"),
+                candidate.code.contains("uint64_t local_0"),
                 "{}",
-                batch[0].code
+                candidate.code
             );
         } else if matches!(case, "true" | "nullptr" | "constexpr") {
             assert!(
-                batch[0].code.contains(&format!("struct bytes {case}_2")),
+                candidate.code.contains(&format!("struct bytes {case}_2")),
                 "{}",
-                batch[0].code
+                candidate.code
             );
         }
-        candidates.extend(batch);
+        candidates.push(candidate);
     }
     check_candidates(
         "aggregate-parameter-names",
@@ -803,7 +791,7 @@ fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
         let mut variant = ir.clone();
         variant.name = Some(format!("aggregate_private_copy_{name}"));
         variant.declared_signature.as_mut().unwrap().params[0].0 = name.into();
-        candidates.extend(aggregate_candidates(variant, inputs.clone(), upper.clone()));
+        candidates.push(aggregate_candidate(variant, inputs.clone(), upper.clone()));
     }
     let fixture = Fixture {
         name: "aggregate private copy oracle".into(),
@@ -902,8 +890,8 @@ fn printed_aggregate_struct_fixtures_match_independent_oracles() {
                     assert!(!code.contains("(uint8_t *)"), "{code}");
                 }
                 ir.name = Some(name.into());
-                let mut batch = aggregate_candidates(ir, inputs, upper);
-                assert_aggregate_oracle(&batch, |input, _| match name {
+                let mut candidate = aggregate_candidate(ir, inputs, upper);
+                assert_aggregate_oracle(&candidate, |input, _| match name {
                     "flags_level" => {
                         let byte = input[0] as u8;
                         u64::from(if byte & 1 != 0 {
@@ -923,10 +911,8 @@ fn printed_aggregate_struct_fixtures_match_independent_oracles() {
                         .fold(0u64, |sum, value| sum.wrapping_add(*value)),
                     _ => unreachable!(),
                 });
-                for candidate in &mut batch {
-                    candidate.label = format!("{isa} {optimization} {}", candidate.label);
-                }
-                candidates.extend(batch);
+                candidate.label = format!("{isa} {optimization} {}", candidate.label);
+                candidates.push(candidate);
             }
         }
     }
@@ -1120,51 +1106,40 @@ fn printed_aggregate_abi_fixtures_observe_every_result_piece() {
                     }
                 }
                 ir.name = Some(name.into());
-                let mut batch = aggregate_candidates(ir, inputs, upper);
+                let mut candidate = aggregate_candidate(ir, inputs, upper);
                 if matches!(name, "abi_hfa1_adjust" | "abi_hfa2_adjust") {
-                    for candidate in &batch {
-                        assert!(candidate.code.contains("result.a ="), "{}", candidate.code);
-                        assert!(
-                            !candidate
-                                .code
-                                .contains("__builtin_memcpy((unsigned char *)&result"),
-                            "{}",
-                            candidate.code
-                        );
-                    }
+                    assert!(candidate.code.contains("result.a ="), "{}", candidate.code);
+                    assert!(
+                        !candidate
+                            .code
+                            .contains("__builtin_memcpy((unsigned char *)&result"),
+                        "{}",
+                        candidate.code
+                    );
                 }
-                assert_aggregate_oracle(&batch, |input, slice| {
+                assert_aggregate_oracle(&candidate, |input, slice| {
                     abi_fixture_oracle(name, input, slice)
                 });
                 if name.starts_with("abi_hfa") {
-                    let last_offset = sizes[0] - 8;
-                    let last = batch
-                        .iter()
-                        .find(|candidate| {
-                            candidate.marshalling.as_ref().unwrap().result.offset == last_offset
-                        })
-                        .expect("the last HFA result is observed");
-                    let slice = last.marshalling.as_ref().unwrap().result;
+                    let results = &candidate.marshalling.as_ref().unwrap().results;
+                    let slice = *results.last().expect("the last member of the result");
                     assert_ne!(
-                        abi_fixture_oracle(name, &last.inputs[0], slice),
-                        abi_fixture_oracle(name, &last.inputs[3], slice)
+                        abi_fixture_oracle(name, &candidate.inputs[0], slice),
+                        abi_fixture_oracle(name, &candidate.inputs[3], slice)
                     );
                 }
-                for candidate in &mut batch {
-                    candidate.label = format!("{isa} {optimization} {}", candidate.label);
-                }
+                candidate.label = format!("{isa} {optimization} {}", candidate.label);
                 if name.ends_with("_aligned") {
                     aligned += 1;
                 } else {
                     ordinary += 1;
                 }
-                candidates.extend(batch);
+                candidates.push(candidate);
             }
         }
     }
     assert_eq!(ordinary, 34);
     assert_eq!(aligned, 8);
-    assert_eq!(candidates.len(), 82);
     check_candidates("aggregate-abi-fixtures", candidates, Mode::Registers, &[]);
 }
 
@@ -1499,189 +1474,51 @@ pub(super) fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr
 }
 
 #[test]
-fn aggregate_result_projection_observes_each_piece() {
-    let values = vec![
-        Expr::bin(BinOp::Xor, Expr::reg(u16::MAX, 64), Expr::number(0x1234)),
-        Expr::bin(BinOp::Add, Expr::reg(u16::MAX - 1, 64), Expr::number(1)),
-    ];
-    let ir = synthetic_ir(
-        "aggregate_projection",
-        Vec::new(),
-        CType::Named("struct result".to_owned()),
-        vec![
-            Stmt::store(Expr::number(REGION + 0x100), Expr::number(0x5a), 1),
-            Stmt::ret(Expr::Apply {
-                op: Operation::Results,
-                args: values.clone(),
-            }),
-        ],
-    );
-    for selected in 0..2 {
-        let projected = project_result(&ir, 2, selected, 8).expect("a complete result");
-        assert_eq!(projected.ret_type, CType::U64);
-        assert_eq!(projected.blocks[0].stmts.len(), 4);
-        let mut temporaries = BTreeSet::new();
-        for (index, expected) in values.iter().enumerate() {
-            let StmtKind::Assign { dest, value, .. } = &projected.blocks[0].stmts[index + 1].kind
-            else {
-                panic!("each result must be evaluated in order")
-            };
-            assert_eq!(value, expected);
-            assert_eq!(dest.width, 64);
-            assert!(![u16::MAX, u16::MAX - 1].contains(&dest.index));
-            assert!(temporaries.insert(dest.index));
-        }
-        let StmtKind::Assign { dest, .. } = &projected.blocks[0].stmts[selected + 1].kind else {
-            unreachable!()
-        };
-        let StmtKind::Ret { value, .. } = &projected.blocks[0].stmts[3].kind else {
-            panic!("the projection must return its saved result")
-        };
-        assert_eq!(value, &Expr::reg(dest.index, 64));
-        for second in [0xfedc_ba98_7654_3210, 0x8000_0000_0000_0000] {
-            let registers = [(u16::MAX, 0x1122_3344_5566_7788), (u16::MAX - 1, second)];
-            let run = |source| {
-                eval::run(
-                    source,
-                    &eval::Setup {
-                        seed: 1,
-                        registers: &registers,
-                        step_limit: trials::STEP_LIMIT,
-                        ..Default::default()
-                    },
-                )
-            };
-            let Outcome::Return {
-                value: original,
-                memory: original_memory,
-                calls: original_calls,
-            } = run(&ir)
-            else {
-                panic!("the source must return")
-            };
-            let Outcome::Return {
-                value,
-                memory,
-                calls,
-            } = run(&projected)
-            else {
-                panic!("the projection must return")
-            };
-            assert_eq!(original, 0x1122_3344_5566_65bc);
-            assert_eq!(
-                value,
-                [0x1122_3344_5566_65bc, second.wrapping_add(1)][selected]
-            );
-            assert_eq!(memory, original_memory);
-            assert_eq!(memory.get(&(REGION + 0x100)), Some(&0x5a));
-            assert_eq!(calls, original_calls);
-        }
-    }
-    assert_eq!(ir.blocks[0].stmts.len(), 2);
-}
-
-#[test]
-fn aggregate_result_projection_keeps_unknown_loads_and_faults() {
-    let load = |addr| Expr::load(addr, 8);
-    let source = |second| {
-        synthetic_ir(
-            "aggregate_projection_load",
-            Vec::new(),
-            CType::U64,
-            vec![Stmt::ret(Expr::Apply {
-                op: Operation::Results,
-                args: vec![Expr::number(7), second],
-            })],
-        )
+fn a_wrong_part_of_a_returned_object_is_reported() {
+    let scratch = scratch_dir("wrong-result-part");
+    let fixture = Fixture {
+        name: "wrong-result-part".into(),
+        convention: Default::default(),
+        entry_registers: Vec::new(),
+        initial_memory: Vec::new(),
+        functions: 1,
+        excluded: BTreeMap::new(),
+        candidates: Vec::new(),
     };
-    let run = |ir: &FunctionIr, seed| {
-        eval::run(
-            ir,
-            &eval::Setup {
-                seed,
-                step_limit: trials::STEP_LIMIT,
-                ..Default::default()
-            },
-        )
+    let candidate = |ir| {
+        let (inputs, upper) = aggregate_inputs(&[16, 8], 1);
+        aggregate_candidate(ir, inputs, upper)
     };
-    let address = REGION + 0x780;
-    let unknown = source(load(Expr::number(address)));
-    let mut observed = Vec::new();
-    for selected in 0..2 {
-        let projected = project_result(&unknown, 2, selected, 8).unwrap();
-        let StmtKind::Assign { value, .. } = &projected.blocks[0].stmts[1].kind else {
-            panic!("the later load must still be evaluated")
-        };
-        assert_eq!(value, &load(Expr::number(address)));
-        for seed in [11, 12] {
-            let Outcome::Return { value, .. } = run(&projected, seed) else {
-                panic!("a hashed load still returns")
-            };
-            let expected = if selected == 0 {
-                7
-            } else {
-                (0..8).fold(0, |value, byte| {
-                    value | (eval::hash(seed, address + byte) & 0xff) << (8 * byte)
-                })
-            };
-            assert_eq!(value, expected);
-            if selected == 1 {
-                observed.push(value);
-            }
-        }
+    let check = |candidate: &Candidate| {
+        let result = check_batch(&fixture, &[candidate], &scratch, Mode::Registers, &[]);
+        assert_eq!((result.compared, result.failed), (1, 0));
+        result.differing
+    };
+    let right = candidate(integer_object_ir(16, true));
+    assert_eq!(check(&right), 0);
+    for part in 0..2 {
+        let mut ir = integer_object_ir(16, true);
+        let parts = ir
+            .blocks
+            .iter_mut()
+            .flat_map(|block| &mut block.stmts)
+            .find_map(|stmt| match &mut stmt.kind {
+                StmtKind::Ret {
+                    value:
+                        Expr::Apply {
+                            op: Operation::Results,
+                            args,
+                        },
+                    ..
+                } => Some(args),
+                _ => None,
+            })
+            .expect("a result in two parts");
+        parts[part] = Expr::bin(BinOp::Xor, parts[part].clone(), Expr::number(1));
+        let mut wrong = candidate(ir);
+        wrong.code.clone_from(&right.code);
+        assert_eq!(check(&wrong), 1, "part {part}");
     }
-    assert_ne!(observed[0], observed[1]);
-
-    let fault = source(load(Expr::bin(
-        BinOp::DivU,
-        Expr::number(1),
-        Expr::number(0),
-    )));
-    assert_eq!(run(&fault, 1), Outcome::Unknown("division by zero"));
-    for selected in 0..2 {
-        let projected = project_result(&fault, 2, selected, 8).unwrap();
-        assert_eq!(run(&projected, 1), Outcome::Unknown("division by zero"));
-    }
-}
-
-#[test]
-fn aggregate_result_projection_validates_returns_and_tail_width() {
-    let mut ir = synthetic_ir(
-        "aggregate_projection_tail",
-        Vec::new(),
-        CType::U64,
-        vec![Stmt::ret(Expr::number(0xfedc_ba98_7654_3210))],
-    );
-    for bytes in [1, 2, 3, 4, 5, 6, 7, 8] {
-        let projected = project_result(&ir, 1, 0, bytes).unwrap();
-        let outcome = eval::run(
-            &projected,
-            &eval::Setup {
-                seed: 0,
-                step_limit: trials::STEP_LIMIT,
-                ..Default::default()
-            },
-        );
-        let Outcome::Return { value, .. } = outcome else {
-            panic!("{outcome:?}")
-        };
-        let mask = u64::MAX >> (64 - u32::from(bytes) * 8);
-        assert_eq!(value, 0xfedc_ba98_7654_3210 & mask);
-    }
-    for (count, selected, bytes) in [(0, 0, 8), (1, 1, 8), (1, 0, 0), (1, 0, 9)] {
-        assert!(project_result(&ir, count, selected, bytes).is_err());
-    }
-    assert!(project_result(&ir, 2, 0, 8).is_err());
-    ir.blocks.push(Block {
-        start: 4,
-        stmts: vec![Stmt::ret(Expr::Apply {
-            op: Operation::Results,
-            args: vec![Expr::number(1), Expr::number(2)],
-        })],
-    });
-    assert!(project_result(&ir, 1, 0, 8).is_err());
-    ir.blocks.clear();
-    assert!(project_result(&ir, 1, 0, 8).is_err());
 }
 
 fn point(ir: &mut FunctionIr) -> &mut Definition {
@@ -1858,6 +1695,11 @@ fn aggregate_field_names_preserve_c_type_names() {
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains("uint32_t uint64_t_2 = uint64.t;"), "{code}");
     let (inputs, upper) = aggregate_inputs(&[8, 8], 12);
-    let candidates = aggregate_candidates(ir, inputs, upper);
-    check_candidates("aggregate-field-names", candidates, Mode::Registers, &[]);
+    let candidate = aggregate_candidate(ir, inputs, upper);
+    check_candidates(
+        "aggregate-field-names",
+        vec![candidate],
+        Mode::Registers,
+        &[],
+    );
 }

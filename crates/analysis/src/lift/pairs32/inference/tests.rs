@@ -104,6 +104,7 @@ fn evidence() -> Evidence {
         products: FxHashSet::default(),
         bitwise: FxHashMap::default(),
         floats: None,
+        stack_floats: std::collections::BTreeMap::new(),
     }
 }
 
@@ -486,4 +487,31 @@ fn the_halves_of_one_value_on_each_path_are_those_of_the_value_they_meet_as() {
     let met = evidence.meet(3, &crossed, &halves(2));
     assert_eq!(met.registers[&0].low_of, None);
     assert_eq!(evidence.meet(3, &met, &met), met);
+}
+
+#[test]
+fn an_i386_function_without_debug_information_takes_its_floats_on_the_stack() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/i386/float.O2.nodebug.elf");
+    let program = Program::new(crate::lift::load(&path).unwrap());
+    for (name, expected) in [
+        ("compare_doubles", &["double", "double"][..]),
+        ("truncate_to_int", &["double"]),
+        ("lerp", &["float", "float", "float"]),
+        ("widen", &["float"]),
+    ] {
+        let mut functions = program.image().functions.values();
+        let function = functions
+            .find(|function| function.name.as_deref() == Some(name))
+            .expect(name);
+        let expected: Vec<CType> = expected
+            .iter()
+            .map(|name| CType::Named((*name).to_owned()))
+            .collect();
+        assert_eq!(
+            parameters(&program, function.addr),
+            Some(expected),
+            "{name}"
+        );
+    }
 }

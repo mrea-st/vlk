@@ -813,12 +813,9 @@ fn arithmetic(
             };
             return match index {
                 Expr::Const(0, _) => base,
-                Expr::Bin {
-                    op: BinOp::Sub,
-                    lhs,
-                    rhs,
-                    ..
-                } if matches!(lhs.as_ref(), Expr::Const(0, _)) => moved("-", &rhs),
+                Expr::Const(value, _) if (value as i64) < 0 => {
+                    moved("-", &Expr::number(value.wrapping_neg()))
+                }
                 index => moved("+", &index),
             };
         }
@@ -1094,15 +1091,15 @@ fn register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
         .map(|(_, call)| call.clone());
     let text = ctx.register(index, width);
     let read = u32::from(width);
-    if let Some(precision) = ctx.floats.get(&index) {
-        let bits = float_bits(text, *precision);
+    if let Some(precision) = ctx.known(index).float {
+        let bits = float_bits(text, precision);
         return if read < u32::from(precision.bits()) {
             bits.cast(read, false, ALL)
         } else {
             bits
         };
     }
-    if let Some(CType::Pointer(target)) = ctx.pointer_types.get(&index) {
+    if let Some(CType::Pointer(target)) = ctx.known(index).pointer.as_ref() {
         let pointer =
             call.unwrap_or_else(|| Printed::pointer(text, 13, Some(target.as_ref().clone())));
         // A pointer holds no more bits than the target's addresses have; the
@@ -1118,7 +1115,7 @@ fn register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
             pointer
         };
     }
-    let Some(declared) = ctx.declared.get(&index) else {
+    let Some(declared) = ctx.known(index).declared else {
         let ty = if read <= 32 { Int::U32 } else { Int::U64 };
         return call.unwrap_or_else(|| Printed::new(text, ty, ALL, 13));
     };
@@ -1388,8 +1385,8 @@ fn value_range(expr: &Expr, ctx: &Ctx<'_>) -> Option<vlk_analysis::ssa::ranges::
     vlk_analysis::ssa::ranges::expression(expr, &|index, width| {
         let known = ctx.value_bits.get(&index).copied().unwrap_or(64);
         let parameter = ctx
+            .known(index)
             .declared
-            .get(&index)
             .filter(|declared| declared.param && declared.integer && !declared.signed)
             .map_or(64, |declared| declared.bits);
         Some(vlk_analysis::ssa::ranges::Fact::width(

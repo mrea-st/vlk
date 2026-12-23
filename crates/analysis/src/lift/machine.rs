@@ -6,6 +6,8 @@ use vlk_ir::ir::{
     Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, Ordering, RegRef, Stmt, StmtKind,
 };
 
+use vlk_program::program::Program;
+
 use super::{carry, constants, flags};
 
 pub(super) struct Decoded<I> {
@@ -55,6 +57,16 @@ pub(super) trait Machine {
         _extra_targets: &FxHashSet<u64>,
         _returns: &dyn Fn(u64) -> bool,
     ) {
+    }
+    /// Makes branches of the indirect jumps whose targets, among the instructions
+    /// `decoded`, the blocks themselves show, and gives those targets.
+    fn resolve_jumps(
+        &self,
+        _: &Program,
+        _: &mut [Block],
+        _decoded: &[Decoded<Self::Instruction>],
+    ) -> Vec<u64> {
+        Vec::new()
     }
     /// Looks at all of the function's blocks once they are lifted for analysis.
     fn finish(&self, _: &mut Vec<Block>) {}
@@ -270,6 +282,13 @@ impl Emitter {
     /// Has the blocks before this one pass the flags `read`.
     pub(super) fn want(&self, read: u16) {
         self.flags.wanted.set(self.flags.wanted.get() | read);
+    }
+
+    /// Writes a register, keeping what the pending flags still read of it.
+    pub(super) fn assign(&mut self, index: u16, value: Expr) {
+        self.preserve(Write::Register(index, Some(&value)));
+        self.stmts
+            .push(Stmt::assign(RegRef { index, width: 64 }, value));
     }
 
     pub(super) fn hold(&mut self, value: Expr) -> Expr {

@@ -1,7 +1,7 @@
 //! Values in the x87 80-bit format, each two expressions in the IR, as the
 //! `long double` expressions they are in C.
 
-use super::operation::{float_operand, whole_load, widened};
+use super::operation::{float, float_operand, whole_load, widened};
 use super::{Ctx, integral, print};
 use crate::render::int::{ALL, Int, Printed};
 use crate::render::locals::part_of;
@@ -181,7 +181,13 @@ fn narrowed(pair: &[Expr]) -> Option<(Precision, Cow<'_, Expr>)> {
         .into_iter()
         .find_map(|precision| {
             let bits = apply(Operation::RoundExtended(precision), &[*significand, *top]);
-            (apply(Operation::ExtendSignificand(precision), &[bits]) == *significand
+            (apply(
+                Operation::ExtendSignificand {
+                    from: precision,
+                    quiet: true,
+                },
+                &[bits],
+            ) == *significand
                 && apply(Operation::ExtendTop(precision), &[bits]) == *top)
                 .then_some((precision, Cow::Owned(Expr::number(bits))))
         })
@@ -335,6 +341,10 @@ fn single(to: Precision, args: &[Expr]) -> Option<(ExtendedArithmetic, Vec<Cow<'
 pub(super) fn rounded(to: Precision, args: &[Expr], ctx: &Ctx<'_>) -> Option<Printed> {
     let cast = |operand: String| Some(Printed::float(format!("({}){operand}", to.name()), to, 12));
     if let Some((from, value)) = widened(args) {
+        // C does not say whether a copy of a signalling NaN is quiet.
+        if from == to {
+            return Some(float(value, to, ctx));
+        }
         return cast(float_operand(value, from, ctx, 12, false));
     }
     if let Some((op, values)) = single(to, args) {

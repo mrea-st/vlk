@@ -78,7 +78,7 @@ fn floats(precision: Precision) -> impl Iterator<Item = u64> {
 
 fn check_widening(bits: u64, precision: Precision) {
     let (sign, exponent_bits, fraction_bits, _) = layout(precision);
-    let (significand, top) = widen(bits, precision);
+    let (significand, top) = widen(bits, precision, true);
     assert_eq!(top >> 15, bits >> sign, "{bits:#x}");
     let field = (bits >> fraction_bits) & ((1 << exponent_bits) - 1);
     let fraction = bits & ((1 << fraction_bits) - 1);
@@ -91,7 +91,11 @@ fn check_widening(bits: u64, precision: Precision) {
             3 << 62 | payload
         };
         assert_eq!(significand, expected, "{bits:#x}");
+        let kept = widen(bits, precision, false);
+        assert_eq!(kept, (1 << 63 | payload, top), "{bits:#x}");
+        assert_eq!(round(kept.0, kept.1, precision), quiet(bits, precision));
     } else {
+        assert_eq!(widen(bits, precision, false), (significand, top));
         // The integer bit is clear in a zero alone: every other value is normal.
         assert_eq!(significand >> 63 == 0, field == 0 && fraction == 0);
         assert_eq!(significand == 0, top & 0x7fff == 0);
@@ -145,7 +149,7 @@ fn widened_values_have_their_published_encodings() {
         (0x0000_0001, Single, (0x8000 << 48, 0x3f6a)),
         (0x7f80_0001, Single, (0xc000_0100_0000_0000, 0x7fff)),
     ] {
-        assert_eq!(widen(bits, precision), expected, "{bits:#x}");
+        assert_eq!(widen(bits, precision, true), expected, "{bits:#x}");
     }
 }
 

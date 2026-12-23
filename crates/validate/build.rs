@@ -5,18 +5,15 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// This crate, the crates the check reads the IR through, and the analysis
-/// files whose code the check runs to build its assumptions; the passes,
-/// which only produce what is checked, are not among them.
-const SOURCES: [&str; 9] = [
+/// This crate and the crates the check reads the IR through; the passes, which only
+/// produce what is checked, are not among them.
+const SOURCES: [&str; 7] = [
     "src",
     "../smt/src",
     "../ir/src",
     "../arch/src",
     "../types/src",
     "../base/src",
-    "../analysis/src/ssa/mod.rs",
-    "../analysis/src/ssa/split.rs",
     "../../Cargo.lock",
 ];
 

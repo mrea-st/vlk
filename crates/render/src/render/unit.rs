@@ -4,32 +4,81 @@ use rustc_hash::FxHashMap;
 use vlk_prototypes::prototypes::headers::Platform;
 use vlk_types::types::CType;
 
+use super::calls::Parts;
 use super::globals::{Shared, Uses};
-use super::{InlineFunction, Rendered, SegmentBaseRead};
+use super::{EntryRead, InlineFunction, Rendered, SegmentBaseRead};
 
 mod definition;
+mod printed;
 
 pub(super) use definition::{Definition, Definitions};
+pub use printed::Printed;
+
+const START: &str = "/* vlk prelude */\n";
+const END: &str = "/* end vlk prelude */\n";
 
 /// A printed function with what its code needs declared. The data it names is declared
 /// only once every function of the program is known.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Unit {
     pub(super) platform: Platform,
     pub(super) definitions: Definitions,
     pub(super) globals: Uses,
-    /// Its name and what declares it to the functions that call it.
-    pub(super) prototype: Option<(String, Definition)>,
+    /// Its name and how it is declared to the functions that call it.
+    pub(super) prototype: Option<(String, Prototype)>,
+    pub(super) open: Parts,
     pub(super) before: String,
     pub(super) code: String,
     pub(super) after: String,
     /// The instruction each line of the body is read from, where they are printed.
     pub(super) origins: Option<Vec<Option<u64>>>,
+    pub entry_reads: Vec<EntryRead>,
     pub segment_bases: Vec<SegmentBaseRead>,
     /// Memory and string effects replaced by standard function calls.
     pub inline_functions: Vec<InlineFunction>,
     /// The calls, by address, whose comments are in `code`.
     pub(super) commented: Vec<u64>,
+}
+
+/// The declaration of a function as its definition has it.
+#[derive(Clone, Debug)]
+pub(super) struct Prototype {
+    definition: Definition,
+    pub(super) params: Vec<CType>,
+    pub(super) ret: CType,
+}
+
+impl Prototype {
+    pub(super) fn new<'a>(
+        signature: &str,
+        ret: &CType,
+        params: impl IntoIterator<Item = &'a CType>,
+    ) -> Self {
+        let params: Vec<CType> = params.into_iter().cloned().collect();
+        Self {
+            definition: Definition::helper(format!("{signature};"))
+                .holding([ret])
+                .taking(&params),
+            params,
+            ret: ret.clone(),
+        }
+    }
+}
+
+/// What the printed function `code` is without what it needs declared.
+#[cfg(test)]
+pub(crate) fn body(code: &str) -> &str {
+    code.split_once(END).map_or(code, |(_, body)| body)
+}
+
+impl serde::Serialize for Unit {
+    /// As the code it is printed as.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.code())
+    }
 }
 
 impl Unit {
@@ -42,10 +91,12 @@ impl Unit {
             definitions,
             globals: Uses::default(),
             prototype: None,
+            open: Parts::default(),
             before: String::new(),
             code,
             after: String::new(),
             origins: None,
+            entry_reads: Vec::new(),
             segment_bases: Vec::new(),
             inline_functions: Vec::new(),
             commented: Vec::new(),
@@ -61,10 +112,7 @@ impl Unit {
         params: impl IntoIterator<Item = &'a CType>,
     ) {
         let signature = heading.trim_end().trim_end_matches(" {");
-        let prototype = Definition::helper(format!("{signature};"))
-            .holding([ret])
-            .taking(params);
-        self.prototype = Some((name, prototype));
+        self.prototype = Some((name, Prototype::new(signature, ret, params)));
     }
 
     /// Puts `comments` before the function.
@@ -93,42 +141,76 @@ impl Unit {
     pub fn rendered(self) -> Rendered {
         Rendered {
             code: self.code(),
+            globals: Shared::of([(&self.globals, self.code.as_str())].into_iter()).globals,
+            entry_reads: self.entry_reads,
             segment_bases: self.segment_bases,
             inline_functions: self.inline_functions,
         }
     }
 }
 
+/// Functions that make up a program.
+pub struct Joined {
+    /// What they need declared, each thing once.
+    pub declarations: String,
+    /// The code of each.
+    pub functions: Vec<String>,
+}
+
 /// The program `units` make up, each thing they need declared once before them.
 #[must_use]
 pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
+    let program = joined(units);
+    let mut text = program.declarations;
+    text.extend(program.functions);
+    text
+}
+
+/// The parts of the program `units` make up.
+#[must_use]
+pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     let units: Vec<&Unit> = units.into_iter().collect();
-    let Some(first) = units.first() else {
-        return String::new();
-    };
     let globals = Shared::of(units.iter().map(|unit| (&unit.globals, unit.code.as_str())));
+    let mut prototypes: FxHashMap<&str, &Prototype> = units
+        .iter()
+        .filter_map(|unit| unit.prototype.as_ref())
+        .map(|(name, prototype)| (name.as_str(), prototype))
+        .collect();
     let mut definitions = Definitions::default();
-    let mut prototypes = FxHashMap::default();
-    let mut code = String::with_capacity(units.iter().map(|unit| unit.code.len()).sum());
     for unit in &units {
-        code.push_str(&unit.before);
-        let written = globals.written(&unit.globals, &unit.code);
-        match &unit.origins {
-            Some(origins) => code.push_str(&super::lines::with_addresses(&written, origins)),
-            None => code.push_str(&written),
-        }
-        code.push_str(&unit.after);
         definitions.join(&unit.definitions);
-        if let Some((name, prototype)) = &unit.prototype {
-            prototypes.insert(name.as_str(), prototype);
-        }
     }
+    let reconciled = definitions.reconciled(&prototypes);
+    prototypes.extend(
+        reconciled
+            .iter()
+            .map(|(name, prototype)| (name.as_str(), prototype)),
+    );
+    let functions = units
+        .iter()
+        .map(|unit| {
+            let written = unit
+                .open
+                .closed(globals.written(&unit.globals, &unit.code), &prototypes);
+            let written = match &unit.origins {
+                Some(origins) => super::lines::with_addresses(&written, origins),
+                None => written,
+            };
+            format!("{}{written}{}", unit.before, unit.after)
+        })
+        .collect();
     definitions.extend(globals.into_declarations());
     definitions.declare_as(&prototypes);
-    let support = super::prelude::section(&format!(
-        "{}{}",
-        super::prelude::platform_mark(first.platform),
-        definitions.print(first.platform)
-    ));
-    super::prelude::conform(&support, &code)
+    let platform = units
+        .first()
+        .map_or_else(Platform::default, |unit| unit.platform);
+    let declarations = definitions.print(platform);
+    Joined {
+        declarations: if declarations.is_empty() {
+            declarations
+        } else {
+            format!("{START}{declarations}{END}")
+        },
+        functions,
+    }
 }

@@ -254,11 +254,19 @@ fn data_page_bases_use_the_data_address() {
     );
     ir.isa = Isa::AArch64;
     ir.convention = Convention::Aapcs64;
-    let printed = vlk::render::render(&ir, &[], &Default::default(), &[(0x1000019d0, 256)]);
-    assert!(!printed.contains("0x100001000"), "{printed}");
-    assert!(printed.contains("0x1000019d0"), "{printed}");
+    let printed =
+        vlk::render::render_with_dependencies(&ir, &[], &Default::default(), &[(0x1000019d0, 256)]);
+    let code = &printed.code;
+    assert!(!code.contains("0x100001000"), "{code}");
+    assert!(
+        printed
+            .globals
+            .iter()
+            .any(|global| global.address == 0x1_0000_19d0),
+        "{code}"
+    );
     syntax::run_printed(
-        &bound_globals(&printed),
+        &bound_globals(code, &printed.globals, 0),
         "",
         "if (data_page() != UINT64_C(0x100001000)) __builtin_trap();",
     );

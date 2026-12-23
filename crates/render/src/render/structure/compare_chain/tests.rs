@@ -1,4 +1,4 @@
-use super::{apply_chains, chain_is_available, equality_chain, recover_chains};
+use super::{chains, with_switches};
 use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{Block, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
@@ -32,7 +32,7 @@ fn chain(compares: &[(Cond, u64, u64)]) -> FunctionIr {
 fn a_range_test_wider_than_its_cases_is_no_switch() {
     // `n <= 0` also takes every negative value, which no case covers.
     let ir = chain(&[(Cond::Le, 0, 0x100), (Cond::Ne, 1, 0x200)]);
-    assert!(recover_chains(&ir).is_empty());
+    assert!(chains(&ir).is_empty());
 }
 
 fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
@@ -79,16 +79,11 @@ fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
     ir
 }
 
-fn equality_only(ir: &FunctionIr) -> Option<super::ChainSwitch> {
-    equality_chain(ir, 0, &vlk_ir::ir::cfg::Cfg::of(ir))
-}
-
 fn compare_dispatch(ir: &FunctionIr, values: &[u64], width: u8, inputs: &[u64]) {
-    let chains = recover_chains(ir);
+    let chains = chains(ir);
     assert_eq!(chains.len(), 1);
     assert_eq!(chains[0].cases.len(), values.len());
-    let mut rewritten = ir.clone();
-    apply_chains(&mut rewritten, &chains);
+    let rewritten = with_switches(ir).expect("the compares are a switch");
     let nodes = crate::render::structure::structure_best(ir);
     let lowered = crate::render::structure::lower::lower(ir, &nodes);
     for input in inputs {
@@ -249,8 +244,7 @@ fn sparse_dispatch_preserves_all_head_effects() {
         },
     );
     compare_dispatch(&ir, &values, 64, &[0, 1, 1000, 10000, u64::MAX]);
-    let mut after = ir.clone();
-    apply_chains(&mut after, &recover_chains(&ir));
+    let after = with_switches(&ir).expect("the compares are a switch");
     assert_eq!(
         format!("{:?}", &after.blocks[0].stmts[..2]),
         format!("{:?}", &ir.blocks[0].stmts[..2])
@@ -284,14 +278,13 @@ fn sparse_dispatch_keeps_shared_case_bodies() {
         unreachable!()
     };
     *target = 0x10000;
-    let chains = recover_chains(&ir);
+    let chains = chains(&ir);
     assert_eq!(chains.len(), 1);
     assert_eq!(
         chains[0].cases,
         vec![(1, 0x10000), (1000, 0x10000), (10000, 0x10040)]
     );
-    let mut after = ir.clone();
-    apply_chains(&mut after, &chains);
+    let after = with_switches(&ir).expect("the compares are a switch");
     let nodes = crate::render::structure::structure_best(&ir);
     let lowered = crate::render::structure::lower::lower(&ir, &nodes);
     for input in [0, 1, 1000, 10000, u64::MAX] {
@@ -324,14 +317,15 @@ fn sparse_dispatch_keeps_shared_case_bodies() {
 }
 
 #[test]
-fn sparse_dispatch_has_a_test_count_bound_instead_of_a_value_span_bound() {
-    for (count, accepted) in [(256, true), (257, false)] {
-        let values: Vec<_> = (0..count).map(|index| index * 1000).collect();
-        assert_eq!(
-            equality_only(&dispatch(&values, 64, false)).is_some(),
-            accepted
-        );
-    }
+fn a_switch_has_no_more_cases_than_a_compiler_has_to_take() {
+    let values: Vec<_> = (0..super::CASES as u64 + 1)
+        .map(|index| index * 1000)
+        .collect();
+    let chains = chains(&dispatch(&values, 64, false));
+    assert_eq!(chains.len(), 1);
+    assert_eq!(chains[0].cases.len(), super::CASES);
+    // The compare left over is where any other value goes.
+    assert_eq!(chains[0].default, super::CASES as u64 * 0x20);
 }
 
 #[test]
@@ -365,85 +359,14 @@ fn sparse_dispatch_does_not_remove_effectful_or_shared_continuations() {
     ] {
         let mut ir = original.clone();
         ir.blocks[1].stmts.insert(0, effect);
-        assert!(equality_only(&ir).is_none());
+        assert!(chains(&ir).iter().all(|chain| !chain.tests.contains(&1)));
     }
     let mut ir = original;
     ir.blocks.push(Block {
         start: 0x20000,
         stmts: vec![Stmt::branch(0x20)],
     });
-    assert!(equality_only(&ir).is_none());
-}
-
-#[test]
-fn sparse_dispatch_rejects_cycles_duplicate_cases_and_missing_targets() {
-    let original = dispatch(&[1, 1000, 10000], 64, false);
-    for target in [0, 0x20, 0xdead] {
-        let mut ir = original.clone();
-        let StmtKind::Brif {
-            target: destination,
-            ..
-        } = &mut ir.blocks[0].stmts[0].kind
-        else {
-            unreachable!()
-        };
-        *destination = target;
-        assert!(equality_only(&ir).is_none());
-    }
-    assert!(equality_only(&dispatch(&[1, 1, 10000], 64, false)).is_none());
-    let mut ir = dispatch(&[1, 1000], 64, true);
-    let StmtKind::Brif { target, .. } = &mut ir.blocks[1].stmts[0].kind else {
-        unreachable!()
-    };
-    *target = 0;
-    assert!(equality_only(&ir).is_none());
-}
-
-#[test]
-fn sparse_dispatch_requires_one_pure_integer_register() {
-    let original = dispatch(&[1, 1000, 10000], 32, false);
-    for (at, lhs) in [
-        (32, Expr::reg(1, 32)),
-        (64, Expr::reg(0, 64)),
-        (
-            32,
-            Expr::Load {
-                addr: Box::new(Expr::reg(0, 64)),
-                width: 4,
-                signed: false,
-            },
-        ),
-    ] {
-        let mut ir = original.clone();
-        for block in &mut ir.blocks {
-            if let Some(Stmt {
-                kind: StmtKind::Brif {
-                    width, lhs: value, ..
-                },
-                ..
-            }) = block.stmts.last_mut()
-            {
-                (*width, *value) = (at, lhs.clone());
-            }
-        }
-        if matches!(
-            lhs,
-            Expr::Reg { index: 1, .. } | Expr::Reg { width: 64, .. }
-        ) {
-            let StmtKind::Brif { width, lhs, .. } = &mut ir.blocks[0].stmts[0].kind else {
-                unreachable!()
-            };
-            (*width, *lhs) = (32, Expr::reg(0, 32));
-        }
-        assert!(equality_only(&ir).is_none());
-    }
-    assert!(equality_only(&dispatch(&[1, 0x8000_0000], 32, false)).is_none());
-    let mut ir = original;
-    let StmtKind::Brif { cond, .. } = &mut ir.blocks[0].stmts[0].kind else {
-        unreachable!()
-    };
-    *cond = Cond::Gt;
-    assert!(equality_only(&ir).is_none());
+    assert!(chains(&ir).iter().all(|chain| !chain.tests.contains(&1)));
 }
 
 #[test]
@@ -507,11 +430,13 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
             finish(0x60, 12),
         ];
         assert_eq!(vlk_ir::ir::cfg::Cfg::of(&ir).entries(0), 1);
-        let chains = recover_chains(&ir);
+        let chains = chains(&ir);
         assert_eq!(chains.len(), 1);
-        assert_eq!(chains[0].blocks, [0, 0x10]);
-        let mut rewritten = ir.clone();
-        apply_chains(&mut rewritten, &chains);
+        assert_eq!(
+            (chains[0].head, chains[0].tests.as_slice()),
+            (0, [1].as_slice())
+        );
+        let rewritten = with_switches(&ir).expect("the compares are a switch");
         assert_eq!(rewritten.blocks[0].start, 0);
         let nodes = crate::render::structure::structure_best(&ir);
         let lowered = crate::render::structure::lower::lower(&ir, &nodes);
@@ -563,18 +488,214 @@ fn dispatch_recovery_keeps_the_implicit_entry_before_effectful_reentry() {
     }
 }
 
+/// Blocks at multiples of 16, each a test of register 0 or a return of its number.
+fn tested(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
+    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+    ir.blocks = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(position, stmts)| Block {
+            start: position as u64 * 16,
+            stmts: if stmts.is_empty() {
+                vec![Stmt::ret(Expr::number(position as u64))]
+            } else {
+                stmts
+            },
+        })
+        .collect();
+    ir
+}
+
+fn branch(cond: Cond, width: u8, value: u64, block: u64) -> Vec<Stmt> {
+    vec![Stmt::brif(
+        cond,
+        Expr::reg(0, width),
+        Expr::number(value),
+        block * 16,
+    )]
+}
+
+fn assert_same(ir: &FunctionIr, inputs: &[u64]) {
+    use crate::render::structure::equivalence::assert_same_runs;
+
+    let nodes = crate::render::structure::structure_best(ir);
+    let lowered = crate::render::structure::lower::lower(ir, &nodes);
+    assert_same_runs("compares", ir, &lowered, &[(0, inputs)]);
+}
+
 #[test]
-fn dispatch_candidates_cannot_overlap_or_remove_the_entry() {
-    let accepted = super::ChainSwitch {
-        width: 64,
-        block_start: 0x20,
-        index: Expr::reg(0, 64),
-        cases: vec![(1, 0x100), (1000, 0x200)],
-        default: Some(0x300),
-        blocks: vec![0x20, 0x30],
-    };
-    assert!(!chain_is_available(&[0x40, 0x20], 0x40, 0, &[accepted]));
-    assert!(!chain_is_available(&[0x40, 0], 0x40, 0, &[]));
-    assert!(chain_is_available(&[0, 0x10], 0, 0, &[]));
-    assert!(chain_is_available(&[0x40, 0x50], 0x40, 0, &[]));
+fn a_head_that_changes_the_value_forgets_the_test_before_it() {
+    // if (x <= 4) return; x -= 5; then x > 9, x == 2 and x == 5 are tested.
+    let mut blocks = vec![
+        branch(Cond::Ls, 64, 4, 7),
+        branch(Cond::Hi, 64, 9, 7),
+        branch(Cond::Eq, 64, 2, 5),
+        branch(Cond::Eq, 64, 5, 6),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ];
+    blocks[1].insert(
+        0,
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
+                index: 0,
+                width: 64,
+            },
+            Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 64), Expr::number(5)),
+        ),
+    );
+    let ir = tested(blocks);
+    let inputs: Vec<u64> = (0..20).chain([u64::MAX]).collect();
+    assert_same(&ir, &inputs);
+}
+
+#[test]
+fn compares_of_every_kind_split_the_values_as_they_test_them() {
+    let conditions = [
+        Cond::Eq,
+        Cond::Ne,
+        Cond::Lt,
+        Cond::Le,
+        Cond::Gt,
+        Cond::Ge,
+        Cond::Cc,
+        Cond::Ls,
+        Cond::Hi,
+        Cond::Cs,
+    ];
+    let edges = [0, 1, 2, 3, 0x7f, 0x80, 0x81, 0xfe, 0xff];
+    for cond in conditions {
+        for k in edges {
+            let values = super::satisfying(cond, k, 8).expect("an integer condition");
+            for value in 0..=0xff_u64 {
+                let inside = values
+                    .iter()
+                    .any(|(low, high)| (*low..=*high).contains(&value));
+                assert_eq!(
+                    inside,
+                    vlk_ir::ir::semantics::holds(cond, value, k, 8),
+                    "{value:#x} {cond:?} {k:#x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn compares_that_repeat_or_go_back_run_as_before() {
+    let inputs = [0, 1, 2, 3, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, u64::MAX];
+    // The second test of 1 never holds, and one of the values is negative.
+    let repeated = tested(vec![
+        branch(Cond::Eq, 32, 1, 4),
+        branch(Cond::Eq, 32, 1, 5),
+        branch(Cond::Eq, 32, 0xffff_ffff, 6),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ]);
+    assert_same(&repeated, &inputs);
+    // A tree by signed ranges.
+    let tree = tested(vec![
+        branch(Cond::Gt, 32, 1, 4),
+        branch(Cond::Eq, 32, 0, 7),
+        branch(Cond::Eq, 32, 1, 8),
+        Vec::new(),
+        branch(Cond::Eq, 32, 2, 9),
+        branch(Cond::Eq, 32, 3, 10),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ]);
+    assert_eq!(
+        chains(&tree).len(),
+        2,
+        "each side takes other values elsewhere"
+    );
+    assert_same(&tree, &inputs);
+}
+
+#[test]
+fn a_switch_does_not_stand_where_its_break_would_have_to_leave_a_loop() {
+    // for (;;) { x += 1; if (x == 1) long exit; if (x == 5) other; }
+    let step = Stmt::assign(
+        vlk_ir::ir::RegRef {
+            index: 0,
+            width: 64,
+        },
+        Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(0, 64), Expr::number(1)),
+    );
+    let mut head = branch(Cond::Eq, 64, 10, 4);
+    head.insert(0, step.clone());
+    let mut other = vec![step];
+    other.push(Stmt::branch(0));
+    let long: Vec<Stmt> = (0..9)
+        .map(|offset| Stmt::store(Expr::number(0x1000 + offset * 8), Expr::reg(0, 64), 8))
+        .chain([Stmt::ret(Expr::number(7))])
+        .collect();
+    let ir = tested(vec![
+        head,
+        branch(Cond::Eq, 64, 5, 3),
+        vec![Stmt::branch(0)],
+        other,
+        long,
+    ]);
+    assert!(chains(&ir).is_empty());
+    assert_same(&ir, &[0, 3, 4, 9]);
+}
+
+#[test]
+fn a_head_that_changes_the_value_is_not_bounded_by_the_test_before_it() {
+    let test = |cond, k, target| Stmt::brif(cond, Expr::reg(0, 64), Expr::number(k), target);
+    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+    let mut blocks = vec![
+        vec![test(Cond::Le, 4, 0x400)],
+        vec![
+            Stmt::assign(
+                vlk_ir::ir::RegRef {
+                    index: 0,
+                    width: 64,
+                },
+                Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 64), Expr::number(5)),
+            ),
+            test(Cond::Gt, 9, 0x300),
+        ],
+        vec![test(Cond::Eq, 2, 0x202)],
+    ];
+    blocks.extend((5..10).map(|value| vec![test(Cond::Eq, value, 0x200 + value)]));
+    ir.blocks = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(position, stmts)| Block {
+            start: position as u64 * 0x10,
+            stmts,
+        })
+        .collect();
+    for start in [0x300, 0x202, 0x205, 0x206, 0x207, 0x208, 0x209, 0x400] {
+        ir.blocks.push(Block {
+            start,
+            stmts: vec![Stmt::ret(Expr::number(start))],
+        });
+    }
+    let rewritten = with_switches(&ir).unwrap_or_else(|| ir.clone());
+    let inputs: Vec<u64> = (0..20).collect();
+    crate::render::structure::equivalence::assert_same_runs(
+        "head writes",
+        &ir,
+        &rewritten,
+        &[(0, &inputs)],
+    );
+}
+
+#[test]
+fn a_test_against_the_least_value_is_divided_without_overflow() {
+    let least = i64::MIN as u64;
+    chains(&chain(&[
+        (Cond::Lt, least, 0x100),
+        (Cond::Eq, least, 0x200),
+    ]));
 }

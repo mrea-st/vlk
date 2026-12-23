@@ -355,6 +355,20 @@ fn go_s_write_barrier_returns_its_buffer_where_the_isa_puts_it() {
     assert!(Convention::GoWriteBarrierArm64.clobbers_register(None, 27));
     assert!(!Convention::GoWriteBarrierArm64.clobbers_register(None, 11));
     assert!(!Convention::GoArm64.go_write_barrier());
+    // It keeps the general registers alone, and what every Go function keeps.
+    for (barrier, function, general) in [
+        (Convention::GoWriteBarrier, Convention::GoAmd64, 16),
+        (Convention::GoWriteBarrierArm64, Convention::GoArm64, 32),
+    ] {
+        let others = |convention: Convention| {
+            let clobbered = convention.clobbered().iter().copied();
+            clobbered
+                .filter(|register| *register >= general)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(others(barrier), others(function));
+        assert!(!others(barrier).is_empty());
+    }
 }
 
 /// The i386 System V ABI leaves the bits above a narrow argument undefined,

@@ -12,34 +12,32 @@ use super::unit::{Definition, Unit};
 use definitions::{debug_definitions, union_views};
 pub use definitions::{element_size, structure_definition};
 use register_names::{
-    add_types, debug_register_names, entry_names, exception_providers, machine_names,
-    name_segment_bases, project_names, return_slot_provider, role_names, variable_reservations,
+    ReceivedValue, SegmentValue, add_types, debug_register_names, entry_names, exception_providers,
+    machine_names, name_segment_bases, project_names, return_slot_provider, role_names,
+    variable_reservations,
 };
 pub(crate) use signature::declaration;
 use signature::{definition_heading, union_declaration, unused_signature};
 pub(super) use types::scales;
 use types::{
-    StructureMembers, body_variable_types, capture_declaration, declared, declared_types,
-    float_registers, machine_registers, readonly_floats, register_element_types,
-    register_pointer_types, scaled_registers, structure_layouts, structure_members,
-    type_machine_integers,
+    StructureMembers, body_variable_types, capture_declaration, declared, machine_registers,
+    readonly_floats, structure_layouts, structure_members, type_machine_integers, typed_registers,
 };
 
-use super::{
-    CType, Call, Ctx, Expr, FunctionIr, FunctionSymbols, FxHashMap, Locals, Node, Reference,
-    Rendered, SegmentBase, SegmentBaseRead, Stmt, StmtKind, Symbols, abi, calls, expr, globals,
-    naming, registers_read_narrow, render_expr, render_nodes, stack_bytes, stack_pointer, type_of,
-    variables,
-};
-use vlk_prototypes::prototypes::headers::Platform;
-// A reviewed function names this path.
 use super::interface::Interface;
 use super::lines::Body;
 pub(super) use super::names::vacant_name;
+use super::{
+    CType, Ctx, EntryRead, EntryState, Expr, FunctionIr, FunctionSymbols, FxHashMap, Locals, Node,
+    Reference, Rendered, Stmt, StmtKind, Symbols, abi, calls, expr, globals, naming,
+    registers_read_narrow, render_expr, render_nodes, stack_bytes, stack_pointer, type_of,
+    variables,
+};
 use std::time::Instant;
 use vlk_base::deadline::passed;
 use vlk_base::error::Result;
 use vlk_ir::ir::MachineInstruction;
+use vlk_prototypes::prototypes::headers::Platform;
 use vlk_types::types::sanitize;
 use vlk_types::types::unions::MemberIndex;
 
@@ -119,57 +117,13 @@ fn render_unannotated(
     if let Some((definitions, code)) = super::forwarding::render(ir, symbols) {
         return Ok(Unit::new(definitions, code, platform));
     }
-    let Some(merged) = super::structure::merge_exits::merged(ir) else {
-        return prepare_function(ir, references, symbols, deadline)?.render(
-            references,
-            symbols,
-            data_ranges,
-            Variables::Split,
-            deadline,
-        );
-    };
-    // Either function is rendered twice, so each is structured only once.
-    let original = prepare_function(ir, references, symbols, deadline)?;
-    let original_code = original
-        .render(
-            references,
-            symbols,
-            data_ranges,
-            Variables::Merged,
-            deadline,
-        )?
-        .code();
-    let mut candidate = prepare_function(&merged, references, symbols, deadline)?;
-    candidate.merged = vlk_analysis::passes::step("render::structure::merge_exits", ir, &merged);
-    let candidate_code = candidate
-        .render(
-            references,
-            symbols,
-            data_ranges,
-            Variables::Merged,
-            deadline,
-        )?
-        .code();
-    let lines = candidate_code.lines().count();
-    let gotos = candidate_code.matches("goto ").count();
-    let original_lines = original_code.lines().count();
-    let original_gotos = original_code.matches("goto ").count();
-    if lines <= original_lines
-        && gotos <= original_gotos
-        && (lines < original_lines || gotos < original_gotos)
-    {
-        drop(original);
-        candidate.render(references, symbols, data_ranges, Variables::Split, deadline)
-    } else {
-        drop(candidate);
-        original.render(references, symbols, data_ranges, Variables::Split, deadline)
+    let merged = super::structure::merge_exits::merged(ir);
+    let mut prepared =
+        prepare_function(merged.as_ref().unwrap_or(ir), references, symbols, deadline)?;
+    if let Some(merged) = &merged {
+        prepared.merged = vlk_analysis::passes::step("render::structure::merge_exits", ir, merged);
     }
-}
-
-#[derive(Clone, Copy)]
-enum Variables {
-    Merged,
-    Split,
+    prepared.render(references, symbols, data_ranges, deadline)
 }
 
 /// A function made ready to render: everything before its variables are
@@ -229,18 +183,15 @@ impl PreparedFunction<'_> {
         references: &[Reference],
         symbols: &FunctionSymbols<'_>,
         data_ranges: &[(u64, u64)],
-        variables: Variables,
         deadline: Option<Instant>,
     ) -> Result<Unit> {
         passed(deadline)?;
-        let baseline = self
-            .baseline
-            .render(references, symbols, data_ranges, variables);
+        let baseline = self.baseline.render(references, symbols, data_ranges);
         passed(deadline)?;
         let (chosen, rendered) = match &self.candidate {
             None => (&self.baseline, baseline),
             Some(candidate) => {
-                let rendered = candidate.render(references, symbols, data_ranges, variables);
+                let rendered = candidate.render(references, symbols, data_ranges);
                 let (code, plain) = (rendered.code(), baseline.code());
                 if super::cost::casts(&code) <= super::cost::casts(&plain)
                     && code.lines().count() <= plain.lines().count()
@@ -252,13 +203,7 @@ impl PreparedFunction<'_> {
                 }
             }
         };
-        // The variables are split only for what is printed.
-        if matches!(variables, Variables::Split) {
-            vlk_analysis::passes::printed(
-                chosen.folded.addr,
-                self.merged.iter().chain(&chosen.steps),
-            );
-        }
+        vlk_analysis::passes::printed(chosen.folded.addr, self.merged.iter().chain(&chosen.steps));
         Ok(rendered)
     }
 }
@@ -385,25 +330,20 @@ impl Prepared<'_> {
         references: &[Reference],
         symbols: &FunctionSymbols<'_>,
         data_ranges: &[(u64, u64)],
-        variables: Variables,
     ) -> Unit {
         let variadic = self.variadic.as_ref();
         let structured_ir = self.structured.as_ref().unwrap_or(&self.folded);
         let mut nodes = self.nodes.clone();
         let logical = self.logical.as_ref();
         let locals = self.locals.clone();
-        let (mut split, split_locations) = match variables {
-            Variables::Merged => (self.folded.clone(), None),
-            Variables::Split => {
-                match super::structure::lower::split_variables_before_copy_coalescing(
-                    structured_ir,
-                    &mut nodes,
-                ) {
-                    Some((split, locations)) => (split, Some(locations)),
-                    None => (structured_ir.clone(), None),
-                }
-            }
-        };
+        let (mut split, split_locations) =
+            match super::structure::lower::split_variables_before_copy_coalescing(
+                structured_ir,
+                &mut nodes,
+            ) {
+                Some((split, locations)) => (split, Some(locations)),
+                None => (structured_ir.clone(), None),
+            };
         let prototypes = variables::prototypes(&split, symbols);
         let returned = logical
             .map_or(&split.ret_type, abi::Plan::ret_type)
@@ -498,12 +438,6 @@ fn render_with(
             names.insert(*variable, name);
         }
     }
-    let wide_parameters: rustc_hash::FxHashSet<u16> = interface
-        .params
-        .iter()
-        .filter(|param| !param.ty.is_narrow())
-        .map(|param| param.index)
-        .collect();
     let registers_read_narrow = registers_read_narrow(ir);
     let float_return = interface.ret_type.held(ir.isa, ir.float_abi).precision();
     let mut variable_types = body_variable_types(
@@ -599,30 +533,48 @@ fn render_with(
             names.insert(*variable, name);
         }
     }
-    let mut declared_registers = declared_types(
+    let mut registers = typed_registers(
         ir,
         interface,
         &variable_types,
         machine.iter().map(|(index, _)| *index),
+        &go_groups,
     );
-    for group in &go_groups {
-        for (index, _, ty) in &group.fields {
-            if let Some(ty) = declared(ty, false) {
-                declared_registers.insert(*index, ty);
-            }
+    for param in &interface.params {
+        if ir.widened(param) && readonly_floats.contains_key(&param.index) {
+            registers.at(param.index).single = Some(param.name.clone());
         }
     }
-    let floats = float_registers(ir, interface, &variable_types);
-    let mut singles: FxHashMap<u16, String> = interface
-        .params
-        .iter()
-        .filter(|param| ir.widened(param) && readonly_floats.contains_key(&param.index))
-        .map(|param| (param.index, param.name.clone()))
-        .collect();
-    for (variable, parameter) in &parameter_variables {
-        if let Some(name) = singles.get(parameter).cloned() {
-            singles.insert(*variable, name);
-        }
+    for (index, constant) in readonly_floats {
+        registers.at(index).constant = Some(constant);
+    }
+    for (variable, parameter) in parameter_variables {
+        let single = registers.at(parameter).single.clone();
+        let known = registers.at(variable);
+        known.parameter = Some(parameter);
+        known.single = single.or(known.single.take());
+    }
+    for (index, _, _) in go_groups.iter().flat_map(|group| &group.fields) {
+        registers.at(*index).go_word = original_word_types.get(index).cloned();
+    }
+    // Writing the low half of a parameter wider than that is a real truncation.
+    for index in &registers_read_narrow {
+        registers.at(*index).low = *index != 0
+            && interface
+                .params
+                .iter()
+                .all(|param| param.index != *index || param.ty.is_narrow());
+    }
+    let bound = incoming.iter().map(|incoming| incoming.register());
+    for index in bound.chain(
+        logical
+            .iter()
+            .flat_map(|plan| plan.declared.iter().copied()),
+    ) {
+        registers.at(index).bound = true;
+    }
+    for (index, scale) in vlk_analysis::analysis::scales::address_register_scales(ir) {
+        registers.at(index).offset_scale = Some(scale);
     }
     let StructureMembers {
         members,
@@ -630,8 +582,11 @@ fn render_with(
         array_members,
     } = structure_members(ir);
     let arrays = structure_layouts(ir);
-    let scaled = scaled_registers(interface, &variable_types, &go_groups);
-    let element_types = register_element_types(interface, &variable_types);
+    if !array_members.is_empty() {
+        for (index, constant) in vlk_analysis::analysis::index_constants(ir) {
+            registers.at(index).index_constant = Some(constant);
+        }
+    }
     // The names of data are those the globals have themselves.
     let shared_code = [&symbols.shared().functions, &symbols.shared().import_slots];
     // Of the types and variables found since the first were taken.
@@ -642,9 +597,9 @@ fn render_with(
             .map(|index| vlk_ir::ir::reg_name(ir.isa, *index, 64)),
     );
     let return_slot = return_slot_provider(ir, &mut taken);
-    let segment_bases = name_segment_bases(ir, &names, &mut taken, &mut declared_registers);
-    for (_, index, _, snapshot) in &segment_bases {
-        names.insert(*index, snapshot);
+    let segment_bases = name_segment_bases(ir, &names, &mut taken, &mut registers);
+    for value in &segment_bases {
+        names.insert(value.register, &value.name);
     }
     let mut call_outputs =
         calls::Outputs::new(printed.as_ref().unwrap_or(ir), &machine, &mut taken);
@@ -652,8 +607,8 @@ fn render_with(
         call_outputs.find_selector_slots(ir);
     }
     let exception_providers = exception_providers(&mut taken);
-    for (index, expression, _) in &exception_providers {
-        names.insert(*index, expression);
+    for value in &exception_providers {
+        names.insert(value.register, &value.read);
     }
     let mut value_bits = vlk_analysis::analysis::value_width::value_bits(ir);
     for index in &float_entries {
@@ -662,7 +617,7 @@ fn render_with(
     if let Some(logical) = logical {
         for capture in &logical.captures {
             if let Some(declared) = capture_declaration(interface, capture.register) {
-                declared_registers.insert(capture.register, declared);
+                registers.at(capture.register).declared = Some(declared);
                 value_bits.remove(&capture.register);
             }
         }
@@ -671,10 +626,11 @@ fn render_with(
     let caller_argument = locals.caller_argument;
     let results = super::results::count(ir, interface);
     let frame_origins = super::provenance::frame_origins(ir);
-    let address_locals = super::provenance::address_locals(ir, &frame_origins);
     // Declared `uintptr_t`, they compute in the host's address width.
-    for index in &address_locals {
-        if let Some(declared) = declared_registers.get_mut(index)
+    for index in super::provenance::address_locals(ir, &frame_origins) {
+        let known = registers.at(index);
+        known.address = true;
+        if let Some(declared) = &mut known.declared
             && !declared.param
             && declared.bits <= 32
         {
@@ -684,18 +640,10 @@ fn render_with(
     }
     let mut ctx = Ctx {
         inline_functions: Default::default(),
+        opened: Default::default(),
         ir,
         interface,
         variadic,
-        go_word_types: go_groups
-            .iter()
-            .flat_map(|group| &group.fields)
-            .filter_map(|(index, _, _)| {
-                original_word_types
-                    .get(index)
-                    .map(|ty| (*index, ty.clone()))
-            })
-            .collect(),
         abi: logical,
         call_outputs,
         virtual_tables: super::virtual_calls::Tables::new(ir, symbols, &mut taken),
@@ -706,29 +654,15 @@ fn render_with(
         results,
         void_return: interface.ret_type == CType::Void,
         float_return,
-        readonly_floats,
-        singles,
         names,
         landing_pads: landing_pads.into_iter().collect(),
         strings: referenced_strings(references),
         places: locals.places,
         call_returns_used: Default::default(),
         fused: Default::default(),
-        address_locals,
         frame_origins,
         frame_addresses: FxHashMap::default(),
         local_aggregates: super::aggregates::layouts(&locals.declarations),
-        wide_parameters,
-        parameter_variables,
-        declared_bindings: incoming
-            .iter()
-            .map(|incoming| incoming.register())
-            .chain(
-                logical
-                    .iter()
-                    .flat_map(|logical| logical.declared.iter().copied()),
-            )
-            .collect(),
         symbols,
         globals: {
             let mut globals = globals::Globals::new(symbols, shared_code, taken.own().cloned());
@@ -739,25 +673,14 @@ fn render_with(
         data_ranges,
         members,
         member_views,
-        index_constants: if array_members.is_empty() {
-            FxHashMap::default()
-        } else {
-            vlk_analysis::analysis::index_constants(ir)
-        },
         array_members,
-        element_types,
         arrays,
-        scaled_offsets: vlk_analysis::analysis::scales::address_register_scales(ir),
-        registers_read_narrow,
-        floats,
-        scaled,
         returned: if results > 0 {
             declared(&CType::I64, false)
         } else {
             declared(&interface.ret_type, false)
         },
-        declared: declared_registers,
-        pointer_types: register_pointer_types(interface, &variable_types),
+        registers,
         return_pointer_type: (results == 0 && interface.ret_type.is_pointer())
             .then(|| interface.ret_type.clone()),
         return_type: interface.ret_type.to_string().trim_end().to_owned(),
@@ -851,10 +774,31 @@ fn render_with(
     let code_names: rustc_hash::FxHashSet<&str> = code_names(&body).collect();
     let segment_bases: Vec<_> = segment_bases
         .iter()
-        .filter(|(_, _, _, snapshot)| code_names.contains(snapshot.as_str()))
+        .filter(|value| code_names.contains(value.name.as_str()))
         .collect();
     let stack_provider = (entry_stack_pointer && mentions.contains(&stack_name))
         .then(|| vacant_name("vlk_entry_stack_pointer", &mut taken));
+    let entry_reads: Vec<EntryRead> = [
+        stack_provider
+            .clone()
+            .map(|provider| (EntryState::StackPointer, provider)),
+        caller_argument
+            .as_ref()
+            .filter(|argument| mentions.contains(&argument.name))
+            .map(|argument| {
+                (
+                    EntryState::Stack(argument.offset),
+                    argument.provider.clone(),
+                )
+            }),
+        return_slot
+            .filter(|provider| code_names.contains(provider.as_str()))
+            .map(|provider| (EntryState::ReturnSlot, provider)),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(state, provider)| EntryRead { state, provider })
+    .collect();
     output
         .definitions
         .extend(prototypes::callees(&prototypes::Input {
@@ -868,14 +812,11 @@ fn render_with(
         }));
     output.definitions.extend(provider_prototypes(
         &Providers {
-            stack: stack_provider.as_deref(),
-            caller_argument: caller_argument.as_ref(),
+            entry: &entry_reads,
             exceptions: &exception_providers,
             segment_bases: &segment_bases,
-            return_slot: return_slot.as_deref(),
         },
         &ctx,
-        &mentions,
         &code_names,
     ));
     output
@@ -995,6 +936,7 @@ fn render_with(
         Platform::of(symbols.target_format),
     );
     unit.globals = ctx.globals.uses(&unit.code);
+    unit.open = ctx.opened.borrow_mut().take();
     let returned = match results {
         0 => interface.ret_type.clone(),
         _ => CType::Named(super::results::type_name(results)),
@@ -1004,12 +946,10 @@ fn render_with(
     unit.origins = symbols.addresses.then(|| lines.origins());
     unit.commented = lines.commented;
     unit.inline_functions = ctx.inline_functions.take();
+    unit.entry_reads = entry_reads;
     unit.segment_bases = segment_bases
         .into_iter()
-        .map(|(segment, _, provider, _)| SegmentBaseRead {
-            segment: *segment,
-            provider: provider.clone(),
-        })
+        .map(|value| value.base.clone())
         .collect();
     unit
 }
@@ -1026,19 +966,17 @@ fn referenced_strings(references: &[Reference]) -> FxHashMap<u64, String> {
 
 fn type_exception_registers(ctx: &mut Ctx<'_>) {
     for index in [vlk_ir::ir::EXCEPTION, vlk_ir::ir::SELECTOR] {
-        ctx.pointer_types.remove(&index);
-        ctx.element_types.remove(&index);
-        ctx.floats.remove(&index);
-        ctx.declared
-            .insert(index, declared(&CType::U64, false).expect("an integer"));
+        let known = ctx.registers.at(index);
+        known.pointer = None;
+        known.element = None;
+        known.float = None;
+        known.declared = declared(&CType::U64, false);
     }
 }
 
 fn bind_incoming_bytes(incoming: &stack_bytes::Plan, ctx: &mut Ctx<'_>) {
-    ctx.pointer_types.insert(
-        incoming.register(),
-        CType::pointer_to(CType::Named("unsigned char".to_owned())),
-    );
+    ctx.registers.at(incoming.register()).pointer =
+        Some(CType::pointer_to(CType::Named("unsigned char".to_owned())));
     for &(offset, width) in &incoming.incoming.accesses {
         let address = incoming.address(offset);
         let text = render_expr(&address, ctx);
@@ -1077,7 +1015,7 @@ fn leading_comments(
         .zip(ir.access_lines_named(&ctx.interface.params))
     {
         if naming::element_pointer(&Expr::reg(access.register, 64), ctx).is_none()
-            && !ctx.element_types.get(&access.register).is_some_and(
+            && !ctx.known(access.register).element.as_ref().is_some_and(
                 |target| matches!(target, CType::Named(name) if name.starts_with("struct ")),
             )
             && !(ctx
@@ -1103,37 +1041,32 @@ fn uses_machine_instruction(
 /// The external functions and objects that stand for machine state the
 /// body reads without defining it.
 struct Providers<'a> {
-    stack: Option<&'a str>,
-    caller_argument: Option<&'a super::locals::CallerArgument>,
-    exceptions: &'a [(u16, String, String)],
-    segment_bases: &'a [&'a (SegmentBase, u16, String, String)],
-    return_slot: Option<&'a str>,
+    entry: &'a [EntryRead],
+    exceptions: &'a [ReceivedValue],
+    segment_bases: &'a [&'a SegmentValue],
 }
 
 fn provider_prototypes(
     providers: &Providers<'_>,
     ctx: &Ctx<'_>,
-    mentions: &variables::Mentions<'_>,
     code_names: &rustc_hash::FxHashSet<&str>,
 ) -> Vec<Definition> {
     let mut prototypes = Vec::new();
-    if let Some(provider) = providers.stack {
-        prototypes.push(Definition::helper(format!(
-            "uint64_t {provider}(void); /* target entry stack pointer */"
-        )));
-    }
-    if let Some(argument) = providers.caller_argument
-        && mentions.contains(&argument.name)
-    {
-        prototypes.push(Definition::object(
-            None,
-            format!(
-                "extern uint8_t *{}; /* entry stack offset: 0x{:x} */",
-                argument.provider, argument.offset
+    for EntryRead { state, provider } in providers.entry {
+        prototypes.push(match state {
+            EntryState::StackPointer => Definition::helper(format!(
+                "uint64_t {provider}(void); /* target entry stack pointer */"
+            )),
+            EntryState::ReturnSlot => Definition::helper(format!(
+                "uint64_t *{provider}(void); /* target frame's return-address slot */"
+            )),
+            EntryState::Stack(offset) => Definition::object(
+                None,
+                format!("extern uint8_t *{provider}; /* entry stack offset: 0x{offset:x} */"),
             ),
-        ));
+        });
     }
-    for (_, _, provider) in providers.exceptions {
+    for ReceivedValue { provider, .. } in providers.exceptions {
         if code_names.contains(provider.as_str()) {
             prototypes.push(Definition::helper(format!("uint64_t {provider}(void);")));
         }
@@ -1154,16 +1087,9 @@ fn provider_prototypes(
             ctx.condition_provider
         )));
     }
-    for (_, _, provider, _) in providers.segment_bases {
+    for value in providers.segment_bases {
+        let provider = &value.base.provider;
         prototypes.push(Definition::helper(format!("uint64_t {provider}(void);")));
-    }
-    if let Some(provider) = providers
-        .return_slot
-        .filter(|provider| code_names.contains(provider))
-    {
-        prototypes.push(Definition::helper(format!(
-            "uint64_t *{provider}(void); /* target frame's return-address slot */"
-        )));
     }
     prototypes
 }

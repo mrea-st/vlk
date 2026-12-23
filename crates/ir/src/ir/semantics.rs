@@ -3,7 +3,7 @@
 
 mod extended;
 
-use super::{BinOp, Cond, Expr, ExtendedOp, LaneOp, Operation, Rounding, StringFunction};
+use super::{BinOp, Cond, Expr, ExtendedOp, LaneOp, Operation, Origin, Rounding, StringFunction};
 use vlk_types::types::Precision;
 
 pub fn mask(bits: u32) -> u64 {
@@ -69,6 +69,7 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::Lookup { .. }
             | Operation::Gf2Affine(_)
             | Operation::Compress { .. }
+            | Operation::Expand { .. }
             | Operation::LaneMask(_)
             | Operation::GatherBits
             | Operation::ScatterBits
@@ -76,7 +77,7 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::LongDouble
             | Operation::VaList
             | Operation::String(StringFunction::Length | StringFunction::Find)
-            | Operation::ExtendSignificand(_) => 64,
+            | Operation::ExtendSignificand { .. } => 64,
             Operation::String(StringFunction::Compare | StringFunction::CompareCounted) => 32,
             Operation::SumLanesLong { bits, .. } => 2 * u32::from(*bits),
             Operation::Crc32 { .. } | Operation::ReciprocalEstimate { .. } => 32,
@@ -162,32 +163,46 @@ pub fn holds(cond: Cond, a: u64, b: u64, bits: u32) -> bool {
     }
 }
 
+/// A value and where it comes from.
+pub type Constant = (u64, Origin);
+
+/// `a op b` of `bits` bits, and where it comes from.
+pub(super) fn combined(op: BinOp, a: Constant, b: Constant, bits: u32) -> Option<Constant> {
+    let result = scalar(op, a.0, b.0, bits)?;
+    Some(a.1.computing(op, a.0, b, result))
+}
+
 /// The value of an expression whose registers `register` gives, or None
 /// when it reads memory, an unknown register, or divides by zero.
 pub fn evaluate(expr: &Expr, register: &dyn Fn(u16) -> Option<u64>) -> Option<u64> {
-    evaluate_reading(expr, register, &|_| None)
+    let number = |index| Some((register(index)?, Origin::Number));
+    Some(constant(expr, &number, &|_| None)?.0)
 }
 
-/// As [`evaluate`], where `load` gives the value of each load it knows.
-pub fn evaluate_reading(
+/// As [`evaluate`], with the origin of what is read and computed, where `load` gives the
+/// value of each load it knows.
+pub fn constant(
     expr: &Expr,
-    register: &dyn Fn(u16) -> Option<u64>,
-    load: &dyn Fn(&Expr) -> Option<u64>,
-) -> Option<u64> {
-    Some(match expr {
-        Expr::Reg { index, width } => {
-            let Some(raw) = register(*index) else {
-                return None;
-            };
-            raw & mask(u32::from(*width))
-        }
-        Expr::Const(value, _) => *value,
-        Expr::Load { .. } => return load(expr),
-        Expr::SignExtend { value, width } => {
-            let Some(operand) = evaluate_reading(value, register, load) else {
-                return None;
-            };
-            sign_extend(operand, u32::from(*width) * 8) as u64
+    register: &dyn Fn(u16) -> Option<Constant>,
+    load: &dyn Fn(&Expr) -> Option<Constant>,
+) -> Option<Constant> {
+    let value = |expr: &Expr| constant(expr, register, load);
+    let masked = |(value, origin): Constant, width: u8| {
+        let kept = mask(u32::from(width));
+        origin.computing(BinOp::And, value, (kept, Origin::Number), value & kept)
+    };
+    match expr {
+        Expr::Reg { index, width } => Some(masked(register(*index)?, *width)),
+        Expr::Const(value, origin) => Some((*value, *origin)),
+        Expr::Load { .. } => load(expr),
+        Expr::SignExtend {
+            value: narrow,
+            width,
+        } => {
+            let (narrow, origin) = value(narrow)?;
+            let extended = sign_extend(narrow, u32::from(*width) * 8) as u64;
+            let same = extended == narrow;
+            Some((extended, if same { origin } else { Origin::Number }))
         }
         Expr::Select {
             cond,
@@ -196,53 +211,21 @@ pub fn evaluate_reading(
             rhs,
             then,
             els,
-            ..
         } => {
-            let bits = u32::from(*width);
-            let Some(left) = evaluate_reading(lhs, register, load) else {
-                return None;
-            };
-            let Some(right) = evaluate_reading(rhs, register, load) else {
-                return None;
-            };
-            if holds(*cond, left, right, bits) {
-                match evaluate_reading(then, register, load) {
-                    Some(value) => value,
-                    None => return None,
-                }
-            } else {
-                match evaluate_reading(els, register, load) {
-                    Some(value) => value,
-                    None => return None,
-                }
-            }
+            let taken = holds(*cond, value(lhs)?.0, value(rhs)?.0, u32::from(*width));
+            value(if taken { then } else { els })
         }
         Expr::Apply { op, args } => {
-            let Some(values) = args
-                .iter()
-                .map(|arg| evaluate_reading(arg, register, load))
-                .collect::<Option<Vec<u64>>>()
-            else {
-                return None;
-            };
-            return fold(*op, &values);
+            let values: Option<Vec<u64>> = args.iter().map(|arg| Some(value(arg)?.0)).collect();
+            Some((fold(*op, &values?)?, Origin::Number))
         }
         Expr::Bin {
             op,
             width,
             lhs,
             rhs,
-        } => {
-            let Some(a) = evaluate_reading(lhs, register, load) else {
-                return None;
-            };
-            let Some(b) = evaluate_reading(rhs, register, load) else {
-                return None;
-            };
-            let bits = u32::from(*width);
-            return scalar(*op, a, b, bits);
-        }
-    })
+        } => combined(*op, value(lhs)?, value(rhs)?, u32::from(*width)),
+    }
 }
 
 /// `op` on the low `bits` of `a` and `b`, zeros above them in the result. A shift
@@ -430,7 +413,7 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::FloatToInt { from: p, .. }
         | Operation::FloatConvert { from: p, .. }
         | Operation::FloatToHalf(p)
-        | Operation::ExtendSignificand(p)
+        | Operation::ExtendSignificand { from: p, .. }
         | Operation::ExtendTop(p)
         | Operation::FloatQuiet(p) => p.bits(),
         Operation::HalfToFloat(_) => 16,
@@ -452,6 +435,7 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::Lookup { .. }
         | Operation::Gf2Affine(_)
         | Operation::Compress { .. }
+        | Operation::Expand { .. }
         | Operation::LaneMask(_)
         | Operation::GatherBits
         | Operation::ScatterBits
@@ -784,24 +768,27 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             bits,
             parts,
             position,
+        }
+        | Operation::Expand {
+            bits,
+            parts,
+            position,
         } => {
             let bits = u32::from(bits);
             let per_part = 64 / bits;
-            let selected: Vec<u64> = (0..u32::from(parts) * per_part)
+            (0..u32::from(parts) * per_part)
                 .filter(|lane| (args[0] >> lane) & 1 == 1)
-                .map(|lane| {
-                    (args[1 + (lane / per_part) as usize] >> ((lane % per_part) * bits))
-                        & mask(bits)
+                .zip(0..)
+                .map(|(lane, count)| match op {
+                    Operation::Compress { .. } => (lane, count),
+                    _ => (count, lane),
                 })
-                .collect();
-            let fallback = args[1 + usize::from(parts)];
-            (0..per_part).fold(0, |out, lane| {
-                let value = selected
-                    .get((u32::from(position) * per_part + lane) as usize)
-                    .copied()
-                    .unwrap_or((fallback >> (lane * bits)) & mask(bits));
-                out | value << (lane * bits)
-            })
+                .filter(|(_, to)| to / per_part == u32::from(position))
+                .fold(args[1 + usize::from(parts)], |out, (from, to)| {
+                    let value = args[1 + (from / per_part) as usize] >> (from % per_part * bits);
+                    let place = to % per_part * bits;
+                    out & !(mask(bits) << place) | (value & mask(bits)) << place
+                })
         }
         Operation::LaneMask(bits) => {
             let bits = u32::from(bits);
@@ -820,8 +807,8 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             Precision::Double => args[0],
             Precision::Single => widen(args[0] as u32),
         })),
-        Operation::ExtendSignificand(precision) => extended::widen(args[0], precision).0,
-        Operation::ExtendTop(precision) => extended::widen(args[0], precision).1,
+        Operation::ExtendSignificand { from, quiet } => extended::widen(args[0], from, quiet).0,
+        Operation::ExtendTop(precision) => extended::widen(args[0], precision, true).1,
         Operation::RoundExtended(precision) => extended::round(args[0], args[1], precision),
         Operation::FloatQuiet(precision) => extended::quiet(args[0], precision),
         Operation::Extended(op) => {

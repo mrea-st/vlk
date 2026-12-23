@@ -99,7 +99,7 @@ fn float_return(program: &Program, called: u64) -> Option<CType> {
     let image = program.image();
     let known =
         image.functions.contains_key(&called) || import_arguments::undeclared(image, called);
-    if !known || image.go_code(called) {
+    if !known {
         return None;
     }
     let name = match summary(program, called).float_return {

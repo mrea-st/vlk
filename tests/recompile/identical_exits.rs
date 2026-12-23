@@ -107,6 +107,7 @@ fn printed_identical_exits_preserve_constants_and_store_order() {
             CType::U64,
             Vec::new(),
         );
+        ir.blocks.clear();
         ir.blocks.push(Block {
             start: 0,
             stmts: vec![Stmt::from(StmtKind::Switch {

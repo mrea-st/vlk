@@ -297,23 +297,29 @@ fn build(
     Some(Binary::open(&executable).unwrap_or_else(|error| panic!("{error}")))
 }
 
-fn printed(binary: &mut Binary, name: &str) -> String {
+fn printed(program: &common::Program, binary: &mut Binary, name: &str) -> String {
     let address = binary
         .find(name)
         .unwrap_or_else(|error| panic!("{name}: {error}"))
         .addr;
-    binary
-        .decompile(address, None)
+    program
+        .decompile(binary, address, None)
         .unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
 /// Compiles printed functions between `before` and `after`, which has the
 /// checks, and runs the program.
-fn check(path: &Path, before: &str, printed: &[String], after: &str) -> Result<(), String> {
+fn check(
+    path: &Path,
+    before: &str,
+    functions: &common::Program,
+    printed: &[String],
+    after: &str,
+) -> Result<(), String> {
     let printed = printed.concat();
     let program = format!(
         "#include <math.h>\n#include <stdint.h>\n#include <stdio.h>\n{before}\n{}\n{after}",
-        vlk::render::combine(&printed)
+        functions.joined(&printed)
     );
     std::fs::write(path, program).expect("the program is written");
     common::compiler::compile_and_run(path)
@@ -348,6 +354,7 @@ fn signed_arguments_widen_without_their_sign() {
         .collect();
     let scratch = common::scratch("widened");
     let outcomes = common::in_parallel(&levels, |(target, level)| {
+        let program = common::Program::default();
         let source = scratch.join(format!("{}{level}.c", target.name));
         std::fs::write(&source, WIDENED).expect("the source is written");
         let Some(mut binary) = build(target, "widened", &source, &[level, "-g"], false) else {
@@ -371,7 +378,8 @@ fn signed_arguments_widen_without_their_sign() {
                 let run = check(
                     &scratch.join(format!("{}{level}.{name}.printed.c", target.name)),
                     &format!("{renamed}{WIDENED}{restored}"),
-                    &[printed(&mut binary, name)],
+                    &program,
+                    &[printed(&program, &mut binary, name)],
                     &format!(
                         "\
 int main(void) {{
@@ -418,10 +426,11 @@ fn calls_pass_and_return_floats() {
     let source = scratch.join("floats.c");
     std::fs::write(&source, FLOATS).expect("the source is written");
     let outcomes = common::in_parallel(TARGETS, |target| {
+        let program = common::Program::default();
         let Some(mut binary) = build(target, "floats", &source, &["-O2", "-g"], true) else {
             return Vec::new();
         };
-        let code = NAMES.map(|name| printed(&mut binary, name));
+        let code = NAMES.map(|name| printed(&program, &mut binary, name));
         let [_, _, mixed, use_scale, use_lerp, _] = &code;
         let calls = use_scale.contains("scale(v, ")
             && use_lerp.contains("lerp(q, p, ")
@@ -441,6 +450,7 @@ fn calls_pass_and_return_floats() {
         let run = check(
             &scratch.join(format!("{}.c", target.name)),
             &format!("{rename}{FLOATS}{restore}"),
+            &program,
             &code,
             "\
 int main(void) {
@@ -485,6 +495,7 @@ fn a_local_whose_address_is_passed_on_is_read_from_the_frame() {
         })
         .collect();
     let outcomes = common::in_parallel(&builds, |(target, name, flags)| {
+        let program = common::Program::default();
         let scratch = common::scratch(&format!("taken-{name}"));
         let source = scratch.join(format!("{}.c", target.name));
         std::fs::write(&source, SOURCE).expect("the source is written");
@@ -492,10 +503,12 @@ fn a_local_whose_address_is_passed_on_is_read_from_the_frame() {
         let Some(mut binary) = build(target, "taken local", &source, &flags, false) else {
             return Vec::new();
         };
-        let code = ["changed", "kept"].map(|name| printed(&mut binary, name));
+        let code = ["changed", "kept"].map(|name| printed(&program, &mut binary, name));
+        let result = common::result_register(binary.image().isa);
         let run = check(
             &scratch.join(format!("{}.printed.c", target.name)),
-            "uint64_t scan(int *x) { *x = 40; return 0; }",
+            &format!("{result} scan(int *x) {{ *x = 40; return 0; }}"),
+            &program,
             &code,
             "\
 uint32_t g;
@@ -583,6 +596,7 @@ fn case_table(target: &Target) -> Option<(&'static [&'static str], &'static str,
 fn tables_of_case_addresses_are_recovered() {
     let scratch = common::scratch("cases");
     let outcomes = common::in_parallel(TARGETS, |target| {
+        let program = common::Program::default();
         let Some((dispatches, cases, word)) = case_table(target) else {
             return Vec::new();
         };
@@ -604,7 +618,7 @@ fn tables_of_case_addresses_are_recovered() {
             let Some(mut binary) = build(target, "case tables", &source, target.fixed, true) else {
                 return Vec::new();
             };
-            let code = printed(&mut binary, "pick");
+            let code = printed(&program, &mut binary, "pick");
             let shape = ensure(
                 code.contains("case 0:")
                     && code.contains("case 3:")
@@ -616,6 +630,7 @@ fn tables_of_case_addresses_are_recovered() {
             let run = check(
                 &source.with_extension("c"),
                 "",
+                &program,
                 &[code],
                 "\
 int main(void) {
@@ -679,6 +694,7 @@ fn arguments(code: &str) -> Vec<String> {
 /// not known, every argument register may hold one, those for floats too.
 #[test]
 fn calls_pass_what_the_format_of_a_local_function_asks_for() {
+    let program = common::Program::default();
     let scratch = common::scratch("formats");
     let source = scratch.join("formats.c");
     std::fs::write(
@@ -729,7 +745,7 @@ fn calls_pass_what_the_format_of_a_local_function_asks_for() {
             // The format itself is the first.
             ("passed", &[&registers[1..], floats].concat()),
         ] {
-            let code = printed(&mut binary, function);
+            let code = printed(&program, &mut binary, function);
             let mut right = arguments(&code) == expected;
             if ["plain", "pair"].contains(&function) {
                 right &= code.contains(&format!("{function}(void)"));
@@ -748,6 +764,7 @@ fn calls_pass_what_the_format_of_a_local_function_asks_for() {
 /// the code holds its address, in a function printed alone and with the others.
 #[test]
 fn strings_of_an_object_print_as_literals() {
+    let program = common::Program::default();
     let scratch = common::scratch("strings");
     let source = scratch.join("strings.c");
     std::fs::write(
@@ -797,7 +814,7 @@ fn strings_of_an_object_print_as_literals() {
                 .remove(position)
                 .expect(function)
                 .code();
-            for code in [printed(&mut binary, function), together] {
+            for code in [printed(&program, &mut binary, function), together] {
                 outcomes.push((
                     target.name,
                     function,
@@ -827,14 +844,16 @@ fn both_words_of_a_result_reach_the_caller() {
         .filter(|target| target.name.contains("64"))
         .collect();
     let outcomes = common::in_parallel(&targets, |target| {
+        let program = common::Program::default();
         let flags = [&["-O2"][..], target.fixed].concat();
         let Some(mut binary) = build(target, "two words", &source, &flags, true) else {
             return Vec::new();
         };
-        let code = ["make", "use_make"].map(|name| printed(&mut binary, name));
+        let code = ["make", "use_make"].map(|name| printed(&program, &mut binary, name));
         let run = check(
             &scratch.join(format!("{}.c", target.name)),
             "",
+            &program,
             &code,
             "\
 int main(void) {
@@ -856,6 +875,7 @@ int main(void) {
 /// call through a pointer passes what the convention of its type says.
 #[test]
 fn i386_conventions_pass_and_return_whole_values() {
+    let program = common::Program::default();
     const CONVENTIONS: [&str; 4] = ["cdecl", "stdcall", "fastcall", "thiscall"];
     let target = TARGETS
         .iter()
@@ -879,10 +899,11 @@ fn i386_conventions_pass_and_return_whole_values() {
         let Some(mut binary) = build(target, "i386 conventions", &source, &flags, true) else {
             return;
         };
-        let code = ["sum", "use_sum"].map(|name| printed(&mut binary, name));
+        let code = ["sum", "use_sum"].map(|name| printed(&program, &mut binary, name));
         let run = check(
             &scratch.join(format!("{name}.printed.c")),
             "",
+            &program,
             &code,
             "\
 int main(void) {
@@ -895,7 +916,7 @@ int main(void) {
 }
 ",
         );
-        let through = printed(&mut binary, "through");
+        let through = printed(&program, &mut binary, "through");
         let passed = ensure(
             !through.contains("unknown call arguments") && through.contains("^ 0x3"),
             &through,
@@ -924,11 +945,12 @@ fn an_argument_also_spilled_to_the_frame_is_passed() {
     )
     .expect("the source is written");
     let outcomes = common::in_parallel(TARGETS, |target| {
+        let program = common::Program::default();
         let flags = [&["-O0"][..], target.fixed].concat();
         let Some(mut binary) = build(target, "spilled", &source, &flags, false) else {
             return Vec::new();
         };
-        let code = printed(&mut binary, "two");
+        let code = printed(&program, &mut binary, "two");
         let calls = code.matches(", 1);").count();
         vec![(target.name, "calls", ensure(calls == 2, &code))]
     });
@@ -949,13 +971,14 @@ fn a_format_passes_its_floating_point_arguments() {
     )
     .expect("the source is written");
     let outcomes = common::in_parallel(TARGETS, |target| {
+        let program = common::Program::default();
         let flags = [&["-O2"][..], target.fixed].concat();
         let Some(mut binary) = build(target, "float formats", &source, &flags, false) else {
             return Vec::new();
         };
         ["mixed", "floats"]
             .map(|name| {
-                let code = printed(&mut binary, name);
+                let code = printed(&program, &mut binary, name);
                 // The format and one argument for each conversion.
                 let passed = code
                     .lines()
@@ -983,14 +1006,16 @@ fn stack_arguments_follow_unread_registers() {
     )
     .expect("the source is written");
     let outcomes = common::in_parallel(TARGETS, |target| {
+        let program = common::Program::default();
         let flags = [&["-O2"][..], target.fixed].concat();
         let Some(mut binary) = build(target, "unread registers", &source, &flags, false) else {
             return Vec::new();
         };
-        let code = ["last", "call"].map(|name| printed(&mut binary, name));
+        let code = ["last", "call"].map(|name| printed(&program, &mut binary, name));
         let run = check(
             &scratch.join(format!("{}.c", target.name)),
             "",
+            &program,
             &code,
             "int main(void) { return (int32_t)call(5) == 43 ? 0 : 1; }\n",
         );
@@ -1025,16 +1050,18 @@ fn a_call_passes_a_structure_as_the_definition_takes_it() {
     )
     .expect("the source is written");
     let outcomes = common::in_parallel(TARGETS, |target| {
+        let program = common::Program::default();
         let flags = [&["-O2"][..], target.fixed].concat();
         let Some(mut binary) = build(target, "structures", &source, &flags, false) else {
             return Vec::new();
         };
         [("four", "call_four", 43), ("two", "call_two", 51)]
             .map(|(callee, caller, result)| {
-                let code = [callee, caller].map(|name| printed(&mut binary, name));
+                let code = [callee, caller].map(|name| printed(&program, &mut binary, name));
                 let run = check(
                     &scratch.join(format!("{callee}.{}.c", target.name)),
                     "",
+                    &program,
                     &code,
                     &format!(
                         "int main(void) {{ return (int32_t){caller}(5) == {result} ? 0 : 1; }}\n"
@@ -1066,6 +1093,7 @@ int none(int *p, long q) { return all(p, q) + 1; }
     let source = scratch.join("declared.c");
     std::fs::write(&source, SOURCE).expect("the source is written");
     let outcomes = common::in_parallel(TARGETS, |target| {
+        let program = common::Program::default();
         let flags = [&["-O2", "-g"][..], target.fixed].concat();
         let Some(mut binary) = build(target, "declared", &source, &flags, true) else {
             return Vec::new();
@@ -1080,7 +1108,7 @@ int none(int *p, long q) { return all(p, q) + 1; }
             ("none", &[("all", 2, ")")]),
         ]
         .map(|(name, calls)| {
-            let code = printed(&mut binary, name);
+            let code = printed(&program, &mut binary, name);
             let passed = calls.iter().all(|(callee, count, last)| {
                 code.lines()
                     .filter(|line| line.starts_with(' '))
@@ -1122,14 +1150,16 @@ uint32_t passes(uint32_t a) { return low(a + 2); }
         .collect();
     assert_eq!(targets.len(), 5);
     let outcomes = common::in_parallel(&targets, |target| {
+        let program = common::Program::default();
         let flags = [&["-O2"][..], target.fixed].concat();
         let Some(mut binary) = build(target, "whole argument", &source, &flags, true) else {
             return Vec::new();
         };
-        let code = ["check", "top"].map(|name| printed(&mut binary, name));
+        let code = ["check", "top"].map(|name| printed(&program, &mut binary, name));
         let run = check(
             &scratch.join(format!("{}.c", target.name)),
             "",
+            &program,
             &code,
             "\
 int main(void) {
@@ -1138,7 +1168,7 @@ int main(void) {
 }
 ",
         );
-        let passes = printed(&mut binary, "passes");
+        let passes = printed(&program, &mut binary, "passes");
         let plain = ensure(!passes.contains("(uint64_t)"), &passes);
         vec![(target.name, "run", run), (target.name, "narrow", plain)]
     });
@@ -1166,11 +1196,12 @@ int stores(int c, int v) {
     let source = scratch.join("chosen.c");
     std::fs::write(&source, SOURCE).expect("the source is written");
     let outcomes = common::in_parallel(TARGETS, |target| {
+        let program = common::Program::default();
         let flags = [&["-O2"][..], target.fixed].concat();
         let Some(mut binary) = build(target, "chosen address", &source, &flags, true) else {
             return Vec::new();
         };
-        let code = NAMES.map(|name| printed(&mut binary, name));
+        let code = NAMES.map(|name| printed(&program, &mut binary, name));
         let all = code.concat();
         let mut outcomes = vec![(
             target.name,
@@ -1185,6 +1216,7 @@ int stores(int c, int v) {
 #pragma clang diagnostic ignored \"-Wincompatible-pointer-types\"
 #pragma clang diagnostic ignored \"-Wint-conversion\"
 ",
+                &program,
                 &code,
                 "\
 int main(void) {
@@ -1238,6 +1270,7 @@ static struct two callee(int64_t x) { return (struct two){ x & 1, x * 5 }; }
         })
         .collect();
     let outcomes = common::in_parallel(&targets, |target| {
+        let program = common::Program::default();
         let Some(mut binary) = build(
             target,
             "two words through a pointer",
@@ -1250,10 +1283,10 @@ static struct two callee(int64_t x) { return (struct two){ x & 1, x * 5 }; }
         let mut run = |case: &'static str, names: &[&str], main: &str| {
             let code: Vec<String> = names
                 .iter()
-                .map(|name| printed(&mut binary, name))
+                .map(|name| printed(&program, &mut binary, name))
                 .collect();
             let path = scratch.join(format!("{}.{case}.c", target.name));
-            let outcome = check(&path, "", &code, &format!("{CALLEE}{main}"));
+            let outcome = check(&path, "", &program, &code, &format!("{CALLEE}{main}"));
             (target.name, case, outcome)
         };
         let called = run(
@@ -1381,6 +1414,7 @@ fn cases_are_compared_at_the_width_of_the_check() {
         .collect();
     let scratch = common::scratch("cases");
     let outcomes = common::in_parallel(&levels, |(target, level)| {
+        let program = common::Program::default();
         let source = scratch.join(format!("{}{level}.c", target.name));
         std::fs::write(&source, CASES).expect("the source is written");
         let linked = !target.emulation.is_empty();
@@ -1409,7 +1443,8 @@ fn cases_are_compared_at_the_width_of_the_check() {
                 let run = check(
                     &scratch.join(format!("{}{level}.{name}.printed.c", target.name)),
                     &format!("{rename}{CASES}{restore}"),
-                    &[printed(&mut binary, name)],
+                    &program,
+                    &[printed(&program, &mut binary, name)],
                     &format!(
                         "\
 int main(void) {{
@@ -1445,13 +1480,15 @@ long long twice(long long x, long long y) { x = x + x / (y | 1); x = x - x % 7; 
         .filter(|target| ["x86_64", "aarch64", "riscv64"].contains(&target.name))
         .collect();
     let outcomes = common::in_parallel(&targets, |target| {
+        let program = common::Program::default();
         let Some(mut binary) = build(target, "changed", &source, &["-O0"], true) else {
             return Vec::new();
         };
         let run = check(
             &scratch.join(format!("{}.printed.c", target.name)),
             "",
-            &NAMES.map(|name| printed(&mut binary, name)),
+            &program,
+            &NAMES.map(|name| printed(&program, &mut binary, name)),
             "\
 int main(void) {
     for (long long x = -50; x < 50; x++) {
@@ -1593,6 +1630,7 @@ fn calls_pass_every_further_argument() {
         .collect();
     let scratch = common::scratch("further");
     let outcomes = common::in_parallel(&builds, |(target, level)| {
+        let program = common::Program::default();
         let source = scratch.join(format!("{}{level}.c", target.name));
         std::fs::write(&source, format!("{FURTHER}{FURTHER_CALLS}"))
             .expect("the source is written");
@@ -1610,7 +1648,7 @@ fn calls_pass_every_further_argument() {
         CALLS
             .map(|([name, optimized], callee, arguments)| {
                 let case = if *level == "-O0" { name } else { optimized };
-                let code = printed(&mut binary, name);
+                let code = printed(&program, &mut binary, name);
                 let count = match (name, finds) {
                     ("few", _) | ("mfew", Finds::Places) => Some(3),
                     ("many", Finds::Apart | Finds::Places) => Some(10),
@@ -1664,6 +1702,7 @@ fn calls_pass_every_further_argument() {
                         &format!(
                             "{FURTHER}#define {name} source_{name}\n{FURTHER_CALLS}#undef {name}\n"
                         ),
+                        &program,
                         &[calls],
                         &format!(
                             "\

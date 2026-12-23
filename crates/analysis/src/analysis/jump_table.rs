@@ -161,13 +161,10 @@ impl Tables<'_> {
             return Vec::new();
         };
         let width = u64::from(read.width);
-        // An index counts entries from where the table is; an address or a distance in
-        // bytes takes its place only where no such index is found or left to read.
-        let (mut ways, others): (Vec<_>, Vec<_>) = jump
-            .indexed(&read.address)
-            .into_iter()
-            .partition(|way| way.base != 0 && way.scale.is_multiple_of(width));
-        ways.extend(others);
+        // An index counts entries from where the table is; where no such index is found or
+        // left to read, a distance in bytes takes its place, and the address last.
+        let mut ways = jump.indexed(&read.address);
+        ways.sort_by_key(|way| (way.base == 0, !way.scale.is_multiple_of(width)));
         let limited: Vec<_> = ways
             .iter()
             .filter_map(|way| Some(counted(way, width, self.limited(jump, entry, width, way)?)))

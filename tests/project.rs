@@ -671,6 +671,7 @@ fn a_name_like_an_operation_helper_is_kept_apart_from_it() {
 
 #[test]
 fn shared_declarations_compile_once_across_callees_and_callers() {
+    let program = common::Program::default();
     let fixture = Fixture::native();
     let mut binary = Binary::open(&fixture.binary).unwrap();
     let add = binary.find("add_pair").unwrap().addr;
@@ -685,9 +686,9 @@ fn shared_declarations_compile_once_across_callees_and_callers() {
         fixture.set(json!({"target":target,"name":"record","c_type":"struct record *"}));
         fixture.set(json!({"target":{"kind":"function","address":address},"name":name}));
     }
-    let first = binary.decompile(add, None).unwrap();
-    let second = binary.decompile(relay, None).unwrap();
-    let combined = vlk::render::combine(&format!("{first}{second}"));
+    let first = program.decompile(&mut binary, add, None).unwrap();
+    let second = program.decompile(&mut binary, relay, None).unwrap();
+    let combined = program.joined(&format!("{first}{second}"));
     assert_eq!(combined.matches("struct record {").count(), 1, "{combined}");
     fixture.compile_and_run(&format!("{combined}\nstruct pair {{int32_t first; int32_t second;}}; int32_t add_pair(struct pair *); int32_t relay_pair(struct pair *);\nint main(void) {{ struct record r={{17,-5}}; struct pair expected={{17,-5}}; return user_add(&r)!=add_pair(&expected) || user_relay(&r)!=relay_pair(&expected); }}"));
 }

@@ -511,7 +511,7 @@ fn printed_real_short_circuit_guards_preserve_memory_and_results() {
                 ]
             };
             let mut candidate = printed_candidate(ir, inputs);
-            candidate.code = binary.decompile(address, None).unwrap();
+            candidate.print(binary.decompile_with_dependencies(address, None).unwrap());
             candidate.label = format!("{architecture} {name}");
             let fixture = Fixture {
                 name: format!("{architecture} {name}").into(),
@@ -568,6 +568,7 @@ fn printed_real_short_circuit_guards_preserve_memory_and_results() {
                         candidate.label
                     );
                 }
+                expected.retain(|address, byte| *byte != eval::hash(trial as u64, *address) as u8);
                 assert_eq!(memory, expected, "{} trial {trial}", candidate.label);
             }
             fixtures.push(fixture);

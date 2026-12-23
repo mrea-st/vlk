@@ -559,6 +559,54 @@ fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
 }
 
 #[test]
+fn a_stack_pointer_move_only_a_call_reads_stays() {
+    let isa = Isa::X86_64;
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let moved = |by: i64| {
+        Stmt::assign(
+            RegRef {
+                index: sp,
+                width: 64,
+            },
+            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(by as u64)),
+        )
+    };
+    let call = |kind, args| Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args,
+            outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, isa, None),
+            ..Call::new(kind, Convention::SysV)
+        }),
+    };
+    for args in [None, Some(Vec::new()), Some(vec![Expr::reg(sp, 64)])] {
+        let ir = FunctionIr::single_block(
+            isa,
+            vec![
+                moved(-24),
+                call(vlk_types::types::CallKind::Invoke, args.clone()),
+                moved(24),
+                call(vlk_types::types::CallKind::Tail, args),
+                returns(Expr::reg(0, 64)),
+            ],
+        );
+        for pass in [copy_propagate, inline_local_copies] {
+            let mut rewritten = ir.clone();
+            pass(&mut rewritten);
+            let moves = rewritten.blocks[0]
+                .stmts
+                .iter()
+                .filter(
+                    |stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp),
+                )
+                .count();
+            assert_eq!(moves, 2, "{}", rewritten.render());
+        }
+    }
+}
+
+#[test]
 fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
     let isa = Isa::Mips32;
     let sp = vlk_arch::arch::stack_pointer(isa);

@@ -21,7 +21,10 @@ fn printed_half_vector_moves_preserve_the_other_half_and_store_eight_bytes() {
         for load in [false, true] {
             let name = format!("half_{instruction}_{load}");
             let address = binary.find(&name).unwrap().addr;
-            let code = binary.decompile(address, None).unwrap();
+            let code = checked
+                .program
+                .decompile(&mut binary, address, None)
+                .unwrap();
             assert!(!code.contains("unsupported"), "{code}");
             let high = instruction.starts_with("movh");
             let checks = if load {

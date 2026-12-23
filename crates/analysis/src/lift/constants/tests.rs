@@ -5,7 +5,7 @@ use super::{Facts, Known, Rules, apply, entries};
 use crate::lift::calls::bare;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, Origin, Stmt};
 use vlk_loader::loader::Image;
 use vlk_types::types::CallKind;
 
@@ -13,6 +13,7 @@ const START: u64 = 0x1000;
 /// t9 and s0, as the IR numbers them.
 const T9: u16 = 15;
 const S0: u16 = 16;
+const S1: u16 = 17;
 
 fn image() -> Image {
     Image::from_code(Isa::Mips32, START, vec![0; 64])
@@ -20,10 +21,10 @@ fn image() -> Image {
 
 fn rules() -> Rules {
     Rules {
-        at_entry: Known::from_iter([(T9, START)]),
-        fixed: &[GP],
+        at_entry: Known::from_iter([(T9, (START, Origin::Address))]),
+        fixed: &[GP, S1],
         frame: &[SP, FP],
-        saved: &[S0],
+        saved: &[S1],
         folds: true,
         calls_through_registers: true,
     }
@@ -168,20 +169,56 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
             &[(3, Some(7)), (4, None)],
         ),
         (
-            "a saved register read back from the frame keeps its value",
+            "a register read back from the frame holds what is there",
             vec![
-                assign(S0, Expr::number(0x40)),
-                assign(1, Expr::number(0x41)),
-                assign(S0, load(slot(20))),
-                assign(1, load(slot(24))),
+                assign(GP, Expr::number(0x40)),
+                assign(S0, Expr::number(0x41)),
+                assign(GP, load(slot(20))),
+                assign(S0, load(slot(24))),
             ],
-            &[(S0, Some(0x40)), (1, None)],
+            &[(GP, Some(0x40)), (S0, None)],
+        ),
+        (
+            "a register that holds one value keeps it when its first is restored",
+            vec![
+                store(slot(20), Expr::reg(S1, 32)),
+                assign(S1, Expr::number(0x40)),
+                assign(S1, load(slot(20))),
+            ],
+            &[(S1, Some(0x40))],
+        ),
+        (
+            "a register that holds a variable loses its constant",
+            vec![
+                store(slot(20), Expr::reg(S1, 32)),
+                assign(S1, load(Expr::reg(5, 64))),
+                store(slot(24), Expr::reg(S1, 32)),
+                assign(S1, Expr::number(0x40)),
+                assign(S1, load(slot(24))),
+            ],
+            &[(S1, None)],
+        ),
+        (
+            "a part of the slot of a saved register restores nothing",
+            vec![
+                store(slot(20), Expr::reg(S1, 32)),
+                assign(S1, Expr::number(0x40)),
+                assign(
+                    S1,
+                    Expr::Load {
+                        addr: Box::new(slot(20)),
+                        width: 1,
+                        signed: false,
+                    },
+                ),
+            ],
+            &[(S1, None)],
         ),
     ] {
         let known = follow(&stmts);
         for (register, value) in expected {
             assert_eq!(
-                known.registers.get(register).copied(),
+                known.registers.get(register).map(|known| known.0),
                 *value,
                 "{name}: register {register}"
             );
@@ -219,9 +256,12 @@ fn a_block_begins_with_what_the_blocks_before_it_agree_on() {
     ];
     let begins = entries(&image, &blocks, &FxHashSet::default(), &rules);
     let joined = &begins[&0x1020];
-    assert_eq!(joined.registers.get(&1), Some(&5));
+    assert_eq!(joined.registers.get(&1).map(|known| known.0), Some(5));
     assert_eq!(joined.registers.get(&2), None);
-    assert_eq!(begins[&0x1010].registers.get(&2), Some(&6));
+    assert_eq!(
+        begins[&0x1010].registers.get(&2).map(|known| known.0),
+        Some(6)
+    );
 }
 
 #[test]
@@ -243,8 +283,8 @@ fn a_fixed_register_is_known_in_every_block() {
     let begins = entries(&image, &blocks, &cases, &rules);
     for start in [0x1020, 0x1030, 0x1040] {
         assert_eq!(
-            begins[&start].registers.get(&GP),
-            Some(&0x5a_4c90),
+            begins[&start].registers.get(&GP).map(|known| known.0),
+            Some(0x5a_4c90),
             "{start:x}"
         );
         assert_eq!(begins[&start].registers.get(&1), None, "{start:x}");
@@ -275,8 +315,8 @@ fn a_word_the_first_block_stores_stays_where_nothing_can_change_it() {
         apply(&mut known, &assign(1, load(slot(16))), image, &rules);
         apply(&mut known, &assign(2, load(slot(20))), image, &rules);
         (
-            known.registers.get(&1).copied(),
-            known.registers.get(&2).copied(),
+            known.registers.get(&1).map(|known| known.0),
+            known.registers.get(&2).map(|known| known.0),
         )
     };
     let blocks = vec![
@@ -351,6 +391,12 @@ fn a_value_is_computed_in_the_width_of_its_operands() {
             },
         ),
     ]);
-    assert_eq!(known.registers.get(&2), Some(&0xf800_0000));
-    assert_eq!(known.registers.get(&3), Some(&0xffff_ffff_8000_0000));
+    assert_eq!(
+        known.registers.get(&2).map(|known| known.0),
+        Some(0xf800_0000)
+    );
+    assert_eq!(
+        known.registers.get(&3).map(|known| known.0),
+        Some(0xffff_ffff_8000_0000)
+    );
 }

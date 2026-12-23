@@ -729,7 +729,7 @@ fn rounded_back(expr: &Expr) -> Option<Expr> {
     match args.as_slice() {
         [
             Expr::Apply {
-                op: Operation::ExtendSignificand(from),
+                op: Operation::ExtendSignificand { from, quiet: true },
                 args: value,
             },
             Expr::Apply {

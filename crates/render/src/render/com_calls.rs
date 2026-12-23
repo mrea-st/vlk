@@ -38,9 +38,7 @@ pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
     {
         return None;
     }
-    let Some(method) = com_method(ctx.ir, receiver, offset) else {
-        return None;
-    };
+    let method = com_method(ctx.ir, receiver, offset)?;
     let CType::Pointer(function) = &method.ty else {
         return None;
     };
@@ -70,8 +68,8 @@ pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
         }
         if output.register != vlk_arch::arch::RETURN
             || !ctx
+                .known(output.dest.index)
                 .declared
-                .get(&output.dest.index)
                 .is_some_and(|ty| ty.integer && ty.bits <= bits)
         {
             return None;
@@ -82,9 +80,7 @@ pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
         let text = super::expr::print_value_at(arg, ctx, 64, false);
         arguments.push(super::conformed(arg, text, Some(ty), ctx).text);
     }
-    let Some(receiver_ty) = receiver_type(ctx.ir, receiver, 8) else {
-        return None;
-    };
+    let receiver_ty = receiver_type(ctx.ir, receiver, 8)?;
     let receiver = super::conformed(
         receiver,
         super::expr::print_value_at(receiver, ctx, 64, false),

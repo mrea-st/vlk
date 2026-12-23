@@ -14,6 +14,7 @@ fn fixtures() -> &'static Path {
 
 #[test]
 fn executable_section_stores_compile_and_match_native_memory() {
+    let program = common::Program::default();
     for arch in ["x86_64", "i386", "aarch64", "arm", "thumb"] {
         let mut binary = Binary::open(&fixtures().join(format!("{arch}.elf"))).unwrap();
         let image = binary.image();
@@ -44,14 +45,14 @@ fn executable_section_stores_compile_and_match_native_memory() {
                 widths.contains(&8) || widths.iter().filter(|width| **width == 4).count() >= 3,
                 "{arch}/{name}: {widths:?}"
             );
-            let rendered = binary.decompile(address, None).unwrap();
+            let rendered = program.decompile(&mut binary, address, None).unwrap();
             code.push_str(&rendered);
         }
         let address = binary.find("call_hidden").unwrap().addr;
-        let caller = binary.decompile(address, None).unwrap();
+        let caller = program.decompile(&mut binary, address, None).unwrap();
         assert!(caller.contains("hidden_stores("), "{arch}: {caller}");
         code.push_str(&caller);
-        let mut code = vlk::render::combine(&code);
+        let mut code = program.joined(&code);
         for name in [
             "text_stores",
             "init_stores",
@@ -300,6 +301,7 @@ fn go_register_spills_disappear() {
 
 #[test]
 fn executable_memory_loads_and_stores_remain() {
+    let program = common::Program::default();
     use object::{Object, ObjectSegment};
 
     for arch in ["x86_64", "i386", "aarch64", "arm", "thumb"] {
@@ -314,11 +316,11 @@ fn executable_memory_loads_and_stores_remain() {
         let mut code = String::new();
         for name in ["write_executable", "read_executable"] {
             let address = binary.find(name).unwrap().addr;
-            let rendered = binary.decompile(address, None).unwrap();
+            let rendered = program.decompile(&mut binary, address, None).unwrap();
             assert!(rendered.contains("0x810000"), "{arch}/{name}: {rendered}");
             code.push_str(&rendered);
         }
-        code = vlk::render::combine(&code);
+        code = program.joined(&code);
         code.insert_str(0, "#define _GNU_SOURCE\n#include <sys/mman.h>\n");
         code.push_str("\nint main(void) {\n\
           uint32_t *memory = mmap((void *)0x810000,4096,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED,-1,0);\n\
@@ -355,6 +357,7 @@ fn executable_memory_loads_and_stores_remain() {
 
 #[test]
 fn stores_crossing_the_frame_boundary_keep_caller_bytes() {
+    let program = common::Program::default();
     use vlk::ir::{BinOp, Block, Expr};
     use vlk::types::{CType, Param};
 
@@ -383,7 +386,7 @@ fn stores_crossing_the_frame_boundary_keep_caller_bytes() {
             }];
             ir.name = Some(name.clone());
             ir = common::optimized(ir);
-            let rendered = vlk::render::render(&ir, &[], &Default::default(), &[]);
+            let rendered = program.render(&ir, &[], &Default::default(), &[]);
             assert!(!rendered.contains("vlk_entry_stack_pointer"), "{rendered}");
             code.push_str(&format!("\nuint8_t *{name}_{address:x}_arg_0;\n"));
             code.push_str(&rendered);
@@ -391,7 +394,7 @@ fn stores_crossing_the_frame_boundary_keep_caller_bytes() {
             checks.push_str(&format!("memset(memory,0xa5,64); memset(expected,0xa5,64); memcpy(expected+{destination},&value,{width}); {name}_{address:x}_arg_0 = (uint8_t *)memory + 16; {name}(value); if (memcmp(memory,expected,64)) return 1;\n"));
         }
     }
-    code = vlk::render::combine(&code);
+    code = program.joined(&code);
     code.push_str(&format!("\n#include <string.h>\nstatic uint64_t memory[8];\nuint64_t vlk_entry_stack_pointer(void) {{ return (uintptr_t)memory+16; }}\nint main(void) {{ unsigned char expected[64]; uint64_t value=0x8123456789abcdef; {checks} return 0; }}\n"));
     common::compiler::run_c("stores-crossing-frame", &code);
 }

@@ -125,6 +125,15 @@ impl Graph {
             Node::Const(value) => self.constant(value & mask(bits)),
             Node::Low(inner, _) => self.low(inner, bits),
             Node::Signed(inner, from) if from >= bits => self.low(inner, bits),
+            // What is shifted out of the part does not count.
+            Node::Bin(BinOp::Shl, _, inner, amount)
+                if let Some(kept) = self.kept(amount, bits)
+                    && self.bits(inner) > kept =>
+            {
+                let inner = self.low(inner, kept);
+                let shifted = self.bin(BinOp::Shl, 64, inner, amount);
+                self.low(shifted, bits)
+            }
             _ => self.intern(Node::Low(id, bits)),
         }
     }
@@ -170,6 +179,12 @@ impl Graph {
                     return self.low(a, value.count_ones());
                 }
             }
+            BinOp::Shl => {
+                if let Some(kept) = self.kept(b, 64) {
+                    let a = self.low(a, kept);
+                    return self.intern(Node::Bin(op, 64, a, b));
+                }
+            }
             // The operations that depend on a width read no more than it.
             BinOp::Sar | BinOp::DivS | BinOp::ModS => {
                 let a = self.low(a, width);
@@ -178,6 +193,13 @@ impl Graph {
             _ => {}
         }
         self.intern(Node::Bin(op, 64, a, b))
+    }
+
+    /// The width of an integer that a shift left leaves in the low `bits` bits, where it
+    /// leaves a whole one.
+    fn kept(&self, amount: Id, bits: u32) -> Option<u32> {
+        let kept = bits.checked_sub((self.known(amount)? & 63) as u32)?;
+        matches!(kept, 8 | 16 | 32).then_some(kept)
     }
 
     pub fn select(&mut self, cond: Cond, width: u32, compared: [Id; 2], chosen: [Id; 2]) -> Id {
@@ -217,10 +239,15 @@ impl Graph {
         };
         let known = |id: Id| self.known(id);
         let (rounds, scales) = match node {
-            Node::Bin(op, _, _, b) => match op {
+            Node::Bin(op, _, a, b) => match op {
                 BinOp::MulHigh | BinOp::MulHighS | BinOp::DivU | BinOp::DivS => (true, true),
                 BinOp::Sar => (true, true),
-                BinOp::Shr | BinOp::And => (true, false),
+                // The highest bit is a sign.
+                BinOp::Shr => (
+                    true,
+                    known(b).is_some_and(|amount| amount + 1 == u64::from(bits(a))),
+                ),
+                BinOp::And => (true, false),
                 BinOp::Mul => (
                     false,
                     known(b).is_some_and(|factor| !factor.is_power_of_two()),
@@ -271,7 +298,11 @@ impl Graph {
                     BinOp::DivU => bits(a),
                     BinOp::ModU => bits(a).min(bits(b)),
                     BinOp::Sar | BinOp::DivS | BinOp::ModS => width,
-                    BinOp::Sub | BinOp::Shl | BinOp::MulHighS => 64,
+                    BinOp::Shl => {
+                        let amount = known(b).map_or(64, |amount| (amount & 63) as u32);
+                        (bits(a) + amount).min(64)
+                    }
+                    BinOp::Sub | BinOp::MulHighS => 64,
                 },
             },
             source,

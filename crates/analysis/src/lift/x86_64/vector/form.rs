@@ -1,14 +1,14 @@
-use iced_x86::{EncodingKind, MemorySize, OpCodeOperandKind, RoundingControl};
+use iced_x86::{EncodingKind, OpCodeOperandKind, RoundingControl};
 
 use super::super::{
-    BinOp, Cond, Expr, Instruction, Lifter, OpKind, Operation, Register, Stmt, Write, gpr, load_at,
-    memory_address,
+    BinOp, Cond, Expr, Instruction, Lifter, OpKind, Operation, Precision, Register, Stmt, Write,
+    gpr, load_at, memory_address,
 };
 use crate::lift::lanes::{complement, replicate};
 use vlk_arch::arch::x86::{K0, vector_slot};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::temporaries::{X86_HELD, X86_HELD_COUNT};
-use vlk_ir::ir::{MachineInstruction, RegRef};
+use vlk_ir::ir::{MachineInstruction, RegRef, Rounding};
 
 /// How an instruction reads and writes vector registers, in whichever encoding it has.
 /// Values are lists of 64-bit slots, the lowest first.
@@ -21,6 +21,8 @@ pub(in super::super) struct Form<'a> {
     pub(in super::super) first: u32,
     pub(super) mask: Option<u16>,
     pub(super) zeroing: bool,
+    /// The rounding the instruction names, else the one the mode is taken to have.
+    pub(in super::super) rounding: Rounding,
     held: std::cell::Cell<u16>,
 }
 
@@ -36,6 +38,16 @@ fn vector(register: Register) -> Option<(u16, usize)> {
         return None;
     };
     Some((register.number() as u16, parts))
+}
+
+/// The slots operand `index` has, a vector register or memory in place of one.
+pub(super) fn length(ins: &Instruction, index: u32) -> Option<usize> {
+    match ins.op_code().op_kind(index) {
+        OpCodeOperandKind::xmm_or_mem => Some(2),
+        OpCodeOperandKind::ymm_or_mem => Some(4),
+        OpCodeOperandKind::zmm_or_mem => Some(8),
+        _ => None,
+    }
 }
 
 fn slot(number: u16, part: usize) -> u16 {
@@ -55,20 +67,14 @@ pub(super) fn clear_from(lifter: &mut Lifter, number: u16, part: usize) {
 }
 
 impl<'a> Form<'a> {
-    /// None for an instruction that names no vector register and reads no scalar from
-    /// memory, or rounds by a mode of its own.
+    /// None for an instruction that takes no vector register.
     pub(in super::super) fn new(ins: &'a Instruction) -> Option<Self> {
         let parts = (0..ins.op_count())
             .filter(|&index| ins.op_kind(index) == OpKind::Register)
             .filter_map(|index| vector(ins.op_register(index)).map(|(_, parts)| parts))
             .max()
-            .or_else(|| {
-                // Conversions to a general register read their float from memory alone.
-                matches!(ins.memory_size(), MemorySize::Float32 | MemorySize::Float64).then_some(1)
-            })?;
-        if ins.rounding_control() != RoundingControl::None {
-            return None;
-        }
+            // One that writes no vector may read its only one from memory.
+            .or_else(|| (0..ins.op_count()).find_map(|index| length(ins, index)))?;
         let mask = match ins.op_mask() {
             Register::None => None,
             register => Some(mask_slot(register)?),
@@ -79,6 +85,12 @@ impl<'a> Form<'a> {
             first: u32::from(ins.encoding() != EncodingKind::Legacy),
             mask,
             zeroing: ins.zeroing_masking(),
+            rounding: match ins.rounding_control() {
+                RoundingControl::None | RoundingControl::RoundToNearest => Rounding::NearestEven,
+                RoundingControl::RoundDown => Rounding::Down,
+                RoundingControl::RoundUp => Rounding::Up,
+                RoundingControl::RoundTowardZero => Rounding::TowardZero,
+            },
             held: std::cell::Cell::new(0),
         })
     }
@@ -87,8 +99,19 @@ impl<'a> Form<'a> {
         self.ins
     }
 
-    pub(in super::super) fn has_opmask(&self) -> bool {
-        self.mask.is_some()
+    /// `op`, which rounds to the nearest float, where the instruction does too, and one that
+    /// is exact or names its rounding.
+    pub(in super::super) fn rounded(&self, op: Operation) -> Option<Operation> {
+        let any = matches!(
+            op,
+            Operation::FloatToInt { .. }
+                | Operation::IntToFloat {
+                    bits: 32,
+                    to: Precision::Double,
+                    ..
+                }
+        );
+        (any || self.rounding == Rounding::NearestEven).then_some(op)
     }
 
     pub(super) fn legacy(&self) -> bool {
@@ -111,16 +134,6 @@ impl<'a> Form<'a> {
         let index = X86_HELD + next;
         lifter.out.preserve(Write::Register(index, None));
         RegRef { index, width: 64 }
-    }
-
-    /// The slots operand `index` has, a vector register or memory in place of one.
-    pub(super) fn length(&self, index: u32) -> Option<usize> {
-        match self.ins.op_code().op_kind(index) {
-            OpCodeOperandKind::xmm_or_mem => Some(2),
-            OpCodeOperandKind::ymm_or_mem => Some(4),
-            OpCodeOperandKind::zmm_or_mem => Some(8),
-            _ => None,
-        }
     }
 
     pub(super) fn read(&self, index: u32) -> Option<Vec<Expr>> {
@@ -255,6 +268,26 @@ impl<'a> Form<'a> {
         Some(load_at(self.memory(index)?, bytes))
     }
 
+    /// The lowest lane of `bits` of operand `index` with no bits above it. One in memory
+    /// that the opmask leaves out is not read.
+    pub(in super::super) fn lowest(
+        &self,
+        lifter: &mut Lifter,
+        index: u32,
+        bits: u32,
+    ) -> Option<Expr> {
+        let register = self.ins.op_kind(index) == OpKind::Register;
+        if self.mask.is_some() && !register {
+            return self.read_lanes(lifter, index, 1, bits)?.pop();
+        }
+        let value = self.element(index, (bits / 8) as u8)?;
+        Some(if register && bits < 64 {
+            low_bits(value, bits)
+        } else {
+            value
+        })
+    }
+
     pub(super) fn sources(&self) -> Option<(Vec<Expr>, Vec<Expr>)> {
         Some((self.read(self.first)?, self.read(self.first + 1)?))
     }
@@ -299,38 +332,28 @@ impl<'a> Form<'a> {
         Some(())
     }
 
-    /// Stores the lanes of `bits` in `values` that the opmask selects.
+    /// Stores the first `lanes` lanes of `bits` in `values` that the opmask selects.
     pub(super) fn store_lanes(
         &self,
         lifter: &mut Lifter,
         values: Vec<Expr>,
-        bits: u32,
+        (lanes, bits): (usize, u32),
     ) -> Option<()> {
         let Some(mask) = self.mask else {
-            return self.store(lifter, values, 8);
+            return self.store(lifter, values, (lanes * bits as usize / 8).min(8) as u8);
         };
-        self.store_selected(lifter, Expr::reg(mask, 64), values, bits)
+        self.store_selected(lifter, Expr::reg(mask, 64), values, (lanes, bits))
     }
 
-    /// Stores the lanes of `bits` in `values` that `selected` has a bit for.
+    /// Stores the first `lanes` lanes of `bits` in `values` that `selected` has a bit for.
     pub(super) fn store_selected(
         &self,
         lifter: &mut Lifter,
         selected: Expr,
         values: Vec<Expr>,
-        bits: u32,
+        lanes: (usize, u32),
     ) -> Option<()> {
-        let instruction = MachineInstruction::StoreLanes {
-            lanes: (values.len() * (64 / bits) as usize) as u8,
-            bits: bits as u8,
-        };
-        let mut inputs = vec![self.memory(0)?, selected];
-        inputs.extend(values);
-        lifter.out.preserve(Write::Memory);
-        lifter
-            .out
-            .stmts
-            .push(Stmt::machine(instruction, inputs, Vec::new()));
+        store_selected(lifter, self.memory(0)?, selected, values, lanes);
         Some(())
     }
 
@@ -339,12 +362,18 @@ impl<'a> Form<'a> {
     /// slots past them.
     pub(super) fn write(&self, lifter: &mut Lifter, values: Vec<Expr>, bits: u32) -> Option<()> {
         let number = self.destination()?;
-        let length = values.len();
         let values = values
             .into_iter()
             .enumerate()
             .map(|(part, value)| self.masked(slot(number, part), part, value, bits))
             .collect();
+        self.write_whole(lifter, values)
+    }
+
+    /// The same whatever the opmask.
+    pub(super) fn write_whole(&self, lifter: &mut Lifter, values: Vec<Expr>) -> Option<()> {
+        let number = self.destination()?;
+        let length = values.len();
         self.assign(lifter, number, values);
         if !self.legacy() {
             clear_from(lifter, number, length);
@@ -352,7 +381,29 @@ impl<'a> Form<'a> {
         Some(())
     }
 
-    /// Writes the low `bits` of the destination and keeps the first source's others.
+    /// Writes `value` to the lowest lane of `bits`, merged or zeroed where the first bit of
+    /// the opmask is clear, and clears the rest of the register.
+    pub(super) fn write_lowest(&self, lifter: &mut Lifter, value: Expr, bits: u32) -> Option<()> {
+        let value = self.masked_lowest(value, bits)?;
+        self.write_whole(lifter, vec![value, Expr::number(0)])
+    }
+
+    /// Writes `value`, one bit for each of `lanes`, to the destination mask register,
+    /// cleared where the opmask is.
+    pub(in super::super) fn write_bits(
+        &self,
+        lifter: &mut Lifter,
+        value: Expr,
+        lanes: u32,
+    ) -> Option<()> {
+        let destination = mask_slot(self.ins.op0_register())?;
+        let value = Expr::bin(BinOp::And, value, self.selected());
+        lifter.assign(destination, 64, low_bits(value, lanes));
+        Some(())
+    }
+
+    /// Writes the lowest lane of `bits` as `write_lowest` does and keeps the first source's
+    /// other bits of the 128.
     pub(in super::super) fn write_low(
         &self,
         lifter: &mut Lifter,
@@ -370,6 +421,7 @@ impl<'a> Form<'a> {
         value: Expr,
         bits: u32,
     ) -> Option<()> {
+        let value = self.masked_lowest(value, bits)?;
         let mut values = self.read_parts(index, 2)?;
         values[0] = if bits == 64 {
             value
@@ -378,7 +430,7 @@ impl<'a> Form<'a> {
             let kept = Expr::bin(BinOp::And, values[0].clone(), kept);
             Expr::bin(BinOp::Or, kept, value)
         };
-        self.write(lifter, values, 64)
+        self.write_whole(lifter, values)
     }
 
     /// Assigns the slots of a register at once: a value that reads a slot written
@@ -416,14 +468,7 @@ impl<'a> Form<'a> {
             Expr::number(part as u64 * u64::from(64 / bits)),
         );
         if bits == 64 {
-            let chosen = Expr::bin(BinOp::And, selected, Expr::number(1));
-            return Expr::choice(
-                Cond::Ne,
-                chosen,
-                Expr::number(0),
-                value,
-                if self.zeroing { Expr::number(0) } else { old },
-            );
+            return self.chosen(selected, value, old);
         }
         let lanes = Expr::apply(Operation::LaneMask(bits as u8), vec![selected]);
         let kept = Expr::bin(BinOp::And, value, lanes.clone());
@@ -437,11 +482,53 @@ impl<'a> Form<'a> {
         )
     }
 
+    /// `value`, or where the first bit of the opmask is clear the lowest lane of `bits` of
+    /// the destination, or zero.
+    fn masked_lowest(&self, value: Expr, bits: u32) -> Option<Expr> {
+        let Some(mask) = self.mask else {
+            return Some(value);
+        };
+        let old = Expr::reg(slot(self.destination()?, 0), 64);
+        let old = if bits == 64 { old } else { low_bits(old, bits) };
+        Some(self.chosen(Expr::reg(mask, 64), value, old))
+    }
+
+    /// `value` where the lowest bit of `selected` is set, else `old` or zero.
+    fn chosen(&self, selected: Expr, value: Expr, old: Expr) -> Expr {
+        Expr::choice(
+            Cond::Ne,
+            low_bits(selected, 1),
+            Expr::number(0),
+            value,
+            if self.zeroing { Expr::number(0) } else { old },
+        )
+    }
+
     /// The opmask, or every lane where there is none.
     pub(super) fn selected(&self) -> Expr {
         self.mask
             .map_or(Expr::number(u64::MAX), |mask| Expr::reg(mask, 64))
     }
+}
+
+/// Stores the first `lanes` lanes of `bits` in `values` that `selected` has a bit for.
+pub(super) fn store_selected(
+    lifter: &mut Lifter,
+    address: Expr,
+    selected: Expr,
+    values: Vec<Expr>,
+    (lanes, bits): (usize, u32),
+) {
+    let instruction = MachineInstruction::StoreLanes {
+        lanes: lanes as u8,
+        bits: bits as u8,
+    };
+    let inputs = [address, selected].into_iter().chain(values).collect();
+    lifter.out.preserve(Write::Memory);
+    lifter
+        .out
+        .stmts
+        .push(Stmt::machine(instruction, inputs, Vec::new()));
 }
 
 pub(super) fn offset(address: &Expr, bytes: usize) -> Expr {

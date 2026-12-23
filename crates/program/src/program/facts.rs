@@ -33,7 +33,7 @@ pub struct Facts {
     #[serde(skip)]
     pub float_readers: OnceLock<FxHashSet<u64>>,
     /// Whether some caller reads what the function returns.
-    pub result_reads: Memo<u64, bool>,
+    pub result_reads: Memo<(u64, u16), bool>,
     /// How many integer results past the first the callers of each Go
     /// function read, for each number of callers in a row that may pass
     /// the results on by returning them.

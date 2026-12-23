@@ -1,18 +1,84 @@
-use vlk_ir::ir::cfg::Cfg;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
+//! A small switch is often compiled to compares of one value instead of a jump table. The
+//! values that take each way through them are known exactly, and make the switch again.
 
-/// An inclusive interval of case values.
-type Range = (i64, i64);
+use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::cfg::{Cfg, end_of_jumps};
+use vlk_ir::ir::semantics::mask;
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
-/// Small switches are often compiled to compare trees instead of a jump table;
-/// structuring the tree directly leaves a `goto` per case.
-pub struct ChainSwitch {
-    pub block_start: u64,
-    pub width: u8,
-    pub index: Expr,
-    pub cases: Vec<(i64, u64)>,
-    pub default: Option<u64>,
-    pub blocks: Vec<u64>,
+use super::dominance::Loops;
+use super::{exits, node};
+
+/// How many case labels a C compiler has to take in one switch.
+const CASES: usize = 1023;
+
+pub(super) struct ChainSwitch {
+    head: usize,
+    width: u8,
+    index: Expr,
+    cases: Vec<(i64, u64)>,
+    default: u64,
+    /// The tests the switch stands for, but the first.
+    tests: Vec<usize>,
+}
+
+/// Unsigned values in inclusive ranges, in ascending order.
+type Values = Vec<(u64, u64)>;
+
+fn intersection(left: &[(u64, u64)], right: &[(u64, u64)]) -> Values {
+    let (mut left, mut right) = (left.iter().peekable(), right.iter().peekable());
+    let mut shared = Vec::new();
+    while let (Some(one), Some(other)) = (left.peek(), right.peek()) {
+        let (low, high) = (one.0.max(other.0), one.1.min(other.1));
+        if low <= high {
+            shared.push((low, high));
+        }
+        if one.1 < other.1 {
+            left.next();
+        } else {
+            right.next();
+        }
+    }
+    shared
+}
+
+fn count(values: &[(u64, u64)]) -> u128 {
+    values
+        .iter()
+        .map(|(low, high)| u128::from(high - low) + 1)
+        .sum()
+}
+
+/// The values of `bits` bits for which `cond` holds against `k`.
+fn satisfying(cond: Cond, k: u64, bits: u32) -> Option<Values> {
+    let max = mask(bits);
+    let k = k & max;
+    let below = |k: u64| k.checked_sub(1).map(|last| (0, last));
+    let above = |k: u64| (k < max).then(|| (k + 1, max));
+    // Signed order is unsigned order with the halves of the range exchanged.
+    let sign = max / 2 + 1;
+    let signed = |ranges: Option<(u64, u64)>| {
+        let (low, high) = ranges?;
+        Some(if low < sign && high >= sign {
+            vec![(0, high - sign), (low + sign, max)]
+        } else {
+            vec![(low ^ sign, high ^ sign)]
+        })
+    };
+    let ranges = match cond {
+        Cond::Eq => Some(vec![(k, k)]),
+        Cond::Ne => Some([below(k), above(k)].into_iter().flatten().collect()),
+        Cond::Cc => below(k).map(|range| vec![range]),
+        Cond::Ls => Some(vec![(0, k)]),
+        Cond::Hi => above(k).map(|range| vec![range]),
+        Cond::Cs => Some(vec![(k, max)]),
+        Cond::Lt => signed(below(k ^ sign)),
+        Cond::Le => signed(Some((0, k ^ sign))),
+        Cond::Gt => signed(above(k ^ sign)),
+        Cond::Ge => signed(Some((k ^ sign, max))),
+        Cond::Mi | Cond::Pl | Cond::Vs | Cond::Vc => return None,
+    };
+    Some(ranges.unwrap_or_default())
 }
 
 /// A register's low 32 bits as the 32-bit read they are, so `w0` and
@@ -43,23 +109,20 @@ fn normalized(expr: &Expr) -> Expr {
     expr.clone()
 }
 
-/// What a comparison at `width` bits reads of `expr`.
-fn tested(expr: &Expr, width: u8) -> Expr {
-    normalized(&expr.clone().low(width))
+/// The test of a value against a constant that ends a block.
+struct Test {
+    /// What the test reads at its width.
+    value: Expr,
+    width: u8,
+    holding: Values,
+    failing: Values,
+    taken: u64,
+    otherwise: u64,
 }
 
-fn incoming_comparison(
-    ir: &FunctionIr,
-    destination: usize,
-    destination_start: u64,
-    value: &Expr,
-) -> Option<(vlk_ir::ir::Cond, i64, bool)> {
-    let mut incoming = Vec::new();
-    for (source, block) in ir.blocks.iter().enumerate() {
-        let Some(last) = block.stmts.last() else {
-            continue;
-        };
-        match &last.kind {
+fn test(ir: &FunctionIr, block: usize) -> Option<Test> {
+    let Some(Stmt {
+        kind:
             StmtKind::Brif {
                 cond,
                 width,
@@ -67,637 +130,296 @@ fn incoming_comparison(
                 rhs: Expr::Const(k, _),
                 target,
                 ..
-            } if (*target == destination_start || source + 1 == destination)
-                && tested(lhs, *width) == *value =>
-            {
-                incoming.push((source, *cond, *k as i64, *target == destination_start));
-            }
-            _ => {}
-        }
-    }
-    if incoming.len() != 1 {
+            },
+        ..
+    }) = ir.blocks[block].stmts.last()
+    else {
         return None;
-    }
-    let (_, cond, k, taken_edge) = incoming[0];
-    Some((cond, k, taken_edge))
-}
-
-/// The interval of the value guaranteed on entry by the block's sole incoming
-/// conditional edge, e.g. `x > 4` guarding a subtree that tests 5..9.
-fn incoming_interval(
-    ir: &FunctionIr,
-    cfg: &Cfg,
-    destination: usize,
-    value: &Expr,
-    lo: i64,
-    hi: i64,
-) -> Option<(i64, i64)> {
-    let destination_start = (match ir.blocks.get(destination) {
-        Some(value) => value,
-        None => return None,
+    };
+    let bits = u32::from(*width);
+    Some(Test {
+        value: normalized(&lhs.clone().low(*width)),
+        width: *width,
+        holding: satisfying(*cond, *k, bits)?,
+        failing: satisfying(cond.invert(), *k, bits)?,
+        taken: *target,
+        otherwise: ir.blocks.get(block + 1)?.start,
     })
-    .start;
-    if cfg.entries(destination_start) != 1 {
-        return None;
-    }
-    let Some((cond, k, taken_edge)) =
-        incoming_comparison(ir, destination, destination_start, value)
-    else {
-        return None;
-    };
-    let (taken, rest): (Vec<Range>, Vec<Range>) = match cond {
-        vlk_ir::ir::Cond::Eq => (
-            if (lo..=hi).contains(&k) {
-                vec![(k, k)]
-            } else {
-                Vec::new()
-            },
-            vec![
-                (lo, hi.min(k.saturating_sub(1))),
-                (lo.max(k.saturating_add(1)), hi),
-            ],
-        ),
-        vlk_ir::ir::Cond::Ne => (
-            vec![
-                (lo, hi.min(k.saturating_sub(1))),
-                (lo.max(k.saturating_add(1)), hi),
-            ],
-            if (lo..=hi).contains(&k) {
-                vec![(k, k)]
-            } else {
-                Vec::new()
-            },
-        ),
-        vlk_ir::ir::Cond::Lt => (
-            vec![(lo, hi.min(k.saturating_sub(1)))],
-            vec![(lo.max(k), hi)],
-        ),
-        vlk_ir::ir::Cond::Cc if lo >= 0 && k >= 0 => (
-            vec![(lo, hi.min(k.saturating_sub(1)))],
-            vec![(lo.max(k), hi)],
-        ),
-        vlk_ir::ir::Cond::Le => (
-            vec![(lo, hi.min(k))],
-            vec![(lo.max(k.saturating_add(1)), hi)],
-        ),
-        vlk_ir::ir::Cond::Ls if lo >= 0 && k >= 0 => (
-            vec![(lo, hi.min(k))],
-            vec![(lo.max(k.saturating_add(1)), hi)],
-        ),
-        vlk_ir::ir::Cond::Gt => (
-            vec![(lo.max(k.saturating_add(1)), hi)],
-            vec![(lo, hi.min(k))],
-        ),
-        vlk_ir::ir::Cond::Hi if lo >= 0 && k >= 0 => (
-            vec![(lo.max(k.saturating_add(1)), hi)],
-            vec![(lo, hi.min(k))],
-        ),
-        vlk_ir::ir::Cond::Ge => (
-            vec![(lo.max(k), hi)],
-            vec![(lo, hi.min(k.saturating_sub(1)))],
-        ),
-        vlk_ir::ir::Cond::Cs if lo >= 0 && k >= 0 => (
-            vec![(lo.max(k), hi)],
-            vec![(lo, hi.min(k.saturating_sub(1)))],
-        ),
-        _ => return None,
-    };
-    let intervals = if taken_edge { taken } else { rest };
-    let intervals: Vec<_> = intervals
-        .into_iter()
-        .filter(|(start, end)| start <= end)
-        .collect();
-    match intervals.as_slice() {
-        [(start, end)] => Some((*start, *end)),
-        _ => None,
-    }
 }
 
-struct ChainWalk<'a> {
-    ir: &'a FunctionIr,
-    position: &'a rustc_hash::FxHashMap<u64, usize>,
-    value: Expr,
-    cases: std::collections::BTreeMap<i64, u64>,
-    default: Option<u64>,
-    blocks: Vec<u64>,
-    failed: bool,
-}
-
-impl ChainWalk<'_> {
-    fn compare_bounds(&self, head: u64) -> Option<(i64, i64, bool)> {
-        let mut lo = i64::MAX;
-        let mut hi = i64::MIN;
-        let mut range_compare = false;
-        let mut pending = vec![head];
-        let mut visited = rustc_hash::FxHashSet::default();
-        while let Some(at) = pending.pop() {
-            if !visited.insert(at) {
-                continue;
-            }
-            let Some((cond, k, target)) = self.compare_at(at) else {
-                continue;
-            };
-            if !matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne) {
-                range_compare = true;
-            }
-            lo = lo.min(k);
-            hi = hi.max(k);
-            pending.push(target);
-            pending.extend(self.next_start(at));
-        }
-        if lo == i64::MAX || hi == i64::MIN {
-            return None;
-        }
-        Some((lo, hi, range_compare))
+/// The values that come to `head`, where the only branch to it tested the same value.
+fn arriving(ir: &FunctionIr, graph: &Cfg, head: usize, first: &Test) -> Values {
+    let all = vec![(0, mask(u32::from(first.width)))];
+    let [before] = graph.predecessors[head].as_slice() else {
+        return all;
+    };
+    let Some(before) = test(ir, *before) else {
+        return all;
+    };
+    if head == 0
+        || before.value != first.value
+        || before.width != first.width
+        || before.taken == before.otherwise
+    {
+        return all;
     }
-
-    fn next_start(&self, at: u64) -> Option<u64> {
-        let Some(value) = self.position.get(&at) else {
-            return None;
-        };
-        let index = *value;
-        self.ir.blocks.get(index + 1).map(|block| block.start)
-    }
-
-    fn compare_at(&self, at: u64) -> Option<(vlk_ir::ir::Cond, i64, u64)> {
-        let Some(position) = self.position.get(&at) else {
-            return None;
-        };
-        let index = *position;
-        let Some(last_statement) = self.ir.blocks[index].stmts.last() else {
-            return None;
-        };
-        let StmtKind::Brif {
-            cond,
-            width,
-            lhs,
-            rhs,
-            target,
-            ..
-        } = &last_statement.kind
-        else {
-            return None;
-        };
-        let Expr::Const(k, _) = rhs else {
-            return None;
-        };
-        if tested(lhs, *width) != self.value {
-            return None;
-        }
-        Some((*cond, *k as i64, *target))
-    }
-
-    fn width(&self, at: u64) -> Option<u32> {
-        let Some(position) = self.position.get(&at) else {
-            return None;
-        };
-        let index = *position;
-        let Some(last_statement) = self.ir.blocks[index].stmts.last() else {
-            return None;
-        };
-        match &last_statement.kind {
-            StmtKind::Brif { width, .. } => Some(u32::from(*width)),
-            _ => None,
-        }
-    }
-
-    fn route(&self, head: u64, value: i64, bits: u32) -> Option<u64> {
-        let mut at = head;
-        for _ in 0..=self.blocks.len() {
-            if !self.blocks.contains(&at) {
-                return Some(at);
-            }
-            let Some((cond, k, target)) = self.compare_at(at) else {
-                return None;
-            };
-            if matches!(
-                cond,
-                vlk_ir::ir::Cond::Mi
-                    | vlk_ir::ir::Cond::Pl
-                    | vlk_ir::ir::Cond::Vs
-                    | vlk_ir::ir::Cond::Vc
-            ) {
-                return None;
-            }
-            at = if vlk_ir::ir::semantics::holds(cond, value as u64, k as u64, bits) {
-                target
-            } else {
-                match self.next_start(at) {
-                    Some(value) => value,
-                    None => return None,
-                }
-            };
-        }
-        None
-    }
-
-    /// The default only when it sends every value where the chain does: each value in
-    /// `lo..=hi`, and the values outside, whose compares agree with one representative on
-    /// each side.
-    fn verified_default(&self, head: u64, lo: i64, hi: i64) -> Option<u64> {
-        let Some(bits) = self.width(head) else {
-            return None;
-        };
-        if self.blocks.iter().any(|at| self.width(*at) != Some(bits)) {
-            return None;
-        }
-        let (min, max) = if bits >= 64 {
-            (i64::MIN, i64::MAX)
-        } else {
-            (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1)
-        };
-        let outside: Vec<i64> = [
-            lo.checked_sub(1),
-            hi.checked_add(1),
-            Some(min),
-            Some(max),
-            Some(-1),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|value| !(lo..=hi).contains(value))
-        .collect();
-        let default = match self.default {
-            Some(default) => default,
-            None => {
-                let Some(value) = outside.first() else {
-                    return None;
-                };
-                let Some(default) = self.route(head, *value, bits) else {
-                    return None;
-                };
-                default
-            }
-        };
-        let in_range = (lo..=hi).all(|value| {
-            self.route(head, value, bits)
-                == Some(self.cases.get(&value).copied().unwrap_or(default))
+    let mut reads = rustc_hash::FxHashSet::default();
+    vlk_ir::ir::visit::collect_reads(&first.value, &mut reads);
+    let loads = vlk_ir::ir::visit::reads_memory(&first.value);
+    let stmts = &ir.blocks[head].stmts;
+    let keeps = stmts[..stmts.len() - 1]
+        .iter()
+        .all(|stmt| match &stmt.kind {
+            StmtKind::Assign { .. } => vlk_ir::ir::visit::statement_writes(stmt)
+                .iter()
+                .all(|written| !reads.contains(written)),
+            StmtKind::Store { .. } => !loads,
+            _ => false,
         });
-        let beyond = outside
-            .iter()
-            .all(|value| self.route(head, *value, bits) == Some(default));
-        (in_range && beyond).then_some(default)
+    if !keeps {
+        return all;
     }
-
-    fn assign(&mut self, at: u64, lo: i64, hi: i64) {
-        if hi < lo {
-            return;
-        }
-        if hi - lo > 256 {
-            self.failed = true;
-            return;
-        }
-        for value in lo..=hi {
-            match self.cases.get(&value) {
-                Some(existing) if *existing != at => {
-                    self.failed = true;
-                    return;
-                }
-                Some(_) => {}
-                None => {
-                    self.cases.insert(value, at);
-                }
-            }
-        }
-    }
-
-    fn walk(&mut self, at: u64, lo: i64, hi: i64) {
-        if self.failed || hi < lo {
-            return;
-        }
-        if self.blocks.contains(&at) {
-            self.failed = true;
-            return;
-        }
-        let Some((cond, k, target)) = self.compare_at(at) else {
-            self.assign(at, lo, hi);
-            return;
-        };
-        self.blocks.push(at);
-        let (taken, rest): (Vec<Range>, Vec<Range>) = match cond {
-            vlk_ir::ir::Cond::Eq => (
-                if k >= lo && k <= hi {
-                    vec![(k, k)]
-                } else {
-                    Vec::new()
-                },
-                vec![(lo, hi.min(k - 1)), (lo.max(k + 1), hi)],
-            ),
-            vlk_ir::ir::Cond::Ne => (
-                vec![(lo, hi.min(k - 1)), (lo.max(k + 1), hi)],
-                if k >= lo && k <= hi {
-                    vec![(k, k)]
-                } else {
-                    Vec::new()
-                },
-            ),
-            vlk_ir::ir::Cond::Lt | vlk_ir::ir::Cond::Cc => {
-                (vec![(lo, hi.min(k - 1))], vec![(lo.max(k), hi)])
-            }
-            vlk_ir::ir::Cond::Le | vlk_ir::ir::Cond::Ls => {
-                (vec![(lo, hi.min(k))], vec![(lo.max(k + 1), hi)])
-            }
-            vlk_ir::ir::Cond::Gt | vlk_ir::ir::Cond::Hi => {
-                (vec![(lo.max(k + 1), hi)], vec![(lo, hi.min(k))])
-            }
-            vlk_ir::ir::Cond::Ge | vlk_ir::ir::Cond::Cs => {
-                (vec![(lo.max(k), hi)], vec![(lo, hi.min(k - 1))])
-            }
-            _ => {
-                self.failed = true;
-                return;
-            }
-        };
-        let taken: Vec<(i64, i64)> = taken
-            .into_iter()
-            .filter(|(low, high)| high >= low)
-            .collect();
-        let rest: Vec<(i64, i64)> = rest.into_iter().filter(|(low, high)| high >= low).collect();
-        if taken.is_empty() && rest.len() == 1 && rest[0] == (lo, hi) {
-            // No in-range value takes the branch: its target is the default.
-            if self.default.is_none() {
-                self.default = Some(target);
-            }
-        } else if let [(low, high)] = taken.as_slice() {
-            if low == high {
-                self.assign(target, *low, *high);
-            } else {
-                self.walk(target, *low, *high);
-            }
-        } else if taken.len() > 1 {
-            self.failed = true;
-            return;
-        }
-        for (low, high) in rest {
-            let (low, high) = (low.max(lo), high.min(hi));
-            if high < low {
-                continue;
-            }
-            match self.next_start(at) {
-                Some(next) => self.walk(next, low, high),
-                None => self.failed = true,
-            }
-        }
+    if before.taken == ir.blocks[head].start {
+        before.holding
+    } else {
+        before.failing
     }
 }
 
-fn equality_chain(ir: &FunctionIr, head: usize, cfg: &Cfg) -> Option<ChainSwitch> {
-    let positions = &cfg.index;
-    let Some(Stmt {
-        kind: StmtKind::Brif { width, lhs, .. },
-        ..
-    }) = ir.blocks[head].stmts.last()
-    else {
-        return None;
-    };
-    let value = tested(lhs, *width);
-    let Expr::Reg {
-        width: bits @ (32 | 64),
-        ..
-    } = value
-    else {
-        return None;
-    };
-    let mut at = head;
-    let mut blocks = Vec::new();
-    let mut cases = std::collections::BTreeMap::new();
-    let default = loop {
-        let block = &ir.blocks[at];
-        if blocks.contains(&block.start) {
-            return None;
+fn chain(ir: &FunctionIr, graph: &Cfg, head: usize) -> Option<ChainSwitch> {
+    let first = test(ir, head)?;
+    let known = arriving(ir, graph, head, &first);
+    let mut tests = Vec::new();
+    let mut leaves: Vec<(u64, Values)> = Vec::new();
+    let mut leaf_of: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut pending = vec![(
+        ir.blocks[head].start,
+        vec![(0, mask(u32::from(first.width)))],
+    )];
+    while let Some((start, values)) = pending.pop() {
+        if values.is_empty() {
+            continue;
         }
-        let Some(Stmt {
-            kind:
-                StmtKind::Brif {
-                    cond,
-                    width,
-                    lhs,
-                    rhs: Expr::Const(k, _),
-                    target,
-                    ..
-                },
-            ..
-        }) = block.stmts.last()
-        else {
-            break block.start;
-        };
-        if !matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne)
-            || tested(lhs, *width) != value
-        {
-            break block.start;
+        let block = graph.index.get(&start).copied();
+        let next = block
+            .filter(|block| {
+                let begins = *block == head && tests.is_empty();
+                begins
+                    || *block != 0
+                        && *block != head
+                        && tests.len() < CASES
+                        && ir.blocks[*block].stmts.len() == 1
+                        && graph.predecessors[*block].len() == 1
+            })
+            .and_then(|block| Some((block, test(ir, block)?)))
+            .filter(|(_, next)| next.value == first.value && next.width == first.width);
+        if let Some((block, next)) = next {
+            tests.push(block);
+            pending.push((next.taken, intersection(&values, &next.holding)));
+            pending.push((next.otherwise, intersection(&values, &next.failing)));
+            continue;
         }
-        if blocks.len() == 256
-            || (at != head && (at == 0 || block.stmts.len() != 1 || cfg.entries(block.start) != 1))
-            || (bits == 32 && *k > i32::MAX as u64)
-        {
-            return None;
-        }
-        let fallthrough = (match ir.blocks.get(at + 1) {
-            Some(value) => value,
-            None => return None,
+        let start = end_of_jumps(&ir.blocks, &graph.index, start);
+        let leaf = *leaf_of.entry(start).or_insert_with(|| {
+            leaves.push((start, Vec::new()));
+            leaves.len() - 1
+        });
+        leaves[leaf].1.extend(values);
+    }
+    let default = leaves
+        .iter()
+        .max_by_key(|(_, values)| count(values))
+        .map(|(start, _)| *start)?;
+    let cases: Vec<(u64, Values)> = leaves
+        .into_iter()
+        .filter(|(start, _)| *start != default)
+        .map(|(start, mut values)| {
+            values.sort_unstable();
+            (start, intersection(&values, &known))
         })
-        .start;
-        let (case, next) = if *cond == vlk_ir::ir::Cond::Eq {
-            (*target, fallthrough)
-        } else {
-            (fallthrough, *target)
-        };
-        let Some(_) = positions.get(&case) else {
-            return None;
-        };
-        if cases.insert(*k as i64, case).is_some() {
-            return None;
-        }
-        blocks.push(block.start);
-        at = *(match positions.get(&next) {
-            Some(value) => value,
-            None => return None,
-        });
+        .filter(|(_, values)| !values.is_empty())
+        .collect();
+    let labels: u128 = cases.iter().map(|(_, values)| count(values)).sum();
+    // One case beside the default is a plain test, one that goes back tests a loop, and a few tests of ranges read
+    // better than all the values in them.
+    let goes_back = |start: &u64| {
+        graph
+            .index
+            .get(start)
+            .is_some_and(|block| graph.dominators().dominates(*block, head))
     };
-    if cases.len() < 2
-        || cases.values().any(|target| blocks.contains(target))
-        || cases
-            .values()
-            .filter(|target| **target != default)
-            .collect::<rustc_hash::FxHashSet<_>>()
-            .len()
-            < 2
+    if cases.iter().filter(|(start, _)| !goes_back(start)).count() < 2
+        || labels > CASES as u128
+        || !node::repeats_well((labels as usize).saturating_sub(tests.len()), 1)
     {
         return None;
     }
+    let mut cases: Vec<(i64, u64)> = cases
+        .into_iter()
+        .flat_map(|(start, values)| {
+            values
+                .into_iter()
+                .flat_map(|(low, high)| low..=high)
+                .map(move |value| (value as i64, start))
+        })
+        .collect();
+    cases.sort_unstable_by_key(|(value, _)| *value as u64);
+    tests.remove(0);
     Some(ChainSwitch {
-        block_start: ir.blocks[head].start,
-        width: bits,
-        index: value,
-        cases: cases.into_iter().collect(),
-        default: Some(default),
-        blocks,
+        head,
+        width: first.width,
+        index: first.value,
+        cases,
+        default,
+        tests,
     })
 }
 
-fn chain_is_available(blocks: &[u64], head: u64, entry: u64, accepted: &[ChainSwitch]) -> bool {
-    blocks.iter().all(|start| {
-        // The implicit function entry is absent from CFG predecessor counts.
-        (*start != entry || *start == head)
-            && !accepted.iter().any(|chain| chain.blocks.contains(start))
-    })
-}
-
-/// Rebuilds every compare tree that is a complete switch over one value.
-///
-/// # Panics
-///
-/// Panics if an accepted switch has no cases despite requiring at least two.
-#[must_use]
-pub fn recover_chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
-    let cfg = Cfg::of(ir);
-    let position = &cfg.index;
-    let mut out: Vec<ChainSwitch> = Vec::new();
-    for (block_index, block) in ir.blocks.iter().enumerate() {
-        let Some(Stmt {
-            kind: StmtKind::Brif {
-                width, lhs, rhs, ..
-            },
-            ..
-        }) = block.stmts.last()
-        else {
-            continue;
+/// The switches that stand for compares, none of them inside another.
+pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
+    let graph = Cfg::of(ir);
+    let loops = Loops::new(graph.order(), &graph.predecessors, |upper, lower| {
+        graph.dominators().dominates(upper, lower)
+    });
+    // A `break` in a switch does not leave the loop around it, and leads to one place. A case
+    // that leaves at once is a test of the loop.
+    let leaves_loop = |chain: &ChainSwitch| {
+        let Some(around) = loops.around(chain.head) else {
+            return false;
         };
-        if !matches!(rhs, Expr::Const(..)) {
-            continue;
-        }
-        if out.iter().any(|chain| chain.blocks.contains(&block.start)) {
-            continue;
-        }
-        if let Some(chain) = equality_chain(ir, block_index, &cfg) {
-            if chain_is_available(&chain.blocks, chain.block_start, ir.blocks[0].start, &out) {
-                out.push(chain);
-            }
-            continue;
-        }
-        let mut walk = ChainWalk {
-            ir,
-            position,
-            value: tested(lhs, *width),
-            cases: std::collections::BTreeMap::new(),
-            default: None,
-            blocks: Vec::new(),
-            failed: false,
-        };
-        let Some((mut lo, mut hi, range_compare)) = walk.compare_bounds(block.start) else {
-            continue;
-        };
-        if range_compare {
-            let full_lo = lo.min(0);
-            if let Some((entry_lo, entry_hi)) =
-                incoming_interval(ir, &cfg, block_index, lhs, full_lo, hi)
-            {
-                lo = full_lo.max(entry_lo);
-                hi = hi.min(entry_hi);
-            } else {
-                lo = full_lo;
-            }
-        }
-        if hi < lo || hi.saturating_sub(lo) > 256 {
-            continue;
-        }
-        walk.walk(block.start, lo, hi);
-        // Two cases are enough: `structure_best` keeps the switch only when
-        // it removes labels.
-        if walk.failed || walk.cases.len() < 2 || walk.cases.len() > 256 {
-            continue;
-        }
-        // A range check sends every case one way: it stays an `if`.
-        let targets: rustc_hash::FxHashSet<u64> = walk.cases.values().copied().collect();
-        if targets.len() < 2 {
-            continue;
-        }
-        let case_lo = *walk
+        let inside = |block: usize| loops.contains(around, block);
+        let (mut places, mut goes_on) = (FxHashSet::default(), false);
+        let arms: FxHashSet<usize> = chain
             .cases
-            .keys()
-            .next()
-            .expect("at least two switch cases were required above");
-        let case_hi = *walk
-            .cases
-            .keys()
-            .next_back()
-            .expect("at least two switch cases were required above");
-        if case_hi - case_lo + 1 != walk.cases.len() as i64 {
-            continue;
-        }
-        // Case bodies must lie outside the chain, and every chain block but
-        // the head must hold only its compare and have a single predecessor,
-        // so dropping them cannot lose an effect or strand another path.
-        if walk
-            .cases
-            .values()
-            .any(|target| walk.blocks.contains(target))
-        {
-            continue;
-        }
-        if walk
-            .blocks
             .iter()
-            .skip(1)
-            .any(|start| cfg.entries(*start) != 1 || ir.blocks[position[start]].stmts.len() != 1)
-        {
-            continue;
+            .map(|(_, target)| target)
+            .chain([&chain.default])
+            .filter_map(|target| graph.index.get(target).copied())
+            .collect();
+        for arm in arms {
+            let mut visit = |from: usize, to: usize| {
+                if !inside(to) {
+                    if exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[to].start).is_none()
+                    {
+                        places.insert(to);
+                        goes_on |= from == chain.head;
+                    }
+                } else if to == around {
+                    goes_on |= from == chain.head;
+                } else if !graph.dominators().dominates(arm, to) {
+                    goes_on |= from != chain.head;
+                }
+            };
+            visit(chain.head, arm);
+            if !inside(arm) || !graph.dominators().dominates(chain.head, arm) {
+                continue;
+            }
+            let mut pending = vec![arm];
+            while let Some(block) = pending.pop() {
+                for to in &graph.successors[block] {
+                    visit(block, *to);
+                }
+                pending.extend(
+                    graph
+                        .dominators()
+                        .children(block)
+                        .iter()
+                        .copied()
+                        .filter(|block| inside(*block)),
+                );
+            }
         }
-        let Some(default) = walk.verified_default(block.start, lo, hi) else {
-            continue;
-        };
-        // One case beside the default is a plain test.
-        if walk
+        places.len() > 1 || !places.is_empty() && goes_on
+    };
+    let returning = super::dominance::returning(&ir.blocks, &graph.successors, &graph.predecessors);
+    // One case may run on into the next, but not two, and the default stands last.
+    let runs_on = |chain: &ChainSwitch| {
+        let place = |start: &u64| graph.index.get(start).copied();
+        let mut cases: Vec<usize> = chain
             .cases
-            .values()
-            .filter(|target| **target != default)
-            .collect::<rustc_hash::FxHashSet<_>>()
-            .len()
-            < 2
+            .iter()
+            .filter_map(|(_, target)| place(target))
+            .collect();
+        cases.sort_unstable();
+        cases.dedup();
+        let default = place(&chain.default);
+        let comes = |from: usize, to: usize| {
+            from != to && returning.reachable(from + 1) && returning.dominates(to + 1, from + 1)
+        };
+        cases.iter().chain(&default).any(|to| {
+            !comes(chain.head, *to)
+                && exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[*to].start).is_none()
+                && (default.is_some_and(|default| comes(default, *to))
+                    || cases.iter().filter(|from| comes(**from, *to)).count() > 1)
+        })
+    };
+    // Two cases alone read no better than two tests where the arms go on to more than one place,
+    // which `break` does not.
+    let dominators = graph.dominators();
+    let parts = |chain: &ChainSwitch| {
+        let mut arms: Vec<usize> = chain
+            .cases
+            .iter()
+            .map(|(_, target)| target)
+            .chain([&chain.default])
+            .filter_map(|target| graph.index.get(target).copied())
+            .collect();
+        arms.sort_unstable();
+        arms.dedup();
+        let tests = || std::iter::once(&chain.head).chain(&chain.tests);
+        let places = tests()
+            .flat_map(|test| dominators.children(*test))
+            .filter(|place| !arms.contains(place) && !chain.tests.contains(place))
+            .chain(&arms)
+            .filter(|place| {
+                let entered = |from: &usize| {
+                    dominators.dominates(chain.head, *from) && tests().all(|test| test != from)
+                };
+                graph.predecessors[**place].iter().any(entered)
+                    && exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[**place].start)
+                        .is_none()
+            });
+        arms.len() == 3 && places.count() > 1
+    };
+    let mut taken = vec![false; ir.blocks.len()];
+    let mut found = Vec::new();
+    // A compare comes before those it leads to.
+    for head in graph.order().iter().copied() {
+        if taken[head] {
+            continue;
+        }
+        if let Some(chain) = chain(ir, &graph, head)
+            .filter(|chain| !leaves_loop(chain) && !runs_on(chain) && !parts(chain))
         {
-            continue;
+            for test in &chain.tests {
+                taken[*test] = true;
+            }
+            found.push(chain);
         }
-        if !chain_is_available(&walk.blocks, block.start, ir.blocks[0].start, &out) {
-            continue;
-        }
-        out.push(ChainSwitch {
-            block_start: block.start,
-            width: *width,
-            index: walk.value,
-            cases: walk.cases.iter().map(|(k, v)| (*k, *v)).collect(),
-            default: Some(default),
-            blocks: walk.blocks,
-        });
     }
-    out
+    found
 }
 
-/// Replaces each recovered chain's head with the dispatch and drops the rest
-/// of the chain.
-pub fn apply_chains(ir: &mut FunctionIr, chains: &[ChainSwitch]) {
+/// The function with a switch in place of each chain of compares.
+pub(super) fn with_switches(ir: &FunctionIr) -> Option<FunctionIr> {
+    let chains = chains(ir);
+    if chains.is_empty() {
+        return None;
+    }
+    let mut ir = ir.clone();
     for chain in chains {
-        let Some(index) = ir
-            .blocks
-            .iter()
-            .position(|block| block.start == chain.block_start)
-        else {
-            continue;
-        };
-        ir.blocks[index].stmts.pop();
-        ir.blocks[index].stmts.push(Stmt {
+        *ir.blocks[chain.head].stmts.last_mut().expect("a test") = Stmt {
             at: None,
             kind: StmtKind::Switch {
                 width: chain.width,
-                index: chain.index.clone(),
-                cases: chain.cases.clone(),
-                default: chain.default,
+                index: chain.index,
+                cases: chain.cases,
+                default: Some(chain.default),
                 open: false,
             },
-        });
-        ir.blocks.retain(|block| {
-            block.start == chain.block_start || !chain.blocks.contains(&block.start)
-        });
+        };
     }
+    Some(ir)
 }
 
 #[cfg(test)]

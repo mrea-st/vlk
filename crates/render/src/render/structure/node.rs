@@ -276,11 +276,7 @@ pub(in crate::render) fn ends(nodes: &[Node]) -> bool {
         Some(Node::Break { .. } | Node::Continue { .. }) => true,
         Some(Node::Forever { body }) => !breaks_out(body),
         Some(Node::If { then, els, .. }) => ends(then) && ends(els),
-        // Without a default, the cases are all the values the index takes.
-        Some(Node::Switch { arms, default, .. }) => {
-            arms.iter().all(|(_, body)| leaves(body))
-                && default.as_ref().is_none_or(|default| leaves(default))
-        }
+        Some(node @ Node::Switch { .. }) => node.bodies().all(|body| leaves(body)),
         _ => false,
     }
 }
@@ -301,4 +297,61 @@ pub(super) fn merge_origins(nodes: &mut [Node], other: &[Node]) {
             merge_origins(body, other);
         }
     }
+}
+
+/// How many repeated lines read better than one more jump.
+pub(super) const REPEATED_LINES: usize = 8;
+
+/// Whether `lines` more read better than `jumps` more.
+pub(super) fn repeats_well(lines: usize, jumps: usize) -> bool {
+    lines <= REPEATED_LINES.saturating_mul(jumps)
+}
+
+/// How many lines the nodes print as. A return of what the call before it gave prints with
+/// the call.
+pub(super) fn lines(nodes: &[Node]) -> usize {
+    let fused = matches!(
+        nodes,
+        [
+            ..,
+            Node::Stmt(Stmt {
+                kind: StmtKind::Call(_),
+                ..
+            }),
+            Node::Stmt(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        ]
+    );
+    let lines: usize = nodes
+        .iter()
+        .map(|node| {
+            let bodies: usize = node.bodies().map(|body| lines(body)).sum();
+            match node {
+                Node::Label(_) => 0,
+                Node::If { els, .. } if !els.is_empty() => bodies + 3,
+                Node::If { .. }
+                | Node::While { .. }
+                | Node::DoWhile { .. }
+                | Node::Forever { .. } => bodies + 2,
+                Node::Switch { arms, .. } => bodies + arms.len() + 2,
+                Node::Stmt(_) | Node::Break { .. } | Node::Continue { .. } => 1,
+            }
+        })
+        .sum();
+    lines - usize::from(fused)
+}
+
+/// How deep code may nest: a C compiler has to take 127 levels of blocks.
+pub(super) const NESTING: usize = 100;
+
+/// How many levels of blocks the nodes hold.
+pub(super) fn height(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .flat_map(Node::bodies)
+        .map(|body| 1 + height(body))
+        .max()
+        .unwrap_or(0)
 }

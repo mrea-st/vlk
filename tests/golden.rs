@@ -194,12 +194,17 @@ fn render_fixture(path: &Path, fixture: &Path) -> Pass {
         ..Readability::default()
     };
     let mut details = String::new();
-    let mut prelude = vlk::render::Prelude::default();
-    let mut details_prelude = vlk::render::Prelude::default();
+    let mut units = Vec::new();
+    let mut detailed = Vec::new();
     let mut violations = Vec::new();
     let mut printed = Vec::new();
     for function in &functions {
-        let decompiled = binary.decompile(function.addr, None);
+        let decompiled = binary.decompile_unit(function.addr, None).map(|unit| {
+            let code = unit.code();
+            units.push(unit);
+            code
+        });
+        let printed_unit = units.last().filter(|_| decompiled.is_ok());
         printed.push(decompiled.as_ref().map_err(ToString::to_string).cloned());
         violations.extend(invariants::violations(
             &mut binary,
@@ -216,10 +221,10 @@ fn render_fixture(path: &Path, fixture: &Path) -> Pass {
         };
         let standalone = decompiled;
         readability.add_structures(&standalone);
-        let decompiled = prelude.extract(&standalone);
+        let decompiled = common::body(&standalone);
         unsupported += decompiled.matches("/* unsupported").count();
         gotos += decompiled.matches("goto ").count();
-        readability.add(&decompiled);
+        readability.add(decompiled);
         readability.tokens += binary
             .card(function.addr, vlk::card::DEFAULT_BUDGET, None)
             .expect("fixture card")
@@ -234,8 +239,8 @@ fn render_fixture(path: &Path, fixture: &Path) -> Pass {
                 ));
         }
         if recorded(fixture, function) {
-            let decompiled = details_prelude.extract(&standalone);
-            details.push_str(&render_function(&mut binary, function, &decompiled));
+            detailed.extend(printed_unit.cloned());
+            details.push_str(&render_function(&mut binary, function, decompiled));
         }
     }
     let image = binary.image();
@@ -266,9 +271,8 @@ fn render_fixture(path: &Path, fixture: &Path) -> Pass {
         )
         .expect("writing to a String");
     }
-    let prelude = prelude.render();
-    readability.prelude_lines = prelude.lines().count();
-    out.push_str(&details_prelude.render());
+    readability.prelude_lines = vlk::render::joined(&units).declarations.lines().count();
+    out.push_str(&vlk::render::joined(&detailed).declarations);
     out.push_str(&details);
     let detected = vlk::operations::Operation::DetectConstants
         .run(&mut binary, None)
@@ -376,8 +380,7 @@ fn structure_counts_include_support_sections_and_all_tag_names() {
     counts.add_structures(code);
     counts.add_structures(code);
     assert_eq!(counts.structures.len(), 3);
-    let body = vlk::render::Prelude::default().extract(code);
-    counts.add(&body);
+    counts.add(common::body(code));
     assert_eq!(counts.lines, 1);
 }
 

@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
     let mut source = String::from(HEADER);
-    let mut prelude = vlk::render::Prelude::default();
+    let program = common::Program::default();
     for (runtime_function, count) in [
         ("printstring", 2),
         ("printslice", 3),
@@ -91,7 +91,7 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                 functions: [(0, name.clone())].into_iter().collect(),
                 ..Default::default()
             };
-            let code = vlk::render::render(&ir, &[], &symbols, &[]);
+            let code = program.render(&ir, &[], &symbols, &[]);
             let shape = match runtime_function {
                 "printstring" => "go_string",
                 "printslice" => "go_slice",
@@ -108,7 +108,7 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                 }),
                 "{code}"
             );
-            source.push_str(&prelude.extract(&code));
+            source.push_str(&code);
             source.push_str(&format!("\nstatic int check_{name}(uint64_t a, uint64_t b, uint64_t c) {{ return {name}(a, b{}) != (((a & ~UINT64_C(255)) | UINT64_C(66)) ^ b{}); }}\n", if count == 3 { ", c" } else { "" }, if count == 3 { " ^ c" } else { "" }));
         }
     }
@@ -151,13 +151,12 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
             ..Default::default()
         };
         source.push_str(&format!("static uint64_t observed_{runtime_function};\nvoid sink_{runtime_function}(uint64_t a, uint64_t b{}) {{ observed_{runtime_function} = a ^ b{}; }}\n", if count == 3 { ", uint64_t c" } else { "" }, if count == 3 { " ^ c" } else { "" }));
-        let code = vlk::render::render(&ir, &[], &symbols, &[]);
+        let code = program.render(&ir, &[], &symbols, &[]);
         assert!(code.contains("struct go_"), "{code}");
-        source.push_str(&prelude.extract(&code));
+        source.push_str(&code);
     }
-    let definitions = prelude.render();
-    assert_eq!(definitions.matches("struct go_iface {").count(), 1);
-    source.insert_str(HEADER.len(), &definitions);
+    let mut source = program.joined(&source);
+    assert_eq!(source.matches("struct go_iface {").count(), 1);
     source.push_str("\nint main(void) { for (uint64_t i = 0; i < 100; ++i) { uint64_t a = i * UINT64_C(0xfedcba987654321), b = ~a, c = i * UINT64_C(0xdeadbeef12345678);\n");
     for runtime_function in ["printstring", "printslice", "printiface", "printeface"] {
         for passing in ["stack", "register"] {

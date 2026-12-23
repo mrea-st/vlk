@@ -585,9 +585,9 @@ fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
         )
     };
     for (big_endian, offset, width, signed, expected) in [
-        (true, 4, 4, false, Some(part(0, 0xffff_ffff))),
+        (true, 4, 4, false, Some(Expr::reg(3, 32))),
         (true, 0, 4, false, Some(part(32, 0xffff_ffff))),
-        (true, 6, 2, false, Some(part(0, 0xffff))),
+        (true, 6, 2, false, Some(Expr::reg(3, 16))),
         (true, 1, 1, false, Some(part(48, 0xff))),
         (
             true,
@@ -595,7 +595,7 @@ fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
             4,
             true,
             Some(Expr::SignExtend {
-                value: Box::new(part(0, 0xffff_ffff)),
+                value: Box::new(Expr::reg(3, 64)),
                 width: 4,
             }),
         ),
@@ -1278,4 +1278,73 @@ fn a_slot_becomes_a_variable_unless_code_after_an_exception_reads_it() {
         .collect();
     assert!(!stored.contains(&Some(-8)), "{}", ir.render());
     assert!(stored.contains(&Some(-16)), "{}", ir.render());
+}
+
+#[test]
+fn a_slot_stored_whole_becomes_a_variable_where_a_part_of_it_is_read() {
+    // *(u32 *)(sp - 8) = r3; if (r4) *(u32 *)(sp - 8) = 5; return the byte at sp - 8 + n.
+    let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
+    let byte = |within: i64, signed| Expr::Load {
+        addr: Box::new(slot(-8 + within)),
+        width: 1,
+        signed,
+    };
+    let built = |value: Expr, second: Stmt, big_endian| {
+        let mut ir = FunctionIr::single_block(
+            Isa::PowerPc,
+            vec![
+                Stmt::store(slot(-8), Expr::reg(3, 32), 4),
+                Stmt::brif(
+                    vlk_ir::ir::Cond::Eq,
+                    Expr::reg(4, 32),
+                    Expr::number(0),
+                    0x20,
+                ),
+            ],
+        );
+        ir.blocks.extend([
+            vlk_ir::ir::Block {
+                start: 0x10,
+                stmts: vec![second],
+            },
+            vlk_ir::ir::Block {
+                start: 0x20,
+                stmts: vec![Stmt::ret(value)],
+            },
+        ]);
+        ir.big_endian = big_endian;
+        super::promote_frame_slots(&mut ir);
+        ir
+    };
+    let whole = || Stmt::store(slot(-8), Expr::number(5), 4);
+    for (big_endian, within, shift) in [
+        (true, 3, 0_u32),
+        (true, 0, 24),
+        (false, 0, 0),
+        (false, 2, 16),
+    ] {
+        for signed in [false, true] {
+            let ir = built(byte(within, signed), whole(), big_endian);
+            let StmtKind::Ret { value, .. } = &ir.blocks[2].stmts[0].kind else {
+                panic!("{}", ir.render());
+            };
+            let read = vlk_ir::ir::semantics::evaluate(value, &|_| Some(0x8182_8384))
+                .unwrap_or_else(|| panic!("{}", ir.render()));
+            let byte = 0x8182_8384_u64 >> shift & 0xff;
+            let expected = if signed {
+                byte as u8 as i8 as u64
+            } else {
+                byte
+            };
+            assert_eq!(read, expected, "{}", ir.render());
+        }
+    }
+    // A store of a part leaves the slot in memory.
+    let ir = built(
+        byte(3, false),
+        Stmt::store(slot(-5), Expr::number(5), 1),
+        true,
+    );
+    assert_eq!(ir.blocks[2].stmts, [Stmt::ret(byte(3, false))]);
 }

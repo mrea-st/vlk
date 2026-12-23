@@ -28,16 +28,7 @@ fn lifted(word: u32) -> BTreeMap<u8, String> {
 /// before it.
 fn lifted_registers(word: u32) -> BTreeMap<u16, String> {
     let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, vec![0; 4]));
-    let image = program.image();
-    let mut lifter = Lifter {
-        program: &program,
-        image,
-        out: crate::lift::Emitter::pending(None),
-        float_compared: false,
-        float_control: super::super::FloatControl::Unwritten,
-        guarded: false,
-        extra: Vec::new(),
-    };
+    let mut lifter = Lifter::new(&program);
     decode(word, false)
         .unwrap_or_else(|| panic!("{word:#010x} decodes"))
         .execute(&mut lifter, 0, false);

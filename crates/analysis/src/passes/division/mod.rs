@@ -19,7 +19,7 @@ use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use crate::passes::frame::reads_outside_frame;
 use crate::ssa::Ssa;
 use form::Found;
-use recognize::Division;
+use recognize::{Division, Written};
 use value::{Graph, Id, Node};
 
 /// Rewrites values that are quotients and remainders by a constant as `x / d` and `x % d`.
@@ -60,8 +60,15 @@ fn may_divide(expr: &Expr) -> bool {
                 | BinOp::DivU
                 | BinOp::DivS,
             ..
-        }
-    ) || children(expr).into_iter().any(may_divide)
+        } | Expr::Select { .. }
+    ) || is_sign(expr)
+        || children(expr).into_iter().any(may_divide)
+}
+
+/// Whether `expr` is the highest bit of an integer.
+fn is_sign(expr: &Expr) -> bool {
+    matches!(expr, Expr::Bin { op: BinOp::Shr, rhs, .. }
+        if matches!(rhs.as_ref(), Expr::Const(7 | 15 | 31 | 63, _)))
 }
 
 /// A statement by its block and its position there.
@@ -87,6 +94,11 @@ struct Values {
     /// The expressions other than registers that compute a value, by their statement and
     /// their number in its parts, those of a block after those of the blocks before it.
     computed: FxHashMap<Id, Vec<(Place, usize)>>,
+    /// What the ABI extends in the low bits of a register, how many those are, and the
+    /// part it is of the register.
+    extended: FxHashMap<u16, (u32, Id)>,
+    /// The part of each returned value that its type keeps.
+    returned: FxHashMap<Place, Id>,
 }
 
 /// The loads of the frame since its last change, which read the same each time.
@@ -101,22 +113,31 @@ impl Values {
             parts: FxHashMap::default(),
             names: FxHashMap::default(),
             computed: FxHashMap::default(),
+            extended: FxHashMap::default(),
+            returned: FxHashMap::default(),
         };
-        // An extension that ends below 64 bits says nothing of the bits above it.
-        let mut extended = crate::ssa::extended_values(ssa);
-        extended.retain(|_, extension| extension.width == 64);
+        let extensions = crate::ssa::extended_values(ssa);
         for value in ssa.entry.values() {
             let mut node = values.graph.leaf(64);
-            if let Some(extension) = extended.get(value) {
-                let bits = u32::from(extension.bits);
-                node = if extension.signed {
+            if let Some(extension) = extensions.get(value) {
+                let (bits, width) = (u32::from(extension.bits), u32::from(extension.width));
+                let extended = if extension.signed {
                     values.graph.signed(node, bits)
                 } else {
                     values.graph.low(node, bits)
                 };
+                if width == 64 {
+                    node = extended;
+                } else {
+                    values.extended.insert(*value, (width, extended));
+                }
             }
             values.define(*value, node, Definition::Start(0));
         }
+        let kept = match ir.ret_type.integer() {
+            Some((bits, _)) if bits < 64 => Some(bits),
+            _ => None,
+        };
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
         let unreachable =
             (1..ir.blocks.len()).filter(|block| !ssa.cfg.dominators().reachable(*block));
@@ -144,6 +165,13 @@ impl Values {
                         parts[0] = node;
                         values.define(dest.index, node, Definition::At(place));
                     }
+                    StmtKind::Ret { .. } => {
+                        if let Some(bits) = kept {
+                            values
+                                .returned
+                                .insert(place, values.graph.low(parts[0], bits));
+                        }
+                    }
                     _ => {
                         loaded.clear();
                         for value in vlk_ir::ir::visit::statement_writes(renamed) {
@@ -157,6 +185,27 @@ impl Values {
             pending.extend(ssa.cfg.dominators().children(block));
         }
         values
+    }
+
+    /// The values whose low bits `node` is, where those are a whole integer.
+    fn holders(&self, node: Id) -> Vec<u16> {
+        let bits = self.graph.bits(node);
+        if recognize::whole(bits) != bits {
+            return Vec::new();
+        }
+        let extended = self.graph.find(Node::Signed(node, bits));
+        let cut = match self.graph.node(node) {
+            Node::Low(whole, _) => Some(whole),
+            _ => None,
+        };
+        extended
+            .into_iter()
+            .chain(cut)
+            .filter_map(|wide| self.names.get(&wide))
+            .flatten()
+            .filter(|(_, width)| u32::from(*width) >= bits)
+            .map(|(value, _)| *value)
+            .collect()
     }
 
     fn define(&mut self, value: u16, node: Id, definition: Definition) {
@@ -188,13 +237,16 @@ impl Values {
                 let &Expr::Reg { index, .. } = renamed else {
                     unreachable!("renaming keeps the shape of an expression")
                 };
-                let node = match self.of.get(&index) {
-                    Some(node) => graph.low(*node, u32::from(*width)),
-                    None => graph.leaf(u32::from(*width)),
+                let width = u32::from(*width);
+                let extended = self.extended.get(&index);
+                let node = match (extended, self.of.get(&index)) {
+                    (Some((extent, node)), _) if width <= *extent => graph.low(*node, width),
+                    (_, Some(node)) => graph.low(*node, width),
+                    (_, None) => graph.leaf(width),
                 };
                 let names = self.names.entry(node).or_default();
-                if !names.contains(&(index, *width)) {
-                    names.push((index, *width));
+                if !names.contains(&(index, width as u8)) {
+                    names.push((index, width as u8));
                 }
                 node
             }
@@ -289,7 +341,7 @@ impl<'a> Rewrite<'a> {
     }
 
     fn edits(&self) -> Edits {
-        let mut divisions = Vec::new();
+        let mut divisions: Vec<(Place, usize, Division, Written)> = Vec::new();
         for (block, code) in self.ssa.ir.blocks.iter().enumerate() {
             for (position, stmt) in code.stmts.iter().enumerate() {
                 let place = (block, position);
@@ -301,16 +353,17 @@ impl<'a> Rewrite<'a> {
         }
         // A dividend no register holds is computed in place only where nothing else needs it.
         let mut shared: FxHashMap<Id, bool> = FxHashMap::default();
-        for (place, _, division) in &divisions {
+        for (place, _, division, written) in &divisions {
             let alone = self
                 .computed(division.dividend, *place)
                 .is_some_and(|(_, computed, _)| computed == *place);
-            *shared.entry(division.dividend).or_default() |= !alone;
+            *shared.entry(division.dividend).or_default() |=
+                !alone || written.reads_the_dividend_twice();
         }
         let mut edits = Edits::default();
         let mut temporaries = None;
         let mut kept: FxHashMap<Kept, u16> = FxHashMap::default();
-        for (place, part, division) in divisions {
+        for (place, part, division, written) in divisions {
             let shared = shared[&division.dividend];
             let Some(dividend) = self.dividend(&division, place, shared) else {
                 continue;
@@ -341,9 +394,14 @@ impl<'a> Rewrite<'a> {
             };
             let assigned = match &self.ir.blocks[place.0].stmts[place.1].kind {
                 StmtKind::Assign { dest, .. } if part == 0 => u32::from(dest.width),
+                StmtKind::Ret { .. } if part == 0 => self
+                    .values
+                    .returned
+                    .get(&place)
+                    .map_or(64, |returned| self.values.graph.bits(*returned).max(8)),
                 _ => 64,
             };
-            let replacement = divided(dividend, &division, assigned);
+            let replacement = expression(&dividend, &division, &written, assigned);
             edits
                 .replaced
                 .entry(place)
@@ -359,14 +417,20 @@ impl<'a> Rewrite<'a> {
         expr: &Expr,
         place: Place,
         part: &mut usize,
-        divisions: &mut Vec<(Place, usize, Division)>,
+        divisions: &mut Vec<(Place, usize, Division, Written)>,
     ) {
         let at = *part;
         let node = self.values.parts[&place][at];
+        // A caller reads no more of a result than its type keeps.
+        let node = match self.values.returned.get(&place) {
+            Some(returned) if at == 0 && !self.is_written(node) => *returned,
+            _ => node,
+        };
         if let Some(division) = self.found.get(&node)
+            && let Some(written) = division.written
             && !self.found_within(expr, node)
         {
-            divisions.push((place, at, *division));
+            divisions.push((place, at, *division, written));
             *part += size(expr);
             return;
         }
@@ -374,6 +438,12 @@ impl<'a> Rewrite<'a> {
         for child in children(expr) {
             self.collect(child, place, part, divisions);
         }
+    }
+
+    fn is_written(&self, node: Id) -> bool {
+        self.found
+            .get(&node)
+            .is_some_and(|division| division.written.is_some())
     }
 
     /// Whether the expression only reads a quotient or remainder that is found where it is
@@ -384,7 +454,7 @@ impl<'a> Rewrite<'a> {
                 .values
                 .of
                 .get(index)
-                .is_some_and(|value| self.found.contains_key(value));
+                .is_some_and(|value| self.is_written(*value));
         }
         let view = match expr {
             Expr::SignExtend { .. } => true,
@@ -399,7 +469,7 @@ impl<'a> Rewrite<'a> {
         while view
             && let Node::Low(inner, _) | Node::Signed(inner, _) = self.values.graph.node(node)
         {
-            if self.found.contains_key(&inner) {
+            if self.is_written(inner) {
                 return true;
             }
             node = inner;
@@ -417,10 +487,19 @@ impl<'a> Rewrite<'a> {
         {
             return Some(Dividend::Register(self.ssa.register_of(*value)));
         }
+        let whole = recognize::whole(division.bits) as u8;
+        let mut holders = self.values.holders(node);
+        holders.retain(|value| self.is_set(*value, place));
+        if let Some(value) = holders.iter().find(|value| self.available(**value, place)) {
+            return Some(Dividend::Register(self.ssa.register_of(*value)));
+        }
         if let Some((value, width)) = names.next() {
             return Some(Dividend::Kept(Kept::Value(*value, *width)));
         }
-        let (computed, at, expr) = self.computed(node, place)?;
+        let Some((computed, at, expr)) = self.computed(node, place) else {
+            let value = *holders.first()?;
+            return Some(Dividend::Kept(Kept::Value(value, whole)));
+        };
         Some(if shared && computed == node {
             Dividend::Kept(Kept::Node(node, at))
         } else if shared {
@@ -552,15 +631,70 @@ fn size(expr: &Expr) -> usize {
     1 + children(expr).into_iter().map(size).sum::<usize>()
 }
 
+/// What `written` says of the dividend, for a reader of its low `read` bits.
+fn expression(dividend: &Expr, division: &Division, written: &Written, read: u32) -> Expr {
+    let divisor = i128::from(division.divisor);
+    let divided =
+        |divisor, remainder, read| divided(dividend.clone(), division, divisor, remainder, read);
+    if written.alone(division.signed) {
+        let remainder = written.quotients == 0;
+        let divisor = if written.quotients < 0 {
+            -divisor
+        } else {
+            divisor
+        };
+        return divided(divisor, remainder, read);
+    }
+    let number = if division.signed && division.bits < division.width {
+        Expr::SignExtend {
+            value: Box::new(dividend.clone()),
+            width: (division.bits / 8) as u8,
+        }
+    } else {
+        dividend.clone()
+    };
+    let mut terms = Vec::new();
+    if written.dividends != 0 {
+        terms.push((written.dividends, number));
+    }
+    if written.quotients != 0 {
+        terms.push((written.quotients, divided(divisor, false, 64)));
+    }
+    if written.remainders != 0 {
+        terms.push((written.remainders, divided(divisor, true, 64)));
+    }
+    // What is added comes before what is taken away.
+    terms.sort_by_key(|(times, _)| *times < 0);
+    let sum = terms
+        .into_iter()
+        .fold(None, |sum, (times, value)| {
+            let value = match times.unsigned_abs() {
+                1 => value,
+                times => Expr::bin(BinOp::Mul, value, Expr::number(times as u64)),
+            };
+            Some(match (sum, times < 0) {
+                (None, false) => value,
+                (sum, true) => Expr::bin(BinOp::Sub, sum.unwrap_or(Expr::number(0)), value),
+                (Some(sum), false) => Expr::bin(BinOp::Add, sum, value),
+            })
+        })
+        .unwrap_or(Expr::number(0));
+    if division.width < 64 && division.width < read {
+        Expr::bin(BinOp::And, sum, Expr::number(mask(division.width)))
+    } else {
+        sum
+    }
+}
+
 /// The quotient or remainder, for a reader of its low `read` bits.
-fn divided(dividend: Expr, division: &Division, read: u32) -> Expr {
-    let op = match (division.signed, division.remainder) {
+fn divided(dividend: Expr, division: &Division, divisor: i128, remainder: bool, read: u32) -> Expr {
+    let op = match (division.signed, remainder) {
         (false, false) => BinOp::DivU,
         (false, true) => BinOp::ModU,
         (true, false) => BinOp::DivS,
         (true, true) => BinOp::ModS,
     };
-    let divisor = division.divisor as u64;
+    let divisor = divisor as u64;
     let extended = |value: Expr| Expr::SignExtend {
         value: Box::new(value),
         width: (division.bits / 8) as u8,
@@ -570,7 +704,7 @@ fn divided(dividend: Expr, division: &Division, read: u32) -> Expr {
         (Expr::bin(op, extended(dividend), Expr::number(divisor)), 64)
     } else {
         let divisor = Expr::number(divisor & mask(division.bits));
-        let value = Expr::op(op, division.bits as u8, dividend, divisor);
+        let value = Expr::op(op, recognize::whole(division.bits) as u8, dividend, divisor);
         if division.signed && division.bits < division.width.min(read) {
             (extended(value), 64)
         } else {

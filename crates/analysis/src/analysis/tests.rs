@@ -505,7 +505,7 @@ fn float_result(
     image: &Image,
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<vlk_types::types::Precision> {
-    super::float_result::float_result_read(blocks, image, callee_float, false, || None)
+    super::float_result::float_result_read(blocks, image, callee_float, false, || false, || None)
 }
 
 fn ends_through_pointer(isa: Isa, code: Vec<u8>) -> Option<Stmt> {

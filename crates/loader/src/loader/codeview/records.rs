@@ -1,3 +1,49 @@
+/// The kinds of symbol records read, as the format names them without `S_`.
+pub(super) mod symbol {
+    pub const END: u16 = 0x0006;
+    pub const FRAMEPROC: u16 = 0x1012;
+    pub const BLOCK32: u16 = 0x1103;
+    pub const BPREL32: u16 = 0x110b;
+    pub const LDATA32: u16 = 0x110c;
+    pub const GDATA32: u16 = 0x110d;
+    pub const PUB32: u16 = 0x110e;
+    pub const LPROC32: u16 = 0x110f;
+    pub const GPROC32: u16 = 0x1110;
+    pub const REGREL32: u16 = 0x1111;
+    pub const LOCAL: u16 = 0x113e;
+    pub const DEFRANGE: u16 = 0x113f;
+    pub const DEFRANGE_REGISTER: u16 = 0x1141;
+    pub const DEFRANGE_FRAMEPOINTER_REL: u16 = 0x1142;
+    pub const DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE: u16 = 0x1144;
+    pub const DEFRANGE_REGISTER_REL: u16 = 0x1145;
+    pub const LPROC32_ID: u16 = 0x1146;
+    pub const GPROC32_ID: u16 = 0x1147;
+    pub const INLINESITE: u16 = 0x114d;
+    pub const INLINESITE_END: u16 = 0x114e;
+    pub const PROC_ID_END: u16 = 0x114f;
+    pub const INLINESITE2: u16 = 0x115d;
+}
+
+/// The kinds of type records read, as the format names them without `LF_`.
+pub(super) mod leaf {
+    pub const MODIFIER: u16 = 0x1001;
+    pub const POINTER: u16 = 0x1002;
+    pub const PROCEDURE: u16 = 0x1008;
+    pub const ARGLIST: u16 = 0x1201;
+    pub const FIELDLIST: u16 = 0x1203;
+    pub const BITFIELD: u16 = 0x1205;
+    pub const INDEX: u16 = 0x1404;
+    pub const ENUMERATE: u16 = 0x1502;
+    pub const ARRAY: u16 = 0x1503;
+    pub const CLASS: u16 = 0x1504;
+    pub const STRUCTURE: u16 = 0x1505;
+    pub const UNION: u16 = 0x1506;
+    pub const ENUM: u16 = 0x1507;
+    pub const MEMBER: u16 = 0x150d;
+    pub const NESTTYPE: u16 = 0x1510;
+    pub const FUNC_ID: u16 = 0x1601;
+}
+
 pub(super) struct Reader<'a>(pub &'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -25,16 +71,28 @@ impl<'a> Reader<'a> {
     }
 
     pub fn number(&mut self) -> Option<u64> {
+        self.signed().and_then(|value| u64::try_from(value).ok())
+    }
+
+    /// The value of a numeric leaf: the leaf itself below 0x8000, and the
+    /// number of the kind it names after it.
+    pub fn signed(&mut self) -> Option<i128> {
         let leaf = self.u16()?;
-        match leaf {
-            0..0x8000 => Some(u64::from(leaf)),
-            0x8002 => self.u16().map(u64::from),
-            0x8004 => self.u32().map(u64::from),
-            0x800a => self
-                .take(8)
-                .map(|bytes| u64::from_le_bytes(bytes.try_into().expect("eight bytes"))),
-            _ => None,
-        }
+        Some(match leaf {
+            0..0x8000 => leaf.into(),
+            0x8000 => i8::from_le_bytes(self.array()?).into(),
+            0x8001 => i16::from_le_bytes(self.array()?).into(),
+            0x8002 => self.u16()?.into(),
+            0x8003 => i32::from_le_bytes(self.array()?).into(),
+            0x8004 => self.u32()?.into(),
+            0x8009 => i64::from_le_bytes(self.array()?).into(),
+            0x800a => u64::from_le_bytes(self.array()?).into(),
+            _ => return None,
+        })
+    }
+
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
     }
 }
 

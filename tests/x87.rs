@@ -111,12 +111,17 @@ fn the_printed_conversions_compute_what_the_interpreter_does() {
                 .map(|bits| vec![bits])
                 .collect()
         };
-        check(
-            Operation::ExtendSignificand(precision),
-            &format!("significand_of_{ty}"),
-            "uint64_t",
-            narrow(),
-        );
+        for (quiet, name) in [(true, "significand"), (false, "unquieted_significand")] {
+            check(
+                Operation::ExtendSignificand {
+                    from: precision,
+                    quiet,
+                },
+                &format!("{name}_of_{ty}"),
+                "uint64_t",
+                narrow(),
+            );
+        }
         check(
             Operation::ExtendTop(precision),
             &format!("top_of_{ty}"),
@@ -337,6 +342,7 @@ static double ref_clamped(double x, double y, double z) { return x < y ? y : x >
 /// i386 code computed in, and run.
 #[test]
 fn the_printed_arithmetic_computes_what_the_code_does() {
+    let units = common::Program::default();
     let source = "\
         double mul_add(double x, double y, double z) { return x * y + z; }\n\
         double quotient(double x, double y, double z) { return (x - y) / (x + y); }\n\
@@ -446,8 +452,8 @@ static double call_clamped(double x, double y, double z) { return clamped(x, y, 
             .iter()
             .map(|name| {
                 let address = binary.find(name).expect("the function").addr;
-                let code = binary
-                    .decompile(address, None)
+                let code = units
+                    .decompile(&mut binary, address, None)
                     .expect("the function decompiles");
                 assert!(!code.contains("unsupported"), "{level}\n{code}");
                 assert!(!code.contains("undefined"), "{level}\n{code}");
@@ -475,7 +481,7 @@ static double call_clamped(double x, double y, double z) { return clamped(x, y, 
              for (int i = 0; i < COUNT; ++i) for (int j = 0; j < COUNT; ++j) for (int k = 0; k < COUNT; ++k) {{\n\
              double x = values[i], y = values[j], z = values[k];\n{checks}}}\n\
              return failed != 0;\n}}\n",
-            vlk::render::combine(&printed),
+            units.joined(&printed),
             ARITHMETIC_REFERENCES.replace("kept", kept),
         );
         let path = dir.join(format!("run-{level}.c"));

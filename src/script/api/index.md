@@ -17,7 +17,7 @@ An undefined completion value is returned as null. Values must be JSON-serializa
 
 Scripts are plain synchronous JavaScript: no `await`, no imports, no file system.
 The output is everything passed to `console.log`, followed by the value of the last expression.
-When several decompiled functions are logged as C text, their support definitions and declarations are collected into one marked prelude at the top of the output. Each `decompile()` result includes its own prelude for standalone use.
+When several decompiled functions are logged as C text, their support definitions and declarations are collected into one marked prelude at the top of the output. Each `decompile()` result includes its own prelude for standalone use. Only functions logged exactly as `decompile()` returned them are collected: code a script changed is printed as it is, with its own prelude.
 Opened binaries and per-function analysis stay cached between runs.
 Derived whole-image results also persist in `<binary>.vlk-cache`.
 Use `vlk.open(path, {cache: "analysis.json"})` to choose a file or

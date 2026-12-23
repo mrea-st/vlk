@@ -26,6 +26,9 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
             }
             return Some(());
         }
+        Mnemonic::Maskmovq | Mnemonic::Maskmovdqu | Mnemonic::Vmaskmovdqu => {
+            return moves::masked_bytes(lifter, ins);
+        }
         _ => {}
     }
     let Some(form) = Form::new(ins) else {

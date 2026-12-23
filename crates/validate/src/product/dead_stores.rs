@@ -183,7 +183,7 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) 
     let register = *index;
     if register == sp
         || (application.convention.clobbered().contains(&register)
-            && link_register(application.convention) != Some(register))
+            && application.convention.link_register() != Some(register))
     {
         return false;
     }
@@ -359,7 +359,7 @@ pub(super) fn enters_meaningless(convention: vlk_types::types::Convention, regis
         && convention.clobbered().contains(&register)
         && !convention.arguments().contains(&register)
         && convention.indirect_result() != Some(register)
-        && link_register(convention) != Some(register)
+        && convention.link_register() != Some(register)
 }
 
 /// Whether the statements `first` removes keep nothing `after` could tell: those [`check`]
@@ -387,27 +387,6 @@ pub fn separable(first: &Application, after: &[Block]) -> bool {
                 statements(after)
                     .any(|(_, stmt)| vlk_ir::ir::visit::statement_reads_register(stmt, register))
             })
-}
-
-/// The register Go keeps its frame pointer in.
-fn go_frame_pointer(convention: vlk_types::types::Convention) -> Option<u16> {
-    use vlk_types::types::Convention;
-    match convention {
-        Convention::GoAmd64 | Convention::GoAbi0 => Some(5),
-        Convention::GoArm64 | Convention::GoAbi0Arm64 => Some(29),
-        _ => None,
-    }
-}
-
-/// The registers the convention keeps that Swift passes its context, error and self in.
-fn context_registers(convention: vlk_types::types::Convention) -> &'static [u16] {
-    use vlk_types::types::Convention;
-    match convention {
-        Convention::SysV | Convention::Win64 => &[12, 13, 14],
-        Convention::Aapcs64 | Convention::AppleArm64 => &[20, 21, 22],
-        Convention::Aapcs32 => &[8, 10],
-        _ => &[],
-    }
 }
 
 /// What is assumed for the store at `at` to fill a callee-save slot with a value no call may
@@ -441,10 +420,10 @@ fn unpassed(
     ) || convention.clobbered().contains(&register)
         || convention.arguments().contains(&register)
         || convention.fixed().contains(&register)
-        || context_registers(convention).contains(&register);
-    let assumed = if link_register(convention) == Some(register) {
+        || convention.context_registers().contains(&register);
+    let assumed = if convention.link_register() == Some(register) {
         Assumption::UnpassedReturnAddress
-    } else if go_frame_pointer(convention) == Some(register) {
+    } else if convention.go_frame_pointer() == Some(register) {
         Assumption::UnpassedFramePointer
     } else if carries {
         return None;
@@ -598,23 +577,6 @@ fn removed(before: &[Block], after: &[Block]) -> Option<Vec<(usize, usize)>> {
 
 fn overlap(start: i64, width: u8, other: i64, other_width: u8) -> bool {
     start < other + i64::from(other_width) && other < start + i64::from(width)
-}
-
-/// The register a function of the convention returns through, where
-/// that is a register.
-fn link_register(convention: vlk_types::types::Convention) -> Option<u16> {
-    use vlk_types::types::Convention;
-    match convention {
-        Convention::Aapcs32 => Some(14),
-        Convention::Aapcs64
-        | Convention::AppleArm64
-        | Convention::GoArm64
-        | Convention::GoAbi0Arm64 => Some(vlk_arch::arch::aarch64::LR),
-        Convention::Lp64 | Convention::Ilp32 => Some(vlk_arch::arch::riscv64::RA),
-        Convention::O32 | Convention::N64 => Some(vlk_arch::arch::mips32::RA),
-        Convention::PowerPc | Convention::Elfv2 => Some(vlk_arch::arch::powerpc::LR),
-        _ => None,
-    }
 }
 
 /// What the proof takes on trust, or why there is none. `None` when the application does not
@@ -777,7 +739,7 @@ fn dead(
             // Only a register the convention keeps for the caller, or the link register,
             // may leave changed without the comparison showing it.
             if application.convention.clobbered().contains(&register)
-                && link_register(application.convention) != Some(register)
+                && application.convention.link_register() != Some(register)
             {
                 return Err("a reload was removed of a register the caller does not keep");
             }

@@ -69,7 +69,7 @@ pub(crate) fn collect_used(expr: &Expr, out: &mut FxHashSet<u16>) {
 
 /// The registers the target of a call uses. The one it is loaded from holds a table and
 /// is used, while the one the table is loaded from holds the object the call is given.
-fn collect_used_by_target(through: &Expr, out: &mut FxHashSet<u16>) {
+pub(super) fn collect_used_by_target(through: &Expr, out: &mut FxHashSet<u16>) {
     match through {
         Expr::Load { addr, .. } => collect_used(addr, out),
         _ => collect_used(through, out),
@@ -160,6 +160,12 @@ pub(super) struct Consumed {
     /// How many argument registers hold what the function was entered with at each call
     /// through a pointer, by its address.
     untouched: FxHashMap<u64, usize>,
+    /// Whether anything read what the block of a call wrote for it to an argument
+    /// register, by the address of the call and the register.
+    set: FxHashMap<(u64, u16), bool>,
+    /// The address each call that does not tell its arguments passes for a result in
+    /// memory, by the address of the call.
+    result_addresses: FxHashMap<u64, Expr>,
 }
 
 pub(super) fn consumed_writes(
@@ -168,8 +174,10 @@ pub(super) fn consumed_writes(
 ) -> Consumed {
     let stacked = stacked::decide(ir, program);
     let mut consumed = FxHashSet::default();
+    let mut set = FxHashMap::default();
     for block in &ir.blocks {
         let mut last: FxHashMap<u16, u64> = FxHashMap::default();
+        let mut read_since: FxHashMap<u16, bool> = FxHashMap::default();
         for stmt in &block.stmts {
             let mut reads = FxHashSet::default();
             match stmt {
@@ -191,12 +199,21 @@ pub(super) fn consumed_writes(
                 if let Some(at) = last.remove(&read) {
                     consumed.insert((at, read));
                 }
+                read_since.entry(read).and_modify(|read| *read = true);
             }
-            if matches!(&stmt.kind, StmtKind::Call(_)) {
+            if let StmtKind::Call(call) = &stmt.kind {
                 last.clear();
+                let written = std::mem::take(&mut read_since);
+                if let (Some(at), Some(_)) = (stmt.at, &call.through) {
+                    let arguments = call.convention.arguments();
+                    let written = written.into_iter();
+                    let written = written.filter(|(register, _)| arguments.contains(register));
+                    set.extend(written.map(|(register, read)| ((at, register), read)));
+                }
                 continue;
             }
             for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                read_since.insert(register, false);
                 match stmt.origin() {
                     Some(at) => last.insert(register, at),
                     None => last.remove(&register),
@@ -207,10 +224,34 @@ pub(super) fn consumed_writes(
     Consumed {
         writes: consumed,
         stacked,
+        set,
         untouched: program.map_or_else(FxHashMap::default, |program| {
             super::import_arguments::untouched_at_pointer_calls(program.image(), ir)
         }),
+        result_addresses: program
+            .map_or_else(FxHashMap::default, |program| result_addresses(program, ir)),
     }
+}
+
+fn result_addresses(program: &crate::analysis::Program, ir: &FunctionIr) -> FxHashMap<u64, Expr> {
+    let address = |stmt: &Stmt| {
+        let StmtKind::Call(Call {
+            args: None,
+            convention,
+            ..
+        }) = &stmt.kind
+        else {
+            return None;
+        };
+        let target = crate::lift::called(program.image(), stmt)?;
+        let summary = super::summary::summary(program, target);
+        Some((
+            stmt.at?,
+            crate::lift::result_address(*convention, &summary)?,
+        ))
+    };
+    let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    stmts.filter_map(address).collect()
 }
 
 /// The fixed arguments of a variadic function without a format string,
@@ -236,6 +277,7 @@ pub(super) fn set_up_arguments(
 ) {
     let incoming = incoming_arguments(ir, declared.map(|declared| &*declared.types));
     let isa = ir.isa;
+    let word = u32::from(vlk_arch::arch::pointer_bytes(isa)) * 8;
     let own = ir.convention;
     // Only the operation of a system call is looked up in the blocks
     // before its own.
@@ -289,7 +331,7 @@ pub(super) fn set_up_arguments(
             if !matches!(&mut stmt.kind, StmtKind::Call(_)) {
                 let value = match &mut stmt.kind {
                     StmtKind::Assign { value, .. } if position == 0 => {
-                        in_entry_terms(value, &entry_values, &touched)
+                        in_entry_terms(value, word, &entry_values, &touched)
                     }
                     _ => None,
                 };
@@ -325,6 +367,7 @@ pub(super) fn set_up_arguments(
             let fixed = variadic_fixed_arguments(
                 image.and_then(|image| vlk_prototypes::prototypes::called(image, stmt)),
             );
+            let result_address = stmt.at.and_then(|at| consumed.result_addresses.get(&at));
             let Stmt {
                 at,
                 kind:
@@ -393,7 +436,7 @@ pub(super) fn set_up_arguments(
             let through = through
                 .as_ref()
                 .filter(|_| position == 0)
-                .and_then(|through| in_entry_terms(through, &entry_values, &touched));
+                .and_then(|through| in_entry_terms(through, word, &entry_values, &touched));
             // The parameter that holds where the call goes, in Go through its closure.
             let holder = match &through {
                 Some(Expr::Load { addr, .. }) if convention.go_registers() => match **addr {
@@ -463,11 +506,14 @@ pub(super) fn set_up_arguments(
                     .iter()
                     .rposition(|register| parameters.contains(register));
                 // The last parameter is read as where the call goes, not passed to it,
-                // unless the code put it back in its register.
+                // unless the code put it back in its register for nothing else.
                 let entered = at.as_ref().and_then(|at| consumed.untouched.get(at));
+                let set = last
+                    .zip(*at)
+                    .and_then(|(last, at)| consumed.set.get(&(at, registers[last])));
                 let called = last.filter(|last| {
                     holder == Some(registers[*last])
-                        && entered.is_some_and(|entered| last < entered)
+                        && (entered.is_some_and(|entered| last < entered) || set == Some(&true))
                 });
                 let last = match called {
                     Some(called) => registers[..called]
@@ -475,7 +521,7 @@ pub(super) fn set_up_arguments(
                         .rposition(|register| parameters.contains(register)),
                     None => last,
                 };
-                *undecided = called.is_none();
+                *undecided = called.is_none() && set != Some(&false);
                 *args = last
                     .map(|last| {
                         registers[..=last]
@@ -497,6 +543,9 @@ pub(super) fn set_up_arguments(
             {
                 *args = Some(Vec::new());
             }
+            if let Some(address) = result_address {
+                args.get_or_insert_default().push(address.clone());
+            }
             used = false;
             written.clear();
             for register in &writes {
@@ -514,9 +563,11 @@ pub(super) fn set_up_arguments(
 /// through additions and loads.
 fn in_entry_terms(
     expr: &Expr,
+    word: u32,
     values: &FxHashMap<u16, Expr>,
     touched: &FxHashSet<u16>,
 ) -> Option<Expr> {
+    let expr = vlk_ir::ir::visit::unmasked(expr, word);
     match expr {
         Expr::Const(..) => Some(expr.clone()),
         Expr::Reg { index, .. } => values
@@ -528,7 +579,7 @@ fn in_entry_terms(
             width,
             signed,
         } => Some(Expr::Load {
-            addr: Box::new(in_entry_terms(addr, values, touched)?),
+            addr: Box::new(in_entry_terms(addr, word, values, touched)?),
             width: *width,
             signed: *signed,
         }),
@@ -539,8 +590,8 @@ fn in_entry_terms(
             ..
         } => Some(Expr::bin(
             BinOp::Add,
-            in_entry_terms(lhs, values, touched)?,
-            in_entry_terms(rhs, values, touched)?,
+            in_entry_terms(lhs, word, values, touched)?,
+            in_entry_terms(rhs, word, values, touched)?,
         )),
         _ => None,
     }

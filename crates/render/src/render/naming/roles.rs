@@ -85,9 +85,7 @@ pub(in crate::render) fn counted(
 }
 
 fn counted_name(init: &Stmt, lhs: &Expr, rhs: &Expr, body: &[Node]) -> Option<NamedPlace> {
-    let Some(counter) = counted(init, lhs, rhs, body) else {
-        return None;
-    };
+    let counter = counted(init, lhs, rhs, body)?;
     let Some(Node::Stmt(step)) = body.last() else {
         return None;
     };
@@ -438,10 +436,11 @@ pub(in crate::render) fn reserved<'symbols>(
             .map(|param| param.name.clone())
             .chain(ir.stack_params.iter().map(|param| param.name.clone())),
     );
-    names.insert(match &ir.name {
+    // Also when a datum has the name, which gives way to it.
+    names.extend([match &ir.name {
         Some(name) => vlk_types::types::sanitize(name),
         None => format!("sub_{:x}", ir.addr),
-    });
+    }]);
     names.extend(ir.blocks.iter().flat_map(|block| &block.stmts).filter_map(
         |stmt| match &stmt.kind {
             StmtKind::Call(Call {

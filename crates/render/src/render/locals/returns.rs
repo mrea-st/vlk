@@ -145,12 +145,8 @@ fn replace_returns(nodes: &mut [Node], register: u16, bits: u32, value: &Expr) -
                 if reads.contains(&register) {
                     return None;
                 }
-                let Some(changed_then) = replace_returns(then, register, bits, value) else {
-                    return None;
-                };
-                let Some(changed_else) = replace_returns(els, register, bits, value) else {
-                    return None;
-                };
+                let changed_then = replace_returns(then, register, bits, value)?;
+                let changed_else = replace_returns(els, register, bits, value)?;
                 replaced |= changed_then || changed_else;
             }
             _ => return None,

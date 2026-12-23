@@ -1,6 +1,6 @@
 use super::{
     Register, Site, count, count_floats, leading_floats, parameters_read, positions, results_of,
-    sites_of, undecided, unshown,
+    returns_in_memory, sites_of, undecided, unshown,
 };
 use crate::testing::assign;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
@@ -276,6 +276,7 @@ fn floating_point_arguments_take_the_positions_no_integer_does() {
         at: None,
         integers: registers(4, integers),
         floats: registers(4, floats),
+        result_address: None,
     };
     fn registers(count: usize, set: &[usize]) -> Vec<Register> {
         (0..count)
@@ -428,13 +429,13 @@ fn the_register_that_holds_where_a_call_goes_is_no_argument() {
         }),
     };
     let shown = integers(vec![vec![
-        assign(0, load(SP)),
+        assign(0, load(19)),
         assign(1, slot()),
         jump.clone(),
     ]]);
     assert_eq!(shown[..2], [Register::Set, Register::Held]);
     // Another value in the same register is one.
-    let shown = integers(vec![vec![assign(0, load(SP)), assign(1, load(SP)), jump]]);
+    let shown = integers(vec![vec![assign(0, load(19)), assign(1, load(19)), jump]]);
     assert_eq!(shown[..2], [Register::Set, Register::Set]);
 }
 
@@ -444,6 +445,7 @@ fn site(integers: [Register; 4], floats: [Register; 3]) -> Site {
         at: None,
         integers: integers.to_vec(),
         floats: floats.to_vec(),
+        result_address: None,
     }
 }
 
@@ -498,6 +500,24 @@ fn a_parameter_handed_on_is_passed_before_a_later_argument_and_open_after_the_la
     );
     assert_eq!(open(&sites, Convention::SysV), None);
     assert_eq!(open(&[one], Convention::SysV), Some(1));
+}
+
+#[test]
+fn calls_that_show_no_argument_do_not_say_that_the_import_takes_none() {
+    use Register::{Entered, Given, Held, Lost, Set};
+    let shown = |sites: &[Site], convention: Convention| {
+        super::arguments(sites, convention, convention.float_arguments())
+    };
+    let sets = site([Set, Set, Held, Held], [Held; 3]);
+    let untouched = site([Entered; 4], [Held; 3]);
+    // The two words of a result handed on, of which only the first is known to be one.
+    let result = site([Given, Lost, Lost, Lost], [Held; 3]);
+    for convention in [Convention::Aapcs32, Convention::SysV, Convention::Win64] {
+        assert!(shown(std::slice::from_ref(&untouched), convention).is_none());
+        assert!(shown(&[sets.clone(), result.clone()], convention).is_none());
+        let known = shown(&[sets.clone(), untouched.clone()], convention).unwrap();
+        assert_eq!(known.counted(convention), 2, "{convention:?}");
+    }
 }
 
 #[test]
@@ -659,4 +679,26 @@ fn the_name_of_an_import_bounds_its_arguments() {
     );
     // f(A) may take a structure or an enumeration.
     assert_eq!(settled("_Z1f1A", Convention::Aapcs64, untouched), None);
+}
+
+#[test]
+fn a_register_only_the_calls_of_an_import_read_holds_the_address_of_its_result() {
+    let shown = |functions: Vec<Vec<Vec<Stmt>>>| {
+        let sites: Vec<Site> = functions.into_iter().flat_map(sites).collect();
+        returns_in_memory(sites.iter())
+    };
+    let store = |value: u16| Stmt::store(Expr::reg(19, 64), Expr::reg(value, 64), 8);
+    // mov x8, sp; bl make
+    let sets = || vec![vec![assign(8, Expr::reg(SP, 64)), call(IMPORT), ret()]];
+    // ldr x8, [x19, #8]; str x8, [x19]; bl make
+    let scratch = || vec![vec![assign(8, load(19)), store(8), call(IMPORT), ret()]];
+    // b make
+    let handed = || vec![vec![call_as(CallKind::Tail, IMPORT)]];
+    // bl other; bl make
+    let lost = || vec![vec![call(OTHER), call(IMPORT), ret()]];
+    assert!(shown(vec![sets()]));
+    assert!(shown(vec![sets(), handed()]));
+    assert!(!shown(vec![handed()]));
+    assert!(!shown(vec![sets(), scratch()]));
+    assert!(!shown(vec![sets(), lost()]));
 }

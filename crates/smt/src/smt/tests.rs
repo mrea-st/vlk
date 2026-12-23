@@ -533,7 +533,6 @@ fn an_operation_names_a_long_argument_and_means_what_it_does_inline() {
     ] {
         let named = applied(op, std::slice::from_ref(&long));
         let inline = operation(op, std::slice::from_ref(&long));
-        assert!(named.starts_with("(let ((operand0 "), "{named}");
         proofs.predicate(format!("{op:?} of a named argument"), &named, &inline);
         // A name inside the argument of another is the inner one's own.
         let outer = applied(

@@ -157,9 +157,7 @@ pub(super) fn region_field(
     };
     let name = format!("f_{:x}", start.saturating_sub(outer));
     if let [(slot, width)] = group {
-        let Some(local) = slot_names.get(slot) else {
-            return None;
-        };
+        let local = slot_names.get(slot)?;
         if !matches!(width, 1 | 2 | 4 | 8) {
             return None;
         }
@@ -174,13 +172,10 @@ pub(super) fn region_field(
             views: Vec::new(),
         });
     }
-    let Some(stop) = group
+    let stop = group
         .iter()
         .map(|(slot, width)| slot.saturating_add(i64::from(*width)))
-        .max()
-    else {
-        return None;
-    };
+        .max()?;
     let relative: Vec<(i64, u8)> = group
         .iter()
         .map(|(slot, width)| (slot.saturating_sub(outer), *width))

@@ -7,7 +7,7 @@ use vlk_arch::arch::x86::X87_RESULT;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, RegRef, Stmt, StmtKind, Table, Via};
 use vlk_loader::loader::Image;
-use vlk_program::program::{Arguments, Source};
+use vlk_program::program::{Arguments, Source, Summary};
 use vlk_types::types::abi::{LayoutKind, TypeLayout};
 use vlk_types::types::{
     Abi, AbiLocation, CType, CallKind, Convention, Passing, Precision, RegisterClass, Registers,
@@ -121,7 +121,7 @@ pub(super) struct Calls {
 
 fn slot_word(slot: u64, isa: Isa) -> Expr {
     Expr::Load {
-        addr: Box::new(Expr::number(slot)),
+        addr: Box::new(Expr::address(slot)),
         width: vlk_arch::arch::pointer_bytes(isa),
         signed: false,
     }
@@ -159,7 +159,7 @@ impl Calls {
                 self.known
                     .registers
                     .get(register)
-                    .map(|value| (*register, Expr::number(*value)))
+                    .map(|(value, origin)| (*register, Expr::literal(*value, *origin)))
             })
             .collect();
         let stmt = &mut stmts[index];
@@ -184,16 +184,17 @@ impl Calls {
             StmtKind::Assign {
                 value: assigned, ..
             } => {
-                if let Some(constant) = value(&self.known, assigned, image, &self.rules) {
-                    *assigned = Expr::number(constant);
+                if let Some((constant, origin)) = value(&self.known, assigned, image, &self.rules) {
+                    *assigned = Expr::literal(constant, origin);
                 } else if let Expr::Load { addr, width, .. } = low_word(assigned)
                     && *width == vlk_arch::arch::pointer_bytes(image.isa)
-                    && let Some(address) = value(&self.known, addr, image, &self.rules)
+                    && let Some((address, _)) = value(&self.known, addr, image, &self.rules)
                 {
                     if *width == 4
-                        && let Some(entry) = image.fixed_table_entry(address)
+                        && let Some(entry) =
+                            crate::analysis::constant_data::table_entry(image, address)
                     {
-                        *assigned = Expr::number(entry);
+                        *assigned = entry;
                     } else if image.imports.contains_key(&address) {
                         let slot = slot_word(address, image.isa);
                         *assigned = if *width == 4 {
@@ -281,6 +282,7 @@ impl Calls {
             through
                 .as_ref()
                 .and_then(|expr| value(&self.known, expr, image, &self.rules))
+                .map(|(address, _)| address)
         });
         if let (None, Some(through)) = (target, through) {
             // A call through a pointer takes the convention of this
@@ -409,7 +411,7 @@ impl Calls {
                     at,
                     kind: StmtKind::BrIndirect { target },
                 } if self.rules.folds => {
-                    if let Some(target) = value(&self.known, target, image, &self.rules) {
+                    if let Some((target, _)) = value(&self.known, target, image, &self.rules) {
                         stmts[index] = Stmt {
                             at: *at,
                             kind: StmtKind::Br { target },
@@ -490,7 +492,7 @@ pub(super) fn count_formats(
                 _ => None,
             };
             format_call_lifted(image, stmt, through.as_ref(), |expr| {
-                super::constants::value(&known, expr, image, rules)
+                super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
             });
             if let Some(held) = &mut held {
                 drop_unset(image, summaries, stmt, |register, declared| {
@@ -498,7 +500,7 @@ pub(super) fn count_formats(
                         || (declared && held.written.contains(register))
                         || held.own.contains(register)
                 });
-                let constant = |register| known.registers.get(&register).copied();
+                let constant = |register| known.registers.get(&register).map(|(value, _)| *value);
                 if let Some(handed) = &handed {
                     count_further(summaries, stmt, held, handed, constant);
                 }
@@ -517,12 +519,12 @@ pub(super) fn count_formats(
                     },
                 ..
             } = &mut stmt.kind
-                && let Some(address) = super::constants::value(&known, addr, image, rules)
+                && let Some((address, _)) = super::constants::value(&known, addr, image, rules)
             {
                 loaded.insert(
                     dest.index,
                     Expr::Load {
-                        addr: Box::new(Expr::number(address)),
+                        addr: Box::new(Expr::address(address)),
                         width: *width,
                         signed: *signed,
                     },
@@ -906,7 +908,9 @@ fn count_further(
         return;
     };
     let registers = convention.arguments();
-    let Some(taken) = summaries(target)
+    let summary = summaries(target);
+    let address = result_address(*convention, &summary);
+    let Some(taken) = summary
         .arguments
         .filter(|arguments| arguments.counted_by_call())
     else {
@@ -966,6 +970,9 @@ fn count_further(
             let floats =
                 Some(floats).filter(|floats| known && !sets_past(float_registers, *floats));
             *floats_named = append_float_arguments(args, *convention, floats);
+            if let Some(args) = args {
+                args.extend(address);
+            }
         }
         return;
     }
@@ -1034,6 +1041,9 @@ fn count_further(
             (_, None, set) => set,
         };
         *floats_named = append_float_arguments(args, *convention, Some(floats));
+    }
+    if let Some(args) = args {
+        args.extend(address);
     }
 }
 
@@ -1128,6 +1138,19 @@ pub(crate) fn format_call_arguments(
     )?;
     let named: Vec<_> = prototype.integer_params().cloned().collect();
     variadic_arguments(image.isa, kind, image.abi(convention), &named, &unnamed)
+}
+
+/// The address a call of the function of `summary` passes for a result in memory, after
+/// the arguments, where no argument register holds it.
+pub(crate) fn result_address(convention: Convention, summary: &Summary) -> Option<Expr> {
+    let register = convention.indirect_result()?;
+    summary.indirect_result.then(|| Expr::reg(register, 64))
+}
+
+/// Takes what [`result_address`] gave from the registers in `args`.
+pub(crate) fn take_result_address(convention: Convention, args: &mut Vec<Expr>) -> Option<Expr> {
+    let register = convention.indirect_result()?;
+    args.pop_if(|arg| matches!(arg, Expr::Reg { index, .. } if *index == register))
 }
 
 pub(crate) fn arguments(
@@ -1459,12 +1482,8 @@ fn placed_call(
         (None, slots) => arguments(kind, convention, image.isa, slots, 0),
     };
     let floats_named = args.is_some() && taken.is_some();
-    if let (Some(register), Some(args)) = (convention.indirect_result(), &mut args)
-        && known
-            .as_ref()
-            .is_some_and(|summary| summary.indirect_result)
-    {
-        args.push(Expr::reg(register, 64));
+    if let (Some(summary), Some(args)) = (&known, &mut args) {
+        args.extend(result_address(convention, summary));
     }
     let mut clobbers = known.as_ref().and_then(|summary| summary.clobbers);
     let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers);

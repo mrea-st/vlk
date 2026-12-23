@@ -50,7 +50,7 @@ impl Memo {
             .printed
             .borrow()
             .get(&key)
-            .and_then(|kept| kept.get(expr))
+            .and_then(|kept| known(kept, expr))
         {
             return printed.clone();
         }
@@ -59,7 +59,8 @@ impl Memo {
             .borrow_mut()
             .entry(key)
             .or_default()
-            .insert(expr.clone(), printed.clone());
+            .entry(expr.clone())
+            .or_insert_with(|| printed.clone());
         printed
     }
 
@@ -71,13 +72,14 @@ impl Memo {
         if !self.kept.get() {
             return compute();
         }
-        if let Some(target) = self.targets.borrow().get(expr) {
+        if let Some(target) = known(&self.targets.borrow(), expr) {
             return target.clone();
         }
         let target = compute();
         self.targets
             .borrow_mut()
-            .insert(expr.clone(), target.clone());
+            .entry(expr.clone())
+            .or_insert_with(|| target.clone());
         target
     }
 
@@ -94,7 +96,7 @@ impl Memo {
             .places
             .borrow()
             .get(&width)
-            .and_then(|kept| kept.get(addr))
+            .and_then(|kept| known(kept, addr))
         {
             return place.clone();
         }
@@ -103,9 +105,17 @@ impl Memo {
             .borrow_mut()
             .entry(width)
             .or_default()
-            .insert(addr.clone(), place.clone());
+            .entry(addr.clone())
+            .or_insert_with(|| place.clone());
         place
     }
+}
+
+/// What is kept for `expr`: an address is printed otherwise than the number equal to it.
+fn known<'k, T>(kept: &'k FxHashMap<Expr, T>, expr: &Expr) -> Option<&'k T> {
+    kept.get_key_value(expr)
+        .filter(|(key, _)| key.same_origins(expr))
+        .map(|(_, result)| result)
 }
 
 impl Drop for Kept<'_> {
@@ -114,5 +124,23 @@ impl Drop for Kept<'_> {
         self.0.printed.borrow_mut().clear();
         self.0.targets.borrow_mut().clear();
         self.0.places.borrow_mut().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_and_the_number_equal_to_it_are_kept_apart() {
+        let memo = Memo::default();
+        let _kept = memo.keep();
+        let pointer = || Some(CType::int(64, false));
+        assert_eq!(memo.target(&Expr::address(0x1000), pointer), pointer());
+        assert_eq!(memo.target(&Expr::number(0x1000), || None), None);
+        assert_eq!(
+            memo.target(&Expr::address(0x1000), || unreachable!()),
+            pointer()
+        );
     }
 }

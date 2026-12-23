@@ -400,7 +400,7 @@ fn identification_replaces_what_was_derived_from_the_old_names() {
     binary.decoded_strings(None).unwrap();
     for addr in &addresses {
         let facts = binary.program.facts();
-        facts.result_reads.insert(*addr, true);
+        facts.result_reads.insert((*addr, 0), true);
         facts.results_set.insert(*addr, None);
         binary.derived.summaries.lock().unwrap().insert(*addr, None);
     }

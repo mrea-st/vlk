@@ -492,26 +492,24 @@ pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) -
             }
         })
     } else {
-        let within = match &amount {
-            Expr::Const(count, _) => *count < bits,
-            _ => width >= 32,
+        let (within, constant) = match &amount {
+            Expr::Const(count, _) => (*count < bits, true),
+            _ => (true, false),
         };
         within.then(|| {
-            let last = if op == BinOp::Shl {
-                minus(Expr::number(bits), amount.clone())
+            if op == BinOp::Shr {
+                bit_at(&value, minus(amount.clone(), Expr::number(1)))
+            } else if constant || width >= 32 {
+                bit_at(&value, minus(Expr::number(bits), amount.clone()))
             } else {
-                minus(amount.clone(), Expr::number(1))
-            };
-            bit_at(&value, last)
+                // The count may be more than the width.
+                bit_at(&shifted, Expr::number(bits))
+            }
         })
     };
     let flags = match carry {
         Some(carry) => Flags::shift(shifted.clone(), carry),
-        None => {
-            let defined_below = !matches!(amount, Expr::Const(..));
-            let undefined = if defined_below { 0 } else { CARRY };
-            Flags::shift(shifted.clone(), Expr::number(0)).lacking(CARRY, undefined)
-        }
+        None => Flags::shift(shifted.clone(), Expr::number(0)).without(CARRY),
     };
     let flags = match &amount {
         Expr::Const(1, _) => {

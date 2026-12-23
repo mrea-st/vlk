@@ -156,9 +156,7 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<(usize, String)> {
         else {
             return None;
         };
-        let Some(field) = ctx.named_at(addr) else {
-            return None;
-        };
+        let field = ctx.named_at(addr)?;
         let Some(part) = layout
             .fields
             .iter()
@@ -185,9 +183,7 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<(usize, String)> {
             None => value,
         });
     }
-    let Some(values) = values.into_iter().collect::<Option<Vec<_>>>() else {
-        return None;
-    };
+    let values = values.into_iter().collect::<Option<Vec<_>>>()?;
     Some((
         values.len(),
         format!(

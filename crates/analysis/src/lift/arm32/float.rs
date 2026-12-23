@@ -13,6 +13,7 @@
 
 use std::fmt;
 
+use super::instruction::Name;
 use super::{FloatControl, Lifter};
 use vlk_arch::arch::arm32::{D0, FPSCR_FLAGS, QC};
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, Rounding, Stmt};
@@ -33,7 +34,7 @@ const DEFAULT_NAN: u32 = 1 << 25;
 const HALF_FORMAT: u32 = 1 << 26;
 
 /// An S register, or a D register.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) struct Register {
     number: u8,
     precision: Precision,
@@ -52,7 +53,7 @@ impl Register {
         Self { number, precision }
     }
 
-    fn bytes(self) -> u8 {
+    pub(super) fn bytes(self) -> u8 {
         match self.precision {
             Precision::Single => 4,
             Precision::Double => 8,
@@ -95,13 +96,7 @@ impl Register {
                 (index, Expr::bin(BinOp::Or, kept, changed))
             }
         };
-        lifter
-            .out
-            .preserve(super::super::Write::Register(index, Some(&value)));
-        lifter
-            .out
-            .stmts
-            .push(Stmt::assign(RegRef { index, width: 64 }, value));
+        lifter.out.assign(index, value);
     }
 }
 
@@ -114,7 +109,7 @@ impl fmt::Display for Register {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Arithmetic {
     Add,
     Subtract,
@@ -135,7 +130,7 @@ pub(in crate::lift) enum Arithmetic {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Unary {
     Move,
     Absolute,
@@ -143,7 +138,7 @@ pub(in crate::lift) enum Unary {
     SquareRoot,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Instruction {
     Arithmetic {
         op: Arithmetic,
@@ -195,6 +190,8 @@ pub(in crate::lift) enum Instruction {
     Compare {
         d: Register,
         m: Option<Register>,
+        /// Whether a quiet NaN raises an exception too.
+        signals: bool,
     },
     /// The flags of the last compare moved to the condition flags.
     ReadFlags,
@@ -261,7 +258,7 @@ pub(super) fn decode(word: u32, thumb: bool) -> Option<Instruction> {
     };
     let core = |shift: u32| {
         let number = ((word >> shift) & 15) as u8;
-        (number != 15 && !(thumb && number == 13)).then_some(number)
+        (number != 15).then_some(number)
     };
     match (word >> 24) & 15 {
         0b1110 if word & (1 << 4) == 0 => data_processing(word, precision),
@@ -339,7 +336,7 @@ fn memory(word: u32, precision: Precision, thumb: bool) -> Option<Instruction> {
         Precision::Double if imm8.is_multiple_of(2) => imm8 / 2,
         Precision::Double => return None,
     };
-    if count == 0 || (precision == Precision::Double && count > 16) || d.number + count > 32 {
+    if count == 0 || (precision == Precision::Double && count > 16) || count > 32 - d.number {
         return None;
     }
     Some(Instruction::Multiple {
@@ -409,8 +406,16 @@ fn other(word: u32, precision: Precision, d: Register, m: Register) -> Option<In
                 to_half,
             })
         }
-        0b0100 => Some(Instruction::Compare { d, m: Some(m) }),
-        0b0101 if word & 0x2f == 0 => Some(Instruction::Compare { d, m: None }),
+        0b0100 => Some(Instruction::Compare {
+            d,
+            m: Some(m),
+            signals: high,
+        }),
+        0b0101 if word & 0x2f == 0 => Some(Instruction::Compare {
+            d,
+            m: None,
+            signals: high,
+        }),
         0b0111 if high => Some(Instruction::Convert {
             d: Register::field(
                 word,
@@ -467,38 +472,6 @@ pub(super) fn expand_immediate(imm8: u8, precision: Precision) -> u64 {
     (sign << (precision.bits() - 1))
         | (exponent_high << (6 + fraction_bits))
         | (rest << fraction_bits)
-}
-
-/// The address `offset` bytes past general register `base`. The frame
-/// registers keep their full width; the program counter reads as the
-/// word-aligned address of this instruction plus 8 in A32 and 4 in T32.
-pub(super) fn address(base: u8, offset: i64, pc: u64, thumb: bool) -> Expr {
-    let value = if base == 15 {
-        Expr::number(u64::from(
-            (pc as u32).wrapping_add(if thumb { 4 } else { 8 }) & !3,
-        ))
-    } else if matches!(base, 7 | 11 | 13) {
-        Expr::reg(u16::from(base), 64)
-    } else {
-        Lifter::read(base, pc, thumb)
-    };
-    if offset == 0 {
-        return value;
-    }
-    let addr = Expr::bin(BinOp::Add, value, Expr::number(offset as u64));
-    if matches!(base, 7 | 11 | 13) {
-        addr
-    } else {
-        super::low(addr)
-    }
-}
-
-fn load(lifter: &Lifter<'_>, addr: Expr, width: u8) -> Expr {
-    super::literal(lifter.image, &addr, width, false).unwrap_or_else(|| Expr::Load {
-        addr: Box::new(addr),
-        width,
-        signed: false,
-    })
 }
 
 fn apply(op: Operation, args: Vec<Expr>) -> Expr {
@@ -560,17 +533,39 @@ pub(super) fn status_on_entry(blocks: &mut [vlk_ir::ir::Block]) {
     }
 }
 
-fn set(lifter: &mut Lifter<'_>, index: u16, value: Expr) {
-    lifter
-        .out
-        .preserve(super::super::Write::Register(index, Some(&value)));
-    lifter
-        .out
-        .stmts
-        .push(Stmt::assign(RegRef { index, width: 64 }, value));
-}
-
 impl Instruction {
+    /// The general registers the instruction writes, each a bit.
+    pub(super) fn written(&self) -> u16 {
+        match *self {
+            Self::ReadStatus { core }
+            | Self::CoreSingle {
+                core,
+                to_core: true,
+                ..
+            } => 1 << core,
+            Self::CorePair {
+                low,
+                high,
+                to_core: true,
+                ..
+            } => 1 << low | 1 << high,
+            Self::Multiple {
+                base,
+                writeback: true,
+                ..
+            } => 1 << base,
+            _ => 0,
+        }
+    }
+
+    /// The register that addresses the memory the instruction accesses.
+    pub(super) fn base(&self) -> Option<u8> {
+        match *self {
+            Self::Transfer { base, .. } | Self::Multiple { base, .. } => Some(base),
+            _ => None,
+        }
+    }
+
     /// The status register's fields whose values other than the defaults
     /// change the result, as the manual's pseudocode reads them. The lifted
     /// operations round to nearest without flushing, keep NaN operands'
@@ -810,7 +805,7 @@ impl Instruction {
                 };
                 d.write(lifter, value);
             }
-            Self::Compare { d, m } => {
+            Self::Compare { d, m, .. } => {
                 lifter.float_compared = true;
                 let right = m.map_or(Expr::number(0), Register::read);
                 for (index, value) in [(COMPARE_LEFT, d.read()), (COMPARE_RIGHT, right)] {
@@ -825,13 +820,7 @@ impl Instruction {
                         ),
                         Precision::Double => value,
                     };
-                    lifter
-                        .out
-                        .preserve(super::super::Write::Register(index, Some(&value)));
-                    lifter
-                        .out
-                        .stmts
-                        .push(Stmt::assign(RegRef { index, width: 64 }, value));
+                    lifter.out.assign(index, value);
                 }
                 // N, Z, C and V: 1000 for less, 0110 for equal, 0010 for
                 // greater and 0011 for unordered.
@@ -854,7 +843,7 @@ impl Instruction {
                         holds(Operation::FloatLess, 0x8000_0000, Expr::number(0x2000_0000)),
                     ),
                 );
-                set(lifter, FPSCR_FLAGS, flags);
+                lifter.out.assign(FPSCR_FLAGS, flags);
             }
             Self::ReadFlags if lifter.float_compared => {
                 lifter.set_flags(super::Flags::float_compare(
@@ -877,7 +866,11 @@ impl Instruction {
                 offset,
                 load: true,
             } => {
-                let value = load(lifter, address(base, offset, pc, thumb), register.bytes());
+                let value = lifter.load(
+                    lifter.located(base, offset, pc, thumb),
+                    register.bytes(),
+                    false,
+                );
                 register.write(lifter, value);
             }
             Self::Transfer {
@@ -886,12 +879,8 @@ impl Instruction {
                 offset,
                 load: false,
             } => {
-                lifter.out.preserve(super::super::Write::Memory);
-                lifter.out.stmts.push(Stmt::store(
-                    address(base, offset, pc, thumb),
-                    register.read(),
-                    register.bytes(),
-                ));
+                let addr = lifter.located(base, offset, pc, thumb);
+                lifter.out.store(addr, register.read(), register.bytes());
             }
             Self::Multiple {
                 first,
@@ -905,35 +894,30 @@ impl Instruction {
                 let start = if down { -bytes } else { 0 };
                 if loading {
                     for index in 0..count {
-                        let addr = address(
+                        let addr = lifter.located(
                             base,
                             start + i64::from(index) * i64::from(first.bytes()),
                             pc,
                             thumb,
                         );
-                        let value = load(lifter, addr, first.bytes());
+                        let value = lifter.load(addr, first.bytes(), false);
                         first.offset(index).write(lifter, value);
                     }
                 } else {
-                    lifter.out.preserve(super::super::Write::Memory);
                     for index in 0..count {
-                        lifter.out.stmts.push(Stmt::store(
-                            address(
-                                base,
-                                start + i64::from(index) * i64::from(first.bytes()),
-                                pc,
-                                thumb,
-                            ),
-                            first.offset(index).read(),
-                            first.bytes(),
-                        ));
+                        let addr = lifter.located(
+                            base,
+                            start + i64::from(index) * i64::from(first.bytes()),
+                            pc,
+                            thumb,
+                        );
+                        let value = first.offset(index).read();
+                        lifter.out.store(addr, value, first.bytes());
                     }
                 }
                 if writeback {
-                    lifter.assign(
-                        base,
-                        address(base, if down { -bytes } else { bytes }, pc, thumb),
-                    );
+                    let moved = lifter.located(base, if down { -bytes } else { bytes }, pc, thumb);
+                    lifter.assign(base, moved);
                 }
             }
             Self::ReadStatus { core } => {
@@ -972,13 +956,11 @@ impl Instruction {
                     vec![value.clone()],
                     Vec::new(),
                 ));
-                set(
-                    lifter,
+                lifter.out.assign(
                     FPSCR_FLAGS,
                     Expr::bin(BinOp::And, value.clone(), Expr::number(0xf000_0000)),
                 );
-                set(
-                    lifter,
+                lifter.out.assign(
                     QC,
                     Expr::bin(
                         BinOp::And,
@@ -1120,7 +1102,13 @@ impl fmt::Display for Instruction {
                 };
                 write!(f, "{name}.{} {d}, {m}", suffix(d))
             }
-            Self::Immediate { d, bits } => write!(f, "vmov.{} {d}, #0x{bits:x}", suffix(d)),
+            Self::Immediate { d, bits } => {
+                let value = match d.precision {
+                    Precision::Single => f64::from(f32::from_bits(*bits as u32)),
+                    Precision::Double => f64::from_bits(*bits),
+                };
+                write!(f, "vmov.{} {d}, #{value:?}", suffix(d))
+            }
             Self::Convert { d, m } => write!(f, "vcvt.{}.{} {d}, {m}", suffix(d), suffix(m)),
             Self::Fixed {
                 d,
@@ -1159,11 +1147,17 @@ impl fmt::Display for Instruction {
                 if *signed { "s" } else { "u" },
                 suffix(m)
             ),
-            Self::Compare { d, m: Some(m) } => write!(f, "vcmp.{} {d}, {m}", suffix(d)),
-            Self::Compare { d, m: None } => write!(f, "vcmp.{} {d}, #0", suffix(d)),
+            Self::Compare { d, m, signals } => {
+                let name = if *signals { "vcmpe" } else { "vcmp" };
+                write!(f, "{name}.{} {d}, ", suffix(d))?;
+                match m {
+                    Some(m) => write!(f, "{m}"),
+                    None => write!(f, "#0"),
+                }
+            }
             Self::ReadFlags => write!(f, "vmrs APSR_nzcv, fpscr"),
-            Self::ReadStatus { core } => write!(f, "vmrs r{core}, fpscr"),
-            Self::WriteStatus { core } => write!(f, "vmsr fpscr, r{core}"),
+            Self::ReadStatus { core } => write!(f, "vmrs {core}, fpscr", core = Name(*core)),
+            Self::WriteStatus { core } => write!(f, "vmsr fpscr, {core}", core = Name(*core)),
             Self::Half { d, m, top, to_half } => {
                 let (to, from) = if *to_half {
                     ("f16".to_owned(), suffix(m))
@@ -1181,11 +1175,14 @@ impl fmt::Display for Instruction {
                 base,
                 offset,
                 load,
-            } => write!(
-                f,
-                "v{} {register}, [r{base}, #{offset}]",
-                if *load { "ldr" } else { "str" }
-            ),
+            } => {
+                let name = if *load { "vldr" } else { "vstr" };
+                write!(f, "{name} {register}, [{}", Name(*base))?;
+                if *offset != 0 {
+                    write!(f, ", #{offset}")?;
+                }
+                write!(f, "]")
+            }
             Self::Multiple {
                 first,
                 count,
@@ -1193,23 +1190,33 @@ impl fmt::Display for Instruction {
                 down,
                 writeback,
                 load,
-            } => write!(
-                f,
-                "v{}{} r{base}{}, {{{first}-{}}}",
-                if *load { "ldm" } else { "stm" },
-                if *down { "db" } else { "ia" },
-                if *writeback { "!" } else { "" },
-                first.offset(count - 1)
-            ),
+            } => {
+                let list = (0..*count)
+                    .map(|index| first.offset(index).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if *base == 13 && *writeback && *down != *load {
+                    let name = if *load { "vpop" } else { "vpush" };
+                    return write!(f, "{name} {{{list}}}");
+                }
+                write!(
+                    f,
+                    "v{}{} {}{}, {{{list}}}",
+                    if *load { "ldm" } else { "stm" },
+                    if *down { "db" } else { "ia" },
+                    Name(*base),
+                    if *writeback { "!" } else { "" },
+                )
+            }
             Self::CoreSingle {
                 single,
                 core,
                 to_core,
             } => {
                 if *to_core {
-                    write!(f, "vmov r{core}, {single}")
+                    write!(f, "vmov {core}, {single}", core = Name(*core))
                 } else {
-                    write!(f, "vmov {single}, r{core}")
+                    write!(f, "vmov {single}, {core}", core = Name(*core))
                 }
             }
             Self::CorePair {
@@ -1223,9 +1230,19 @@ impl fmt::Display for Instruction {
                     Precision::Single => format!("{register}, {}", register.offset(1)),
                 };
                 if *to_core {
-                    write!(f, "vmov r{low}, r{high}, {registers}")
+                    write!(
+                        f,
+                        "vmov {low}, {high}, {registers}",
+                        low = Name(*low),
+                        high = Name(*high)
+                    )
                 } else {
-                    write!(f, "vmov {registers}, r{low}, r{high}")
+                    write!(
+                        f,
+                        "vmov {registers}, {low}, {high}",
+                        low = Name(*low),
+                        high = Name(*high)
+                    )
                 }
             }
         }
@@ -1235,6 +1252,13 @@ impl fmt::Display for Instruction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transfer_past_the_last_register_does_not_decode() {
+        // vldmia r0, {s31} and one of 241 registers from s31.
+        assert!(decode(0xecd0_fa01, false).is_some());
+        assert_eq!(decode(0xecd0_faf1, false), None);
+    }
 
     #[test]
     fn immediates_expand_as_the_manual_gives() {

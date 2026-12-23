@@ -4,6 +4,7 @@ use rustc_hash::FxHashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::loader::Image;
+use crate::loader::qualifiers::qualified;
 use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::calls::{FunctionSource, TypeSource};
 use vlk_types::types::{Abi, AbiIssue, CType, Definition, Member};
@@ -239,10 +240,15 @@ fn type_name(
         {
             name.map(|name| CType::Named(format!("{keyword} {name}")))
         }
-        gimli::DW_TAG_const_type
-        | gimli::DW_TAG_volatile_type
-        | gimli::DW_TAG_restrict_type
-        | gimli::DW_TAG_typedef => {
+        tag @ (gimli::DW_TAG_const_type | gimli::DW_TAG_volatile_type) => {
+            let ty = match outer {
+                Some(offset) => type_name(dwarf, unit, offset, depth - 1)?,
+                None => CType::Void,
+            };
+            let constant = tag == gimli::DW_TAG_const_type;
+            Some(qualified(ty, if constant { "const" } else { "volatile" }))
+        }
+        gimli::DW_TAG_restrict_type | gimli::DW_TAG_typedef => {
             outer.and_then(|offset| type_name(dwarf, unit, offset, depth - 1))
         }
         gimli::DW_TAG_structure_type => name.map(|name| CType::Named(format!("struct {name}"))),
@@ -286,7 +292,7 @@ fn type_name(
             ) =>
         {
             let ret = match outer {
-                Some(offset) => type_name(dwarf, unit, offset, depth - 1)?,
+                Some(offset) => type_name(dwarf, unit, offset, depth - 1)?.unqualified(),
                 None => CType::Void,
             };
             let children = unit.children(offset).ok()?;
@@ -296,7 +302,10 @@ fn type_name(
             let params = children
                 .iter()
                 .filter(|child| child.tag() == gimli::DW_TAG_formal_parameter)
-                .map(|parameter| type_name(dwarf, unit, type_of(parameter)?, depth - 1))
+                .map(|parameter| {
+                    let ty = type_name(dwarf, unit, type_of(parameter)?, depth - 1)?;
+                    Some(ty.unqualified())
+                })
                 .collect::<Option<Vec<_>>>()?;
             Some(CType::Function {
                 params,
@@ -395,7 +404,9 @@ fn pointed_function_result(
         return None;
     };
     match result {
-        Some(result) => type_name(dwarf, unit, result, depth).filter(plausible_type),
+        Some(result) => type_name(dwarf, unit, result, depth)
+            .map(|ty| ty.unqualified())
+            .filter(plausible_type),
         None => Some(CType::Void),
     }
 }
@@ -616,7 +627,9 @@ impl Value {
 
     fn of(dwarf: &Dwarf<Reader<'_>>, unit: &Types<'_>, ty: Entry) -> Self {
         Self {
-            ty: type_name(dwarf, unit, ty, DEPTH).filter(plausible_type),
+            ty: type_name(dwarf, unit, ty, DEPTH)
+                .map(|ty| ty.unqualified())
+                .filter(plausible_type),
             aggregate_size: aggregate_size(unit, ty, DEPTH),
             layout: layout::read(unit, ty, DEPTH),
             source: source_id(unit, ty),
@@ -820,13 +833,12 @@ impl UnitTypes {
         let dwarf = load(image);
         let unit = Types::of_unit(unit_at(&dwarf, usize::try_from(unit).ok()?)?);
         let definitions = definitions(&dwarf, &unit, abi);
-        let (members, embedded_members, union_members) =
-            structure_members(&dwarf, &unit, &definitions);
+        let members = structure_members(&dwarf, &unit, &definitions);
         Some(Self {
             globals: globals::read(&dwarf, &unit, image),
-            members,
-            embedded_members,
-            union_members,
+            members: members.first,
+            embedded_members: members.embedded,
+            union_members: members.others,
             definitions,
         })
     }

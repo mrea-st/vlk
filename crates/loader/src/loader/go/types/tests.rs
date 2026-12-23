@@ -301,12 +301,12 @@ fn printed_shapes_and_record_layout_compile_with_exact_offsets() {
     ir.members = layout.members;
     ir.definitions = shapes();
     ir.definitions.push(layout.definition);
-    let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
+    let symbols = vlk_render::render::Symbols::default();
+    let symbols = vlk_render::render::FunctionSymbols::new(&symbols);
+    let unit = vlk_render::render::render_with_symbols(&ir, &[], &symbols, &[], None).unwrap();
+    let code = unit.code();
     assert!(code.contains("record->Count"), "{code}");
-    let mut prelude = vlk_render::render::Prelude::default();
-    prelude.extract(&code);
-    prelude.extract(&code);
-    let definitions = prelude.render();
+    let definitions = vlk_render::render::joined([&unit, &unit]).declarations;
     assert_eq!(definitions.matches("struct go_string {").count(), 1);
     let source = format!(
         "#include <stdint.h>\n#include <stddef.h>\n{definitions}\n_Static_assert(sizeof(struct go_demo_Record_1000) == 64, \"size\");\n_Static_assert(offsetof(struct go_demo_Record_1000, Items.cap) == 32, \"capacity\");\n_Static_assert(offsetof(struct go_demo_Record_1000, Value.data) == 48, \"data\");\n"

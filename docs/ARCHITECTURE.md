@@ -333,20 +333,20 @@ observe the difference; atomic operations keep their ordering.
 
 ## Executing lifted code ([crates/eval/src/eval/](../crates/eval/src/eval/))
 
-- [crates/eval/src/eval/emulation.rs](../crates/eval/src/eval/emulation.rs) executes lifted code.
+- [crates/eval/src/eval/emulation/runner.rs](../crates/eval/src/eval/emulation/runner.rs) executes lifted code.
   Memory comes from the loaded sections plus zero-filled areas
-  ([crates/eval/src/emulation/memory.rs](../crates/eval/src/emulation/memory.rs)). Imported C
+  ([crates/eval/src/eval/emulation/memory.rs](../crates/eval/src/eval/emulation/memory.rs)). Imported C
   library calls are selected by symbol name in
-  [hooks.rs](../crates/eval/src/eval/emulation/hooks.rs). Standard streams
+  [hooks.rs](../crates/eval/src/eval/emulation/runner/hooks.rs). Standard streams
   are in [stdio.rs](../crates/eval/src/eval/stdio.rs), the names of system calls in
   [syscalls.rs](../crates/prototypes/src/prototypes/syscalls.rs), C++ streams and strings in
   [cxx.rs](../crates/eval/src/eval/cxx.rs), and the Windows process in
-  [emulation/windows/](../crates/eval/src/eval/emulation/windows/).
-- [crates/eval/src/eval/symbolic.rs](../crates/eval/src/eval/symbolic.rs) evaluates the IR
+  [runner/windows/](../crates/eval/src/eval/emulation/runner/windows/).
+- [crates/eval/src/eval/symbolic/state.rs](../crates/eval/src/eval/symbolic/state.rs) evaluates the IR
   symbolically with the bit-vector translation in [crates/smt/src/smt.rs](../crates/smt/src/smt.rs),
   which the equivalence checks also use, and an external solver process.
-- [crates/eval/src/emulation.rs](../crates/eval/src/emulation.rs) and
-  [crates/eval/src/symbolic.rs](../crates/eval/src/symbolic.rs) are the public interfaces to these
+- [emulation.rs](../crates/eval/src/eval/emulation.rs) and
+  [symbolic.rs](../crates/eval/src/eval/symbolic.rs) are the public interfaces to these
   two engines; their limits are listed in [EMULATION.md](EMULATION.md) and [SYMBOLIC.md](SYMBOLIC.md).
 
 These features use emulation:

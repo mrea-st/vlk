@@ -1,6 +1,7 @@
 //! Constant frame values kept across calls that cannot write the caller's memory.
 
 use crate::passes::frame_slots::{apart, frame_slot};
+use vlk_ir::ir::memory::call_reach;
 use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::Program;
 
@@ -144,13 +145,14 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
 /// frame across a call.
 /// The slot is stored to once and lies below every frame address the
 /// function gives away: a callee may write what it was given from its
-/// address on, and nothing else.
+/// address on and the slots of its own arguments, and nothing else.
 fn forward_unshared(ir: &mut FunctionIr) -> bool {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let bytes = vlk_arch::arch::pointer_bytes(ir.isa);
     let mut uses = FrameUses::default();
     let mut stores: Vec<(i64, u8)> = Vec::new();
     let mut constants: Vec<(i64, u64)> = Vec::new();
+    let mut calls = Vec::new();
     for (index, block) in ir.blocks.iter().enumerate() {
         for stmt in &block.stmts {
             if vlk_ir::ir::visit::statement_writes_register(stmt, sp)
@@ -185,15 +187,11 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
             for operand in stmt.operands() {
                 uses.of(operand, sp);
             }
-            // The callee owns the slots its arguments are in.
-            if let StmtKind::Call(Call { args, .. }) = &stmt.kind {
-                for arg in args.iter().flatten() {
-                    if let Expr::Load { addr, width, .. } = arg
-                        && let Some(offset) = frame_slot(addr, 0, sp)
-                    {
-                        stores.push((offset, *width));
-                    }
-                }
+            if let StmtKind::Call(call) = &stmt.kind {
+                calls.push((
+                    call,
+                    call_reach(stmt, ir.convention, |addr| frame_slot(addr, 0, sp)),
+                ));
             }
         }
     }
@@ -201,6 +199,10 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
         let slot = (*offset, bytes);
         offset + i64::from(bytes) <= uses.given.min(0)
             && stores.iter().filter(|store| !apart(**store, slot)).count() == 1
+            && calls.iter().all(|(call, reach)| match reach {
+                Some(reach) => reach.keeps(*offset, offset + i64::from(bytes)) == Some(true),
+                None => written_arguments(call, &stores, bytes).is_some_and(|end| end <= *offset),
+            })
     });
     if constants.is_empty() {
         return false;
@@ -212,6 +214,18 @@ fn forward_unshared(ir: &mut FunctionIr) -> bool {
         }
     }
     changed
+}
+
+/// Where the stack arguments of a call whose arguments are not known end at the latest:
+/// they follow one another from where the convention places the first, each in a word that
+/// one of `stores` writes.
+fn written_arguments(call: &Call, stores: &[(i64, u8)], bytes: u8) -> Option<i64> {
+    let start = call.convention.stack_arguments()? - call.convention.pushed_by_call();
+    let mut end = start.checked_sub_unsigned(call.stack_depth)?;
+    while stores.iter().any(|store| !apart(*store, (end, bytes))) {
+        end = end.checked_add(i64::from(bytes))?;
+    }
+    Some(end)
 }
 
 /// How the expressions of a function use its frame.
@@ -569,29 +583,79 @@ mod tests {
         };
         let masked = Expr::bin(BinOp::And, at(-8), Expr::number(0xffff_ffff));
         let indexed = Expr::bin(BinOp::Add, at(-8), Expr::reg(1, 64));
-        for (name, before, after, read) in [
-            ("a local above", store(-28, masked), None, true),
-            ("a local below", store(-28, at(-20)), None, false),
-            ("an indexed address", store(-28, indexed), None, false),
+        let table = || Expr::number(0x2000);
+        let passed = || Some(vec![load(-28)]);
+        for (name, before, args, depth, after, read) in [
+            (
+                "a local above",
+                store(-28, masked),
+                passed(),
+                28,
+                None,
+                true,
+            ),
+            (
+                "a local below",
+                store(-28, at(-20)),
+                passed(),
+                28,
+                None,
+                false,
+            ),
+            (
+                "an indexed address",
+                store(-28, indexed),
+                passed(),
+                28,
+                None,
+                false,
+            ),
             (
                 "stored to again",
                 store(-28, at(-8)),
+                passed(),
+                28,
                 Some(store(-16, Expr::number(1))),
                 false,
+            ),
+            (
+                "the callee's argument",
+                store(-12, Expr::number(1)),
+                Some(vec![table()]),
+                16,
+                None,
+                false,
+            ),
+            (
+                "perhaps an argument of a call whose arguments are not known",
+                store(-20, Expr::number(1)),
+                None,
+                20,
+                None,
+                false,
+            ),
+            (
+                "past a word no argument is written to",
+                store(-24, Expr::number(1)),
+                None,
+                24,
+                None,
+                true,
             ),
         ] {
             let call = Stmt {
                 at: None,
                 kind: StmtKind::Call(Call {
                     target: Some(0x1000),
-                    args: Some(vec![load(-28)]),
+                    args,
+                    stack_depth: depth,
                     ..Call::new(
                         vlk_types::types::CallKind::Invoke,
                         vlk_types::types::Convention::Cdecl,
                     )
                 }),
             };
-            let mut stmts = vec![store(-16, Expr::number(0x2000)), before, call];
+            let mut stmts = vec![store(-16, table()), before, call];
             stmts.extend(after);
             stmts.push(Stmt::ret(load(-16)));
             let mut ir = FunctionIr::single_block(Isa::I386, stmts);
@@ -603,7 +667,7 @@ mod tests {
             else {
                 panic!("{name}");
             };
-            assert_eq!(*value == Expr::number(0x2000), read, "{name}");
+            assert_eq!(*value == table(), read, "{name}");
         }
     }
 }

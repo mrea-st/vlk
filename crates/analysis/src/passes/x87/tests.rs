@@ -17,7 +17,10 @@ fn widened(position: u16, precision: Precision, value: &Expr) -> [Stmt; 2] {
     let of = |op| Expr::apply(op, vec![value.clone()]);
     pair(
         position,
-        of(Operation::ExtendSignificand(precision)),
+        of(Operation::ExtendSignificand {
+            from: precision,
+            quiet: true,
+        }),
         of(Operation::ExtendTop(precision)),
     )
 }
@@ -61,7 +64,13 @@ fn read(place: usize, of: Precision, to: Precision) -> Expr {
     Expr::apply(
         Operation::RoundExtended(to),
         vec![
-            Expr::apply(Operation::ExtendSignificand(of), vec![value.clone()]),
+            Expr::apply(
+                Operation::ExtendSignificand {
+                    from: of,
+                    quiet: true,
+                },
+                vec![value.clone()],
+            ),
             Expr::apply(Operation::ExtendTop(of), vec![value]),
         ],
     )

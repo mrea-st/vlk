@@ -197,7 +197,11 @@ impl Written {
         let source = match (significand, top) {
             (
                 Expr::Apply {
-                    op: Operation::ExtendSignificand(precision),
+                    op:
+                        Operation::ExtendSignificand {
+                            from: precision,
+                            quiet: true,
+                        },
                     args: value,
                 },
                 Expr::Apply {
@@ -217,7 +221,13 @@ impl Written {
             (Expr::Const(significand, _), Expr::Const(top, _)) => {
                 Source::Constant(PRECISIONS.map(|precision| {
                     let bits = apply(Operation::RoundExtended(precision), &[*significand, *top]);
-                    (apply(Operation::ExtendSignificand(precision), &[bits]) == *significand
+                    (apply(
+                        Operation::ExtendSignificand {
+                            from: precision,
+                            quiet: true,
+                        },
+                        &[bits],
+                    ) == *significand
                         && apply(Operation::ExtendTop(precision), &[bits]) == *top)
                         .then_some(bits)
                 }))
@@ -278,7 +288,10 @@ fn read(expr: &mut Expr, state: &State) {
         let op = if high {
             Operation::ExtendTop(precision)
         } else {
-            Operation::ExtendSignificand(precision)
+            Operation::ExtendSignificand {
+                from: precision,
+                quiet: true,
+            }
         };
         let value = Expr::reg(float(from, precision), precision.bits());
         Some(Expr::apply(op, vec![value]))
@@ -316,14 +329,23 @@ fn narrowed(significand: &Expr, top: &Expr) -> Option<(Precision, Expr)> {
         (Expr::Const(significand, _), Expr::Const(top, _)) => {
             PRECISIONS.into_iter().find_map(|precision| {
                 let bits = apply(Operation::RoundExtended(precision), &[*significand, *top]);
-                (apply(Operation::ExtendSignificand(precision), &[bits]) == *significand
+                (apply(
+                    Operation::ExtendSignificand {
+                        from: precision,
+                        quiet: true,
+                    },
+                    &[bits],
+                ) == *significand
                     && apply(Operation::ExtendTop(precision), &[bits]) == *top)
                     .then_some((precision, Expr::number(bits)))
             })
         }
         (
             Expr::Apply {
-                op: Operation::ExtendSignificand(precision),
+                op:
+                    Operation::ExtendSignificand {
+                        from: precision, ..
+                    },
                 args,
             },
             Expr::Apply {

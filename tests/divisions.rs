@@ -108,8 +108,9 @@ fn source(divisions: &[Division]) -> String {
     source
 }
 
-/// Whether `code` has a division `operator` by `divisor`, whose sign says nothing in a
-/// remainder.
+/// Whether `code` has a division `operator` by `divisor` or its negative: `-(x / 2)` and
+/// `x / -2` are the same code, and a remainder has the sign of its dividend. The printed
+/// functions are run too, which tells a wrong sign.
 fn divides(code: &str, operator: char, divisor: i128, bits: u32) -> bool {
     code.match_indices(operator).any(|(at, _)| {
         let mut rest = code[at + 1..].trim_start();
@@ -134,7 +135,7 @@ fn divides(code: &str, operator: char, divisor: i128, bits: u32) -> bool {
             let wrapped = value - (1 << bits.max(32));
             [value, wrapped]
                 .iter()
-                .any(|value| *value == divisor || (operator == '%' && *value == -divisor))
+                .any(|value| value.unsigned_abs() == divisor.unsigned_abs())
         })
     })
 }
@@ -149,17 +150,17 @@ fn compare(object: &Path, divisions: &[Division]) -> Vec<String> {
         .filter_map(|function| Some((function.addr, function.name?)))
         .collect();
     let addresses: Vec<u64> = functions.iter().map(|(address, _)| *address).collect();
-    let printed = binary
+    let units: Vec<_> = binary
         .decompile_program(&addresses, None)
-        .expect("the functions are printed");
+        .expect("the functions are printed")
+        .into_iter()
+        .zip(&functions)
+        .map(|(unit, (_, name))| unit.unwrap_or_else(|error| panic!("{name}: {error}")))
+        .collect();
     let printed: std::collections::HashMap<&str, String> = functions
         .iter()
         .map(|(_, name)| name.trim_start_matches('_'))
-        .zip(printed)
-        .map(|(name, unit)| {
-            let unit = unit.unwrap_or_else(|error| panic!("{name}: {error}"));
-            (name, unit.code())
-        })
+        .zip(units.iter().map(vlk::render::Unit::code))
         .collect();
     let mut wrong = Vec::new();
     let mut checks = String::new();
@@ -197,20 +198,18 @@ fn compare(object: &Path, divisions: &[Division]) -> Vec<String> {
     for (form, ..) in FORMS {
         renamed = renamed.replace(&format!(" {form}_"), &format!(" source_{form}_"));
     }
-    let code: String = functions
-        .iter()
-        .map(|(_, name)| {
-            let name = name.trim_start_matches('_');
-            printed[name].replace(&format!("_{name}("), &format!("{name}("))
-        })
-        .collect();
+    let mut code = vlk::render::join(&units);
+    for (_, name) in &functions {
+        if let Some(plain) = name.strip_prefix('_') {
+            code = code.replace(&format!("{name}("), &format!("{plain}("));
+        }
+    }
     let program = object.with_extension("printed.c");
     std::fs::write(
         &program,
         format!(
-            "#include <stdint.h>\n#include <stdio.h>\n{renamed}\n{}\n{VALUES}\n\
+            "#include <stdint.h>\n#include <stdio.h>\n{renamed}\n{code}\n{VALUES}\n\
              int main(void) {{\n    int failed = 0;\n{checks}    return failed;\n}}\n",
-            vlk::render::combine(&code)
         ),
     )
     .expect("the program is written");
@@ -262,7 +261,8 @@ fn divisions_by_constants_are_recovered_from_optimized_code() {
         .collect();
     let scratch = common::scratch("divisions");
     let outcomes = common::in_parallel(&builds, |((name, compiler, flags), level)| {
-        // A 32-bit target divides 64 bits by a call.
+        // A 32-bit target divides 64 bits by a call. The objects declare their types:
+        // code that relies on its caller to extend an argument does not show its width.
         let narrow = [
             "i386", "i686", "arm", "thumb", "mips32", "powerpc", "riscv32",
         ]
@@ -277,7 +277,7 @@ fn divisions_by_constants_are_recovered_from_optimized_code() {
         let object = path.with_extension("o");
         let built = Command::new(compiler)
             .args(flags)
-            .args([*level, "-ffreestanding", "-c"])
+            .args([*level, "-g", "-ffreestanding", "-c"])
             .arg(&path)
             .arg("-o")
             .arg(&object)
@@ -301,4 +301,48 @@ fn divisions_by_constants_are_recovered_from_optimized_code() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// Code for x86-64 System V reads the whole register of a narrow argument. Where nothing
+/// declares the argument's width, the product is no quotient: 1535 * 171 >> 9 is 512.
+#[test]
+fn a_narrow_dividend_is_divided_only_where_it_is_declared() {
+    let clang = common::compiler::cross().0.display().to_string();
+    let scratch = common::scratch("narrow-division");
+    let source = scratch.join("narrow.c");
+    std::fs::write(
+        &source,
+        "unsigned char third(unsigned char x) { return x / 3; }\n",
+    )
+    .expect("the source is written");
+    for (flags, expected, other) in [(&["-g"][..], "x / 3", "171"), (&[], "a0 * 171 >> 9", "/ 3")] {
+        let object = source.with_extension(format!("{}.o", flags.len()));
+        let built = Command::new(&clang)
+            .args(["--target=x86_64-linux-gnu", "-O2", "-ffreestanding", "-c"])
+            .args(flags)
+            .arg(&source)
+            .arg("-o")
+            .arg(&object)
+            .status()
+            .expect("clang runs");
+        assert!(built.success());
+        let mut binary = Binary::open(&object).unwrap_or_else(|error| panic!("{error}"));
+        let address = binary
+            .functions()
+            .into_iter()
+            .find(|function| function.name.as_deref() == Some("third"))
+            .expect("the function is found")
+            .addr;
+        let printed = binary
+            .decompile_program(&[address], None)
+            .expect("the function is printed")
+            .remove(0)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .code();
+        let body = printed.split_once('{').map_or("", |(_, body)| body);
+        assert!(
+            body.contains(expected) && !body.contains(other),
+            "{printed}"
+        );
+    }
 }

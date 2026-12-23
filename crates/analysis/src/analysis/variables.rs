@@ -1422,7 +1422,7 @@ pub fn base(addr: &Expr) -> Option<u16> {
     };
     let rest_are_offsets = found.iter().all(|term| match term {
         Expr::Reg { index, .. } => *index == register,
-        Expr::Const(..) => true,
+        Expr::Const(..) => !term.is_address(),
         Expr::Bin {
             op: BinOp::Mul | BinOp::Shl,
             ..
@@ -1439,6 +1439,13 @@ mod tests {
 
     /// A value read as a float in its low half and as bits above it holds
     /// more than a float.
+    #[test]
+    fn what_is_added_to_a_place_in_the_image_is_no_pointer() {
+        let sum = |constant| Expr::bin(BinOp::Add, Expr::reg(1, 64), constant);
+        assert_eq!(base(&sum(Expr::number(0x58))), Some(1));
+        assert_eq!(base(&sum(Expr::address(0x58))), None);
+    }
+
     #[test]
     fn a_value_with_upper_bits_read_is_no_float() {
         let value = VARIABLE_BASE;

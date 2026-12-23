@@ -34,26 +34,17 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) void_return: bool,
     pub(in crate::render) float_return: Option<Precision>,
     pub(in crate::render) names: FxHashMap<u16, &'a str>,
-    pub(in crate::render) go_word_types: FxHashMap<u16, CType>,
     pub(in crate::render) landing_pads: FxHashMap<u64, Vec<(u64, u64)>>,
     pub(in crate::render) strings: FxHashMap<u64, String>,
     pub(in crate::render) places: super::super::places::Places,
+    /// What the calls leave open until their callees are printed.
+    pub(in crate::render) opened: std::cell::RefCell<crate::render::calls::Opened>,
     pub(in crate::render) call_returns_used: std::cell::RefCell<FxHashMap<String, bool>>,
     pub(in crate::render) frame_origins: FxHashMap<u16, i64>,
-    /// Variables declared `uintptr_t` though they hold 32-bit addresses.
-    pub(in crate::render) address_locals: rustc_hash::FxHashSet<u16>,
     /// The addresses past the stack pointer that name no storage of the frame as C
     /// declares it, by their distance from it.
     pub(in crate::render) frame_addresses: FxHashMap<i64, String>,
     pub(in crate::render) local_aggregates: FxHashMap<i64, super::super::aggregates::Aggregate>,
-    /// Parameters wider than 32 bits: masking one is a real truncation.
-    pub(in crate::render) wide_parameters: rustc_hash::FxHashSet<u16>,
-    /// The variables that are a parameter for its whole life, by variable:
-    /// their setting from the parameter's register is the parameter itself.
-    pub(in crate::render) parameter_variables: FxHashMap<u16, u16>,
-    /// Variables set as the function's first statements to storage the
-    /// declarations stand for; their assignments are those declarations.
-    pub(in crate::render) declared_bindings: rustc_hash::FxHashSet<u16>,
     pub(in crate::render) symbols: &'a super::super::FunctionSymbols<'a>,
     pub(in crate::render) globals: crate::render::globals::Globals<'a>,
     /// Non-executable `(start, size)` ranges: a constant address inside one is a global.
@@ -66,28 +57,13 @@ pub(crate) struct Ctx<'a> {
     /// The arrays inside recovered structures, by struct: each one's offset and
     /// element type.
     pub(in crate::render) array_members: FxHashMap<String, Vec<(i64, CType)>>,
-    /// The constant each index register adds to the rest of its value.
-    pub(in crate::render) index_constants: FxHashMap<u16, u64>,
-    pub(in crate::render) element_types: FxHashMap<u16, CType>,
     pub(in crate::render) arrays: FxHashMap<String, crate::render::naming::Layout>,
-    pub(in crate::render) scaled_offsets: FxHashMap<u16, u64>,
-    /// Registers whose readers only ever look at the low 32 bits.
-    pub(in crate::render) registers_read_narrow: rustc_hash::FxHashSet<u16>,
-    pub(in crate::render) floats: FxHashMap<u16, Precision>,
-    /// The registers and variables that hold a parameter declared `float` as a double,
-    /// with its name.
-    pub(in crate::render) singles: FxHashMap<u16, String>,
-    pub(in crate::render) readonly_floats: FxHashMap<u16, (String, Precision)>,
-    /// Pointers whose arithmetic C scales by a pointee wider than a byte.
-    pub(in crate::render) scaled: rustc_hash::FxHashSet<u16>,
     pub(in crate::render) returned: Option<Declared>,
-    /// The pointer type each named register is declared with, as a cast
-    /// names it, and the function's return type when it is a pointer.
-    pub(in crate::render) pointer_types: FxHashMap<u16, CType>,
+    /// The function's return type when it is a pointer.
     pub(in crate::render) return_pointer_type: Option<CType>,
     /// The function's return type as C writes it.
     pub(in crate::render) return_type: String,
-    pub(in crate::render) declared: FxHashMap<u16, Declared>,
+    pub(in crate::render) registers: super::super::registers::Registers,
     pub(in crate::render) value_bits: FxHashMap<u16, u32>,
     pub(in crate::render) read_once: rustc_hash::FxHashSet<u16>,
     /// Counter steps, by origin and register, that never pass the largest
@@ -126,8 +102,8 @@ impl Ctx<'_> {
     pub(in crate::render) fn raw_vector(&self, index: u16) -> bool {
         vlk_arch::arch::vector_half(self.isa, index).is_some()
             && self
+                .known(index)
                 .declared
-                .get(&index)
                 .is_some_and(|declared| declared.integer)
     }
 
@@ -151,11 +127,11 @@ impl Ctx<'_> {
         ) || self.abi.is_some()
             // Integer registers carry the floats a convention passes as bits.
             || self.ir.float_abi != vlk_base::target::FloatAbi::Double
-            || self.declared.keys().any(|index| self.raw_vector(*index))
-            || self
-                .floats
-                .keys()
-                .any(|index| vlk_arch::arch::vector_half(self.isa, *index).is_some())
+            || self.registers.iter().any(|(index, known)| {
+                self.raw_vector(index)
+                    || known.float.is_some()
+                        && vlk_arch::arch::vector_half(self.isa, index).is_some()
+            })
     }
 
     pub(in crate::render) fn register(&self, index: u16, width: u8) -> String {

@@ -242,23 +242,12 @@ fn assignment_width_is_kept_by_wide_consumers_and_constant_branches() {
 }
 
 fn protected_call() -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::Aapcs64,
-                vlk_base::target::Isa::AArch64,
-                None,
-            ),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::Aapcs64,
-            )
-        }),
-    }
+    Stmt::from(Call {
+        floats_named: true,
+        ..Call::to(0x1000, vlk_types::types::Convention::Aapcs64)
+            .with_args(vec![])
+            .with_results(vlk_base::target::Isa::AArch64)
+    })
 }
 
 #[test]

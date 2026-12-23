@@ -545,6 +545,8 @@ struct Evidence {
     /// Where the VFP variant of the ARM standard passes floats in float
     /// registers.
     floats: Option<Floats>,
+    /// The words where a float on the stack starts, outside that variant.
+    stack_floats: std::collections::BTreeMap<u32, Precision>,
 }
 
 #[derive(Default)]
@@ -567,6 +569,21 @@ impl Floats {
 }
 
 impl Evidence {
+    /// Makes the words from `word` on a float and no part of a pair.
+    fn take_float(&mut self, word: u32, precision: Precision) {
+        let words = if precision == Precision::Double { 3 } else { 1 } << word;
+        self.used |= words;
+        self.reads |= words;
+        for pairs in [
+            &mut self.pairs,
+            &mut self.parameter_pairs,
+            &mut self.carry_pairs,
+        ] {
+            *pairs &= !(words | words >> 1);
+        }
+        self.stack_floats.insert(word, precision);
+    }
+
     /// The word that holds the high half of a pair whose low half is in
     /// `low`, in the order of the image.
     fn high_beside(&self, low: u32) -> Option<u32> {
@@ -587,12 +604,13 @@ impl Evidence {
 
     fn pair(&mut self, low: Value, high: Value) -> u64 {
         if low.known && high.known && (high.high || low.inputs & high.inputs == 0) {
-            let (first, second) = if self.high_first {
-                (high, low)
+            // The high word may be made of the low one too, as in a product, but not
+            // the low word of the high one.
+            let pairs = if self.high_first {
+                high.inputs & (low.inputs >> 1) & !low.inputs
             } else {
-                (low, high)
+                low.inputs & (high.inputs >> 1) & !(low.inputs >> 1)
             };
-            let pairs = first.inputs & (second.inputs >> 1) & !(first.inputs >> 1);
             let proven = pairs & super::pair_starts(self.isa, self.convention);
             self.pairs |= proven;
             return proven;
@@ -1662,7 +1680,16 @@ impl Evidence {
                 });
         let (low_of, product, high_of) = match op {
             BinOp::Mul => (fresh, fresh, None),
-            BinOp::Add | BinOp::Sub => (fresh, None, right.carry_of.filter(|_| carry)),
+            // More added to the high word leaves it that of the same low word. One that
+            // two paths meet as is older than the sums since.
+            BinOp::Add | BinOp::Sub => {
+                let other = right.high_of.filter(|_| *op == BinOp::Add);
+                let kept = [left.high_of, other]
+                    .into_iter()
+                    .flatten()
+                    .max_by_key(|id| (id & JOINED == 0, *id));
+                (fresh, None, right.carry_of.filter(|_| carry).or(kept))
+            }
             BinOp::And if word_mask => (left.low_of, None, left.high_of),
             BinOp::Shr if right.constant == Some(32) => (None, None, left.product),
             _ => (None, None, None),
@@ -1765,6 +1792,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         floats: (image.isa == Isa::Arm32
             && crate::lift::soft_float::float_abi_at(image, address).in_registers(8))
         .then(Floats::default),
+        stack_floats: std::collections::BTreeMap::new(),
     };
     let mut entry = State::default();
     entry.registers.insert(
@@ -1862,6 +1890,31 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     if evidence.pairs & (evidence.pairs << 1) != 0 {
         return None;
     }
+    let first = super::stack_first(image.isa);
+    for (offset, precision) in super::stack_floats::arguments(image.isa, convention, &blocks) {
+        let word = u32::from(super::register_words(convention)) + ((offset - first) / 4) as u32;
+        if word < 16 {
+            evidence.take_float(word, precision);
+        }
+    }
+    // A parameter of two words still in the result registers is returned whole where
+    // another return shows a value of two words.
+    let paired: Vec<bool> = returns
+        .iter()
+        .zip(&paired)
+        .map(|((low, high), pair)| {
+            let (first, second) = if evidence.high_first {
+                (high, low)
+            } else {
+                (low, high)
+            };
+            *pair
+                || paired.contains(&true)
+                    && first.word.is_some_and(|word| {
+                        second.word == Some(word + 1) && evidence.pairs >> word & 1 != 0
+                    })
+        })
+        .collect();
     let changes_high =
         image.isa != Isa::Arm32 || returns.iter().any(|(_, high)| high.word != Some(1));
     let ret = if !returns.is_empty()
@@ -1910,7 +1963,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     }
     if ret.is_none() || partial {
         evidence.pairs &= evidence.parameter_pairs | evidence.carry_pairs;
-        if ret.is_none() && evidence.pairs == 0 {
+        if ret.is_none() && evidence.pairs == 0 && evidence.stack_floats.is_empty() {
             return None;
         }
         let signature = crate::analysis::signature::recover_with(
@@ -1921,7 +1974,6 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             false,
             &|stmt| vlk_prototypes::prototypes::called(image, stmt),
         );
-        let first = super::stack_first(image.isa);
         let stack = signature.stack.iter().max().map_or(0, |offset| {
             (offset.saturating_sub(first).max(0) / 4 + 1) as usize
         });
@@ -2005,6 +2057,11 @@ fn word_params(evidence: &Evidence, words: u32) -> Vec<CType> {
     let mut params = Vec::new();
     let mut index = 0;
     while index < words {
+        if let Some(precision) = evidence.stack_floats.get(&index) {
+            params.push(super::vfp::float(*precision));
+            index += u32::from(precision.bits()) / 32;
+            continue;
+        }
         if super::pair_starts(evidence.isa, evidence.convention) >> index & 1 == 0
             && evidence.reads & (1 << index) == 0
             && evidence.pairs & (1 << (index + 1)) != 0

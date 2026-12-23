@@ -123,9 +123,7 @@ pub(super) fn guarded_for_loop(
     ) {
         return Some(text);
     }
-    let Some(counter) = crate::render::naming::roles::counted(init, lhs, rhs, body) else {
-        return None;
-    };
+    let counter = crate::render::naming::roles::counted(init, lhs, rhs, body)?;
     let mut continued;
     let rest = if continues_out(rest) {
         continued = rest.to_vec();

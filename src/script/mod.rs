@@ -3,6 +3,7 @@
 
 mod symbolic;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -30,6 +31,8 @@ pub struct Engine {
     unopened: Rc<Cell<Option<Error>>>,
     /// What the script running now has printed.
     log: Rc<RefCell<Log>>,
+    /// The functions given to scripts as code.
+    printed: Rc<RefCell<crate::render::Printed>>,
 }
 
 #[derive(Default)]
@@ -76,6 +79,7 @@ impl Engine {
             deadline,
             unopened: Rc::default(),
             log: Rc::default(),
+            printed: Rc::default(),
         })
     }
 
@@ -157,7 +161,9 @@ impl Engine {
             });
             outcome.stack = None;
         }
-        outcome.output = crate::render::combine_owned(std::mem::take(&mut outcome.output));
+        if let Cow::Owned(joined) = self.printed.borrow().joined(&outcome.output) {
+            outcome.output = joined;
+        }
         outcome
     }
 
@@ -218,6 +224,7 @@ impl Engine {
         let session = Rc::clone(&self.session);
         let deadline = Rc::clone(&self.deadline);
         let unopened = Rc::clone(&self.unopened);
+        let printed = Rc::clone(&self.printed);
         let symbols = RefCell::new(symbolic::Registry::default());
         let native = Function::new(
             ctx.clone(),
@@ -229,21 +236,27 @@ impl Engine {
                 if deadline.is_some_and(|deadline| Instant::now() > deadline) {
                     return Err(Exception::throw_message(&ctx, &Error::TimedOut.to_string()));
                 }
-                let result =
-                    if value.get("op").and_then(serde_json::Value::as_str) == Some("symbolic") {
-                        symbolic::handle(
-                            &mut session.borrow_mut(),
-                            &mut symbols.borrow_mut(),
-                            value,
-                            deadline,
-                        )
-                    } else {
-                        let request = serde_json::from_value(value).map_err(|error| {
-                            Exception::throw_type(&ctx, &format!("invalid request: {error}"))
-                        })?;
-                        operations::handle(&mut session.borrow_mut(), request, deadline)
-                            .map(|answer| answer.value)
-                    };
+                let result = if value.get("op").and_then(serde_json::Value::as_str)
+                    == Some("symbolic")
+                {
+                    symbolic::handle(
+                        &mut session.borrow_mut(),
+                        &mut symbols.borrow_mut(),
+                        value,
+                        deadline,
+                    )
+                } else {
+                    let request = serde_json::from_value(value).map_err(|error| {
+                        Exception::throw_type(&ctx, &format!("invalid request: {error}"))
+                    })?;
+                    operations::handle(&mut session.borrow_mut(), request, deadline).map(|answer| {
+                        let mut functions = printed.borrow_mut();
+                        for unit in answer.printed {
+                            functions.add(unit);
+                        }
+                        answer.value
+                    })
+                };
                 result.map(|value| value.to_string()).map_err(|error| {
                     let message = error.to_string();
                     if matches!(error, Error::OpeningTimedOut { .. }) {

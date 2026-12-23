@@ -230,12 +230,18 @@ pub(crate) fn printed(ir: &FunctionIr, nodes: &[Node]) -> FunctionIr {
 }
 
 fn lowered(ir: &FunctionIr, nodes: &[Node]) -> (FunctionIr, Vec<(usize, usize)>) {
+    let mut used: rustc_hash::FxHashSet<u64> = ir.blocks.iter().map(|block| block.start).collect();
+    super::node::for_each(nodes, &mut |node| {
+        if let Node::Label(label) = node {
+            used.insert(*label);
+        }
+    });
     // Execution starts in an empty block that falls into the code.
     let mut lowering = Lowering {
         blocks: Vec::new(),
         next: SYNTHETIC,
         locations: Vec::new(),
-        used: ir.blocks.iter().map(|block| block.start).collect(),
+        used,
     };
     let start = lowering.fresh_address();
     lowering.blocks.push(Block {

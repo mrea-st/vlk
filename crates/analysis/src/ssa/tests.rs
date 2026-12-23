@@ -23,29 +23,21 @@ fn run(ir: &FunctionIr, seed: u64, registers: &[(u16, u64)]) -> Outcome {
 }
 
 fn output_call(output_registers: &[u16], changed: &[u16]) -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: output_registers
-                .iter()
-                .map(|register| vlk_ir::ir::CallOutput {
-                    register: *register,
-                    dest: RegRef {
-                        index: *register,
-                        width: 64,
-                    },
-                })
-                .collect(),
-            clobbers: Some(changed.iter().copied().collect()),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::Aapcs64,
-            )
-        }),
-    }
+    Stmt::from(Call {
+        floats_named: true,
+        outputs: output_registers
+            .iter()
+            .map(|register| vlk_ir::ir::CallOutput {
+                register: *register,
+                dest: RegRef {
+                    index: *register,
+                    width: 64,
+                },
+            })
+            .collect(),
+        clobbers: Some(changed.iter().copied().collect()),
+        ..Call::to(0x1000, vlk_types::types::Convention::Aapcs64).with_args(vec![])
+    })
 }
 
 #[test]
@@ -467,23 +459,12 @@ fn entry_demands_cover_every_bit_the_function_reads() {
         width: 1,
         signed: false,
     };
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(1),
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
-    };
+    let call = Stmt::from(Call {
+        floats_named: true,
+        ..Call::to(1, vlk_types::types::Convention::SysV)
+            .with_args(vec![])
+            .with_results(vlk_base::target::Isa::X86_64)
+    });
     let with_args = |arguments: Option<Vec<Expr>>| {
         let mut changed = call.clone();
         if let StmtKind::Call(Call { args, .. }) = &mut changed.kind {
@@ -935,7 +916,7 @@ fn a_partial_write_reads_only_the_kept_bits_something_reads() {
     };
     /// Whether the rewritten assignment still reads each register.
     type Row = (&'static str, FunctionIr, &'static [(u16, bool)]);
-    let rows: [Row; 7] = [
+    let rows: [Row; 8] = [
         (
             "a kept upper half under a 4-byte store",
             stored(keep(Expr::reg(1, 64), !0xffff_ffff), 4),
@@ -958,6 +939,18 @@ fn a_partial_write_reads_only_the_kept_bits_something_reads() {
                 1,
             ),
             &[(4, false)],
+        ),
+        (
+            "a kept upper part under two byte writes and a store of both",
+            stored(
+                Expr::bin(
+                    BinOp::Or,
+                    keep(byte_over(Expr::reg(11, 64)), !0xff00),
+                    Expr::bin(BinOp::Shl, Expr::reg(2, 8), Expr::number(8)),
+                ),
+                2,
+            ),
+            &[(11, false), (2, true)],
         ),
         (
             "kept upper bits returned whole",
@@ -998,23 +991,13 @@ fn byte_after_call(clobbers: Option<vlk_types::types::Registers>) -> FunctionIr 
     FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x2000),
-                    args: Some(Vec::new()),
-                    outputs: vlk_ir::ir::fallback_call_outputs(
-                        vlk_types::types::Convention::SysV,
-                        vlk_base::target::Isa::X86_64,
-                        clobbers,
-                    ),
+            Stmt::from(
+                (Call {
                     clobbers,
-                    ..Call::new(
-                        vlk_types::types::CallKind::Invoke,
-                        vlk_types::types::Convention::SysV,
-                    )
-                }),
-            },
+                    ..Call::to(0x2000, vlk_types::types::Convention::SysV).with_args(vec![])
+                })
+                .with_results(vlk_base::target::Isa::X86_64),
+            ),
             assign(
                 RCX,
                 Expr::bin(
@@ -1145,18 +1128,12 @@ fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
     use vlk_types::types::Convention;
     let v = |offset| vlk_ir::ir::VARIABLE_BASE + offset;
     let wide = |index| RegRef { index, width: 64 };
-    let go_call = |convention| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                convention,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
-        }),
+    let go_call = |convention| {
+        Stmt::from(
+            Call::to(0x1000, convention)
+                .with_args(vec![])
+                .with_results(vlk_base::target::Isa::X86_64),
+        )
     };
     let mut narrow = output_call(&[0], &[0]);
     narrow.call_outputs_mut()[0].dest = RegRef {
@@ -1415,94 +1392,12 @@ fn verify_rejects_malformed_ssa() {
 }
 
 #[test]
-fn variadic_stack_arguments_follow_the_call_kind() {
-    let mut image =
-        vlk_loader::loader::Image::from_code(Isa::X86_64, 0x4000, b"%d%d%d%d%d%d\0".to_vec());
-    image.functions.insert(
-        0x1000,
-        vlk_loader::loader::Function {
-            addr: 0x1000,
-            size: None,
-            size_estimated: false,
-            name: Some("printf".to_owned()),
-            aliases: Vec::new(),
-            library: None,
-            sources: Vec::new(),
-        },
-    );
-    // The seventh argument is the first on the stack: at the call it
-    // lies just above the stack pointer; at a jump, past the return
-    // address the caller pushed.
-    for (kind, expected) in [
-        (vlk_types::types::CallKind::Invoke, 0),
-        (vlk_types::types::CallKind::Tail, 8),
-    ] {
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                assign(7, Expr::number(0x4000)),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        target: Some(0x1000),
-                        outputs: vlk_ir::ir::fallback_call_outputs(
-                            vlk_types::types::Convention::SysV,
-                            vlk_base::target::Isa::X86_64,
-                            None,
-                        ),
-                        ..Call::new(kind, vlk_types::types::Convention::SysV)
-                    }),
-                },
-                Stmt::ret(Expr::number(0)),
-            ],
-        );
-        // The pass names no argument a call that names none would not pass:
-        // the stack's are placed where the call is lifted.
-        crate::passes::format_arguments::count_variadic_arguments(&mut ir, &image);
-        assert!(
-            matches!(
-                &ir.blocks[0].stmts[1].kind,
-                StmtKind::Call(Call { args: None, .. })
-            ),
-            "{kind:?}"
-        );
-        let prototype =
-            vlk_prototypes::prototypes::for_image("printf", &image).expect("a format function");
-        let args = crate::lift::format_call_arguments(
-            &image,
-            kind,
-            vlk_types::types::Convention::SysV,
-            prototype,
-            "%d%d%d%d%d%d",
-        )
-        .expect("format arguments");
-        assert_eq!(args.len(), 7);
-        let stack = Expr::reg(4, 64);
-        let wanted = Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, stack, Expr::number(expected))),
-            width: 8,
-            signed: false,
-        };
-        assert_eq!(args.last(), Some(&wanted), "{kind:?}");
-    }
-}
-
-#[test]
 fn scratch_call_reads_name_vector_data_in_a_float_argument_register() {
     // xmm0 holds a lane comparison when a call of unknown floating-point
     // arguments is made: the call passes it by as scratch, as no float
     // argument is vector data.
-    let call = || Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args: Some(Vec::new()),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
-    };
+    let call =
+        || Stmt::from(Call::to(0x2000, vlk_types::types::Convention::SysV).with_args(vec![]));
     let load = |offset: u64| Expr::Load {
         addr: Box::new(Expr::number(0x4000 + offset)),
         width: 8,
@@ -1545,18 +1440,12 @@ fn scratch_call_reads_name_vector_data_in_a_float_argument_register() {
 fn vector_data_joined_with_a_returned_float_may_be_a_float_argument() {
     // xmm0 holds sixteen loaded bytes, or on another way the float a callee returns,
     // when a call of unknown floating-point arguments is made.
-    let call = |floats_named: bool, outputs: Vec<vlk_ir::ir::CallOutput>| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args: Some(Vec::new()),
+    let call = |floats_named: bool, outputs: Vec<vlk_ir::ir::CallOutput>| {
+        Stmt::from(Call {
             floats_named,
             outputs,
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
+            ..Call::to(0x2000, vlk_types::types::Convention::SysV).with_args(vec![])
+        })
     };
     let load = |offset: u64| Expr::Load {
         addr: Box::new(Expr::number(0x4000 + offset)),
@@ -1609,8 +1498,6 @@ fn a_register_a_landing_pad_takes_from_a_throwing_call_keeps_its_name() {
     let call = Stmt {
         at: Some(0x4),
         kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args: Some(Vec::new()),
             floats_named: true,
             outputs: vec![vlk_ir::ir::CallOutput {
                 register: 0,
@@ -1619,10 +1506,7 @@ fn a_register_a_landing_pad_takes_from_a_throwing_call_keeps_its_name() {
                     width: 64,
                 },
             }],
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::Aapcs64,
-            )
+            ..Call::to(0x2000, vlk_types::types::Convention::Aapcs64).with_args(vec![])
         }),
     };
     let returned = |at: u64| Stmt {
@@ -1683,16 +1567,10 @@ fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
                     signed: false,
                 },
             ),
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    through: Some(Expr::reg(0, 64)),
-                    ..Call::new(
-                        vlk_types::types::CallKind::Invoke,
-                        vlk_types::types::Convention::SysV,
-                    )
-                }),
-            },
+            Stmt::from(Call::through(
+                Expr::reg(0, 64),
+                vlk_types::types::Convention::SysV,
+            )),
             Stmt::ret(Expr::number(0)),
         ],
     );
@@ -1784,13 +1662,8 @@ fn entry_demands_count_the_reads_of_landing_pads() {
     let call = Stmt {
         at: Some(0x4),
         kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args: Some(Vec::new()),
             floats_named: true,
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::Aapcs64,
-            )
+            ..Call::to(0x2000, vlk_types::types::Convention::Aapcs64).with_args(vec![])
         }),
     };
     let returned = |value: Expr, at: u64| Stmt {

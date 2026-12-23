@@ -250,10 +250,13 @@ fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>
 }
 
 /// Gives the calls `analysis` makes to the definitions of `placed` the type
-/// those return, where it is nothing or an integer.
+/// those return, but for floats and structures, which the call has registers for.
 fn apply_returns(analysis: &mut Analysis, placed: &FxHashMap<u64, Placed>) {
     for (target, placed) in passing(&analysis.ir, placed) {
-        if placed.returns == vlk_types::types::CType::Void || placed.returns.integer().is_some() {
+        if placed.returns == vlk_types::types::CType::Void
+            || placed.returns.is_pointer()
+            || placed.returns.integer().is_some()
+        {
             analysis.ir.callee_mut(target).returns = Some(placed.returns.clone());
         }
     }
@@ -292,7 +295,7 @@ fn passing<'a>(
 /// cannot pass without knowing them: promoted integers, floats, and the
 /// pointers the debug information types, which a caller's buffer converts
 /// to only when the call knows its type, and to every call the type its
-/// definition returns where that is nothing or an integer, as a batch does.
+/// definition returns where that is no float or structure, as a batch does.
 /// A function `left_out` names shares nothing: a linkage stub, whose
 /// import's own declaration types the calls, or a Go function, whose
 /// parameters Go's own metadata types.

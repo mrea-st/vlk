@@ -205,8 +205,6 @@ pub(super) fn string<D: Domain>(
 
 /// Makes a string of memory that holds none, with room for `capacity`
 /// characters.
-/// Makes a string of memory that holds none, with room for `capacity`
-/// characters.
 fn construct<D: Domain>(
     domain: &mut D,
     object: u64,
@@ -275,7 +273,6 @@ fn construct<D: Domain>(
 }
 
 /// Gives a string new characters, in the storage it has where they fit.
-/// Gives a string new characters, in the storage it has where they fit.
 pub(super) fn assign<D: Domain>(
     domain: &mut D,
     object: u64,
@@ -338,8 +335,6 @@ fn slice<'bytes, D: Domain>(
     Ok(&bytes[start..start + length])
 }
 
-/// The number of characters a string can hold where it is. The storage that
-/// old GNU strings share holds none.
 /// The number of characters a string can hold where it is. The storage that
 /// old GNU strings share holds none.
 fn string_capacity<D: Domain>(
@@ -561,9 +556,16 @@ pub(super) fn execute<D: Domain>(
             let requested = domain.argument(1)?;
             let requested = bounded(domain, requested)?;
             let (pointer, length) = string_parts(domain, object, layout)?;
-            if requested as u64 > string_capacity(domain, object, layout, pointer)? {
+            let capacity = string_capacity(domain, object, layout, pointer)?;
+            if requested as u64 > capacity {
+                let room = match object_layout(domain, layout) {
+                    Layout::Gnu | Layout::GnuCow => {
+                        grown(domain, requested as u64, capacity)? as usize
+                    }
+                    Layout::Llvm | Layout::LlvmAlternate => requested,
+                };
                 let bytes = domain.read(pointer, length)?;
-                construct(domain, object, layout, bytes, requested)?;
+                construct(domain, object, layout, bytes, room)?;
             }
             0
         }
@@ -723,37 +725,33 @@ pub(super) fn execute<D: Domain>(
 
 /// Allocates character storage for a string, growing the requested capacity
 /// the way the library does, and stores the capacity actually used.
-/// Allocates character storage for a string, growing the requested capacity
-/// the way the library does, and stores the capacity actually used.
 fn create<D: Domain>(domain: &mut D) -> Result<u64, D::Error> {
     let capacity_pointer = domain.argument(1)?;
     let capacity = domain.word(capacity_pointer)?;
     let old_capacity = domain.argument(2)?;
-    let Some(double) = old_capacity.checked_mul(2) else {
-        return Err(domain.error("C++ string capacity overflows"));
-    };
-    let capacity = if capacity > old_capacity && capacity < double {
-        double
-    } else {
-        capacity
-    };
-    if capacity > domain.bound() as u64 {
-        return Err(domain.error("C++ string capacity exceeds model bound"));
-    }
+    let capacity = grown(domain, capacity, old_capacity)?;
     domain.store_word(capacity_pointer, capacity)?;
     domain.allocate(capacity + 1)
 }
 
-fn create_shared<D: Domain>(domain: &mut D, requested: u64) -> Result<u64, D::Error> {
-    let old_capacity = domain.argument(1)?;
-    let capacity = requested.max(old_capacity);
-    if capacity > domain.bound() as u64 {
+/// The characters the GNU library makes room for when `requested` are asked of
+/// a string with room for `capacity`: a string that grows at least doubles.
+fn grown<D: Domain>(domain: &D, requested: u64, capacity: u64) -> Result<u64, D::Error> {
+    let bound = domain.bound() as u64;
+    if requested > bound {
         return Err(domain.error("C++ string capacity exceeds model bound"));
     }
-    let Some(allocation_size) = capacity.checked_add(25) else {
-        return Err(domain.error("C++ string allocation size overflows"));
-    };
-    let allocation = domain.allocate(allocation_size)?;
+    Ok(if requested > capacity {
+        requested.max(capacity.saturating_mul(2)).min(bound)
+    } else {
+        requested
+    })
+}
+
+fn create_shared<D: Domain>(domain: &mut D, requested: u64) -> Result<u64, D::Error> {
+    let old_capacity = domain.argument(1)?;
+    let capacity = grown(domain, requested, old_capacity)?;
+    let allocation = domain.allocate(capacity + 25)?;
     domain.store_word(allocation, 0)?;
     set_field(domain, allocation, 8, capacity)?;
     set_field(domain, allocation, 16, 0)?;

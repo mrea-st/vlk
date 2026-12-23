@@ -523,9 +523,6 @@ fn settle_frame(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    passes::checked("lift::fold_literals", ir, |ir| {
-        crate::lift::fold_literals(ir, image)
-    });
     passes::checked("analysis::fold_constant_data", ir, |ir| {
         super::constant_data::fold_constant_data(ir, image)
     });
@@ -673,6 +670,9 @@ fn cleanup_before_split(
     });
     passes::checked("analysis::constant_spills::forward", ir, |ir| {
         constant_spills::forward(ir, program)
+    });
+    passes::checked("analysis::table_offsets::join", ir, |ir| {
+        super::table_offsets::join(ir, program.image())
     });
     if let Err(error) = passed(deadline) {
         return Err(error);

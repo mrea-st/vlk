@@ -51,8 +51,8 @@ fn other(half: &Expr) -> Option<Expr> {
     match half {
         Expr::Apply { op, args } => {
             let op = match *op {
-                Operation::ExtendSignificand(from) => Operation::ExtendTop(from),
-                Operation::ExtendTop(from) => Operation::ExtendSignificand(from),
+                Operation::ExtendSignificand { from, .. } => Operation::ExtendTop(from),
+                Operation::ExtendTop(from) => Operation::ExtendSignificand { from, quiet: true },
                 Operation::Extended(op) => Operation::Extended(match op {
                     ExtendedOp::Significand(op) => ExtendedOp::Top(op),
                     ExtendedOp::Top(op) => ExtendedOp::Significand(op),

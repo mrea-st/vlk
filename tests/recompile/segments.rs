@@ -94,8 +94,7 @@ fn printed_segment_bases_preserve_controlled_state() {
                 ..Default::default()
             };
             let rendered = vlk::render::render_with_dependencies(&candidate.ir, &[], &symbols, &[]);
-            candidate.code = rendered.code;
-            candidate.segment_bases = rendered.segment_bases;
+            candidate.print(rendered);
         }
         assert!(!candidate.segment_bases.is_empty(), "{name}");
         assert!(

@@ -303,12 +303,16 @@ pub(crate) fn recover(
 
 fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<ApiHash> {
     let image = program.image();
-    let calls_a_function = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+    if image.go_code(ir.addr) {
+        return Vec::new();
+    }
+    // Comparing the hashes of names takes a loop.
+    let may_resolve = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(&stmt.kind,
             StmtKind::Call(Call { target: Some(target), args: Some(args), .. })
-                if !args.is_empty() && image.functions.contains_key(target))
+                if !args.is_empty() && repeats(program, *target))
     });
-    if image.go_code(ir.addr) || !calls_a_function {
+    if !may_resolve {
         return Vec::new();
     }
     let Some(ssa) = prepare_ssa(ir) else {
@@ -422,11 +426,7 @@ impl Search<'_> {
         let Some(function) = program.image().functions.get(&call.resolver) else {
             return;
         };
-        let repeats = |size| {
-            let loops = &program.facts().loops;
-            loops.get_or(call.resolver, || has_loop(program, call.resolver, size))
-        };
-        if !function.size.is_none_or(repeats) {
+        if !repeats(program, call.resolver) {
             return;
         }
         let Ok(analysis) = crate::analysis::analyze(program, function, self.deadline) else {
@@ -591,17 +591,26 @@ impl Search<'_> {
     }
 }
 
-/// Whether the code of a function repeats, read from its lifted blocks alone.
-fn has_loop(program: &Program, addr: u64, size: u64) -> bool {
-    let summaries = |called| crate::analysis::summary(program, called);
-    crate::lift::lift_with(program, addr, size, &FxHashSet::default(), &summaries).is_ok_and(
-        |blocks| {
-            crate::ir::cfg::Cfg::normal(&blocks)
-                .loops()
-                .iter()
-                .any(Option::is_some)
-        },
-    )
+/// Whether the code of the function at `addr` repeats, read from its lifted blocks
+/// alone, or its size is not known.
+fn repeats(program: &Program, addr: u64) -> bool {
+    let Some(function) = program.image().functions.get(&addr) else {
+        return false;
+    };
+    let Some(size) = function.size else {
+        return true;
+    };
+    program.facts().loops.get_or(addr, || {
+        let summaries = |called| crate::analysis::summary(program, called);
+        crate::lift::lift_with(program, addr, size, &FxHashSet::default(), &summaries).is_ok_and(
+            |blocks| {
+                crate::ir::cfg::Cfg::normal(&blocks)
+                    .loops()
+                    .iter()
+                    .any(Option::is_some)
+            },
+        )
+    })
 }
 
 fn parameter_position(value: &Expr, resolver: &Resolver<'_>) -> Option<usize> {

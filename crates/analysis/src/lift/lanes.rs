@@ -51,21 +51,214 @@ pub(super) fn narrowed((low, high): (Expr, Expr), from: u8) -> Expr {
     Expr::apply(Operation::Narrow(from), vec![low, high])
 }
 
-/// Each lane rounded to nearest after a right shift by `count`: the shifted
-/// lane plus the last bit shifted out.
-pub(super) fn rounding_shift(bits: u8, value: Expr, count: u64, signed: bool) -> Expr {
+/// Each lane shifted right by `count`, with its sign coming in where it is signed, and
+/// with the last bit shifted out added where it is rounded.
+pub(super) fn shifted_right(
+    bits: u8,
+    value: Expr,
+    count: u64,
+    (signed, rounded): (bool, bool),
+) -> Expr {
     let op = if signed {
         LaneOp::ShiftRightSigned
     } else {
         LaneOp::ShiftRight
     };
     let shifted = lane_shift(op, bits, value.clone(), count);
+    if !rounded {
+        return shifted;
+    }
     let last = Expr::bin(
         BinOp::And,
         lane_shift(LaneOp::ShiftRight, bits, value, count - 1),
         Expr::number(replicated(1, bits)),
     );
     lanewise(LaneOp::Add, bits, shifted, last)
+}
+
+/// Each lane shifted left or, with `LaneOp::ShiftRight`, right, the bits the shift
+/// leaves empty taken from `old`.
+pub(super) fn inserted(op: LaneOp, bits: u8, value: Expr, count: u64, old: Expr) -> Expr {
+    let lane = mask(bits.into());
+    let filled = if op == LaneOp::ShiftLeft {
+        lane << count & lane
+    } else {
+        lane.checked_shr(count as u32).unwrap_or(0)
+    };
+    Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::And, old, Expr::number(!replicated(filled, bits))),
+        lane_shift(op, bits, value, count),
+    )
+}
+
+/// The bits of `set` where `mask` has ones and of `clear` where it has zeros.
+pub(super) fn selected(mask: Expr, set: Expr, clear: Expr) -> Expr {
+    Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::And, set, mask.clone()),
+        Expr::bin(BinOp::And, clear, complement(mask)),
+    )
+}
+
+/// Each lane below zero; with `LaneOp::SubSaturatingSigned`, the largest number for the
+/// smallest one.
+pub(super) fn negated(op: LaneOp, bits: u8, value: Expr) -> Expr {
+    lanewise(op, bits, Expr::number(0), value)
+}
+
+pub(super) fn absolute(op: LaneOp, bits: u8, value: Expr) -> Expr {
+    let negated = negated(op, bits, value.clone());
+    lanewise(LaneOp::MaxSigned, bits, value, negated)
+}
+
+/// How many bits below each lane's sign match it: the leading zeros, less one, of the
+/// lane with each bit compared to the one above it.
+pub(super) fn leading_signs(bits: u8, value: Expr) -> Expr {
+    let above = lane_shift(LaneOp::ShiftRightSigned, bits, value.clone(), 1);
+    let neighbours = Expr::bin(BinOp::Xor, value, above);
+    lanewise(
+        LaneOp::Sub,
+        bits,
+        lanewise(LaneOp::CountLeadingZeros, bits, neighbours, Expr::number(0)),
+        Expr::number(replicated(1, bits)),
+    )
+}
+
+/// The sums of the neighbouring halves of each lane of `wide`, each half extended.
+pub(super) fn neighbours_added(wide: u8, value: Expr, signed: bool) -> Expr {
+    let bits = u64::from(wide / 2);
+    let low = if signed {
+        let up = lane_shift(LaneOp::ShiftLeft, wide, value.clone(), bits);
+        shifted_right(wide, up, bits, (true, false))
+    } else {
+        let low = Expr::number(replicated(mask(bits as u32), wide));
+        Expr::bin(BinOp::And, value.clone(), low)
+    };
+    let high = shifted_right(wide, value, bits, (signed, false));
+    lanewise(LaneOp::Add, wide, low, high)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Halving {
+    Sum,
+    RoundedSum,
+    Difference,
+}
+
+/// Half the sum or difference of each pair of lanes. As `a + b` is `2 (a & b) + (a ^ b)`
+/// and `2 (a | b) - (a ^ b)`, and `a - b` is `(a ^ b) - 2 (!a & b)`, no wider lane is
+/// needed.
+pub(super) fn halved(of: Halving, bits: u8, signed: bool, a: Expr, b: Expr) -> Expr {
+    let differing = Expr::bin(BinOp::Xor, a.clone(), b.clone());
+    let half = shifted_right(bits, differing, 1, (signed, false));
+    match of {
+        Halving::Sum => lanewise(LaneOp::Add, bits, Expr::bin(BinOp::And, a, b), half),
+        Halving::RoundedSum => lanewise(LaneOp::Sub, bits, Expr::bin(BinOp::Or, a, b), half),
+        Halving::Difference => {
+            let borrowed = Expr::bin(BinOp::And, complement(a), b);
+            lanewise(LaneOp::Sub, bits, half, borrowed)
+        }
+    }
+}
+
+/// The high half of twice the signed product of each pair of lanes, rounded where asked,
+/// and all ones in the lanes where it overflows: only the smallest number squared does,
+/// and gives the largest.
+pub(super) fn doubling_multiply_high(bits: u8, a: Expr, b: Expr, rounded: bool) -> (Expr, Expr) {
+    let lane = u64::from(bits);
+    let low = lanewise(LaneOp::Mul, bits, a.clone(), b.clone());
+    let high = lanewise(LaneOp::MulHighSigned, bits, a.clone(), b.clone());
+    let mut doubled = Expr::bin(
+        BinOp::Or,
+        lane_shift(LaneOp::ShiftLeft, bits, high, 1),
+        lane_shift(LaneOp::ShiftRight, bits, low.clone(), lane - 1),
+    );
+    if rounded {
+        let last = Expr::bin(
+            BinOp::And,
+            lane_shift(LaneOp::ShiftRight, bits, low, lane - 2),
+            Expr::number(replicated(1, bits)),
+        );
+        doubled = lanewise(LaneOp::Add, bits, doubled, last);
+    }
+    let smallest = |value| {
+        let smallest = Expr::number(replicated(1 << (lane - 1), bits));
+        lanewise(LaneOp::Equal, bits, value, smallest)
+    };
+    let overflow = Expr::bin(BinOp::And, smallest(a), smallest(b));
+    (Expr::bin(BinOp::Xor, doubled, overflow.clone()), overflow)
+}
+
+/// The lanes of `bits` of a half, each extended to twice the width.
+pub(super) fn widened(half: Expr, bits: u8, signed: bool) -> (Expr, Expr) {
+    let widen = |high| Operation::Widen { bits, signed, high };
+    (
+        Expr::apply(widen(false), vec![half.clone()]),
+        Expr::apply(widen(true), vec![half]),
+    )
+}
+
+/// The high half of each sum, or with `LaneOp::Sub` difference, of lanes of `wide`.
+pub(super) fn high_half(op: LaneOp, wide: u8, a: Expr, b: Expr, rounded: bool) -> Expr {
+    let bits = wide / 2;
+    let mut value = lanewise(op, wide, a, b);
+    if rounded {
+        let half = Expr::number(replicated(1 << (bits - 1), wide));
+        value = lanewise(LaneOp::Add, wide, value, half);
+    }
+    lane_shift(LaneOp::ShiftRight, wide, value, bits.into())
+}
+
+/// The lanes of `from` bits at half their width, held at the limits of the narrow type;
+/// an unsigned lane has no signed limits.
+pub(super) fn held_narrow(
+    (low, high): (Expr, Expr),
+    from: u8,
+    (signed, unsigned): (bool, bool),
+) -> Expr {
+    if signed {
+        return Expr::apply(Operation::Pack { from, unsigned }, vec![low, high]);
+    }
+    let limit = Expr::number(replicated(mask(u32::from(from / 2)), from));
+    let held = |value| lanewise(LaneOp::MinUnsigned, from, value, limit.clone());
+    narrowed((held(low), held(high)), from)
+}
+
+/// The even, or the odd, lanes of `bits` of a pair of halves.
+pub(super) fn every_other((low, high): (Expr, Expr), bits: u8, odd: bool) -> Expr {
+    let wide = 2 * bits;
+    let pick = |half| {
+        if odd {
+            lane_shift(LaneOp::ShiftRight, wide, half, bits.into())
+        } else {
+            half
+        }
+    };
+    narrowed((pick(low), pick(high)), wide)
+}
+
+/// The lanes of two halves taken in turn, the first's first.
+pub(super) fn interleaved(a: Expr, b: Expr, bits: u8) -> (Expr, Expr) {
+    let both = vec![a, b];
+    (
+        Expr::apply(Operation::InterleaveLow(bits), both.clone()),
+        Expr::apply(Operation::InterleaveHigh(bits), both),
+    )
+}
+
+/// The even lanes of two halves in one and the odd lanes in another, the first's in the
+/// even places.
+pub(super) fn transposed(a: Expr, b: Expr, bits: u8) -> (Expr, Expr) {
+    let even = replicated(mask(bits.into()), 2 * bits);
+    let count = || Expr::number(bits.into());
+    let kept = |value, lanes| Expr::bin(BinOp::And, value, Expr::number(lanes));
+    let up = Expr::bin(BinOp::Shl, kept(b.clone(), even), count());
+    let down = Expr::bin(BinOp::Shr, a.clone(), count());
+    (
+        Expr::bin(BinOp::Or, kept(a, even), up),
+        Expr::bin(BinOp::Or, kept(down, even), kept(b, !even)),
+    )
 }
 
 pub(super) fn absolute_difference(bits: u8, signed: bool, a: Expr, b: Expr) -> Expr {

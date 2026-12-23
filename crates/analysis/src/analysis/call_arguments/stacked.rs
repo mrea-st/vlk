@@ -243,7 +243,7 @@ impl Setup {
         at: Place,
         state: &State,
         stmt: &Stmt,
-        within: bool,
+        certain: bool,
     ) {
         let Code {
             convention, table, ..
@@ -255,29 +255,33 @@ impl Setup {
         {
             self.stored
                 .retain(|other, word| other.apart(word.width, place, *width));
-            let saved = match value {
-                Expr::Reg { index, .. } => {
-                    as_entered(state, *index)
-                        && !convention.arguments().contains(index)
-                        && !convention.float_arguments().contains(index)
+            let saved = match state.value(value) {
+                Value::At(Address {
+                    base: Base::Entry(register),
+                    offset: 0,
+                }) => {
+                    !convention.arguments().contains(&register)
+                        && !convention.float_arguments().contains(&register)
                 }
-                value => table.is_some() && state.value(value).number() == table,
+                held => table.is_some() && held.number() == table,
             };
             if !saved && !own.holds(at, place) {
                 self.stored.insert(
                     place,
                     Word {
                         width: *width,
-                        certain: within || !self.set.is_empty() || !own.unoptimized,
+                        certain: certain || !self.set.is_empty(),
                     },
                 );
             }
         }
-        let mut reads = FxHashSet::default();
-        for operand in stmt.operands() {
-            super::collect_used(operand, &mut reads);
+        if !self.set.is_empty() {
+            let mut reads = FxHashSet::default();
+            for operand in stmt.operands() {
+                super::collect_used(operand, &mut reads);
+            }
+            self.set.retain(|register| !reads.contains(register));
         }
-        self.set.retain(|register| !reads.contains(register));
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
             if convention.arguments().contains(&register) {
                 self.set.insert(register);
@@ -345,7 +349,7 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
         let (Some(at), StmtKind::Call(call)) = (stmt.at, &mut stmt.kind) else {
             continue;
         };
-        let Some(shown) = shown_calls.remove(&place) else {
+        let Some(mut shown) = shown_calls.remove(&place) else {
             left.insert(at, passed);
             continue;
         };
@@ -358,6 +362,7 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
             continue;
         }
         let stacked = passed.loads(ir.isa, call);
+        let address = crate::lift::take_result_address(call.convention, &mut shown.registers);
         if shown.doubles_follow {
             let first = shown.registers.len();
             ir.double_arguments
@@ -365,7 +370,14 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
                 .or_default()
                 .extend(first..first + stacked.len());
         }
-        call.args = Some(shown.registers.into_iter().chain(stacked).collect());
+        call.args = Some(
+            shown
+                .registers
+                .into_iter()
+                .chain(stacked)
+                .chain(address)
+                .collect(),
+        );
         call.undecided |= !passed.certain;
     }
     left
@@ -447,7 +459,9 @@ fn stored(
             Setup::default()
         };
         if let Some(mut state) = code.frame.entry(index).cloned() {
-            let within = within_calls(&block.stmts, code.convention, index == 0);
+            let within = own
+                .unoptimized
+                .then(|| within_calls(&block.stmts, code.convention, index == 0));
             for (position, stmt) in block.stmts.iter().enumerate() {
                 let at = Place {
                     block: index,
@@ -458,7 +472,8 @@ fn stored(
                     found.insert(at, passed);
                     setup = Setup::default();
                 } else {
-                    setup.step(code, &own, at, &state, stmt, within[position]);
+                    let certain = within.as_ref().is_none_or(|within| within[position]);
+                    setup.step(code, &own, at, &state, stmt, certain);
                 }
                 state.step(at, stmt);
             }

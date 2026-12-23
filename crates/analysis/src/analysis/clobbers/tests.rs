@@ -32,19 +32,11 @@ fn pop(index: u16) -> [Stmt; 2] {
 }
 
 fn call() -> Stmt {
-    Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args: Some(Vec::new()),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
-    }
+    Stmt::from(
+        Call::to(0x2000, Convention::SysV)
+            .with_args(vec![])
+            .with_results(vlk_base::target::Isa::X86_64),
+    )
 }
 
 fn ret() -> Stmt {
@@ -733,20 +725,13 @@ fn a_call_changes_what_its_callee_does_and_a_save_survives_it() {
     let changed = clobbers(&[block(0x1000, stmts.clone())], Convention::SysV, RSP).unwrap();
     assert!(!changed.contains(RBP) && !changed.contains(RBX));
     assert!(changed.contains(0) && changed.contains(11));
-    stmts[2] = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x2000),
-            args: Some(Vec::new()),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                Some([RBX].into_iter().collect()),
-            ),
+    stmts[2] = Stmt::from(
+        (Call {
             clobbers: Some([RBX].into_iter().collect()),
-            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
-        }),
-    };
+            ..Call::to(0x2000, Convention::SysV).with_args(vec![])
+        })
+        .with_results(vlk_base::target::Isa::X86_64),
+    );
     let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
     assert_eq!(changed.iter().collect::<Vec<_>>(), vec![RBX]);
 }

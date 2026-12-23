@@ -133,28 +133,23 @@ fn inconsistent_copy_accesses_and_unaligned_fields_keep_casts() {
 #[test]
 fn call_result_and_copy_use_fixed_fields() {
     use vlk_ir::ir::CallOutput;
-    use vlk_types::types::{CallKind, Convention};
+    use vlk_types::types::Convention;
     let (result, copy) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(0x1000),
-                    args: Some(Vec::new()),
-                    floats_named: true,
-                    outputs: vec![CallOutput {
-                        register: 0,
-                        dest: RegRef {
-                            index: result,
-                            width: 64,
-                        },
-                    }],
-                    clobbers: Some([0].into_iter().collect()),
-                    ..Call::new(CallKind::Invoke, Convention::SysV)
-                }),
-            },
+            Stmt::from(Call {
+                floats_named: true,
+                outputs: vec![CallOutput {
+                    register: 0,
+                    dest: RegRef {
+                        index: result,
+                        width: 64,
+                    },
+                }],
+                clobbers: Some([0].into_iter().collect()),
+                ..Call::to(0x1000, Convention::SysV).with_args(vec![])
+            }),
             assign(copy, Expr::reg(result, 64)),
             Stmt::ret(Expr::bin(
                 BinOp::Add,

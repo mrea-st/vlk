@@ -1,3 +1,4 @@
+use super::records::{leaf, symbol};
 use super::*;
 
 #[test]
@@ -48,7 +49,7 @@ fn record_readers_bound_untrusted_lengths() {
     let mut types = types::Types::default();
     types
         .records
-        .insert(0x1000, (0x1001, 0x1000u32.to_le_bytes().to_vec()));
+        .insert(0x1000, (leaf::MODIFIER, 0x1000u32.to_le_bytes().to_vec()));
     assert!(types.spelling(0x1000, 16).is_none());
     assert!(types.layout(0x1000, 16).is_none());
 }
@@ -79,7 +80,11 @@ fn scalar_types() -> types::Types {
     procedure.extend_from_slice(&[0, 0, 1, 0]);
     procedure.extend_from_slice(&0x1000u32.to_le_bytes());
     types::Types::read(
-        &[record(0x1201, &args), record(0x1008, &procedure)].concat(),
+        &[
+            record(leaf::ARGLIST, &args),
+            record(leaf::PROCEDURE, &procedure),
+        ]
+        .concat(),
         0x1000,
     )
 }
@@ -95,13 +100,13 @@ fn malformed_symbols_do_not_hide_valid_procedures_or_reassign_locations() {
     range.extend_from_slice(&1u16.to_le_bytes());
     range.extend_from_slice(&16u16.to_le_bytes());
     let records = [
-        record(0x1110, &[0]),
-        procedure(0x110f, 0),
-        record(0x113e, &local),
-        record(0x113e, &[0]),
-        record(0x1141, &range),
-        record(6, &[]),
-        procedure(0x1110, 16),
+        record(symbol::GPROC32, &[0]),
+        procedure(symbol::LPROC32, 0),
+        record(symbol::LOCAL, &local),
+        record(symbol::LOCAL, &[0]),
+        record(symbol::DEFRANGE_REGISTER, &range),
+        record(symbol::END, &[]),
+        procedure(symbol::GPROC32, 16),
     ]
     .concat();
     let mut data = CodeViewData {
@@ -122,7 +127,7 @@ fn malformed_symbols_do_not_hide_valid_procedures_or_reassign_locations() {
     let mut overflow = CodeViewData::default();
     symbols::read(
         &mut overflow,
-        &procedure(0x1110, 1),
+        &procedure(symbol::GPROC32, 1),
         &[(u64::MAX, 32)],
         false,
     );
@@ -131,10 +136,10 @@ fn malformed_symbols_do_not_hide_valid_procedures_or_reassign_locations() {
 
 #[test]
 fn legacy_frame_locations_and_full_register_ranges_are_read() {
-    for kind in [0x110b, 0x1111] {
+    for kind in [symbol::BPREL32, symbol::REGREL32] {
         let mut variable = (-4i32).to_le_bytes().to_vec();
         variable.extend_from_slice(&0x74u32.to_le_bytes());
-        if kind == 0x1111 {
+        if kind == symbol::REGREL32 {
             variable.extend_from_slice(&334u16.to_le_bytes());
         }
         variable.extend_from_slice(b"counter\0");
@@ -144,7 +149,7 @@ fn legacy_frame_locations_and_full_register_ranges_are_read() {
         };
         symbols::read(
             &mut data,
-            &[procedure(0x110f, 0), record(kind, &variable)].concat(),
+            &[procedure(symbol::LPROC32, 0), record(kind, &variable)].concat(),
             &[(0x1000, 32)],
             false,
         );
@@ -168,9 +173,9 @@ fn legacy_frame_locations_and_full_register_ranges_are_read() {
     symbols::read(
         &mut data,
         &[
-            procedure(0x1110, 0),
-            record(0x113e, &local),
-            record(0x1141, &range),
+            procedure(symbol::GPROC32, 0),
+            record(symbol::LOCAL, &local),
+            record(symbol::DEFRANGE_REGISTER, &range),
         ]
         .concat(),
         &[(0x1000, 32)],
@@ -203,7 +208,7 @@ fn damaged_msf_pages_and_type_streams_are_bounded() {
     types.records.insert(
         0x1002,
         (
-            0x1001,
+            leaf::MODIFIER,
             [0x1002u32.to_le_bytes().as_slice(), &[0, 0]].concat(),
         ),
     );
@@ -260,7 +265,7 @@ fn arrays_preserve_element_counts_and_reject_fractional_sizes() {
     array.extend_from_slice(&0x75u32.to_le_bytes());
     array.extend_from_slice(&12u16.to_le_bytes());
     array.push(0);
-    data.records.insert(0x1002, (0x1503, array.clone()));
+    data.records.insert(0x1002, (leaf::ARRAY, array.clone()));
     let layout = data.layout(0x1002, 16).expect("array layout");
     assert!(matches!(
         layout.kind,
@@ -273,7 +278,7 @@ fn arrays_preserve_element_counts_and_reject_fractional_sizes() {
         )))
     );
     array[8..10].copy_from_slice(&11u16.to_le_bytes());
-    data.records.insert(0x1003, (0x1503, array));
+    data.records.insert(0x1003, (leaf::ARRAY, array));
     assert!(data.layout(0x1003, 16).is_none());
 }
 
@@ -345,7 +350,7 @@ fn shared_type_references_cannot_expand_without_a_work_bound() {
         let structure_index = field_index + 1;
         let mut fields = Vec::new();
         for (name, offset) in [("left", 0), ("right", size)] {
-            let mut field = 0x150du16.to_le_bytes().to_vec();
+            let mut field = leaf::MEMBER.to_le_bytes().to_vec();
             field.extend_from_slice(&3u16.to_le_bytes());
             field.extend_from_slice(&previous.to_le_bytes());
             field.extend(number(offset));
@@ -355,7 +360,7 @@ fn shared_type_references_cannot_expand_without_a_work_bound() {
             field.extend((1..=padding).rev().map(|n| 0xf0 + n as u8));
             fields.extend(field);
         }
-        types.records.insert(field_index, (0x1203, fields));
+        types.records.insert(field_index, (leaf::FIELDLIST, fields));
         size *= 2;
         let mut structure = 2u16.to_le_bytes().to_vec();
         structure.extend_from_slice(&0u16.to_le_bytes());
@@ -363,7 +368,9 @@ fn shared_type_references_cannot_expand_without_a_work_bound() {
         structure.extend_from_slice(&[0; 8]);
         structure.extend(number(size));
         structure.extend(format!("tree_{level}\0").as_bytes());
-        types.records.insert(structure_index, (0x1505, structure));
+        types
+            .records
+            .insert(structure_index, (leaf::STRUCTURE, structure));
         previous = structure_index;
     }
     assert_eq!(types.layout(0x2007, 16).unwrap().size, 64);
@@ -375,4 +382,287 @@ fn shared_type_references_cannot_expand_without_a_work_bound() {
             .is_none()
     );
     assert_eq!(budget, 0);
+}
+
+fn fixture(path: &str) -> Image {
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    crate::loader::load_file(&root.join("tests/fixtures").join(path)).expect("fixture")
+}
+
+#[test]
+fn structures_with_unions_enumerations_and_bit_fields_are_defined() {
+    for extension in ["obj", "dll"] {
+        let image = fixture(&format!("codeview/types.O0.{extension}"));
+        let unit = image.codeview.unit_types();
+        let members = |name: &str| {
+            let definition = unit
+                .definitions
+                .iter()
+                .find(|definition| definition.name == name)
+                .unwrap_or_else(|| panic!("{extension}: {name}"));
+            assert_eq!(
+                definition.compatible_with,
+                [vlk_types::types::Convention::Win64],
+                "{name}"
+            );
+            definition.members.join(" ")
+        };
+        assert_eq!(members("struct bits"), "uint8_t gap_0x0[0x1];");
+        assert_eq!(members("union cell"), "int32_t number; float real;");
+        assert_eq!(
+            members("struct holder"),
+            "int32_t level; union cell cell; struct bits bits[2]; uint8_t gap_0xa[0x6]; \
+             int32_t (*handler)(int32_t, void *); uint8_t gap_0x18[0x4]; \
+             uint8_t gap_0x1c[0x4]; int64_t tail; uint8_t gap_0x28[0x4]; \
+             uint8_t gap_0x2c[0x4]; const int8_t **names;"
+        );
+        let paths = |members: &[vlk_types::types::Member]| -> Vec<(i64, String)> {
+            members
+                .iter()
+                .filter(|member| member.structure == "holder" && member.offset == 4)
+                .map(|member| (member.offset, member.name.clone()))
+                .collect()
+        };
+        assert_eq!(paths(&unit.members), [(4, "cell.number".into())]);
+        assert_eq!(paths(&unit.embedded_members), [(4, "cell".into())]);
+        assert_eq!(paths(&unit.union_members), [(4, "cell.real".into())]);
+        let graph = call_unit(&image).graph;
+        let level = graph
+            .types
+            .values()
+            .find(|ty| ty.tag == gimli::DW_TAG_enumeration_type.0)
+            .expect("the enumeration");
+        assert_eq!(
+            level.enumerators,
+            [
+                ("LOW".into(), -3),
+                ("HIGH".into(), 7),
+                ("WIDE".into(), 100000)
+            ]
+        );
+        assert!(level.complete);
+    }
+}
+
+/// A list of fields may be cut in two, the first part with the index of the second.
+#[test]
+fn a_list_of_fields_goes_on_in_another_record() {
+    let member = |name: &str, at: u16| {
+        let mut field = leaf::MEMBER.to_le_bytes().to_vec();
+        field.extend(3u16.to_le_bytes());
+        field.extend(0x74u32.to_le_bytes());
+        field.extend(at.to_le_bytes());
+        field.extend(name.as_bytes());
+        field.push(0);
+        field
+    };
+    let mut first = member("x", 0);
+    // Two bytes to the next multiple of four, then the index.
+    first.extend([0xf2, 0xf1]);
+    first.extend(leaf::INDEX.to_le_bytes());
+    first.extend([0, 0]);
+    let list = |next: u32| [first.clone(), next.to_le_bytes().to_vec()].concat();
+    let mut structure = 2u16.to_le_bytes().to_vec();
+    structure.extend([0, 0]);
+    structure.extend(0x1001u32.to_le_bytes());
+    structure.extend([0; 8]);
+    structure.extend(8u16.to_le_bytes());
+    structure.extend(b"pair\0");
+    let read = |next: u32| {
+        let records = [
+            record(leaf::FIELDLIST, &member("y", 4)),
+            record(leaf::FIELDLIST, &list(next)),
+            record(leaf::STRUCTURE, &structure),
+        ];
+        types::Types::read(&records.concat(), 0x1000)
+    };
+    let types = read(0x1000);
+    let (definition, _) = &types.definitions()[&0x1002];
+    assert_eq!(definition.members, ["int32_t x;", "int32_t y;"]);
+    assert!(read(0x1001).definitions().is_empty());
+}
+
+#[test]
+fn a_pdb_and_dwarf_give_a_structure_the_same_parts() {
+    let codeview = fixture("codeview/structs.O0.dll");
+    let dwarf = fixture("metrics/structs.win64.O0.debug.dll");
+    let codeview = codeview.codeview.unit_types();
+    let function = crate::loader::named(&dwarf, "flags_level");
+    let types = crate::loader::dwarf::function_types(&dwarf, function.addr).expect("types");
+    let dwarf = crate::loader::dwarf::unit_types(&dwarf, &types);
+    for name in ["struct rect", "struct record", "struct flags", "union word"] {
+        let parts = |unit: &UnitTypes| {
+            let found = unit.definitions.iter().find(|found| found.name == name);
+            let found = found.unwrap_or_else(|| panic!("{name}"));
+            let gaps = found.members.iter().filter(|text| text.contains(" gap_"));
+            (
+                found.fields.clone(),
+                gaps.cloned().collect::<Vec<_>>(),
+                found.members.len(),
+                found.contains.clone(),
+                (found.size, found.alignment, found.compatible_with.clone()),
+            )
+        };
+        assert_eq!(parts(&codeview), parts(&dwarf), "{name}");
+    }
+}
+
+/// `union { struct { int a, b; }; long long c; };` in a structure, whose members
+/// are listed as its own.
+#[test]
+fn members_that_overlap_are_laid_out_as_the_union_they_were_in() {
+    use vlk_types::types::abi::LayoutKind;
+    let member = |ty: u32, name: &str, at: u16| {
+        let mut field = leaf::MEMBER.to_le_bytes().to_vec();
+        field.extend(3u16.to_le_bytes());
+        field.extend(ty.to_le_bytes());
+        field.extend(at.to_le_bytes());
+        field.extend(name.as_bytes());
+        field.push(0);
+        let padding = field.len().next_multiple_of(4) - field.len();
+        field.extend((1..=padding).rev().map(|left| 0xf0 | left as u8));
+        field
+    };
+    let read = |kind: u16, members: &[(u32, &str, u16)], size: u16| {
+        let mut structure = (members.len() as u16).to_le_bytes().to_vec();
+        structure.extend([0, 0]);
+        structure.extend(0x1000u32.to_le_bytes());
+        if kind == leaf::STRUCTURE {
+            structure.extend([0; 8]);
+        }
+        structure.extend(size.to_le_bytes());
+        structure.extend(b"mixed\0");
+        let fields: Vec<u8> = members
+            .iter()
+            .flat_map(|(ty, name, at)| member(*ty, name, *at))
+            .collect();
+        types::Types::read(
+            &[record(leaf::FIELDLIST, &fields), record(kind, &structure)].concat(),
+            0x1000,
+        )
+    };
+    let inner = [(0x74, "a", 0), (0x74, "b", 4), (0x13, "c", 0)];
+    let union = read(leaf::UNION, &inner, 8);
+    let LayoutKind::Union(fields) = union.layout(0x1001, 16).expect("a layout").kind else {
+        panic!("a union");
+    };
+    assert_eq!(fields.len(), 2);
+    let (definition, _) = &union.definitions()[&0x1001];
+    assert_eq!(definition.members, ["int64_t c;"]);
+
+    // The bytes of a structure without a name are the union's largest member.
+    let narrow = read(leaf::UNION, &[inner[0], inner[1], (0x74, "c", 0)], 8);
+    let (definition, _) = &narrow.definitions()[&0x1001];
+    assert_eq!(definition.members, ["int32_t c;", "uint8_t gap_0x0[0x8];"]);
+    assert_eq!(
+        definition.compatible_with,
+        [vlk_types::types::Convention::Win64]
+    );
+
+    let shifted = inner.map(|(ty, name, at)| (ty, name, at + 8));
+    let members = [&[(0x74, "first", 0)][..], &shifted, &[(0x74, "last", 16)]].concat();
+    let types = read(leaf::STRUCTURE, &members, 24);
+    let LayoutKind::Struct(fields) = types.layout(0x1001, 16).expect("a layout").kind else {
+        panic!("a structure");
+    };
+    assert_eq!(fields.len(), 3);
+    assert_eq!(fields[1].bit_offset, 64);
+    assert_eq!(fields[1].layout, union.layout(0x1001, 16).unwrap());
+    let (definition, _) = &types.definitions()[&0x1001];
+    assert_eq!(
+        definition.members,
+        [
+            "int32_t first;",
+            "uint8_t gap_0x4[0x4];",
+            "uint8_t gap_0x8[0x8];",
+            "int32_t last;",
+            "uint8_t gap_0x14[0x4];"
+        ]
+    );
+    assert_eq!(
+        definition.compatible_with,
+        [vlk_types::types::Convention::Win64]
+    );
+    // A member in the middle of another is of no union that starts there.
+    let types = read(leaf::STRUCTURE, &[(0x13, "a", 0), (0x74, "b", 4)], 8);
+    assert!(types.layout(0x1001, 16).is_none());
+}
+
+#[test]
+fn data_symbols_give_names_and_types_to_what_a_stripped_image_holds() {
+    use vlk_types::types::CType;
+    let image = fixture("codeview/types.O0.dll");
+    let unit = image.codeview.unit_types();
+    let found: std::collections::BTreeMap<&str, (String, u64)> = unit
+        .globals
+        .iter()
+        .map(|(address, ty, size)| {
+            let name = image.data_symbols[address].as_str();
+            (name, (ty.to_string(), *size))
+        })
+        .collect();
+    let integer = (CType::I32.to_string(), 4);
+    assert_eq!(found["counter"], integer);
+    assert_eq!(found["calls"], integer);
+    assert_eq!(found["shared"], ("struct holder".into(), 56));
+    // A string is data under a name the compiler makes of its text.
+    let image = fixture("codeview/l4_memory.O0.dll");
+    let names: Vec<&str> = image.data_symbols.values().map(String::as_str).collect();
+    assert_eq!(names, ["banner", "g_counter"]);
+}
+
+/// A PDB made for others has only the public symbols; the modules' are taken out.
+#[test]
+fn public_symbols_name_functions_without_a_procedure() {
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let scratch = root.join("target/codeview-public");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = root.join("tests/fixtures/codeview");
+    let mut pdb = std::fs::read(source.join("loops.O0.pdb")).unwrap();
+    for block in pdb.chunks_mut(4096) {
+        // The signature of a module's stream and the kind of its first record.
+        if block.starts_with(&[4, 0, 0, 0]) && block.get(6..8) == Some(&[0x01, 0x11]) {
+            block[0] = 0;
+        }
+    }
+    std::fs::write(scratch.join("loops.O0.pdb"), pdb).unwrap();
+    let path = scratch.join("loops.O0.dll");
+    std::fs::copy(source.join("loops.O0.dll"), &path).unwrap();
+    let image = crate::loader::load_file(&path).unwrap();
+    std::fs::remove_dir_all(&scratch).unwrap();
+    assert!(image.codeview.procedures.is_empty());
+    for name in ["count_bits", "sum_until", "sum_till_neg", "sum_until_zero"] {
+        let function = crate::loader::named(&image, name);
+        assert!(
+            function
+                .sources
+                .contains(&crate::loader::NameSource::CodeView)
+        );
+    }
+}
+
+#[test]
+fn a_modifier_qualifies_the_scalar_it_changes() {
+    let modified = |inner: u32, flags: u8| {
+        let data = [inner.to_le_bytes().as_slice(), &[flags, 0]].concat();
+        (leaf::MODIFIER, data)
+    };
+    let mut types = super::types::Types::default();
+    types.records.insert(0x1000, modified(0x74, 2));
+    types.records.insert(0x1001, modified(0x1000, 1));
+    let pointer = [0x1000u32.to_le_bytes(), 0x1000cu32.to_le_bytes()].concat();
+    types.records.insert(0x1002, (leaf::POINTER, pointer));
+    types.records.insert(0x1003, modified(0x1002, 2));
+    let spelled = |index| types.spelling(index, 16).unwrap().to_string();
+    assert_eq!(spelled(0x1000), "volatile int32_t");
+    assert_eq!(spelled(0x1001), "const volatile int32_t");
+    assert_eq!(spelled(0x1002), "volatile int32_t *");
+    for (index, faithful) in [
+        (0x1000, true),
+        (0x1001, true),
+        (0x1002, true),
+        (0x1003, false),
+    ] {
+        assert_eq!(types.faithful(index, false), faithful, "{index:#x}");
+    }
 }

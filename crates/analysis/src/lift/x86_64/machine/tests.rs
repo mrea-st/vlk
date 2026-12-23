@@ -99,7 +99,8 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         | MachineInstruction::ArmBarrier { .. }
         | MachineInstruction::ArmExclusive { .. }
         | MachineInstruction::ArmCacheZero
-        | MachineInstruction::ArmPacGeneric => panic!("AArch64 instruction in x86 test"),
+        | MachineInstruction::WasmMemory { .. }
+        | MachineInstruction::ArmPacGeneric => panic!("instruction of another machine in x86 test"),
     })
 }
 

@@ -173,7 +173,7 @@ fn case_bodies_are_ordered_to_fall_into_the_body_they_jump_to() {
         Some(vec![record(4), brk()]),
     );
     let mut after = before.clone();
-    order_switch_cases(&mut after);
+    order_switch_cases(&mut after, &Default::default());
     let order: Vec<Vec<i64>> = arms(&after).into_iter().map(|(values, _)| values).collect();
     assert_eq!(order, [vec![0], vec![2], vec![1, 3]], "{after:#?}");
     assert_equivalent("ordered cases", &before, &after, &[(INDEX, VALUES)]);

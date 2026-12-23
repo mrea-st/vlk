@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn constant_stack_loads_keep_signed_branch_and_selection_widths() {
+    let program = common::Program::default();
     let mut source = String::from(
         ".text
 .globl pure_callee
@@ -82,12 +83,12 @@ ret
         &source,
     );
     let address = binary.find("pure_callee").unwrap().addr;
-    let mut code = binary.decompile(address, None).unwrap();
+    let mut code = program.decompile(&mut binary, address, None).unwrap();
     let mut assertions = String::new();
     for (name, expected) in names {
         let address = binary.find(&name).unwrap().addr;
-        code.push_str(&binary.decompile(address, None).unwrap());
+        code.push_str(&program.decompile(&mut binary, address, None).unwrap());
         writeln!(assertions, "if ({name}() != {expected}) __builtin_trap();").unwrap();
     }
-    syntax::run_printed(&vlk::render::combine(&code), "", &assertions);
+    syntax::run_printed(&program.joined(&code), "", &assertions);
 }

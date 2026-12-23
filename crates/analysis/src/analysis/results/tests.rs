@@ -1,6 +1,9 @@
-use super::{Fate, fate};
+use super::{Fate, Followed, fate};
 use crate::testing::assign;
 use vlk_ir::ir::{Block, Call, Expr, RegRef, Stmt, StmtKind};
+
+/// The low half of a vector register, which returns a float.
+const FLOAT: u16 = 32;
 
 fn after_call(rest: Vec<Stmt>) -> Fate {
     let blocks = vec![Block {
@@ -8,7 +11,16 @@ fn after_call(rest: Vec<Stmt>) -> Fate {
         stmts: rest,
     }];
     let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
-    fate(&blocks, &successors, 0, 0, &mut |_| Fate::Read)
+    fate(
+        &blocks,
+        &successors,
+        (0, 0),
+        Followed {
+            register: vlk_arch::arch::RETURN,
+            instead: Some(FLOAT),
+        },
+        &mut |_| Fate::Read,
+    )
 }
 
 fn target_of(call: &Stmt) -> u64 {
@@ -46,6 +58,20 @@ fn a_go_function_returns_as_many_values_as_its_callers_read() {
         // The write barrier keeps every register but its own.
         assert_eq!(further("runtime.gcWriteBarrier2"), 0, "{file}");
     }
+}
+
+/// It returns a root, the rest of the buffer and an index, of which only its own calls of
+/// itself read the last two.
+#[test]
+fn the_results_a_function_reads_after_calling_itself_count() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/compilers/go_probe.go1.24");
+    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+    let mut functions = program.image().functions.values();
+    let function = functions
+        .find(|function| function.name.as_deref() == Some("runtime.binarySearchTree"))
+        .unwrap();
+    assert_eq!(super::further_results(&program, function.addr), 2);
 }
 
 #[test]
@@ -234,7 +260,7 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
             )
         }),
     };
-    assert_eq!(super::event(&call, &mut |_| Fate::Read), None);
+    assert_eq!(super::event(&call, 0, &mut |_| Fate::Read), None);
     let StmtKind::Call(Call {
         outputs, clobbers, ..
     }) = &mut call.kind
@@ -249,7 +275,10 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
             width: 64,
         },
     }];
-    assert_eq!(super::event(&call, &mut |_| Fate::Read), Some(Fate::Unused));
+    assert_eq!(
+        super::event(&call, 0, &mut |_| Fate::Read),
+        Some(Fate::Unused)
+    );
     let StmtKind::Call(Call {
         outputs, clobbers, ..
     }) = &mut call.kind
@@ -264,7 +293,10 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
             width: 64,
         },
     }];
-    assert_eq!(super::event(&call, &mut |_| Fate::Read), Some(Fate::Read));
+    assert_eq!(
+        super::event(&call, 0, &mut |_| Fate::Read),
+        Some(Fate::Read)
+    );
 }
 
 #[test]
@@ -591,4 +623,79 @@ fn a_result_a_caller_passes_to_another_call_is_read() {
         let found = super::further_results(&program, function.addr);
         assert_eq!(found, further, "{name}");
     }
+}
+
+/// A function that writes the register of a float last returns that float, not what a call
+/// left in the other one, unless it has used the float for something else.
+#[test]
+fn a_float_written_last_is_returned_instead() {
+    let loaded = || Stmt::assign(RegRef::new(FLOAT, 64), Expr::load(Expr::number(0x1000), 8));
+    let ret = || Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64));
+    assert_eq!(after_call(vec![ret()]), Fate::Returned);
+    assert_eq!(after_call(vec![loaded(), ret()]), Fate::Unused);
+    let kept = Stmt::store(Expr::number(0x2000), Expr::reg(FLOAT, 64), 8);
+    assert_eq!(after_call(vec![loaded(), kept, ret()]), Fate::Returned);
+}
+
+#[test]
+fn a_result_in_memory_has_no_second_register() {
+    use vlk_arch::arch::x86::{RAX, RBX, RDX};
+    use vlk_ir::ir::BinOp;
+    use vlk_types::types::Convention;
+
+    const RSI: u16 = 6;
+    const RDI: u16 = 7;
+    let low = |register, value| {
+        let kept = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(!0xff));
+        assign(register, Expr::bin(BinOp::Or, kept, value))
+    };
+    let store = Stmt::store(Expr::reg(RBX, 64), Expr::number(1), 1);
+    let in_memory = |stmts: Vec<Stmt>, taken: &[u16]| {
+        let body = std::iter::once(assign(RBX, Expr::reg(RDI, 64)))
+            .chain(stmts)
+            .chain([
+                assign(RAX, Expr::reg(RBX, 64)),
+                Stmt::ret(Expr::reg(RAX, 64)),
+            ])
+            .collect();
+        let blocks = [Block {
+            start: 0,
+            stmts: body,
+        }];
+        super::returned::in_memory(
+            vlk_base::target::Isa::X86_64,
+            Convention::SysV,
+            &blocks,
+            RDX,
+            taken,
+        )
+    };
+    let byte = low(RDX, Expr::number(1));
+    assert!(in_memory(vec![byte.clone(), store.clone()], &[RDI, RSI]));
+    // As `or %sil, %dl`, which reads the byte it writes.
+    let joined = low(
+        RDX,
+        Expr::bin(BinOp::Or, Expr::reg(RDX, 8), Expr::reg(RSI, 8)),
+    );
+    assert!(in_memory(
+        vec![byte.clone(), joined, store.clone()],
+        &[RDI, RSI]
+    ));
+    // A slice of what it filled: the length is a value of its own.
+    let length = assign(RDX, Expr::reg(RSI, 64));
+    assert!(!in_memory(vec![length, store.clone()], &[RDI, RSI]));
+    assert!(!in_memory(vec![store.clone()], &[RDI, RSI, RDX]));
+    let cleared = assign(RDX, Expr::number(0));
+    assert!(!in_memory(vec![cleared, byte.clone(), store], &[RDI, RSI]));
+    assert!(!in_memory(vec![byte], &[RDI, RSI]), "nothing is stored");
+}
+
+/// `next_back` leaves an `Option` in memory and part of a register its callers keep
+/// only where they put another value in it.
+#[test]
+fn a_function_that_returns_in_memory_returns_no_pair() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/rust_probe_stripped");
+    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+    assert_eq!(super::further_results(&program, 0x40b90), 0);
 }

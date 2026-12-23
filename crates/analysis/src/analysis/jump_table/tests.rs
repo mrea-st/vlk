@@ -781,20 +781,14 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
             "a call that may write other locals",
             {
                 let mut bodies = on_entry(store(0x28, Expr::reg(5, 64), 8));
-                bodies[1].push(Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        target: Some(START + 0x80),
-                        ..Call::new(
-                            vlk_types::types::CallKind::Invoke,
-                            vlk_types::types::Convention::of(
-                                vlk_base::target::Isa::X86_64,
-                                vlk_base::target::Format::Elf,
-                                false,
-                            ),
-                        )
-                    }),
-                });
+                bodies[1].push(Stmt::from(Call::to(
+                    START + 0x80,
+                    vlk_types::types::Convention::of(
+                        vlk_base::target::Isa::X86_64,
+                        vlk_base::target::Format::Elf,
+                        false,
+                    ),
+                )));
                 bodies
             },
             true,
@@ -906,11 +900,13 @@ fn an_index_scaled_in_its_own_register_is_counted_from_the_product() {
                 set(1, low(Expr::bin(BinOp::Shl, index(), Expr::number(2)))),
                 branch(Cond::Eq, Expr::reg(3, 64), Expr::number(0), 2),
             ],
-            vec![Stmt::jump(entry_at(Expr::bin(
-                BinOp::Add,
-                Expr::number(TABLE),
-                Expr::reg(1, 64),
-            )))],
+            vec![
+                set(
+                    2,
+                    Expr::bin(BinOp::Add, Expr::number(TABLE), Expr::reg(1, 64)),
+                ),
+                Stmt::jump(entry_at(Expr::reg(2, 64))),
+            ],
             returned(),
         ],
     );

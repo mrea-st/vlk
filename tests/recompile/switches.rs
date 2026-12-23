@@ -649,6 +649,7 @@ fn printed_identical_nested_switch_cases_share_their_bodies() {
             CType::U64,
             Vec::new(),
         );
+        ir.blocks.clear();
         ir.blocks.push(Block {
             start: 0,
             stmts: vec![Stmt::from(StmtKind::Switch {
@@ -764,10 +765,7 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
         symbols.functions.insert(0x1000, "effect".into());
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
         assert_eq!(
-            vlk::render::Prelude::default()
-                .extract(&code)
-                .matches("effect(")
-                .count(),
+            common::body(&code).matches("effect(").count(),
             if different || exceptions { 2 } else { 1 },
             "{code}"
         );
@@ -1059,6 +1057,7 @@ fn printed_sparse_equality_dispatch_preserves_cases_and_effects() {
                     expected.insert(address + offset as u64, byte);
                 }
             }
+            expected.retain(|address, byte| *byte != eval::hash(trial as u64, *address) as u8);
             let outcome = interpret(&fixture, &candidate, trial as u64, input, Mode::Memory)
                 .unwrap_or_else(|reason| panic!("{} trial {trial}: {reason}", candidate.label));
             assert_eq!(

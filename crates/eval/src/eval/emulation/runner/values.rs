@@ -1,0 +1,128 @@
+use vlk_analysis::ssa::ranges;
+use vlk_analysis::ssa::ranges::Fact;
+use vlk_ir::ir::{BinOp, Expr, RegRef};
+
+use super::{Runner, Stop};
+
+impl Runner<'_> {
+    pub(super) fn register_fact(&self, register: u16, bits: u32) -> Result<Fact, Stop> {
+        let bits = if vlk_arch::arch::narrow_registers(self.program.image().isa).contains(&register)
+        {
+            bits.min(32)
+        } else {
+            bits
+        };
+        if let Some(fact) = self.facts.get(&register) {
+            return Ok(fact.truncate(bits));
+        }
+        match self.machine.registers.get(&register) {
+            Some(value) => Ok(Fact::constant(*value).truncate(bits)),
+            None => Err(Stop::Error("read of an undefined register".to_owned())),
+        }
+    }
+
+    /// Assigns a register; a Windows exception can take it back until the next
+    /// instruction begins.
+    pub(super) fn assign_register(&mut self, dest: RegRef, value: u64) {
+        if let Some(windows) = &mut self.windows {
+            windows.overwritten.push((
+                dest.index,
+                self.machine.registers.get(&dest.index).copied(),
+                self.facts.get(&dest.index).copied(),
+            ));
+        }
+        self.machine.assign(dest, value);
+    }
+
+    pub(super) fn assign_fact(&mut self, dest: RegRef, fact: Fact) {
+        let fact = fact.truncate(u32::from(dest.width));
+        self.assign_register(dest, fact.ones);
+        if fact.singleton().is_some() {
+            self.facts.remove(&dest.index);
+        } else {
+            self.facts.insert(dest.index, fact);
+        }
+    }
+
+    pub(super) fn value_fact(&self, expression: &Expr) -> Result<Fact, Stop> {
+        match expression {
+            Expr::Reg { index, width } => self.register_fact(*index, u32::from(*width)),
+            Expr::Const(value, _) => Ok(Fact::constant(*value)),
+            Expr::Load {
+                addr,
+                width,
+                signed,
+            } => {
+                let address = self.eval(addr)?;
+                if self.recovery.is_some() {
+                    return self.recovery_load(address, *width, *signed);
+                }
+                let load = Expr::Load {
+                    addr: Box::new(Expr::number(address)),
+                    width: *width,
+                    signed: *signed,
+                };
+                Ok(Fact::constant(self.evaluate_concrete(&load)?))
+            }
+            Expr::SignExtend { value, width } => {
+                Ok(self.value_fact(value)?.sign_extend(u32::from(*width) * 8))
+            }
+            Expr::Select {
+                cond,
+                width,
+                lhs,
+                rhs,
+                then,
+                els,
+                ..
+            } => {
+                let left = self.eval(lhs)?;
+                let right = self.eval(rhs)?;
+                if crate::eval::holds(*cond, left, right, u32::from(*width)) {
+                    self.value_fact(then)
+                } else {
+                    self.value_fact(els)
+                }
+            }
+            Expr::Apply { op, args } => {
+                let mut values = Vec::new();
+                for arg in args {
+                    values.push(Expr::number(self.eval(arg)?));
+                }
+                Ok(Fact::constant(self.evaluate_concrete(&Expr::Apply {
+                    op: *op,
+                    args: values,
+                })?))
+            }
+            Expr::Bin {
+                op,
+                width,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let left = self.value_fact(lhs)?;
+                let right = self.value_fact(rhs)?;
+                let operation = Expr::op(*op, *width, Expr::reg(0, 64), Expr::reg(1, 64));
+                if let (Some(left), Some(right)) = (left.singleton(), right.singleton()) {
+                    return match vlk_ir::ir::semantics::evaluate(&operation, &|index| {
+                        Some(if index == 0 { left } else { right })
+                    }) {
+                        Some(value) => Ok(Fact::constant(value)),
+                        None if self.windows.is_some() => Err(self.windows_divide_fault()),
+                        None => Err(Stop::Error("division by zero".to_owned())),
+                    };
+                }
+                if matches!(op, BinOp::DivS | BinOp::DivU | BinOp::ModS | BinOp::ModU) {
+                    return Err(Stop::Error(
+                        "division uses an undefined register".to_owned(),
+                    ));
+                }
+                let result = ranges::expression(&operation, &|index, _| {
+                    Some(if index == 0 { left } else { right })
+                });
+                Ok(result.unwrap_or(Fact::TOP))
+            }
+        }
+    }
+}

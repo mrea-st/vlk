@@ -1,8 +1,8 @@
 //! Operations that choose lanes or bits from whole vectors, most of which only the EVEX
 //! encoding has.
 
-use super::super::{BinOp, Expr, LaneOp, Lifter, Mnemonic, OpKind, Operation};
-use super::form::{Form, mask_slot};
+use super::super::{BinOp, Cond, Expr, LaneOp, Lifter, Mnemonic, OpKind, Operation};
+use super::form::{Form, low_bits};
 use crate::lift::lanes::{complement, lanewise};
 use vlk_ir::ir::semantics::mask;
 
@@ -54,8 +54,14 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         Vpermb | Vpermw | Vpermd | Vpermq | Vpermps | Vpermpd | Vpermi2b | Vpermi2w | Vpermi2d
         | Vpermi2q | Vpermi2ps | Vpermi2pd | Vpermt2b | Vpermt2w | Vpermt2d | Vpermt2q
         | Vpermt2ps | Vpermt2pd => permute(form, lifter),
+        Vpcompressb => compress(form, lifter, 8),
+        Vpcompressw => compress(form, lifter, 16),
         Vpcompressd | Vcompressps => compress(form, lifter, 32),
         Vpcompressq | Vcompresspd => compress(form, lifter, 64),
+        Vpexpandb => expand(form, lifter, 8),
+        Vpexpandw => expand(form, lifter, 16),
+        Vpexpandd | Vexpandps => expand(form, lifter, 32),
+        Vpexpandq | Vexpandpd => expand(form, lifter, 64),
         _ => None,
     }
 }
@@ -123,34 +129,108 @@ fn permute(form: &Form, lifter: &mut Lifter) -> Option<()> {
 /// The lanes the opmask selects, packed toward the lowest; the rest merged from the
 /// destination or zeroed. A store of them writes only as many as are selected.
 fn compress(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
-    if form.ins.op0_kind() == OpKind::Memory {
-        return form.store(lifter, form.read(1)?, 8);
+    let in_memory = form.ins.op0_kind() == OpKind::Memory;
+    let source = form.read(1)?;
+    if form.mask.is_none() {
+        return if in_memory {
+            form.store(lifter, source, 8)
+        } else {
+            form.write(lifter, source, bits)
+        };
     }
-    let (number, old) = (form.destination()?, form.old()?);
-    let source: Vec<Expr> = form
-        .read(1)?
+    let source = source
         .into_iter()
         .map(|value| form.hold(lifter, value))
         .collect();
     let selected = form.hold(lifter, form.selected());
-    let values = old
-        .into_iter()
-        .enumerate()
-        .map(|(position, old)| {
+    let op = |position| Operation::Compress {
+        bits: bits as u8,
+        parts: form.parts as u8,
+        position,
+    };
+    if in_memory {
+        let lanes = form.parts * (64 / bits) as usize;
+        let stored = as_many(form, lifter, selected.clone(), lanes as u32);
+        let rest = vec![Expr::number(0); form.parts];
+        let values = moved(op, selected, source, rest);
+        return form.store_selected(lifter, stored, values, (lanes, bits));
+    }
+    form.write_whole(lifter, moved(op, selected, source, left(form)?))
+}
+
+/// The lowest lanes of the source in the places the opmask selects, in their order; the
+/// rest merged from the destination or zeroed. Only as many as are selected are read from
+/// memory.
+fn expand(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
+    if form.mask.is_none() {
+        let source = form.read(1)?;
+        return form.write(lifter, source, bits);
+    }
+    let selected = form.hold(lifter, form.selected());
+    let source = if form.ins.op1_kind() == OpKind::Memory {
+        let lanes = form.parts * (64 / bits) as usize;
+        let loaded = as_many(form, lifter, selected.clone(), lanes as u32);
+        form.load_lanes(lifter, 1, loaded, (lanes, bits))?
+    } else {
+        form.read(1)?
+            .into_iter()
+            .map(|value| form.hold(lifter, value))
+            .collect()
+    };
+    let op = |position| Operation::Expand {
+        bits: bits as u8,
+        parts: form.parts as u8,
+        position,
+    };
+    form.write_whole(lifter, moved(op, selected, source, left(form)?))
+}
+
+/// What the lanes of the destination that receive none of the source hold.
+fn left(form: &Form) -> Option<Vec<Expr>> {
+    if form.zeroing {
+        Some(vec![Expr::number(0); form.parts])
+    } else {
+        form.old()
+    }
+}
+
+/// The slots `op` gives of the lanes of `source` that `selected` moves, over those of `rest`.
+fn moved(
+    op: impl Fn(u8) -> Operation,
+    selected: Expr,
+    source: Vec<Expr>,
+    rest: Vec<Expr>,
+) -> Vec<Expr> {
+    (0..)
+        .zip(rest)
+        .map(|(position, rest)| {
             let mut args = vec![selected.clone()];
             args.extend(source.iter().cloned());
-            args.push(if form.zeroing { Expr::number(0) } else { old });
-            let op = Operation::Compress {
-                bits: bits as u8,
-                parts: form.parts as u8,
-                position: position as u8,
-            };
-            Expr::apply(op, args)
+            args.push(rest);
+            Expr::apply(op(position), args)
         })
-        .collect();
-    form.assign(lifter, number, values);
-    super::form::clear_from(lifter, number, form.parts);
-    Some(())
+        .collect()
+}
+
+/// As many of the lowest bits as `selected` has set among its first `lanes`.
+fn as_many(form: &Form, lifter: &mut Lifter, selected: Expr, lanes: u32) -> Expr {
+    let below = |count| {
+        let end = Expr::bin(BinOp::Shl, Expr::number(1), count);
+        Expr::bin(BinOp::Sub, end, Expr::number(1))
+    };
+    if lanes < 64 {
+        let selected = low_bits(selected, lanes);
+        return below(Expr::apply(Operation::PopCount(32), vec![selected]));
+    }
+    let count = Expr::apply(Operation::PopCount(64), vec![selected]);
+    let count = form.hold(lifter, count);
+    Expr::choice(
+        Cond::Eq,
+        count.clone(),
+        Expr::number(64),
+        Expr::number(u64::MAX),
+        below(count),
+    )
 }
 
 /// How the lanes of two sources are compared into a mask register.
@@ -210,7 +290,6 @@ fn relation(mnemonic: Mnemonic, immediate: u8) -> Option<(Relation, u32)> {
 /// Writes one bit for each lane to the destination mask register, cleared where the
 /// opmask is.
 fn compare(form: &Form, lifter: &mut Lifter, relation: Relation, bits: u32) -> Option<()> {
-    let destination = mask_slot(form.ins.op0_register())?;
     let lanes = 64 / bits;
     let (a, b) = form.lane_sources(lifter, bits)?;
     let mut result = Expr::number(0);
@@ -234,8 +313,5 @@ fn compare(form: &Form, lifter: &mut Lifter, relation: Relation, bits: u32) -> O
         let shift = Expr::number(part as u64 * u64::from(lanes));
         result = Expr::bin(BinOp::Or, result, Expr::bin(BinOp::Shl, holds, shift));
     }
-    let value = Expr::bin(BinOp::And, result, form.selected());
-    let every = Expr::number(mask(form.parts as u32 * lanes));
-    lifter.assign(destination, 64, Expr::bin(BinOp::And, value, every));
-    Some(())
+    form.write_bits(lifter, result, form.parts as u32 * lanes)
 }

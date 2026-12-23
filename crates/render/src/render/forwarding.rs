@@ -33,13 +33,9 @@ pub(super) fn render(ir: &FunctionIr, symbols: &Symbols) -> Option<(Definitions,
     let Expr::Const(slot, _) = addr.as_ref() else {
         return None;
     };
-    let Some(import) = symbols.import_name(slot) else {
-        return None;
-    };
+    let import = symbols.import_name(slot)?;
     let target = sanitize(import);
-    let Some(prototype) = symbols.library_prototypes.get(&target) else {
-        return None;
-    };
+    let prototype = symbols.library_prototypes.get(&target)?;
     if !prototype.variadic {
         return None;
     }

@@ -103,11 +103,14 @@ fn declarations(source: &str) -> Vec<&str> {
 /// The printed C of every function, combined into one translation unit,
 /// with each function declared as the source declares it.
 fn printed(object: &Path, tag: &str) -> String {
+    let program = common::Program::default();
     let mut binary = Binary::open(object).expect("open object");
     let mut code = String::new();
     for function in FUNCTIONS {
         let address = binary.find(function).expect("function exists").addr;
-        let printed = binary.decompile(address, None).expect("decompile");
+        let printed = program
+            .decompile(&mut binary, address, None)
+            .expect("decompile");
         assert!(!printed.contains("unsupported"), "{tag}: {printed}");
         code.push_str(&printed);
     }
@@ -116,7 +119,7 @@ fn printed(object: &Path, tag: &str) -> String {
     for declaration in declared {
         assert!(code.contains(declaration), "{tag}: {declaration}\n{code}");
     }
-    vlk::render::combine(&code)
+    program.joined(&code)
 }
 
 fn compile(target: &str, flags: &[&str], level: &str) -> Option<common::compiler::Built> {

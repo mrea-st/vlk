@@ -222,9 +222,7 @@ fn copyable_record_type(
     if naming::pointer_target(destination, ctx) != Some(CType::Named(ty.clone())) {
         return None;
     }
-    let Some(name) = ty.strip_prefix("struct ") else {
-        return None;
-    };
+    let name = ty.strip_prefix("struct ")?;
     if ctx
         .arrays
         .get(name)
@@ -253,9 +251,7 @@ fn copyable_record_type(
         {
             return None;
         }
-        let Some(next) = end.checked_add(field.width) else {
-            return None;
-        };
+        let next = end.checked_add(field.width)?;
         end = next;
     }
     (end == bytes).then_some(ty)
@@ -316,9 +312,7 @@ fn string_copy(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
         };
         let Some(next) = next else { break };
         for part in 0..*width {
-            let Some(offset) = offset.checked_add(i64::from(part)) else {
-                return None;
-            };
+            let offset = offset.checked_add(i64::from(part))?;
             // The byte of the value that lies at this address.
             let place = if ctx.ir.big_endian {
                 *width - 1 - part
@@ -392,9 +386,7 @@ fn filled_range<'a>(
     if next_start > end || next_end < start {
         return None;
     }
-    let Some(bytes) = end.max(next_end).checked_sub(start.min(next_start)) else {
-        return None;
-    };
+    let bytes = end.max(next_end).checked_sub(start.min(next_start))?;
     Some(FillRange {
         start: if next_start < start { next } else { first },
         bytes: bytes as u64,
@@ -459,9 +451,7 @@ fn fill(nodes: &[Node], ctx: &Ctx<'_>) -> Option<Transfer> {
     let (Some(start), Some(byte)) = (start, byte) else {
         return None;
     };
-    let Some(destination) = copy_address(start, bytes, View::Unsigned(*first_width), ctx) else {
-        return None;
-    };
+    let destination = copy_address(start, bytes, View::Unsigned(*first_width), ctx)?;
     let text = format!("__builtin_memset({destination}, 0x{byte:x}, {bytes});");
     Some(Transfer {
         consumed: count,
@@ -654,12 +644,8 @@ fn print_copy(
         disjoint(source, destination, bytes) || whole_elements(source, destination, bytes, ctx);
     let source_value = source;
     let destination_value = destination;
-    let Some(source) = copy_address(source, bytes, View::Unsigned(1), ctx) else {
-        return None;
-    };
-    let Some(destination) = copy_address(destination, bytes, View::Unsigned(1), ctx) else {
-        return None;
-    };
+    let source = copy_address(source, bytes, View::Unsigned(1), ctx)?;
+    let destination = copy_address(destination, bytes, View::Unsigned(1), ctx)?;
     if !intervening_statements.is_empty() {
         let statements = intervening_statements
             .iter()

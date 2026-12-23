@@ -1,5 +1,6 @@
 use super::{Types, attribute, name_of, plausible_type, type_name, type_of, type_size};
 use crate::loader::Image;
+use crate::loader::qualifiers::assignable;
 use gimli::{AttributeValue, Dwarf, EndianSlice, Operation, Register, RunTimeEndian, Unit};
 use vlk_base::target::Isa;
 use vlk_types::types::DebugLocal;
@@ -307,6 +308,11 @@ pub fn read<'a>(
         };
         let Some(ty) = type_name(dwarf, unit, ty, 16).filter(plausible_type) else {
             continue;
+        };
+        let ty = if entry.tag() == gimli::DW_TAG_formal_parameter {
+            ty.unqualified()
+        } else {
+            assignable(ty)
         };
         let Some(location) = attribute(entry, gimli::DW_AT_location)
             .and_then(|value| location(dwarf, unit, value, start, end, false))

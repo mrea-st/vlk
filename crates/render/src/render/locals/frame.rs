@@ -45,6 +45,14 @@ pub(super) fn places(
     meant: &FxHashMap<Key, i64>,
 ) -> Places {
     let slots = slots(ir, layout, objects, accesses);
+    let read: FxHashSet<Key> = accesses
+        .iter()
+        .filter(|access| access.width != 0)
+        .map(|access| access.key)
+        .collect();
+    // A stack pointer moved to a parameter goes on to what lies beside it, so an address
+    // that is only taken is not that of the parameter alone.
+    let named = |key: Key, slot: i64| read.contains(&key) || !in_parameter(ir, slot);
     let mut places = Places::default();
     // The value of the stack pointer names no variable, so one that it held before it
     // moved keeps its name.
@@ -53,7 +61,7 @@ pub(super) fn places(
         .filter(|access| access.width != 0 || !access.bare)
         .map(|access| (access.key, access.slot));
     for (key, slot) in places::slots_meant(accessed) {
-        if let Some(place) = slots.get(&slot) {
+        if let Some(place) = slots.get(&slot).filter(|_| named(key, slot)) {
             *places.at(key) = Place {
                 variable: place.variable.clone(),
                 parts: place.parts.clone(),
@@ -62,11 +70,18 @@ pub(super) fn places(
         }
     }
     for (key, slot) in meant {
-        if let Some(place) = slots.get(slot) {
+        if let Some(place) = slots.get(slot).filter(|_| named(*key, *slot)) {
             *places.at(*key) = place.clone();
         }
     }
     places
+}
+
+fn in_parameter(ir: &FunctionIr, slot: i64) -> bool {
+    ir.stack_params.iter().any(|param| {
+        slot.checked_sub(param.offset)
+            .is_some_and(|within| within >= 0 && (within as u64) < param.size)
+    })
 }
 
 fn slots(
@@ -91,10 +106,7 @@ fn slots(
         .into_iter()
         .map(|(slot, mut widths)| {
             let taken = widths.remove(&0);
-            let parameter = ir.stack_params.iter().any(|param| {
-                slot.checked_sub(param.offset)
-                    .is_some_and(|within| within >= 0 && (within as u64) < param.size)
-            });
+            let parameter = in_parameter(ir, slot);
             let mut place = if private.contains(&slot) && !parameter {
                 in_object(slot, layout, objects)
             } else {

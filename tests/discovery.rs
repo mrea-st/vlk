@@ -94,8 +94,9 @@ fn called_and_file_entries_preserve_the_enclosing_code() {
         );
         common::compiler::run_c("discovery-printed", &source);
         if entry == "caller" {
+            let result = common::result_register(binary.image().isa);
             let source = format!(
-                "#include <stdint.h>\nuint64_t sub_{called:x}(int64_t value) {{ return (uint32_t)value+7u; }}\n{caller_code}\nint main(void) {{ uint32_t edges[]={{0x7fffffff,0xfffffff5,0xffffffff}}; for(unsigned i=0;i<259;i++) {{ uint32_t value=i<256?i:edges[i-256]; if((uint32_t)caller(value) != value+7u) return 1; }} return 0; }}"
+                "#include <stdint.h>\n{result} sub_{called:x}(int64_t value) {{ return (uint32_t)value+7u; }}\n{caller_code}\nint main(void) {{ uint32_t edges[]={{0x7fffffff,0xfffffff5,0xffffffff}}; for(unsigned i=0;i<259;i++) {{ uint32_t value=i<256?i:edges[i-256]; if((uint32_t)caller(value) != value+7u) return 1; }} return 0; }}"
             );
             common::compiler::run_c("discovery-caller", &source);
         }

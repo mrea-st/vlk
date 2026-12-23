@@ -61,17 +61,28 @@ fn global_accesses_wider_than_debug_objects_keep_neighboring_bytes() {
     };
     let code = vlk::render::render(&ir, &[], &symbols, &[(0x2000, 8)]);
     assert_eq!(code.matches("/* address: 0x2000 */").count(), 1, "{code}");
+    let declaration = "extern int32_t object;";
+    assert!(code.contains(declaration), "{code}");
+    let storage = "static union { uint64_t whole; int32_t first; } storage = {UINT64_C(0xabcdef9876543210)};\n#define object storage.first\n";
     run_printed(
-        &code,
-        "uint64_t object = UINT64_C(0xabcdef9876543210);",
+        &code.replace(declaration, storage),
+        "",
         "return wide_object() != UINT64_C(0xabcdef9800001234);",
     );
 }
 
+fn global(name: &str, address: u64) -> vlk::render::Global {
+    vlk::render::Global {
+        name: name.to_owned(),
+        address,
+    }
+}
+
 #[test]
 fn global_address_bindings_preserve_record_members() {
-    let code = "extern uint64_t value; /* address: 0x2000 */\nstruct __attribute__((packed)) record { uint64_t value; };\nuint64_t read_record(struct record *p) { return value + p->value; }\n";
-    let bound = bound_globals(code).replace("0x2000ULL", "(uintptr_t)&state");
+    let code = "extern uint64_t value;\nstruct __attribute__((packed)) record { uint64_t value; };\nuint64_t read_record(struct record *p) { return value + p->value; }\n";
+    let bound = bound_globals(code, &[global("value", 0x2000)], 0)
+        .replace("0x2000ULL", "(uintptr_t)&state");
     run_printed(
         &format!("uint64_t state = 73;\n{bound}"),
         "",
@@ -81,8 +92,13 @@ fn global_address_bindings_preserve_record_members() {
 
 #[test]
 fn global_address_bindings_keep_every_declared_type() {
-    let code = "extern char *text; /* address: 0x2000 */\nextern int (*handlers[])(int); /* address: 0x3000 */\nextern uint16_t numbers[]; /* address: 0x4000 */\nint sum(void) { return handlers[1](text[1]) + numbers[2]; }\n";
-    let bound = bound_globals(code)
+    let code = "extern char *text;\nextern int (*handlers[])(int);\nextern uint16_t numbers[];\nint sum(void) { return handlers[1](text[1]) + numbers[2]; }\n";
+    let globals = [
+        global("text", 0x2000),
+        global("handlers", 0x3000),
+        global("numbers", 0x4000),
+    ];
+    let bound = bound_globals(code, &globals, 0)
         .replace("0x2000ULL", "(uintptr_t)&state")
         .replace("0x3000ULL", "(uintptr_t)table")
         .replace("0x4000ULL", "(uintptr_t)values");
@@ -97,6 +113,7 @@ fn global_address_bindings_keep_every_declared_type() {
 
 #[test]
 fn named_globals_are_shared_by_standalone_and_combined_functions() {
+    let program = common::Program::default();
     let symbols = vlk::render::Symbols {
         data: [(0x2000, "counter".into())].into_iter().collect(),
         ..Default::default()
@@ -114,7 +131,7 @@ fn named_globals_are_shared_by_standalone_and_combined_functions() {
         }
         stmts.push(Stmt::ret(load.clone()));
         let ir = synthetic_ir(name, vec![], CType::U64, stmts);
-        let code = vlk::render::render(&ir, &[], &symbols, &[(0x2000, 4)]);
+        let code = program.render(&ir, &[], &symbols, &[(0x2000, 4)]);
         assert_eq!(
             code.matches("extern uint32_t counter;").count(),
             1,
@@ -124,7 +141,7 @@ fn named_globals_are_shared_by_standalone_and_combined_functions() {
         assert!(!code.contains("*counter"), "{code}");
         combined.push_str(&code);
     }
-    let code = vlk::render::combine(&combined);
+    let code = program.joined(&combined);
     assert_eq!(
         code.matches("extern uint32_t counter;").count(),
         1,
@@ -167,59 +184,155 @@ fn inferred_global_arrays_have_no_invented_bound() {
 }
 
 #[test]
-fn combined_globals_reconcile_access_widths_arrays_and_local_names() {
+fn joined_functions_share_one_declaration_of_data_they_read_differently() {
+    let symbols = vlk::render::Symbols {
+        data: [(0x2000, "counter".into())].into_iter().collect(),
+        ..Default::default()
+    };
+    let program = common::Program::default();
+    let element = Expr::bin(
+        BinOp::Add,
+        Expr::number(0x2000),
+        Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(8)),
+    );
     let mut code = String::new();
-    for (declaration, function) in [
-        (
-            "extern uint8_t counter; /* address: 0x2000 */",
-            "uint64_t byte_value(void) { return counter; }",
-        ),
-        (
-            "extern uint64_t counter_2000; /* address: 0x2000 */",
-            "uint64_t word_value(uint64_t counter) { struct __attribute__((packed)) local { uint64_t counter_2000; } local = {1}; return counter_2000 + counter + local.counter_2000 - 1; }",
-        ),
-        (
-            "extern uint64_t counter[]; /* address: 0x2000 */",
-            "uint64_t array_value(void) { return counter[1]; }",
-        ),
-        (
-            "extern uint8_t middle; /* address: 0x2001 */",
-            "uint64_t offset_value(void) { return middle; }",
-        ),
+    for (name, address, width) in [
+        ("byte_value", Expr::number(0x2000), 1),
+        ("word_value", Expr::number(0x2000), 8),
+        ("array_value", element, 8),
+        ("offset_value", Expr::number(0x2001), 1),
     ] {
-        code.push_str(&format!("/* vlk prelude */\n{declaration}\n/* end vlk prelude */\n/* vlk pseudo-C: combined @ 0x0 */\n{function}\n"));
+        let ir = synthetic_ir(
+            name,
+            vec![Param::new(7, "counter", CType::U64)],
+            CType::U64,
+            vec![Stmt::ret(Expr::bin(
+                BinOp::Add,
+                Expr::load(address, width),
+                Expr::reg(7, 64),
+            ))],
+        );
+        code.push_str(&program.render(&ir, &[], &symbols, &[(0x2000, 16)]));
     }
-    code.push_str("/* vlk prelude */\n#include <stdint.h>\n/* end vlk prelude */\nuint64_t forwarded(uint64_t counter) { return counter; }\n");
-    let code = vlk::render::combine(&code);
-    assert_eq!(code.matches("/* address: 0x2000 */").count(), 1, "{code}");
-    assert!(code.contains("extern uint64_t counter_2000[];"), "{code}");
-    assert_eq!(vlk::render::combine(&code), code);
+    let code = program.joined(&code);
+    assert_eq!(code.matches("/* address: 0x20").count(), 1, "{code}");
+    let line = code
+        .lines()
+        .find(|line| line.contains("/* address: 0x2000 */"))
+        .expect("a declaration");
+    let name = line
+        .split_once(';')
+        .and_then(|(declaration, _)| declaration.rsplit(' ').next())
+        .expect("a name")
+        .trim_end_matches("[]");
     run_printed(
         &code,
-        "uint64_t counter_2000[] = {73, 99};",
-        "return byte_value() != 73 || word_value(1) != 74 || array_value() != 99 || offset_value() != 0 || forwarded(7) != 7;",
+        &format!("uint64_t {name}[] = {{0x149, 99}};"),
+        "return byte_value(0) != 0x49 || word_value(1) != 0x14a || array_value(1) != 100 || offset_value(0) != 1;",
     );
 }
 
 #[test]
-fn combined_global_record_arrays_share_types_in_dependency_order() {
-    let mut code = String::new();
-    for name in ["read_first", "read_second"] {
-        code.push_str(&format!("/* vlk prelude */\nstruct outer {{ struct z_inner value; }};\n\nstruct z_inner {{ uint64_t number; }};\n\nextern struct outer objects[]; /* address: 0x2000 */\n/* end vlk prelude */\nuint64_t {name}(void) {{ return objects[0].value.number; }}\n"));
+fn calls_take_the_types_of_the_definitions_they_are_joined_with() {
+    let word = CType::U64;
+    let bytes = CType::pointer_to(CType::Int {
+        bytes: 1,
+        signed: false,
+    });
+    let constant = |name: &str, params, returns: CType, value| {
+        synthetic_ir(name, params, returns, vec![Stmt::ret(Expr::number(value))])
+    };
+    let mut functions = vec![
+        constant("known_callee", vec![], CType::I32, -7i64 as u64),
+        constant(
+            "bits",
+            vec![Param::new(7, "x", word.clone())],
+            word.clone(),
+            1,
+        ),
+        constant(
+            "memory",
+            vec![Param::new(7, "p", bytes.clone())],
+            word.clone(),
+            2,
+        ),
+        synthetic_ir(
+            "same",
+            vec![Param::new(7, "p", bytes.clone())],
+            bytes.clone(),
+            vec![Stmt::ret(Expr::reg(7, 64))],
+        ),
+    ];
+    let symbols = vlk::render::Symbols {
+        functions: functions
+            .iter()
+            .enumerate()
+            .map(|(at, ir)| (0x1000 * (at as u64 + 1), ir.name.clone().expect("a name")))
+            .collect(),
+        ..Default::default()
+    };
+    for (at, ir) in functions.iter_mut().enumerate() {
+        ir.addr = 0x1000 * (at as u64 + 1);
     }
-    let code = vlk::render::combine(&code);
-    assert_eq!(code.matches("struct z_inner {").count(), 1, "{code}");
-    assert_eq!(
-        code.matches("extern struct outer objects[];").count(),
-        1,
-        "{code}"
-    );
-    assert!(code.find("struct z_inner {").unwrap() < code.find("struct outer {").unwrap());
-    run_printed(
-        &code,
-        "struct outer objects[] = {{{73}}};",
-        "return read_first() != 73 || read_second() != 73;",
-    );
+    let caller = |name: &str, target, argument: Option<CType>| {
+        let mut ir = synthetic_ir(
+            name,
+            argument
+                .iter()
+                .map(|ty| Param::new(7, "x", ty.clone()))
+                .collect(),
+            word.clone(),
+            vec![
+                call(
+                    Convention::SysV,
+                    Some(target),
+                    Some(argument.iter().map(|_| Expr::reg(7, 64)).collect()),
+                    vlk::ir::fallback_call_outputs(
+                        Convention::SysV,
+                        vlk::target::Isa::X86_64,
+                        None,
+                    ),
+                    None,
+                ),
+                Stmt::ret(Expr::reg(0, 64)),
+            ],
+        );
+        ir.addr = 0x9000 + target;
+        ir
+    };
+    functions.extend([
+        caller("known_caller", 0x1000, None),
+        caller("pass_pointer", 0x2000, Some(bytes)),
+        caller("pass_word", 0x3000, Some(word.clone())),
+        caller("same_word", 0x4000, Some(CType::U64)),
+    ]);
+    for backwards in [false, true] {
+        let program = common::Program::default();
+        let mut code: Vec<String> = functions
+            .iter()
+            .map(|ir| program.render(ir, &[], &symbols, &[]))
+            .collect();
+        if backwards {
+            code.reverse();
+        }
+        let code = program.joined(&code.concat());
+        assert!(code.contains("int32_t known_callee(void);"), "{code}");
+        assert!(!code.contains("known_callee();\n\n"), "{code}");
+        for text in [
+            "bits((uintptr_t)x)",
+            "memory((uint8_t *)x)",
+            "same((uint8_t *)x)",
+        ] {
+            assert!(code.contains(text), "{text}: {code}");
+        }
+        let scratch = scratch_dir("joined-definitions");
+        assert_eq!(check(&code, &scratch.join("function.c")), None, "{code}");
+        run_printed(
+            &code,
+            "",
+            "uint8_t byte = 0; return (int32_t)known_caller() != -7 || pass_pointer(&byte) != 1 || pass_word(5) != 2 || same_word(73) != 73;",
+        );
+    }
 }
 
 #[test]
@@ -267,16 +380,14 @@ fn nested_negation_preserves_tokens_and_values() {
 pub(super) fn run_printed(code: &str, support: &str, assertions: &str) {
     common::compiler::run_c(
         "printed",
-        &format!(
-            "{HEADER}{}\n{support}\nint main(void) {{ {assertions}\nreturn 0; }}",
-            vlk::render::combine(code)
-        ),
+        &format!("{HEADER}{code}\n{support}\nint main(void) {{ {assertions}\nreturn 0; }}",),
     );
 }
 
 /// Printed functions that one program runs, each with the checks that call it.
 #[derive(Default)]
 pub(super) struct Checked {
+    pub(super) program: common::Program,
     code: String,
     checks: String,
     calls: String,
@@ -301,7 +412,7 @@ impl Checked {
 
     pub(super) fn run(&self, support: &str) {
         run_printed(
-            &self.code,
+            &self.program.joined(&self.code),
             &format!("#include <stdio.h>\n{support}\n{}", self.checks),
             &self.calls,
         );
@@ -669,6 +780,7 @@ fn branches_outside_the_function_use_a_target_adapter() {
 
 #[test]
 fn a_system_call_leaves_what_the_instruction_does() {
+    let program = common::Program::default();
     let printed = |name: &str, isa, convention, value: fn(&[vlk::ir::CallOutput]) -> Expr| {
         let outputs = vlk::ir::fallback_call_outputs(convention, isa, None);
         let result = value(&outputs);
@@ -682,7 +794,7 @@ fn a_system_call_leaves_what_the_instruction_does() {
             ret_type: CType::U64,
             ..FunctionIr::single_block(isa, vec![call, Stmt::ret(result)])
         };
-        vlk::render::render(&ir, &[], &Default::default(), &[])
+        program.render(&ir, &[], &Default::default(), &[])
     };
     let result = |outputs: &[vlk::ir::CallOutput]| Expr::reg(outputs[0].dest.index, 64);
     let result_or_failure = |outputs: &[vlk::ir::CallOutput]| {
@@ -734,7 +846,7 @@ int main(void) {{
     if (negated() != (uint64_t)-EBADF || unread() != 0) return 2;
     return flagged_mips() != 1000 + EBADF || flagged_powerpc() != 1000 + EBADF;
 }}",
-            vlk::render::combine(&code)
+            program.joined(&code)
         ),
     );
 }
@@ -1160,8 +1272,8 @@ fn syntax_batches_preserve_individual_failures() {
 fn calls_to_declared_callees_pass_and_return_declared_types() {
     let mut binary =
         Binary::open(&common::fixtures_dir().join("metrics/calls.x86_64.O0.debug.elf")).unwrap();
-    let mut prelude = vlk::render::Prelude::default();
-    let mut bodies = String::new();
+    let program = common::Program::default();
+    let mut code = String::new();
     for name in [
         "is_even",
         "is_odd",
@@ -1173,25 +1285,23 @@ fn calls_to_declared_callees_pass_and_return_declared_types() {
         "pick_op",
     ] {
         let address = binary.find(name).expect("a function").addr;
-        let code = binary.decompile(address, None).unwrap();
+        let function = program.decompile(&mut binary, address, None).unwrap();
         // The callee is declared as its debug information declares it, and
         // its result needs no conversion.
-        assert!(!code.contains("((int32_t)("), "{code}");
-        assert!(!code.contains("result ="), "{code}");
-        bodies.push_str(&prelude.extract(&code));
+        assert!(!function.contains("((int32_t)("), "{function}");
+        assert!(!function.contains("result ="), "{function}");
+        for callee in ["is_odd", "is_even"] {
+            if common::body(&function).contains(&format!("{callee}(")) && name != callee {
+                assert!(
+                    function.contains(&format!("int {callee}(int);")),
+                    "{function}"
+                );
+            }
+        }
+        code.push_str(&function);
     }
-    assert!(
-        prelude.render().contains("int is_odd(int);"),
-        "{}",
-        prelude.render()
-    );
-    assert!(
-        prelude.render().contains("int is_even(int);"),
-        "{}",
-        prelude.render()
-    );
     run_printed(
-        &format!("{}{bodies}", prelude.render()),
+        &program.joined(&code),
         "",
         "return !(is_even(10) == 1 && is_odd(7) == 1 && is_even(7) == 0 && factorial(5) == 120 && call_sum9(6) == 42 && pick_op(0) == (void *)twice && pick_op(1) == (void *)square);",
     );
@@ -1493,21 +1603,6 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
 }
 
 #[test]
-fn combined_generic_callees_use_the_printed_function_definition() {
-    let declaration = "/* vlk prelude */\n#include <stdint.h>\n\nuint64_t known_callee();\n/* end vlk prelude */\n";
-    let caller = "int32_t known_caller(void) {\n    return known_callee();\n}\n";
-    let callee = "int32_t known_callee(void) {\n    return -7;\n}\n";
-    for body in [format!("{caller}{callee}"), format!("{callee}{caller}")] {
-        let code = vlk::render::combine(&format!("{declaration}{body}"));
-        assert!(code.contains("int32_t known_callee(void);"), "{code}");
-        assert!(!code.contains("uint64_t known_callee();"), "{code}");
-        let scratch = scratch_dir("combined-callee-definitions");
-        assert_eq!(check(&code, &scratch.join("function.c")), None, "{code}");
-        run_printed(&code, "", "return known_caller() != -7;");
-    }
-}
-
-#[test]
 fn standalone_recursive_narrow_returns_zero_extend_before_wide_uses() {
     let mut ir = synthetic_ir(
         "recursive_narrow",
@@ -1595,32 +1690,6 @@ fn unnamed_callees_keep_recorded_floating_returns() {
         "double sub_1000(void) { return 1.25; }",
         "return floating_result() != 1.25;",
     );
-}
-
-#[test]
-fn combined_definitions_convert_pointer_integer_arguments_and_keep_promoted_parameters() {
-    let declarations = "/* vlk prelude */\n#include <stdint.h>\nuint64_t bits();\nuint64_t memory();\nuint64_t narrow();\n/* end vlk prelude */\n";
-    let caller = "uint64_t caller(void *p, uintptr_t x) {\n uint64_t c = 257, s = 65537;\n return bits(p) + memory(x) + narrow(c, s, 1.5f, p);\n}\n";
-    let definitions = "uint64_t bits(uint64_t x) {\n return x != 0;\n}\nuint64_t memory(void *p) {\n return p != 0;\n}\nuint64_t narrow(unsigned char c, unsigned short s, float f, _Bool b) {\n return c + s + (uint64_t)f + b;\n}\n";
-    for body in [
-        format!("{caller}{definitions}"),
-        format!("{definitions}{caller}"),
-    ] {
-        let code = vlk::render::combine(&format!("{declarations}{body}"));
-        assert!(
-            code.contains("uint64_t narrow(unsigned char c, unsigned short s, float f, _Bool b);"),
-            "{code}"
-        );
-        assert!(
-            code.contains("bits((uintptr_t)(p)) + memory((void *)(x)) + narrow(c, s, 1.5f, p)"),
-            "{code}"
-        );
-        run_printed(
-            &code,
-            "",
-            "int x = 0; if (caller(&x, (uintptr_t)&x) != 6) return 1;",
-        );
-    }
 }
 
 /// The errors that keep the functions of a fixture from compiling as one
@@ -1743,7 +1812,7 @@ fn fixture_programs_compile_as_one_file() {
             .into_iter()
             .flatten()
             .collect();
-        let functions: String = binary
+        let functions: Vec<_> = binary
             .decompile_many(&addresses, None)
             .expect("functions decompile")
             .into_iter()
@@ -1751,7 +1820,7 @@ fn fixture_programs_compile_as_one_file() {
             .collect();
         for (mode, code) in [
             ("program", vlk::render::join(&units)),
-            ("functions", vlk::render::combine(&functions)),
+            ("functions", vlk::render::join(&functions)),
         ] {
             let path = scratch.join(format!("{fixture}-{mode}.c"));
             std::fs::write(&path, code).expect("saved C");

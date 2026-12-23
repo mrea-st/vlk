@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-use super::{constant, memory_value};
+use super::{Value, constant, memory_value, memory_value_resolved};
 use vlk_ir::ir::{BinOp, Expr, ExtendedOp, LaneOp, Operation, Rounding};
 use vlk_types::types::Precision;
 
@@ -195,11 +195,21 @@ fn operation(random: &mut Random) -> Operation {
         }
         22 => Operation::Gf2Affine(random.value() as u8),
         23 => {
+            let bits = random.pick(&[8, 16, 32, 64]);
             let parts = random.pick(&[2, 4, 8]);
-            Operation::Compress {
-                bits: random.pick(&[32, 64]),
-                parts,
-                position: random.below(usize::from(parts)) as u8,
+            let position = random.below(usize::from(parts)) as u8;
+            if random.below(2) == 0 {
+                Operation::Compress {
+                    bits,
+                    parts,
+                    position,
+                }
+            } else {
+                Operation::Expand {
+                    bits,
+                    parts,
+                    position,
+                }
             }
         }
         24 => Operation::LaneMask(random.pick(&[8, 16, 32, 64])),
@@ -310,7 +320,10 @@ impl Solver {
     /// The value the translation gives `expr`, or `None` where it says the value is
     /// undefined.
     fn value(&mut self, expr: &Expr, registers: &BTreeMap<u16, String>) -> Option<u64> {
-        let translated = memory_value(expr, registers, "memory");
+        self.computed(expr, &memory_value(expr, registers, "memory"))
+    }
+
+    fn computed(&mut self, expr: &Expr, translated: &Value) -> Option<u64> {
         writeln!(
             self.stdin,
             "(simplify {})\n(simplify {})",
@@ -385,6 +398,80 @@ fn translation_agrees_with_the_interpreter() {
         "{compared} {undefined}"
     );
     eprintln!("translation agrees on {compared} expressions ({undefined} undefined)");
+}
+
+/// Loads of every width, sign and byte order, some at an address loaded before, from 264
+/// bytes of memory that both sides know.
+#[test]
+fn loads_agree_with_the_interpreter() {
+    const START: u64 = 0x1000;
+    let Some(mut solver) = Solver::start("load agreement") else {
+        return;
+    };
+    let mut random = Random(0x10ad_5eed_1234_abcd);
+    let words: Vec<(u64, u64)> = (0..33)
+        .map(|word| (START + 8 * word, random.next()))
+        .collect();
+    let mut memory = "((as const (Array (_ BitVec 64) (_ BitVec 8))) #x00)".to_owned();
+    for (address, word) in &words {
+        for (at, byte) in (*address..).zip(word.to_le_bytes()) {
+            memory = format!("(store {memory} {} #x{byte:02x})", constant(at));
+        }
+    }
+    writeln!(
+        solver.stdin,
+        "(define-fun known () (Array (_ BitVec 64) (_ BitVec 8)) {memory})"
+    )
+    .expect("write the memory");
+    let load = |random: &mut Random, address: Expr| Expr::Load {
+        addr: Box::new(Expr::unfolded(
+            BinOp::Add,
+            Expr::unfolded(BinOp::And, address, Expr::number(0xff)),
+            Expr::number(START),
+        )),
+        width: random.pick(&[1, 2, 4, 8]),
+        signed: random.below(2) == 0,
+    };
+    for _ in 0..2_000 {
+        let register = |random: &mut Random| Expr::Reg {
+            index: random.below(4) as u16,
+            width: random.pick(&[8, 16, 32, 64]),
+        };
+        let address = register(&mut random);
+        let first = load(&mut random, address);
+        let address = Expr::unfolded(BinOp::Xor, first.clone(), register(&mut random));
+        let second = load(&mut random, address);
+        let expr = Expr::unfolded(random.pick(&[BinOp::Add, BinOp::Xor]), first, second);
+        let registers: Vec<(u16, u64)> = (0..4).map(|index| (index, random.value())).collect();
+        let named = registers
+            .iter()
+            .map(|&(index, value)| (index, constant(value)))
+            .collect();
+        for big_endian in [false, true] {
+            let mut ir = vlk_ir::ir::FunctionIr::single_block(
+                vlk_base::target::Isa::X86_64,
+                vec![vlk_ir::ir::Stmt::ret(expr.clone())],
+            );
+            ir.big_endian = big_endian;
+            let setup = vlk_eval::eval::Setup {
+                registers: &registers,
+                memory: &words,
+                ..Default::default()
+            };
+            let vlk_eval::eval::Outcome::Return { value, .. } = vlk_eval::eval::run(&ir, &setup)
+            else {
+                panic!("{expr:?} is not run");
+            };
+            let translated =
+                memory_value_resolved(&expr, &named, "known", (64, big_endian), &|_| None, &[]);
+            assert_eq!(
+                solver.computed(&expr, &translated),
+                Some(value),
+                "{expr:?} with {registers:x?}, big-endian {big_endian}"
+            );
+        }
+    }
+    solver.finish();
 }
 
 /// Values at and beside the ends of the integer types, and the inputs no
@@ -641,7 +728,12 @@ fn constant_operations_agree_with_the_interpreter() {
     for precision in [Precision::Single, Precision::Double] {
         operations.push(Operation::HalfToFloat(precision));
         operations.push(Operation::FloatToHalf(precision));
-        operations.push(Operation::ExtendSignificand(precision));
+        for quiet in [false, true] {
+            operations.push(Operation::ExtendSignificand {
+                from: precision,
+                quiet,
+            });
+        }
         operations.push(Operation::ExtendTop(precision));
         operations.push(Operation::RoundExtended(precision));
         operations.push(Operation::FloatQuiet(precision));
@@ -651,10 +743,15 @@ fn constant_operations_agree_with_the_interpreter() {
             operations.push(Operation::ReciprocalEstimate { square_root, float });
         }
     }
-    for bits in [32, 64] {
+    for bits in [8, 16, 32, 64] {
         for parts in [2, 4, 8] {
             for position in 0..parts {
                 operations.push(Operation::Compress {
+                    bits,
+                    parts,
+                    position,
+                });
+                operations.push(Operation::Expand {
                     bits,
                     parts,
                     position,
@@ -695,7 +792,7 @@ fn constant_operations_agree_with_the_interpreter() {
             op,
             Operation::HalfToFloat(_)
                 | Operation::FloatToHalf(_)
-                | Operation::ExtendSignificand(_)
+                | Operation::ExtendSignificand { .. }
                 | Operation::ExtendTop(_)
                 | Operation::FloatQuiet(_)
                 | Operation::ReciprocalEstimate { .. }

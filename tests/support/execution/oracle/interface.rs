@@ -9,8 +9,9 @@ use std::sync::Mutex;
 use vlk::eval::{self, Data, Outcome, trials};
 use vlk::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk::types::{AbiLocation, CType, Convention};
+use vlk_base::target::Isa;
 
-use super::{Kind, RESULT, mangled_widths, mask};
+use super::{Kind, mangled_widths, mask, result_place, stack_word};
 
 /// How many of the trials the observed interface of a function is taken
 /// from.
@@ -119,12 +120,14 @@ pub fn places(convention: Convention, packed: bool, kinds: &[Kind]) -> Vec<AbiLo
             if let Some(register) = registers.get(at) {
                 return AbiLocation::Register(*register);
             }
-            let bytes = if packed {
-                i64::from(kind.bits().max(8) / 8)
+            let word = i64::from(stack_word(convention));
+            let own = i64::from(kind.width(convention).max(8) / 8);
+            let (bytes, alignment) = if packed {
+                (own, own)
             } else {
-                8
+                (own.max(word), word)
             };
-            let offset = (stack + bytes - 1) / bytes * bytes;
+            let offset = (stack + alignment - 1) / alignment * alignment;
             stack = offset + bytes;
             AbiLocation::Stack(offset)
         })
@@ -179,6 +182,7 @@ enum Change {
 
 struct Watch<'a> {
     program: &'a Program,
+    isa: Isa,
     change: Change,
     calls: Vec<(Option<u64>, Vec<u64>)>,
 }
@@ -191,14 +195,22 @@ impl eval::Observer for Watch<'_> {
         let arguments = declared
             .and_then(|declared| declared.params.as_ref())
             .map(|kinds| {
-                places(self.program.convention, false, kinds)
+                let convention = self.program.convention;
+                let stack = state
+                    .register(vlk::arch::stack_pointer(self.isa))
+                    .wrapping_add_signed(-convention.pushed_by_call());
+                places(convention, convention == Convention::AppleArm64, kinds)
                     .into_iter()
                     .zip(kinds)
-                    .filter_map(|(place, kind)| match place {
-                        AbiLocation::Register(register) => {
-                            Some(state.register(register) & mask(kind.bits()))
-                        }
-                        AbiLocation::Stack(_) => None,
+                    .map(|(place, kind)| {
+                        let value = match place {
+                            AbiLocation::Register(register) => state.register(register),
+                            AbiLocation::Stack(offset) => (0..8).fold(0, |value, at| {
+                                let address = stack.wrapping_add_signed(offset + at);
+                                value | u64::from(state.byte(address)) << (8 * at)
+                            }),
+                        };
+                        value & mask(kind.width(convention))
                     })
                     .collect()
             })
@@ -299,6 +311,7 @@ impl Program {
         };
         let mut watch = Watch {
             program: self,
+            isa: ir.isa,
             change,
             calls: Vec::new(),
         };
@@ -308,7 +321,8 @@ impl Program {
             Outcome::Trap { memory, .. } => (true, memory),
             Outcome::Unknown(_) => return None,
         };
-        let results = [RESULT, RESULT + 8].map(|start| {
+        let place = result_place(ir.isa);
+        let results = [place, place + 8].map(|start| {
             (0..8).fold(0, |value, at| {
                 value | u64::from(memory.remove(&(start + at)).unwrap_or(0)) << (8 * at)
             })
@@ -420,7 +434,13 @@ impl Program {
         for caller in self.callers.get(&address).into_iter().flatten() {
             let Some(register) = register else { break };
             let bits = self.shown(*caller, data, |bits| {
-                Change::Result(address, *register, bits)
+                // The upper half of a wide integer is in the next register.
+                match self.convention.results().get(1) {
+                    Some(upper) if stack_word(self.convention) == 4 && bits >> 32 != 0 => {
+                        Change::Result(address, *upper, bits >> 32)
+                    }
+                    _ => Change::Result(address, *register, bits),
+                }
             });
             if bits > found.map_or(0, |found| found.bits) {
                 found = Some(Use {
@@ -444,21 +464,29 @@ impl Program {
 /// convention in memory, where a run shows them.
 fn show_results(ir: &mut FunctionIr, convention: Convention) {
     let floats = convention.float_arguments();
-    let stores: Vec<Stmt> = [false, true]
-        .into_iter()
-        .zip([RESULT, RESULT + 8])
-        .filter_map(|(float, place)| {
-            let register = convention
-                .results()
-                .iter()
-                .find(|register| floats.contains(register) == float)?;
-            Some(Stmt::store(
-                Expr::number(place),
-                Expr::reg(*register, 64),
-                8,
-            ))
-        })
-        .collect();
+    let place = result_place(ir.isa);
+    let store = |at: u64, register: u16, bytes: u8| {
+        Stmt::store(Expr::number(place + at), Expr::reg(register, 64), bytes)
+    };
+    let stores: Vec<Stmt> = if stack_word(convention) == 4 {
+        // The two halves of a wide integer.
+        let halves = convention.results().iter().zip([0, 4]);
+        halves
+            .map(|(register, at)| store(at, *register, 4))
+            .collect()
+    } else {
+        [false, true]
+            .into_iter()
+            .zip([0, 8])
+            .filter_map(|(float, at)| {
+                let register = convention
+                    .results()
+                    .iter()
+                    .find(|register| floats.contains(register) == float)?;
+                Some(store(at, *register, 8))
+            })
+            .collect()
+    };
     for block in &mut ir.blocks {
         if let Some(Stmt {
             kind: StmtKind::Ret { .. },

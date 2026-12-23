@@ -590,9 +590,9 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
             .collect();
         let candidate = optimized_candidate(ir, inputs);
         if promoted {
-            for frame in ["/* [sp", "rsp", "/* entry stack offset: "] {
-                assert!(!candidate.code.contains(frame), "{}", candidate.code);
-            }
+            let code = &candidate.code;
+            assert!(candidate.entry_reads.is_empty(), "{code}");
+            assert!(!code.contains("/* [sp") && !code.contains("rsp"), "{code}");
         }
         candidates.push(candidate);
     }

@@ -31,6 +31,13 @@ impl Expr {
         Expr::literal(value, Origin::Address)
     }
 
+    /// Whether it is a constant that names a place in the image, so that what is added
+    /// to it is a distance.
+    #[must_use]
+    pub fn is_address(&self) -> bool {
+        matches!(self, Expr::Const(_, Origin::Address))
+    }
+
     #[must_use]
     pub fn literal(value: u64, origin: Origin) -> Self {
         Expr::Const(value, origin)
@@ -75,9 +82,10 @@ impl Expr {
             }
         }
         if let (Expr::Const(a, first), Expr::Const(b, second)) = (&lhs, &rhs)
-            && let Some(value) = semantics::scalar(op, *a, *b, bits)
+            && let Some((value, origin)) =
+                semantics::combined(op, (*a, *first), (*b, *second), bits)
         {
-            return Expr::Const(value, first.combined(op, *second, *b));
+            return Expr::Const(value, origin);
         }
         let gone =
             |expr: &Expr| !crate::ir::visit::reads_memory(expr) && !crate::ir::visit::faults(expr);
@@ -147,10 +155,9 @@ impl Expr {
         match self {
             Expr::Const(value, origin) => {
                 let mask = semantics::mask(bits);
-                Expr::Const(
-                    value & mask,
-                    origin.combined(BinOp::And, Origin::Number, mask),
-                )
+                let (kept, origin) =
+                    origin.computing(BinOp::And, value, (mask, Origin::Number), value & mask);
+                Expr::Const(kept, origin)
             }
             Expr::Reg { width: read, .. } | Expr::Bin { width: read, .. } if read <= width => self,
             Expr::Load {
@@ -206,21 +213,39 @@ impl FunctionIr {
 }
 
 impl Origin {
-    /// Where `op` of a constant from here and `value`, from `other`, comes from.
-    fn combined(self, op: BinOp, other: Origin, value: u64) -> Origin {
+    /// `result`, which `op` makes of `value` from here and of `by`, and where it comes from.
+    pub(super) fn computing(
+        self,
+        op: BinOp,
+        value: u64,
+        (by, other): (u64, Origin),
+        result: u64,
+    ) -> (u64, Origin) {
         // A mask that rounds down to a boundary, or keeps the word an address fits in.
-        let keeps =
-            value == 0xffff_ffff || (!value).wrapping_add(1).is_power_of_two() || value == u64::MAX;
-        match (op, self, other) {
+        let keeps = by == 0xffff_ffff || (!by).wrapping_add(1).is_power_of_two() || by == u64::MAX;
+        let origin = match (op, self, other) {
+            // What leaves a constant as it is leaves its origin.
+            (_, one, Origin::Number) if result == value => one,
             (BinOp::Add | BinOp::Or, one, Origin::Number)
             | (BinOp::Add | BinOp::Or, Origin::Number, one)
-            | (BinOp::Sub, one, Origin::Number) => one,
+            // Shifted up, the first part of an address makes room for the next.
+            | (BinOp::Sub | BinOp::Shl, one, Origin::Number) => one,
             (BinOp::Add, Origin::Address, Origin::Unknown)
             | (BinOp::Add, Origin::Unknown, Origin::Address)
             | (BinOp::Sub, Origin::Address, Origin::Unknown) => Origin::Address,
-            (BinOp::And, one, Origin::Number) if keeps => one,
+            (BinOp::Add | BinOp::Or | BinOp::Sub, Origin::Unknown, Origin::Unknown) => {
+                Origin::Unknown
+            }
+            (BinOp::And, one, Origin::Number | Origin::Unknown) if keeps => one,
             _ => Origin::Number,
-        }
+        };
+        (result, origin)
+    }
+
+    /// The origin of a value that comes from here on one way and from `other` on another.
+    #[must_use]
+    pub fn either(self, other: Origin) -> Origin {
+        if self == other { self } else { Origin::Unknown }
     }
 }
 

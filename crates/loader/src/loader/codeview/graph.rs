@@ -1,131 +1,107 @@
-use super::SOURCE;
-use super::types::Types;
-use vlk_types::types::calls::{CallMember, CallType, TypeGraph, TypeSource};
+use super::records::leaf;
+use super::types::{Tag, Types, source};
+use vlk_types::types::abi::LayoutKind;
+use vlk_types::types::calls::{CallType, TypeGraph};
 use vlk_types::types::{AbiIssue, CType};
-
-fn source(index: u32) -> TypeSource {
-    TypeSource {
-        unit: SOURCE,
-        die: index as usize,
-    }
-}
 
 pub fn read(types: &Types) -> TypeGraph {
     let mut graph = TypeGraph::default();
-    let (definitions, _) = types.definitions();
-    let mut by_name = rustc_hash::FxHashMap::default();
-    for definition in &definitions {
-        by_name
-            .entry(definition.name.as_str())
-            .or_insert(definition);
-    }
-    let mut budget = types
-        .records
-        .values()
-        .map(|(_, bytes)| bytes.len() / 4)
-        .sum::<usize>()
-        .saturating_add(4096);
+    let mut budget = types.budget();
     let type_indices = (0..0x1000).chain(types.records.keys().copied());
     for index in type_indices {
-        let Some(spelling) = types.spelling(index, 16) else {
-            continue;
-        };
+        let spelling = types.spelling(index, 16);
         let layout = types
             .layout_with_budget(index, 16, &mut budget)
             .ok_or(AbiIssue::UnknownLayout);
-        let mut references = Vec::new();
-        let mut members = Vec::new();
-        let mut dimensions = Vec::new();
-        let modifier = types.record(index).is_some_and(|(kind, _)| kind == 0x1001);
-        let pointer = spelling.is_pointer() && !modifier;
-        let aggregate =
-            !modifier && matches!(&spelling, CType::Named(text) if text.starts_with("struct "));
-        let mut tag = gimli::DW_TAG_base_type.0;
-        let mut encoding = match &spelling {
-            CType::Int { signed: true, .. } => Some(u16::from(gimli::DW_ATE_signed.0)),
-            CType::Int { signed: false, .. } => Some(u16::from(gimli::DW_ATE_unsigned.0)),
-            CType::Named(text) if matches!(text.as_str(), "float" | "double") => {
-                Some(u16::from(gimli::DW_ATE_float.0))
-            }
-            _ => None,
+        if spelling.is_none() && layout.is_err() {
+            continue;
+        }
+        let mut described = CallType {
+            tag: gimli::DW_TAG_base_type.0,
+            name: spelling.as_ref().map(ToString::to_string),
+            size: layout.as_ref().ok().map(|layout| layout.size),
+            encoding: None,
+            complete: layout.is_ok(),
+            layout,
+            dimensions: Vec::new(),
+            enumerators: Vec::new(),
+            references: Vec::new(),
+            members: Vec::new(),
+            pointer: false,
+            aggregate: false,
+            spelling,
         };
-        let mut generated = Vec::new();
-        if pointer {
-            tag = gimli::DW_TAG_pointer_type.0;
-            let target = if index < 0x1000 {
-                Some(index & 0xff)
-            } else {
-                types.record(index).and_then(|(_, mut data)| data.u32())
-            };
-            if let Some(target) = target {
-                references.push(source(target));
+        let inner = types.record(index).and_then(|(_, mut data)| data.u32());
+        let tagged = types.tagged(index);
+        match (types.record(index).map(|(kind, _)| kind), tagged) {
+            (Some(leaf::MODIFIER), _) => {
+                described.tag = gimli::DW_TAG_const_type.0;
+                described.references.extend(inner.map(source));
             }
-        } else if aggregate {
-            tag = gimli::DW_TAG_structure_type.0;
-            if let Some(complete) = types.complete(index)
-                && let Some((_, fields, _, _)) = types.structure(complete)
-                && let Some(fields) = types.fields(fields)
-            {
-                for (text, ty, offset) in fields {
-                    references.push(source(ty));
-                    members.push((Some(text.clone()), source(ty)));
-                    if let Some(layout) = types.layout(ty, 16) {
-                        generated.push(CallMember::Field {
-                            name: text,
-                            ty: source(ty),
-                            offset,
-                            bytes: layout.size,
-                        });
-                    }
+            (Some(leaf::ARRAY), _) => {
+                described.tag = gimli::DW_TAG_array_type.0;
+                described.references.extend(inner.map(source));
+                if let Ok(layout) = &described.layout
+                    && let LayoutKind::Array { count, .. } = layout.kind
+                {
+                    described.dimensions.push(count);
                 }
             }
-            if let CType::Named(name) = &spelling
-                && let Some(&definition) = by_name.get(name.as_str())
-            {
-                graph.definitions.insert(source(index), definition.clone());
-                graph.generated_members.insert(source(index), generated);
+            (_, Some(tagged)) if tagged.tag == Tag::Enumeration => {
+                described.tag = gimli::DW_TAG_enumeration_type.0;
+                let complete = types.complete(index).and_then(|index| types.tagged(index));
+                let underlying = complete.and_then(|complete| complete.underlying);
+                described.references.extend(underlying.map(source));
+                match types.enumerators(index) {
+                    Some(found) => described.enumerators = found,
+                    None => described.complete = false,
+                }
             }
-        } else if let Some((kind, mut record_reader)) = types.record(index) {
-            match kind {
-                0x1001 => {
-                    tag = gimli::DW_TAG_const_type.0;
-                    encoding = None;
-                    if let Some(inner) = record_reader.u32() {
-                        references.push(source(inner));
-                    }
+            (_, Some(tagged)) => {
+                described.aggregate = true;
+                described.tag = match tagged.tag {
+                    Tag::Union => gimli::DW_TAG_union_type.0,
+                    _ => gimli::DW_TAG_structure_type.0,
+                };
+                let complete = types.complete(index);
+                let fields = complete
+                    .and_then(|complete| types.tagged(complete))
+                    .and_then(|complete| types.fields(&complete));
+                for field in fields.unwrap_or_default() {
+                    described.references.push(source(field.ty));
+                    described.members.push((field.name, source(field.ty)));
                 }
-                0x1503 => {
-                    tag = gimli::DW_TAG_array_type.0;
-                    if let Some(inner) = record_reader.u32() {
-                        references.push(source(inner));
-                    }
-                    if let Ok(layout) = &layout
-                        && let vlk_types::types::abi::LayoutKind::Array { count, .. } = layout.kind
-                    {
-                        dimensions.push(count);
-                    }
+                if let Some((definition, members)) =
+                    complete.and_then(|complete| types.definitions().get(&complete))
+                {
+                    graph.definitions.insert(source(index), definition.clone());
+                    graph
+                        .generated_members
+                        .insert(source(index), members.clone());
                 }
-                _ => {}
+            }
+            _ if matches!(&described.layout, Ok(layout) if layout.kind == LayoutKind::Pointer) => {
+                described.tag = gimli::DW_TAG_pointer_type.0;
+                described.pointer = true;
+                let target = inner.unwrap_or(index & 0xff);
+                described.references.push(source(target));
+            }
+            _ => {
+                described.encoding = match &described.spelling {
+                    Some(CType::Int { signed: true, .. }) => {
+                        Some(u16::from(gimli::DW_ATE_signed.0))
+                    }
+                    Some(CType::Int { signed: false, .. }) => {
+                        Some(u16::from(gimli::DW_ATE_unsigned.0))
+                    }
+                    Some(CType::Named(text)) if matches!(text.as_str(), "float" | "double") => {
+                        Some(u16::from(gimli::DW_ATE_float.0))
+                    }
+                    _ => None,
+                };
             }
         }
-        graph.types.insert(
-            source(index),
-            CallType {
-                tag,
-                name: Some(spelling.to_string()),
-                spelling: Some(spelling),
-                size: layout.as_ref().ok().map(|layout| layout.size),
-                encoding,
-                complete: layout.is_ok(),
-                layout,
-                dimensions,
-                enumerators: Vec::new(),
-                references,
-                members,
-                pointer,
-                aggregate,
-            },
-        );
+        graph.types.insert(source(index), described);
     }
     graph
 }

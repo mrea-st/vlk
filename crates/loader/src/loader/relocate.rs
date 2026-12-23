@@ -581,18 +581,15 @@ pub(super) fn apply(
                         break 'applied false;
                     };
                     let value = target.wrapping_add_signed(relocation.addend());
-                    // The relocation of a pc-relative low part names the instruction
-                    // with the high part.
-                    put(high_parts.get(&value).copied().unwrap_or(value));
-                    break 'applied patch_riscv(
-                        bytes.to_mut(),
-                        place,
-                        pc,
-                        value,
-                        r_type,
-                        &high_parts,
-                    )
-                    .is_some();
+                    let applied =
+                        patch_riscv(bytes.to_mut(), place, pc, value, r_type, &high_parts)
+                            .is_some();
+                    if applied {
+                        // The relocation of a pc-relative low part names the
+                        // instruction with the high part.
+                        put(high_parts.get(&value).copied().unwrap_or(value));
+                    }
+                    break 'applied applied;
                 }
                 if file.architecture() == object::Architecture::Arm
                     && arm_words
@@ -622,8 +619,20 @@ pub(super) fn apply(
                     (file.architecture(), relocation.flags())
                 {
                     let value = target.wrapping_add_signed(relocation.addend());
-                    break 'applied patch_powerpc(bytes.to_mut(), place, pc, value, r_type)
-                        .is_some();
+                    let applied = patch_powerpc(bytes.to_mut(), place, pc, value, r_type).is_some();
+                    if applied
+                        && matches!(
+                            r_type,
+                            object::elf::R_PPC_ADDR16
+                                | object::elf::R_PPC_ADDR16_LO
+                                | object::elf::R_PPC_ADDR16_HI
+                                | object::elf::R_PPC_ADDR16_HA
+                                | object::elf::R_PPC_ADDR32
+                        )
+                    {
+                        put(value);
+                    }
+                    break 'applied applied;
                 }
                 if let (object::Architecture::PowerPc64, RelocationFlags::Elf { r_type }) =
                     (file.architecture(), relocation.flags())
@@ -634,14 +643,22 @@ pub(super) fn apply(
                         pc,
                         big: !file.is_little_endian(),
                     };
-                    break 'applied patch_powerpc64(
-                        bytes.to_mut(),
-                        fields,
-                        value,
-                        toc.unwrap_or(0),
-                        r_type,
-                    )
-                    .is_some();
+                    let applied =
+                        patch_powerpc64(bytes.to_mut(), fields, value, toc.unwrap_or(0), r_type)
+                            .is_some();
+                    if applied
+                        && matches!(
+                            r_type,
+                            object::elf::R_PPC64_ADDR16_LO
+                                | object::elf::R_PPC64_ADDR16_LO_DS
+                                | object::elf::R_PPC64_ADDR16_HI
+                                | object::elf::R_PPC64_ADDR16_HA
+                                | object::elf::R_PPC64_ADDR64
+                        )
+                    {
+                        put(value);
+                    }
+                    break 'applied applied;
                 }
                 // The patch reads and writes its field least significant byte
                 // first: a big-endian file's field is turned round for it.
@@ -833,6 +850,7 @@ pub(super) fn apply_mips(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
     externals: &Externals,
+    addresses: &mut BTreeMap<u64, u64>,
     unresolved: &mut BTreeMap<u64, String>,
     bytes: &mut Cow<'_, [u8]>,
 ) -> Option<MipsTable> {
@@ -841,7 +859,7 @@ pub(super) fn apply_mips(
         R_MIPS_LO16, R_MIPS_PC16,
     };
     if file.architecture() == object::Architecture::Mips64 && !bases.is_empty() {
-        return mips64::apply(file, bases, externals, unresolved, bytes);
+        return mips64::apply(file, bases, externals, addresses, unresolved, bytes);
     }
     if file.architecture() != object::Architecture::Mips || bases.is_empty() {
         return None;
@@ -866,6 +884,7 @@ pub(super) fn apply_mips(
         let Some((file_offset, _)) = section.file_range() else {
             continue;
         };
+        let code = section.kind() == SectionKind::Text;
         // The high halves that wait for the low half's addend: where each
         // is, its address, whether it is an entry of the table, and what
         // it refers to.
@@ -927,6 +946,9 @@ pub(super) fn apply_mips(
                         };
                         write(bytes.to_mut(), place, with_low(high, field));
                         unresolved.remove(&high_pc);
+                        if code && !displaced && !entry {
+                            addresses.insert(high_pc, value);
+                        }
                     }
                     let value = if displaced {
                         global_pointer
@@ -937,6 +959,9 @@ pub(super) fn apply_mips(
                         placed.unwrap_or(0).wrapping_add_signed(low)
                     };
                     write(bytes.to_mut(), place, with_low(word, value as u32));
+                    if code && !displaced {
+                        addresses.insert(pc, value);
+                    }
                 }
                 // The entry of a symbol other modules may define holds
                 // its address, or stands for an import.
@@ -1108,14 +1133,16 @@ fn dynamic_kind(architecture: object::Architecture, r_type: u32) -> Option<Point
 /// relative relocation's addend, and the address of a symbol the image
 /// defines itself. Pointers to symbols of other modules stay as they are, and
 /// so do the compact relative relocations, whose places hold their addresses.
-pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
+/// Returns the places whose value is not known: those of other modules, of
+/// thread-local storage, and what a resolver function chooses. The last kind is
+/// also in files that are linked statically and have no dynamic symbols.
+pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) -> BTreeSet<u64> {
+    let mut unknown = BTreeSet::new();
     let Some(relocations) = file.dynamic_relocations() else {
-        return;
+        return unknown;
     };
     // Dynamic relocations number the dynamic symbols, not the full table's.
-    let Some(symbols) = file.dynamic_symbol_table() else {
-        return;
-    };
+    let symbols = file.dynamic_symbol_table();
     let mut segments: Vec<(u64, u64, u64)> = file
         .segments()
         .map(|segment| {
@@ -1132,19 +1159,13 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
     };
     let size = if file.is_64() { 8 } else { 4 };
     let big = !file.is_little_endian();
-    for (address, relocation) in relocations {
+    let mut fill = |address: u64, relocation: &object::Relocation| {
         let RelocationFlags::Elf { r_type } = relocation.flags() else {
-            continue;
+            return None;
         };
-        let Some(kind) = dynamic_kind(file.architecture(), r_type.0) else {
-            continue;
-        };
-        let Some(place) = place(address) else {
-            continue;
-        };
-        let Some(held) = read_field(bytes, place, size, big) else {
-            continue;
-        };
+        let kind = dynamic_kind(file.architecture(), r_type.0)?;
+        let place = place(address)?;
+        let held = read_field(bytes, place, size, big)?;
         let addend = if !relocation.has_implicit_addend() {
             relocation.addend() as u64
         } else if kind == Pointer::Slot {
@@ -1154,18 +1175,28 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
         };
         let value = match relocation.target() {
             _ if kind == Pointer::Relative => addend,
-            RelocationTarget::Symbol(index) => match symbols.symbol_by_index(index) {
-                Ok(symbol) if !symbol.is_undefined() && symbol.address() != 0 => {
-                    symbol.address().wrapping_add(addend)
+            RelocationTarget::Symbol(index) => {
+                let symbol = symbols.as_ref()?.symbol_by_index(index).ok()?;
+                if symbol.is_undefined() || symbol.address() == 0 {
+                    return None;
                 }
-                _ => continue,
-            },
-            _ => continue,
+                symbol.address().wrapping_add(addend)
+            }
+            // Without a symbol, its value is zero.
+            RelocationTarget::Absolute => addend,
+            _ => return None,
         };
         if value != held {
-            write_field(bytes.to_mut(), place, size, big, value);
+            write_field(bytes.to_mut(), place, size, big, value)?;
+        }
+        Some(())
+    };
+    for (address, relocation) in relocations {
+        if fill(address, &relocation).is_none() {
+            unknown.insert(address);
         }
     }
+    unknown
 }
 
 /// Puts `symbol` and its addend into the field at `place`, and returns their sum;

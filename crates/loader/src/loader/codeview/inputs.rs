@@ -95,6 +95,13 @@ pub(super) fn pdb(
     for symbols in msf.modules() {
         symbols::read(&mut data, &symbols, sections, true);
     }
+    // The stream of the global and public symbols has no header.
+    if let Some(&[low, high]) = dbi.get(20..22)
+        && let Some(symbols) = msf.stream(u16::from_le_bytes([low, high]).into())
+    {
+        symbols::read(&mut data, &symbols, sections, true);
+    }
+    data.symbols.sort_by_key(|symbol| symbol.ty.is_none());
     data
 }
 

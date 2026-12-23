@@ -927,7 +927,9 @@ fn check(
             .map(|address| after.1.get(&address).copied().unwrap_or(0))
             .collect();
         if !same(target, place, bytes, &taken) {
-            return Err(format!("argument {index} of {:?}", places.arguments));
+            return Err(format!(
+                "argument {index} is {taken:02x?} and not {bytes:02x?} as {place:?}"
+            ));
         }
     }
     if let (Some(place), Some(bytes)) = (&places.result, &given)

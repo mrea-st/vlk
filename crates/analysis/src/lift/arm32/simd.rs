@@ -18,15 +18,16 @@ use std::fmt;
 use rustc_hash::FxHashSet;
 
 use super::Lifter;
-use super::float::address;
-use crate::lift::Write;
+use super::instruction::Name;
 use crate::lift::lanes::{
-    absolute_difference, complement, lane_shift, lanewise, narrowed, replicate, replicated,
-    reverse_lanes, rounding_shift, window,
+    Halving, absolute, absolute_difference, complement, doubling_multiply_high, every_other,
+    halved, held_narrow, high_half, inserted, interleaved, lane_shift, lanewise, leading_signs,
+    looked_up, narrowed, negated, neighbours_added, replicate, replicated, reverse_lanes, selected,
+    shifted_right, transposed, widened, window,
 };
 use vlk_arch::arch::arm32::{D0, QC};
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, RegRef, Rounding, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, Rounding, Stmt};
 use vlk_types::types::Precision;
 
 pub(super) use decode::decode;
@@ -39,7 +40,7 @@ const DEFAULT_NAN: u64 = 0x7fc0_0000;
 const SIGN: u64 = 0x8000_0000;
 
 /// A lane of a D register.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) struct Scalar {
     register: u8,
     index: u8,
@@ -47,13 +48,13 @@ pub(in crate::lift) struct Scalar {
 
 /// The second source of a lane operation: a register, or one lane copied
 /// into every lane.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Source {
     Register(u8),
     Scalar(Scalar),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Op {
     Lane(LaneOp),
     /// The product added to the destination's lane, or taken from it.
@@ -103,7 +104,7 @@ pub(in crate::lift) enum Op {
     Float(Float),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Float {
     Add,
     Subtract,
@@ -131,7 +132,7 @@ pub(in crate::lift) enum Float {
     ReciprocalSquareRootStep,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Compare {
     Greater,
     GreaterEqual,
@@ -140,7 +141,7 @@ pub(in crate::lift) enum Compare {
     Less,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Unary {
     /// The lanes in each `region` bits in reverse order.
     Reverse {
@@ -185,7 +186,7 @@ pub(in crate::lift) enum Unary {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Shift {
     Left,
     Right {
@@ -203,7 +204,7 @@ pub(in crate::lift) enum Shift {
 
 /// Signed or unsigned lanes, as `signed` says, held at the limits of
 /// unsigned lanes when `unsigned` is set and of signed ones otherwise.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) struct Saturation {
     signed: bool,
     unsigned: bool,
@@ -211,7 +212,7 @@ pub(in crate::lift) struct Saturation {
 
 /// Lanes extended to twice their width, the first source's already wide
 /// when `wide` is set.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Long {
     Add,
     Subtract,
@@ -230,7 +231,7 @@ pub(in crate::lift) enum Long {
 }
 
 /// Lanes cut to half their width.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Narrow {
     Truncate,
     /// Lanes shifted right by `amount`, rounded to nearest when `round` is
@@ -252,7 +253,7 @@ pub(in crate::lift) enum Narrow {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Permute {
     Swap,
     /// Neighbouring lanes of the two exchanged: the even ones of the
@@ -266,7 +267,7 @@ pub(in crate::lift) enum Permute {
     Zip,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Immediate {
     Move,
     Not,
@@ -274,7 +275,7 @@ pub(in crate::lift) enum Immediate {
     Clear,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Access {
     /// Every lane of the registers, the structures one after another.
     Multiple,
@@ -284,7 +285,7 @@ pub(in crate::lift) enum Access {
     AllLanes,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Writeback {
     None,
     /// The base advanced by the bytes transferred.
@@ -296,7 +297,7 @@ pub(in crate::lift) enum Writeback {
 /// Structures of `structures` elements, each element going to its own
 /// register: `registers` consecutive ones per element, the elements'
 /// registers `spacing` apart.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) struct Structures {
     access: Access,
     load: bool,
@@ -306,12 +307,15 @@ pub(in crate::lift) struct Structures {
     bits: u8,
     first: u8,
     base: u8,
+    /// The alignment in bits the address must have, zero for none beyond
+    /// what the elements ask for.
+    align: u16,
     writeback: Writeback,
 }
 
 /// An Advanced SIMD instruction. Registers are D register numbers; `count`
 /// is two for a Q register.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Instruction {
     /// Each byte of `m` choosing a byte of the `length` registers from `n`
     /// taken as one table; an index past the table gives zero, or with
@@ -384,6 +388,8 @@ pub(in crate::lift) enum Instruction {
     Immediate {
         kind: Immediate,
         value: u64,
+        /// The type of the elements that the encoding names.
+        element: (char, u8),
         d: u8,
         count: u8,
     },
@@ -437,6 +443,31 @@ pub(in crate::lift) enum Instruction {
     Structures(Structures),
 }
 
+/// What an operation gives, and where it saturates a value that is not zero when a
+/// lane did.
+struct Outcome {
+    value: Expr,
+    saturated: Option<Expr>,
+}
+
+impl From<Expr> for Outcome {
+    fn from(value: Expr) -> Self {
+        Self {
+            value,
+            saturated: None,
+        }
+    }
+}
+
+impl From<(Expr, Expr)> for Outcome {
+    fn from((value, saturated): (Expr, Expr)) -> Self {
+        Self {
+            value,
+            saturated: Some(saturated),
+        }
+    }
+}
+
 fn half(number: u8) -> Expr {
     Expr::reg(D0 + u16::from(number), 64)
 }
@@ -479,25 +510,11 @@ fn write(lifter: &mut Lifter<'_>, writes: Vec<(u8, Expr)>) {
         }
         let temporary = HELD + held;
         held += 1;
-        lifter.out.preserve(Write::Register(temporary, None));
-        lifter.out.stmts.push(Stmt::assign(
-            RegRef {
-                index: temporary,
-                width: 64,
-            },
-            value,
-        ));
+        lifter.out.assign(temporary, value);
         values.push(Expr::reg(temporary, 64));
     }
     for (slot, value) in slots.into_iter().zip(values) {
-        lifter.out.preserve(Write::Register(slot, Some(&value)));
-        lifter.out.stmts.push(Stmt::assign(
-            RegRef {
-                index: slot,
-                width: 64,
-            },
-            value,
-        ));
+        lifter.out.assign(slot, value);
     }
 }
 
@@ -780,15 +797,41 @@ fn float_lanes(op: Float, a: Expr, b: Expr, accumulator: Expr) -> Expr {
 
 /// One half of `op` on halves `a` and `b` of the sources and `accumulator`
 /// of the destination.
-pub(super) fn lanes(op: Op, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> Expr {
-    let shift = |signed: bool| {
-        if signed {
-            LaneOp::ShiftRightSigned
-        } else {
-            LaneOp::ShiftRight
-        }
-    };
+fn lanes(op: Op, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> Outcome {
     match op {
+        Op::Lane(
+            lane @ (LaneOp::AddSaturatingSigned
+            | LaneOp::AddSaturatingUnsigned
+            | LaneOp::SubSaturatingSigned
+            | LaneOp::SubSaturatingUnsigned),
+        ) => {
+            // Where it saturates, the sum is never the one that wraps.
+            let wrapping = match lane {
+                LaneOp::AddSaturatingSigned | LaneOp::AddSaturatingUnsigned => LaneOp::Add,
+                _ => LaneOp::Sub,
+            };
+            let value = lanewise(lane, bits, a.clone(), b.clone());
+            let wrapped = lanewise(wrapping, bits, a, b);
+            return (value.clone(), Expr::bin(BinOp::Xor, value, wrapped)).into();
+        }
+        Op::ShiftVariable {
+            signed,
+            round,
+            saturate: true,
+        } => {
+            let shifted = shift_lanes(bits, b.clone(), a.clone(), signed);
+            let result = if round {
+                rounded(bits, b.clone(), a.clone(), signed, shifted.clone())
+            } else {
+                shifted.clone()
+            };
+            let overflow = shift_overflow(bits, b.clone(), a, signed, shifted);
+            let limit = limit(bits, b, (signed, !signed));
+            return (selected(overflow.clone(), limit, result), overflow).into();
+        }
+        Op::DoublingMultiplyHigh { round } => {
+            return doubling_multiply_high(bits, a, b, round).into();
+        }
         Op::Lane(op) => lanewise(op, bits, a, b),
         Op::MultiplyAdd => lanewise(
             LaneOp::Add,
@@ -807,23 +850,9 @@ pub(super) fn lanes(op: Op, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> Ex
         Op::Or => Expr::bin(BinOp::Or, a, b),
         Op::OrNot => Expr::bin(BinOp::Or, a, complement(b)),
         Op::Xor => Expr::bin(BinOp::Xor, a, b),
-        Op::Select => Expr::bin(
-            BinOp::Or,
-            Expr::bin(BinOp::And, a, accumulator.clone()),
-            Expr::bin(BinOp::And, b, complement(accumulator)),
-        ),
-        Op::Insert { where_set } => {
-            let (from_source, from_destination) = if where_set {
-                (b.clone(), complement(b))
-            } else {
-                (complement(b.clone()), b)
-            };
-            Expr::bin(
-                BinOp::Or,
-                Expr::bin(BinOp::And, a, from_source),
-                Expr::bin(BinOp::And, accumulator, from_destination),
-            )
-        }
+        Op::Select => selected(accumulator, a, b),
+        Op::Insert { where_set: true } => selected(b, a, accumulator),
+        Op::Insert { where_set: false } => selected(b, accumulator, a),
         Op::Test => complement(lanewise(
             LaneOp::Equal,
             bits,
@@ -838,51 +867,34 @@ pub(super) fn lanes(op: Op, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> Ex
                 difference
             }
         }
-        // a + b = 2 (a & b) + (a ^ b) = 2 (a | b) - (a ^ b), and
-        // a - b = (a ^ b) - 2 (~a & b), so halving needs no wider lane.
         Op::Halving {
             subtract,
             round,
             signed,
         } => {
-            let half = lane_shift(
-                shift(signed),
-                bits,
-                Expr::bin(BinOp::Xor, a.clone(), b.clone()),
-                1,
-            );
-            match (subtract, round) {
-                (false, false) => lanewise(LaneOp::Add, bits, Expr::bin(BinOp::And, a, b), half),
-                (false, true) => lanewise(LaneOp::Sub, bits, Expr::bin(BinOp::Or, a, b), half),
-                (true, _) => lanewise(
-                    LaneOp::Sub,
-                    bits,
-                    half,
-                    Expr::bin(BinOp::And, complement(a), b),
-                ),
-            }
+            let of = match (subtract, round) {
+                (true, _) => Halving::Difference,
+                (false, true) => Halving::RoundedSum,
+                (false, false) => Halving::Sum,
+            };
+            halved(of, bits, signed, a, b)
         }
         Op::ShiftVariable {
             signed,
             round,
-            saturate,
+            saturate: false,
         } => {
             let shifted = shift_lanes(bits, b.clone(), a.clone(), signed);
-            let result = if round {
-                rounded(bits, b.clone(), a.clone(), signed, shifted.clone())
+            if round {
+                rounded(bits, b, a, signed, shifted)
             } else {
-                shifted.clone()
-            };
-            if saturate {
-                saturated(bits, b, a, signed, shifted, result)
-            } else {
-                result
+                shifted
             }
         }
         Op::PolynomialMultiply => polynomial_product(bits, a, b),
-        Op::DoublingMultiplyHigh { round } => doubling_multiply_high(bits, a, b, round),
         Op::Float(op) => float_lanes(op, a, b, accumulator),
     }
+    .into()
 }
 
 fn unary(op: Unary, bits: u8, value: Expr, accumulator: Expr) -> Expr {
@@ -899,64 +911,22 @@ fn unary(op: Unary, bits: u8, value: Expr, accumulator: Expr) -> Expr {
         Unary::Reverse { region } => reverse_lanes(value, bits, region),
         Unary::PairwiseAdd { signed, accumulate } => {
             let wide = 2 * bits;
-            let (even, odd) = if signed {
-                (
-                    lane_shift(
-                        LaneOp::ShiftRightSigned,
-                        wide,
-                        lane_shift(LaneOp::ShiftLeft, wide, value.clone(), u64::from(bits)),
-                        u64::from(bits),
-                    ),
-                    lane_shift(LaneOp::ShiftRightSigned, wide, value, u64::from(bits)),
-                )
-            } else {
-                (
-                    and(value.clone(), replicated(mask(u32::from(bits)), wide)),
-                    lane_shift(LaneOp::ShiftRight, wide, value, u64::from(bits)),
-                )
-            };
-            let pairs = lanewise(LaneOp::Add, wide, even, odd);
+            let pairs = neighbours_added(wide, value, signed);
             if accumulate {
                 lanewise(LaneOp::Add, wide, accumulator, pairs)
             } else {
                 pairs
             }
         }
-        // The bits below the sign that match it are the leading zeros of
-        // the lane exclusive-ored with itself shifted right, less one.
-        Unary::CountLeadingSigns => lanewise(
-            LaneOp::Sub,
-            bits,
-            lanewise(
-                LaneOp::CountLeadingZeros,
-                bits,
-                Expr::bin(
-                    BinOp::Xor,
-                    value.clone(),
-                    lane_shift(LaneOp::ShiftRightSigned, bits, value, 1),
-                ),
-                zero(),
-            ),
-            Expr::number(replicated(1, bits)),
-        ),
+        Unary::CountLeadingSigns => leading_signs(bits, value),
         Unary::CountLeadingZeros => lanewise(LaneOp::CountLeadingZeros, bits, value, zero()),
         Unary::PopCount => lanewise(LaneOp::PopCount, bits, value, zero()),
         Unary::Not => complement(value),
-        Unary::SaturatingAbsolute => lanewise(
-            LaneOp::MaxSigned,
-            bits,
-            value.clone(),
-            lanewise(LaneOp::SubSaturatingSigned, bits, zero(), value),
-        ),
-        Unary::SaturatingNegate => lanewise(LaneOp::SubSaturatingSigned, bits, zero(), value),
+        Unary::SaturatingAbsolute => absolute(LaneOp::SubSaturatingSigned, bits, value),
+        Unary::SaturatingNegate => negated(LaneOp::SubSaturatingSigned, bits, value),
         Unary::Compare(compare_with) => compare(compare_with, value),
-        Unary::Absolute => lanewise(
-            LaneOp::MaxSigned,
-            bits,
-            value.clone(),
-            lanewise(LaneOp::Sub, bits, zero(), value),
-        ),
-        Unary::Negate => lanewise(LaneOp::Sub, bits, zero(), value),
+        Unary::Absolute => absolute(LaneOp::Sub, bits, value),
+        Unary::Negate => negated(LaneOp::Sub, bits, value),
         Unary::FloatCompare(compare_with) => singles(&[value], |mut lane| {
             let value = flushed(lane.remove(0));
             let test = |op: fn(Precision) -> Operation, a, b| {
@@ -1018,71 +988,48 @@ fn unary(op: Unary, bits: u8, value: Expr, accumulator: Expr) -> Expr {
     }
 }
 
-fn shifted(op: Shift, bits: u8, amount: u8, value: Expr, accumulator: Expr) -> Expr {
-    let amount64 = u64::from(amount);
+fn shifted(op: Shift, bits: u8, amount: u8, value: Expr, accumulator: Expr) -> Outcome {
+    let count = u64::from(amount);
     match op {
-        Shift::Left => lane_shift(LaneOp::ShiftLeft, bits, value, amount64),
+        Shift::Left => lane_shift(LaneOp::ShiftLeft, bits, value, count),
         Shift::Right {
             signed,
             round,
             accumulate,
         } => {
-            let shifted = if round {
-                rounding_shift(bits, value, amount64, signed)
-            } else {
-                lane_shift(
-                    if signed {
-                        LaneOp::ShiftRightSigned
-                    } else {
-                        LaneOp::ShiftRight
-                    },
-                    bits,
-                    value,
-                    amount64,
-                )
-            };
+            let shifted = shifted_right(bits, value, count, (signed, round));
             if accumulate {
                 lanewise(LaneOp::Add, bits, accumulator, shifted)
             } else {
                 shifted
             }
         }
-        Shift::InsertLeft => Expr::bin(
-            BinOp::Or,
-            lane_shift(LaneOp::ShiftLeft, bits, value, amount64),
-            and(accumulator, replicated(mask(u32::from(amount)), bits)),
-        ),
+        Shift::InsertLeft => inserted(LaneOp::ShiftLeft, bits, value, count, accumulator),
+        Shift::InsertRight => inserted(LaneOp::ShiftRight, bits, value, count, accumulator),
         Shift::SaturatingLeft(lanes) => {
-            let shifted = lane_shift(LaneOp::ShiftLeft, bits, value.clone(), amount64);
+            let shifted = lane_shift(LaneOp::ShiftLeft, bits, value.clone(), count);
             let Some(within) = left_within(bits, amount, value.clone(), lanes) else {
-                return shifted;
+                return shifted.into();
             };
-            let limit = match (lanes.signed, lanes.unsigned) {
-                (true, false) => Expr::bin(
-                    BinOp::Xor,
-                    Expr::number(replicated(mask(u32::from(bits) - 1), bits)),
-                    signs(bits, value),
-                ),
-                (true, true) => complement(signs(bits, value)),
-                (false, _) => Expr::number(u64::MAX),
-            };
-            Expr::bin(
-                BinOp::Or,
-                Expr::bin(BinOp::And, shifted, within.clone()),
-                Expr::bin(BinOp::And, limit, complement(within)),
-            )
+            let limit = limit(bits, value, (lanes.signed, lanes.unsigned));
+            let value = selected(within.clone(), shifted, limit);
+            return (value, complement(within)).into();
         }
-        Shift::InsertRight => Expr::bin(
-            BinOp::Or,
-            lane_shift(LaneOp::ShiftRight, bits, value, amount64),
-            and(
-                accumulator,
-                replicated(
-                    (mask(u32::from(bits)) << (u64::from(bits) - amount64)) & mask(u32::from(bits)),
-                    bits,
-                ),
-            ),
+    }
+    .into()
+}
+
+/// What a lane that overflows to the left is held at: the limit on the side of its
+/// value's sign, where the value is signed, of the signed or `unsigned` result.
+fn limit(bits: u8, value: Expr, (signed, unsigned): (bool, bool)) -> Expr {
+    match (signed, unsigned) {
+        (true, false) => Expr::bin(
+            BinOp::Xor,
+            Expr::number(replicated(mask(u32::from(bits) - 1), bits)),
+            signs(bits, value),
         ),
+        (true, true) => complement(signs(bits, value)),
+        (false, _) => Expr::number(u64::MAX),
     }
 }
 
@@ -1109,8 +1056,7 @@ fn left_within(bits: u8, amount: u8, value: Expr, lanes: Saturation) -> Option<E
     ))
 }
 
-/// A D register's lanes of `bits` extended to twice the width, as the two
-/// halves of a Q register.
+/// All ones in the lanes that are negative.
 fn signs(bits: u8, value: Expr) -> Expr {
     lane_shift(LaneOp::ShiftRightSigned, bits, value, u64::from(bits) - 1)
 }
@@ -1123,27 +1069,14 @@ fn negative_counts(bits: u8, count: Expr) -> Expr {
     )
 }
 
-/// Each lane shifted by the signed low byte of the count's lane; a signed
-/// right shift is the logical one of the complement, complemented.
+/// Each lane shifted by the signed low byte of the count's lane.
 fn shift_lanes(bits: u8, value: Expr, count: Expr, signed: bool) -> Expr {
-    if !signed {
-        return lanewise(LaneOp::ShiftVariableUnsigned, bits, value, count);
-    }
-    let flip = Expr::bin(
-        BinOp::And,
-        signs(bits, value.clone()),
-        negative_counts(bits, count.clone()),
-    );
-    Expr::bin(
-        BinOp::Xor,
-        lanewise(
-            LaneOp::ShiftVariableUnsigned,
-            bits,
-            Expr::bin(BinOp::Xor, value, flip.clone()),
-            count,
-        ),
-        flip,
-    )
+    let op = if signed {
+        LaneOp::ShiftVariableSigned
+    } else {
+        LaneOp::ShiftVariableUnsigned
+    };
+    lanewise(op, bits, value, count)
 }
 
 /// The shifted lanes plus the last bit a right shift drops, as VRSHL and
@@ -1168,34 +1101,6 @@ fn rounded(bits: u8, value: Expr, count: Expr, signed: bool, shifted: Expr) -> E
     )
 }
 
-/// `result` where the left shift `shifted` of the lane keeps its value, as
-/// shifting it back shows, and the lane's limit of the value's sign where it
-/// does not, as VQSHL and VQRSHL saturate.
-fn saturated(
-    bits: u8,
-    value: Expr,
-    count: Expr,
-    signed: bool,
-    shifted: Expr,
-    result: Expr,
-) -> Expr {
-    let overflow = shift_overflow(bits, value.clone(), count, signed, shifted);
-    let limit = if signed {
-        Expr::bin(
-            BinOp::Xor,
-            Expr::number(replicated(mask(u32::from(bits) - 1), bits)),
-            signs(bits, value),
-        )
-    } else {
-        Expr::number(u64::MAX)
-    };
-    Expr::bin(
-        BinOp::Or,
-        Expr::bin(BinOp::And, result, complement(overflow.clone())),
-        Expr::bin(BinOp::And, limit, overflow),
-    )
-}
-
 /// All ones in the lanes where the left shift `shifted` loses bits.
 fn shift_overflow(bits: u8, value: Expr, count: Expr, signed: bool, shifted: Expr) -> Expr {
     let back = shift_lanes(
@@ -1209,85 +1114,6 @@ fn shift_overflow(bits: u8, value: Expr, count: Expr, signed: bool, shifted: Exp
         complement(lanewise(LaneOp::Equal, bits, back, value)),
         complement(negative_counts(bits, count)),
     )
-}
-
-/// All ones in the lanes where both sources hold the most negative value.
-fn both_minimum(bits: u8, a: Expr, b: Expr) -> Expr {
-    let minimum = || Expr::number(replicated(1 << (u64::from(bits) - 1), bits));
-    Expr::bin(
-        BinOp::And,
-        lanewise(LaneOp::Equal, bits, a, minimum()),
-        lanewise(LaneOp::Equal, bits, b, minimum()),
-    )
-}
-
-/// Nonzero where a lane of `lanes` saturates. A saturating sum or difference
-/// never equals the wrapped one where it saturates.
-fn lanes_saturation(op: Op, bits: u8, a: Expr, b: Expr) -> Option<Expr> {
-    match op {
-        Op::Lane(
-            lane @ (LaneOp::AddSaturatingSigned
-            | LaneOp::AddSaturatingUnsigned
-            | LaneOp::SubSaturatingSigned
-            | LaneOp::SubSaturatingUnsigned),
-        ) => {
-            let wrapping = if matches!(
-                lane,
-                LaneOp::AddSaturatingSigned | LaneOp::AddSaturatingUnsigned
-            ) {
-                LaneOp::Add
-            } else {
-                LaneOp::Sub
-            };
-            Some(Expr::bin(
-                BinOp::Xor,
-                lanewise(lane, bits, a.clone(), b.clone()),
-                lanewise(wrapping, bits, a, b),
-            ))
-        }
-        Op::ShiftVariable {
-            signed,
-            saturate: true,
-            ..
-        } => {
-            let shifted = shift_lanes(bits, b.clone(), a.clone(), signed);
-            Some(shift_overflow(bits, b, a, signed, shifted))
-        }
-        Op::DoublingMultiplyHigh { .. } => Some(both_minimum(bits, a, b)),
-        _ => None,
-    }
-}
-
-fn long_saturation(op: Long, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> Option<Expr> {
-    let wide = 2 * bits;
-    let doubled = || doubled(wide, lanewise(LaneOp::Mul, wide, a.clone(), b.clone()));
-    let product = || {
-        lanewise(
-            LaneOp::Equal,
-            wide,
-            doubled(),
-            Expr::number(replicated(mask(u32::from(wide) - 1), wide)),
-        )
-    };
-    let accumulated = |saturating, wrapping| {
-        Expr::bin(
-            BinOp::Or,
-            product(),
-            Expr::bin(
-                BinOp::Xor,
-                lanewise(saturating, wide, accumulator.clone(), doubled()),
-                lanewise(wrapping, wide, accumulator.clone(), doubled()),
-            ),
-        )
-    };
-    match op {
-        Long::DoublingMultiply => Some(product()),
-        Long::DoublingMultiplyAdd => Some(accumulated(LaneOp::AddSaturatingSigned, LaneOp::Add)),
-        Long::DoublingMultiplySubtract => {
-            Some(accumulated(LaneOp::SubSaturatingSigned, LaneOp::Sub))
-        }
-        _ => None,
-    }
 }
 
 /// The exclusive-or of the first source shifted left by each set bit of the
@@ -1314,97 +1140,31 @@ fn polynomial_product(bits: u8, a: Expr, b: Expr) -> Expr {
     })
 }
 
-/// Only the most negative value squared overflows; it gives the most
-/// negative value, which the maximum replaces.
-fn doubling_multiply_high(bits: u8, a: Expr, b: Expr, round: bool) -> Expr {
-    let lane = u64::from(bits);
-    let low = lanewise(LaneOp::Mul, bits, a.clone(), b.clone());
-    let high = lanewise(LaneOp::MulHighSigned, bits, a.clone(), b.clone());
-    let doubled = Expr::bin(
-        BinOp::Or,
-        lane_shift(LaneOp::ShiftLeft, bits, high, 1),
-        lane_shift(LaneOp::ShiftRight, bits, low.clone(), lane - 1),
-    );
-    let doubled = if round {
-        lanewise(
-            LaneOp::Add,
-            bits,
-            doubled,
-            and(
-                lane_shift(LaneOp::ShiftRight, bits, low, lane - 2),
-                replicated(1, bits),
-            ),
-        )
-    } else {
-        doubled
-    };
-    Expr::bin(BinOp::Xor, doubled, both_minimum(bits, a, b))
-}
-
-/// Twice the wide product; only the square of the narrow lane's most
-/// negative value overflows, to the wide lane's most negative value.
-fn doubled(wide: u8, product: Expr) -> Expr {
+/// Twice the wide product, and all ones in the lanes where it overflows: only the
+/// square of the narrow lane's smallest number does.
+fn doubled(wide: u8, product: Expr) -> (Expr, Expr) {
     let doubled = lanewise(LaneOp::Add, wide, product.clone(), product);
-    let overflow = lanewise(
-        LaneOp::Equal,
-        wide,
-        doubled.clone(),
-        Expr::number(replicated(1 << (u64::from(wide) - 1), wide)),
-    );
-    Expr::bin(BinOp::Xor, doubled, overflow)
+    let smallest = Expr::number(replicated(1 << (u64::from(wide) - 1), wide));
+    let overflow = lanewise(LaneOp::Equal, wide, doubled.clone(), smallest);
+    (Expr::bin(BinOp::Xor, doubled, overflow.clone()), overflow)
 }
 
-fn table_lookup(n: u8, length: u8, indices: Expr, destination: Option<Expr>) -> Expr {
-    (0..8).fold(Expr::number(0), |result, byte| {
-        let index = and(
-            Expr::bin(BinOp::Shr, indices.clone(), Expr::number(8 * byte)),
-            255,
-        );
-        let outside = destination.as_ref().map_or(Expr::number(0), |value| {
-            and(
-                Expr::bin(BinOp::Shr, value.clone(), Expr::number(8 * byte)),
-                255,
-            )
-        });
-        let value = (0..length).rev().fold(outside, |value, part| {
-            let byte = and(
-                Expr::bin(
-                    BinOp::Shr,
-                    half(n + part),
-                    Expr::bin(BinOp::Mul, and(index.clone(), 7), Expr::number(8)),
-                ),
-                255,
-            );
-            select(
-                Cond::Eq,
-                Expr::bin(BinOp::Shr, index.clone(), Expr::number(3)),
-                Expr::number(u64::from(part)),
-                byte,
-                value,
-            )
-        });
-        Expr::bin(
-            BinOp::Or,
-            result,
-            Expr::bin(BinOp::Shl, value, Expr::number(8 * byte)),
-        )
-    })
-}
-
-fn widened(value: &Expr, bits: u8, signed: bool) -> [Expr; 2] {
-    [false, true]
-        .map(|high| Expr::apply(Operation::Widen { bits, signed, high }, vec![value.clone()]))
-}
-
-fn long(op: Long, bits: u8, signed: bool, a: Expr, b: Expr, accumulator: Expr) -> Expr {
+fn long(op: Long, bits: u8, signed: bool, a: Expr, b: Expr, accumulator: Expr) -> Outcome {
     let wide = 2 * bits;
-    let product = || lanewise(LaneOp::Mul, wide, a.clone(), b.clone());
+    let product = |a, b| lanewise(LaneOp::Mul, wide, a, b);
+    let accumulated = |a, b, accumulator: Expr, saturating, wrapping| {
+        let (doubled, overflow) = doubled(wide, product(a, b));
+        let value = lanewise(saturating, wide, accumulator.clone(), doubled.clone());
+        let wrapped = lanewise(wrapping, wide, accumulator, doubled);
+        let saturated = Expr::bin(BinOp::Xor, value.clone(), wrapped);
+        Outcome::from((value, Expr::bin(BinOp::Or, overflow, saturated)))
+    };
     match op {
         Long::Add => lanewise(LaneOp::Add, wide, a, b),
         Long::Subtract => lanewise(LaneOp::Sub, wide, a, b),
-        Long::Multiply => product(),
-        Long::MultiplyAdd => lanewise(LaneOp::Add, wide, accumulator, product()),
-        Long::MultiplySubtract => lanewise(LaneOp::Sub, wide, accumulator, product()),
+        Long::Multiply => product(a, b),
+        Long::MultiplyAdd => lanewise(LaneOp::Add, wide, accumulator, product(a, b)),
+        Long::MultiplySubtract => lanewise(LaneOp::Sub, wide, accumulator, product(a, b)),
         Long::AbsoluteDifference { accumulate } => {
             let difference = absolute_difference(wide, signed, a, b);
             if accumulate {
@@ -1414,105 +1174,52 @@ fn long(op: Long, bits: u8, signed: bool, a: Expr, b: Expr, accumulator: Expr) -
             }
         }
         Long::PolynomialMultiply => polynomial_product(wide, a, b),
-        Long::DoublingMultiply => doubled(wide, product()),
-        Long::DoublingMultiplyAdd => lanewise(
-            LaneOp::AddSaturatingSigned,
-            wide,
-            accumulator,
-            doubled(wide, product()),
-        ),
-        Long::DoublingMultiplySubtract => lanewise(
-            LaneOp::SubSaturatingSigned,
-            wide,
-            accumulator,
-            doubled(wide, product()),
-        ),
+        Long::DoublingMultiply => return doubled(wide, product(a, b)).into(),
+        Long::DoublingMultiplyAdd => {
+            let (saturating, wrapping) = (LaneOp::AddSaturatingSigned, LaneOp::Add);
+            return accumulated(a, b, accumulator, saturating, wrapping);
+        }
+        Long::DoublingMultiplySubtract => {
+            let (saturating, wrapping) = (LaneOp::SubSaturatingSigned, LaneOp::Sub);
+            return accumulated(a, b, accumulator, saturating, wrapping);
+        }
     }
+    .into()
 }
 
-/// The wide lanes of the Q register `n` that the narrow `op` holds at the
-/// narrow lane's limits, when it saturates: shifted right and rounded,
-/// exactly, as a right shift of at least one leaves room for the rounding
-/// bit.
-fn before_saturation(bits: u8, op: Narrow, n: u8) -> [Expr; 2] {
+fn narrow(op: Narrow, bits: u8, n: u8, m: u8) -> Outcome {
     let wide = 2 * bits;
-    let halves = [half(n), half(n + 1)];
-    let Narrow::Saturate {
-        lanes: Saturation { signed, .. },
-        round,
-        amount,
-    } = op
-    else {
-        return halves;
-    };
-    halves.map(|value| match (amount, round) {
-        (0, _) => value,
-        (_, true) => rounding_shift(wide, value, u64::from(amount), signed),
-        (_, false) => lane_shift(
-            if signed {
-                LaneOp::ShiftRightSigned
-            } else {
-                LaneOp::ShiftRight
-            },
-            wide,
-            value,
-            u64::from(amount),
-        ),
-    })
-}
-
-fn narrow(op: Narrow, bits: u8, n: u8, m: u8) -> Expr {
-    let wide = 2 * bits;
-    let halves = |first: u8| [half(first), half(first + 1)];
-    let [low, high] = match op {
-        Narrow::Truncate => halves(n),
-        Narrow::Saturate { lanes, .. } => {
-            let [low, high] = before_saturation(bits, op, n);
-            if lanes.signed {
-                return Expr::apply(
-                    Operation::Pack {
-                        from: wide,
-                        unsigned: lanes.unsigned,
-                    },
-                    vec![low, high],
-                );
-            }
-            [low, high].map(|value| {
-                lanewise(
-                    LaneOp::MinUnsigned,
-                    wide,
-                    value,
-                    Expr::number(replicated(mask(u32::from(bits)), wide)),
-                )
-            })
+    let both = |f: &dyn Fn(u8) -> Expr| (f(0), f(1));
+    let value = match op {
+        Narrow::Truncate => both(&|part| half(n + part)),
+        Narrow::Saturate {
+            lanes: Saturation { signed, unsigned },
+            round,
+            amount,
+        } => {
+            // A shift right by one bit or more leaves room for the rounding.
+            let exact = both(&|part| match amount {
+                0 => half(n + part),
+                _ => shifted_right(wide, half(n + part), amount.into(), (signed, round)),
+            });
+            let value = held_narrow(exact.clone(), wide, (signed, unsigned));
+            let back = widened(value.clone(), bits, !unsigned);
+            let changed = Expr::bin(
+                BinOp::Or,
+                Expr::bin(BinOp::Xor, back.0, exact.0),
+                Expr::bin(BinOp::Xor, back.1, exact.1),
+            );
+            return (value, changed).into();
         }
-        Narrow::ShiftRight { round, amount } => halves(n).map(|value| {
-            if round {
-                rounding_shift(wide, value, u64::from(amount), false)
-            } else {
-                lane_shift(LaneOp::ShiftRight, wide, value, u64::from(amount))
-            }
-        }),
+        Narrow::ShiftRight { round, amount } => {
+            both(&|part| shifted_right(wide, half(n + part), amount.into(), (false, round)))
+        }
         Narrow::High { subtract, round } => {
-            let [n_low, n_high] = halves(n);
-            let [m_low, m_high] = halves(m);
-            [(n_low, m_low), (n_high, m_high)].map(|(a, b)| {
-                let value = lanewise(if subtract { LaneOp::Sub } else { LaneOp::Add }, wide, a, b);
-                let value = if round {
-                    lanewise(
-                        LaneOp::Add,
-                        wide,
-                        value,
-                        Expr::number(replicated(1 << (bits - 1), wide)),
-                    )
-                } else {
-                    value
-                };
-                lane_shift(LaneOp::ShiftRight, wide, value, u64::from(bits))
-            })
+            let op = if subtract { LaneOp::Sub } else { LaneOp::Add };
+            both(&|part| high_half(op, wide, half(n + part), half(m + part), round))
         }
     };
-    narrowed((low, high), wide)
+    narrowed(value, wide).into()
 }
 
 /// Halves to and from singles: a subnormal single counts as zero, halves
@@ -1559,66 +1266,33 @@ fn half_convert(to_half: bool, d: u8, m: u8) -> Vec<(u8, Expr)> {
 }
 
 fn permute(op: Permute, bits: u8, d: u8, m: u8, count: u8) -> Vec<(u8, Expr)> {
-    let wide = 2 * bits;
-    let destination: Vec<Expr> = (0..count).map(|offset| half(d + offset)).collect();
-    let source: Vec<Expr> = (0..count).map(|offset| half(m + offset)).collect();
-    let odd = |value: &Expr| lane_shift(LaneOp::ShiftRight, wide, value.clone(), u64::from(bits));
-    let interleave = |high: bool, a: &Expr, b: &Expr| {
-        Expr::apply(
-            if high {
-                Operation::InterleaveHigh(bits)
-            } else {
-                Operation::InterleaveLow(bits)
-            },
-            vec![a.clone(), b.clone()],
-        )
-    };
-    let (new_destination, new_source): (Vec<Expr>, Vec<Expr>) = match op {
-        Permute::Swap => (source, destination),
-        Permute::Transpose => destination
-            .iter()
-            .zip(&source)
-            .map(|(x, y)| {
-                let even = replicated(mask(u32::from(bits)), wide);
-                (
-                    Expr::bin(
-                        BinOp::Or,
-                        and(x.clone(), even),
-                        lane_shift(LaneOp::ShiftLeft, wide, y.clone(), u64::from(bits)),
-                    ),
-                    Expr::bin(BinOp::Or, and(y.clone(), !even), odd(x)),
-                )
-            })
-            .unzip(),
-        Permute::Zip => {
-            let zipped: Vec<Expr> = destination
-                .iter()
-                .zip(&source)
-                .flat_map(|(x, y)| [interleave(false, x, y), interleave(true, x, y)])
-                .collect();
-            let (first, second) = zipped.split_at(usize::from(count));
-            (first.to_vec(), second.to_vec())
+    let registers = |first: u8| (0..count).map(move |offset| first + offset);
+    let pairs = || registers(d).map(half).zip(registers(m).map(half));
+    let values: Vec<Expr> = match op {
+        Permute::Swap => registers(m).chain(registers(d)).map(half).collect(),
+        Permute::Transpose => {
+            let (even, odd): (Vec<Expr>, Vec<Expr>) =
+                pairs().map(|(x, y)| transposed(x, y, bits)).unzip();
+            even.into_iter().chain(odd).collect()
         }
+        Permute::Zip => pairs()
+            .map(|(x, y)| interleaved(x, y, bits))
+            .flat_map(|(low, high)| [low, high])
+            .collect(),
         Permute::Unzip => {
-            let all: Vec<Expr> = destination.into_iter().chain(source).collect();
-            let pick = |parity: fn(&Expr) -> Expr| -> Vec<Expr> {
-                all.chunks(2)
-                    .map(|pair| narrowed((parity(&pair[0]), parity(&pair[1])), wide))
-                    .collect()
-            };
-            let even = pick(Expr::clone);
-            let odd = all
-                .chunks(2)
-                .map(|pair| narrowed((odd(&pair[0]), odd(&pair[1])), wide))
-                .collect();
-            (even, odd)
+            let all: Vec<Expr> = registers(d).chain(registers(m)).map(half).collect();
+            [false, true]
+                .into_iter()
+                .flat_map(|odd| {
+                    all.as_chunks()
+                        .0
+                        .iter()
+                        .map(move |[low, high]| every_other((low.clone(), high.clone()), bits, odd))
+                })
+                .collect()
         }
     };
-    (0..count)
-        .map(|offset| d + offset)
-        .zip(new_destination)
-        .chain((0..count).map(|offset| m + offset).zip(new_source))
-        .collect()
+    registers(d).chain(registers(m)).zip(values).collect()
 }
 
 impl Structures {
@@ -1640,15 +1314,11 @@ impl Structures {
     fn execute(self, lifter: &mut Lifter<'_>, pc: u64, thumb: bool) {
         let big = lifter.image.byte_order() == Some(object::Endianness::Big);
         let bytes = self.bytes();
-        let at = |offset: u64| address(self.base, offset as i64, pc, thumb);
-        let load = |offset: u64, width: u8| Expr::Load {
-            addr: Box::new(at(offset)),
-            width,
-            signed: false,
+        let at =
+            |lifter: &Lifter<'_>, offset: u64| lifter.located(self.base, offset as i64, pc, thumb);
+        let load = |lifter: &Lifter<'_>, offset: u64, width: u8| {
+            lifter.load(at(lifter, offset), width, false)
         };
-        if !self.load {
-            lifter.out.preserve(Write::Memory);
-        }
         let mut writes = Vec::new();
         let mut stores = Vec::new();
         match self.access {
@@ -1666,7 +1336,7 @@ impl Structures {
                 for offset in 0..self.registers {
                     let register = self.register(0, offset);
                     if self.load {
-                        writes.push((register, order(load(8 * u64::from(offset), 8))));
+                        writes.push((register, order(load(lifter, 8 * u64::from(offset), 8))));
                     } else {
                         stores.push((8 * u64::from(offset), order(half(register)), 8));
                     }
@@ -1688,7 +1358,11 @@ impl Structures {
                                 value = Expr::bin(
                                     BinOp::Or,
                                     value,
-                                    Expr::bin(BinOp::Shl, load(at, bytes), Expr::number(shift)),
+                                    Expr::bin(
+                                        BinOp::Shl,
+                                        load(lifter, at, bytes),
+                                        Expr::number(shift),
+                                    ),
                                 );
                             } else {
                                 let lane = Scalar {
@@ -1714,7 +1388,7 @@ impl Structures {
                         let value = Expr::bin(
                             BinOp::Or,
                             kept,
-                            Expr::bin(BinOp::Shl, load(at, bytes), Expr::number(shift)),
+                            Expr::bin(BinOp::Shl, load(lifter, at, bytes), Expr::number(shift)),
                         );
                         writes.push((register, value));
                     } else {
@@ -1725,7 +1399,8 @@ impl Structures {
             }
             Access::AllLanes => {
                 for structure in 0..self.structures {
-                    let value = replicate(load(u64::from(structure * bytes), bytes), self.bits);
+                    let value =
+                        replicate(load(lifter, u64::from(structure * bytes), bytes), self.bits);
                     for offset in 0..self.registers {
                         writes.push((self.register(structure, offset), value.clone()));
                     }
@@ -1734,124 +1409,54 @@ impl Structures {
         }
         write(lifter, writes);
         for (offset, value, width) in stores {
-            lifter.out.stmts.push(Stmt::store(at(offset), value, width));
+            let addr = at(lifter, offset);
+            lifter.out.store(addr, value, width);
         }
         let advance = match self.writeback {
             Writeback::None => return,
             Writeback::Transfer => Expr::number(self.transferred() as u64),
-            Writeback::Register(register) => Lifter::read(register, pc, thumb),
+            Writeback::Register(register) => Expr::reg(u16::from(register), 32),
         };
-        let base = address(self.base, 0, pc, thumb);
-        lifter.assign(self.base, Expr::bin(BinOp::Add, base, advance));
+        let base = lifter.located(self.base, 0, pc, thumb);
+        let moved = lifter.displaced(self.base, base, BinOp::Add, advance);
+        lifter.assign(self.base, moved);
     }
 }
 
 impl Instruction {
-    /// Nonzero when a lane saturates, from the registers before the
-    /// instruction writes any.
-    fn saturation(&self) -> Option<Expr> {
-        let any = |parts: Vec<Expr>| {
-            parts
-                .into_iter()
-                .reduce(|all, part| Expr::bin(BinOp::Or, all, part))
-        };
+    /// The general registers the instruction writes, each a bit.
+    pub(super) fn written(&self) -> u16 {
         match *self {
-            Self::Lanes {
-                op,
-                bits,
-                n,
-                m,
-                count,
+            Self::FromLane { core, .. } => 1 << core,
+            Self::Structures(Structures {
+                base,
+                writeback: Writeback::Transfer | Writeback::Register(_),
                 ..
-            } => any((0..count)
-                .map(|offset| lanes_saturation(op, bits, half(n + offset), source(m, bits, offset)))
-                .collect::<Option<_>>()?),
-            Self::Unary {
-                op: Unary::SaturatingAbsolute | Unary::SaturatingNegate,
-                bits,
-                m,
-                count,
-                ..
-            } => any((0..count)
-                .map(|offset| {
-                    lanewise(
-                        LaneOp::Equal,
-                        bits,
-                        half(m + offset),
-                        Expr::number(replicated(1 << (u64::from(bits) - 1), bits)),
-                    )
-                })
-                .collect()),
-            Self::Long {
-                op,
-                bits,
-                signed,
-                d,
-                n,
-                m,
-                wide: false,
-            } => {
-                let a = widened(&half(n), bits, signed);
-                let b = widened(&source(m, bits, 0), bits, signed);
-                any(a
-                    .into_iter()
-                    .zip(b)
-                    .enumerate()
-                    .map(|(offset, (a, b))| long_saturation(op, bits, a, b, half(d + offset as u8)))
-                    .collect::<Option<_>>()?)
-            }
-            Self::Shift {
-                op: Shift::SaturatingLeft(lanes),
-                bits,
-                amount,
-                m,
-                count,
-                ..
-            } => any((0..count)
-                .map(|offset| left_within(bits, amount, half(m + offset), lanes).map(complement))
-                .collect::<Option<_>>()?),
-            Self::Narrow {
-                op: op @ Narrow::Saturate { lanes, .. },
-                bits,
-                n,
-                m,
-                ..
-            } => {
-                let result = widened(&narrow(op, bits, n, m), bits, !lanes.unsigned);
-                let exact = before_saturation(bits, op, n);
-                any(result
-                    .into_iter()
-                    .zip(exact)
-                    .map(|(result, exact)| Expr::bin(BinOp::Xor, result, exact))
-                    .collect())
-            }
+            }) => 1 << base,
+            _ => 0,
+        }
+    }
+
+    /// The register that addresses the memory the instruction accesses.
+    pub(super) fn base(&self) -> Option<u8> {
+        match self {
+            Self::Structures(structures) => Some(structures.base),
             _ => None,
         }
     }
 
     pub(super) fn execute(self, lifter: &mut Lifter<'_>, pc: u64, thumb: bool) {
-        if let Some(saturation) = self.saturation() {
-            let value = Expr::bin(
-                BinOp::Or,
-                Expr::reg(QC, 64),
-                select(
-                    Cond::Ne,
-                    saturation,
-                    Expr::number(0),
-                    Expr::number(1),
-                    Expr::number(0),
-                ),
-            );
-            lifter.out.preserve(Write::Register(QC, Some(&value)));
-            lifter.out.stmts.push(Stmt::assign(
-                RegRef {
-                    index: QC,
-                    width: 64,
-                },
-                value,
-            ));
-        }
-        let writes = match self {
+        let mut saturated = None;
+        let mut value = |outcome: Outcome| {
+            if let Some(more) = outcome.saturated {
+                saturated = Some(match saturated.take() {
+                    Some(all) => Expr::bin(BinOp::Or, all, more),
+                    None => more,
+                });
+            }
+            outcome.value
+        };
+        let writes: Vec<(u8, Expr)> = match self {
             Self::Lanes {
                 op,
                 bits,
@@ -1861,25 +1466,15 @@ impl Instruction {
                 count,
             } => (0..count)
                 .map(|offset| {
-                    (
-                        d + offset,
-                        lanes(
-                            op,
-                            bits,
-                            half(n + offset),
-                            source(m, bits, offset),
-                            half(d + offset),
-                        ),
-                    )
+                    let (a, b) = (half(n + offset), source(m, bits, offset));
+                    let d = d + offset;
+                    (d, value(lanes(op, bits, a, b, half(d))))
                 })
                 .collect(),
             Self::Pairwise { op, bits, d, n, m } => {
-                let wide = 2 * bits;
-                let (a, b) = (half(n), half(m));
-                let odd = |value| lane_shift(LaneOp::ShiftRight, wide, value, u64::from(bits));
-                let even = narrowed((a.clone(), b.clone()), wide);
-                let odd = narrowed((odd(a), odd(b)), wide);
-                vec![(d, lanes(op, bits, even, odd, half(d)))]
+                let [even, odd] =
+                    [false, true].map(|odd| every_other((half(n), half(m)), bits, odd));
+                vec![(d, value(lanes(op, bits, even, odd, half(d))))]
             }
             Self::Unary {
                 op,
@@ -1889,10 +1484,17 @@ impl Instruction {
                 count,
             } => (0..count)
                 .map(|offset| {
-                    (
-                        d + offset,
-                        unary(op, bits, half(m + offset), half(d + offset)),
-                    )
+                    let (d, source) = (d + offset, half(m + offset));
+                    let result = unary(op, bits, source.clone(), half(d));
+                    let outcome = match op {
+                        Unary::SaturatingAbsolute | Unary::SaturatingNegate => {
+                            let smallest = replicated(1 << (u64::from(bits) - 1), bits);
+                            let smallest = Expr::number(smallest);
+                            (result, lanewise(LaneOp::Equal, bits, source, smallest)).into()
+                        }
+                        _ => result.into(),
+                    };
+                    (d, value(outcome))
                 })
                 .collect(),
             Self::Shift {
@@ -1904,10 +1506,8 @@ impl Instruction {
                 count,
             } => (0..count)
                 .map(|offset| {
-                    (
-                        d + offset,
-                        shifted(op, bits, amount, half(m + offset), half(d + offset)),
-                    )
+                    let (d, source) = (d + offset, half(m + offset));
+                    (d, value(shifted(op, bits, amount, source, half(d))))
                 })
                 .collect(),
             Self::Long {
@@ -1920,19 +1520,14 @@ impl Instruction {
                 wide,
             } => {
                 let a = if wide {
-                    [half(n), half(n + 1)]
+                    (half(n), half(n + 1))
                 } else {
-                    widened(&half(n), bits, signed)
+                    widened(half(n), bits, signed)
                 };
-                let b = widened(&source(m, bits, 0), bits, signed);
-                a.into_iter()
-                    .zip(b)
-                    .enumerate()
-                    .map(|(offset, (a, b))| {
-                        let offset = offset as u8;
-                        (d + offset, long(op, bits, signed, a, b, half(d + offset)))
-                    })
-                    .collect()
+                let b = widened(source(m, bits, 0), bits, signed);
+                [(d, a.0, b.0), (d + 1, a.1, b.1)]
+                    .map(|(d, a, b)| (d, value(long(op, bits, signed, a, b, half(d)))))
+                    .into()
             }
             Self::ShiftLong {
                 bits,
@@ -1940,19 +1535,15 @@ impl Instruction {
                 amount,
                 d,
                 m,
-            } => widened(&half(m), bits, signed)
-                .into_iter()
-                .enumerate()
-                .map(|(offset, value)| {
-                    let value = if amount == 0 {
-                        value
-                    } else {
-                        lane_shift(LaneOp::ShiftLeft, 2 * bits, value, u64::from(amount))
-                    };
-                    (d + offset as u8, value)
-                })
-                .collect(),
-            Self::Narrow { op, bits, d, n, m } => vec![(d, narrow(op, bits, n, m))],
+            } => {
+                let shift = |value| match amount {
+                    0 => value,
+                    _ => lane_shift(LaneOp::ShiftLeft, 2 * bits, value, amount.into()),
+                };
+                let (low, high) = widened(half(m), bits, signed);
+                vec![(d, shift(low)), (d + 1, shift(high))]
+            }
+            Self::Narrow { op, bits, d, n, m } => vec![(d, value(narrow(op, bits, n, m)))],
             // The standard status value takes the half-precision format
             // from the status register.
             Self::HalfConvert { to_half, d, m } => match lifter.float_control {
@@ -1972,6 +1563,7 @@ impl Instruction {
                 value,
                 d,
                 count,
+                ..
             } => (0..count)
                 .map(|offset| {
                     let current = half(d + offset);
@@ -1996,7 +1588,13 @@ impl Instruction {
                 length,
                 m,
                 extend,
-            } => vec![(d, table_lookup(n, length, half(m), extend.then(|| half(d))))],
+            } => {
+                let outside = if extend { half(d) } else { Expr::number(0) };
+                vec![(
+                    d,
+                    looked_up(half(m), outside, (0..length).map(|part| half(n + part))),
+                )]
+            }
             Self::Extract {
                 bytes,
                 d,
@@ -2072,6 +1670,12 @@ impl Instruction {
                 return;
             }
         };
+        if let Some(saturated) = saturated {
+            let (zero, one) = (Expr::number(0), Expr::number(1));
+            let set = select(Cond::Ne, saturated, zero.clone(), one, zero);
+            let value = Expr::bin(BinOp::Or, Expr::reg(QC, 64), set);
+            lifter.out.assign(QC, value);
+        }
         write(lifter, writes);
     }
 }
@@ -2089,41 +1693,41 @@ fn signedness(signed: bool) -> char {
 }
 
 /// The mnemonic and the data type's letter of a lane operation.
-fn op_name(op: Op) -> (&'static str, Option<char>) {
+fn op_name(op: Op) -> (&'static str, Element) {
     match op {
         Op::Lane(op) => match op {
-            LaneOp::Add => ("vadd", Some('i')),
-            LaneOp::Sub => ("vsub", Some('i')),
-            LaneOp::Mul => ("vmul", Some('i')),
-            LaneOp::Equal => ("vceq", Some('i')),
-            LaneOp::GreaterSigned => ("vcgt", Some('s')),
-            LaneOp::GreaterUnsigned => ("vcgt", Some('u')),
-            LaneOp::GreaterEqualSigned => ("vcge", Some('s')),
-            LaneOp::GreaterEqualUnsigned => ("vcge", Some('u')),
-            LaneOp::MaxSigned => ("vmax", Some('s')),
-            LaneOp::MaxUnsigned => ("vmax", Some('u')),
-            LaneOp::MinSigned => ("vmin", Some('s')),
-            LaneOp::MinUnsigned => ("vmin", Some('u')),
-            LaneOp::AddSaturatingSigned => ("vqadd", Some('s')),
-            LaneOp::AddSaturatingUnsigned => ("vqadd", Some('u')),
-            LaneOp::SubSaturatingSigned => ("vqsub", Some('s')),
-            LaneOp::SubSaturatingUnsigned => ("vqsub", Some('u')),
-            _ => ("v?", None),
+            LaneOp::Add => ("vadd", Element::Of('i')),
+            LaneOp::Sub => ("vsub", Element::Of('i')),
+            LaneOp::Mul => ("vmul", Element::Of('i')),
+            LaneOp::Equal => ("vceq", Element::Of('i')),
+            LaneOp::GreaterSigned => ("vcgt", Element::Of('s')),
+            LaneOp::GreaterUnsigned => ("vcgt", Element::Of('u')),
+            LaneOp::GreaterEqualSigned => ("vcge", Element::Of('s')),
+            LaneOp::GreaterEqualUnsigned => ("vcge", Element::Of('u')),
+            LaneOp::MaxSigned => ("vmax", Element::Of('s')),
+            LaneOp::MaxUnsigned => ("vmax", Element::Of('u')),
+            LaneOp::MinSigned => ("vmin", Element::Of('s')),
+            LaneOp::MinUnsigned => ("vmin", Element::Of('u')),
+            LaneOp::AddSaturatingSigned => ("vqadd", Element::Of('s')),
+            LaneOp::AddSaturatingUnsigned => ("vqadd", Element::Of('u')),
+            LaneOp::SubSaturatingSigned => ("vqsub", Element::Of('s')),
+            LaneOp::SubSaturatingUnsigned => ("vqsub", Element::Of('u')),
+            _ => ("v?", Element::Untyped),
         },
-        Op::MultiplyAdd => ("vmla", Some('i')),
-        Op::MultiplySubtract => ("vmls", Some('i')),
-        Op::And => ("vand", None),
-        Op::AndNot => ("vbic", None),
-        Op::Or => ("vorr", None),
-        Op::OrNot => ("vorn", None),
-        Op::Xor => ("veor", None),
-        Op::Select => ("vbsl", None),
-        Op::Insert { where_set: true } => ("vbit", None),
-        Op::Insert { where_set: false } => ("vbif", None),
-        Op::Test => ("vtst", Some('i')),
+        Op::MultiplyAdd => ("vmla", Element::Of('i')),
+        Op::MultiplySubtract => ("vmls", Element::Of('i')),
+        Op::And => ("vand", Element::Untyped),
+        Op::AndNot => ("vbic", Element::Untyped),
+        Op::Or => ("vorr", Element::Untyped),
+        Op::OrNot => ("vorn", Element::Untyped),
+        Op::Xor => ("veor", Element::Untyped),
+        Op::Select => ("vbsl", Element::Untyped),
+        Op::Insert { where_set: true } => ("vbit", Element::Untyped),
+        Op::Insert { where_set: false } => ("vbif", Element::Untyped),
+        Op::Test => ("vtst", Element::Bits),
         Op::AbsoluteDifference { signed, accumulate } => (
             if accumulate { "vaba" } else { "vabd" },
-            Some(signedness(signed)),
+            Element::Of(signedness(signed)),
         ),
         Op::Halving {
             subtract,
@@ -2135,7 +1739,7 @@ fn op_name(op: Op) -> (&'static str, Option<char>) {
                 (false, true) => "vrhadd",
                 (false, false) => "vhadd",
             },
-            Some(signedness(signed)),
+            Element::Of(signedness(signed)),
         ),
         Op::ShiftVariable {
             signed,
@@ -2148,11 +1752,11 @@ fn op_name(op: Op) -> (&'static str, Option<char>) {
                 (true, false) => "vrshl",
                 (true, true) => "vqrshl",
             },
-            Some(signedness(signed)),
+            Element::Of(signedness(signed)),
         ),
-        Op::PolynomialMultiply => ("vmul", Some('p')),
+        Op::PolynomialMultiply => ("vmul", Element::Of('p')),
         Op::DoublingMultiplyHigh { round } => {
-            (if round { "vqrdmulh" } else { "vqdmulh" }, Some('s'))
+            (if round { "vqrdmulh" } else { "vqdmulh" }, Element::Of('s'))
         }
         Op::Float(op) => (
             match op {
@@ -2174,15 +1778,25 @@ fn op_name(op: Op) -> (&'static str, Option<char>) {
                 Float::ReciprocalStep => "vrecps",
                 Float::ReciprocalSquareRootStep => "vrsqrts",
             },
-            Some('f'),
+            Element::Of('f'),
         ),
     }
 }
 
-fn typed(f: &mut fmt::Formatter<'_>, name: &str, kind: Option<char>, bits: u8) -> fmt::Result {
-    match kind {
-        Some(kind) => write!(f, "{name}.{kind}{bits} "),
-        None => write!(f, "{name} "),
+/// The data type in a mnemonic.
+enum Element {
+    Untyped,
+    /// Its size alone.
+    Bits,
+    /// Its size after a letter.
+    Of(char),
+}
+
+fn typed(f: &mut fmt::Formatter<'_>, name: &str, element: Element, bits: u8) -> fmt::Result {
+    match element {
+        Element::Untyped => write!(f, "{name} "),
+        Element::Bits => write!(f, "{name}.{bits} "),
+        Element::Of(letter) => write!(f, "{name}.{letter}{bits} "),
     }
 }
 
@@ -2241,33 +1855,41 @@ impl fmt::Display for Instruction {
                 count,
             } => {
                 let (name, kind, bits) = match op {
-                    Unary::Reverse { region } => (format!("vrev{region}"), Some('i'), *bits),
+                    Unary::Reverse { region } => (format!("vrev{region}"), Element::Bits, *bits),
                     Unary::PairwiseAdd { signed, accumulate } => (
                         if *accumulate { "vpadal" } else { "vpaddl" }.into(),
-                        Some(signedness(*signed)),
+                        Element::Of(signedness(*signed)),
                         *bits,
                     ),
-                    Unary::CountLeadingSigns => ("vcls".into(), Some('s'), *bits),
-                    Unary::CountLeadingZeros => ("vclz".into(), Some('i'), *bits),
-                    Unary::PopCount => ("vcnt".into(), None, *bits),
-                    Unary::Not => ("vmvn".into(), None, *bits),
-                    Unary::SaturatingAbsolute => ("vqabs".into(), Some('s'), *bits),
-                    Unary::SaturatingNegate => ("vqneg".into(), Some('s'), *bits),
-                    Unary::Compare(compare) => (compare_name(*compare).into(), Some('s'), *bits),
-                    Unary::Absolute => ("vabs".into(), Some('s'), *bits),
-                    Unary::Negate => ("vneg".into(), Some('s'), *bits),
-                    Unary::FloatCompare(compare) => (compare_name(*compare).into(), Some('f'), 32),
-                    Unary::FloatAbsolute => ("vabs".into(), Some('f'), 32),
-                    Unary::FloatNegate => ("vneg".into(), Some('f'), 32),
-                    Unary::ToFloat { signed, .. } => {
-                        (format!("vcvt.f32.{}32", signedness(*signed)), None, 32)
+                    Unary::CountLeadingSigns => ("vcls".into(), Element::Of('s'), *bits),
+                    Unary::CountLeadingZeros => ("vclz".into(), Element::Of('i'), *bits),
+                    Unary::PopCount => ("vcnt".into(), Element::Bits, *bits),
+                    Unary::Not => ("vmvn".into(), Element::Untyped, *bits),
+                    Unary::SaturatingAbsolute => ("vqabs".into(), Element::Of('s'), *bits),
+                    Unary::SaturatingNegate => ("vqneg".into(), Element::Of('s'), *bits),
+                    Unary::Compare(compare) => {
+                        (compare_name(*compare).into(), Element::Of('s'), *bits)
                     }
-                    Unary::ToInteger { signed, .. } => {
-                        (format!("vcvt.{}32.f32", signedness(*signed)), None, 32)
+                    Unary::Absolute => ("vabs".into(), Element::Of('s'), *bits),
+                    Unary::Negate => ("vneg".into(), Element::Of('s'), *bits),
+                    Unary::FloatCompare(compare) => {
+                        (compare_name(*compare).into(), Element::Of('f'), 32)
                     }
+                    Unary::FloatAbsolute => ("vabs".into(), Element::Of('f'), 32),
+                    Unary::FloatNegate => ("vneg".into(), Element::Of('f'), 32),
+                    Unary::ToFloat { signed, .. } => (
+                        format!("vcvt.f32.{}32", signedness(*signed)),
+                        Element::Untyped,
+                        32,
+                    ),
+                    Unary::ToInteger { signed, .. } => (
+                        format!("vcvt.{}32.f32", signedness(*signed)),
+                        Element::Untyped,
+                        32,
+                    ),
                     Unary::Estimate { square_root, float } => (
                         if *square_root { "vrsqrte" } else { "vrecpe" }.into(),
-                        Some(if *float { 'f' } else { 'u' }),
+                        Element::Of(if *float { 'f' } else { 'u' }),
                         32,
                     ),
                 };
@@ -2292,7 +1914,7 @@ impl fmt::Display for Instruction {
                 count,
             } => {
                 let (name, kind) = match op {
-                    Shift::Left => ("vshl", 'i'),
+                    Shift::Left => ("vshl", Element::Of('i')),
                     Shift::Right {
                         signed,
                         round,
@@ -2304,20 +1926,20 @@ impl fmt::Display for Instruction {
                             (true, false) => "vrshr",
                             (true, true) => "vrsra",
                         },
-                        signedness(*signed),
+                        Element::Of(signedness(*signed)),
                     ),
-                    Shift::InsertLeft => ("vsli", 'i'),
-                    Shift::InsertRight => ("vsri", 'i'),
+                    Shift::InsertLeft => ("vsli", Element::Bits),
+                    Shift::InsertRight => ("vsri", Element::Bits),
                     Shift::SaturatingLeft(Saturation { signed, unsigned }) => (
                         if *signed && *unsigned {
                             "vqshlu"
                         } else {
                             "vqshl"
                         },
-                        signedness(*signed),
+                        Element::Of(signedness(*signed)),
                     ),
                 };
-                typed(f, name, Some(kind), *bits)?;
+                typed(f, name, kind, *bits)?;
                 write!(
                     f,
                     "{}, {}, #{amount}",
@@ -2355,7 +1977,7 @@ impl fmt::Display for Instruction {
                 typed(
                     f,
                     &format!("{name}{suffix}"),
-                    Some(if matches!(op, Long::PolynomialMultiply) {
+                    Element::Of(if matches!(op, Long::PolynomialMultiply) {
                         'p'
                     } else {
                         signedness(*signed)
@@ -2378,10 +2000,10 @@ impl fmt::Display for Instruction {
                 m,
             } => {
                 if *amount == 0 {
-                    typed(f, "vmovl", Some(signedness(*signed)), *bits)?;
+                    typed(f, "vmovl", Element::Of(signedness(*signed)), *bits)?;
                     write!(f, "{}, d{m}", vector(*d, 2))
                 } else {
-                    typed(f, "vshll", Some(signedness(*signed)), *bits)?;
+                    typed(f, "vshll", Element::Of(signedness(*signed)), *bits)?;
                     write!(f, "{}, d{m}, #{amount}", vector(*d, 2))
                 }
             }
@@ -2415,7 +2037,7 @@ impl fmt::Display for Instruction {
                         'i',
                     ),
                 };
-                typed(f, name, Some(kind), 2 * bits)?;
+                typed(f, name, Element::Of(kind), 2 * bits)?;
                 write!(f, "d{d}, {}", vector(*n, 2))?;
                 match op {
                     Narrow::ShiftRight { amount, .. } | Narrow::Saturate { amount, .. }
@@ -2440,6 +2062,7 @@ impl fmt::Display for Instruction {
             Self::Immediate {
                 kind,
                 value,
+                element: (letter, bits),
                 d,
                 count,
             } => {
@@ -2453,12 +2076,13 @@ impl fmt::Display for Instruction {
                     Immediate::Move | Immediate::Or => *value,
                     Immediate::Not | Immediate::Clear => !*value,
                 };
-                write!(
-                    f,
-                    "{name}.i{} {}, #0x{shown:x}",
-                    u64::BITS,
-                    vector(*d, *count)
-                )
+                let shown = shown & (u64::MAX >> (64 - bits));
+                write!(f, "{name}.{letter}{bits} {}, ", vector(*d, *count))?;
+                if *letter == 'f' {
+                    write!(f, "#{:?}", f32::from_bits(shown as u32))
+                } else {
+                    write!(f, "#{shown:#x}")
+                }
             }
             Self::Permute {
                 op,
@@ -2473,7 +2097,11 @@ impl fmt::Display for Instruction {
                     Permute::Unzip => "vuzp",
                     Permute::Zip => "vzip",
                 };
-                typed(f, name, Some('i'), *bits)?;
+                let element = match op {
+                    Permute::Swap => Element::Untyped,
+                    _ => Element::Bits,
+                };
+                typed(f, name, element, *bits)?;
                 write!(f, "{}, {}", vector(*d, *count), vector(*m, *count))
             }
             Self::Table {
@@ -2514,8 +2142,15 @@ impl fmt::Display for Instruction {
                 d,
                 count,
                 core,
-            } => write!(f, "vdup.{bits} {}, r{core}", vector(*d, *count)),
-            Self::ToLane { bits, lane, core } => write!(f, "vmov.{bits} {lane}, r{core}"),
+            } => write!(
+                f,
+                "vdup.{bits} {}, {core}",
+                vector(*d, *count),
+                core = Name(*core)
+            ),
+            Self::ToLane { bits, lane, core } => {
+                write!(f, "vmov.{bits} {lane}, {core}", core = Name(*core))
+            }
             Self::FromLane {
                 bits,
                 signed,
@@ -2523,9 +2158,14 @@ impl fmt::Display for Instruction {
                 core,
             } => {
                 if *bits == 32 {
-                    write!(f, "vmov.32 r{core}, {lane}")
+                    write!(f, "vmov.32 {core}, {lane}", core = Name(*core))
                 } else {
-                    write!(f, "vmov.{}{bits} r{core}, {lane}", signedness(*signed))
+                    write!(
+                        f,
+                        "vmov.{}{bits} {core}, {lane}",
+                        signedness(*signed),
+                        core = Name(*core)
+                    )
                 }
             }
             Self::Structures(structures) => {
@@ -2543,17 +2183,23 @@ impl fmt::Display for Instruction {
                     .collect();
                 write!(
                     f,
-                    "v{}{}.{} {{{}}}, [r{}]",
+                    "v{}{}.{} {{{}}}, [{}{}]",
                     if structures.load { "ld" } else { "st" },
                     structures.structures,
                     structures.bits,
                     registers.join(", "),
-                    structures.base
+                    Name(structures.base),
+                    match structures.align {
+                        0 => String::new(),
+                        align => format!(":{align}"),
+                    }
                 )?;
                 match structures.writeback {
                     Writeback::None => Ok(()),
                     Writeback::Transfer => write!(f, "!"),
-                    Writeback::Register(register) => write!(f, ", r{register}"),
+                    Writeback::Register(register) => {
+                        write!(f, ", {register}", register = Name(register))
+                    }
                 }
             }
         }

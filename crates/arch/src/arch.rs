@@ -352,6 +352,23 @@ pub fn rarely_named_slot(isa: Isa, register: u16) -> bool {
     }
 }
 
+/// The slots of the registers that hold integers and addresses, the stack pointer and the
+/// link register among them.
+#[must_use]
+pub fn integer_registers(isa: Isa) -> std::ops::Range<u16> {
+    match isa {
+        Isa::I386 => 0..8,
+        Isa::X86_64 => 0..16,
+        Isa::AArch64 | Isa::RiscV32 | Isa::RiscV64 => 0..31,
+        Isa::Arm32 => 0..15,
+        Isa::Mips32 | Isa::Mips64 => 0..33,
+        Isa::PowerPc | Isa::PowerPc64 => 0..powerpc::F0,
+        // And the operand stack.
+        Isa::Wasm32 => 0..wasm::LOCAL_END,
+        Isa::Unsupported => 0..0,
+    }
+}
+
 /// The slots of the x87 register stack.
 #[must_use]
 pub fn x87_registers(isa: Isa) -> std::ops::Range<u16> {

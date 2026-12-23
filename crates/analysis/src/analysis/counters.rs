@@ -81,7 +81,7 @@ pub fn exact_steps(ir: &FunctionIr) -> FxHashSet<(u64, u16)> {
 }
 
 /// Each loop's header and the blocks of the loop.
-fn natural_loops(cfg: &Cfg) -> Vec<(usize, FxHashSet<usize>)> {
+pub(crate) fn natural_loops(cfg: &Cfg) -> Vec<(usize, FxHashSet<usize>)> {
     let dominators = cfg.dominators();
     (0..cfg.successors.len())
         .filter_map(|header| {

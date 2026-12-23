@@ -1,7 +1,4 @@
-use super::{
-    BinOp, Expr, LaneOp, LaneParity, Lifter, Operand, Operation, RegRef, VectorHalf, a64,
-    lane_shift, lanewise, narrowed, replicated,
-};
+use super::{BinOp, Expr, LaneParity, Lifter, Operand, RegRef, a64, every_other, replicated};
 use vlk_ir::ir::semantics::mask;
 
 /// A vector register used whole or as a scalar: its low slot and its width
@@ -131,53 +128,6 @@ pub(super) fn by_halves(
     (f(a0, b0), f(a1, b1))
 }
 
-/// The lanes of `bits` in one half of a vector, the high one for the
-/// second-half forms, each extended to twice `bits`, as two halves.
-pub(super) fn widened(
-    (low, high): (Expr, Expr),
-    upper: VectorHalf,
-    bits: u8,
-    signed: bool,
-) -> (Expr, Expr) {
-    let upper = matches!(upper, VectorHalf::Upper);
-    let half = if upper { high } else { low };
-    let widen = |high| Expr::apply(Operation::Widen { bits, signed, high }, vec![half.clone()]);
-    (widen(false), widen(true))
-}
-
-pub(super) fn doubling_mul_high(a: Expr, b: Expr, bits: u8, rounded: bool) -> Expr {
-    let wide = bits * 2;
-    let a = widened(
-        (a, Expr::number(0)),
-        VectorHalf::Lower,
-        bits,
-        /* signed */ true,
-    );
-    let b = widened(
-        (b, Expr::number(0)),
-        VectorHalf::Lower,
-        bits,
-        /* signed */ true,
-    );
-    let limit = Expr::number(replicated((1u64 << (bits - 1)) - 1, wide));
-    let product = |a, b| {
-        let mut multiplied = lanewise(LaneOp::Mul, wide, a, b);
-        if rounded {
-            let half = Expr::number(replicated(1 << (bits - 2), wide));
-            multiplied = lanewise(LaneOp::Add, wide, multiplied, half);
-        }
-        // Shifting the undoubled product avoids a 64-bit overflow at MIN * MIN.
-        let high = lane_shift(
-            LaneOp::ShiftRightSigned,
-            wide,
-            multiplied,
-            u64::from(bits - 1),
-        );
-        lanewise(LaneOp::MinSigned, wide, high, limit.clone())
-    };
-    narrowed((product(a.0, b.0), product(a.1, b.1)), wide)
-}
-
 /// The even (or odd) lanes of `bits` of two vectors taken as one, the
 /// first's first.
 pub(super) fn unzip(
@@ -191,19 +141,10 @@ pub(super) fn unzip(
     if bits == 64 {
         return if odd { (a.1, b.1) } else { (a.0, b.0) };
     }
-    let wide = 2 * bits;
-    let pick = |half: Expr| {
-        if odd {
-            lane_shift(LaneOp::ShiftRight, wide, half, u64::from(bits))
-        } else {
-            half
-        }
-    };
-    let narrow = |x: Expr, y: Expr| narrowed((pick(x), pick(y)), wide);
     if full {
-        (narrow(a.0, a.1), narrow(b.0, b.1))
+        (every_other(a, bits, odd), every_other(b, bits, odd))
     } else {
-        (narrow(a.0, b.0), Expr::number(0))
+        (every_other((a.0, b.0), bits, odd), Expr::number(0))
     }
 }
 

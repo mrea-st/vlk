@@ -230,7 +230,7 @@ fn printed_calls_execute_with_matching_and_missing_exports() {
                     r#"
 static int missing;
 static uint64_t callback(uint32_t value) {{ return (value * 33u) ^ 0xa5a5a5a5u; }}
-uint64_t resolve_{routine}(uint32_t hash) {{
+{} resolve_{routine}(uint32_t hash) {{
     if (hash != {hash} || missing) return 0;
     return {};
 }}
@@ -246,6 +246,7 @@ int main(void) {{
     return 0;
 }}
 "#,
+                    common::result_register(binary.image().isa),
                     if architecture == "i386" {
                         "0x12345678"
                     } else {

@@ -2,9 +2,13 @@
 //! register a call writes holds a result only where the callee returns one
 //! there: what a callee that returns nothing leaves is no value.
 
+use std::collections::BTreeSet;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_arch::arch::RETURN;
+use vlk_base::target::Isa;
+use vlk_ir::ir::cfg::{Forward, Place};
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Convention};
@@ -133,6 +137,97 @@ pub(crate) fn set_on_every_path(
             true
         })
         .count()
+}
+
+/// Whether a function returns its result in memory: it stores through its first
+/// argument, returns that argument on every path, and on some path leaves in `second`,
+/// the second result register, no whole value: only its low part, or what it held.
+/// `taken` are the argument registers it reads.
+pub(crate) fn in_memory(
+    isa: Isa,
+    convention: Convention,
+    blocks: &[Block],
+    second: u16,
+    taken: &[u16],
+) -> bool {
+    #[derive(Clone, PartialEq)]
+    struct Held {
+        /// The registers that hold the first argument.
+        address: BTreeSet<u16>,
+        second: bool,
+    }
+    let (None, Some(&first)) = (convention.indirect_result(), convention.arguments().first())
+    else {
+        return false;
+    };
+    let width = vlk_arch::arch::pointer_bytes(isa) * 8;
+    let step = |held: &mut Held, _, stmt: &Stmt| {
+        let mut copied = None;
+        let mut whole = true;
+        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
+            copied = matches!(value, Expr::Reg { index, .. } if held.address.contains(index))
+                .then_some(dest.index)
+                .filter(|_| dest.width >= width);
+            whole = match value {
+                Expr::Apply {
+                    op: Operation::Undefined,
+                    ..
+                } => false,
+                value => held.second || super::kept_part_of(value, second).is_none(),
+            };
+        }
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            held.address.remove(&register);
+            if register == second {
+                held.second = whole;
+            }
+        });
+        held.address.extend(copied);
+    };
+    let mut analysis = vlk_ir::ir::cfg::analysis(step, |known: &mut Held, other: &Held| {
+        let before = known.clone();
+        known
+            .address
+            .retain(|register| other.address.contains(register));
+        known.second &= other.second;
+        *known != before
+    });
+    let start = Held {
+        address: BTreeSet::from([first]),
+        second: taken.contains(&second),
+    };
+    let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+    let entries = vlk_ir::ir::cfg::forward(&mut analysis, blocks, &cfg, [(0, start)]);
+    let mut stores = false;
+    let mut leaves_second = true;
+    let mut returns = false;
+    for (index, entry) in entries.into_iter().enumerate() {
+        let Some(mut held) = entry else {
+            continue;
+        };
+        for (position, stmt) in blocks[index].stmts.iter().enumerate() {
+            let holds = |value: &Expr| matches!(value, Expr::Reg { index, .. } if held.address.contains(index));
+            match &stmt.kind {
+                StmtKind::Store { addr, .. } => {
+                    stores |= holds(vlk_ir::ir::memory::split_offset(addr).0);
+                }
+                StmtKind::Ret { value, .. } => {
+                    if !holds(value) {
+                        return false;
+                    }
+                    returns = true;
+                    leaves_second &= held.second;
+                }
+                _ => {}
+            }
+            let at = Place {
+                block: index,
+                position,
+            };
+            analysis.step(&mut held, at, stmt);
+        }
+    }
+    returns && stores && !leaves_second
 }
 
 /// The distance from the function at `addr` to the global pointer, which a

@@ -1,4 +1,5 @@
 use super::*;
+use vlk::render::Global;
 
 #[test]
 fn crackme_functions_compile() {
@@ -32,6 +33,7 @@ fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
         let mut binary = Binary::open(&fixture).expect("fixture opens");
         let functions: Vec<_> = binary.image().functions.values().cloned().collect();
         let mut providers = BTreeSet::new();
+        let mut globals = Vec::new();
         for function in &functions {
             let rendered = binary
                 .decompile_with_dependencies(function.addr, None)
@@ -42,6 +44,7 @@ fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
                     .iter()
                     .map(|dependency| dependency.provider.clone()),
             );
+            globals.extend(rendered.globals);
             let code = rendered.code;
             let path = scratch.join(format!("function-{total}.c"));
             std::fs::write(&path, &code).expect("saved C");
@@ -109,6 +112,7 @@ fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
                 &fixture,
                 &code,
                 &providers,
+                &globals,
                 &scratch.join(format!("execution-{binaries}")),
             );
         }
@@ -126,6 +130,7 @@ fn compare_reference(
     fixture: &Path,
     code: &str,
     providers: &BTreeSet<String>,
+    globals: &[Global],
     directory: &Path,
 ) {
     std::fs::create_dir_all(directory).expect("execution directory");
@@ -171,6 +176,10 @@ fn compare_reference(
         )
         .expect("writing to a String");
     }
+    let (guards, data): (Vec<Global>, Vec<Global>) = globals
+        .iter()
+        .cloned()
+        .partition(|global| global.name.starts_with("__stack_chk_guard"));
     let mut objects = 0;
     for line in code.lines() {
         // TPIDR_EL0 holds the thread pointer on Linux but not on macOS.
@@ -182,61 +191,13 @@ fn compare_reference(
             writeln!(bound, "{register} = (uintptr_t)test_segment;").expect("writing to a String");
             continue;
         }
-        let Some((declaration, address)) = line.split_once("; /* address: 0x") else {
-            writeln!(bound, "{line}").expect("writing to a String");
-            continue;
-        };
-        // A table the output defines needs no bytes from the binary.
-        let Some(declaration) = declaration.strip_prefix("extern ") else {
-            assert!(
-                declaration.starts_with("static const ") || declaration == "}",
-                "external object declaration: {line}"
-            );
-            writeln!(bound, "{line}").expect("writing to a String");
-            continue;
-        };
-        let address = u64::from_str_radix(
-            address
-                .strip_suffix(" */")
-                .expect("address comment terminator"),
-            16,
-        )
-        .expect("hexadecimal object address");
-        let (ty, name) = declaration.rsplit_once(' ').expect("object type and name");
-        if name == "__stack_chk_guard" || name.starts_with("__stack_chk_guard_") {
-            writeln!(bound, "{ty} {name} = (uintptr_t)&test_guard;").expect("writing to a String");
-            continue;
-        }
-        let mut bytes = Vec::new();
-        for offset in 0..256 {
-            let Some(address) = address.checked_add(offset) else {
-                break;
-            };
-            let Some(value) = binary.image().read_vaddr(address, 1) else {
-                break;
-            };
-            bytes.push(value[0].to_string());
-        }
-        assert!(
-            !bytes.is_empty(),
-            "{}: global bytes at {address:x}: {line}",
-            fixture.display()
-        );
-        writeln!(
-            bound,
-            "_Alignas(16) static uint8_t object_{objects}[] = {{{}}};",
-            bytes.join(",")
-        )
-        .expect("writing to a String");
-        if let Some(name) = name.strip_suffix("[]") {
-            writeln!(bound, "#define {name} (({ty} *)object_{objects})")
-                .expect("writing to a String");
-        } else {
-            writeln!(bound, "#define {name} (*({ty} *)object_{objects})")
+        writeln!(bound, "{line}").expect("writing to a String");
+        if let Some(Global { name, .. }) = guards.iter().find(|guard| declares(line, &guard.name)) {
+            writeln!(bound, "__typeof__({name}) {name} = (uintptr_t)&test_guard;")
                 .expect("writing to a String");
         }
-        objects += 1;
     }
+    bound = defined_globals(&bound, &data, binary.image());
     let mut address_objects = String::new();
     let marker = "(const void *)0x";
     let mut search = 0;

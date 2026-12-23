@@ -4,6 +4,8 @@
 
 use rustc_hash::FxHashSet;
 
+use vlk_ir::ir::memory::split_offset;
+use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
@@ -520,8 +522,11 @@ pub(crate) fn further_arguments(
                 if Some(index) == arguments.last())
         })
     };
-    let apple = apple.filter(|_| addresses_frame(isa, blocks));
     let on_stack = isa == vlk_base::target::Isa::I386 && convention.stack_arguments().is_some();
+    if on_stack && !addresses_frame(isa, blocks) {
+        return Further::default();
+    }
+    let apple = apple.filter(|_| addresses_frame(isa, blocks));
     if !(on_stack || apple.is_some() || blocks.iter().take(entry).any(stores_last)) {
         return Further::default();
     }
@@ -764,19 +769,14 @@ fn addresses_frame(isa: vlk_base::target::Isa, blocks: &[vlk_ir::ir::Block]) -> 
             StmtKind::Store { value, .. } => value,
             _ => return false,
         };
-        match value {
-            Expr::Reg { index, .. } => *index == sp,
-            Expr::Bin {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-                ..
-            } => {
-                matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == sp || *index == fp)
-                    && matches!(rhs.as_ref(), Expr::Const(..))
-            }
-            _ => false,
-        }
+        let value = low_word(value);
+        let (base, offset) = split_offset(value);
+        let Expr::Reg { index, .. } = low_word(base) else {
+            return false;
+        };
+        // The frame pointer itself is stored to save it.
+        *index == sp
+            || *index == fp && (offset != 0 || matches!(&stmt.kind, StmtKind::Assign { .. }))
     })
 }
 

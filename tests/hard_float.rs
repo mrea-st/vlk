@@ -127,6 +127,7 @@ fn driver() -> String {
 /// shows which registers hold floats and doubles.
 #[test]
 fn hard_float_code_takes_and_returns_floats_in_float_registers() {
+    let program = common::Program::default();
     let source = std::fs::read_to_string(common::root().join("tests/cases/hard_float.c"))
         .expect("read case");
     let prelude = "#include <math.h>\n#include <stdio.h>\n";
@@ -166,7 +167,9 @@ fn hard_float_code_takes_and_returns_floats_in_float_registers() {
             let mut code = String::new();
             for function in FUNCTIONS {
                 let address = binary.find(function).expect("function exists").addr;
-                let printed = binary.decompile(address, None).expect("decompile");
+                let printed = program
+                    .decompile(&mut binary, address, None)
+                    .expect("decompile");
                 assert!(!printed.contains("unsupported"), "{tag}: {printed}");
                 code.push_str(&printed);
             }
@@ -192,7 +195,7 @@ fn hard_float_code_takes_and_returns_floats_in_float_registers() {
             }
             let order = if debug == "-g" { "" } else { REGISTER_ORDER };
             assert_eq!(
-                run(&format!("{}{order}", vlk::render::combine(&code))),
+                run(&format!("{}{order}", program.joined(&code))),
                 expected,
                 "{tag}: {code}"
             );

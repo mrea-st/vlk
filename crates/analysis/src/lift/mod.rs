@@ -2,10 +2,8 @@ pub mod aarch64;
 mod arm32;
 mod convention;
 pub use arm32::disassembly as arm32_disassembly;
-pub use arm32::fold_literals;
-pub use arm32::literal as arm32_literal;
+pub use arm32::instruction as arm32_instruction;
 pub use arm32::literal_address as arm32_literal_address;
-pub use arm32::position_independent_instruction as arm32_position_independent_instruction;
 #[cfg(test)]
 mod atomic_tests;
 mod build;
@@ -24,6 +22,7 @@ mod hardware;
 mod lanes;
 mod machine;
 pub mod mips32;
+pub(crate) mod origins;
 pub mod pairs32;
 pub mod powerpc;
 mod registers;
@@ -42,7 +41,7 @@ pub(crate) use transfers::transfers;
 mod windows;
 mod x86_64;
 pub(crate) use x86_64::{
-    float_result as x87_float_result, long_double_result as x87_long_double_result,
+    float_result as x87_float_result, long_double_result as x87_long_double_result, offset_table,
     unknown_result as x87_unknown_result,
 };
 
@@ -50,7 +49,8 @@ use build::{Request, lift_continuing};
 use calls::tail_call;
 pub(crate) use calls::{
     arguments, call, call_through, call_through_as, count_further_arguments, format_call_arguments,
-    format_string, import_called, pointer_target, returned, variadic_arguments,
+    format_string, import_called, pointer_target, result_address, returned, take_result_address,
+    variadic_arguments,
 };
 #[cfg(test)]
 use carry::{Carried, Exit, condition_values};
@@ -376,7 +376,14 @@ fn lift_bytes(
         mode,
     };
     let mut blocks = match image.isa {
-        Isa::Arm32 => arm32::lift_in_mode(request, addr, bytes),
+        Isa::Arm32 if !arm32::lifts(image, addr, bytes) => Err(LiftError::UnsupportedIsa),
+        Isa::Arm32 => lift_continuing(
+            request,
+            || arm32::Lifter::new(program),
+            addr,
+            bytes,
+            &|bytes, at| arm32::decode(image, bytes, at),
+        ),
         Isa::AArch64 => lift_continuing(
             request,
             || aarch64::Lifter::new(program, addr),

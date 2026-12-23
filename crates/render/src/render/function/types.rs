@@ -1,8 +1,9 @@
 use super::{
-    CType, Call, FunctionIr, FunctionSymbols, FxHashMap, MemberIndex, StmtKind, abi, expr, naming,
+    CType, FunctionIr, FunctionSymbols, FxHashMap, MemberIndex, StmtKind, abi, expr, naming,
     stack_bytes, stack_pointer, union_views,
 };
 use crate::render::interface::Interface;
+use crate::render::registers::Registers;
 
 /// Whether C scales arithmetic on a pointer of this type: it points at
 /// something wider than a byte.
@@ -27,20 +28,6 @@ pub(super) fn capture_declaration(interface: &Interface, register: u16) -> Optio
             .map_or(CType::U64, |param| param.ty.clone()),
         false,
     )
-}
-
-pub(super) fn register_pointer_types(
-    interface: &Interface,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-) -> FxHashMap<u16, CType> {
-    interface
-        .params
-        .iter()
-        .map(|param| (param.index, &param.ty))
-        .chain(variable_types.iter().map(|(index, ty)| (*index, ty)))
-        .filter(|(_, ty)| ty.is_pointer())
-        .map(|(index, ty)| (index, ty.clone()))
-        .collect()
 }
 
 /// The types of the variables the body declares, with the types the
@@ -96,34 +83,6 @@ pub(super) fn body_variable_types(
     variable_types
 }
 
-/// The registers of `parameters` that some read finds without the value the
-/// function is entered with: the body sets them, or reads them after a call
-/// that may change them.
-fn replaced(
-    ir: &FunctionIr,
-    parameters: &rustc_hash::FxHashSet<u16>,
-) -> rustc_hash::FxHashSet<u16> {
-    let mut found = rustc_hash::FxHashSet::default();
-    if parameters.is_empty() {
-        return found;
-    }
-    let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
-    for (index, block) in ir.blocks.iter().enumerate() {
-        let mut live = liveness.at_end(index);
-        for (position, stmt) in block.stmts.iter().enumerate().rev() {
-            for register in vlk_ir::ir::visit::statement_writes(stmt) {
-                let unnamed = matches!(&stmt.kind, StmtKind::Call(Call { outputs, .. })
-                    if outputs.iter().all(|output| output.dest.index != register));
-                if parameters.contains(&register) && (!unnamed || live.contains(register)) {
-                    found.insert(register);
-                }
-            }
-            live.before(position, stmt);
-        }
-    }
-    found
-}
-
 /// The floating-point parameters whose register holds them wherever the
 /// body reads it, with their names and precisions.
 pub(super) fn readonly_floats(
@@ -131,7 +90,7 @@ pub(super) fn readonly_floats(
     interface: &Interface,
     float_entries: &rustc_hash::FxHashSet<u16>,
 ) -> FxHashMap<u16, (String, vlk_types::types::Precision)> {
-    let replaced = replaced(ir, float_entries);
+    let replaced = vlk_analysis::passes::parameters::replaced(ir, float_entries);
     interface.params.iter()
         .filter(|param| float_entries.contains(&param.index) && !replaced.contains(&param.index))
         .filter(|param| matches!(&param.ty, CType::Named(name) if name.split_whitespace().all(|word| matches!(word, "const" | "float" | "double"))))
@@ -171,81 +130,18 @@ pub(super) fn type_machine_integers(
     }
 }
 
-pub(super) fn float_registers(
-    ir: &FunctionIr,
-    interface: &Interface,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-) -> FxHashMap<u16, vlk_types::types::Precision> {
-    let mut floats: FxHashMap<_, _> = variable_types
-        .iter()
-        .filter_map(|(index, ty)| Some((*index, ty.precision()?)))
-        .collect();
-    // A parameter holds a float only as its declaration types it.
-    for param in &interface.params {
-        if vlk_arch::arch::vector_half(ir.isa, param.index).is_some() {
-            continue;
-        }
-        match param.ty.precision() {
-            Some(precision) => floats.insert(param.index, precision),
-            None => floats.remove(&param.index),
-        };
-    }
-    floats
-}
-
 pub(super) fn structure_layouts(ir: &FunctionIr) -> FxHashMap<String, naming::Layout> {
     let mut arrays: FxHashMap<String, naming::Layout> = ir
         .structures
         .iter()
         .filter_map(|structure| {
-            let Some(size) = structure.size else {
-                return None;
-            };
+            let size = structure.size?;
             let layout = naming::Layout { size };
             Some((structure.name.clone(), layout))
         })
         .collect();
     super::super::layouts::add_debug(ir, &mut arrays);
     arrays
-}
-
-pub(super) fn scaled_registers(
-    interface: &Interface,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-    go_groups: &[super::super::go_values::Group],
-) -> rustc_hash::FxHashSet<u16> {
-    let mut scaled: rustc_hash::FxHashSet<u16> = interface
-        .params
-        .iter()
-        .map(|param| (param.index, &param.ty))
-        .chain(variable_types.iter().map(|(index, ty)| (*index, ty)))
-        .filter(|(_, ty)| scales(ty))
-        .map(|(index, _)| index)
-        .collect();
-    for group in go_groups {
-        for (index, _, ty) in &group.fields {
-            if !scales(ty) {
-                scaled.remove(index);
-            }
-        }
-    }
-    scaled
-}
-
-pub(super) fn register_element_types(
-    interface: &Interface,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-) -> FxHashMap<u16, CType> {
-    interface
-        .params
-        .iter()
-        .map(|param| (param.index, &param.ty))
-        .chain(variable_types.iter().map(|(index, ty)| (*index, ty)))
-        .filter_map(|(index, ty)| match ty {
-            CType::Pointer(target) => Some((index, target.as_ref().clone())),
-            _ => None,
-        })
-        .collect()
 }
 
 pub(super) struct StructureMembers {
@@ -346,22 +242,7 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
 pub(super) fn machine_registers(
     ir: &FunctionIr,
 ) -> (std::collections::BTreeSet<u16>, rustc_hash::FxHashSet<u16>) {
-    let general = match ir.isa {
-        vlk_base::target::Isa::I386 => 0..8,
-        vlk_base::target::Isa::X86_64 => 0..16,
-        vlk_base::target::Isa::AArch64 => 0..31,
-        vlk_base::target::Isa::Arm32 => 0..15,
-        vlk_base::target::Isa::RiscV32 | vlk_base::target::Isa::RiscV64 => 0..31,
-        vlk_base::target::Isa::Mips32 | vlk_base::target::Isa::Mips64 => 0..33,
-        // And the condition register bits.
-        vlk_base::target::Isa::PowerPc | vlk_base::target::Isa::PowerPc64 => {
-            0..vlk_arch::arch::powerpc::SLOTS
-        }
-        // The transfer registers, the stack pointer, the locals and the
-        // operand stack.
-        vlk_base::target::Isa::Wasm32 => 0..vlk_arch::arch::wasm::LOCAL_END,
-        vlk_base::target::Isa::Unsupported => 0..0,
-    };
+    let general = vlk_arch::arch::integer_registers(ir.isa);
     let mut used = rustc_hash::FxHashSet::default();
     let mut written = rustc_hash::FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
@@ -378,6 +259,11 @@ pub(super) fn machine_registers(
         .into_iter()
         .filter(|index| {
             (general.contains(index)
+                || matches!(
+                    ir.isa,
+                    vlk_base::target::Isa::PowerPc | vlk_base::target::Isa::PowerPc64
+                ) && (vlk_arch::arch::powerpc::F0..vlk_arch::arch::powerpc::SLOTS)
+                    .contains(index)
                 || (ir.isa == vlk_base::target::Isa::Arm32
                     && (vlk_arch::arch::arm32::GE..=vlk_arch::arch::arm32::QC).contains(index))
                 || vlk_arch::arch::vector_half(ir.isa, *index).is_some()
@@ -389,27 +275,54 @@ pub(super) fn machine_registers(
     (used, written)
 }
 
-pub(super) fn declared_types(
+/// The registers with the types of `variables`, which are declared, and of the parameters;
+/// those of `machine` hold integers where nothing else is known.
+pub(super) fn typed_registers(
     ir: &FunctionIr,
     interface: &Interface,
     variables: &std::collections::BTreeMap<u16, CType>,
     machine: impl Iterator<Item = u16>,
-) -> FxHashMap<u16, expr::Declared> {
-    let mut types: FxHashMap<u16, expr::Declared> = machine
-        .map(|index| (index, declared(&CType::U64, false).expect("an integer")))
-        .collect();
-    for (index, ty) in variables {
-        types.extend(declared(ty, false).map(|declared| (*index, declared)));
+    go_groups: &[super::super::go_values::Group],
+) -> Registers {
+    let mut registers = Registers::default();
+    for index in machine {
+        registers.at(index).declared = declared(&CType::U64, false);
     }
-    for param in &interface.params {
-        types.extend(declared(&param.ty, true).map(|declared| (param.index, declared)));
-    }
-    for (variable, parameter) in vlk_analysis::passes::parameters::parameter_variables(ir) {
-        if let Some(declared) = types.get(&parameter).copied() {
-            types.insert(variable, declared);
+    let parameters = interface.params.iter();
+    for (index, ty, param) in parameters
+        .map(|param| (param.index, &param.ty, true))
+        .chain(variables.iter().map(|(index, ty)| (*index, ty, false)))
+    {
+        let known = registers.at(index);
+        if let CType::Pointer(target) = ty {
+            known.pointer = Some(ty.clone());
+            known.element = Some(target.as_ref().clone());
+        }
+        known.scaled |= scales(ty);
+        if !param {
+            known.float = ty.precision();
+            known.declared = declared(ty, false).or(known.declared);
         }
     }
-    types
+    for param in &interface.params {
+        let known = registers.at(param.index);
+        known.declared = declared(&param.ty, true).or(known.declared);
+        // A parameter holds a float only as its declaration types it.
+        if vlk_arch::arch::vector_half(ir.isa, param.index).is_none() {
+            known.float = param.ty.precision();
+        }
+    }
+    for (variable, parameter) in vlk_analysis::passes::parameters::parameter_variables(ir) {
+        if let Some(declared) = registers.at(parameter).declared {
+            registers.at(variable).declared = Some(declared);
+        }
+    }
+    for (index, _, ty) in go_groups.iter().flat_map(|group| &group.fields) {
+        let known = registers.at(*index);
+        known.scaled &= scales(ty);
+        known.declared = declared(ty, false).or(known.declared);
+    }
+    registers
 }
 
 pub(super) fn declared(ty: &CType, param: bool) -> Option<expr::Declared> {
@@ -430,6 +343,3 @@ pub(super) fn declared(ty: &CType, param: bool) -> Option<expr::Declared> {
         }),
     }
 }
-
-#[cfg(test)]
-mod tests;

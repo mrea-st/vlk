@@ -160,6 +160,11 @@ impl Wide {
         self.divide(by).is_some_and(|(_, left)| left.is_zero())
     }
 
+    pub fn to_i128(self) -> Option<i128> {
+        let low = self.low as i128;
+        (Self::from(low) == self).then_some(low)
+    }
+
     pub fn to_u64(self) -> Option<u64> {
         (self.high == 0)
             .then(|| u64::try_from(self.low).ok())

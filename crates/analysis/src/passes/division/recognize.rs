@@ -8,21 +8,121 @@
 use vlk_ir::ir::BinOp;
 use vlk_ir::ir::semantics::mask;
 
-use super::form::{Forms, Found, Single};
+use super::form::{self, Forms, Found, Linear, Single};
 use super::value::{Graph, Id, Node};
 use super::wide::Wide;
 
-/// `dividend / divisor`, or what it leaves, modulo two to the power `width`.
+/// A dividend and its quotient, each so many times, modulo two to the power `width`. Both
+/// numbers are the nearest to zero that say it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Division {
     pub dividend: Id,
     /// The width of the dividend.
     pub bits: u32,
     pub signed: bool,
-    pub divisor: i128,
-    pub remainder: bool,
+    pub divisor: u64,
+    pub dividends: i128,
+    pub quotients: i128,
     /// 8, 16, 32 or 64.
     pub width: u32,
+    /// How it is written; None where the code says as much already.
+    pub written: Option<Written>,
+}
+
+/// A sum of a dividend, its quotient and its remainder, each so many times.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Written {
+    pub dividends: i128,
+    pub quotients: i128,
+    pub remainders: i128,
+}
+
+/// The quotient of a dividend of `bits` bits, rounded toward zero, or its negative.
+pub(super) struct Quotient {
+    pub bits: u32,
+    pub signed: bool,
+    pub divisor: u64,
+    pub negated: bool,
+}
+
+/// What it takes to say something: its operations, then the largest number in it.
+type Cost = (usize, u128);
+
+impl Written {
+    /// The least costly of the ways to write `division`.
+    fn of(division: &Division) -> Option<Self> {
+        let Division {
+            dividends,
+            quotients,
+            divisor,
+            width,
+            ..
+        } = *division;
+        let divisor = i128::from(divisor);
+        let nearest =
+            |factor: i128| form::nearest_to_zero(Wide::from(factor), width).and_then(Wide::to_i128);
+        let mut ways = vec![Self {
+            dividends,
+            quotients,
+            remainders: 0,
+        }];
+        if dividends != 0 {
+            ways.push(Self {
+                dividends: 0,
+                quotients: nearest(quotients + dividends * divisor)?,
+                remainders: dividends,
+            });
+            if quotients % divisor == 0 {
+                let times = quotients / divisor;
+                ways.push(Self {
+                    dividends: nearest(dividends + times)?,
+                    quotients: 0,
+                    remainders: nearest(-times)?,
+                });
+            }
+        }
+        ways.into_iter().min_by_key(|way| way.cost(division))
+    }
+
+    fn cost(&self, division: &Division) -> Cost {
+        let mut operations = 0;
+        let mut largest = u128::from(division.divisor);
+        let mut terms = 0;
+        for (times, own) in [
+            (self.dividends, 0),
+            (self.quotients, 1),
+            (self.remainders, 1),
+        ] {
+            if times != 0 {
+                terms += 1;
+                operations += own + usize::from(times.unsigned_abs() != 1);
+                largest = largest.max(times.unsigned_abs());
+            }
+        }
+        // A quotient is negated by its divisor.
+        let negated = [self.dividends, self.quotients, self.remainders]
+            .iter()
+            .all(|times| *times <= 0)
+            && !(terms == 1 && self.quotients == -1 && division.signed);
+        (operations + terms - 1 + usize::from(negated), largest)
+    }
+
+    /// Whether it is a quotient or a remainder alone.
+    pub fn alone(&self, signed: bool) -> bool {
+        match (self.dividends, self.quotients, self.remainders) {
+            (0, 1, 0) | (0, 0, 1) => true,
+            (0, -1, 0) => signed,
+            _ => false,
+        }
+    }
+
+    pub fn reads_the_dividend_twice(&self) -> bool {
+        [self.dividends, self.quotients, self.remainders]
+            .iter()
+            .filter(|times| **times != 0)
+            .count()
+            > 1
+    }
 }
 
 /// The widths a register or an integer type has.
@@ -34,7 +134,7 @@ pub(super) fn find(graph: &Graph) -> Found {
     let mut found = Found::default();
     let mut ranges: rustc_hash::FxHashMap<Id, Vec<Forms>> = rustc_hash::FxHashMap::default();
     for id in 0..graph.len() {
-        if !graph.may_divide(id) || negates_found(graph, &found, id) {
+        if !graph.may_divide(id) {
             continue;
         }
         let sources = std::iter::successors(graph.source(id), |source| graph.source(*source));
@@ -50,20 +150,50 @@ pub(super) fn find(graph: &Graph) -> Found {
                 division(graph, &found, forms, id, dividend)
             });
         if let Some(division) = division {
-            found.insert(id, undone_shift(graph, division));
+            let mut division = undone_shift(graph, division);
+            division.written = Written::of(&division).filter(|way| {
+                way.alone(division.signed)
+                    || way.cost(&division) < cost(graph, &found, id, division.dividend)
+            });
+            found.insert(id, division);
         }
     }
     found
 }
 
-/// `-(x / d)` is `x / -d` too; it stays what it is.
-fn negates_found(graph: &Graph, found: &Found, id: Id) -> bool {
-    let id = match graph.node(id) {
-        Node::Low(inner, _) => inner,
-        _ => id,
-    };
-    matches!(graph.node(id), Node::Bin(BinOp::Sub, _, zero, quotient)
-        if graph.known(zero) == Some(0) && found.contains_key(&quotient))
+/// What it takes to compute `id` from `dividend` as the code does.
+fn cost(graph: &Graph, found: &Found, id: Id, dividend: Id) -> Cost {
+    let mut cost = (0, 0);
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut pending = vec![id];
+    while let Some(id) = pending.pop() {
+        if id <= dividend && graph.known(id).is_none() || !seen.insert(id) {
+            continue;
+        }
+        if let Some(division) = found.get(&id)
+            && let Some(written) = division.written
+        {
+            let (operations, largest) = written.cost(division);
+            cost = (cost.0 + operations, cost.1.max(largest));
+            continue;
+        }
+        match graph.node(id) {
+            Node::Leaf { .. } => {}
+            Node::Const(value) => cost.1 = cost.1.max(u128::from((value as i64).unsigned_abs())),
+            Node::Low(inner, _) | Node::Signed(inner, _) => pending.push(inner),
+            Node::Bin(_, _, a, b) => {
+                cost.0 += 1;
+                pending.extend([a, b]);
+            }
+            Node::Select {
+                compared, chosen, ..
+            } => {
+                cost.0 += 2;
+                pending.extend(compared.into_iter().chain(chosen));
+            }
+        }
+    }
+    cost
 }
 
 /// The ranges of a dividend of `bits` bits in which its sign as a number and as a two's
@@ -80,7 +210,7 @@ fn forms(dividend: Id, bits: u32) -> Vec<Forms> {
         (half + 1, 2 * half - 1),
     ]
     .into_iter()
-    .map(|(first, last)| Forms::new(dividend, Wide::from(first), Wide::from(last)))
+    .map(|(first, last)| Forms::new(dividend, bits, Wide::from(first), Wide::from(last)))
     .collect()
 }
 
@@ -94,69 +224,38 @@ fn division(
 ) -> Option<Division> {
     let bits = graph.bits(dividend);
     let width = whole(graph.bits(id));
-    let mut values = Vec::new();
+    let mut values: Vec<Linear> = Vec::new();
+    let mut found_terms = Vec::new();
     for range in forms.iter_mut() {
-        let linear = range.value(graph, found, id, width, 0)?;
-        values.push(range.single(&linear)?);
+        let value = range.value(graph, found, id, width, 0)?;
+        let (value, terms) = range.terms(&value, width)?;
+        values.push(value);
+        found_terms.extend(terms);
     }
-    let congruent = |factor: Wide| {
-        let (_, low) = factor.divide(Wide::power_of_two(width))?;
-        let half = Wide::power_of_two(width - 1);
-        if low >= half {
-            low.subtract(Wide::power_of_two(width))
-        } else {
-            Some(low)
-        }
-    };
-    // The divisor follows from how steep the function is.
-    let mut divisors = Vec::new();
-    for value in &values {
-        let remainder = value.times != Wide::ONE;
-        let magnitudes = if value.slope.is_zero() {
-            continue;
-        } else if remainder {
-            let times = congruent(value.times)?.magnitude()?;
-            [times, times]
-        } else {
-            let nearest = value.by.floor(value.slope.magnitude()?)?;
-            [nearest, nearest.add(Wide::ONE)?]
-        };
-        for magnitude in magnitudes {
-            let Some(magnitude) = magnitude.to_u64().filter(|divisor| *divisor > 1) else {
-                continue;
-            };
-            if !divisors.contains(&(magnitude, remainder)) {
-                divisors.push((magnitude, remainder));
-            }
-        }
-    }
-    for (magnitude, remainder) in divisors {
-        for (signed, negative) in [(false, false), (true, false), (true, true)] {
-            // A mask or a shift says as much of an unsigned value. A dividend's sign does
-            // not count for what it leaves.
-            if (!signed && magnitude.is_power_of_two())
-                || (signed && (whole(bits) != bits || width < bits))
-                || (signed && magnitude >= 1 << (bits - 1))
-                || (negative && remainder)
-            {
-                continue;
-            }
+    for terms in found_terms {
+        for signed in [false, true] {
             let candidate = Division {
                 dividend,
                 bits,
                 signed,
-                divisor: if negative {
-                    -i128::from(magnitude)
-                } else {
-                    i128::from(magnitude)
-                },
-                remainder,
+                divisor: terms.divisor,
+                dividends: terms.dividend.to_i128()?,
+                quotients: terms.quotient.to_i128()?,
                 width,
+                written: None,
             };
+            // A mask or a shift says as much of an unsigned value.
+            if (!signed && terms.divisor.is_power_of_two())
+                || (signed && (whole(bits) != bits || width < bits))
+                || (signed && terms.divisor >= 1 << (bits - 1))
+                || (whole(bits) != bits && !candidate.is_simple())
+            {
+                continue;
+            }
             if forms
-                .iter()
+                .iter_mut()
                 .zip(&values)
-                .all(|(range, value)| holds(&candidate, range, value).is_some_and(|holds| holds))
+                .all(|(range, value)| range.agrees(&candidate, value) == Some(true))
             {
                 return Some(candidate);
             }
@@ -165,112 +264,61 @@ fn division(
     None
 }
 
-/// Whether the value is the quotient or remainder over the whole range.
+impl Division {
+    /// Whether it is a quotient or a remainder, and nothing more.
+    fn is_simple(&self) -> bool {
+        Written::of(self).is_some_and(|written| written.alone(self.signed))
+    }
+}
+
+/// How much more `value`, a quotient rounded down, is than `quotient` where that is one
+/// number over the whole range.
 ///
 /// Both are quotients rounded down. With the dividend's magnitude written as `q * d + r`, the
-/// numerator of the value's quotient less `q` times its denominator is linear in `q` and
-/// `r`, and the two agree while it stays within the denominator. It is least and greatest at
-/// an end of the range, or where `r` is 0 or `d - 1` in the first or last whole interval.
-pub(super) fn holds(division: &Division, range: &Forms, value: &Single) -> Option<bool> {
-    let modulus = Wide::power_of_two(division.width);
-    let half = Wide::power_of_two(division.bits - 1);
-    let below = division.signed && range.first >= half;
-    let read = |u: Wide| {
-        if below {
-            u.subtract(Wide::power_of_two(division.bits))
+/// numerator of the value less `q` times its denominator is linear in `q` and `r`, and the
+/// two differ by the same number while it stays within the denominator. It is least and
+/// greatest at an end of the range, or where `r` is 0 or `d - 1` in the first or last whole
+/// interval.
+pub(super) fn apart(quotient: &Quotient, range: &Forms, value: &Single) -> Option<Wide> {
+    let power = Wide::power_of_two(quotient.bits);
+    let below = quotient.signed && range.first >= Wide::power_of_two(quotient.bits - 1);
+    let magnitude = |u: Wide| if below { power.subtract(u) } else { Some(u) };
+    let divisor = Wide::from(quotient.divisor);
+    let apart = |u: Wide| {
+        let expected = magnitude(u)?.floor(divisor)?;
+        let value = value.floor_at(u)?;
+        if below == quotient.negated {
+            value.subtract(expected)
         } else {
-            Some(u)
+            value.add(expected)
         }
-    };
-    let divisor = Wide::from(division.divisor);
-    let magnitude = divisor.magnitude()?;
-    let quotient = |u: Wide| {
-        let quotient = read(u)?.magnitude()?.floor(magnitude)?;
-        if below == divisor.is_negative() {
-            Some(quotient)
-        } else {
-            quotient.negate()
-        }
-    };
-    let expected = |u: Wide| {
-        let quotient = quotient(u)?;
-        if division.remainder {
-            read(u)?.subtract(quotient.multiply(divisor)?)
-        } else {
-            Some(quotient)
-        }
-    };
-    let same = |u: Wide| {
-        let difference = value.at(u)?.subtract(expected(u)?)?;
-        Some(difference.is_multiple_of(modulus))
     };
     let (first, last) = (range.first, range.last);
-    if !same(first)? || !same(last)? {
-        return Some(false);
+    let same = apart(first)?;
+    if apart(last)? != same {
+        return None;
     }
-    if first == last {
-        return Some(true);
-    }
-    // Besides its quotient, the value changes with the dividend as the expected one does.
-    let unit = if division.remainder {
-        Wide::ONE
-    } else {
-        Wide::ZERO
-    };
-    if !value.unit.subtract(unit)?.is_multiple_of(modulus) {
-        return Some(false);
-    }
-    if value.slope.is_zero() {
-        return Some(quotient(first)? == quotient(last)?);
-    }
-    // The two quotients then need to differ by one number throughout.
-    let times = if division.remainder {
-        divisor.negate()?
-    } else {
-        Wide::ONE
-    };
-    let value = if value.times.subtract(times)?.is_multiple_of(modulus) {
-        *value
-    } else {
-        let flipped = value.flipped()?;
-        if !flipped.times.subtract(times)?.is_multiple_of(modulus) {
-            return Some(false);
-        }
-        flipped
-    };
-    let apart = value.floor_at(first)?.subtract(quotient(first)?)?;
-    let (a, b) = (read(first)?.magnitude()?, read(last)?.magnitude()?);
+    let (a, b) = (magnitude(first)?, magnitude(last)?);
     let (least, most) = (a.min(b), a.max(b));
-    let tail = magnitude.subtract(Wide::ONE)?;
-    let mut points = vec![least, most];
+    let tail = divisor.subtract(Wide::ONE)?;
     for left in [Wide::ZERO, tail] {
         // The least and the greatest magnitude in the range that leave this much.
-        let up = least.subtract(left)?.add(tail)?.floor(magnitude)?;
-        let down = most.subtract(left)?.floor(magnitude)?;
+        let up = least.subtract(left)?.add(tail)?.floor(divisor)?;
+        let down = most.subtract(left)?.floor(divisor)?;
         for q in [up, down] {
-            let point = q.multiply(magnitude)?.add(left)?;
-            if least <= point && point <= most {
-                points.push(point);
+            let point = q.multiply(divisor)?.add(left)?;
+            if least <= point && point <= most && apart(magnitude(point)?)? != same {
+                return None;
             }
         }
     }
-    for point in points {
-        let u = if below {
-            Wide::power_of_two(division.bits).subtract(point)?
-        } else {
-            point
-        };
-        if value.floor_at(u)?.subtract(quotient(u)?)? != apart {
-            return Some(false);
-        }
-    }
-    Some(true)
+    Some(same)
 }
 
 /// `(x >> k) / d` is `x / (d << k)` for an unsigned `x`: a compiler shifts first where that
 /// leaves a shorter multiplier.
 fn undone_shift(graph: &Graph, division: Division) -> Division {
-    if division.signed || division.remainder {
+    if division.signed || division.dividends != 0 {
         return division;
     }
     let Node::Bin(BinOp::Shr, _, dividend, amount) = graph.node(division.dividend) else {
@@ -278,13 +326,13 @@ fn undone_shift(graph: &Graph, division: Division) -> Division {
     };
     let divisor = graph
         .known(amount)
-        .and_then(|amount| division.divisor.checked_shl((amount & 63) as u32))
-        .filter(|divisor| *divisor <= i128::from(mask(graph.bits(dividend))));
+        .map(|amount| u128::from(division.divisor) << (amount & 63))
+        .filter(|divisor| *divisor <= u128::from(mask(graph.bits(dividend))));
     match divisor {
         Some(divisor) => Division {
             dividend,
             bits: graph.bits(dividend),
-            divisor,
+            divisor: divisor as u64,
             ..division
         },
         None => division,

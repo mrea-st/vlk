@@ -191,6 +191,44 @@ pub fn alternatives(layout: &TypeLayout) -> Result<Vec<TypeLayout>, AbiIssue> {
     expand(layout, 0, &mut 65536)
 }
 
+/// The layouts the given one stands for: the one with the alignments its members give,
+/// where every member and the size fit them, as debug information states another
+/// alignment, and else every alternative.
+pub fn candidates(layout: &TypeLayout) -> Result<Vec<TypeLayout>, AbiIssue> {
+    let natural = canonical(layout)?;
+    if fits_members(&natural) {
+        Ok(vec![natural])
+    } else {
+        alternatives(layout)
+    }
+}
+
+/// Whether the members of `layout` lie at multiples of their alignments and its size is
+/// what they take, rounded up to its own.
+fn fits_members(layout: &TypeLayout) -> bool {
+    match &layout.kind {
+        LayoutKind::Array { element, .. } => fits_members(element),
+        LayoutKind::Struct(fields) | LayoutKind::Union(fields) => {
+            let bits = |bytes: Option<u64>| bytes?.checked_mul(8);
+            let ends = fields.iter().map(|field| {
+                let width = field.bit_size.or_else(|| bits(Some(field.layout.size)))?;
+                let aligned = field.bit_size.is_some()
+                    || field
+                        .bit_offset
+                        .is_multiple_of(bits(field.layout.alignment)?);
+                (aligned && fits_members(&field.layout))
+                    .then_some(field.bit_offset.checked_add(width)?)
+            });
+            let end = ends.collect::<Option<Vec<_>>>().unwrap_or_default();
+            end.into_iter().max().is_some_and(|end| {
+                bits(layout.alignment).and_then(|bits| end.checked_next_multiple_of(bits))
+                    == bits(Some(layout.size))
+            })
+        }
+        _ => true,
+    }
+}
+
 fn spend(budget: &mut usize) -> Result<(), AbiIssue> {
     *budget = budget.checked_sub(1).ok_or(AbiIssue::UnknownLayout)?;
     Ok(())
@@ -232,7 +270,7 @@ pub fn compatible(abi: Abi, original: &TypeLayout, generated: &TypeLayout) -> Re
                     .is_some_and(|&(start, bits)| start <= offset && start + bits >= offset + count)
             })
     };
-    for original in alternatives(original)? {
+    for original in candidates(original)? {
         let (original_arguments, original_result) = places(&original)?;
         let same = arguments
             .iter()

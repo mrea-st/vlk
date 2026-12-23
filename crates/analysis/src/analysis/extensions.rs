@@ -22,12 +22,12 @@ use rustc_hash::FxHashMap;
 use vlk_ir::ir::frame::{Address, Frame, State, Value};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, ResultExtensions, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_types::types::Extension;
+use vlk_types::types::{CType, Convention, Extension};
 
 /// The argument registers the debug information's declaration of the
-/// function in `ir` gives integer types its convention extends.
+/// function in `ir` gives integer types it takes extended.
 pub(super) fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extension> {
-    if ir.convention.argument_extension(&SHORT).is_none() {
+    if taken(ir.convention, &SHORT).is_none() {
         return BTreeMap::new();
     }
     let Some(types) = vlk_loader::loader::dwarf::function_types(image, ir.addr) else {
@@ -37,10 +37,22 @@ pub(super) fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extension> 
         .into_iter()
         .filter(|(_, param)| ir.convention.arguments().contains(&param.index))
         .filter_map(|(_, param)| {
-            let extension = ir.convention.argument_extension(&param.ty)?;
+            let extension = taken(ir.convention, &param.ty)?;
             Some((param.index, extension))
         })
         .collect()
+}
+
+/// How a function of `convention` takes an argument declared to be of type `ty`.
+///
+/// The x86-64 System V ABI does not say what is above a narrow argument in the low 32 bits
+/// of its register. The printed C declares the parameter with its type, which says it of
+/// the value, and compilers rely on callers to extend it.
+fn taken(convention: Convention, ty: &CType) -> Option<Extension> {
+    match convention {
+        Convention::SysV => convention.slot_extension(ty, 32),
+        _ => convention.argument_extension(ty),
+    }
 }
 
 /// Has each read of more of a stack argument's slot than its declared
@@ -311,7 +323,7 @@ fn pointer_bits(ir: &FunctionIr) -> u8 {
 }
 
 /// A type each convention that extends any narrow integer extends.
-const SHORT: vlk_types::types::CType = vlk_types::types::CType::Int {
+const SHORT: CType = CType::Int {
     bytes: 2,
     signed: true,
 };

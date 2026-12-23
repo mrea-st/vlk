@@ -529,6 +529,7 @@ fn type_conflicts_and_timeouts_preserve_destination() {
 
 #[test]
 fn transferred_names_and_scalar_types_compile_and_preserve_results() {
+    let program = common::Program::default();
     let fixture = Fixture::new("x86_64", false);
     fixture.seed();
     let mut first = Binary::open(&fixture.first).expect("comparison fixture must be valid");
@@ -543,13 +544,13 @@ fn transferred_names_and_scalar_types_compile_and_preserve_results() {
         .find("read_carried")
         .expect("comparison fixture must be valid")
         .addr;
-    let stable_code = second
-        .decompile(stable, None)
+    let stable_code = program
+        .decompile(&mut second, stable, None)
         .expect("comparison fixture must be valid");
-    let global_code = second
-        .decompile(read, None)
+    let global_code = program
+        .decompile(&mut second, read, None)
         .expect("comparison fixture must be valid");
-    let code = vlk::render::combine(&format!("{stable_code}\n{global_code}"));
+    let code = program.joined(&format!("{stable_code}\n{global_code}"));
     let original = fixture.directory.join("original.o");
     let source = common::root().join("tests/comparison/fixtures/second.c");
     let output = common::compiler::run(

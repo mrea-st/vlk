@@ -57,7 +57,7 @@ pub fn read(
         let Some(ty) = type_name(dwarf, unit, offset, 8).filter(plausible_type) else {
             continue;
         };
-        if unqualified(unit, offset, 8)
+        if faithful(unit, offset, false, 8)
             && let Some(size) = type_size(unit, offset, 8)
             && size != 0
             && address.checked_add(size).is_some()
@@ -68,29 +68,31 @@ pub fn read(
     globals
 }
 
-// The renderer does not preserve volatile or atomic type qualifiers.
-fn unqualified(unit: &Types<'_>, offset: gimli::UnitOffset<usize>, depth: usize) -> bool {
+/// Whether C code reads an object of the type as it is written the way the
+/// source does: an atomic object it does not, nor one whose `volatile` is lost.
+fn faithful(
+    unit: &Types<'_>,
+    offset: gimli::UnitOffset<usize>,
+    volatile: bool,
+    depth: usize,
+) -> bool {
     if depth == 0 {
         return false;
     }
     let Ok(entry) = unit.entry(offset) else {
         return false;
     };
+    let inner =
+        |volatile| type_of(&entry).is_some_and(|inner| faithful(unit, inner, volatile, depth - 1));
     match entry.tag() {
-        gimli::DW_TAG_base_type | gimli::DW_TAG_structure_type => true,
-        // A function has no qualifiers to lose.
-        gimli::DW_TAG_pointer_type => {
-            let Some(inner) = type_of(&entry) else {
-                return false;
-            };
-            unit.entry(inner)
-                .is_ok_and(|entry| entry.tag() == gimli::DW_TAG_subroutine_type)
-        }
-        gimli::DW_TAG_typedef | gimli::DW_TAG_array_type => {
-            let Some(inner) = type_of(&entry) else {
-                return false;
-            };
-            unqualified(unit, inner, depth - 1)
+        gimli::DW_TAG_base_type | gimli::DW_TAG_enumeration_type => true,
+        gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type => !volatile,
+        gimli::DW_TAG_subroutine_type => true,
+        gimli::DW_TAG_pointer_type => !volatile && (type_of(&entry).is_none() || inner(false)),
+        gimli::DW_TAG_volatile_type => type_of(&entry).is_none() || inner(true),
+        gimli::DW_TAG_const_type => type_of(&entry).is_none() || inner(volatile),
+        gimli::DW_TAG_typedef | gimli::DW_TAG_array_type | gimli::DW_TAG_restrict_type => {
+            inner(volatile)
         }
         _ => false,
     }

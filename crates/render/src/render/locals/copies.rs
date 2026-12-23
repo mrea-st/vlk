@@ -13,9 +13,10 @@ pub(super) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>, ctx: &Ctx<'_>) -> boo
             && super::values::plain_register(*source, ctx)
             && (super::values::same_type_copy(*dest, &Expr::reg(*source, 64), ctx)
                 || ctx
-                    .pointer_types
-                    .get(dest)
-                    .is_some_and(|ty| ctx.pointer_types.get(source) == Some(ty)))
+                    .known(*dest)
+                    .pointer
+                    .as_ref()
+                    .is_some_and(|ty| ctx.known(*source).pointer.as_ref() == Some(ty)))
     });
     if renamed.is_empty() {
         return false;

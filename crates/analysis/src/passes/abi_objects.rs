@@ -557,7 +557,7 @@ fn rewrite_statement(
                 };
             }
         }
-        // A call may take a frame address, never that of an object.
+        // A call may take the address of the frame or of an object.
         StmtKind::Call(Call {
             args: Some(args),
             through,
@@ -598,6 +598,15 @@ fn rewrite_argument(
         && let Some(Origin::Stack(frame)) = state.get(&sp)
     {
         *expr = address(sp, offset.checked_sub(*frame)?);
+        return Some(());
+    }
+    if let Some(Origin::Object {
+        index,
+        offset,
+        wrap: None,
+    }) = origin(expr, state)
+    {
+        *expr = address(bindings[index].register, offset);
         return Some(());
     }
     rewrite_value(expr, state, sp, objects, bindings)
@@ -814,6 +823,19 @@ fn record_store(
     objects: &[Object],
     written: &mut WrittenBitRanges,
 ) -> Option<()> {
+    // A callee fills the output whose address it is given.
+    if let StmtKind::Call(Call {
+        args: Some(args), ..
+    }) = &stmt.kind
+    {
+        for value in args {
+            if let Some(Origin::Object { index, .. }) = origin(value, state)
+                && objects[index].output
+            {
+                written[index] = vec![(0, objects[index].size * 8)];
+            }
+        }
+    }
     if let StmtKind::Store { addr, width, .. } = &stmt.kind
         && let Some((index, offset)) = (match object_access(addr, *width, state, objects) {
             Some(value) => value,

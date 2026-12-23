@@ -240,6 +240,26 @@ pub(super) fn loaded(value: &Expr, bytes: u8, signed: bool) -> Expr {
     }
 }
 
+/// How many bytes of a slot of `size` bytes are lower in its value than the `bytes` that
+/// lie `within` bytes into it.
+pub(super) fn below((size, within): (u8, u8), bytes: u8, big_endian: bool) -> u8 {
+    if big_endian {
+        size - within - bytes
+    } else {
+        within
+    }
+}
+
+/// What a load gives of the `bytes` of `value` that have `below` bytes below them.
+pub(super) fn part(value: &Expr, below: u8, bytes: u8, signed: bool) -> Expr {
+    if below == 0 {
+        return loaded(value, bytes, signed);
+    }
+    let shift = Expr::number(u64::from(below) * 8);
+    let part = Expr::bin(BinOp::Shr, value.clone(), shift);
+    extended(low(part, bytes * 8), bytes, signed)
+}
+
 fn low(value: Expr, bits: u8) -> Expr {
     Expr::bin(BinOp::And, value, Expr::number(mask(u32::from(bits))))
 }
@@ -336,17 +356,14 @@ impl Known<'_> {
     /// constant's bytes are taken from it.
     fn part(&self, at: Address, bytes: u8, signed: bool) -> Option<Expr> {
         let (stored, within) = self.holding(at)?;
-        let above = i64::from(stored.bytes.checked_sub(bytes)?).checked_sub(within)?;
-        if above < 0 || !self.big_endian && !matches!(stored.value, Expr::Const(..)) {
+        let within = u8::try_from(within).ok()?;
+        if within.checked_add(bytes)? > stored.bytes
+            || !self.big_endian && !matches!(stored.value, Expr::Const(..))
+        {
             return None;
         }
-        let place = if self.big_endian { above } else { within };
-        let part = Expr::bin(
-            BinOp::Shr,
-            stored.value.clone(),
-            Expr::number(place as u64 * 8),
-        );
-        Some(extended(low(part, bytes * 8), bytes, signed))
+        let below = below((stored.bytes, within), bytes, self.big_endian);
+        Some(part(&stored.value, below, bytes, signed))
     }
 
     /// The value a load reads from several narrower stores that cover its bytes between

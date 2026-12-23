@@ -282,6 +282,33 @@ fn a_call_with_unknown_arguments_is_kept_when_no_register_holds_an_address() {
     assert_eq!(value, &load32(at(bindings[0].register, 4)));
 }
 
+/// A function that has its result copied or filled by another passes the address on, and
+/// returns what that call returns or the address itself.
+#[test]
+fn a_call_takes_the_address_of_an_object_and_fills_an_output() {
+    let output = Object {
+        output: true,
+        ..object(Source::Register(0))
+    };
+    let mut call = unknown_call();
+    let StmtKind::Call(made) = &mut call.kind else {
+        unreachable!()
+    };
+    made.args = Some(vec![at(0, 0), at(1, 8), Expr::number(32)]);
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call, ret(load(1, 0))]);
+    let input = object(Source::Register(1));
+    let bindings = prepare(&mut ir, &[output, input]).unwrap();
+    let made = ir.blocks[0].stmts[2].call().unwrap();
+    assert_eq!(
+        made.args.as_deref().unwrap(),
+        [
+            at(bindings[0].register, 0),
+            at(bindings[1].register, 8),
+            Expr::number(32)
+        ]
+    );
+}
+
 fn ret(value: Expr) -> Stmt {
     Stmt::ret(value)
 }

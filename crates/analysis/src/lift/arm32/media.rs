@@ -8,15 +8,14 @@
 use std::fmt;
 
 use super::Lifter;
-use super::simd::{Op, lanes};
-use crate::lift::Write;
+use super::instruction::Name;
 use crate::lift::flags::Flags;
-use crate::lift::lanes::{complement, lanewise, replicated};
+use crate::lift::lanes::{Halving, complement, halved, lanewise, replicated};
 use vlk_arch::arch::arm32::{GE, Q};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, Stmt};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::lift) enum Arithmetic {
     /// Wrapping lanes that set the GE flags.
     Modular,
@@ -25,7 +24,7 @@ pub(in crate::lift) enum Arithmetic {
     Halving,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Add,
     Subtract,
@@ -33,7 +32,7 @@ enum Step {
 
 /// The lanes of a parallel addition or subtraction: low and high halfword,
 /// or the four bytes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::lift) enum Parallel {
     Add16,
     /// The low halfword takes a difference and the high one a sum, each
@@ -45,7 +44,7 @@ pub(in crate::lift) enum Parallel {
     Subtract8,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::lift) enum Instruction {
     Parallel {
         op: Parallel,
@@ -140,7 +139,7 @@ pub(in crate::lift) enum Instruction {
     },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::lift) enum Status {
     Register(u8),
     Immediate(u32),
@@ -155,8 +154,7 @@ pub(super) fn decode(word: u32, thumb: bool) -> Option<Instruction> {
         decode_arm(word)
     }?;
     let registers = instruction.registers();
-    let forbidden = |register: &u8| *register == 15 || (thumb && *register == 13);
-    if registers.iter().any(forbidden) {
+    if registers.contains(&15) {
         return None;
     }
     if let Instruction::MultiplyHalvesLong { low, high, .. }
@@ -552,17 +550,7 @@ fn greater_equal(step: Step, signed: bool, bits: u8, a: Expr, b: Expr) -> Expr {
         (Step::Add, true) => lanewise(
             LaneOp::GreaterEqualSigned,
             bits,
-            lanes(
-                Op::Halving {
-                    subtract: false,
-                    round: false,
-                    signed: true,
-                },
-                bits,
-                a,
-                b,
-                Expr::number(0),
-            ),
+            halved(Halving::Sum, bits, true, a, b),
             Expr::number(0),
         ),
         // a + b carries exactly when a is above the complement of b.
@@ -570,32 +558,25 @@ fn greater_equal(step: Step, signed: bool, bits: u8, a: Expr, b: Expr) -> Expr {
     }
 }
 
-fn parallel_lanes(arithmetic: Arithmetic, signed: bool, step: Step) -> Op {
-    match (arithmetic, step, signed) {
-        (Arithmetic::Modular, Step::Add, _) => Op::Lane(LaneOp::Add),
-        (Arithmetic::Modular, Step::Subtract, _) => Op::Lane(LaneOp::Sub),
-        (Arithmetic::Saturating, Step::Add, true) => Op::Lane(LaneOp::AddSaturatingSigned),
-        (Arithmetic::Saturating, Step::Add, false) => Op::Lane(LaneOp::AddSaturatingUnsigned),
-        (Arithmetic::Saturating, Step::Subtract, true) => Op::Lane(LaneOp::SubSaturatingSigned),
-        (Arithmetic::Saturating, Step::Subtract, false) => Op::Lane(LaneOp::SubSaturatingUnsigned),
-        (Arithmetic::Halving, step, signed) => Op::Halving {
-            subtract: step == Step::Subtract,
-            round: false,
-            signed,
-        },
-    }
+fn combined(arithmetic: Arithmetic, step: Step, signed: bool, bits: u8, a: Expr, b: Expr) -> Expr {
+    let op = match (arithmetic, step, signed) {
+        (Arithmetic::Modular, Step::Add, _) => LaneOp::Add,
+        (Arithmetic::Modular, Step::Subtract, _) => LaneOp::Sub,
+        (Arithmetic::Saturating, Step::Add, true) => LaneOp::AddSaturatingSigned,
+        (Arithmetic::Saturating, Step::Add, false) => LaneOp::AddSaturatingUnsigned,
+        (Arithmetic::Saturating, Step::Subtract, true) => LaneOp::SubSaturatingSigned,
+        (Arithmetic::Saturating, Step::Subtract, false) => LaneOp::SubSaturatingUnsigned,
+        (Arithmetic::Halving, Step::Add, _) => return halved(Halving::Sum, bits, signed, a, b),
+        (Arithmetic::Halving, Step::Subtract, _) => {
+            return halved(Halving::Difference, bits, signed, a, b);
+        }
+    };
+    lanewise(op, bits, a, b)
 }
 
 fn set_ge(lifter: &mut Lifter<'_>, mask: Expr) {
     let value = Expr::bin(BinOp::And, mask, Expr::number(0xffff_ffff));
-    lifter.out.preserve(Write::Register(GE, Some(&value)));
-    lifter.out.stmts.push(Stmt::assign(
-        RegRef {
-            index: GE,
-            width: 64,
-        },
-        value,
-    ));
+    lifter.out.assign(GE, value);
 }
 
 fn q() -> Expr {
@@ -613,14 +594,7 @@ fn overflowed(sum: Expr) -> Expr {
 }
 
 fn set_q(lifter: &mut Lifter<'_>, value: Expr) {
-    lifter.out.preserve(Write::Register(Q, Some(&value)));
-    lifter.out.stmts.push(Stmt::assign(
-        RegRef {
-            index: Q,
-            width: 64,
-        },
-        value,
-    ));
+    lifter.out.assign(Q, value);
 }
 
 /// The products of the low halfwords and of the high ones, `m`'s halfwords
@@ -657,6 +631,25 @@ fn bit(value: &Expr, index: u64) -> Expr {
 }
 
 impl Instruction {
+    /// The general registers the instruction writes, each a bit.
+    pub(super) fn written(&self) -> u16 {
+        match *self {
+            Self::Parallel { d, .. }
+            | Self::Select { d, .. }
+            | Self::Saturate { d, .. }
+            | Self::Saturate16 { d, .. }
+            | Self::SaturatingArithmetic { d, .. }
+            | Self::MultiplyHalves { d, .. }
+            | Self::MultiplyWord { d, .. }
+            | Self::DualMultiply { d, .. }
+            | Self::SumAbsoluteDifferences { d, .. }
+            | Self::ReadStatus { d } => 1 << d,
+            Self::MultiplyHalvesLong { low, high, .. }
+            | Self::DualMultiplyLong { low, high, .. } => 1 << low | 1 << high,
+            Self::WriteStatus { .. } => 0,
+        }
+    }
+
     fn registers(&self) -> Vec<u8> {
         match *self {
             Self::Parallel { d, n, m, .. } | Self::Select { d, n, m } => vec![d, n, m],
@@ -708,15 +701,8 @@ impl Instruction {
                 } else {
                     read(m)
                 };
-                let compute = |step: Step| {
-                    lanes(
-                        parallel_lanes(arithmetic, signed, step),
-                        bits,
-                        a.clone(),
-                        b.clone(),
-                        Expr::number(0),
-                    )
-                };
+                let compute =
+                    |step: Step| combined(arithmetic, step, signed, bits, a.clone(), b.clone());
                 let flags = |step: Step| greater_equal(step, signed, bits, a.clone(), b.clone());
                 // The low halfword's operation, and the high one's.
                 let (low, high) = match op {
@@ -838,10 +824,7 @@ impl Instruction {
                     super::super::pairs32::join(read(low), read(high)),
                     product,
                 );
-                lifter.assign_temp(value);
-                let total = Expr::reg(vlk_ir::ir::EXCHANGE, 64);
-                lifter.assign(low, total.clone());
-                lifter.assign(high, Expr::bin(BinOp::Shr, total, Expr::number(32)));
+                lifter.assign_pair(low, high, value);
             }
             Self::DualMultiply {
                 d,
@@ -884,10 +867,7 @@ impl Instruction {
                         exchange,
                     ),
                 );
-                lifter.assign_temp(value);
-                let total = Expr::reg(vlk_ir::ir::EXCHANGE, 64);
-                lifter.assign(low, total.clone());
-                lifter.assign(high, Expr::bin(BinOp::Shr, total, Expr::number(32)));
+                lifter.assign_pair(low, high, value);
             }
             Self::SumAbsoluteDifferences { d, n, m, a } => {
                 let mut value =
@@ -983,9 +963,21 @@ impl fmt::Display for Instruction {
                     Parallel::Add8 => "add8",
                     Parallel::Subtract8 => "sub8",
                 };
-                write!(f, "{prefix}{name} r{d}, r{n}, r{m}")
+                write!(
+                    f,
+                    "{prefix}{name} {d}, {n}, {m}",
+                    d = Name(d),
+                    n = Name(n),
+                    m = Name(m)
+                )
             }
-            Self::Select { d, n, m } => write!(f, "sel r{d}, r{n}, r{m}"),
+            Self::Select { d, n, m } => write!(
+                f,
+                "sel {d}, {n}, {m}",
+                d = Name(d),
+                n = Name(n),
+                m = Name(m)
+            ),
             Self::Saturate {
                 signed,
                 bits,
@@ -996,11 +988,15 @@ impl fmt::Display for Instruction {
             } => {
                 let name = if signed { "ssat" } else { "usat" };
                 let shift = if arithmetic_shift { "asr" } else { "lsl" };
-                write!(f, "{name} r{d}, #{bits}, r{n}, {shift} #{amount}")
+                write!(f, "{name} {d}, #{bits}, {n}", d = Name(d), n = Name(n))?;
+                if amount == 0 && !arithmetic_shift {
+                    return Ok(());
+                }
+                write!(f, ", {shift} #{amount}")
             }
             Self::Saturate16 { signed, bits, d, n } => {
                 let name = if signed { "ssat16" } else { "usat16" };
-                write!(f, "{name} r{d}, #{bits}, r{n}")
+                write!(f, "{name} {d}, #{bits}, {n}", d = Name(d), n = Name(n))
             }
             Self::SaturatingArithmetic {
                 subtract,
@@ -1010,9 +1006,12 @@ impl fmt::Display for Instruction {
                 n,
             } => write!(
                 f,
-                "q{}{} r{d}, r{m}, r{n}",
+                "q{}{} {d}, {m}, {n}",
                 if double { "d" } else { "" },
-                if subtract { "sub" } else { "add" }
+                if subtract { "sub" } else { "add" },
+                d = Name(d),
+                m = Name(m),
+                n = Name(n)
             ),
             Self::MultiplyHalves {
                 d,
@@ -1024,15 +1023,42 @@ impl fmt::Display for Instruction {
             } => match a {
                 Some(a) => write!(
                     f,
-                    "smla{}{} r{d}, r{n}, r{m}, r{a}",
+                    "smla{}{} {d}, {n}, {m}, {a}",
                     half(n_top),
-                    half(m_top)
+                    half(m_top),
+                    d = Name(d),
+                    n = Name(n),
+                    m = Name(m),
+                    a = Name(a)
                 ),
-                None => write!(f, "smul{}{} r{d}, r{n}, r{m}", half(n_top), half(m_top)),
+                None => write!(
+                    f,
+                    "smul{}{} {d}, {n}, {m}",
+                    half(n_top),
+                    half(m_top),
+                    d = Name(d),
+                    n = Name(n),
+                    m = Name(m)
+                ),
             },
             Self::MultiplyWord { d, n, m, a, m_top } => match a {
-                Some(a) => write!(f, "smlaw{} r{d}, r{n}, r{m}, r{a}", half(m_top)),
-                None => write!(f, "smulw{} r{d}, r{n}, r{m}", half(m_top)),
+                Some(a) => write!(
+                    f,
+                    "smlaw{} {d}, {n}, {m}, {a}",
+                    half(m_top),
+                    d = Name(d),
+                    n = Name(n),
+                    m = Name(m),
+                    a = Name(a)
+                ),
+                None => write!(
+                    f,
+                    "smulw{} {d}, {n}, {m}",
+                    half(m_top),
+                    d = Name(d),
+                    n = Name(n),
+                    m = Name(m)
+                ),
             },
             Self::MultiplyHalvesLong {
                 low,
@@ -1043,9 +1069,13 @@ impl fmt::Display for Instruction {
                 m_top,
             } => write!(
                 f,
-                "smlal{}{} r{low}, r{high}, r{n}, r{m}",
+                "smlal{}{} {low}, {high}, {n}, {m}",
                 half(n_top),
-                half(m_top)
+                half(m_top),
+                low = Name(low),
+                high = Name(high),
+                n = Name(n),
+                m = Name(m)
             ),
             Self::DualMultiply {
                 d,
@@ -1062,9 +1092,15 @@ impl fmt::Display for Instruction {
                     (false, true) => "smusd",
                 };
                 let x = if exchange { "x" } else { "" };
-                write!(f, "{name}{x} r{d}, r{n}, r{m}")?;
+                write!(
+                    f,
+                    "{name}{x} {d}, {n}, {m}",
+                    d = Name(d),
+                    n = Name(n),
+                    m = Name(m)
+                )?;
                 match a {
-                    Some(a) => write!(f, ", r{a}"),
+                    Some(a) => write!(f, ", {a}", a = Name(a)),
                     None => Ok(()),
                 }
             }
@@ -1077,15 +1113,32 @@ impl fmt::Display for Instruction {
                 exchange,
             } => write!(
                 f,
-                "sml{}ld{} r{low}, r{high}, r{n}, r{m}",
+                "sml{}ld{} {low}, {high}, {n}, {m}",
                 if subtract { "s" } else { "a" },
-                if exchange { "x" } else { "" }
+                if exchange { "x" } else { "" },
+                low = Name(low),
+                high = Name(high),
+                n = Name(n),
+                m = Name(m)
             ),
             Self::SumAbsoluteDifferences { d, n, m, a } => match a {
-                Some(a) => write!(f, "usada8 r{d}, r{n}, r{m}, r{a}"),
-                None => write!(f, "usad8 r{d}, r{n}, r{m}"),
+                Some(a) => write!(
+                    f,
+                    "usada8 {d}, {n}, {m}, {a}",
+                    d = Name(d),
+                    n = Name(n),
+                    m = Name(m),
+                    a = Name(a)
+                ),
+                None => write!(
+                    f,
+                    "usad8 {d}, {n}, {m}",
+                    d = Name(d),
+                    n = Name(n),
+                    m = Name(m)
+                ),
             },
-            Self::ReadStatus { d } => write!(f, "mrs r{d}, apsr"),
+            Self::ReadStatus { d } => write!(f, "mrs {d}, apsr", d = Name(d)),
             Self::WriteStatus { source, flags, ge } => {
                 write!(
                     f,
@@ -1094,7 +1147,7 @@ impl fmt::Display for Instruction {
                     if ge { "g" } else { "" }
                 )?;
                 match source {
-                    Status::Register(n) => write!(f, "r{n}"),
+                    Status::Register(n) => write!(f, "{n}", n = Name(n)),
                     Status::Immediate(value) => write!(f, "#{value:#x}"),
                 }
             }

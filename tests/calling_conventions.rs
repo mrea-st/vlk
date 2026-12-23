@@ -7,6 +7,7 @@ use vlk::service::Binary;
 
 #[test]
 fn stored_function_addresses_recompile_across_architectures() {
+    let program = common::Program::default();
     let source_text = r#"
 int increment(int x) { return x + 7; }
 int variable(int x) {
@@ -64,9 +65,9 @@ int table(int x) {
                     "{target} {name}: {summary}"
                 );
             }
-            code.push_str(&binary.decompile(address, None).unwrap());
+            code.push_str(&program.decompile(&mut binary, address, None).unwrap());
         }
-        code = vlk::render::combine(&code);
+        code = program.joined(&code);
         code.push_str(
             r#"
 int main(void) {
@@ -85,6 +86,7 @@ int main(void) {
 
 #[test]
 fn preserved_arguments_and_boolean_guards_recompile() {
+    let program = common::Program::default();
     let mut binary = common::compiler::assembled(
         "preserved-arguments-boolean",
         "x86_64-unknown-linux-gnu",
@@ -165,9 +167,9 @@ guarded:
             summary["signature"]["parameterCount"], count,
             "{name}: {summary}"
         );
-        code.push_str(&binary.decompile(address, None).unwrap());
+        code.push_str(&program.decompile(&mut binary, address, None).unwrap());
     }
-    code = vlk::render::combine(&code);
+    code = program.joined(&code);
     code.push_str(
         r#"
 int main(void) {
@@ -956,6 +958,28 @@ fn a_word_returned_as_it_came_in_is_a_word() {
     }
 }
 
+/// Unoptimized code leaves the last float it worked with in the register that returns one.
+#[test]
+fn a_float_left_for_no_caller_is_no_result() {
+    let source = "double kept;\n\
+         void both(float a, float b) { if (a < b) kept = a; }\n\
+         double add(double a) { return kept += a; }\n\
+         int third(int n) { both(1.0f, 2.0f); return n; }\n\
+         double twice(int n) { return add(n) * 2; }\n";
+    for target in ["x86_64-linux-gnu", "powerpc64le-linux-gnu"] {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O0"];
+        let Some(mut binary) = common::compiler::object("float-left", &flags, source) else {
+            continue;
+        };
+        for (name, result) in [("both", "void both("), ("add", "double add(")] {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            assert!(code.contains(result), "{target}: {code}");
+        }
+    }
+}
+
 /// A library function's arguments are passed in the order it declares them, whichever
 /// registers hold them.
 #[test]
@@ -972,5 +996,37 @@ fn a_library_call_passes_a_float_before_an_integer() {
             &["grow"],
             "grow(-3, 1.5) == 19.0 && grow(1, -0.5) == -95.0",
         );
+    }
+}
+
+/// A compiler stores what a register happens to hold where the source leaves a value unset.
+/// The calls tell such a register from one that passes an argument.
+#[test]
+fn a_register_every_caller_leaves_unset_is_no_parameter() {
+    let body = "movq (%rsi), %rdx; movq %rdx, (%rdi); movb %r9b, 8(%rdi); \
+                movups %xmm0, 16(%rdi); ret";
+    let mut source = "void other(void);\n\
+         void unset(long *, long *);\n\
+         void set(long *, long *, long, long, long, long, double);\n\
+         void calls(long *p, long *q, double x) {\n\
+             other(); unset(p, q); other(); set(p, q, 1, 2, 3, 4, x);\n\
+         }\n"
+    .to_owned();
+    for name in ["unset", "set"] {
+        source += &format!(
+            "__asm__(\".text; .globl {name}; .type {name},@function; {name}: {body}; \
+             .size {name}, .-{name}\");\n"
+        );
+    }
+    let flags = ["--target=x86_64-linux-gnu", "-O2"];
+    let Some(mut binary) = common::compiler::object("unset-registers", &flags, &source) else {
+        return;
+    };
+    for (name, parameters) in [("unset", 2), ("set", 7)] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        let start = code.find(&format!(" {name}(")).unwrap();
+        let declared = code[start..].lines().next().unwrap();
+        assert_eq!(declared.matches(',').count() + 1, parameters, "{code}");
     }
 }

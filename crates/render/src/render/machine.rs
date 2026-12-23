@@ -56,7 +56,7 @@ fn expected_in_output(inputs: &[Expr], outputs: &[RegRef], width: u8, ctx: &Ctx<
     let [result] = outputs else {
         return false;
     };
-    let Some(declared) = ctx.declared.get(&result.index) else {
+    let Some(declared) = ctx.known(result.index).declared else {
         return false;
     };
     if !vlk_ir::ir::is_temp(result.index)
@@ -332,6 +332,12 @@ pub(super) fn render(
             word = super::vacant_name("word", &mut reserved),
             mnemonic = if status { "fnstsw" } else { "fnstcw" },
         ),
+        MachineInstruction::WasmMemory { grow: false } => {
+            return assign(0, "__builtin_wasm_memory_size(0)".to_owned());
+        }
+        MachineInstruction::WasmMemory { grow: true } => {
+            return assign(0, format!("__builtin_wasm_memory_grow(0, {})", input(0)));
+        }
         MachineInstruction::Xgetbv => return assign(0, format!("_xgetbv({})", input(0))),
         MachineInstruction::Rdtsc => return assign(0, "__rdtsc()".to_owned()),
         MachineInstruction::Rdtscp => {
@@ -415,9 +421,7 @@ pub(super) fn in_condition(
     if !matches!(other, Expr::Const(..) | Expr::Reg { .. }) {
         return None;
     }
-    let Some(declared) = ctx.declared.get(&result.index) else {
-        return None;
-    };
+    let declared = ctx.known(result.index).declared?;
     if !declared.integer || declared.signed || declared.bits < u32::from(*width) * 8 {
         return None;
     }
@@ -461,9 +465,7 @@ pub(super) fn in_condition(
         "if ({}) {{",
         super::condition(*cond, *compared, lhs, rhs, ctx)
     );
-    let Some(at) = super::calls::only_word(&first, &name) else {
-        return None;
-    };
+    let at = super::calls::only_word(&first, &name)?;
     let expression = if ctx.read_once.contains(&result.index) {
         expression.clone()
     } else {

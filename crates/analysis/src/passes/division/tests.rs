@@ -248,7 +248,7 @@ pub(super) fn unsigned_quotients(divisor: u64, bits: u8) -> Vec<(Vec<Stmt>, Expr
             Expr::reg(3, bits),
         ));
     }
-    if multiplier * u128::from(mask(width)) <= u128::from(u64::MAX) {
+    if multiplier <= u128::from(u64::MAX / mask(width)) {
         ways.push((
             vec![assign(1, 64, by(BinOp::Mul, x.clone(), multiplier as u64))],
             by(BinOp::Shr, Expr::reg(1, 64), u64::from(width + shift)),
@@ -509,7 +509,6 @@ fn signed_quotients_and_remainders_are_found_for_every_divisor() {
                     let whole =
                         with_remainder((stmts.clone(), value.clone()), divisor as u64, true, bits);
                     let after = recovered(&returned(stmts, value), inputs());
-                    // The negative of a quotient by a power of two is one by its negative.
                     let expected = |found: &(BinOp, u64), op: BinOp, divisor: i64| {
                         let width = if bits == 64 { 64 } else { 32 };
                         found.0 == op && (found.1 ^ divisor as u64) & mask(width) == 0
@@ -517,9 +516,7 @@ fn signed_quotients_and_remainders_are_found_for_every_divisor() {
                     assert!(
                         divisors(&after)
                             .iter()
-                            .any(|found| expected(found, BinOp::DivS, divisor)
-                                || (magnitude.is_power_of_two()
-                                    && expected(found, BinOp::DivS, -divisor))),
+                            .any(|found| expected(found, BinOp::DivS, divisor)),
                         "{bits} bits, way {way}, {divisor}: {}",
                         after.render()
                     );
@@ -896,4 +893,275 @@ fn a_dividend_less_its_rounded_multiple_is_a_signed_remainder() {
         let after = recovered(&ir, dividends(u32::from(bits), 8));
         assert_eq!(divisors(&after), [(BinOp::ModS, 8)], "{}", after.render());
     }
+}
+
+/// The sign of the dividend is its highest bit, added before the lowest is cleared.
+#[test]
+fn a_dividend_less_its_even_part_is_a_signed_remainder() {
+    for bits in [32u8, 64] {
+        let x = || Expr::reg(0, bits);
+        let ir = returned(
+            vec![
+                assign(1, bits, by(BinOp::Shr, x(), u64::from(bits - 1))),
+                assign(2, bits, op(BinOp::Add, x(), Expr::reg(1, bits))),
+                assign(3, bits, by(BinOp::And, Expr::reg(2, bits), !1)),
+                assign(4, bits, op(BinOp::Sub, x(), Expr::reg(3, bits))),
+            ],
+            Expr::reg(4, bits),
+        );
+        let after = recovered(&ir, dividends(u32::from(bits), 2));
+        assert_eq!(divisors(&after), [(BinOp::ModS, 2)], "{}", after.render());
+    }
+}
+
+/// Counts the multiplications left in the function.
+fn products(ir: &FunctionIr) -> usize {
+    fn count(expr: &Expr) -> usize {
+        usize::from(matches!(
+            expr,
+            Expr::Bin {
+                op: BinOp::Mul | BinOp::MulHigh,
+                ..
+            }
+        )) + vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .map(count)
+            .sum::<usize>()
+    }
+    ir.blocks[0]
+        .stmts
+        .iter()
+        .flat_map(Stmt::operands)
+        .map(count)
+        .sum()
+}
+
+/// `a * x + b * (x / d)`, as a compiler leaves `x / d + x % d * 7` and `x % d + x`.
+#[test]
+fn a_dividend_summed_with_its_quotient_is_written_with_its_remainder() {
+    for bits in [32u8, 64] {
+        for divisor in [2u64, 3, 6, 7, 8, 10, 100, 641, 1000] {
+            let quotients = [
+                (false, unsigned_quotients(divisor, bits)),
+                (true, signed_quotients(divisor as i64, bits)),
+            ];
+            let inputs = dividends(u32::from(bits), divisor);
+            for (signed, ways) in quotients {
+                if !signed && divisor.is_power_of_two() {
+                    continue;
+                }
+                let (quotient, remainder) = if signed {
+                    (BinOp::DivS, BinOp::ModS)
+                } else {
+                    (BinOp::DivU, BinOp::ModU)
+                };
+                for (way, (stmts, value)) in ways.into_iter().enumerate() {
+                    let sum = |dividends: u64, quotients: u64| {
+                        let mut stmts = stmts.clone();
+                        stmts.push(assign(8, bits, value.clone()));
+                        stmts.push(assign(
+                            9,
+                            bits,
+                            op(
+                                BinOp::Sub,
+                                by(BinOp::Mul, Expr::reg(0, bits), dividends),
+                                by(BinOp::Mul, Expr::reg(8, bits), quotients),
+                            ),
+                        ));
+                        let ir = returned(stmts, Expr::reg(9, bits));
+                        recovered(&ir, inputs.iter().copied())
+                    };
+                    let name = format!("{bits} bits, {signed}, way {way}, {divisor}");
+                    let both = sum(7, 7 * divisor - 1);
+                    assert_eq!(
+                        divisors(&both),
+                        [(quotient, divisor), (remainder, divisor)],
+                        "{name}: {}",
+                        both.render()
+                    );
+                    assert_eq!(products(&both), 1, "{name}: {}", both.render());
+                    let beside = sum(2, divisor);
+                    assert_eq!(
+                        divisors(&beside),
+                        [(remainder, divisor)],
+                        "{name}: {}",
+                        beside.render()
+                    );
+                    assert_eq!(products(&beside), 0, "{name}: {}", beside.render());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sum_with_a_quotient_that_says_no_more_stays() {
+    // x + x / 10 * 6, which writes a number in decimal digits as one in hexadecimal.
+    let ir = returned(
+        vec![assign(1, 32, by(BinOp::DivU, Expr::reg(0, 32), 10))],
+        op(
+            BinOp::Add,
+            by(BinOp::Mul, Expr::reg(1, 32), 6),
+            Expr::reg(0, 32),
+        ),
+    );
+    let mut after = ir.clone();
+    recover_divisions(&mut after);
+    assert_eq!(after.render(), ir.render());
+}
+
+#[test]
+fn a_dividend_its_register_holds_extended_is_found() {
+    let product = || by(BinOp::Mul, Expr::reg(0, 64), 0x6667);
+    let mut ir = returned(
+        Vec::new(),
+        op(
+            BinOp::Add,
+            by(BinOp::Sar, product(), 17),
+            by(BinOp::Shr, product(), 63),
+        ),
+    );
+    ir.entry_extensions.insert(
+        0,
+        vlk_types::types::Extension {
+            bits: 16,
+            width: 64,
+            signed: true,
+        },
+    );
+    let extended = dividends(16, 5)
+        .into_iter()
+        .map(|x| sign_extend(x, 16) as u64);
+    let after = recovered(&ir, extended);
+    assert_eq!(divisors(&after), [(BinOp::DivS, 5)], "{}", after.render());
+}
+
+#[test]
+fn a_dividend_shifted_to_the_top_of_a_register_is_its_low_part() {
+    // slli a0, a0, 32; mulhu a0, a0, a1; srli a0, a0, 33
+    let ir = returned(
+        vec![
+            assign(1, 64, by(BinOp::Shl, Expr::reg(0, 64), 32)),
+            assign(
+                1,
+                64,
+                by(BinOp::MulHigh, Expr::reg(1, 64), 0xaaaa_aaab_0000_0000),
+            ),
+        ],
+        by(BinOp::Shr, Expr::reg(1, 64), 33),
+    );
+    let inputs = dividends(32, 3)
+        .into_iter()
+        .flat_map(|x| [x, x | 0xdead_beef << 32]);
+    let after = recovered(&ir, inputs);
+    assert_eq!(divisors(&after), [(BinOp::DivU, 3)], "{}", after.render());
+}
+
+/// x less its third and less twice its third, which come from different instructions.
+#[test]
+fn one_quotient_computed_in_two_ways_is_one() {
+    let word = |value| by(BinOp::And, value, 0xffff_ffff);
+    let x = || extended(Expr::reg(0, 32), 32);
+    let ir = returned(
+        vec![
+            assign(
+                1,
+                64,
+                word(by(BinOp::Shr, by(BinOp::Mul, x(), 0x5555_5556), 32)),
+            ),
+            assign(
+                2,
+                64,
+                word(op(BinOp::DivS, Expr::reg(0, 32), Expr::number(3))),
+            ),
+            assign(
+                3,
+                64,
+                op(
+                    BinOp::Add,
+                    Expr::reg(1, 64),
+                    by(BinOp::Shr, Expr::reg(1, 64), 31),
+                ),
+            ),
+            assign(
+                3,
+                64,
+                op(
+                    BinOp::Add,
+                    Expr::reg(3, 64),
+                    by(BinOp::And, by(BinOp::Shl, Expr::reg(2, 64), 1), 0xffff_fffe),
+                ),
+            ),
+            assign(4, 32, op(BinOp::Sub, Expr::reg(0, 32), Expr::reg(3, 64))),
+        ],
+        Expr::reg(4, 32),
+    );
+    let after = recovered(&ir, dividends(32, 3));
+    assert_eq!(divisors(&after), [(BinOp::ModS, 3)], "{}", after.render());
+}
+
+#[test]
+fn an_extension_of_part_of_a_register_and_a_narrow_result_are_known() {
+    // Apple's ABI extends a byte to 32 bits: mul w8, w0, #171; lsr w8, w8, #9;
+    // add w8, w8, w8, lsl #1; sub w0, w0, w8, which leaves the argument's upper bits.
+    let quotient = by(BinOp::Shr, by(BinOp::Mul, Expr::reg(0, 32), 171), 9);
+    let tripled = by(BinOp::Mul, Expr::reg(8, 32), 3);
+    let mut ir = returned(
+        vec![assign(8, 32, quotient)],
+        op(BinOp::Sub, Expr::reg(0, 32), tripled),
+    );
+    ir.entry_extensions.insert(
+        0,
+        vlk_types::types::Extension {
+            bits: 8,
+            width: 32,
+            signed: false,
+        },
+    );
+    let after = recovered(&ir, 0..256);
+    assert_eq!(divisors(&after), [(BinOp::ModU, 3)], "{}", after.render());
+    // Without the extension, the result's type alone says that the rest is not read.
+    let mut ir = returned(
+        vec![assign(
+            8,
+            32,
+            by(
+                BinOp::Shr,
+                by(BinOp::Mul, by(BinOp::And, Expr::reg(0, 32), 0xff), 171),
+                9,
+            ),
+        )],
+        op(
+            BinOp::Sub,
+            Expr::reg(0, 32),
+            by(BinOp::Mul, Expr::reg(8, 32), 3),
+        ),
+    );
+    let mut wide = ir.clone();
+    recover_divisions(&mut wide);
+    assert!(!wide.render().contains('%'), "{}", wide.render());
+    ir.ret_type = vlk_types::types::CType::int(1, false);
+    let mut after = ir.clone();
+    recover_divisions(&mut after);
+    crate::passes::dce::dce(&mut after);
+    assert_eq!(divisors(&after), [(BinOp::ModU, 3)], "{}", after.render());
+    for x in 0..1024 {
+        assert_eq!(run(&after, x) & 0xff, run(&ir, x) & 0xff, "{x}");
+    }
+}
+
+#[test]
+fn a_part_of_a_register_set_over_another_value_is_joined() {
+    // mov eax, 0xffffffab; mul cl; shr ax, 9: ax alone has the quotient.
+    let product = by(BinOp::Mul, by(BinOp::And, Expr::reg(0, 64), 0xff), 171);
+    let ir = returned(
+        vec![assign(
+            1,
+            64,
+            op(BinOp::Or, Expr::number(0xffff_0000), product),
+        )],
+        by(BinOp::Shr, by(BinOp::And, Expr::reg(1, 64), 0xffff), 9),
+    );
+    let after = recovered(&ir, 0..256);
+    assert_eq!(divisors(&after), [(BinOp::DivU, 3)], "{}", after.render());
 }

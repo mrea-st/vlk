@@ -1,3 +1,4 @@
+use super::instruction::{Accumulate, Alu, Amount, Operand, decode as decode_one};
 use super::*;
 use vlk_smt::smt::{self, Proofs};
 
@@ -8,7 +9,6 @@ fn decoded_extend_add_matches_symbolic_rotation_and_addition() {
     }
     let mut proofs = Proofs::default();
     let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, vec![0; 4]));
-    let image = program.image();
     for mode in [ArmMode::Arm, ArmMode::Thumb] {
         for width in [1, 2] {
             for signed in [false, true] {
@@ -32,18 +32,10 @@ fn decoded_extend_add_matches_symbolic_rotation_and_addition() {
                         let low = (word as u16).to_le_bytes();
                         [high[0], high[1], low[0], low[1]]
                     };
-                    let instruction = instruction_fallback::decode(&bytes, mode)
-                        .expect("extend-and-add encoding");
-                    let mut lifter = Lifter {
-                        program: &program,
-                        image,
-                        out: crate::lift::Emitter::pending(None),
-                        float_compared: false,
-                        float_control: super::FloatControl::Unwritten,
-                        guarded: false,
-                        extra: Vec::new(),
-                    };
-                    instruction.execute(&mut lifter, 0, mode == ArmMode::Thumb);
+                    let instruction =
+                        decode_one(&bytes, mode, false).expect("extend-and-add encoding");
+                    let mut lifter = Lifter::new(&program);
+                    assert_eq!(executed(&mut lifter, &instruction), Some(false));
                     let rotated = format!(
                         "((_ zero_extend 32) ((_ rotate_right {rotation}) ((_ extract 31 0) r2)))"
                     );
@@ -85,35 +77,43 @@ fn carry_arithmetic_is_symbolic() {
     }
     let mut proofs = Proofs::default();
     let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, vec![0; 4]));
-    let image = program.image();
-    for opcode in [Opcode::ADC, Opcode::SBC, Opcode::RSC] {
+    for opcode in [Alu::AddCarry, Alu::SubtractCarry, Alu::ReverseSubtractCarry] {
         let mut lifter = Lifter {
-            program: &program,
-            image,
             out: crate::lift::Emitter::pending(Some(Flags::difference(
                 Expr::reg(3, 32),
                 Expr::number(1),
             ))),
-            float_compared: false,
-            float_control: super::FloatControl::Unwritten,
-            guarded: false,
-            extra: Vec::new(),
+            ..Lifter::new(&program)
         };
         lifter.out.flags.pending.as_mut().unwrap().width = 32;
-        let instruction = Instruction {
-            opcode,
-            s: true,
-            operands: [
-                Operand::Reg(armv7::Reg::from_u8(2)),
-                Operand::Reg(armv7::Reg::from_u8(0)),
-                Operand::Reg(armv7::Reg::from_u8(1)),
-                Operand::Nothing,
-            ],
-            ..Instruction::default()
-        };
-        assert_eq!(lifter.execute(&instruction, 0, 4, None), Some(false));
-        let a = smt::term(&Expr::reg(if opcode == Opcode::RSC { 1 } else { 0 }, 32));
-        let b = smt::term(&Expr::reg(if opcode == Opcode::RSC { 0 } else { 1 }, 32));
+        let instruction = always(Op::Alu {
+            op: opcode,
+            d: Some(2),
+            n: 0,
+            operand: Operand::Register {
+                register: 1,
+                shift: Shift::Left,
+                amount: Amount::Constant(0),
+            },
+            flags: true,
+        });
+        assert_eq!(executed(&mut lifter, &instruction), Some(false));
+        let a = smt::term(&Expr::reg(
+            if opcode == Alu::ReverseSubtractCarry {
+                1
+            } else {
+                0
+            },
+            32,
+        ));
+        let b = smt::term(&Expr::reg(
+            if opcode == Alu::ReverseSubtractCarry {
+                0
+            } else {
+                1
+            },
+            32,
+        ));
         let carry = format!(
             "(ite (= {} {}) {} {})",
             smt::term(&Expr::reg(3, 32)),
@@ -129,21 +129,35 @@ fn carry_arithmetic_is_symbolic() {
             Expr::number(1),
         );
         let without_carry = smt::raw_bin(
-            if opcode == Opcode::ADC {
+            if opcode == Alu::AddCarry {
                 BinOp::Add
             } else {
                 BinOp::Sub
             },
-            Expr::reg(if opcode == Opcode::RSC { 1 } else { 0 }, 32),
-            Expr::reg(if opcode == Opcode::RSC { 0 } else { 1 }, 32),
+            Expr::reg(
+                if opcode == Alu::ReverseSubtractCarry {
+                    1
+                } else {
+                    0
+                },
+                32,
+            ),
+            Expr::reg(
+                if opcode == Alu::ReverseSubtractCarry {
+                    0
+                } else {
+                    1
+                },
+                32,
+            ),
         );
-        let adjustment = if opcode == Opcode::ADC {
+        let adjustment = if opcode == Alu::AddCarry {
             incoming.clone()
         } else {
             smt::raw_bin(BinOp::Xor, incoming.clone(), Expr::number(1))
         };
         let exact_value = smt::raw_bin(
-            if opcode == Opcode::ADC {
+            if opcode == Alu::AddCarry {
                 BinOp::Add
             } else {
                 BinOp::Sub
@@ -170,7 +184,7 @@ fn carry_arithmetic_is_symbolic() {
             &smt::term(&expected),
             &smt::term(&exact_value),
         );
-        let exact = if opcode == Opcode::ADC {
+        let exact = if opcode == Alu::AddCarry {
             format!("(bvadd (bvadd {a} {b}) {carry})")
         } else {
             format!(
@@ -180,7 +194,7 @@ fn carry_arithmetic_is_symbolic() {
         };
         let signed_a = smt::signed(&a, 32);
         let signed_b = smt::signed(&b, 32);
-        let signed_exact = if opcode == Opcode::ADC {
+        let signed_exact = if opcode == Alu::AddCarry {
             format!("(bvadd (bvadd {signed_a} {signed_b}) {carry})")
         } else {
             format!(
@@ -205,7 +219,7 @@ fn carry_arithmetic_is_symbolic() {
             ),
             (
                 Cond::Cs,
-                if opcode == Opcode::ADC {
+                if opcode == Alu::AddCarry {
                     format!("(bvugt {exact} {})", smt::constant(0xffff_ffff))
                 } else {
                     format!(
@@ -254,31 +268,24 @@ fn rotate_through_carry_preserves_value_and_flags() {
     }
     let mut proofs = Proofs::default();
     let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, vec![0; 4]));
-    let image = program.image();
     for set_flags in [false, true] {
         let mut flags = Flags::stored(Expr::reg(3, 8), Some(Expr::reg(4, 1)));
         flags.width = 32;
         let mut lifter = Lifter {
-            program: &program,
-            image,
             out: crate::lift::Emitter::pending(Some(flags.clone())),
-            float_compared: false,
-            float_control: super::FloatControl::Unwritten,
-            guarded: false,
-            extra: Vec::new(),
+            ..Lifter::new(&program)
         };
-        let instruction = Instruction {
-            opcode: Opcode::RRX,
-            s: set_flags,
-            operands: [
-                Operand::Reg(armv7::Reg::from_u8(2)),
-                Operand::Reg(armv7::Reg::from_u8(0)),
-                Operand::Nothing,
-                Operand::Nothing,
-            ],
-            ..Instruction::default()
-        };
-        assert_eq!(lifter.execute(&instruction, 0, 4, None), Some(false));
+        let instruction = always(Op::Move {
+            inverted: false,
+            d: 2,
+            operand: Operand::Register {
+                register: 0,
+                shift: Shift::RotateExtend,
+                amount: Amount::Constant(0),
+            },
+            flags: set_flags,
+        });
+        assert_eq!(executed(&mut lifter, &instruction), Some(false));
         let carry = flags
             .test(Cond::Cs, Isa::Arm32)
             .select(Expr::number(1), Expr::number(0))
@@ -352,7 +359,7 @@ fn rotate_through_carry_preserves_value_and_flags() {
             );
         }
         lifter.out.flags.pending = None;
-        assert_eq!(lifter.execute(&instruction, 0, 4, None), None);
+        assert_eq!(executed(&mut lifter, &instruction), None);
     }
     proofs.check();
 }
@@ -364,11 +371,11 @@ fn shifted_carry_matches_extracted_bits() {
     }
     let mut proofs = Proofs::default();
     for style in [
-        ShiftStyle::LSL,
-        ShiftStyle::LSR,
-        ShiftStyle::ASR,
-        ShiftStyle::ROR,
-        ShiftStyle::RRX,
+        Shift::Left,
+        Shift::Right,
+        Shift::ArithmeticRight,
+        Shift::Rotate,
+        Shift::RotateExtend,
     ] {
         for amount in [0, 1, 7, 31, 32, 33, 63, 255] {
             let x = Expr::reg(0, 32);
@@ -376,12 +383,12 @@ fn shifted_carry_matches_extracted_bits() {
             let actual =
                 shifted_carry(x.clone(), style, &Expr::number(amount), Some(old.clone())).unwrap();
             let bit = match (style, amount) {
-                (ShiftStyle::RRX, _) => Some(0),
+                (Shift::RotateExtend, _) => Some(0),
                 (_, 0) => None,
-                (ShiftStyle::LSL, 1..=32) => Some(32 - amount),
-                (ShiftStyle::LSR, 1..=32) | (ShiftStyle::ASR, 1..=31) => Some(amount - 1),
-                (ShiftStyle::ASR, _) => Some(31),
-                (ShiftStyle::ROR, _) => Some((amount - 1) % 32),
+                (Shift::Left, 1..=32) => Some(32 - amount),
+                (Shift::Right, 1..=32) | (Shift::ArithmeticRight, 1..=31) => Some(amount - 1),
+                (Shift::ArithmeticRight, _) => Some(31),
+                (Shift::Rotate, _) => Some((amount - 1) % 32),
                 _ => Some(64),
             };
             let expected = match bit {
@@ -409,7 +416,6 @@ fn high_multiply_is_the_top_word_of_the_signed_product() {
     }
     let mut proofs = Proofs::default();
     let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, vec![0; 4]));
-    let image = program.image();
     // smmul, smmla and smmls r3, r4, r5, r6 in ARM and Thumb, each also
     // rounding.
     for (name, arm, thumb) in [
@@ -427,18 +433,10 @@ fn high_multiply_is_the_top_word_of_the_signed_product() {
                         .collect::<Vec<_>>(),
                     _ => word.to_le_bytes().to_vec(),
                 };
-                let instruction = instruction_fallback::decode(&bytes, mode)
+                let instruction = decode_one(&bytes, mode, false)
                     .unwrap_or_else(|| panic!("{word:#010x} decodes"));
-                let mut lifter = Lifter {
-                    program: &program,
-                    image,
-                    out: crate::lift::Emitter::pending(None),
-                    float_compared: false,
-                    float_control: super::FloatControl::Unwritten,
-                    guarded: false,
-                    extra: Vec::new(),
-                };
-                instruction.execute(&mut lifter, 0, mode == ArmMode::Thumb);
+                let mut lifter = Lifter::new(&program);
+                assert_eq!(executed(&mut lifter, &instruction), Some(false));
                 let [
                     Stmt {
                         kind: StmtKind::Assign { dest, value, .. },
@@ -481,28 +479,28 @@ fn long_multiply_matches_a_wide_product() {
     }
     let mut proofs = Proofs::default();
     let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, vec![0; 4]));
-    let image = program.image();
-    for opcode in [Opcode::UMULL, Opcode::SMULL, Opcode::UMLAL, Opcode::SMLAL] {
-        let mut lifter = Lifter {
-            program: &program,
-            image,
-            out: crate::lift::Emitter::pending(None),
-            float_compared: false,
-            float_control: super::FloatControl::Unwritten,
-            guarded: false,
-            extra: Vec::new(),
-        };
-        let instruction = Instruction {
-            opcode,
-            operands: [0, 1, 2, 3].map(|index| Operand::Reg(armv7::Reg::from_u8(index))),
-            ..Instruction::default()
-        };
-        assert_eq!(lifter.execute(&instruction, 0, 4, None), Some(false));
+    for (signed, accumulate) in [
+        (false, Accumulate::Nothing),
+        (true, Accumulate::Nothing),
+        (false, Accumulate::Doubleword),
+        (true, Accumulate::Doubleword),
+        (false, Accumulate::Words),
+    ] {
+        let mut lifter = Lifter::new(&program);
+        let instruction = always(Op::MultiplyLong {
+            low: 0,
+            high: 1,
+            n: 2,
+            m: 3,
+            signed,
+            accumulate,
+            flags: false,
+        });
+        assert_eq!(executed(&mut lifter, &instruction), Some(false));
         lifter.out.stmts.push(Stmt::ret(super::super::pairs32::join(
             Expr::reg(0, 32),
             Expr::reg(1, 32),
         )));
-        let signed = matches!(opcode, Opcode::SMULL | Opcode::SMLAL);
         let extend = |index| {
             if signed {
                 Expr::SignExtend {
@@ -514,16 +512,21 @@ fn long_multiply_matches_a_wide_product() {
             }
         };
         let mut expected = Expr::unfolded(BinOp::Mul, extend(2), extend(3));
-        if matches!(opcode, Opcode::UMLAL | Opcode::SMLAL) {
-            expected = Expr::unfolded(
-                BinOp::Add,
-                expected,
-                super::super::pairs32::join(Expr::reg(0, 32), Expr::reg(1, 32)),
-            );
+        let words = [Expr::reg(0, 32), Expr::reg(1, 32)];
+        let addends = match accumulate {
+            Accumulate::Nothing => Vec::new(),
+            Accumulate::Doubleword => {
+                let [low, high] = words;
+                vec![super::super::pairs32::join(low, high)]
+            }
+            Accumulate::Words => words.into(),
+        };
+        for addend in addends {
+            expected = Expr::unfolded(BinOp::Add, expected, addend);
         }
         // Multiplication is compared through its actual 64-bit modular IR semantics.
         proofs.program(
-            format!("long multiply/{opcode:?}"),
+            format!("long multiply/{signed}/{accumulate:?}"),
             &[Stmt::ret(expected)],
             &lifter.out.stmts,
         );
@@ -560,23 +563,23 @@ fn rotated_extensions_and_shifted_operands_are_equivalent() {
     for amount in amounts {
         let count = smt::term(&amount);
         for style in [
-            ShiftStyle::LSL,
-            ShiftStyle::LSR,
-            ShiftStyle::ASR,
-            ShiftStyle::ROR,
+            Shift::Left,
+            Shift::Right,
+            Shift::ArithmeticRight,
+            Shift::Rotate,
         ] {
             let expected = match style {
-                ShiftStyle::ROR => format!(
+                Shift::Rotate => format!(
                     "((_ zero_extend 32) (ext_rotate_right {input} ((_ extract 31 0) {count})))"
                 ),
-                ShiftStyle::ASR => smt::low(
+                Shift::ArithmeticRight => smt::low(
                     &format!("(bvashr {} {count})", smt::signed(&smt::term(&x), 32)),
                     32,
                 ),
                 _ => smt::low(
                     &format!(
                         "({} {} {count})",
-                        if style == ShiftStyle::LSL {
+                        if style == Shift::Left {
                             "bvshl"
                         } else {
                             "bvlshr"
@@ -586,7 +589,7 @@ fn rotated_extensions_and_shifted_operands_are_equivalent() {
                     32,
                 ),
             };
-            let actual = shift_value(x.clone(), style, amount.clone()).expect("supported shift");
+            let actual = shift_value(x.clone(), style, amount.clone());
             proofs.predicate(
                 format!("A32 shift/{style:?}/{amount:?}"),
                 &expected,
@@ -597,8 +600,27 @@ fn rotated_extensions_and_shifted_operands_are_equivalent() {
     proofs.check();
 }
 
+fn always(op: Op) -> Instruction {
+    Instruction {
+        condition: None,
+        thumb: false,
+        size: 4,
+        op,
+    }
+}
+
+fn executed(lifter: &mut Lifter<'_>, instruction: &Instruction) -> Option<bool> {
+    let place = Place {
+        pc: 0,
+        next: u64::from(instruction.size),
+        thumb: instruction.thumb,
+        target: None,
+    };
+    lifter.execute(instruction, place)
+}
+
 /// The instruction `word` decodes to, in the byte order of its mode.
-fn fallback(word: u32, mode: ArmMode) -> instruction_fallback::Instruction {
+fn instruction(word: u32, mode: ArmMode) -> Instruction {
     let bytes = if mode == ArmMode::Arm {
         word.to_le_bytes()
     } else {
@@ -606,25 +628,13 @@ fn fallback(word: u32, mode: ArmMode) -> instruction_fallback::Instruction {
         let low = (word as u16).to_le_bytes();
         [high[0], high[1], low[0], low[1]]
     };
-    instruction_fallback::decode(&bytes, mode).unwrap_or_else(|| panic!("{word:08x}"))
+    decode_one(&bytes, mode, false).unwrap_or_else(|| panic!("{word:08x}"))
 }
 
 /// The value the one assignment of `instruction` gives r0.
-fn assigned(
-    program: &vlk_program::program::Program,
-    instruction: instruction_fallback::Instruction,
-    mode: ArmMode,
-) -> Expr {
-    let mut lifter = Lifter {
-        program,
-        image: program.image(),
-        out: crate::lift::Emitter::pending(None),
-        float_compared: false,
-        float_control: super::FloatControl::Unwritten,
-        guarded: false,
-        extra: Vec::new(),
-    };
-    instruction.execute(&mut lifter, 0, mode == ArmMode::Thumb);
+fn assigned(program: &vlk_program::program::Program, instruction: &Instruction) -> Expr {
+    let mut lifter = Lifter::new(program);
+    assert_eq!(executed(&mut lifter, instruction), Some(false));
     let [
         Stmt {
             kind: StmtKind::Assign { dest, value, .. },
@@ -655,7 +665,7 @@ fn bit_field_inserts_and_clears_replace_only_their_field() {
                 } else {
                     0xf360_0000 | (n << 16) | ((start >> 2) << 12) | ((start & 3) << 6) | end
                 };
-                let instruction = fallback(word, mode);
+                let instruction = instruction(word, mode);
                 let field = (((1u64 << width) - 1) << start) as u32;
                 let destination = "((_ extract 31 0) r0)";
                 let kept = format!("(bvand {destination} #x{:08x})", !field);
@@ -668,7 +678,7 @@ fn bit_field_inserts_and_clears_replace_only_their_field() {
                 proofs.predicate(
                     format!("{mode:?}/{start}/{width}/{source:?}"),
                     &format!("((_ zero_extend 32) {expected})"),
-                    &smt::term(&low(assigned(&program, instruction, mode))),
+                    &smt::term(&low(assigned(&program, &instruction))),
                 );
             }
         }
@@ -696,7 +706,7 @@ fn halfword_packs_keep_one_half_and_take_the_other_shifted() {
                         | (u32::from(top) << 5)
                         | 2
                 };
-                let instruction = fallback(word, mode);
+                let instruction = instruction(word, mode);
                 let kept = "((_ extract 31 0) r1)";
                 let shifted = "((_ extract 31 0) r2)";
                 let expected = if top {
@@ -712,7 +722,7 @@ fn halfword_packs_keep_one_half_and_take_the_other_shifted() {
                 proofs.predicate(
                     format!("{mode:?}/{top}/{imm}"),
                     &format!("((_ zero_extend 32) {expected})"),
-                    &smt::term(&low(assigned(&program, instruction, mode))),
+                    &smt::term(&low(assigned(&program, &instruction))),
                 );
             }
         }
@@ -743,7 +753,7 @@ fn byte_pair_extensions_extend_bytes_zero_and_two_into_halfwords() {
                             | (n << 16)
                             | ((rotation / 8) << 4)
                     };
-                    let instruction = fallback(word, mode);
+                    let instruction = instruction(word, mode);
                     let rotated = format!("((_ rotate_right {rotation}) ((_ extract 31 0) r2))");
                     let lane = |index: u32| {
                         let byte =
@@ -765,7 +775,7 @@ fn byte_pair_extensions_extend_bytes_zero_and_two_into_halfwords() {
                     proofs.predicate(
                         format!("{mode:?}/{signed}/{addend:?}/{rotation}"),
                         &format!("((_ zero_extend 32) (concat {} {}))", lane(1), lane(0)),
-                        &smt::term(&low(assigned(&program, instruction, mode))),
+                        &smt::term(&low(assigned(&program, &instruction))),
                     );
                 }
             }
@@ -780,27 +790,18 @@ fn lifted_line(code: Vec<u8>, mode: ArmMode) -> Vec<Stmt> {
     let mut image = Image::from_code(Isa::Arm32, 0, code.clone());
     image.arm_modes.insert(0, mode);
     let program = vlk_program::program::Program::new(image);
-    let image = program.image();
-    let (decoded, stop) = decode(image, &code, 0);
+    let (decoded, stop) = decode(program.image(), &code, 0);
     assert!(stop.is_none(), "{stop:?}");
-    let mut lifter = Lifter {
-        program: &program,
-        image,
-        out: crate::lift::Emitter::pending(None),
-        float_compared: false,
-        float_control: super::FloatControl::Unwritten,
-        guarded: false,
-        extra: Vec::new(),
-    };
+    let mut lifter = Lifter::new(&program);
     for step in &decoded {
         lifter.out.flags.written = false;
         assert!(
-            !lifter.step_instruction(&step.instruction),
+            !lifter.step_instruction(&step.instruction, step.pc),
             "the code at 0x{:x} ends the block",
             step.pc
         );
     }
-    assert!(lifter.extra.is_empty());
+    assert!(lifter.out.extra.is_empty());
     lifter.out.stmts
 }
 
@@ -1012,10 +1013,10 @@ fn shifted_carry_by_a_register_matches_the_last_bit_out() {
     let amount = "((_ zero_extend 256) ((_ extract 7 0) r2))";
     let old = Expr::bin(BinOp::And, Expr::reg(1, 32), Expr::number(1));
     for style in [
-        ShiftStyle::LSL,
-        ShiftStyle::LSR,
-        ShiftStyle::ASR,
-        ShiftStyle::ROR,
+        Shift::Left,
+        Shift::Right,
+        Shift::ArithmeticRight,
+        Shift::Rotate,
     ] {
         let actual = shifted_carry(
             Expr::reg(0, 32),
@@ -1028,14 +1029,14 @@ fn shifted_carry_by_a_register_matches_the_last_bit_out() {
         // that no count of up to 255 shifts out of.
         let wide = |extend: &str| format!("((_ {extend} 231) (concat {value} #b0))");
         let out = match style {
-            ShiftStyle::LSL => {
+            Shift::Left => {
                 format!("((_ extract 32 32) (bvshl ((_ zero_extend 232) {value}) {amount}))")
             }
-            ShiftStyle::LSR => format!(
+            Shift::Right => format!(
                 "((_ extract 0 0) (bvlshr {} {amount}))",
                 wide("zero_extend")
             ),
-            ShiftStyle::ASR => format!(
+            Shift::ArithmeticRight => format!(
                 "((_ extract 0 0) (bvashr {} {amount}))",
                 wide("sign_extend")
             ),
@@ -1076,22 +1077,22 @@ fn logical_flags_take_the_carry_from_the_shifter() {
     let count = "((_ zero_extend 24) ((_ extract 7 0) r4))";
     let wide = |extend: &str| format!("((_ {extend} 231) (concat {second} #b0))");
     let wide_count = "((_ zero_extend 256) ((_ extract 7 0) r4))";
-    let by_register = |style: ShiftStyle| -> (String, String) {
+    let by_register = |style: Shift| -> (String, String) {
         let (value, out) = match style {
-            ShiftStyle::LSL => (
+            Shift::Left => (
                 format!("(bvshl {second} {count})"),
                 format!(
                     "(= ((_ extract 32 32) (bvshl ((_ zero_extend 232) {second}) {wide_count})) #b1)"
                 ),
             ),
-            ShiftStyle::LSR => (
+            Shift::Right => (
                 format!("(bvlshr {second} {count})"),
                 format!(
                     "(= ((_ extract 0 0) (bvlshr {} {wide_count})) #b1)",
                     wide("zero_extend")
                 ),
             ),
-            ShiftStyle::ASR => (
+            Shift::ArithmeticRight => (
                 format!("(bvashr {second} {count})"),
                 format!(
                     "(= ((_ extract 0 0) (bvashr {} {wide_count})) #b1)",
@@ -1112,25 +1113,25 @@ fn logical_flags_take_the_carry_from_the_shifter() {
             format!("(ite (= ((_ extract 7 0) r4) #x00) {carry_in} {out})"),
         )
     };
-    let by_constant = |style: ShiftStyle, amount: u32| -> (String, String) {
+    let by_constant = |style: Shift, amount: u32| -> (String, String) {
         match style {
-            ShiftStyle::LSL => (
+            Shift::Left => (
                 format!("(bvshl {second} (_ bv{amount} 32))"),
                 bit(second, 32 - amount),
             ),
-            ShiftStyle::LSR => (
+            Shift::Right => (
                 format!("(bvlshr {second} (_ bv{amount} 32))"),
                 bit(second, amount - 1),
             ),
-            ShiftStyle::ASR => (
+            Shift::ArithmeticRight => (
                 format!("(bvashr {second} (_ bv{amount} 32))"),
                 bit(second, amount.min(32) - 1),
             ),
-            ShiftStyle::ROR => (
+            Shift::Rotate => (
                 format!("((_ rotate_right {amount}) {second})"),
                 bit(second, amount - 1),
             ),
-            ShiftStyle::RRX => (
+            Shift::RotateExtend => (
                 format!(
                     "(bvor (bvlshr {second} #x00000001) (ite {carry_in} #x80000000 #x00000000))"
                 ),
@@ -1182,14 +1183,14 @@ fn logical_flags_take_the_carry_from_the_shifter() {
             ));
         }
         for (style, code, amounts) in [
-            (ShiftStyle::LSL, 0u32, &[0u32, 1, 5, 31][..]),
-            (ShiftStyle::LSR, 1, &[1, 17, 31, 32][..]),
-            (ShiftStyle::ASR, 2, &[1, 9, 31, 32][..]),
-            (ShiftStyle::ROR, 3, &[1, 8, 31][..]),
-            (ShiftStyle::RRX, 3, &[0][..]),
+            (Shift::Left, 0u32, &[0u32, 1, 5, 31][..]),
+            (Shift::Right, 1, &[1, 17, 31, 32][..]),
+            (Shift::ArithmeticRight, 2, &[1, 9, 31, 32][..]),
+            (Shift::Rotate, 3, &[1, 8, 31][..]),
+            (Shift::RotateExtend, 3, &[0][..]),
         ] {
             for &amount in amounts {
-                let (operand, carry) = if amount == 0 && style == ShiftStyle::LSL {
+                let (operand, carry) = if amount == 0 && style == Shift::Left {
                     (second.to_owned(), carry_in.clone())
                 } else {
                     by_constant(style, amount)
@@ -1202,7 +1203,7 @@ fn logical_flags_take_the_carry_from_the_shifter() {
                     carry,
                 ));
             }
-            if style != ShiftStyle::RRX {
+            if style != Shift::RotateExtend {
                 let (operand, carry) = by_register(style);
                 cases.push((
                     format!("{name} r5, {style:?} r4"),

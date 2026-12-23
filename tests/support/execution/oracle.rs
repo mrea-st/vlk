@@ -19,13 +19,13 @@ use std::process::{Command, Stdio};
 use vlk::eval::{self, Data, DataRange, Outcome, trials};
 use vlk::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk::service::Binary;
-use vlk::target::Isa;
+use vlk::target::{Format, Isa};
 use vlk::types::abi::{LayoutKind, TypeLayout};
 use vlk::types::{AbiLocation, AbiPiece, CType, Convention, Passing, RegisterClass, ValueAbi};
 
 mod interface;
 
-use crate::support::execution::{bound_globals, compiler, replace_c_identifier};
+use crate::support::execution::{bound_globals, compiler, region_start, replace_c_identifier};
 use interface::{Declaration, Program, Returned, places};
 
 /// The bounds every integer parameter takes once, beside the hashed trials.
@@ -37,16 +37,25 @@ const COUNTS: u64 = 6;
 const FURTHER: usize = 12;
 /// Where the imports are bound: each slot holds an address here, where
 /// nothing is mapped, so a call through it faults into the recorder.
-pub const IMPORTS: u64 = 0x4000_0000_0000;
+fn imports(isa: Isa) -> u64 {
+    if isa == Isa::I386 {
+        0x4000_0000
+    } else {
+        0x4000_0000_0000
+    }
+}
 /// The most bytes of a string argument either side reads.
 pub const STRING: usize = 256;
-/// Where pointer parameters point, each to its own part.
-pub const REGION: u64 = crate::support::execution::REGION;
 /// Where the structures passed by address lie, each on its own pages.
-const OBJECTS: Range<u64> = REGION + 0x10_0000..REGION + 0x20_0000;
+fn objects_place(isa: Isa) -> Range<u64> {
+    let region = region_start(isa);
+    region + 0x10_0000..region + 0x20_0000
+}
 const OBJECT_SPAN: u64 = 0x1_0000;
 /// Where a structure the function returns ends up on both sides.
-const RESULT: u64 = REGION + 0x20_0000;
+fn result_place(isa: Isa) -> u64 {
+    region_start(isa) + 0x20_0000
+}
 /// The most words of arguments the driver takes.
 const WORDS: usize = 256;
 pub const LEVEL: &str = "-O1";
@@ -57,39 +66,101 @@ pub const BATCH: usize = 24;
 pub struct Host {
     pub header: &'static str,
     pub prefix: &'static str,
+    /// What the compiler needs to build for it.
+    pub flags: &'static [&'static str],
 }
 
-pub fn host() -> Option<Host> {
+/// What runs the printed code of a binary for `isa`: code of the host's own,
+/// or for i386 that of an x86-64 host as well.
+pub fn host(isa: Isa) -> Option<Host> {
+    if isa == Isa::I386 {
+        return builds_i386().then_some(Host {
+            header: include_str!("oracle/linux_i386.h"),
+            prefix: "",
+            flags: &["-m32"],
+        });
+    }
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some(Host {
             header: include_str!("oracle/macos_aarch64.h"),
             prefix: "_",
+            flags: &[],
         })
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
         Some(Host {
             header: include_str!("oracle/macos_x86_64.h"),
             prefix: "_",
+            flags: &[],
         })
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some(Host {
             header: include_str!("oracle/linux_x86_64.h"),
             prefix: "",
+            flags: &[],
         })
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         Some(Host {
             header: include_str!("oracle/linux_aarch64.h"),
             prefix: "",
+            flags: &[],
         })
     } else {
         None
     }
 }
 
-/// The host passes integer and float arguments each in their own run of
-/// registers, and on Apple's `AArch64` the further arguments of a variadic
-/// call on the stack.
-fn host_integer_registers() -> usize {
-    if cfg!(target_arch = "x86_64") { 6 } else { 8 }
+/// Whether the compiler links 32-bit programs, for which it needs a C
+/// library of that width.
+fn builds_i386() -> bool {
+    static BUILDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BUILDS.get_or_init(|| {
+        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return false;
+        }
+        let scratch = crate::support::execution::scratch_dir("execution-i386");
+        std::fs::write(
+            scratch.join("main.c"),
+            "#include <stdio.h>\nint main(void) { return puts(\"\") < 0; }\n",
+        )
+        .expect("writing a program");
+        clang(&scratch, &["-m32", "-o", "main", "main.c"])
+            .status
+            .success()
+    })
+}
+
+/// How the program compiled from the printed code of a binary for `isa`
+/// passes arguments.
+fn host_convention(isa: Isa) -> Convention {
+    if isa == Isa::I386 {
+        Convention::Cdecl
+    } else if cfg!(target_arch = "x86_64") {
+        Convention::SysV
+    } else if cfg!(target_os = "macos") {
+        Convention::AppleArm64
+    } else {
+        Convention::Aapcs64
+    }
+}
+
+/// The bytes of a word of the stack: what a call to a function of an x86
+/// convention with 32-bit addresses pushes, and else 8. No other binary of
+/// 32 bits is run.
+fn stack_word(convention: Convention) -> u8 {
+    if convention.pushed_by_call() == 4 {
+        4
+    } else {
+        8
+    }
+}
+
+/// Whether the further arguments of a variadic call are one sequence of
+/// words whatever they are, and not the floats in one of their own.
+fn one_sequence(convention: Convention) -> bool {
+    matches!(
+        convention,
+        Convention::AppleArm64 | Convention::Win64 | Convention::Cdecl
+    )
 }
 
 /// The callees that return a structure at an address the binary's call
@@ -100,7 +171,7 @@ fn result_addresses(ir: &FunctionIr) -> BTreeSet<u64> {
     let Some(register) = ir
         .convention
         .indirect_result()
-        .filter(|_| cfg!(target_arch = "x86_64"))
+        .filter(|_| host_convention(ir.isa).indirect_result().is_none())
     else {
         return BTreeSet::new();
     };
@@ -125,10 +196,6 @@ fn result_addresses(ir: &FunctionIr) -> BTreeSet<u64> {
         })
         .map(|(target, _)| *target)
         .collect()
-}
-
-fn variadic_on_stack() -> bool {
-    cfg!(all(target_os = "macos", target_arch = "aarch64"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,6 +233,14 @@ impl Kind {
             Self::Pointer => 64,
         }
     }
+
+    /// The bits it takes where `convention` passes it.
+    fn width(self, convention: Convention) -> u32 {
+        match self {
+            Self::Pointer => 8 * u32::from(stack_word(convention)),
+            _ => self.bits(),
+        }
+    }
 }
 
 fn mask(bits: u32) -> u64 {
@@ -180,17 +255,25 @@ fn mask(bits: u32) -> u64 {
 /// not pass: an address the driver can map, as one read as a string is.
 const UNPASSED: u64 = 0x5ead_beef_5a58;
 
+/// The words of the stack a call on i386 is recorded with, where every
+/// argument is.
+const STACK_WORDS: usize = 16;
+
 /// `ir`, a function as the compiler reads it before it optimizes, with every
 /// call through a pointer passing `UNPASSED` past its own arguments: in each
 /// register the driver records and in as many words of the stack. All calls
 /// that leave the printed code go through pointers, and what they reach takes
 /// no notice of further arguments.
-fn with_unpassed(ir: &str) -> String {
-    let further = [
-        vec![format!("double 0x{UNPASSED:016X}"); 8],
-        vec![format!("i64 {UNPASSED}"); 16],
-    ]
-    .concat()
+fn with_unpassed(ir: &str, isa: Isa) -> String {
+    let further = if isa == Isa::I386 {
+        vec![format!("i32 {}", UNPASSED as u32); STACK_WORDS]
+    } else {
+        [
+            vec![format!("double 0x{UNPASSED:016X}"); 8],
+            vec![format!("i64 {UNPASSED}"); 16],
+        ]
+        .concat()
+    }
     .join(", ");
     let mut out = String::with_capacity(ir.len());
     for line in ir.lines() {
@@ -425,7 +508,7 @@ pub struct Case {
     /// How many bits of its result its declaration or a caller of it
     /// says count, where one does.
     pub ret_bits: Option<u32>,
-    /// The structure it returns, which both sides leave at `RESULT`.
+    /// The structure it returns, which both sides leave at `result_place`.
     pub result: Option<Object>,
     /// The printed code with its definition named `vlk_function`.
     pub code: String,
@@ -436,6 +519,8 @@ pub struct Case {
     pub declared: BTreeMap<u64, Declared>,
     /// The callees the host passes the address of their result first.
     pub result_addresses: BTreeSet<u64>,
+    /// The bytes of the float each callee returns on the x87 stack.
+    pub x87_results: BTreeMap<u64, u8>,
     /// The width of the integer each callee it names returns, by address,
     /// where narrower than a register: as the printed code or the header
     /// it includes declares it, and whether a declaration outside the
@@ -458,6 +543,7 @@ pub enum Verdict {
 
 pub struct Unit {
     pub path: PathBuf,
+    pub isa: Isa,
     pub eval_convention: eval::Convention<'static>,
     /// The hashed argument registers of each trial, and those the
     /// convention sets on entry.
@@ -610,10 +696,18 @@ fn string_arguments(binary: &Binary, address: Option<u64>, name: &str) -> u32 {
         vlk::analysis::summary::parameter_kinds(binary.program(), address).strings
     });
     if let Some(prototype) = vlk::prototypes::for_image(name, binary.image()) {
-        for (position, ty) in prototype.integer_params().enumerate() {
-            if position < 32 && ty.to_string() == "const char *" {
+        let mut position = 0;
+        for ty in &prototype.params {
+            let on_stack = binary.image().isa == Isa::I386;
+            let float = ty.is_sse_float();
+            if !float && position < 32 && ty.to_string() == "const char *" {
                 strings |= 1 << position;
             }
+            position += match Kind::of(ty) {
+                Some(kind) if on_stack => kind.width(Convention::Cdecl).div_ceil(32),
+                _ if float && !on_stack => 0,
+                _ => 1,
+            };
         }
     }
     strings
@@ -642,10 +736,12 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             })
         })
         .collect();
-    let excluded = if !matches!(isa, Isa::X86_64 | Isa::AArch64)
+    let excluded = if !matches!(isa, Isa::X86_64 | Isa::AArch64 | Isa::I386)
         || image.byte_order() == Some(object::Endianness::Big)
     {
-        Some("a 32-bit or big-endian ISA (first version)")
+        Some("an ISA whose word or byte order no host has")
+    } else if isa == Isa::I386 && image.format != Format::Elf {
+        Some("32-bit code that returns structures as the host does not")
     } else if image.go {
         Some("Go's internal convention (first version)")
     } else {
@@ -654,6 +750,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
     if let Some(reason) = excluded {
         return Unit {
             path: label_path.to_owned(),
+            isa,
             eval_convention: trials::convention(image),
             rows: Vec::new(),
             entry: Vec::new(),
@@ -710,7 +807,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
         .map(|(slot, name)| (*slot, vlk::types::sanitize(name)))
         .collect();
     for (index, (slot, name)) in slots.iter().enumerate() {
-        let address = IMPORTS + 0x10 * index as u64;
+        let address = imports(isa) + 0x10 * index as u64;
         bound.insert(*slot, address);
         names.entry(address).or_insert_with(|| name.clone());
         callees.entry(name.clone()).or_insert(Callee {
@@ -787,7 +884,11 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             },
             |(_, _, widths)| widths,
         );
-        callee.widths = widths.params;
+        // On the stack a wide or a float parameter moves those after it,
+        // which the declaration tells and the integers alone do not.
+        if convention != Convention::Cdecl {
+            callee.widths = widths.params;
+        }
         callee.ret = widths.ret;
         let declared = declarations.entry(callee.address).or_default();
         if *declared == Declaration::default()
@@ -861,6 +962,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
     }
     Unit {
         path: label_path.to_owned(),
+        isa,
         eval_convention,
         rows,
         entry,
@@ -1023,6 +1125,7 @@ fn case(
                         location: AbiLocation::Stack(offset),
                         ..
                     },
+                    ..,
                 ] => {
                     arguments.push(Argument::Stack {
                         offset: *offset,
@@ -1043,14 +1146,22 @@ fn case(
                 ),
             });
         }
-        let convention = Convention::of(lifted.isa, binary.image().format, false);
+        let convention = if lifted.isa == Isa::I386 {
+            lifted.convention
+        } else {
+            Convention::of(lifted.isa, binary.image().format, false)
+        };
         let packed = convention == Convention::AppleArm64;
         let places = places(convention, packed, kinds);
         for ((place, kind), printed) in places.into_iter().zip(kinds).zip(&printed) {
             // A pointer the declaration calls an integer of its size points
             // where the harness has memory.
             let kind = match kind {
-                Kind::Integer { bits: 64, .. } if printed.ends_with('*') => Kind::Pointer,
+                Kind::Integer { bits, .. }
+                    if *bits == Kind::Pointer.width(convention) && printed.ends_with('*') =>
+                {
+                    Kind::Pointer
+                }
                 kind => *kind,
             };
             let ty = match kind {
@@ -1114,12 +1225,18 @@ fn case(
             })
             .collect::<Option<Vec<Kind>>>()
             .ok_or_else(|| "takes further arguments after a structure".to_owned())?;
-        further_arguments(&code, program.convention, named)?
+        further_arguments(
+            &code,
+            program.convention,
+            host_convention(lifted.isa),
+            named,
+        )?
     } else {
         Vec::new()
     };
     if arguments.iter().map(Argument::words).sum::<usize>() + further.len() >= WORDS
-        || objects as u64 * OBJECT_SPAN > OBJECTS.end - OBJECTS.start
+        || objects_place(lifted.isa).start + objects as u64 * OBJECT_SPAN
+            > objects_place(lifted.isa).end
         || arguments.iter().any(|argument| {
             matches!(argument, Argument::Object(object) if object.abi.size > OBJECT_SPAN)
         })
@@ -1127,7 +1244,7 @@ fn case(
         return Err("takes more arguments than the harness passes".to_owned().into());
     }
 
-    let code = bound_globals(&code);
+    let code = bound_globals(&code, &rendered.globals, 0);
     let unknown = printed.len().saturating_sub(arguments.len());
     if printed.len() >= arguments.len() {
         let mut registers = param_types.iter_mut();
@@ -1149,7 +1266,9 @@ fn case(
         .map(|inline| inline.function.as_str())
         .collect();
     let names = identifiers(&code);
-    let host = if cfg!(target_arch = "x86_64") {
+    let host = if cfg!(target_arch = "x86_64") && lifted.isa == Isa::I386 {
+        Some(Isa::I386)
+    } else if cfg!(target_arch = "x86_64") {
         Some(Isa::X86_64)
     } else if cfg!(target_arch = "aarch64") {
         Some(Isa::AArch64)
@@ -1187,6 +1306,11 @@ fn case(
         );
     }
 
+    let x87_results = if lifted.isa == Isa::I386 {
+        x87_results(&lifted, &optimized)?
+    } else {
+        BTreeMap::new()
+    };
     let mut sites = BTreeMap::new();
     for stmt in optimized.blocks.iter().flat_map(|block| &block.stmts) {
         if let Stmt {
@@ -1219,6 +1343,32 @@ fn case(
                         .is_some_and(|ty| ty.precision().is_some())
             };
             let width = |arg: &Expr| vlk::ir::semantics::width(arg).min(64);
+            let undefined = |arg: &Expr| {
+                matches!(
+                    arg,
+                    Expr::Apply {
+                        op: vlk::ir::Operation::Undefined,
+                        ..
+                    }
+                )
+            };
+            if lifted.isa == Isa::I386 {
+                // By the words of the stack, whatever the arguments are.
+                let words = args.iter().flat_map(|arg| {
+                    let bits = width(arg);
+                    std::iter::repeat_n((bits.min(32), undefined(arg)), bits.div_ceil(32) as usize)
+                });
+                let (integers, undefined) = words.unzip();
+                sites.insert(
+                    *at,
+                    Site {
+                        integers,
+                        undefined,
+                        floats: None,
+                    },
+                );
+                continue;
+            }
             let (integers, float_args): (Vec<&Expr>, Vec<&Expr>) = if *floats_named {
                 let named = match library {
                     Some(prototype) => args.len().saturating_sub(prototype.floats()),
@@ -1238,18 +1388,7 @@ fn case(
             sites.insert(
                 *at,
                 Site {
-                    undefined: integers
-                        .iter()
-                        .map(|arg| {
-                            matches!(
-                                arg,
-                                Expr::Apply {
-                                    op: vlk::ir::Operation::Undefined,
-                                    ..
-                                }
-                            )
-                        })
-                        .collect(),
+                    undefined: integers.iter().map(|arg| undefined(arg)).collect(),
                     integers: integers.into_iter().map(width).collect(),
                     floats: floats_named.then(|| float_args.into_iter().map(width).collect()),
                 },
@@ -1262,21 +1401,54 @@ fn case(
     if let Some(kind) = ret {
         // A float comes back in the first register that passes one, where
         // the convention returns it in a register at all.
-        let register = match kind {
-            Kind::Float { .. } => convention
-                .float_arguments()
-                .first()
-                .copied()
-                .filter(|register| convention.results().contains(register))
-                .ok_or_else(|| "returns a float in no register the convention names".to_owned())?,
-            _ => *convention
-                .results()
-                .first()
-                .ok_or_else(|| "returns a value in no register the convention names".to_owned())?,
+        let returned = match (kind, convention) {
+            (Kind::Float { .. }, Convention::Cdecl) => None,
+            (Kind::Float { .. }, _) => Some(Expr::reg(
+                convention
+                    .float_arguments()
+                    .first()
+                    .copied()
+                    .filter(|register| convention.results().contains(register))
+                    .ok_or_else(|| {
+                        "returns a float in no register the convention names".to_owned()
+                    })?,
+                64,
+            )),
+            (kind, _) => {
+                let [low, further @ ..] = convention.results() else {
+                    return Err("returns a value in no register the convention names"
+                        .to_owned()
+                        .into());
+                };
+                Some(match further {
+                    // The halves of a wide integer.
+                    [high, ..]
+                        if kind.width(convention) > 8 * u32::from(stack_word(convention)) =>
+                    {
+                        Expr::bin(
+                            vlk::ir::BinOp::Or,
+                            Expr::bin(
+                                vlk::ir::BinOp::And,
+                                Expr::reg(*low, 64),
+                                Expr::number(mask(32)),
+                            ),
+                            Expr::bin(vlk::ir::BinOp::Shl, Expr::reg(*high, 64), Expr::number(32)),
+                        )
+                    }
+                    _ => Expr::reg(*low, 8 * stack_word(convention)),
+                })
+            }
         };
         for stmt in lifted.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
-                *value = Expr::reg(register, 64);
+                match &returned {
+                    Some(returned) => value.clone_from(returned),
+                    // The lifter reads the float off the x87 stack.
+                    None if matches!(value, Expr::Reg { .. }) => {
+                        return Err("returns a float the lifter does not find".to_owned().into());
+                    }
+                    None => {}
+                }
             }
         }
     }
@@ -1288,6 +1460,9 @@ fn case(
         ..
     }) = &result
     {
+        if lifted.isa == Isa::I386 {
+            return Err("returns several registers of 32 bits".to_owned().into());
+        }
         store_result(&mut lifted, pieces)?;
     }
     let outside = declared_widths(
@@ -1353,6 +1528,7 @@ fn case(
             .filter_map(|(name, address)| Some((*address, declaration(&code, name)?)))
             .collect(),
         result_addresses: result_addresses(&optimized),
+        x87_results,
         code,
         callees: used,
         objects,
@@ -1361,11 +1537,46 @@ fn case(
     })
 }
 
+/// The bytes of the float each call of `lifted`, i386 code, returns on the
+/// x87 stack, by the callee's address; or why its calls are not run.
+fn x87_results(lifted: &FunctionIr, optimized: &FunctionIr) -> Result<BTreeMap<u64, u8>, String> {
+    let mut results = BTreeMap::new();
+    let calls = [lifted, optimized]
+        .into_iter()
+        .flat_map(|ir| &ir.blocks)
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Call(call) => Some(call),
+            _ => None,
+        });
+    for call in calls {
+        if call.convention != Convention::Cdecl {
+            return Err("calls a function of another convention than C's".to_owned());
+        }
+        let float = Convention::Cdecl.float_result();
+        let result = call
+            .outputs
+            .iter()
+            .find(|output| Some(output.register) == float);
+        match (result, call.target) {
+            (Some(result), Some(target)) => {
+                results.insert(target, result.dest.width / 8);
+            }
+            (Some(_), None) => {
+                return Err("calls a function that returns a float through a pointer".to_owned());
+            }
+            (None, _) => {}
+        }
+    }
+    Ok(results)
+}
+
 /// The arguments to pass a variadic function past those it names, of the
 /// classes `code` reads, and where `convention` leaves them.
 fn further_arguments(
     code: &str,
     convention: Convention,
+    host: Convention,
     mut named: Vec<Kind>,
 ) -> Result<Vec<(Kind, AbiLocation)>, String> {
     let read: BTreeSet<&str> = code
@@ -1374,23 +1585,25 @@ fn further_arguments(
         .filter_map(|rest| Some(rest.split_once(')')?.0.split_once(", ")?.1))
         .collect();
     // One as wide as a pointer may be one.
-    let integer = if read.contains("long long") {
+    let bits = 8 * u32::from(stack_word(convention));
+    let pointer = |ty: &str| ty.ends_with('*') || bits == 64 && ty == "long long";
+    let integer = if read.iter().any(|ty| pointer(ty)) {
         Kind::Pointer
     } else {
         Kind::Integer {
-            bits: 64,
+            bits,
             signed: false,
         }
     };
     let double = Kind::Float { bits: 64 };
     // Some conventions pass all of them in one sequence of words, others
     // the floats in one of their own.
-    let words = matches!(convention, Convention::AppleArm64 | Convention::Win64);
+    let words = one_sequence(convention);
     let kinds = match (
         read.contains("double"),
         read.iter().any(|ty| *ty != "double"),
     ) {
-        (true, true) if words != variadic_on_stack() => {
+        (true, true) if words != one_sequence(host) => {
             return Err("takes further arguments in an order the host does not keep".to_owned());
         }
         (true, true) if !words => {
@@ -1402,7 +1615,7 @@ fn further_arguments(
             let count = convention
                 .arguments()
                 .len()
-                .min(host_integer_registers())
+                .min(host.arguments().len())
                 .saturating_sub(integers)
                 .min(convention.float_arguments().len().saturating_sub(floats));
             [integer, double].repeat(count)
@@ -1541,8 +1754,9 @@ fn several_results(code: &str, ir: &FunctionIr) -> Option<Object> {
 }
 
 /// Has every return leave the registers of a returned structure at
-/// `RESULT`, where the program leaves the structure.
+/// `result_place`, where the program leaves the structure.
 fn store_result(lifted: &mut FunctionIr, pieces: &[AbiPiece]) -> Result<(), String> {
+    let place = result_place(lifted.isa);
     let mut stores = Vec::new();
     for piece in pieces {
         let AbiLocation::Register(register) = piece.location else {
@@ -1550,7 +1764,7 @@ fn store_result(lifted: &mut FunctionIr, pieces: &[AbiPiece]) -> Result<(), Stri
         };
         for at in 0..piece.bytes {
             stores.push(Stmt::store(
-                Expr::number(RESULT + piece.object_offset + at),
+                Expr::number(place + piece.object_offset + at),
                 Expr::bin(
                     vlk::ir::BinOp::Shr,
                     Expr::reg(register + (at / 8) as u16, 64),
@@ -1633,6 +1847,23 @@ pub struct Declared {
     pub ret: Option<u32>,
     /// All of them in order, as the host places them.
     pub kinds: Vec<Kind>,
+    /// Whether it returns a structure.
+    pub structure: bool,
+}
+
+impl Declared {
+    /// The width of each integer argument, or where the host passes every
+    /// argument on the stack in words of 32 bits, that of each word.
+    fn widths(&self, isa: Isa) -> Vec<u32> {
+        if isa != Isa::I386 {
+            return self.integers.clone();
+        }
+        self.kinds
+            .iter()
+            .map(|kind| kind.width(Convention::Cdecl))
+            .flat_map(|bits| std::iter::repeat_n(bits.min(32), bits.div_ceil(32) as usize))
+            .collect()
+    }
 }
 
 /// The parameters the printed code's declaration of `name` gives.
@@ -1657,6 +1888,10 @@ pub fn declaration(code: &str, name: &str) -> Option<Declared> {
         ret: (!returned.contains('*'))
             .then(|| integer_width(returned.trim_start_matches("static ")))
             .filter(|width| *width < 64),
+        structure: !returned.contains('*')
+            && ["struct ", "union "]
+                .iter()
+                .any(|tag| returned.contains(tag)),
         ..Declared::default()
     };
     let params = split_parameters(inner);
@@ -1842,7 +2077,26 @@ pub fn translation_unit(case: &Case, index: usize) -> String {
         )
         .expect("writing to a String");
     }
+    // Where the host's own `va_list` is no pointer into the arguments, the
+    // function takes them as Windows passes them.
+    let windows_list = cfg!(all(target_arch = "x86_64", not(windows)))
+        && case.lifted.convention == Convention::Win64
+        && !case.further.is_empty();
+    if windows_list {
+        for name in ["va_list", "va_start", "va_end", "va_copy"] {
+            writeln!(text, "#undef {name}\n#define {name} __builtin_ms_{name}")
+                .expect("writing to a String");
+        }
+        writeln!(
+            text,
+            "#define {function} __attribute__((ms_abi)) {function}"
+        )
+        .expect("writing to a String");
+    }
     text.push_str(body);
+    if windows_list {
+        writeln!(text, "\n#undef {function}").expect("writing to a String");
+    }
     let scalar = |word: usize, kind: Kind, ty: &str| match kind {
         Kind::Integer { .. } => format!("({ty})vlk_a[{word}]"),
         Kind::Pointer => format!("({ty})(uintptr_t)vlk_a[{word}]"),
@@ -1873,6 +2127,7 @@ pub fn translation_unit(case: &Case, index: usize) -> String {
     arguments.extend(std::iter::repeat_n("0".to_owned(), case.unknown));
     for (kind, _) in &case.further {
         let ty = match kind {
+            Kind::Integer { bits: 32, .. } => "unsigned",
             Kind::Integer { .. } => "unsigned long long",
             Kind::Pointer => "void *",
             Kind::Float { .. } => "double",
@@ -1889,7 +2144,8 @@ pub fn translation_unit(case: &Case, index: usize) -> String {
     if let Some(result) = &case.result {
         writeln!(
             text,
-            "    {ty} vlk_r = {call};\n    __builtin_memcpy((void *)(uintptr_t)0x{RESULT:x}ULL, &vlk_r, sizeof vlk_r);\n    return 0;\n}}",
+            "    {ty} vlk_r = {call};\n    __builtin_memcpy((void *)(uintptr_t)0x{:x}ULL, &vlk_r, sizeof vlk_r);\n    return 0;\n}}",
+            result_place(case.lifted.isa),
             ty = result.ty
         )
         .expect("writing to a String");
@@ -1935,10 +2191,20 @@ pub fn callee_unit(unit: &Unit, entries: &[usize], cases: &[(usize, &Case)]) -> 
         *strings |= callee.strings;
     }
     for (address, strings) in &addresses {
-        let result = u32::from(cases.iter().any(|(index, case)| {
-            entries.contains(index) && case.result_addresses.contains(address)
-        }));
-        let strings = strings << result;
+        let used = || cases.iter().filter(|(index, _)| entries.contains(index));
+        let further = used().any(|(_, case)| case.result_addresses.contains(address));
+        let structure = unit.isa == Isa::I386
+            && used().any(|(_, case)| {
+                let declared = case.declared.get(address);
+                declared.is_some_and(|declared| declared.structure)
+            });
+        let float = used().find_map(|(_, case)| case.x87_results.get(address));
+        let result = match float {
+            _ if further || structure => 1,
+            Some(bytes) => *bytes,
+            None => 0,
+        };
+        let strings = strings << u32::from(further);
         writeln!(text, "    {{0x{address:x}ULL, 0x{strings:x}, {result}}},")
             .expect("writing to a String");
     }
@@ -1956,6 +2222,11 @@ pub fn callee_unit(unit: &Unit, entries: &[usize], cases: &[(usize, &Case)]) -> 
     let (float_results, integer_results): (Vec<u16>, Vec<u16>) = results
         .iter()
         .partition(|register| floats.contains(register));
+    let x87_result: Vec<u16> = (unit.isa == Isa::I386)
+        .then(|| unit.convention.float_result())
+        .flatten()
+        .into_iter()
+        .collect();
     let key = |registers: &[u16], at: usize| {
         registers
             .get(at)
@@ -1964,7 +2235,7 @@ pub fn callee_unit(unit: &Unit, entries: &[usize], cases: &[(usize, &Case)]) -> 
     let keys: Vec<String> = [
         key(&integer_results, 0),
         key(&integer_results, 1),
-        key(&float_results, 0),
+        key(&float_results, 0).max(key(&x87_result, 0)),
         key(&float_results, 1),
     ]
     .iter()
@@ -2019,10 +2290,16 @@ fn extend(value: u64, bits: u32, signed: bool) -> u64 {
 /// The argument at `position` of a trial as the program takes it, and as
 /// the caller leaves it in its place; `hashed` is the value a trial past
 /// the bounds takes.
-fn scalar(seed: u64, position: usize, kind: Kind, hashed: impl Fn() -> u64) -> (u64, u64) {
+fn scalar(
+    isa: Isa,
+    seed: u64,
+    position: usize,
+    kind: Kind,
+    hashed: impl Fn() -> u64,
+) -> (u64, u64) {
     match kind {
         Kind::Pointer => {
-            let pointer = REGION + 0x2000 + 0x2000 * (position as u64 % 6);
+            let pointer = region_start(isa) + 0x2000 + 0x2000 * (position as u64 % 6);
             (pointer, pointer)
         }
         Kind::Float { bits } => {
@@ -2064,17 +2341,25 @@ fn scalar(seed: u64, position: usize, kind: Kind, hashed: impl Fn() -> u64) -> (
 
 /// Writes the scalars a value of `layout` holds from the byte `at` on; of
 /// a union, those of its first member. `position` counts them.
-fn fill(layout: &TypeLayout, seed: u64, at: u64, position: &mut usize, bytes: &mut [u8]) {
+fn fill(isa: Isa, layout: &TypeLayout, seed: u64, at: u64, position: &mut usize, bytes: &mut [u8]) {
     let kind = match &layout.kind {
         LayoutKind::Array { element, count } => {
             for index in 0..*count {
-                fill(element, seed, at + index * element.size, position, bytes);
+                fill(
+                    isa,
+                    element,
+                    seed,
+                    at + index * element.size,
+                    position,
+                    bytes,
+                );
             }
             return;
         }
         LayoutKind::Struct(fields) => {
             for field in fields.iter().filter(|field| field.bit_size.is_none()) {
                 fill(
+                    isa,
                     &field.layout,
                     seed,
                     at + field.bit_offset / 8,
@@ -2087,6 +2372,7 @@ fn fill(layout: &TypeLayout, seed: u64, at: u64, position: &mut usize, bytes: &m
         LayoutKind::Union(fields) => {
             if let Some(field) = fields.first() {
                 fill(
+                    isa,
                     &field.layout,
                     seed,
                     at + field.bit_offset / 8,
@@ -2111,7 +2397,7 @@ fn fill(layout: &TypeLayout, seed: u64, at: u64, position: &mut usize, bytes: &m
         LayoutKind::Float(_) | LayoutKind::LongDouble | LayoutKind::Integer => return,
     };
     let key = 0x4000 + *position as u64;
-    let (value, _) = scalar(seed, *position, kind, || eval::hash(seed, key));
+    let (value, _) = scalar(isa, seed, *position, kind, || eval::hash(seed, key));
     *position += 1;
     let (start, value) = (at as usize, value & mask(kind.bits()));
     if let Some(place) = bytes.get_mut(start..start + layout.size as usize) {
@@ -2149,7 +2435,7 @@ impl Trial {
             .map(|at| eval::hash(self.seed, 0x5000 + 0x1000 * position as u64 + at) as u8)
             .collect();
         if let Some(layout) = &object.layout {
-            fill(layout, self.seed, 0, &mut (8 * position), &mut bytes);
+            fill(isa, layout, self.seed, 0, &mut (8 * position), &mut bytes);
         }
         self.arguments.extend(bytes.chunks(8).map(word));
         match &object.abi.passing {
@@ -2161,7 +2447,7 @@ impl Trial {
                 }
             }
             Passing::Indirect { pointer, .. } => {
-                let address = OBJECTS.start + OBJECT_SPAN * position as u64;
+                let address = objects_place(isa).start + OBJECT_SPAN * position as u64;
                 for (index, part) in bytes.chunks(8).enumerate() {
                     self.memory.push((address + 8 * index as u64, word(part)));
                 }
@@ -2183,7 +2469,7 @@ pub fn trials(case: &Case, rows: &[Vec<(u16, u64)>], entry: &[(u16, u64)]) -> Ve
                 memory: Vec::new(),
             };
             for (position, (register, kind)) in case.params.iter().enumerate() {
-                let (argument, value) = scalar(seed, position, *kind, || {
+                let (argument, value) = scalar(isa, seed, position, *kind, || {
                     rows[seed as usize]
                         .iter()
                         .find(|(index, _)| index == register)
@@ -2197,7 +2483,7 @@ pub fn trials(case: &Case, rows: &[Vec<(u16, u64)>], entry: &[(u16, u64)]) -> Ve
                     Argument::Register => {}
                     Argument::Stack { offset, kind, .. } => {
                         let position = case.params.len() + index;
-                        let (argument, _) = scalar(seed, position, *kind, || {
+                        let (argument, _) = scalar(isa, seed, position, *kind, || {
                             eval::hash(seed, 0x6000 + position as u64)
                         });
                         let value = match *kind {
@@ -2219,13 +2505,13 @@ pub fn trials(case: &Case, rows: &[Vec<(u16, u64)>], entry: &[(u16, u64)]) -> Ve
                 ..
             }) = &case.result
             {
-                trial.place(isa, *pointer, &RESULT.to_le_bytes());
+                trial.place(isa, *pointer, &result_place(isa).to_le_bytes());
             }
             for (index, (kind, place)) in case.further.iter().enumerate() {
                 let hashed = eval::hash(seed, 0x7000 + index as u64);
                 let value = match kind {
                     Kind::Integer { .. } => hashed,
-                    _ => scalar(seed, 0x100 + index, *kind, || hashed).0,
+                    _ => scalar(isa, seed, 0x100 + index, *kind, || hashed).0,
                 };
                 trial.arguments.push(value);
                 trial.place(isa, *place, &value.to_le_bytes());
@@ -2323,6 +2609,8 @@ pub fn interpret(
     let floats = unit.convention.float_arguments();
     let offset = unit.convention.stack_arguments().unwrap_or(0) - unit.convention.pushed_by_call();
     let sp = vlk::arch::stack_pointer(isa);
+    let size = u64::from(stack_word(unit.convention));
+    let slots = if size == 4 { STACK_WORDS } else { 8 };
     let strings: BTreeMap<u64, u32> = unit
         .callees
         .values()
@@ -2347,23 +2635,36 @@ pub fn interpret(
         flip,
         narrow_returns: &case.narrow_returns,
         on_call: |call: &eval::Call, at: Option<u64>, state: &dyn eval::CallState| {
-            let word = |address: u64| {
-                (0..8).fold(0u64, |word, byte| {
-                    word | u64::from(state.byte(address.wrapping_add(byte))) << (8 * byte)
-                })
-            };
             let base = state.register(sp).wrapping_add(offset as u64);
+            let words: Vec<u64> = (0..slots as u64)
+                .map(|slot| {
+                    let address = base.wrapping_add(size * slot);
+                    (0..size).fold(0, |word, byte| {
+                        word | u64::from(state.byte(address.wrapping_add(byte))) << (8 * byte)
+                    })
+                })
+                .collect();
+            let passed: Vec<u64> = integers
+                .iter()
+                .map(|index| state.register(*index))
+                .collect();
+            // Without argument registers the words of the stack are the
+            // integer arguments.
+            let pointers = if passed.is_empty() {
+                &words[..8]
+            } else {
+                &passed[..]
+            };
             let mut read = BTreeMap::new();
             let mask = call
                 .target
                 .and_then(|target| strings.get(&target))
                 .copied()
                 .unwrap_or(0);
-            for (position, register) in integers.iter().enumerate() {
+            for (position, &pointer) in pointers.iter().enumerate() {
                 if mask >> position & 1 == 0 {
                     continue;
                 }
-                let pointer = state.register(*register);
                 let mut bytes = Vec::new();
                 let mut ended = false;
                 for at in 0..STRING as u64 {
@@ -2383,14 +2684,9 @@ pub fn interpret(
             calls.push(IrCall {
                 at,
                 target: call.target,
-                integers: integers
-                    .iter()
-                    .map(|index| state.register(*index))
-                    .collect(),
+                integers: passed,
                 floats: floats.iter().map(|index| state.register(*index)).collect(),
-                stack: (0..8)
-                    .map(|slot| word(base.wrapping_add(8 * slot)))
-                    .collect(),
+                stack: words,
                 strings: read,
             });
         },
@@ -2551,7 +2847,7 @@ fn parse_run(frame: &str) -> Result<CRun, String> {
                     target: values[0],
                     integers: values[2..10].to_vec(),
                     floats: values[10..18].to_vec(),
-                    stack: values[18..26].to_vec(),
+                    stack: values[18..].to_vec(),
                     ..CCall::default()
                 });
             }
@@ -2613,6 +2909,8 @@ pub enum Compared {
 const NARROW: &str = "bits above a narrow type";
 
 const UNMAPPED: &str = "reaches memory no page can map";
+
+const TAKEN: &str = "touches memory the host has something else at";
 
 struct Context<'a> {
     unit: &'a Unit,
@@ -2690,6 +2988,10 @@ impl Context<'_> {
         if ir == c {
             return true;
         }
+        let address = mask(8 * u32::from(vlk::arch::pointer_bytes(self.case.lifted.isa)));
+        if (ir ^ c) & !address != 0 {
+            return false;
+        }
         if self.ir_stack(ir) && self.host_stack(c) {
             self.canonical.push("frame address");
             return true;
@@ -2698,8 +3000,8 @@ impl Context<'_> {
         // a callee's result: the two differ as the two stacks' tops do,
         // give or take the frames' layouts.
         let shift = eval::stack_top(self.case.lifted.isa).wrapping_sub(self.top);
-        if shift.wrapping_add(1 << 20) >= 1 << 21
-            && ir.wrapping_sub(c).wrapping_sub(shift).wrapping_add(1 << 16) < 1 << 17
+        if shift.wrapping_add(1 << 20) & address >= 1 << 21
+            && ir.wrapping_sub(c).wrapping_sub(shift).wrapping_add(1 << 16) & address < 1 << 17
         {
             self.canonical.push("frame address plus a value");
             return true;
@@ -2745,7 +3047,8 @@ impl Context<'_> {
 
     fn same_value(&mut self, ir: u64, c: u64, bits: u32, pointee: Option<&[u8]>) -> bool {
         // Even a part of an address in the frame depends on where the frame is.
-        let whole = bits == 64 || self.ir_stack(ir) && self.host_stack(c);
+        let whole = bits >= 8 * u32::from(vlk::arch::pointer_bytes(self.case.lifted.isa))
+            || self.ir_stack(ir) && self.host_stack(c);
         (ir ^ c) & mask(bits) == 0 || (whole && self.same_pointer(ir, c, pointee))
     }
 
@@ -2783,7 +3086,7 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
         Outcome::Trap { memory, .. } => (None, true, memory),
     };
     if ir.reaches(&c.occupied) {
-        return Compared::Skip("touches image data the host cannot map there".to_owned());
+        return Compared::Skip(TAKEN.to_owned());
     }
     // The host's processor may ignore the top byte of an address.
     if ir.reaches(std::slice::from_ref(&(1 << 56..u64::MAX))) {
@@ -2791,7 +3094,7 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
     }
     match c.end.0.as_str() {
         "conflict" => {
-            return Compared::Skip("touches image data the host cannot map there".to_owned());
+            return Compared::Skip(TAKEN.to_owned());
         }
         "unreachable" => return Compared::Skip(UNMAPPED.to_owned()),
         "timeout" => return Compared::Skip("ran past its limit".to_owned()),
@@ -2879,25 +3182,27 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
             .unwrap_or_else(|| context.initial(address))
     };
     let mut words: BTreeMap<u64, bool> = BTreeMap::new();
+    let result = result_place(unit.isa);
+    let size = u64::from(vlk::arch::pointer_bytes(unit.isa));
     for address in addresses {
         let defined = match &case.result {
             // The callee's own copy of a structure passed by address.
-            _ if OBJECTS.contains(&address) => continue,
+            _ if objects_place(unit.isa).contains(&address) => continue,
             _ if ir.unset.iter().any(|word| word.contains(&address)) => continue,
-            Some(object) if (RESULT..RESULT + object.abi.size).contains(&address) => {
-                object.defined(address - RESULT)
+            Some(object) if (result..result + object.abi.size).contains(&address) => {
+                object.defined(address - result)
             }
             _ => u8::MAX,
         };
         if (final_ir(&context, address) ^ final_c(&context, address)) & defined == 0 {
             continue;
         }
-        let word = address & !7;
+        let word = address & !(size - 1);
         let equal = match words.get(&word) {
             Some(equal) => *equal,
             None => {
                 let read = |final_of: &dyn Fn(&Context, u64) -> u8| {
-                    (0..8).fold(0u64, |value, byte| {
+                    (0..size).fold(0u64, |value, byte| {
                         value | u64::from(final_of(&context, word + byte)) << (8 * byte)
                     })
                 };
@@ -2941,6 +3246,8 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
             )));
         }
         let site = a.at.and_then(|at| context.case.sites.get(&at));
+        let isa = context.unit.isa;
+        let host_convention = host_convention(isa);
         let mut covered = (0, 0);
         for want in wanted(context.unit, context.case, a.target, site) {
             let covers = if want.float {
@@ -2949,6 +3256,10 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                 &mut covered.0
             };
             *covers = (*covers).max(want.position + 1);
+            let first = want.word();
+            if let Some(first) = first {
+                covered.0 = covered.0.max(first + want.bits.div_ceil(32) as usize);
+            }
             let Some(binary) = want.of(a) else { continue };
             let named = format!(
                 "{}argument {}",
@@ -2968,7 +3279,8 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
             let same = if want.float {
                 (binary ^ host) & mask(want.bits) == 0
             } else {
-                let pointee = b.pointees.get(&want.position).map(Vec::as_slice);
+                let pointee = b.pointees.get(&first.unwrap_or(want.position));
+                let pointee = pointee.map(Vec::as_slice);
                 context.same_value(binary, host, want.bits, pointee)
             };
             if same {
@@ -3003,12 +3315,13 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
         // narrow parameter leaves the bits above it undefined, and no
         // argument past the last parameter.
         let declared = context.case.declared.get(&b.target);
+        let declared_widths = declared.map(|declared| declared.widths(isa));
         // Where the host's arguments start, past the address of the result.
         let first = usize::from(context.case.result_addresses.contains(&b.target));
         let mut host_stack = 0;
         for (position, bits) in site.integers.iter().enumerate() {
-            let declared = match declared {
-                Some(declared) => match declared.integers.get(position) {
+            let declared = match declared.zip(declared_widths.as_ref()) {
+                Some((declared, widths)) => match widths.get(position) {
                     Some(width) => Some(*width),
                     None if declared.further => None,
                     None => break,
@@ -3022,8 +3335,8 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
             let Some(binary) = context.unit.passed(a, named, position) else {
                 continue;
             };
-            let host = if (further && variadic_on_stack())
-                || first + position >= host_integer_registers()
+            let host = if (further && host_convention == Convention::AppleArm64)
+                || first + position >= host_convention.arguments().len()
             {
                 let value = b.stack.get(host_stack).copied();
                 host_stack += 1;
@@ -3083,7 +3396,7 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
             }
         }
         if let Some(floats) = &site.floats
-            && !(named.is_some() && variadic_on_stack())
+            && !(named.is_some() && host_convention == Convention::AppleArm64)
         {
             for (position, bits) in floats.iter().enumerate().skip(covered.1) {
                 let (Some(binary), Some(host)) = (a.floats.get(position), b.floats.get(position))
@@ -3161,6 +3474,7 @@ fn read_place(
     integers: &[u64],
     floats: &[u64],
     stack: &[u64],
+    bits: u32,
 ) -> Option<u64> {
     match place {
         AbiLocation::Register(register) => {
@@ -3172,7 +3486,13 @@ fn read_place(
         }
         AbiLocation::Stack(offset) => {
             let offset = usize::try_from(offset - convention.stack_arguments()?).ok()?;
-            Some(stack.get(offset / 8)? >> (8 * (offset % 8)))
+            let size = usize::from(stack_word(convention));
+            let word = |at: usize| stack.get(at).copied();
+            let low = word(offset / size)? >> (8 * (offset % size));
+            Some(match word(offset / size + 1) {
+                Some(high) if size == 4 && bits > 32 => low | high << 32,
+                _ => low,
+            })
         }
     }
 }
@@ -3185,17 +3505,24 @@ impl Want {
             &call.integers,
             &call.floats,
             &call.stack,
+            self.bits,
         )
+    }
+
+    /// The first word it takes of a stack that holds every argument.
+    fn word(&self) -> Option<usize> {
+        match self.place {
+            AbiLocation::Stack(offset) if self.convention == Convention::Cdecl => {
+                usize::try_from(offset / 4 - 1).ok()
+            }
+            _ => None,
+        }
     }
 
     /// What the program's call passes, none where the printed declaration
     /// has no such parameter.
     fn host(&self, case: &Case, call: &CCall) -> Option<u64> {
-        let host = if cfg!(target_arch = "x86_64") {
-            Convention::SysV
-        } else {
-            Convention::Aapcs64
-        };
+        let host = host_convention(case.lifted.isa);
         let printed = case.declared.get(&call.target);
         let kinds = match printed {
             Some(printed) if !printed.kinds.is_empty() || !printed.further => &printed.kinds,
@@ -3208,8 +3535,16 @@ impl Want {
             .filter(|(_, kind)| float(kind) == self.float)
             .nth(self.position)?
             .0;
-        let place = places(host, variadic_on_stack(), &kinds[..=at])[at];
-        read_place(host, place, &call.integers, &call.floats, &call.stack)
+        let packed = host == Convention::AppleArm64;
+        let place = places(host, packed, &kinds[..=at])[at];
+        read_place(
+            host,
+            place,
+            &call.integers,
+            &call.floats,
+            &call.stack,
+            self.bits,
+        )
     }
 }
 
@@ -3298,7 +3633,7 @@ fn wanted(unit: &Unit, case: &Case, target: Option<u64>, site: Option<&Site>) ->
             (kind.bits() > 0 && (!undefined || seen())).then(|| Want {
                 position,
                 float,
-                bits: kind.bits(),
+                bits: kind.width(convention),
                 place,
                 before: kinds[..=index].to_vec(),
                 convention,
@@ -3369,7 +3704,7 @@ fn unset_word(
         return None;
     };
     let place = pieces.iter().skip(1).find_map(|piece| {
-        let at = RESULT + piece.object_offset;
+        let at = result_place(unit.isa) + piece.object_offset;
         (piece.location == AbiLocation::Register(register)).then_some(at..at + piece.bytes)
     })?;
     let Outcome::Return { memory, .. } = &other.outcome else {
@@ -3488,15 +3823,20 @@ pub fn run_program(program: &Path, image: &Path, input: &str) -> (String, bool) 
 
 /// The driver compiled once for every program the process links.
 fn driver_object(host: &Host) -> &'static Path {
-    static DRIVER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    DRIVER.get_or_init(|| {
-        let directory = crate::support::execution::scratch_dir("execution-driver");
+    static DRIVERS: [std::sync::OnceLock<PathBuf>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    let further = usize::from(!host.flags.is_empty());
+    DRIVERS[further].get_or_init(|| {
+        let directory =
+            crate::support::execution::scratch_dir(&format!("execution-driver-{further}"));
         std::fs::write(
             directory.join("driver.c"),
             format!("{}\n{}", host.header, include_str!("oracle/driver.c")),
         )
         .expect("writing the driver");
-        let compiled = clang(&directory, &[LEVEL, "-w", "-c", "driver.c"]);
+        let compiled = clang(
+            &directory,
+            &[host.flags, &[LEVEL, "-w", "-c", "driver.c"]].concat(),
+        );
         assert!(
             compiled.status.success(),
             "the driver does not compile:\n{}",
@@ -3515,7 +3855,8 @@ fn build(
     cases: &[(usize, &Case)],
     scratch: &Path,
 ) -> (Option<PathBuf>, BTreeMap<usize, String>) {
-    let flags = flags();
+    let mut flags = flags();
+    flags.extend(host.flags);
     let mut failures = BTreeMap::new();
     for (index, case) in cases {
         std::fs::write(
@@ -3570,7 +3911,7 @@ fn build(
                 let path = scratch.join(&file);
                 let ir = std::fs::read_to_string(&path)
                     .unwrap_or_else(|error| panic!("{file}: {error}"));
-                std::fs::write(&path, with_unpassed(&ir))
+                std::fs::write(&path, with_unpassed(&ir, unit.isa))
                     .unwrap_or_else(|error| panic!("{file}: {error}"));
             }
         }
@@ -3582,6 +3923,7 @@ fn build(
             .expect("writing the callees");
         let objects = named(&alive, "o");
         let mut arguments: Vec<&str> = vec![LEVEL, "-w", "-o", "program", driver, "callees.c"];
+        arguments.extend(host.flags);
         arguments.extend(objects.iter().map(String::as_str));
         if cfg!(target_os = "linux") {
             arguments.push("-ldl");
@@ -4199,7 +4541,9 @@ pub fn correctness(results: &[UnitResults<'_>], rewrites: Option<&Rewrites>) -> 
             let exec = match verdict {
                 Verdict::Agree { .. } => "agree".to_owned(),
                 Verdict::Disagree { .. } => "disagree".to_owned(),
-                Verdict::NotComparable(text) => reason(text).to_owned(),
+                Verdict::NotComparable(text) => {
+                    text.split_whitespace().collect::<Vec<_>>().join(" ")
+                }
             };
             writeln!(
                 table,

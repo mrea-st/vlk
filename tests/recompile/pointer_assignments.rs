@@ -34,6 +34,7 @@ fn word_pointer_assignments_to_byte_pointers_preserve_offsets() {
 
 #[test]
 fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
+    let program = common::Program::default();
     let scratch = scratch_dir("pointer-arguments");
     for isa in [Isa::X86_64, Isa::AArch64] {
         let convention = Convention::of(isa, vlk::target::Format::Elf, false);
@@ -68,8 +69,8 @@ fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
                     abi: Err(vlk::types::AbiIssue::UnknownLayout),
                 });
             }
-            let caller = vlk::render::render(&ir, &[], &symbols, &[]);
-            let code = vlk::render::combine(&format!(
+            let caller = program.render(&ir, &[], &symbols, &[]);
+            let code = program.joined(&format!(
                 "{caller}\nuint64_t read_byte(uint8_t *bytes) {{\n    return bytes[3];\n}}\n"
             ));
             let call = if known == 1 {
@@ -125,6 +126,7 @@ fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
 
 #[test]
 fn compatible_pointer_arguments_keep_their_types() {
+    let program = common::Program::default();
     for isa in [Isa::X86_64, Isa::AArch64] {
         let convention = Convention::of(isa, vlk::target::Format::Elf, false);
         let argument = convention.arguments()[0];
@@ -164,14 +166,14 @@ fn compatible_pointer_arguments_keep_their_types() {
                     elements: vec![],
                 });
             }
-            let caller = vlk::render::render(&ir, &[], &symbols, &[]);
+            let caller = program.render(&ir, &[], &symbols, &[]);
             assert!(caller.contains("read_value(buffer)"), "{caller}");
             let parameter = if let Some(name) = name {
                 format!("struct {name} *")
             } else {
                 "uint8_t *".to_owned()
             };
-            let code = vlk::render::combine(&format!(
+            let code = program.joined(&format!(
                 "{caller}\nuint64_t read_value({parameter}value) {{ return *(uint8_t *)value; }}\n"
             ));
             let value = if let Some(name) = name {
@@ -190,6 +192,7 @@ fn compatible_pointer_arguments_keep_their_types() {
 
 #[test]
 fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
+    let program = common::Program::default();
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let convention = Convention::of(isa, vlk::target::Format::Elf, false);
         let argument = convention.arguments().first().copied().unwrap_or(7);
@@ -214,11 +217,15 @@ fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
         );
         ir.isa = isa;
         ir.convention = convention;
-        let caller = vlk::render::render(&ir, &[], &symbols, &[]);
-        assert!(caller.contains("uint64_t read_value();"), "{caller}");
+        let word = common::result_register(isa);
+        let caller = program.render(&ir, &[], &symbols, &[]);
+        assert!(
+            caller.contains(&format!("{word} read_value();")),
+            "{caller}"
+        );
         assert!(caller.contains("read_value(address)"), "{caller}");
-        let code = vlk::render::combine(&format!(
-            "struct record {{ uint8_t f_0; }};\n{caller}\nuint64_t read_value(struct record *value) {{\n    return value->f_0;\n}}\n"
+        let code = program.joined(&format!(
+            "struct record {{ uint8_t f_0; }};\n{caller}\n{word} read_value(struct record *value) {{\n    return value->f_0;\n}}\n"
         ));
         syntax::run_printed(
             &code,
@@ -230,6 +237,7 @@ fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
 
 #[test]
 fn pointer_arguments_to_recovered_integer_parameters_keep_their_values() {
+    let program = common::Program::default();
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let convention = Convention::of(isa, vlk::target::Format::Elf, false);
         let argument = convention.arguments().first().copied().unwrap_or(7);
@@ -260,13 +268,14 @@ fn pointer_arguments_to_recovered_integer_parameters_keep_their_values() {
         );
         ir.isa = isa;
         ir.convention = convention;
-        let caller = vlk::render::render(&ir, &[], &symbols, &[]);
+        let word = common::result_register(isa);
+        let caller = program.render(&ir, &[], &symbols, &[]);
         assert!(caller.contains("read_address_value(buffer)"), "{caller}");
-        let code = vlk::render::combine(&format!(
-            "{caller}\nuint64_t read_address_value(uint64_t value) {{\n    return value;\n}}\n"
+        let code = program.joined(&format!(
+            "{caller}\n{word} read_address_value(uint64_t value) {{\n    return value;\n}}\n"
         ));
         assert!(
-            caller.contains("uint64_t read_address_value();"),
+            caller.contains(&format!("{word} read_address_value();")),
             "{caller}"
         );
         let result = if matches!(isa, Isa::I386 | Isa::Arm32) {
@@ -431,8 +440,16 @@ fn printed_global_offsets_keep_the_data_address_separate() {
                 }),
             ],
         );
-        let code = vlk::render::render(&ir, &[], &Default::default(), &[(BASE, 512)]);
-        assert!(code.contains("/* address: 0x100002000 */"), "{code}");
+        let printed =
+            vlk::render::render_with_dependencies(&ir, &[], &Default::default(), &[(BASE, 512)]);
+        let code = printed.code;
+        assert!(
+            printed
+                .globals
+                .iter()
+                .any(|global| global.address == 0x1_0000_2000),
+            "{code}"
+        );
         if width != 1 {
             assert!(
                 !code.contains(&format!("0x{:x}]", BASE / u64::from(width))),
@@ -441,7 +458,8 @@ fn printed_global_offsets_keep_the_data_address_separate() {
         }
         let code = format!(
             "#include <string.h>\n_Alignas(16) static uint8_t data[256];\n{}",
-            bound_globals(&code).replace("0x100002000ULL", "(uintptr_t)(data + 128)")
+            bound_globals(&code, &printed.globals, 0)
+                .replace("0x100002000ULL", "(uintptr_t)(data + 128)")
         );
         syntax::run_printed(
             &code,

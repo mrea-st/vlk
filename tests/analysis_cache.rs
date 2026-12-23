@@ -99,7 +99,7 @@ fn go_functions_print_the_same_from_a_saved_analysis() {
             .decompile_many(&addresses, None)
             .unwrap()
             .into_iter()
-            .map(|result| result.unwrap_or_else(|error| error.to_string()))
+            .map(|result| result.map_or_else(|error| error.to_string(), |unit| unit.code()))
             .collect()
     };
     let expected = print(&mut uncached);

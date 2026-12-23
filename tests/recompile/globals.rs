@@ -224,21 +224,12 @@ fn printed_global_views_preserve_addresses_and_memory() {
         .into_iter()
         .map(|(name, params, stmts, ret_type)| {
             let ir = synthetic_ir(&name, params, ret_type, stmts);
-            Candidate {
-                marshalling: None,
-                label: name,
-                segment_bases: Vec::new(),
-                states: Vec::new(),
-                code: vlk::render::render(&ir, &[], &symbols, &[(REGION, REGION_SIZE)]),
-                params: ir.params.iter().map(|param| param.ty.to_string()).collect(),
-                inputs: (0..trials::TRIALS)
-                    .map(|trial| ir.params.iter().map(|_| trial).collect())
-                    .collect(),
-                void: false,
-                member: 0,
-                callees: BTreeMap::new(),
-                ir,
-            }
+            let rendered =
+                vlk::render::render_with_dependencies(&ir, &[], &symbols, &[(REGION, REGION_SIZE)]);
+            let inputs = (0..trials::TRIALS)
+                .map(|trial| ir.params.iter().map(|_| trial).collect())
+                .collect();
+            Candidate::new(ir, rendered, inputs)
         })
         .collect::<Vec<_>>();
     check_candidates("globals", candidates, Mode::Memory, &[]);
@@ -264,24 +255,25 @@ fn printed_address_literals_preserve_all_bits() {
             CType::U64,
             vec![Stmt::ret(Expr::load(Expr::number(address), 8))],
         );
-        let printed = vlk::render::render(&ir, &[], &Default::default(), &[(address, 1)]);
+        let printed =
+            vlk::render::render_with_dependencies(&ir, &[], &Default::default(), &[(address, 1)]);
+        let [global] = printed.globals.as_slice() else {
+            panic!("{printed:?}")
+        };
+        assert_eq!(global.address, address);
+        let name = &global.name;
         let declaration = printed
+            .code
             .lines()
-            .find(|line| line.starts_with("extern "))
-            .unwrap_or_else(|| panic!("{printed}"));
-        assert!(
-            declaration.contains(&format!("/* address: 0x{address:x} */")),
-            "{printed}"
+            .find(|line| declares(line, name))
+            .unwrap_or_else(|| panic!("{}", printed.code));
+        let check = bound_globals(
+            &format!(
+                "{declaration}\nif ((uint64_t)(uintptr_t)&{name} != 0x{address:x}ULL || &{name} != (uint64_t *)(uintptr_t)0x{address:x}) return 1;"
+            ),
+            &printed.globals,
+            0,
         );
-        let name = declaration
-            .strip_prefix("extern uint64_t ")
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap();
-        let check = bound_globals(&format!(
-            "{declaration}\nif ((uint64_t)(uintptr_t)&{name} != 0x{address:x}ULL || &{name} != (uint64_t *)(uintptr_t)0x{address:x}) return 1;"
-        ));
         writeln!(text, "{{\n{check}\n}}").unwrap();
     }
     text.push_str("return 0;\n}\n");

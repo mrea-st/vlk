@@ -44,14 +44,15 @@ impl Format {
     }
 }
 
-/// The significand and the sign with the exponent of `bits`; a NaN becomes quiet.
-pub(super) fn widen(bits: u64, precision: Precision) -> (u64, u64) {
+/// The significand and the sign with the exponent of `bits`; a NaN becomes quiet
+/// where `quiet` says so.
+pub(super) fn widen(bits: u64, precision: Precision, quiet: bool) -> (u64, u64) {
     let format = Format::of(precision);
     let sign = (bits >> format.sign_shift & 1) << 15;
     let exponent = bits >> format.fraction_bits & format.special;
     let fraction = (bits & mask(format.fraction_bits)) << (63 - format.fraction_bits);
     if exponent == format.special {
-        let quiet = if fraction == 0 { 0 } else { 1 << 62 };
+        let quiet = u64::from(quiet && fraction != 0) << 62;
         return (1 << 63 | quiet | fraction, sign | SPECIAL);
     }
     if exponent != 0 {

@@ -322,7 +322,10 @@ fn a_float_widened_and_rounded_to_another_precision_prints_as_its_conversion() {
         Expr::apply(
             Operation::RoundExtended(to),
             vec![
-                Expr::apply(Operation::ExtendSignificand(from), vec![value.clone()]),
+                Expr::apply(
+                    Operation::ExtendSignificand { from, quiet: true },
+                    vec![value.clone()],
+                ),
                 Expr::apply(Operation::ExtendTop(from), vec![value]),
             ],
         )
@@ -1004,6 +1007,30 @@ fn a_pointer_on_a_32_bit_target_compares_with_an_integer_at_its_width() {
     ir.ret_type = CType::U32;
     let code = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
     assert!(code.contains("(uint32_t)(uintptr_t)a0 != a1"), "{code}");
+}
+
+#[test]
+fn an_address_in_the_frame_of_a_32_bit_target_is_compared_by_its_name() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::RiscV32);
+    let slot = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(-20_i64 as u64));
+    let mut ir = function(
+        vec![
+            Stmt::store(slot(), Expr::reg(6, 32), 4),
+            Stmt::ret(Expr::select(
+                Cond::Cc,
+                32,
+                slot(),
+                Expr::reg(6, 32),
+                Expr::load(slot(), 4),
+                Expr::number(0),
+            )),
+        ],
+        &[pointer(), CType::U32],
+    );
+    ir.isa = Isa::RiscV32;
+    ir.ret_type = CType::U32;
+    let code = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
+    assert!(code.contains("&local_0 < a1"), "{code}");
 }
 
 /// C converts between pointers and integers as wide as them, and code for a 32-bit

@@ -297,8 +297,14 @@ impl<S: Space> Machine<S> {
                 }
             } else {
                 operands.extend(
-                    [ExtendSignificand(Double), ExtendTop(Double)]
-                        .map(|half| vlk_ir::ir::semantics::apply(half, &[*value])),
+                    [
+                        ExtendSignificand {
+                            from: Double,
+                            quiet: true,
+                        },
+                        ExtendTop(Double),
+                    ]
+                    .map(|half| vlk_ir::ir::semantics::apply(half, &[*value])),
                 );
             }
         }

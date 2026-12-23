@@ -4,7 +4,7 @@ use crate::lift::constants::{Known, Rules};
 use crate::testing::assign;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind, Table};
+use vlk_ir::ir::{BinOp, Call, Expr, Origin, Stmt, StmtKind, Table};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Arguments, Further, Program, Source, Summary};
 use vlk_types::types::{CType, CallKind, Convention, Registers};
@@ -20,10 +20,10 @@ fn program(isa: Isa) -> Program {
 
 fn mips() -> Rules {
     Rules {
-        at_entry: Known::from_iter([(T9, START)]),
+        at_entry: Known::from_iter([(T9, (START, Origin::Address))]),
         fixed: &[GP],
         frame: &[SP, FP],
-        saved: &[16],
+        saved: &[],
         folds: true,
         calls_through_registers: true,
     }
@@ -1049,4 +1049,66 @@ fn a_general_register_keeps_its_place_where_no_float_takes_it() {
             Expr::reg(floats[0], 64),
         ]
     );
+}
+
+#[test]
+fn variadic_stack_arguments_follow_the_call_kind() {
+    let mut image = Image::from_code(Isa::X86_64, 0x4000, b"%d%d%d%d%d%d\0".to_vec());
+    image.functions.insert(
+        0x1000,
+        vlk_loader::loader::Function {
+            addr: 0x1000,
+            size: None,
+            size_estimated: false,
+            name: Some("printf".to_owned()),
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        },
+    );
+    // The seventh argument is the first on the stack: at the call it
+    // lies just above the stack pointer; at a jump, past the return
+    // address the caller pushed.
+    for (kind, expected) in [(CallKind::Invoke, 0), (CallKind::Tail, 8)] {
+        let mut ir = vlk_ir::ir::FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                assign(7, Expr::number(0x4000)),
+                Stmt::from(
+                    Call::to(0x1000, Convention::SysV)
+                        .of_kind(kind)
+                        .with_results(Isa::X86_64),
+                ),
+                Stmt::ret(Expr::number(0)),
+            ],
+        );
+        // The pass names no argument a call that names none would not pass:
+        // the stack's are placed where the call is lifted.
+        crate::passes::format_arguments::count_variadic_arguments(&mut ir, &image);
+        assert!(
+            matches!(
+                &ir.blocks[0].stmts[1].kind,
+                StmtKind::Call(Call { args: None, .. })
+            ),
+            "{kind:?}"
+        );
+        let prototype =
+            vlk_prototypes::prototypes::for_image("printf", &image).expect("a format function");
+        let args = crate::lift::format_call_arguments(
+            &image,
+            kind,
+            Convention::SysV,
+            prototype,
+            "%d%d%d%d%d%d",
+        )
+        .expect("format arguments");
+        assert_eq!(args.len(), 7);
+        let stack = Expr::reg(4, 64);
+        let wanted = Expr::Load {
+            addr: Box::new(Expr::bin(BinOp::Add, stack, Expr::number(expected))),
+            width: 8,
+            signed: false,
+        };
+        assert_eq!(args.last(), Some(&wanted), "{kind:?}");
+    }
 }

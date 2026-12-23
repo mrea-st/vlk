@@ -129,7 +129,7 @@ pub struct CallSite {
 pub struct CallSites {
     /// The C of each caller, by its address.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub code: Option<BTreeMap<String, Option<String>>>,
+    pub code: Option<BTreeMap<String, Option<crate::render::Unit>>>,
     pub failures: Vec<Failure>,
     pub sites: Vec<CallSite>,
 }
@@ -403,8 +403,8 @@ impl Binary {
                 }
             }
             if let Some(code) = &mut code {
-                let text = match self.decompile(caller, deadline) {
-                    Ok(text) => Some(text),
+                let unit = match self.decompile_unit(caller, deadline) {
+                    Ok(unit) => Some(unit),
                     Err(Error::TimedOut) => return Err(Error::TimedOut),
                     Err(error) => {
                         failures.push(Failure {
@@ -414,7 +414,7 @@ impl Binary {
                         None
                     }
                 };
-                code.insert(crate::addr::format(caller), text);
+                code.insert(crate::addr::format(caller), unit);
             }
         }
         Ok(CallSites {

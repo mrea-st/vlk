@@ -632,7 +632,12 @@ fn narrow_loads_keep_their_existing_single_use_substitutions() {
             ir.value_types.insert(temp, CType::int(width / 8, false));
             let mut candidate = printed_candidate(ir.clone(), vec![vec![REGION]]);
             ir = common::optimized(ir);
-            candidate.code = vlk::render::render(&ir, &[], &Default::default(), &[]);
+            candidate.print(vlk::render::render_with_dependencies(
+                &ir,
+                &[],
+                &Default::default(),
+                &[],
+            ));
             assert!(
                 common::temporaries(&candidate.code) == 0,
                 "{}",

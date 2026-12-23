@@ -569,131 +569,108 @@ fn mixed_width_pointer_variables_use_bytes_without_changing_accesses() {
     check_candidates("mixed-pointer-widths", candidates, Mode::Memory, &[]);
 }
 
+/// An integer that is used as an address and spilled. The spill of a parameter is read as the
+/// parameter; one of two values is a variable that points to what is read through it.
 #[test]
 fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
     let mut candidates = Vec::new();
     for isa in [Isa::X86_64, Isa::AArch64] {
         let sp = vlk::arch::stack_pointer(isa);
-        for offset in [0, 8, 16] {
-            let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
-            let address = Expr::bin(
+        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
+        let at = |offset| {
+            Expr::bin(
                 BinOp::Add,
                 Expr::load(slot.clone(), 8),
                 Expr::number(offset),
-            );
+            )
+        };
+        let result = RegRef::new(VARIABLE_BASE, 64);
+        let read = |offset| vec![Stmt::ret(Expr::load(at(offset), 8))];
+        let uses = [
+            ("read_0", read(0)),
+            ("read_8", read(8)),
+            ("read_16", read(16)),
+            (
+                "store",
+                vec![
+                    Stmt::store(at(8), Expr::number(0x1122_3344_5566_7788), 8),
+                    Stmt::ret(Expr::load(at(8), 8)),
+                ],
+            ),
+            (
+                "atomic",
+                vec![
+                    Stmt::machine(
+                        MachineInstruction::Atomic {
+                            op: AtomicOp::Add,
+                            width: 8,
+                            ordering: Ordering::SeqCst,
+                        },
+                        vec![at(8), Expr::number(1)],
+                        vec![result],
+                    ),
+                    Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
+                ],
+            ),
+            (
+                "integer_read",
+                vec![
+                    Stmt::assign(result, Expr::load(slot.clone(), 8)),
+                    Stmt::ret(Expr::bin(
+                        BinOp::Add,
+                        Expr::load(at(8), 8),
+                        Expr::bin(BinOp::Shr, Expr::reg(VARIABLE_BASE, 64), Expr::number(1)),
+                    )),
+                ],
+            ),
+        ];
+        let spill = |value| Stmt::store(slot.clone(), value, 8);
+        let input = region_start(isa) + 32;
+        for (name, body) in uses {
             let mut ir = synthetic_ir(
-                &format!("address_spill_{isa:?}_{offset}"),
+                &format!("address_spill_{name}_{isa:?}"),
                 vec![Param::new(7, "address", CType::U64)],
                 CType::U64,
-                vec![
-                    Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
-                    Stmt::ret(Expr::load(address, 8)),
-                ],
+                [vec![spill(Expr::reg(7, 64))], body.clone()].concat(),
             );
             ir.isa = isa;
-            let input = region_start(isa) + 32;
             let candidate = printed_candidate(ir, vec![vec![input]]);
-            assert!(
-                candidate.code.contains("uint64_t *local_0"),
-                "{}",
-                candidate.code
+            let code = &candidate.code;
+            assert!(!code.contains("local_0"), "{code}");
+            assert!(code.contains("(uint64_t *)"), "{code}");
+            candidates.push(candidate);
+
+            let mut ir = synthetic_ir(
+                &format!("address_spill_of_two_{name}_{isa:?}"),
+                vec![
+                    Param::new(7, "address", CType::U64),
+                    Param::new(6, "next", CType::U64),
+                ],
+                CType::U64,
+                Vec::new(),
             );
-            let access = if offset == 0 {
-                "*local_0".to_owned()
-            } else {
-                format!("local_0[{}]", offset / 8)
-            };
-            assert!(candidate.code.contains(&access), "{}", candidate.code);
+            let next = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(16));
+            ir.blocks = [
+                vec![Stmt::brif(Cond::Ne, Expr::reg(6, 64), Expr::number(0), 2)],
+                vec![spill(Expr::reg(7, 64)), Stmt::branch(3)],
+                vec![spill(next)],
+                body,
+            ]
+            .into_iter()
+            .zip(0..)
+            .map(|(stmts, start)| Block { start, stmts })
+            .collect();
+            ir.isa = isa;
+            let candidate = printed_candidate(ir, vec![vec![input, 0], vec![input, 1]]);
+            let code = &candidate.code;
+            assert!(
+                code.lines()
+                    .any(|line| line.trim_start().starts_with("uint64_t *")),
+                "{code}"
+            );
+            assert!(!code.contains("(uint64_t *)"), "{code}");
             candidates.push(candidate);
         }
-
-        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
-        let address = Expr::bin(BinOp::Add, Expr::load(slot.clone(), 8), Expr::number(8));
-        let mut ir = synthetic_ir(
-            &format!("address_spill_store_{isa:?}"),
-            vec![Param::new(7, "address", CType::U64)],
-            CType::U64,
-            vec![
-                Stmt::store(slot, Expr::reg(7, 64), 8),
-                Stmt::store(address.clone(), Expr::number(0x1122_3344_5566_7788), 8),
-                Stmt::ret(Expr::load(address, 8)),
-            ],
-        );
-        ir.isa = isa;
-        let candidate = printed_candidate(ir, vec![vec![region_start(isa) + 32]]);
-        assert!(
-            candidate.code.contains("uint64_t *local_0"),
-            "{}",
-            candidate.code
-        );
-        assert!(
-            candidate.code.contains("local_0[1] = "),
-            "{}",
-            candidate.code
-        );
-        candidates.push(candidate);
-
-        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
-        let address = Expr::bin(BinOp::Add, Expr::load(slot.clone(), 8), Expr::number(8));
-        let mut ir = synthetic_ir(
-            &format!("address_spill_atomic_{isa:?}"),
-            vec![Param::new(7, "address", CType::U64)],
-            CType::U64,
-            vec![
-                Stmt::store(slot, Expr::reg(7, 64), 8),
-                Stmt::machine(
-                    MachineInstruction::Atomic {
-                        op: AtomicOp::Add,
-                        width: 8,
-                        ordering: Ordering::SeqCst,
-                    },
-                    vec![address, Expr::number(1)],
-                    vec![RegRef::new(VARIABLE_BASE, 64)],
-                ),
-                Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
-            ],
-        );
-        ir.isa = isa;
-        let candidate = printed_candidate(ir, vec![vec![region_start(isa) + 32]]);
-        assert!(
-            candidate.code.contains("uint64_t *local_0"),
-            "{}",
-            candidate.code
-        );
-        assert!(
-            candidate.code.contains("local_0 + 0x1"),
-            "{}",
-            candidate.code
-        );
-        candidates.push(candidate);
-
-        let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
-        let address = Expr::bin(BinOp::Add, Expr::load(slot.clone(), 8), Expr::number(8));
-        let mut ir = synthetic_ir(
-            &format!("address_spill_integer_read_{isa:?}"),
-            vec![Param::new(7, "address", CType::U64)],
-            CType::U64,
-            vec![
-                Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
-                Stmt::assign(RegRef::new(VARIABLE_BASE, 64), Expr::load(slot.clone(), 8)),
-                Stmt::ret(Expr::bin(
-                    BinOp::Add,
-                    Expr::load(address, 8),
-                    Expr::bin(BinOp::Shr, Expr::reg(VARIABLE_BASE, 64), Expr::number(1)),
-                )),
-            ],
-        );
-        ir.isa = isa;
-        let candidate = printed_candidate(ir, vec![vec![region_start(isa) + 32]]);
-        assert!(
-            candidate
-                .code
-                .lines()
-                .any(|line| line.contains("local_0;") && !line.contains('*')),
-            "{}",
-            candidate.code
-        );
-        candidates.push(candidate);
     }
     check_candidates("address-integer-spills", candidates, Mode::Memory, &[]);
 }
@@ -1406,16 +1383,14 @@ fn printed_integer_argument_parts_preserve_every_byte_and_sign() {
                     })
                     .collect();
                 let upper = vec![0; inputs.len()];
-                let batch = aggregate_candidates(ir, inputs, upper);
-                for candidate in &batch {
-                    assert!(
-                        !candidate.code.contains("__builtin_memcpy"),
-                        "{}",
-                        candidate.code
-                    );
-                    assert!(candidate.code.contains("stack2"), "{}", candidate.code);
-                }
-                assert_aggregate_oracle(&batch, |input, _| {
+                let candidate = aggregate_candidate(ir, inputs, upper);
+                assert!(
+                    !candidate.code.contains("__builtin_memcpy"),
+                    "{}",
+                    candidate.code
+                );
+                assert!(candidate.code.contains("stack2"), "{}", candidate.code);
+                assert_aggregate_oracle(&candidate, |input, _| {
                     let raw = (input[8] >> (8 * offset)) & byte_mask(width);
                     if signed {
                         match width {
@@ -1428,7 +1403,7 @@ fn printed_integer_argument_parts_preserve_every_byte_and_sign() {
                         raw
                     }
                 });
-                candidates.extend(batch);
+                candidates.push(candidate);
             }
         }
     }
@@ -1486,7 +1461,12 @@ fn simplified_selections_keep_the_comparison_width() {
                 .map(|x| vec![x])
                 .collect(),
         );
-        candidate.code = vlk::render::render(&simplified, &[], &Default::default(), &[]);
+        candidate.print(vlk::render::render_with_dependencies(
+            &simplified,
+            &[],
+            &Default::default(),
+            &[],
+        ));
         assert!(candidate.code.contains("int32_t"), "{}", candidate.code);
         candidates.push(candidate);
     }
@@ -1535,7 +1515,12 @@ fn simplified_branches_keep_zero_extended_bytes_positive() {
                 .map(|x| vec![x])
                 .collect(),
         );
-        candidate.code = vlk::render::render(&simplified, &[], &Default::default(), &[]);
+        candidate.print(vlk::render::render_with_dependencies(
+            &simplified,
+            &[],
+            &Default::default(),
+            &[],
+        ));
         candidates.push(candidate);
     }
     check_candidates("zero_extended_branches", candidates, Mode::Registers, &[]);
@@ -1667,7 +1652,8 @@ fn unsigned_entry_copies_use_parameters_only_when_unchanged() {
         .collect();
     let mut candidates = Vec::new();
     for written in [false, true] {
-        for name in ["tail", "uint64_t"] {
+        // A parameter named like a type is printed under another name.
+        for (name, printed) in [("tail", "tail"), ("uint64_t", "uint64_t_2")] {
             let mut ir = original.clone();
             ir.name = Some(format!("unsigned_entry_{written}_{name}"));
             let signature = ir.declared_signature.as_mut().unwrap();
@@ -1688,21 +1674,21 @@ fn unsigned_entry_copies_use_parameters_only_when_unchanged() {
                     ),
                 );
             }
-            let projected = aggregate_candidates(ir, inputs.clone(), vec![0; inputs.len()]);
-            for candidate in &projected {
-                assert_eq!(
-                    candidate.code.contains(&format!("uint64_t {name}_bits =")),
-                    written,
-                    "{}",
-                    candidate.code
-                );
-                assert!(
-                    !candidate.code.contains("uint64_t value_bits ="),
-                    "{}",
-                    candidate.code
-                );
-            }
-            candidates.extend(projected);
+            let candidate = aggregate_candidate(ir, inputs.clone(), vec![0; inputs.len()]);
+            assert_eq!(
+                candidate
+                    .code
+                    .contains(&format!("uint64_t {printed}_bits =")),
+                written,
+                "{}",
+                candidate.code
+            );
+            assert!(
+                !candidate.code.contains("uint64_t value_bits ="),
+                "{}",
+                candidate.code
+            );
+            candidates.push(candidate);
         }
     }
     check_candidates("unsigned-entry-copies", candidates, Mode::Registers, &[]);

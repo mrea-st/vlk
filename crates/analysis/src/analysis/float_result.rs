@@ -36,11 +36,16 @@ pub(super) fn float_result_of(
     let only_float = || {
         only_float_is_made_to_return(
             super::summary::whole(image, addr, blocks),
+            addr,
             float_return_slot(image)?,
             callee_float,
         )
     };
-    float_result_read(blocks, image, callee_float, read, only_float).filter(|precision| {
+    let ignored = || {
+        float_return_slot(image)
+            .is_some_and(|slot| super::results::float_ignored_by_callers(program, addr, slot))
+    };
+    float_result_read(blocks, image, callee_float, read, ignored, only_float).filter(|precision| {
         image
             .float_abi
             .in_registers(u64::from(precision.bits() / 8))
@@ -120,10 +125,12 @@ pub(super) fn float_readers(program: &Program) -> FxHashSet<u64> {
 }
 
 /// Whether some value `ir` leaves in the float return register `slot` serves nothing
-/// but its return, and none does that it leaves in the integer one: a counter or an
-/// address may be left there, and a pop that only frees the stack fills it.
+/// but its return, and none does that it leaves in the integer one: a counter, an
+/// address or the bits the float is made of may be left there, and a pop that only frees
+/// the stack fills it. What a call of the function at `addr` itself leaves tells nothing.
 fn only_float_is_made_to_return(
     mut ir: vlk_ir::ir::FunctionIr,
+    addr: u64,
     slot: u16,
     callee_float: &dyn Fn(u64) -> u8,
 ) -> Option<bool> {
@@ -181,10 +188,10 @@ fn only_float_is_made_to_return(
                     vlk_ir::ir::visit::for_each_read(stmt, |value| pending.push(value));
                     let implicit = ssa.implicit_reads.get(&(block, position));
                     pending.extend(implicit.into_iter().flatten().map(|(_, value)| *value));
-                    let float_call = matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. })
-                        if callee_float(*target) != 0);
+                    let undecided = matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. })
+                        if *target == addr || callee_float(*target) != 0);
                     let written = ssa.implicit_writes.get(&(block, position));
-                    if !float_call {
+                    if !undecided {
                         made.extend(
                             written
                                 .into_iter()
@@ -200,13 +207,19 @@ fn only_float_is_made_to_return(
             }
         }
     }
-    let mut used = FxHashSet::default();
-    while let Some(value) = pending.pop() {
-        if used.insert(value) {
-            pending.extend(sources.get(&value).into_iter().flatten());
+    let made_of = |mut pending: Vec<u16>| {
+        let mut found = FxHashSet::default();
+        while let Some(value) = pending.pop() {
+            if found.insert(value) {
+                pending.extend(sources.get(&value).into_iter().flatten());
+            }
         }
-    }
-    let [integer, float] = returned.map(|values| {
+        found
+    };
+    let used = made_of(pending);
+    let [of_integer, of_float] = returned.clone().map(made_of);
+    let [integers, floats] = returned;
+    let [integer, float] = [(integers, of_float), (floats, of_integer)].map(|(values, other)| {
         let mut pending = values;
         let mut seen = FxHashSet::default();
         while let Some(value) = pending.pop() {
@@ -215,7 +228,7 @@ fn only_float_is_made_to_return(
             }
             if joined.contains(&value) {
                 pending.extend(&sources[&value]);
-            } else if made.contains(&value) && !used.contains(&value) {
+            } else if made.contains(&value) && !used.contains(&value) && !other.contains(&value) {
                 return true;
             }
         }
@@ -402,13 +415,14 @@ fn written_at_returns(
 /// Every path to a return writes the float return register, and some path leaves
 /// the integer one as it came in or every path writes it first. On `AArch64` an
 /// untouched integer register is the first argument, which says nothing. Where a path
-/// returns the register as it was passed, the value another leaves there has to serve
-/// nothing else.
+/// returns the register as it was passed, or all callers leave alone what it holds, the
+/// value another leaves there has to serve nothing else.
 pub(super) fn float_result_read(
     blocks: &[Block],
     image: &Image,
     callee_float: &dyn Fn(u64) -> u8,
     read_by_callers: bool,
+    ignored_by_callers: impl FnOnce() -> bool,
     only_float: impl FnOnce() -> Option<bool>,
 ) -> Option<Precision> {
     let Some(slot) = float_return_slot(image) else {
@@ -436,12 +450,13 @@ pub(super) fn float_result_read(
             matches!(&stmt.kind, StmtKind::Call(_))
                 || matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == slot)
         });
-    (floats && (integer_unwritten_or_float_last || only_float() == Some(true)) || left_by_function)
-        .then_some(if single {
-            Precision::Single
-        } else {
-            Precision::Double
-        })
+    let returned = floats
+        && (integer_unwritten_or_float_last && !ignored_by_callers() || only_float() == Some(true));
+    (returned || left_by_function).then_some(if single {
+        Precision::Single
+    } else {
+        Precision::Double
+    })
 }
 
 /// x86 merges a single into the register's other bits, and `AArch64` clears them.
@@ -472,5 +487,27 @@ pub(super) fn written_precision(value: &Expr, slot: u16) -> Option<Precision> {
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `runtime.modf` clears bits of its argument in the integer return register and moves
+    /// them back, and returns a zero as it got it. `runtime.floor` returns what it does.
+    #[test]
+    fn the_bits_a_returned_float_is_made_of_are_no_integer_result() {
+        let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("tests/fixtures/go_probe_arm64_1_27");
+        let program = Program::new(lift::load(&path).unwrap());
+        for name in ["runtime.modf", "runtime.floor"] {
+            let mut functions = program.image().functions.values();
+            let function = functions
+                .find(|function| function.name.as_deref() == Some(name))
+                .expect(name);
+            let summary = super::super::summary::summary(&program, function.addr);
+            assert_eq!(summary.float_return, 8, "{name}");
+        }
     }
 }

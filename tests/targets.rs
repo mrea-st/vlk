@@ -1,6 +1,7 @@
 //! Functions of the test sources, built for every target, run as their source
-//! says. Each function's meaning is written here in Rust, from the C source, and
-//! the arguments are placed where the target's calling convention puts them:
+//! says: the source is compiled for this host and run on the same arguments,
+//! and for functions that access memory its meaning is written here in Rust.
+//! The arguments are placed where the target's calling convention puts them:
 //! the code as lifted, before any pass, must give the source's result and write
 //! the source's bytes in the target's byte order. The recompile comparisons
 //! run the printed C of most functions against the IR; for the functions they
@@ -41,14 +42,56 @@ impl Ty {
     }
 }
 
+/// How many bits the types of C take whose width the target decides.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Widths {
+    long: u32,
+    pointer: u32,
+}
+
+impl Widths {
+    fn bits(&self, ty: Ty) -> u32 {
+        match ty {
+            Ty::I8 | Ty::U8 | Ty::Bool => 8,
+            Ty::U16 => 16,
+            Ty::I32 | Ty::U32 => 32,
+            Ty::Long | Ty::ULong => self.long,
+            Ty::I64 | Ty::U64 => 64,
+            Ty::Pointer => self.pointer,
+        }
+    }
+
+    fn c_type(&self, ty: Ty) -> &'static str {
+        match (ty, self.bits(ty)) {
+            (Ty::I8, _) => "int8_t",
+            (Ty::U8, _) => "uint8_t",
+            (Ty::Bool, _) => "_Bool",
+            (Ty::U16, _) => "uint16_t",
+            (Ty::I32, _) | (Ty::Long, 32) => "int32_t",
+            (Ty::U32, _) | (Ty::ULong, 32) => "uint32_t",
+            (Ty::I64 | Ty::Long, _) => "int64_t",
+            (Ty::U64 | Ty::ULong | Ty::Pointer, _) => "uint64_t",
+        }
+    }
+
+    /// `args` as a call in C passes them.
+    fn c_arguments(&self, params: &[Ty], args: &[u64]) -> String {
+        params
+            .iter()
+            .zip(args)
+            .map(|(ty, value)| format!("({}){value:#x}ull", self.c_type(*ty)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 /// What the calling convention of a target says about passing integers.
 struct Abi {
     isa: Isa,
     big_endian: bool,
     /// The width of a general register.
     register_bits: u32,
-    long_bits: u32,
-    pointer_bits: u32,
+    widths: Widths,
     arguments: Vec<u16>,
     clobbered: &'static [u16],
     /// Where the first argument passed on the stack lies above the stack
@@ -66,7 +109,7 @@ impl Abi {
             // Wasm values are i32 or i64, each a value of its own.
             _ => 64,
         };
-        let pointer_bits = u32::from(vlk::arch::pointer_bytes(isa)) * 8;
+        let pointer = u32::from(vlk::arch::pointer_bytes(isa)) * 8;
         let (stack, slot) = match isa {
             // The return address, and on Windows the four registers' home.
             Isa::X86_64 if windows => (8 + 32, 8),
@@ -108,12 +151,10 @@ impl Abi {
             isa,
             big_endian: image.byte_order() == Some(object::Endianness::Big),
             register_bits,
-            long_bits: if windows || pointer_bits == 32 {
-                32
-            } else {
-                64
+            widths: Widths {
+                long: if windows || pointer == 32 { 32 } else { 64 },
+                pointer,
             },
-            pointer_bits,
             arguments,
             clobbered: trials::convention(image).clobbered,
             stack,
@@ -122,27 +163,7 @@ impl Abi {
     }
 
     fn bits(&self, ty: Ty) -> u32 {
-        match ty {
-            Ty::I8 | Ty::U8 | Ty::Bool => 8,
-            Ty::U16 => 16,
-            Ty::I32 | Ty::U32 => 32,
-            Ty::Long | Ty::ULong => self.long_bits,
-            Ty::I64 | Ty::U64 => 64,
-            Ty::Pointer => self.pointer_bits,
-        }
-    }
-
-    fn c_type(&self, ty: Ty) -> &'static str {
-        match (ty, self.bits(ty)) {
-            (Ty::I8, _) => "int8_t",
-            (Ty::U8, _) => "uint8_t",
-            (Ty::Bool, _) => "_Bool",
-            (Ty::U16, _) => "uint16_t",
-            (Ty::I32, _) | (Ty::Long, 32) => "int32_t",
-            (Ty::U32, _) | (Ty::ULong, 32) => "uint32_t",
-            (Ty::I64 | Ty::Long, _) => "int64_t",
-            (Ty::U64 | Ty::ULong | Ty::Pointer, _) => "uint64_t",
-        }
+        self.widths.bits(ty)
     }
 
     /// Whether a value of the type is passed and returned in one register.
@@ -247,19 +268,12 @@ fn extend(value: u64, bits: u32, signed: bool) -> u64 {
     (((value << shift) as i64) >> shift) as u64
 }
 
-fn signed(value: u64, bits: u32) -> i64 {
-    extend(value, bits, true) as i64
-}
-
-/// The source's result for the arguments, each given in its type's bits.
-type Oracle = fn(&[u64], &Abi) -> u64;
-
+/// A function of `cases/c/<source>.c`.
 struct Function {
     source: &'static str,
     name: &'static str,
     params: &'static [Ty],
     result: Ty,
-    oracle: Oracle,
 }
 
 const fn function(
@@ -267,218 +281,151 @@ const fn function(
     name: &'static str,
     params: &'static [Ty],
     result: Ty,
-    oracle: Oracle,
 ) -> Function {
     Function {
         source,
         name,
         params,
         result,
-        oracle,
     }
-}
-
-fn i32s(args: &[u64]) -> Vec<i32> {
-    args.iter().map(|value| *value as i32).collect()
-}
-
-fn sign(value: i64) -> u64 {
-    value.signum() as u64
 }
 
 use Ty::{Bool, I8, I32, I64, Long, U8, U16, U32, U64, ULong};
 
 const FUNCTIONS: &[Function] = &[
-    function("l0_arith", "add3", &[I32, I32, I32], I32, |a, _| {
-        let a = i32s(a);
-        a[0].wrapping_add(a[1]).wrapping_add(a[2]) as u64
-    }),
-    function("l0_arith", "scale", &[I32], I32, |a, _| {
-        (a[0] as i32).wrapping_mul(7).wrapping_add(3) as u64
-    }),
-    function("l0_arith", "pick", &[I32, I32], I32, |a, _| {
-        (a[0] as i32).max(a[1] as i32) as u64
-    }),
-    function("l0_arith", "negate", &[I32], I32, |a, _| {
-        (a[0] as i32).wrapping_neg() as u64
-    }),
-    function("l1_branch", "classify", &[I32], I32, |a, _| {
-        sign(i64::from(a[0] as i32))
-    }),
-    function("l1_branch", "clamp", &[I32, I32, I32], I32, |a, _| {
-        let a = i32s(a);
-        (if a[0] < a[1] {
-            a[1]
-        } else if a[0] > a[2] {
-            a[2]
-        } else {
-            a[0]
-        }) as u64
-    }),
-    function("l1_branch", "sign_of", &[I32], I32, |a, _| {
-        sign(i64::from(a[0] as i32))
-    }),
-    function("l6_abi", "tail_target", &[I32], I32, |a, _| {
-        (a[0] as i32).wrapping_mul(3).wrapping_add(1) as u64
-    }),
-    function("l6_abi", "six_args", &[I32; 6], I32, |a, _| {
-        i32s(a).into_iter().fold(0i32, i32::wrapping_add) as u64
-    }),
-    function("l6_abi", "wide_add", &[U64, U64], U64, |a, _| {
-        a[0].wrapping_add(a[1])
-    }),
-    function("calls", "twice", &[I32], I32, |a, _| {
-        (a[0] as i32).wrapping_mul(2) as u64
-    }),
-    // A square past an int is undefined, and a compiler may take the result
-    // for one that is not negative.
-    function("calls", "square", &[I8], I32, |a, _| {
-        i32::from(a[0] as i8).pow(2) as u64
-    }),
-    function("calls", "sum9", &[Long; 9], Long, |a, _| {
-        a.iter().fold(0u64, |sum, value| sum.wrapping_add(*value))
-    }),
-    function("integers", "narrow_add", &[I8, I8], I8, |a, _| {
-        (a[0] as i8).wrapping_add(a[1] as i8) as u64
-    }),
-    function("integers", "widen_mul", &[U8, U8], U16, |a, _| a[0] * a[1]),
-    function("integers", "mixed_sign", &[I32, U32], I64, |a, _| {
-        i64::from(a[0] as i32).wrapping_sub(a[1] as i64) as u64
-    }),
-    function("integers", "in_range", &[I32, I32, I32], Bool, |a, _| {
-        let a = i32s(a);
-        u64::from(a[0] >= a[1] && a[0] <= a[2])
-    }),
-    function("integers", "rotate_left", &[U32, U32], U32, |a, _| {
-        u64::from((a[0] as u32).rotate_left(a[1] as u32 & 31))
-    }),
-    function("integers", "popcount", &[U32], I32, |a, _| {
-        u64::from(a[0].count_ones())
-    }),
-    function("integers", "byte_swap", &[U32], U32, |a, _| {
-        u64::from((a[0] as u32).swap_bytes())
-    }),
-    function("integers", "min3", &[I32, I32, I32], I32, |a, _| {
-        let a = i32s(a);
-        a[0].min(a[1]).min(a[2]) as u64
-    }),
-    function("integers", "labs_value", &[Long], Long, |a, abi| {
-        signed(a[0], abi.long_bits).wrapping_abs() as u64
-    }),
-    function("integers", "mul_high", &[U64, U64], U64, |a, _| {
-        ((u128::from(a[0]) * u128::from(a[1])) >> 64) as u64
-    }),
-    function("divmod_a64", "udiv3", &[U32], U32, |a, _| a[0] / 3),
-    function("divmod_a64", "udiv10", &[U32], U32, |a, _| a[0] / 10),
-    function("divmod_a64", "udiv64", &[U32], U32, |a, _| a[0] / 64),
-    function("divmod_a64", "hdiv3", &[U64], U64, |a, _| a[0] / 3),
-    function("divmod_a64", "hdiv10", &[U64], U64, |a, _| a[0] / 10),
-    function("divmod_a64", "sdiv3", &[I32], I32, |a, _| {
-        ((a[0] as i32) / 3) as u64
-    }),
-    function("divmod_a64", "sdiv10", &[I32], I32, |a, _| {
-        ((a[0] as i32) / 10) as u64
-    }),
-    function("divmod_a64", "sdiv16", &[I32], I32, |a, _| {
-        ((a[0] as i32) / 16) as u64
-    }),
-    function("divmod_a64", "ldiv16", &[I64], I64, |a, _| {
-        ((a[0] as i64) / 16) as u64
-    }),
-    function("divmod_a64", "smod3", &[I32], I32, |a, _| {
-        ((a[0] as i32) % 3) as u64
-    }),
-    function("divmod_a64", "umod3", &[U32], U32, |a, _| a[0] % 3),
-    function("divmod_a64", "umod10", &[U32], U32, |a, _| a[0] % 10),
-    function("divmod_a64", "smod10", &[I32], I32, |a, _| {
-        ((a[0] as i32) % 10) as u64
-    }),
-    function("divmod_a64", "lmod10", &[I64], I64, |a, _| {
-        ((a[0] as i64) % 10) as u64
-    }),
-    function("divmod_a64", "umod10b", &[U64], U64, |a, _| a[0] % 10),
-    function("divmod_a64", "lmod16", &[I64], I64, |a, _| {
-        ((a[0] as i64) % 16) as u64
-    }),
-    function("divmod_a64", "smod4", &[I32], I32, |a, _| {
-        ((a[0] as i32) % 4) as u64
-    }),
-    function("divmod_a64", "negate", &[I32], I32, |a, _| {
-        (a[0] as i32).wrapping_neg() as u64
-    }),
-    function("divmod_a64", "is_neg", &[I32], I32, |a, _| {
-        u64::from((a[0] as i32) < 0)
-    }),
-    function("divmod_a64", "is_zero", &[I32], I32, |a, _| {
-        u64::from(a[0] == 0)
-    }),
-    function("divmod_a64", "is_pos", &[I32], I32, |a, _| {
-        u64::from((a[0] as i32) > 0)
-    }),
-    function("divmod_a64", "lnegate", &[Long], Long, |a, _| {
-        a[0].wrapping_neg()
-    }),
-    function("divmod_a64", "lmod3", &[I64], I64, |a, _| {
-        ((a[0] as i64) % 3) as u64
-    }),
-    function("divmod_a64", "ldiv3", &[I64], I64, |a, _| {
-        ((a[0] as i64) / 3) as u64
-    }),
-    function("divmod_a64", "ldiv10", &[I64], I64, |a, _| {
-        ((a[0] as i64) / 10) as u64
-    }),
-    function("divmod_x64", "l3", &[I64], I64, |a, _| {
-        ((a[0] as i64) / 3) as u64
-    }),
-    function("divmod_x64", "l10", &[I64], I64, |a, _| {
-        ((a[0] as i64) / 10) as u64
-    }),
-    function("divmod_x64", "h3", &[U64], U64, |a, _| a[0] / 3),
-    function("divmod_x64", "h10", &[U64], U64, |a, _| a[0] / 10),
-    function("divmod_x64", "u64", &[U32], U32, |a, _| a[0] / 3),
-    function("divmod_x64", "sdiv16x", &[I32], I32, |a, _| {
-        ((a[0] as i32) / 16) as u64
-    }),
-    function("divmod_x64", "ldiv16x", &[I64], I64, |a, _| {
-        ((a[0] as i64) / 16) as u64
-    }),
-    function("divmod_x64", "umod3x", &[U32], I32, |a, _| a[0] % 3),
-    function("divmod_x64", "smod3x", &[I32], I32, |a, _| {
-        ((a[0] as i32) % 3) as u64
-    }),
-    function("divmod_x64", "pmod8x", &[U32], U32, |a, _| a[0] % 8),
-    function("divmod_x64", "pmod8s", &[I32], I32, |a, _| {
-        ((a[0] as i32) % 8) as u64
-    }),
-    function("divmod_x64", "pmod16l", &[I64], I64, |a, _| {
-        ((a[0] as i64) % 16) as u64
-    }),
-    function("divmod_x64", "pdiv16l", &[I64], I64, |a, _| {
-        ((a[0] as i64) / 16) as u64
-    }),
-    function("divmod_x64", "lmod10x", &[I64], I64, |a, _| {
-        ((a[0] as i64) % 10) as u64
-    }),
-    function("divmod_x64", "umod10x", &[U64], U64, |a, _| a[0] % 10),
-    function("divmod_x64", "pdiv64", &[I32], I32, |a, _| {
-        ((a[0] as i32) / 64) as u64
-    }),
-    function("divmod_x64", "qdiv64", &[I64], I64, |a, _| {
-        ((a[0] as i64) / 64) as u64
-    }),
-    function("divmod_x64", "pdiv10", &[I32], I32, |a, _| {
-        ((a[0] as i32) / 10) as u64
-    }),
+    function("l0_arith", "add3", &[I32, I32, I32], I32),
+    function("l0_arith", "scale", &[I32], I32),
+    function("l0_arith", "pick", &[I32, I32], I32),
+    function("l0_arith", "negate", &[I32], I32),
+    function("l1_branch", "classify", &[I32], I32),
+    function("l1_branch", "clamp", &[I32, I32, I32], I32),
+    function("l1_branch", "sign_of", &[I32], I32),
+    function("l6_abi", "tail_target", &[I32], I32),
+    function("l6_abi", "six_args", &[I32; 6], I32),
+    function("l6_abi", "wide_add", &[U64, U64], U64),
+    function("calls", "twice", &[I32], I32),
+    function("calls", "square", &[I8], I32),
+    function("calls", "sum9", &[Long; 9], Long),
+    function("integers", "narrow_add", &[I8, I8], I8),
+    function("integers", "widen_mul", &[U8, U8], U16),
+    function("integers", "mixed_sign", &[I32, U32], I64),
+    function("integers", "in_range", &[I32, I32, I32], Bool),
+    function("integers", "rotate_left", &[U32, U32], U32),
+    function("integers", "popcount", &[U32], I32),
+    function("integers", "byte_swap", &[U32], U32),
+    function("integers", "min3", &[I32, I32, I32], I32),
+    function("integers", "labs_value", &[Long], Long),
+    function("integers", "mul_high", &[U64, U64], U64),
+    function("divmod_a64", "udiv3", &[U32], U32),
+    function("divmod_a64", "udiv10", &[U32], U32),
+    function("divmod_a64", "udiv64", &[U32], U32),
+    function("divmod_a64", "hdiv3", &[U64], U64),
+    function("divmod_a64", "hdiv10", &[U64], U64),
+    function("divmod_a64", "sdiv3", &[I32], I32),
+    function("divmod_a64", "sdiv10", &[I32], I32),
+    function("divmod_a64", "sdiv16", &[I32], I32),
+    function("divmod_a64", "ldiv16", &[I64], I64),
+    function("divmod_a64", "smod3", &[I32], I32),
+    function("divmod_a64", "umod3", &[U32], U32),
+    function("divmod_a64", "umod10", &[U32], U32),
+    function("divmod_a64", "smod10", &[I32], I32),
+    function("divmod_a64", "lmod10", &[I64], I64),
+    function("divmod_a64", "umod10b", &[U64], U64),
+    function("divmod_a64", "lmod16", &[I64], I64),
+    function("divmod_a64", "smod4", &[I32], I32),
+    function("divmod_a64", "negate", &[I32], I32),
+    function("divmod_a64", "is_neg", &[I32], I32),
+    function("divmod_a64", "is_zero", &[I32], I32),
+    function("divmod_a64", "is_pos", &[I32], I32),
+    function("divmod_a64", "lnegate", &[Long], Long),
+    function("divmod_a64", "lmod3", &[I64], I64),
+    function("divmod_a64", "ldiv3", &[I64], I64),
+    function("divmod_a64", "ldiv10", &[I64], I64),
+    function("divmod_x64", "l3", &[I64], I64),
+    function("divmod_x64", "l10", &[I64], I64),
+    function("divmod_x64", "h3", &[U64], U64),
+    function("divmod_x64", "h10", &[U64], U64),
+    function("divmod_x64", "u64", &[U32], U32),
+    function("divmod_x64", "sdiv16x", &[I32], I32),
+    function("divmod_x64", "ldiv16x", &[I64], I64),
+    function("divmod_x64", "umod3x", &[U32], I32),
+    function("divmod_x64", "smod3x", &[I32], I32),
+    function("divmod_x64", "pmod8x", &[U32], U32),
+    function("divmod_x64", "pmod8s", &[I32], I32),
+    function("divmod_x64", "pmod16l", &[I64], I64),
+    function("divmod_x64", "pdiv16l", &[I64], I64),
+    function("divmod_x64", "lmod10x", &[I64], I64),
+    function("divmod_x64", "umod10x", &[U64], U64),
+    function("divmod_x64", "pdiv64", &[I32], I32),
+    function("divmod_x64", "qdiv64", &[I64], I64),
+    function("divmod_x64", "pdiv10", &[I32], I32),
 ];
+
+/// What the functions of `source` give for each of their argument sets, compiled for this
+/// host with a `long` as wide as the target's.
+fn source_results(
+    scratch: &Path,
+    source: &str,
+    widths: Widths,
+) -> BTreeMap<&'static str, Vec<u64>> {
+    let path = common::root().join(format!("tests/cases/c/{source}.c"));
+    let mut text = std::fs::read_to_string(&path).expect("the source of the build");
+    if widths.long == 32 {
+        text = text
+            .replace("long long", "int64")
+            .replace("long", "int")
+            .replace("int64", "long long");
+    }
+    let mut calls = String::new();
+    let functions = || {
+        FUNCTIONS
+            .iter()
+            .filter(|function| function.source == source)
+    };
+    for function in functions() {
+        for args in argument_sets(function.params, widths) {
+            writeln!(
+                calls,
+                "    printf(\"{name} %llx\\n\", (unsigned long long)(uint{bits}_t){name}({args}));",
+                name = function.name,
+                bits = widths.bits(function.result),
+                args = widths.c_arguments(function.params, &args),
+            )
+            .expect("writing to a String");
+        }
+    }
+    let program = scratch.join(format!(
+        "{source}.long{}.pointer{}.c",
+        widths.long, widths.pointer
+    ));
+    std::fs::write(
+        &program,
+        format!("{HEADER}{text}\nint main(void) {{\n{calls}    return 0;\n}}\n"),
+    )
+    .expect("the program is written");
+    let printed = common::compiler::compile_and_run_with(&program, &[])
+        .unwrap_or_else(|error| panic!("{}: {error}", program.display()));
+    let mut results: BTreeMap<&str, Vec<u64>> = functions()
+        .map(|function| (function.name, Vec::new()))
+        .collect();
+    for line in printed.lines() {
+        let (name, value) = line.split_once(' ').expect("a name and a value");
+        results
+            .get_mut(name)
+            .expect("a function of the table")
+            .push(u64::from_str_radix(value, 16).expect("a number"));
+    }
+    results
+}
 
 /// The values each argument takes: every pair of the first two arguments'
 /// values, the further ones fixed, with bits in both halves of a wide one.
-fn argument_sets(params: &[Ty], abi: &Abi) -> Vec<Vec<u64>> {
+fn argument_sets(params: &[Ty], widths: Widths) -> Vec<Vec<u64>> {
     let choices: Vec<Vec<u64>> = params
         .iter()
         .enumerate()
         .map(|(position, ty)| {
-            let bits = abi.bits(*ty);
+            let bits = widths.bits(*ty);
             let top = 1u64 << (bits - 1);
             let values = match position {
                 0 => vec![
@@ -769,7 +716,19 @@ fn every_target_computes_what_the_source_says() {
     sources.sort_unstable();
     sources.dedup();
     let fixtures: Vec<_> = sources.iter().flat_map(|source| builds(source)).collect();
+    let interfaces: Vec<(&str, Widths)> = sources
+        .iter()
+        .flat_map(|source| {
+            [(32, 32), (32, 64), (64, 64)]
+                .map(|(long, pointer)| (*source, Widths { long, pointer }))
+        })
+        .collect();
+    let results = common::in_parallel(&interfaces, |(source, widths)| {
+        source_results(&scratch, source, *widths)
+    });
+    let expected: BTreeMap<_, _> = interfaces.into_iter().zip(results).collect();
     let checked = common::in_parallel(&fixtures, |fixture| {
+        let program = common::Program::default();
         let mut failures = Vec::new();
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture))
             .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()));
@@ -817,13 +776,15 @@ fn every_target_computes_what_the_source_says() {
             let printed = if compared {
                 String::new()
             } else {
-                binary
-                    .decompile(address, None)
+                program
+                    .decompile(&mut binary, address, None)
                     .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()))
             };
             let result_bits = abi.bits(function.result);
-            for args in argument_sets(function.params, &abi) {
-                let expected = mask((function.oracle)(&args, &abi), result_bits);
+            let sets = argument_sets(function.params, abi.widths);
+            let results = &expected[&(source, abi.widths)][function.name];
+            assert_eq!(sets.len(), results.len(), "{}", function.name);
+            for (args, &expected) in sets.into_iter().zip(results) {
                 for (stage, ir) in [("lifted", &lifted), ("analyzed", &analyzed)] {
                     match run(ir, &abi, function.params, &args, &BTreeMap::new(), &constants) {
                         Outcome::Return { value, .. }
@@ -838,13 +799,8 @@ fn every_target_computes_what_the_source_says() {
                 if compared {
                     continue;
                 }
-                let arguments: Vec<String> = function
-                    .params
-                    .iter()
-                    .zip(&args)
-                    .map(|(ty, value)| format!("({}){value:#x}ull", abi.c_type(*ty)))
-                    .collect();
-                let call = format!("{}({})", defined_name(&printed), arguments.join(", "));
+                let arguments = abi.widths.c_arguments(function.params, &args);
+                let call = format!("{}({arguments})", defined_name(&printed));
                 writeln!(
                     checks,
                     "    if ((uint{bits}_t){call} != {expected:#x}ull) {{ printf(\"%s\\n\", \"{call}\"); failed = 1; }}",
@@ -863,20 +819,20 @@ fn every_target_computes_what_the_source_says() {
             };
         }
         let name = fixture.to_string_lossy().replace('/', "-");
-        let program = scratch.join(format!("{name}.c"));
+        let path = scratch.join(format!("{name}.c"));
         std::fs::write(
-            &program,
+            &path,
             format!(
                 "{HEADER}{}\nint main(void) {{\n    int failed = 0;\n{checks}    return failed;\n}}\n",
-                vlk::render::combine(&code)
+                program.joined(&code)
             ),
         )
         .expect("the program is written");
-        if let Err(error) = common::compiler::compile_and_run(&program) {
+        if let Err(error) = common::compiler::compile_and_run(&path) {
             failures.push(format!(
                 "{}: the printed C fails: {error}\n{}",
                 fixture.display(),
-                program.display()
+                path.display()
             ));
         }
         Checked {
@@ -1307,7 +1263,7 @@ fn every_target_calls_as_the_source_does() {
             .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()));
         let abi = Abi::of(binary.image());
         let first = program.functions[0];
-        if program.takes_addresses && abi.pointer_bits == 32 {
+        if program.takes_addresses && abi.widths.pointer == 32 {
             return Checked {
                 target: (abi.isa, abi.big_endian),
                 failures: Vec::new(),

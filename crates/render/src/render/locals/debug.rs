@@ -65,9 +65,7 @@ pub(super) fn apply(
                             .iter()
                             .filter_map(|(slot, _, width, _)| {
                                 let Some(slot) = *slot else { return None };
-                                let Some(offset) = slot.checked_sub(var.slot) else {
-                                    return None;
-                                };
+                                let offset = slot.checked_sub(var.slot)?;
                                 (*width > 0
                                     && offset >= 0
                                     && (offset as u64) < var.size

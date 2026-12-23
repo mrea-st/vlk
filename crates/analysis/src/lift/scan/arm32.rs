@@ -1,8 +1,17 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_loader::loader::{Image, NameSource};
+use vlk_loader::loader::discover::{arm_instructions, mostly_arm};
+use vlk_loader::loader::{ArmMode, Image, NameSource};
+
+use crate::lift::arm32::{
+    self, Alu, Amount, Index, Instruction, InstructionKind as Op, Offset, Operand, Shift,
+};
+
+const SP: u8 = 13;
+const PC: u8 = 15;
 
 /// Function starts in stripped 32-bit ARM code: the targets of its direct
 /// calls, the first instruction after a return or trap that is neither
@@ -53,8 +62,8 @@ fn executable(image: &Image, target: u64) -> bool {
 /// Sweeps a section in the mode its words suggest, and says whether it read
 /// Thumb code.
 fn sweep(image: &Image, bytes: &[u8], base: u64) -> (Sweep, bool) {
-    let words = bytes.as_chunks::<4>().0;
-    let (always, big) = vlk_loader::loader::discover::arm_instructions(image, bytes);
+    let words = bytes.len() / 4;
+    let (always, big) = arm_instructions(image, bytes);
     let mut sweep = Sweep {
         relocated: image.relocated_branches(),
         symbols: image
@@ -65,12 +74,11 @@ fn sweep(image: &Image, bytes: &[u8], base: u64) -> (Sweep, bool) {
             .collect(),
         ..Sweep::default()
     };
-    if vlk_loader::loader::discover::mostly_arm(always, words.len()) {
-        arm_starts(&mut sweep, words, base, big);
+    if mostly_arm(always, words) {
+        sweep_code(&mut sweep, image, bytes, base, ArmMode::Arm, big);
         return (sweep, false);
     }
-    let data = image.byte_order().unwrap_or(object::Endianness::Little);
-    thumb_starts(&mut sweep, bytes, base, big, data);
+    sweep_code(&mut sweep, image, bytes, base, ArmMode::Thumb, big);
     let end = base + bytes.len() as u64;
     if let Some((table, size, handlers)) = vector_table(image, &|at| executable(image, at)) {
         if (base..end).contains(&table) {
@@ -124,14 +132,6 @@ fn vector_table(image: &Image, code: &dyn Fn(u64) -> bool) -> Option<(u64, u64, 
     handlers.sort_unstable();
     handlers.dedup();
     Some((section.vaddr, size, handlers))
-}
-
-fn word(bytes: [u8; 4], big: bool) -> u32 {
-    if big {
-        u32::from_be_bytes(bytes)
-    } else {
-        u32::from_le_bytes(bytes)
-    }
 }
 
 /// What a sweep over the instructions of a section learns.
@@ -595,436 +595,248 @@ fn within(regions: &[(u64, u64)], at: u64) -> bool {
     index > 0 && at < regions[index - 1].1
 }
 
-/// How many entries a table branch indexed by `register` has, when a `cmp`
-/// of it with the last index comes just before, with the branch to the
-/// default case.
-fn bound(compare: Option<(u64, u16, u64)>, register: u16, pc: u64) -> Option<u64> {
-    compare
-        .filter(|(at, compared, _)| pc - at <= 8 && *compared == register)
-        .map(|(_, _, last)| last + 1)
-}
-
-fn arm_starts(sweep: &mut Sweep, words: &[[u8; 4]], base: u64, big: bool) {
-    for (index, bytes) in words.iter().enumerate() {
-        let pc = base + index as u64 * 4;
-        let word = word(*bytes, big);
-        let offset = i64::from(((word << 8) as i32) >> 6);
-        let target = pc.wrapping_add_signed(8 + offset);
-        let literal = |immediate: u32| {
-            let pc = pc + 8;
-            if word & 1 << 23 != 0 {
-                pc + u64::from(immediate)
-            } else {
-                pc.wrapping_sub(u64::from(immediate))
-            }
-        };
-        let unconditional = word >> 28 == 0xe;
-        if unconditional && let Some(stack) = arm_stack(word) {
-            sweep.stack.push((pc, stack));
+/// How an instruction that always runs moves the stack pointer.
+fn stack_move(instruction: &Instruction) -> Option<Stack> {
+    if let Some(added) = instruction.adds_to(SP) {
+        return Some(Stack::By(-added));
+    }
+    match instruction.op {
+        Op::Move {
+            inverted: false,
+            d: SP,
+            operand:
+                Operand::Register {
+                    shift: Shift::Left,
+                    amount: Amount::Constant(0),
+                    ..
+                },
+            ..
         }
-        if word >> 25 == 0x7d {
-            // `blx imm` switches to Thumb.
-            sweep.call(pc, 4, target | u64::from(word >> 23 & 2) | 1);
-        } else if word >> 28 != 0xf && word >> 24 & 0xf == 0xb {
-            if target != pc + 4 || !sweep.inside_symbol(pc + 4) {
-                sweep.call(pc, 4, target);
-            }
-        } else if word >> 28 != 0xf && word >> 24 & 0xf == 0xa {
-            sweep.branch(pc, 4, target, !unconditional);
-        } else if word & 0x0f7f_0000 == 0x051f_0000 {
-            sweep.literal(literal(word & 0xfff), 4);
-        } else if word & 0x0f7f_00f0 == 0x014f_00d0 {
-            // `ldrd` reads two words.
-            sweep.literal(literal((word >> 4 & 0xf0) | (word & 0xf)), 8);
-        } else if word & 0x0f3f_0e00 == 0x0d1f_0a00 {
-            // `vldr` of a single or a double
-            sweep.literal(literal((word & 0xff) * 4), 4 << (word >> 8 & 1));
-        } else if word & 0xffff_fff0 == 0xe12f_ff10
-            || word & 0xffff_8000 == 0xe8bd_8000
-            || word & 0xffff_f000 == 0xe49d_f000
-            || word & 0xfff0_00f0 == 0xe7f0_00f0
-        {
-            // `bx`, `pop {..., pc}`, `ldr pc, [sp], #imm` or `udf`
-            sweep.end(pc, 4);
-        } else if matches!(word, 0 | 0xe320_f000 | 0xe1a0_0000) {
-            sweep.padding.insert(pc);
+        | Op::Alu {
+            op: Alu::Add,
+            d: Some(SP),
+            ..
         }
-        // Unconditional instructions outside the always condition are SIMD,
-        // barriers, hints and `blx`.
-        if word >> 28 < 0xe || word >> 28 == 0xf && !matches!(word >> 24, 0xf2..=0xf5 | 0xfa | 0xfb)
-        {
-            sweep.data.insert(pc);
-        }
+        | Op::Alu {
+            op: Alu::Subtract,
+            d: Some(SP),
+            operand: Operand::Immediate { .. },
+            ..
+        } => Some(Stack::Restores),
+        _ => (instruction.written() >> SP & 1 != 0).then_some(Stack::Unknown),
     }
 }
 
-/// The address that a load from `register` plus `offset` at `pc` reads, when
-/// an `adr` just before put the address of data in that register.
-fn through(address: Option<(u64, u16, u64)>, pc: u64, register: u16, offset: u64) -> Option<u64> {
-    address
-        .filter(|(at, written, _)| pc - at <= 8 && *written == register)
-        .map(|(_, _, data)| data + offset)
+/// Whether the instruction returns, jumps to a register or traps.
+fn returns(instruction: &Instruction) -> bool {
+    match instruction.op {
+        Op::BranchRegister { .. } | Op::Undefined(_) => true,
+        Op::TransferMultiple {
+            load: true,
+            n: SP,
+            list,
+            writeback: true,
+            ..
+        } => list >> PC != 0,
+        Op::Transfer {
+            load: true,
+            t: PC,
+            address,
+            ..
+        } => address.base == SP && address.index == Index::Post,
+        _ => false,
+    }
 }
 
-/// The base register, offset and size of a Thumb `ldr.w`, `ldrd` or `vldr`
-/// that adds an immediate to its base.
-fn load(first: u16, second: u16) -> Option<(u16, u64, u64)> {
-    let base = first & 0xf;
-    if first & 0xfff0 == 0xf8d0 {
-        Some((base, u64::from(second & 0xfff), 4))
-    } else if first & 0xffd0 == 0xe9d0 {
-        Some((base, u64::from(second & 0xff) * 4, 8))
-    } else if first & 0xffb0 == 0xed90 && second & 0x0e00 == 0x0a00 {
-        Some((base, u64::from(second & 0xff) * 4, 4 << (second >> 8 & 1)))
+fn pads(instruction: &Instruction) -> bool {
+    match instruction.op {
+        Op::Hint(0) => true,
+        Op::Move {
+            inverted: false,
+            d,
+            operand:
+                Operand::Register {
+                    register,
+                    shift: Shift::Left,
+                    amount: Amount::Constant(0),
+                },
+            flags: false,
+        } => d == register && instruction.condition.is_none(),
+        _ => false,
+    }
+}
+
+/// What the registers hold as far as the code before tells: the address an
+/// `adr` gave them, or the most that a comparison lets them be.
+#[derive(Default)]
+struct Known {
+    address: Option<(u8, u64)>,
+    last: Option<(u8, u32)>,
+}
+
+impl Known {
+    fn follow(&mut self, instruction: &Instruction, pc: u64) {
+        let written = instruction.written();
+        let kept = |register: u8| written >> register & 1 == 0;
+        self.address = self.address.filter(|(register, _)| kept(*register));
+        self.last = self.last.filter(|(register, _)| kept(*register));
+        match instruction.op {
+            Op::ProgramAddress { d, .. } => {
+                self.address = instruction.relative_address(pc).map(|to| (d, to));
+            }
+            Op::Alu {
+                op: Alu::Subtract,
+                d: None,
+                n,
+                operand: Operand::Immediate { value, .. },
+                ..
+            } => self.last = Some((n, value)),
+            _ => {}
+        }
+    }
+
+    fn address(&self, register: u8) -> Option<u64> {
+        let (held, address) = self.address?;
+        (held == register).then_some(address)
+    }
+
+    /// How many entries a table indexed by the register has.
+    fn entries(&self, register: u8) -> Option<u64> {
+        let (compared, last) = self.last?;
+        (compared == register).then_some(u64::from(last) + 1)
+    }
+}
+
+/// Sweeps code of one mode whose instructions are big-endian as `big` says,
+/// and whose data is in the image's order.
+fn sweep_code(sweep: &mut Sweep, image: &Image, bytes: &[u8], base: u64, mode: ArmMode, big: bool) {
+    let thumb = mode == ArmMode::Thumb;
+    let unit: usize = if thumb { 2 } else { 4 };
+    let code: Cow<'_, [u8]> = if big {
+        bytes
+            .chunks_exact(unit)
+            .flat_map(|unit| unit.iter().rev())
+            .copied()
+            .collect::<Vec<u8>>()
+            .into()
     } else {
-        None
-    }
-}
-
-/// How a 16-bit Thumb instruction moves the stack pointer.
-fn thumb16_stack(first: u16) -> Option<Stack> {
-    let registers = i64::from((first & 0x1ff).count_ones()) * 4;
-    Some(match first {
-        // `push` and `pop`
-        _ if first & 0xfe00 == 0xb400 => Stack::By(registers),
-        _ if first & 0xfe00 == 0xbc00 => Stack::By(-registers),
-        // `sub sp, #imm` and `add sp, #imm`
-        _ if first & 0xff80 == 0xb080 => Stack::By(i64::from(first & 0x7f) * 4),
-        _ if first & 0xff80 == 0xb000 => Stack::By(-i64::from(first & 0x7f) * 4),
-        // `mov sp, rM` and `add sp, rM`
-        _ if first & 0xff87 == 0x4685 || first & 0xff87 == 0x4485 => Stack::Restores,
-        _ => return None,
-    })
-}
-
-/// How a 32-bit Thumb instruction moves the stack pointer.
-fn thumb32_stack(first: u16, second: u16) -> Option<Stack> {
-    let destination = second >> 8 & 0xf;
-    let immediate = u32::from(first >> 10 & 1) << 11
-        | u32::from(second >> 12 & 7) << 8
-        | u32::from(second & 0xff);
-    Some(match first {
-        // `push.w` and `pop.w`
-        0xe92d => Stack::By(i64::from((second & 0x5fff).count_ones()) * 4),
-        0xe8bd => Stack::By(-i64::from((second & 0xdfff).count_ones()) * 4),
-        // A single load or store, and `ldrd` or `strd`, that writes its
-        // address back to sp, as `str rT, [sp, #-imm]!` does
-        _ if first & 0xff8f == 0xf80d && second & 0x0900 == 0x0900 => {
-            let offset = i64::from(second & 0xff);
-            Stack::By(if second & 0x0200 != 0 {
-                -offset
-            } else {
-                offset
-            })
-        }
-        _ if first & 0xfe6f == 0xe86d => {
-            let offset = i64::from(second & 0xff) * 4;
-            Stack::By(if first & 0x0080 != 0 { -offset } else { offset })
-        }
-        // `vpush` and `vpop`
-        _ if first & 0xffbf == 0xed2d && second & 0x0e00 == 0x0a00 => {
-            Stack::By(i64::from(second & 0xff) * 4)
-        }
-        _ if first & 0xffbf == 0xecbd && second & 0x0e00 == 0x0a00 => {
-            Stack::By(-i64::from(second & 0xff) * 4)
-        }
-        // `sub.w`, `add.w`, `subw` and `addw` of an immediate to sp
-        _ if first & 0xfbef == 0xf1ad && destination == 13 && second & 0x8000 == 0 => {
-            Stack::By(i64::from(thumb_expand(immediate)))
-        }
-        _ if first & 0xfbef == 0xf10d && destination == 13 && second & 0x8000 == 0 => {
-            Stack::By(-i64::from(thumb_expand(immediate)))
-        }
-        _ if first & 0xfbff == 0xf2ad && destination == 13 && second & 0x8000 == 0 => {
-            Stack::By(i64::from(immediate))
-        }
-        _ if first & 0xfbff == 0xf20d && destination == 13 && second & 0x8000 == 0 => {
-            Stack::By(-i64::from(immediate))
-        }
-        // Any other data processing that writes sp
-        _ if (first & 0xf800 == 0xf000 && second & 0x8000 == 0 || first & 0xfe00 == 0xea00)
-            && destination == 13 =>
-        {
-            Stack::Unknown
-        }
-        _ => return None,
-    })
-}
-
-/// The constant a Thumb modified immediate `i:imm3:imm8` encodes.
-fn thumb_expand(immediate: u32) -> u32 {
-    let byte = immediate & 0xff;
-    if immediate >> 10 == 0 {
-        match immediate >> 8 & 3 {
-            0 => byte,
-            1 => byte << 16 | byte,
-            2 => byte << 24 | byte << 8,
-            _ => byte * 0x0101_0101,
-        }
-    } else {
-        (0x80 | byte & 0x7f).rotate_right(immediate >> 7)
-    }
-}
-
-/// How an ARM instruction that always runs moves the stack pointer.
-fn arm_stack(word: u32) -> Option<Stack> {
-    let registers = i64::from((word & 0xffff).count_ones()) * 4;
-    let immediate = i64::from((word & 0xff).rotate_right((word >> 8 & 0xf) * 2));
-    Some(match word & 0x0fff_f000 {
-        // `push` and `pop` of several registers or of one
-        _ if word & 0x0fff_0000 == 0x092d_0000 => Stack::By(registers),
-        _ if word & 0x0fff_0000 == 0x08bd_0000 => Stack::By(-registers),
-        _ if word & 0x0fff_0000 == 0x052d_0000 => Stack::By(i64::from(word & 0xfff)),
-        _ if word & 0x0fff_0000 == 0x049d_0000 => Stack::By(-i64::from(word & 0xfff)),
-        // `ldrd` and `strd` that write their address back to sp
-        _ if word & 0x0e5f_00d0 == 0x004d_00d0
-            && (word & 0x0100_0000 == 0 || word & 0x0020_0000 != 0) =>
-        {
-            let offset = i64::from(word >> 4 & 0xf0 | word & 0xf);
-            Stack::By(if word & 0x0080_0000 != 0 {
-                -offset
-            } else {
-                offset
-            })
-        }
-        // `vpush` and `vpop`
-        _ if word & 0x0fbf_0e00 == 0x0d2d_0a00 => Stack::By(i64::from(word & 0xff) * 4),
-        _ if word & 0x0fbf_0e00 == 0x0cbd_0a00 => Stack::By(-i64::from(word & 0xff) * 4),
-        0x024d_d000 => Stack::By(immediate),
-        0x028d_d000 => Stack::By(-immediate),
-        // `mov sp, rM` and any other data processing that writes sp
-        0x01a0_d000 if word & 0xff0 == 0 => Stack::Restores,
-        _ if word & 0x0c00_0000 == 0
-            && word >> 12 & 0xf == 13
-            && word & 0x0190_0000 != 0x0110_0000 =>
-        {
-            Stack::Unknown
-        }
-        _ => return None,
-    })
-}
-
-/// Sweeps Thumb code whose instructions are big-endian as `big` says, and
-/// whose data is in `data_order`.
-fn thumb_starts(
-    sweep: &mut Sweep,
-    bytes: &[u8],
-    base: u64,
-    big: bool,
-    data_order: object::Endianness,
-) {
-    let halfwords: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|bytes| {
-            if big {
-                u16::from_be_bytes(*bytes)
-            } else {
-                u16::from_le_bytes(*bytes)
-            }
-        })
-        .collect();
-    let mut index = 0;
-    // The instructions an `it` makes conditional, which end nothing.
-    let mut conditional = 0u32;
+        bytes.into()
+    };
     let data = |at: u64, size: usize| {
         let offset = usize::try_from(at.checked_sub(base)?).ok()?;
-        let bytes = bytes.get(offset..offset + size)?;
-        Some(if data_order == object::Endianness::Big {
-            bytes
-                .iter()
-                .fold(0, |value, byte| value << 8 | u64::from(*byte))
-        } else {
-            bytes
-                .iter()
-                .rev()
-                .fold(0, |value, byte| value << 8 | u64::from(*byte))
-        })
+        Some(image.value(bytes.get(offset..offset + size)?))
     };
-    // The last `cmp` of a register with an immediate: where, which register
-    // and the immediate, which bounds the index of a table branch after it.
-    let mut compare = None;
-    // The last `adr`: where, which register and the address.
-    let mut address = None;
+    let mut offset = 0;
+    // The instructions an `it` makes conditional, which end nothing.
+    let mut conditional = 0u32;
+    let mut known = Known::default();
     // Where code may resume after an end and the padding and data after it.
     let mut resume = u64::MAX;
-    while index < halfwords.len() {
-        let pc = base + index as u64 * 2;
+    while offset + unit <= code.len() {
+        let pc = base + offset as u64;
         // Data that a load before it read, where code ends, is no code. A
         // call that it follows does not return.
         if sweep.ends.last() == Some(&pc) || sweep.returns.last() == Some(&pc) {
             resume = pc;
+            known = Known::default();
         }
         if resume == pc && sweep.literals.contains(&(pc & !3)) {
-            resume += 2;
-            index += 1;
+            resume += unit as u64;
+            offset += unit;
             continue;
         }
-        let aligned = (pc + 4) & !3;
-        let first = halfwords[index];
+        let rest = &code[offset..];
         let inside = conditional > 0;
         conditional = conditional.saturating_sub(1);
-        if first >> 11 < 0b11101 {
-            if !inside && let Some(stack) = thumb16_stack(first) {
-                sweep.stack.push((pc, stack));
-            }
-            if first & 0xff00 == 0xbf00 && first & 0xf != 0 {
-                conditional = 4 - (first & 0xf).trailing_zeros();
-            } else if first >> 11 == 0b00101 {
-                compare = Some((pc, first >> 8 & 7, u64::from(first & 0xff)));
-            } else if first >> 11 == 0b10100 {
-                address = Some((pc, first >> 8 & 7, aligned + u64::from(first & 0xff) * 4));
-            } else if first & 0xff87 == 0x4700
-                || first & 0xff00 == 0xbd00
-                || first & 0xff00 == 0xde00
-            {
-                // `bx`, `pop {..., pc}` or `udf`
-                if !inside {
-                    sweep.end(pc, 2);
-                }
-            } else if first >> 11 == 0b01001 {
-                let at = aligned + u64::from(first & 0xff) * 4;
-                sweep.literal(at, 4);
-                sweep.constants.extend(data(at, 4));
-            } else if first >> 11 == 0b01101
-                && let Some(at) = through(
-                    address,
-                    pc,
-                    first >> 3 & 7,
-                    u64::from(first >> 6 & 0x1f) * 4,
-                )
-            {
-                sweep.literal(at, 4);
-            } else if first >> 12 == 0xd && first >> 8 & 0xf < 0xe {
-                let offset = i64::from(((u32::from(first) << 24) as i32) >> 23);
-                sweep.branch(pc, 2, pc.wrapping_add_signed(4 + offset), true);
-            } else if first >> 11 == 0b11100 {
-                let offset = i64::from(((u32::from(first) << 21) as i32) >> 20);
-                sweep.branch(pc, 2, pc.wrapping_add_signed(4 + offset), inside);
-            } else if first & 0xf500 == 0xb100 {
-                // `cbz` and `cbnz`
-                let offset = (u64::from(first >> 9 & 1) << 6) | (u64::from(first >> 3 & 0x1f) << 1);
-                sweep.branch(pc, 2, pc + 4 + offset, true);
-            } else if matches!(first, 0 | 0xbf00 | 0x46c0) {
-                sweep.padding.insert(pc);
-                if resume == pc {
-                    resume += 2;
-                }
-            }
-            index += 1;
-            continue;
+        // A function begins with an instruction that always runs.
+        if !thumb && !matches!(rest[3], 0xe0..=0xef | 0xf2..=0xf5 | 0xfa | 0xfb) {
+            sweep.data.insert(pc);
         }
-        let Some(&second) = halfwords.get(index + 1) else {
-            break;
+        let Some(instruction) = arm32::instruction(rest, mode, inside) else {
+            known = Known::default();
+            offset += arm32::length(rest, mode);
+            continue;
         };
-        let up = first & 0x80 != 0;
-        let literal = |immediate: u32| {
-            if up {
-                aligned + u64::from(immediate)
-            } else {
-                aligned.wrapping_sub(u64::from(immediate))
-            }
-        };
-        if !inside && let Some(stack) = thumb32_stack(first, second) {
+        let size = u64::from(instruction.size);
+        offset += usize::from(instruction.size);
+        let always = !inside && instruction.condition.is_none();
+        if always && let Some(stack) = stack_move(&instruction) {
             sweep.stack.push((pc, stack));
         }
-        if first >> 11 == 0b11110 && second & 0x8000 != 0 {
-            let sign = u32::from(first >> 10 & 1);
-            let j1 = u32::from(second >> 13 & 1);
-            let j2 = u32::from(second >> 11 & 1);
-            let link = second & 0x4000 != 0;
-            let wide = second & 0x1000 != 0;
-            // bl, blx and b.w take S:I1:I2:imm10:imm11; only b<c>.w has the short form.
-            let offset = if link || wide {
-                let i1 = !(j1 ^ sign) & 1;
-                let i2 = !(j2 ^ sign) & 1;
-                let offset = sign << 24
-                    | i1 << 23
-                    | i2 << 22
-                    | u32::from(first & 0x3ff) << 12
-                    | u32::from(second & 0x7ff) << 1;
-                i64::from(((offset << 7) as i32) >> 7)
-            } else {
-                let offset = sign << 20
-                    | j2 << 19
-                    | j1 << 18
-                    | u32::from(first & 0x3f) << 12
-                    | u32::from(second & 0x7ff) << 1;
-                i64::from(((offset << 11) as i32) >> 11)
-            };
-            let target = pc.wrapping_add_signed(4 + offset);
-            match (link, wide) {
-                (true, true) if target != pc + 4 || !sweep.inside_symbol(pc + 4) => {
-                    sweep.call(pc, 4, target | 1);
-                }
-                (true, true) => {}
-                // `blx imm` switches to ARM, from the word-aligned pc.
-                (true, false) => sweep.call(pc, 4, aligned.wrapping_add_signed(offset) & !3),
-                (false, true) => sweep.branch(pc, 4, target, inside),
-                (false, false) if first >> 6 & 0xe != 0xe => {
-                    sweep.branch(pc, 4, target, true);
-                }
-                // `nop.w` shares the encoding space of b<c>.w.
-                (false, false) if first == 0xf3af && second == 0x8000 => {
-                    sweep.padding.insert(pc);
-                    sweep.padding.insert(pc + 2);
-                    if resume == pc {
-                        resume += 4;
-                    }
-                }
-                (false, false) => {}
+        if rest[..unit].iter().all(|byte| *byte == 0) || pads(&instruction) {
+            sweep.padding.extend((pc..pc + size).step_by(unit));
+            if resume == pc {
+                resume += size;
             }
-        } else if first == 0xe8df && second & 0xffe0 == 0xf000 {
-            // `tbb` or `tbh` indexes the table of offsets after it.
-            let size = if second & 0x10 != 0 { 2 } else { 1 };
-            let table = pc + 4;
-            let entries = bound(compare, second & 0xf, pc);
-            let end = sweep.table(pc, table, size, entries, |at| {
-                data(at, size as usize).map(|entry| table + entry * 2)
-            });
-            sweep.tables.push(pc + 4);
-            index = (end - base).div_ceil(2) as usize;
-            continue;
-        } else if first & 0xfff8 == 0xf850 && second & 0xfff0 == 0xf020 {
-            // `ldr.w pc, [rN, rM, lsl #2]` indexes a table of addresses that
-            // an `adr` just before put in rN.
-            if let Some((_, _, table)) =
-                address.filter(|(at, register, _)| pc - at <= 8 && *register == first & 7)
+        }
+        if let Some((from, distance, size)) = instruction.loads() {
+            let from = if from == PC {
+                let word = instruction.literal_word(pc);
+                sweep
+                    .constants
+                    .extend(word.and_then(|address| data(address, 4)));
+                instruction.relative_address(pc)
+            } else {
+                known
+                    .address(from)
+                    .map(|address| address.wrapping_add_signed(distance))
+            };
+            if let Some(from) = from {
+                sweep.literal(from, size);
+            }
+        }
+        match instruction.op {
+            Op::IfThen { mask, .. } => conditional = 4 - mask.trailing_zeros(),
+            Op::Branch { .. } | Op::BranchZero { .. } => {
+                let zero = matches!(instruction.op, Op::BranchZero { .. });
+                if let Some(target) = instruction.target(pc) {
+                    sweep.branch(pc, size, target, zero || !always);
+                }
+            }
+            Op::Call { exchange, .. } => {
+                if let Some(target) = instruction.target(pc)
+                    && (exchange || target != pc + size || !sweep.inside_symbol(target))
+                {
+                    sweep.call(pc, size, target | u64::from(thumb != exchange));
+                }
+            }
+            Op::BranchTable {
+                n: PC,
+                m,
+                halfwords,
+            } => {
+                let table = pc + size;
+                let width = if halfwords { 2 } else { 1 };
+                let end = sweep.table(pc, table, width, known.entries(m), |at| {
+                    data(at, width as usize).map(|entry| table + entry * 2)
+                });
+                sweep.tables.push(table);
+                offset = ((end - base) as usize).next_multiple_of(unit);
+            }
+            // A table of addresses that an `adr` put in the base.
+            Op::Transfer {
+                load: true,
+                t: PC,
+                address,
+                ..
+            } if let Offset::Register {
+                register,
+                shift: Shift::Left,
+                amount: 2,
+            } = address.offset
+                && let Some(table) = known.address(address.base) =>
             {
-                let entries = bound(compare, second & 0xf, pc);
-                sweep.table(pc, table, 4, entries, |at| {
+                sweep.table(pc, table, 4, known.entries(register), |at| {
                     data(at, 4)
-                        .filter(|target| target & 1 != 0)
+                        .filter(|target| !thumb || target & 1 != 0)
                         .map(|target| target & !1)
                 });
-                sweep.tables.push(pc + 4);
+                sweep.tables.push(pc + size);
             }
-        } else if first & 0xfe1f == 0xf81f {
-            let at = literal(u32::from(second & 0xfff));
-            sweep.literal(at, 4);
-            if first & 0xff7f == 0xf85f {
-                sweep.constants.extend(data(at, 4));
-            }
-        } else if first & 0xff7f == 0xe95f {
-            sweep.literal(literal(u32::from(second & 0xff) * 4), 8);
-        } else if first & 0xff3f == 0xed1f && second & 0x0e00 == 0x0a00 {
-            sweep.literal(
-                literal(u32::from(second & 0xff) * 4),
-                4 << (second >> 8 & 1),
-            );
-        } else if let Some((at, size)) = load(first, second)
-            .and_then(|(base, offset, size)| Some((through(address, pc, base, offset)?, size)))
-        {
-            sweep.literal(at, size);
-        } else if !inside
-            && (first == 0xe8bd && second & 0x8000 != 0
-                || first == 0xf85d && second & 0xff00 == 0xfb00)
-        {
-            // `pop.w {..., pc}` or `ldr pc, [sp], #imm`
-            sweep.end(pc, 4);
+            _ if always && returns(&instruction) => sweep.end(pc, size),
+            _ => {}
         }
-        index += 2;
+        known.follow(&instruction, pc);
     }
 }
 
@@ -1032,27 +844,27 @@ fn thumb_starts(
 mod tests {
     use super::*;
 
-    fn thumb(halfwords: &[u16]) -> Sweep {
-        let bytes: Vec<u8> = halfwords
-            .iter()
-            .flat_map(|half| half.to_le_bytes())
-            .collect();
+    fn swept(code: &[u8], mode: ArmMode) -> Sweep {
+        let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.to_vec());
         let mut sweep = Sweep::default();
-        thumb_starts(
-            &mut sweep,
-            &bytes,
-            0x1000,
-            false,
-            object::Endianness::Little,
-        );
+        sweep_code(&mut sweep, &image, code, 0x1000, mode, false);
         sweep
     }
 
+    fn halves(halfwords: &[u16]) -> Vec<u8> {
+        halfwords
+            .iter()
+            .flat_map(|half| half.to_le_bytes())
+            .collect()
+    }
+
+    fn thumb(halfwords: &[u16]) -> Sweep {
+        swept(&halves(halfwords), ArmMode::Thumb)
+    }
+
     fn arm(words: &[u32]) -> Sweep {
-        let words: Vec<[u8; 4]> = words.iter().map(|word| word.to_le_bytes()).collect();
-        let mut sweep = Sweep::default();
-        arm_starts(&mut sweep, &words, 0x1000, false);
-        sweep
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        swept(&code, ArmMode::Arm)
     }
 
     #[test]
@@ -1243,42 +1055,45 @@ mod tests {
 
     #[test]
     fn instructions_move_the_stack_by_their_encoded_amounts() {
-        assert_eq!(thumb16_stack(0xb510), Some(Stack::By(8)));
-        assert_eq!(thumb16_stack(0xbd10), Some(Stack::By(-8)));
-        assert_eq!(thumb16_stack(0xb083), Some(Stack::By(12)));
-        assert_eq!(thumb16_stack(0x46bd), Some(Stack::Restores));
-        assert_eq!(thumb32_stack(0xe92d, 0x4ff0), Some(Stack::By(36)));
-        assert_eq!(thumb32_stack(0xe8bd, 0x8ff0), Some(Stack::By(-36)));
-        assert_eq!(thumb32_stack(0xf84d, 0xed08), Some(Stack::By(8)));
-        assert_eq!(thumb32_stack(0xf85d, 0x4b04), Some(Stack::By(-4)));
+        let moved = |code: &[u8], mode| {
+            stack_move(&arm32::instruction(code, mode, false).expect("an instruction"))
+        };
+        let thumb = |code: &[u16]| moved(&halves(code), ArmMode::Thumb);
+        let arm = |word: u32| moved(&word.to_le_bytes(), ArmMode::Arm);
+        assert_eq!(thumb(&[0xb510]), Some(Stack::By(8)));
+        assert_eq!(thumb(&[0xbd10]), Some(Stack::By(-8)));
+        assert_eq!(thumb(&[0xb083]), Some(Stack::By(12)));
+        assert_eq!(thumb(&[0x46bd]), Some(Stack::Restores));
+        assert_eq!(thumb(&[0xe92d, 0x4ff0]), Some(Stack::By(36)));
+        assert_eq!(thumb(&[0xe8bd, 0x8ff0]), Some(Stack::By(-36)));
+        assert_eq!(thumb(&[0xf84d, 0xed08]), Some(Stack::By(8)));
+        assert_eq!(thumb(&[0xf85d, 0x4b04]), Some(Stack::By(-4)));
         // strb.w r3, [sp, #-1]!, ldrh.w r3, [sp], #2, and ldr.w r3, [sp, #4]
         // without writeback
-        assert_eq!(thumb32_stack(0xf80d, 0x3d01), Some(Stack::By(1)));
-        assert_eq!(thumb32_stack(0xf83d, 0x3b02), Some(Stack::By(-2)));
-        assert_eq!(thumb32_stack(0xf85d, 0x3c04), None);
+        assert_eq!(thumb(&[0xf80d, 0x3d01]), Some(Stack::By(1)));
+        assert_eq!(thumb(&[0xf83d, 0x3b02]), Some(Stack::By(-2)));
+        assert_eq!(thumb(&[0xf85d, 0x3c04]), None);
         // strd r4, r5, [sp, #-16]!, ldrd r4, r5, [sp], #16, and ldrd r4,
         // r5, [sp, #8] without writeback
-        assert_eq!(thumb32_stack(0xe96d, 0x4504), Some(Stack::By(16)));
-        assert_eq!(thumb32_stack(0xe8fd, 0x4504), Some(Stack::By(-16)));
-        assert_eq!(thumb32_stack(0xe9dd, 0x4502), None);
-        assert_eq!(thumb32_stack(0xed2d, 0x8b04), Some(Stack::By(16)));
+        assert_eq!(thumb(&[0xe96d, 0x4504]), Some(Stack::By(16)));
+        assert_eq!(thumb(&[0xe8fd, 0x4504]), Some(Stack::By(-16)));
+        assert_eq!(thumb(&[0xe9dd, 0x4502]), None);
+        assert_eq!(thumb(&[0xed2d, 0x8b04]), Some(Stack::By(16)));
         // sub.w sp, sp, #512 and subw sp, sp, #0x404
-        assert_eq!(thumb32_stack(0xf5ad, 0x7d00), Some(Stack::By(512)));
-        assert_eq!(thumb32_stack(0xf2ad, 0x4d04), Some(Stack::By(0x404)));
-        assert_eq!(thumb32_stack(0xebad, 0x0d03), Some(Stack::Unknown));
-        assert_eq!(thumb_expand(0x1ff), 0x00ff_00ff);
-        assert_eq!(thumb_expand(0x2ff), 0xff00_ff00);
-        assert_eq!(arm_stack(0xe92d_4010), Some(Stack::By(8)));
-        assert_eq!(arm_stack(0xe8bd_8010), Some(Stack::By(-8)));
-        assert_eq!(arm_stack(0xe24d_d008), Some(Stack::By(8)));
-        assert_eq!(arm_stack(0xe28d_dc01), Some(Stack::By(-256)));
-        assert_eq!(arm_stack(0xe1a0_d00b), Some(Stack::Restores));
+        assert_eq!(thumb(&[0xf5ad, 0x7d00]), Some(Stack::By(512)));
+        assert_eq!(thumb(&[0xf2ad, 0x4d04]), Some(Stack::By(0x404)));
+        assert_eq!(thumb(&[0xebad, 0x0d03]), Some(Stack::Unknown));
+        assert_eq!(arm(0xe92d_4010), Some(Stack::By(8)));
+        assert_eq!(arm(0xe8bd_8010), Some(Stack::By(-8)));
+        assert_eq!(arm(0xe24d_d008), Some(Stack::By(8)));
+        assert_eq!(arm(0xe28d_dc01), Some(Stack::By(-256)));
+        assert_eq!(arm(0xe1a0_d00b), Some(Stack::Restores));
         // strd r4, r5, [sp, #-8]!, ldrd r4, r5, [sp], #8, and ldrd r4, r5,
         // [sp, #8] without writeback
-        assert_eq!(arm_stack(0xe16d_40f8), Some(Stack::By(8)));
-        assert_eq!(arm_stack(0xe0cd_40d8), Some(Stack::By(-8)));
-        assert_eq!(arm_stack(0xe1cd_40d8), None);
-        assert_eq!(arm_stack(0xe35d_0000), None);
+        assert_eq!(arm(0xe16d_40f8), Some(Stack::By(8)));
+        assert_eq!(arm(0xe0cd_40d8), Some(Stack::By(-8)));
+        assert_eq!(arm(0xe1cd_40d8), None);
+        assert_eq!(arm(0xe35d_0000), None);
     }
 
     #[test]

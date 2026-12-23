@@ -10,9 +10,7 @@ pub(crate) fn casts(code: &str) -> usize {
                 return None;
             }
             let rest = &code[start + 1..];
-            let Some(end) = rest.find(')') else {
-                return None;
-            };
+            let end = rest.find(')')?;
             let ty = match rest[..end].split_once(" (*") {
                 // The result type of a pointer to a function, past its
                 // declarator and parameters.

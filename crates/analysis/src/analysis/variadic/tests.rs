@@ -1,6 +1,6 @@
 use vlk_base::target::Format;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
 
 fn drop_register_saves(ir: &mut FunctionIr) {
@@ -781,6 +781,20 @@ fn a_list_of_stack_arguments_starts_after_the_last_one_read() {
     assert_eq!(from(12, 8), 2);
     // The address of a named argument, with one read after it.
     assert_eq!(from(8, 12), 0);
+    // As the lifter gives a 32-bit address.
+    let masked = |expr| Expr::bin(BinOp::And, expr, Expr::number(0xffff_ffff));
+    let taken = RegRef::new(0, 32);
+    let ir = FunctionIr::single_block(
+        Isa::I386,
+        vec![
+            Stmt::assign(taken, masked(slot(8))),
+            Stmt::store(masked(slot(-8i64 as u64)), Expr::reg(taken.index, 32), 4),
+            Stmt::ret(word(4)),
+        ],
+    );
+    let further =
+        super::further_arguments(ir.isa, None, ir.convention, &ir.blocks, &ir.landing_pads);
+    assert_eq!(further.from, 1);
 }
 
 /// A function that keeps its integer arguments from the one at `named` on and, where it
@@ -977,7 +991,7 @@ fn an_apple_list_starts_where_the_caller_keeps_the_stack_arguments() {
 #[test]
 fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
     use vlk_ir::ir::{Block, RegRef};
-    use vlk_types::types::{CallKind, Convention};
+    use vlk_types::types::Convention;
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
     let link = vlk_arch::arch::link_register(Isa::AArch64).expect("a link register");
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
@@ -992,11 +1006,9 @@ fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
     };
     let call = |at: u64| Stmt {
         at: Some(at),
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(vec![Expr::reg(sp, 64)]),
-            ..Call::new(CallKind::Invoke, Convention::Aapcs64)
-        }),
+        kind: StmtKind::Call(
+            Call::to(0x1000, Convention::Aapcs64).with_args(vec![Expr::reg(sp, 64)]),
+        ),
     };
     let blocks = [
         Block {

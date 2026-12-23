@@ -148,8 +148,9 @@ pub fn operation_name(op: Operation) -> String {
         ),
         Operation::HalfToFloat(to) => format!("half_to_{}", precision_name(to)),
         Operation::FloatToHalf(from) => format!("{}_to_half", precision_name(from)),
-        Operation::ExtendSignificand(from) => {
-            format!("{}_to_extended_significand", precision_name(from))
+        Operation::ExtendSignificand { from, quiet } => {
+            let kept = if quiet { "" } else { "_unquieted" };
+            format!("{}_to_extended_significand{kept}", precision_name(from))
         }
         Operation::ExtendTop(from) => format!("{}_to_extended_top", precision_name(from)),
         Operation::RoundExtended(to) => format!("extended_to_{}", precision_name(to)),
@@ -207,6 +208,11 @@ pub fn operation_name(op: Operation) -> String {
             parts,
             position,
         } => format!("compress{bits}_from{parts}_part{position}"),
+        Operation::Expand {
+            bits,
+            parts,
+            position,
+        } => format!("expand{bits}_from{parts}_part{position}"),
         Operation::LaneMask(bits) => format!("lane_mask{bits}"),
         Operation::Results => "results".to_owned(),
         Operation::LongDouble => "long_double".to_owned(),

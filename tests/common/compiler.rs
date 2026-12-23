@@ -167,7 +167,8 @@ pub fn compile_and_run(source: &Path) -> Result<(), String> {
     compile_and_run_with(source, &[]).map(drop)
 }
 
-fn compile_and_run_with(source: &Path, flags: &[&str]) -> Result<String, String> {
+/// `compile_and_run` with further compiler flags. Gives what the program prints.
+pub fn compile_and_run_with(source: &Path, flags: &[&str]) -> Result<String, String> {
     let mut printed = None;
     for level in ["-O0", "-O2"] {
         let executable = source.with_extension(level.trim_start_matches('-'));
@@ -230,4 +231,35 @@ pub fn compiles(name: &str, code: &str) {
         &source,
         code,
     );
+}
+
+/// The arguments `expressions` of the printed function `name`, each cast to the type its
+/// parameter has.
+pub fn arguments(code: &str, name: &str, expressions: &[&str]) -> String {
+    let marker = format!("{name}(");
+    let signature = code
+        .lines()
+        .find(|line| line.contains(&marker) && line.ends_with(" {"))
+        .unwrap_or_else(|| panic!("missing function {name}: {code}"));
+    let (_, parameters) = signature.split_once('(').expect("function parameters open");
+    let (parameters, _) = parameters
+        .split_once(')')
+        .expect("function parameters close");
+    let types: Vec<_> = parameters
+        .split(',')
+        .map(|parameter| {
+            let parameter = parameter.trim();
+            let end = parameter
+                .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .expect("parameter has a type and name");
+            &parameter[..=end]
+        })
+        .collect();
+    assert_eq!(types.len(), expressions.len(), "{signature}");
+    types
+        .iter()
+        .zip(expressions)
+        .map(|(ty, value)| format!("({ty})(uintptr_t)({value})"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }

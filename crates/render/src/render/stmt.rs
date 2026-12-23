@@ -14,7 +14,7 @@ use int::Printed;
 /// A call's argument as the complete value of its physical operand.
 pub(super) fn argument(value: &Expr, ctx: &Ctx<'_>) -> Printed {
     if let Expr::Reg { index, .. } = value
-        && let Some(original) = ctx.go_word_types.get(index)
+        && let Some(original) = &ctx.known(*index).go_word
     {
         return conformed(
             value,
@@ -56,7 +56,7 @@ pub(super) fn conformed(
         index,
         width: width @ (8 | 16 | 32),
     } = value
-        && ctx.pointer_types.contains_key(index)
+        && ctx.known(*index).pointer.is_some()
     {
         printed = expr::print_value_at(&Expr::reg(*index, 64), ctx, 64, false);
         if u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8 > u32::from(*width) {
@@ -75,7 +75,7 @@ pub(super) fn conformed(
     }) {
         return Printed::opaque(format!("({address})"), 13).pointing(target);
     }
-    if matches!(value, Expr::Const(..)) && !printed.is_pointer() {
+    if matches!(value, Expr::Const(1.., _)) && !printed.is_pointer() {
         printed = expr::print_address(value, ctx);
     }
     match (&printed.kind, &printed.form) {
@@ -99,7 +99,7 @@ pub(super) fn conformed(
 pub(super) fn value_precision(value: &Expr, ctx: &Ctx<'_>) -> Option<vlk_types::types::Precision> {
     match value {
         Expr::Apply { op, .. } => op.result_precision(),
-        Expr::Reg { index, .. } => ctx.floats.get(index).copied(),
+        Expr::Reg { index, .. } => ctx.known(*index).float,
         Expr::Load { addr, width, .. } => ctx
             .variable_at(addr)
             .and_then(|variable| variable.precision())
@@ -200,12 +200,8 @@ fn joined_members<'e>(
 }
 
 fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
-    let Some(abi) = ctx.abi else {
-        return None;
-    };
-    let Some(result) = abi.result.as_ref() else {
-        return None;
-    };
+    let abi = ctx.abi?;
+    let result = abi.result.as_ref()?;
     if result.indirect {
         return Some(format!("return {};", result.name));
     }
@@ -226,25 +222,19 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
             let CType::Named(ty) = &result.ty else {
                 return None;
             };
-            let Some(structure) = ty.strip_prefix("struct ") else {
-                return None;
-            };
+            let structure = ty.strip_prefix("struct ")?;
             if !ctx.arrays.contains_key(structure) {
                 return None;
             }
             let Ok(offset) = i64::try_from(piece.object_offset) else {
                 return None;
             };
-            let Some(member) = ctx.members.get(&(structure.to_owned(), offset)) else {
-                return None;
-            };
-            let place = naming::Place {
-                text: format!("{}.{}", result.name, member.name),
-                ty: member.ty.clone(),
-            };
-            let Some(precision) = place.precision() else {
-                return None;
-            };
+            let member = ctx.members.get(&(structure.to_owned(), offset))?;
+            let place = naming::Place::named(
+                format!("{}.{}", result.name, member.name),
+                member.ty.clone(),
+            );
+            let precision = place.precision()?;
             (member.width == piece.bytes
                 && u64::from(precision.bits()) == piece.bytes.saturating_mul(8))
             .then_some((place.text, precision))
@@ -342,20 +332,17 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         } => return stores::assignment(addr, value, *width, ctx),
         _ => return None,
     };
-    if ctx.declared_bindings.contains(&dest.index)
+    if ctx.known(dest.index).bound
         || ctx.extended_values.contains_key(&dest.index)
         || matches!(value, Expr::Reg { index, .. }
-            if ctx.parameter_variables.get(&dest.index) == Some(index))
+            if ctx.known(dest.index).parameter == Some(*index))
     {
         return None;
     }
     let plain = |target, text| Some(Assignment::plain(target, Printed::opaque(text, 0)));
     // A destination whose readers only use the low 32 bits takes its
     // 32-bit register name.
-    let target = if ctx.registers_read_narrow.contains(&dest.index)
-        && dest.index != 0
-        && !ctx.wide_parameters.contains(&dest.index)
-    {
+    let target = if ctx.known(dest.index).low {
         ctx.register(dest.index, 32)
     } else {
         ctx.register(dest.index, dest.width)
@@ -376,10 +363,10 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         };
         return plain(target, value);
     }
-    if let Some(precision) = ctx.floats.get(&dest.index) {
+    if let Some(precision) = ctx.known(dest.index).float {
         return Some(Assignment::plain(
             target,
-            expr::float_assignment(value, *precision, ctx),
+            expr::float_assignment(value, precision, ctx),
         ));
     }
     // The stack pointer moving reads as arithmetic, not a local's address.
@@ -390,7 +377,7 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         );
     }
     // C keeps of the value what the destination is declared to hold.
-    let declared = ctx.declared.get(&dest.index);
+    let declared = ctx.known(dest.index).declared;
     if let Some((_, bits)) = vlk_analysis::analysis::counters::step(stmt)
         && declared.is_some_and(|declared| declared.signed && declared.bits == bits)
         && stmt
@@ -399,7 +386,7 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
     {
         return Some(Assignment::increment(target));
     }
-    let pointer = ctx.pointer_types.get(&dest.index);
+    let pointer = ctx.known(dest.index).pointer.as_ref();
     // Pointer arithmetic of a 32-bit target wraps at 32 bits itself.
     let value = match value {
         Expr::Bin {
@@ -416,7 +403,7 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         }
         value => value,
     };
-    let printed = expr::print_declared_value(value, ctx, declared.copied());
+    let printed = expr::print_declared_value(value, ctx, declared);
     let bits = declared.map_or(64, |declared| declared.bits);
     Some(Assignment::of(
         target,

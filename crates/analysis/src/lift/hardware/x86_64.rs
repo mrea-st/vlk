@@ -456,6 +456,14 @@ fn counts_by_cl(instruction: &Instruction) -> bool {
     ) && instruction.op_register(instruction.op_count() - 1) == Register::CL
 }
 
+/// Whether `instruction` rotates through the carry by a constant of more than one, which
+/// leaves the overflow undefined also where the count wraps around to one.
+fn rotates_carry_more_than_once(instruction: &Instruction) -> bool {
+    matches!(instruction.mnemonic(), Mnemonic::Rcl | Mnemonic::Rcr)
+        && instruction.op1_kind() == OpKind::Immediate8
+        && instruction.immediate8() & 31 > 1
+}
+
 struct Prepared {
     seed: u64,
     body: Vec<u8>,
@@ -504,6 +512,9 @@ fn prepare_case(seed: u64, info: &mut InstructionInfoFactory) -> Option<Prepared
                 | instruction.rflags_set());
         }
         undefined |= instruction.rflags_undefined();
+        if rotates_carry_more_than_once(instruction) {
+            undefined |= RflagsBits::OF;
+        }
         before += instruction.len();
     }
     Some(Prepared {
@@ -529,7 +540,11 @@ fn lifted_instructions_match_the_processor() {
             continue;
         };
         let Some(ir) = lifted(Isa::X86_64, [case.body.as_slice(), &[0xc3]].concat()) else {
-            findings.unknown += 1;
+            Findings::note(
+                &mut findings.unknown,
+                format!("{:?}", case.instructions),
+                String::new,
+            );
             continue;
         };
         if let Some(name) = unsupported(&ir) {
@@ -623,11 +638,15 @@ fn lifted_instructions_match_the_processor() {
                 0xc3,
             ];
             let Some(ir) = lifted(Isa::X86_64, [case.body.as_slice(), &tail].concat()) else {
-                findings.unknown += 1;
+                Findings::note(&mut findings.unknown, kind.clone(), describe);
                 continue;
             };
             if branches_on_unknown_flags(&ir) {
-                findings.unknown += 1;
+                Findings::note(
+                    &mut findings.unknown,
+                    format!("{kind}, condition {code}"),
+                    || format!("{}\n{}", describe(), ir.render()),
+                );
                 continue;
             }
             if let Some(differ) = condition_differs(&ir, &case.registers, expected) {
@@ -814,7 +833,7 @@ fn lifted_memory_operands_match_the_processor() {
         // known ones.
         let code = [compare(seed), instruction].concat();
         let Some(ir) = lifted(Isa::X86_64, [code.as_slice(), &[0xc3]].concat()) else {
-            findings.unknown += 1;
+            Findings::note(&mut findings.unknown, decoded.to_string(), String::new);
             continue;
         };
         if let Some(name) = unsupported(&ir) {
@@ -1392,4 +1411,133 @@ fn explicit_breakpoint_interrupt_matches_the_processor() {
             eval::Outcome::Trap { .. }
         ));
     }
+}
+
+/// The x87 arithmetic with an operand in memory chooses between two NaNs before it
+/// makes one quiet, where a load makes its own quiet first.
+#[test]
+fn x87_arithmetic_chooses_the_nan_the_processor_does() {
+    let Some(runner) = runner() else {
+        vlk_base::skip_test("the x86-64 hardware check: no compiler");
+        return;
+    };
+    // The top bits of a double's fraction, which a single has too.
+    let doubles = [
+        1.5f64.to_bits(),
+        0,
+        f64::INFINITY.to_bits(),
+        0x7ff8_0000_0000_0000,
+        0xfff8_0000_0000_0000,
+        0x7ffc_0000_0000_0000,
+        0x7ff4_0000_0000_0000,
+        0xfff4_0000_0000_0000,
+        0x7ff2_0000_0000_0000,
+    ];
+    let as_single = |bits: u64| {
+        let exponent = match bits >> 52 & 0x7ff {
+            0 => 0,
+            0x7ff => 0xff,
+            exponent => exponent - 1023 + 127,
+        };
+        bits >> 63 << 31 | exponent << 23 | bits >> 29 & 0x7f_ffff
+    };
+    let extended = [
+        (0xc000_0000_0000_0000, 0x3fff),
+        (0xc000_0000_0000_0000, 0x7fff),
+        (0xc000_0000_0000_0000, 0xffff),
+        (0xd000_0000_0000_0001, 0x7fff),
+        (0xa000_0000_0000_0000, 0x7fff),
+        (0xb000_0000_0000_0000, 0xffff),
+        (1, 0x3fff),
+    ];
+    let mut cases = Vec::new();
+    let mut prepared = Vec::new();
+    // fadd, fmul, fsub, fsubr, fdiv and fdivr by the register field of their operand,
+    // after `fld` of the same operand where `load` says so.
+    for field in [0u8, 1, 4, 5, 6, 7] {
+        for (double, load) in [(false, false), (true, false), (false, true), (true, true)] {
+            // fld tbyte [rbx]
+            let mut code = vec![0xdb, 0x2b];
+            let operation = if load {
+                // fld [rbx + 16]; the operation on st(1), which it pops into
+                code.extend([if double { 0xdd } else { 0xd9 }, 0x43, 0x10]);
+                vec![0xde, 0xc0 | field << 3]
+            } else {
+                vec![if double { 0xdc } else { 0xd8 }, 0x43 | field << 3, 0x10]
+            };
+            code.extend(&operation);
+            // fstp tbyte [rbx + 32]
+            code.extend([0xdb, 0x7b, 0x20]);
+            let decoded = decode(&operation).expect("an instruction");
+            let ir = lifted(Isa::X86_64, [code.as_slice(), &[0xc3]].concat()).expect("lifted");
+            assert!(unsupported(&ir).is_none(), "{}", ir.render());
+            for (significand, top) in extended {
+                for bits in doubles {
+                    let operand = if double { bits } else { as_single(bits) };
+                    let mut memory = vec![0; BUFFER_SIZE];
+                    for (at, word) in [(0, significand), (8, top), (16, operand)] {
+                        memory[at..at + 8].copy_from_slice(&u64::to_le_bytes(word));
+                    }
+                    let mut registers = [0; 16];
+                    registers[3] = BUFFER;
+                    cases.push(Case {
+                        code: code.clone(),
+                        registers,
+                        flags: 0x2,
+                        vectors: [0; 32],
+                        memory: Some(memory),
+                    });
+                    prepared.push((code.clone(), decoded, ir.clone()));
+                }
+            }
+        }
+    }
+    let mut findings = Findings::default();
+    compare_with_memory(runner, &prepared, &cases, &mut findings);
+    findings.assert_agreement(0);
+    assert_eq!(findings.tried, cases.len());
+}
+
+/// The stores of the bytes a mask selects, and the conversions into multimedia registers,
+/// after which the x87 stack starts at register 0 and holds them as its significands.
+#[test]
+fn masked_bytes_and_multimedia_conversions_match_the_processor() {
+    let Some(runner) = runner() else {
+        vlk_base::skip_test("the x86-64 hardware check: no compiler");
+        return;
+    };
+    // pcmpeqd xmm2, xmm2; cvtdq2ps xmm2, xmm2; cvtps2pi mm1, xmm2: all ones
+    let ones = [0x66, 0x0f, 0x76, 0xd2, 0x0f, 0x5b, 0xd2, 0x0f, 0x2d, 0xca];
+    let maskmovq = [0x0f, 0xf7, 0xc1]; // mm0, mm1
+    let mut codes = vec![
+        vec![0x66, 0x0f, 0xf7, 0xca], // maskmovdqu xmm1, xmm2
+        vec![0xc5, 0xf9, 0xf7, 0xca], // vmaskmovdqu xmm1, xmm2
+        [&ones[..], &[0x66, 0x0f, 0x2d, 0xc1], &maskmovq].concat(), // cvtpd2pi mm0, xmm1
+        [&ones[..], &[0x66, 0x0f, 0x2c, 0x03], &maskmovq].concat(), // cvttpd2pi mm0, [rbx]
+        [&ones[..], &[0x0f, 0x2d, 0xc1], &maskmovq].concat(), // cvtps2pi mm0, xmm1
+        [&ones[..], &[0x0f, 0x2c, 0x03], &maskmovq].concat(), // cvttps2pi mm0, [rbx]
+        // cvtdq2ps xmm1, xmm1; cvtdq2ps xmm2, xmm2; cvtps2pi mm0, xmm1;
+        // cvttps2pi mm1, xmm2; maskmovq mm0, mm1
+        vec![
+            0x0f, 0x5b, 0xc9, 0x0f, 0x5b, 0xd2, 0x0f, 0x2d, 0xc1, 0x0f, 0x2c, 0xca, 0x0f, 0xf7,
+            0xc1,
+        ],
+        // fldz; emms; cvtps2pi mm0, xmm1; the same in mm1; maskmovq mm0, mm1; emms;
+        // fld1; fstp tbyte [rbx]
+        [
+            &[0xd9, 0xee, 0x0f, 0x77, 0x0f, 0x2d, 0xc1, 0x0f, 0x2d, 0xc9][..],
+            &maskmovq,
+            &[0x0f, 0x77, 0xd9, 0xe8, 0xdb, 0x3b],
+        ]
+        .concat(),
+    ];
+    // Only the processor itself is sure to keep them in the x87 registers.
+    if cfg!(target_arch = "x86_64") {
+        // fstp tbyte [rbx]
+        let store = [0xdb, 0x3b];
+        codes.push([&[0x66, 0x0f, 0x2d, 0xc1], &store[..]].concat()); // cvtpd2pi mm0, xmm1
+        // cvttps2pi mm2, [rbx]; fstp st(0) twice
+        codes.push([&[0x0f, 0x2c, 0x13, 0xdd, 0xd8, 0xdd, 0xd8], &store[..]].concat());
+    }
+    agree_on_cases(runner, &codes);
 }

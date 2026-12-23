@@ -116,7 +116,7 @@ fn load_input(
         relocate::arm_be32_to_be8(&file, &mut relocated);
     }
     let relocate::Applied {
-        addresses: relocated_addresses,
+        addresses: mut relocated_addresses,
         distances: relocated_distances,
         mut unresolved,
     } = relocate::apply(
@@ -128,8 +128,14 @@ fn load_input(
         &mut relocated,
     );
     // A MIPS object: its table follows the file's bytes.
-    let mips_table =
-        relocate::apply_mips(&file, &bases, &externals, &mut unresolved, &mut relocated);
+    let mips_table = relocate::apply_mips(
+        &file,
+        &bases,
+        &externals,
+        &mut relocated_addresses,
+        &mut unresolved,
+        &mut relocated,
+    );
     let mips_table_offset = relocated.len() as u64;
     if let Some(table) = &mips_table {
         relocated.to_mut().extend_from_slice(&table.bytes);
@@ -138,7 +144,9 @@ fn load_input(
     if !got.bytes.is_empty() {
         relocated.to_mut().extend_from_slice(&got.bytes);
     }
-    relocate::apply_dynamic(&file, &mut relocated);
+    let unknown_places = relocate::apply_dynamic(&file, &mut relocated);
+    // Packing hides the relocations of the code it packs.
+    let complete = packing.is_none() && moves(&file);
     let mut unread = Unread::default();
     let macho::fixups::Applied {
         bindings,
@@ -244,6 +252,19 @@ fn load_input(
     estimate_sizes(&sections, &mut functions);
 
     let codeview = codeview::read(path, &file, &bases);
+    let in_code = |address: u64| {
+        sections.iter().any(|section| {
+            section.executable && section.vaddr <= address && address - section.vaddr < section.size
+        })
+    };
+    // A public symbol in code that is no function is a label.
+    for symbol in codeview.symbols() {
+        if !symbol.function && !in_code(symbol.address) {
+            data_symbols
+                .entry(symbol.address)
+                .or_insert_with(|| symbol.name.clone());
+        }
+    }
     let stripped = !functions
         .values()
         .any(|function| function.name.is_some() && function.sources.contains(&NameSource::Symtab));
@@ -284,6 +305,10 @@ fn load_input(
             && (arm_be32
                 || matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
                     if e_flags.contains(object::elf::EF_ARM_BE8))),
+        powerpc_elfv2: file.architecture() == object::Architecture::PowerPc64
+            && (file.is_little_endian()
+                || matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
+                    if e_flags.ppc64_abi() == 2)),
         float_abi: float_abi::of(&file),
         mips: mips(&file),
         x87_precision: None,
@@ -320,6 +345,7 @@ fn load_input(
         relocation_symbols,
         relocated: Relocated {
             addresses: relocated_addresses,
+            complete,
             fields: relocated_fields,
             distances: relocated_distances,
         },
@@ -330,9 +356,21 @@ fn load_input(
         qualified_imports: plt::qualified_imports(&file),
         import_names: std::sync::OnceLock::new(),
         local_table: plt::mips_local_entries(&file),
+        unknown_places,
         ..Image::code_image(Isa::Unsupported, 0, bytes::Bytes::Owned(Vec::new()))
     };
 
+    for field in loader_relocations(&file) {
+        if image
+            .section_at(field)
+            .is_some_and(|section| section.executable)
+            && let Some(bytes) =
+                image.read_vaddr(field, u64::from(vlk_arch::arch::pointer_bytes(image.isa)))
+        {
+            let address = image.value(bytes);
+            image.relocated.addresses.insert(field, address);
+        }
+    }
     image.imports.extend(got.imports);
     image.imports.extend(outside.pointers);
     if let Some(table) = mips_table {
@@ -1160,8 +1198,44 @@ fn literal_regions(
     (literal_sections, literal_relocations)
 }
 
+/// Whether the image may lie at any address.
+fn moves(file: &ObjFile) -> bool {
+    match (file.kind(), file.flags()) {
+        (object::ObjectKind::Relocatable, _) => true,
+        (_, object::FileFlags::Coff { characteristics }) => {
+            !characteristics.contains(object::pe::IMAGE_FILE_RELOCS_STRIPPED)
+                && !loader_relocations(file).is_empty()
+        }
+        (object::ObjectKind::Executable, object::FileFlags::MachO { flags }) => {
+            flags.contains(object::macho::MH_PIE)
+        }
+        // The relocations of a 32-bit x86 library are not read.
+        (object::ObjectKind::Dynamic, object::FileFlags::MachO { .. }) => file.is_64(),
+        (kind, _) => kind == object::ObjectKind::Dynamic,
+    }
+}
+
+/// The words of a linked image the loader makes addresses.
+fn loader_relocations(file: &ObjFile) -> Vec<u64> {
+    let based = match file {
+        object::File::Pe32(pe) => base_relocations(pe),
+        object::File::Pe64(pe) => base_relocations(pe),
+        _ => {
+            return file
+                .dynamic_relocations()
+                .into_iter()
+                .flatten()
+                .map(|(place, _)| place)
+                .collect();
+        }
+    };
+    based.unwrap_or_default()
+}
+
 /// The addresses whose words the loader changes when it moves a PE image.
-fn base_relocations(pe: &object::read::pe::PeFile32<'_>) -> object::Result<Vec<u64>> {
+fn base_relocations<Pe: object::read::pe::ImageNtHeaders>(
+    pe: &object::read::pe::PeFile<'_, Pe>,
+) -> object::Result<Vec<u64>> {
     let mut addresses = Vec::new();
     let blocks = pe
         .data_directories()
@@ -1314,6 +1388,16 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
             function.addr,
             Some(function.name),
             Some(function.size),
+            NameSource::CodeView,
+        );
+    }
+    let public = image.codeview.symbols().filter(|symbol| symbol.function);
+    for symbol in public {
+        upsert(
+            &mut image.functions,
+            symbol.address,
+            Some(symbol.name.clone()),
+            None,
             NameSource::CodeView,
         );
     }
@@ -1807,6 +1891,7 @@ pub fn load_unpacked(
     unpacked.input_digest = packed.input_digest;
     unpacked.debug_path = packed.debug_path.clone();
     unpacked.packing = packed.packing.clone();
+    unpacked.relocated.complete = false;
     unpacked.recovered = Some(recovered);
     Ok(unpacked)
 }

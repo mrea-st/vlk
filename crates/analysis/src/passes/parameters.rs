@@ -590,6 +590,31 @@ pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
     variables
 }
 
+/// The registers of `parameters` that some read finds without the value the
+/// function is entered with: the body sets them, or reads them after a call
+/// that may change them.
+pub fn replaced(ir: &FunctionIr, parameters: &FxHashSet<u16>) -> FxHashSet<u16> {
+    let mut found = FxHashSet::default();
+    if parameters.is_empty() {
+        return found;
+    }
+    let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
+    for (index, block) in ir.blocks.iter().enumerate() {
+        let mut live = liveness.at_end(index);
+        for (position, stmt) in block.stmts.iter().enumerate().rev() {
+            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                let unnamed = matches!(&stmt.kind, StmtKind::Call(Call { outputs, .. })
+                    if outputs.iter().all(|output| output.dest.index != register));
+                if parameters.contains(&register) && (!unnamed || live.contains(register)) {
+                    found.insert(register);
+                }
+            }
+            live.before(position, stmt);
+        }
+    }
+    found
+}
+
 /// Whether a statement gives `register` a value, as the C would show it: a
 /// call that only may change it does not.
 pub(super) fn assigned(ir: &FunctionIr, register: u16) -> bool {

@@ -19,7 +19,10 @@ fn printed_byte_insertions_preserve_other_lanes_and_read_one_memory_byte() {
             let address = binary.find(&name).unwrap().addr;
             let ir = &binary.analysis(address, None).unwrap().ir;
             let argument_type = ir.params[1].ty.to_string();
-            let code = binary.decompile(address, None).unwrap();
+            let code = checked
+                .program
+                .decompile(&mut binary, address, None)
+                .unwrap();
             assert!(!code.contains("unsupported"), "{code}");
             let value = if memory {
                 "(uintptr_t)byte"
@@ -74,7 +77,10 @@ fn printed_vector_extractions_select_lanes_and_zero_extend_registers() {
     let mut checked = syntax::Checked::default();
     for (name, _, bytes, lane, memory) in &forms {
         let address = binary.find(name).unwrap().addr;
-        let code = binary.decompile(address, None).unwrap();
+        let code = checked
+            .program
+            .decompile(&mut binary, address, None)
+            .unwrap();
         assert!(!code.contains("unsupported"), "{code}");
         let check = if *memory {
             let output = binary.analysis(address, None).unwrap().ir.params[1]

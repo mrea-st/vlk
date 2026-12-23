@@ -1,0 +1,305 @@
+//! What the calls of a function printed before its callees' definitions are known leave
+//! open: the types those declare.
+
+use std::cell::RefCell;
+
+use rustc_hash::FxHashMap;
+use vlk_types::types::CType;
+
+use crate::render::int::{ALL, Int, Printed, ValueKind};
+use crate::render::unit::Prototype;
+
+/// An open part of the code stands between two characters no C text has, the first followed
+/// by one that numbers it.
+const OPEN: char = '\u{3}';
+const CLOSE: char = '\u{4}';
+const FIRST: u32 = 0xf_0000;
+
+/// The part of a call whose type its callee's definition tells.
+#[derive(Clone, Debug, PartialEq)]
+struct Part {
+    callee: String,
+    place: Place,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Place {
+    Argument {
+        position: usize,
+        kind: ValueKind,
+        ty: Int,
+        precedence: u8,
+        /// The callee whose own result is passed.
+        result: Option<String>,
+    },
+    /// The result, read as an integer of these bits and sign.
+    Result { bits: u32, signed: bool },
+}
+
+/// The open parts of a function's calls, by number.
+#[derive(Clone, Debug, Default)]
+pub(in crate::render) struct Parts(Vec<Part>);
+
+#[derive(Default)]
+pub(in crate::render) struct Opened {
+    parts: Parts,
+    /// The numbers of the parts of each callee.
+    numbers: FxHashMap<String, Vec<usize>>,
+}
+
+/// `value`, the argument at `position` of a call to `callee`, written `text` there.
+pub(super) fn argument(
+    callee: &str,
+    position: usize,
+    value: &Printed,
+    text: String,
+    opened: &RefCell<Opened>,
+) -> String {
+    let result = opened.borrow().result_of(&text).map(str::to_owned);
+    let (kind, ty, precedence) = match &value.kind {
+        _ if result.is_some() => (ValueKind::Integer, Int::INT, 12),
+        ValueKind::Integer if value.text == "0" => return text,
+        ValueKind::Integer | ValueKind::Pointer(_) => {
+            (value.kind.clone(), value.ty, value.precedence)
+        }
+        ValueKind::Float(_) | ValueKind::Opaque => return text,
+    };
+    let place = Place::Argument {
+        position,
+        kind,
+        ty,
+        precedence,
+        result,
+    };
+    opened.borrow_mut().mark(callee, place, text)
+}
+
+/// `text`, a call to `callee` whose result is read as an integer of `bits`.
+pub(super) fn result(
+    callee: &str,
+    bits: u32,
+    signed: bool,
+    text: String,
+    opened: &RefCell<Opened>,
+) -> String {
+    let place = Place::Result { bits, signed };
+    opened.borrow_mut().mark(callee, place, text)
+}
+
+/// How long `text` is once its open parts are closed.
+pub(super) fn length(text: &str) -> usize {
+    let marks: usize = text
+        .matches([OPEN, CLOSE])
+        .map(|mark| match mark.starts_with(OPEN) {
+            true => 1 + char::from_u32(FIRST).map_or(0, char::len_utf8),
+            false => 1,
+        })
+        .sum();
+    text.len() - marks
+}
+
+impl Opened {
+    fn mark(&mut self, callee: &str, place: Place, text: String) -> String {
+        let part = Part {
+            callee: callee.to_owned(),
+            place,
+        };
+        let numbers = self.numbers.entry(part.callee.clone()).or_default();
+        let known = numbers
+            .iter()
+            .copied()
+            .find(|number| self.parts.0[*number] == part);
+        let number = known.unwrap_or(self.parts.0.len());
+        let Some(name) = u32::try_from(number)
+            .ok()
+            .and_then(|number| char::from_u32(FIRST + number))
+        else {
+            return text;
+        };
+        if known.is_none() {
+            numbers.push(number);
+            self.parts.0.push(part);
+        }
+        format!("{OPEN}{name}{text}{CLOSE}")
+    }
+
+    /// The callee when all of `text` is one call whose result is open.
+    fn result_of(&self, text: &str) -> Option<&str> {
+        let (part, rest) = self.parts.of(text.strip_prefix(OPEN)?)?;
+        let mut depth = 1usize;
+        let end = rest.find(|c| {
+            depth += usize::from(c == OPEN);
+            depth -= usize::from(c == CLOSE);
+            depth == 0
+        });
+        (matches!(part.place, Place::Result { .. })
+            && end == rest.len().checked_sub(CLOSE.len_utf8()))
+        .then_some(part.callee.as_str())
+    }
+
+    pub(in crate::render) fn take(&mut self) -> Parts {
+        std::mem::take(&mut self.parts)
+    }
+}
+
+impl Parts {
+    /// The part whose number `text` begins with, and what follows it.
+    fn of<'a>(&self, text: &'a str) -> Option<(&Part, &'a str)> {
+        let mut rest = text.chars();
+        let number = u32::from(rest.next()?).checked_sub(FIRST)?;
+        Some((self.0.get(number as usize)?, rest.as_str()))
+    }
+
+    /// `code` with each open part converted to what the definition of its callee declares;
+    /// one no definition is known of stays as it is.
+    pub(in crate::render) fn closed(
+        &self,
+        code: String,
+        prototypes: &FxHashMap<&str, &Prototype>,
+    ) -> String {
+        if self.0.is_empty() {
+            return code;
+        }
+        let mut output = String::with_capacity(code.len());
+        let mut within = Vec::new();
+        let mut rest = code.as_str();
+        while let Some(at) = rest.find([OPEN, CLOSE]) {
+            output.push_str(&rest[..at]);
+            let opens = rest[at..].starts_with(OPEN);
+            rest = &rest[at + OPEN.len_utf8()..];
+            if opens {
+                let (part, after) = self.of(rest).expect("an open part has a number");
+                within.push((output.len(), part));
+                rest = after;
+            } else {
+                let (start, part) = within.pop().expect("a part closes once it is open");
+                let text = output.split_off(start);
+                output.push_str(&part.closed(text, prototypes));
+            }
+        }
+        output.push_str(rest);
+        output
+    }
+}
+
+impl Part {
+    fn closed(&self, text: String, prototypes: &FxHashMap<&str, &Prototype>) -> String {
+        let Some(prototype) = prototypes.get(self.callee.as_str()) else {
+            return text;
+        };
+        match &self.place {
+            Place::Argument {
+                position,
+                kind,
+                ty,
+                precedence,
+                result,
+            } => {
+                let returned = result
+                    .as_deref()
+                    .and_then(|callee| Some(&prototypes.get(callee)?.ret));
+                // Closed, it is the address as an integer already.
+                let ty = if returned.is_some_and(CType::is_pointer) {
+                    Int::U64
+                } else {
+                    *ty
+                };
+                let value = Printed {
+                    kind: kind.clone(),
+                    ..Printed::new(text, ty, ALL, *precedence)
+                };
+                match prototype.params.get(*position) {
+                    Some(CType::Pointer(target)) => value.converted_to(target).text,
+                    Some(param) if param.integer().is_some() => value.address_integer().text,
+                    _ => value.text,
+                }
+            }
+            Place::Result { bits, signed } => match &prototype.ret {
+                CType::Pointer(target) => {
+                    Printed::pointer(text, 13, Some(target.as_ref().clone()))
+                        .address_integer()
+                        .text
+                }
+                // Of a wider result the caller reads the low part.
+                ret => match ret.integer() {
+                    Some((returned, sign))
+                        if returned > *bits
+                            || (returned == *bits && sign != *signed && *bits >= 32) =>
+                    {
+                        Printed::new(text, Int::promoted(returned, sign), ALL, 13)
+                            .cast(*bits, *signed, ALL)
+                            .text
+                    }
+                    _ => text,
+                },
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_parts_take_the_types_of_the_definitions() {
+        let opened = RefCell::new(Opened::default());
+        let number = Printed::new("x".into(), Int::U32, ALL, 13);
+        let word = Printed::word("a + b".into());
+        let word = Printed {
+            precedence: 10,
+            ..word
+        };
+        let pointer = Printed::pointer("p".into(), 13, Some(CType::U32));
+        let pass = |callee: &str, value: &Printed| {
+            let text = argument(callee, 0, value, value.text.clone(), &opened);
+            format!("{callee}({text})")
+        };
+        let inner = result("find", 64, false, "find()".into(), &opened);
+        let inner = Printed::opaque(inner, 13);
+        let code = [
+            pass("fill", &number),
+            pass("fill", &word),
+            pass("fill", &pointer),
+            pass("fill", &inner),
+            pass("count", &pointer),
+            pass("count", &inner),
+            pass("other", &pointer),
+            result("count_all", 32, false, "count_all()".into(), &opened),
+        ]
+        .join("; ");
+        let bytes = CType::pointer_to(CType::Int {
+            bytes: 1,
+            signed: false,
+        });
+        let definitions = [
+            (
+                "fill",
+                Prototype::new("void fill(uint8_t *a)", &CType::Void, [&bytes]),
+            ),
+            (
+                "count",
+                Prototype::new("void count(uint64_t a)", &CType::Void, [&CType::U64]),
+            ),
+            ("find", Prototype::new("uint8_t *find(void)", &bytes, [])),
+            (
+                "count_all",
+                Prototype::new("uint64_t count_all(void)", &CType::U64, []),
+            ),
+        ];
+        let prototypes = definitions
+            .iter()
+            .map(|(name, prototype)| (*name, prototype))
+            .collect();
+        assert_eq!(
+            length(&code),
+            "fill(x); fill(a + b); fill(p); fill(find()); count(p); count(find()); other(p); count_all()".len()
+        );
+        assert_eq!(
+            opened.borrow_mut().take().closed(code, &prototypes),
+            "fill((uint8_t *)(uintptr_t)x); fill((uint8_t *)(a + b)); fill((uint8_t *)p); \
+             fill((uint8_t *)(uintptr_t)find()); count((uintptr_t)p); \
+             count((uintptr_t)find()); other(p); (uint32_t)count_all()"
+        );
+    }
+}

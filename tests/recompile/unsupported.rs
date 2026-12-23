@@ -379,6 +379,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
 
 #[test]
 fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
+    let functions = common::Program::default();
     let base = vlk::arch::aarch64::V0;
     let mut code = String::new();
     let mut assertions = String::from("uint8_t data[128];");
@@ -460,7 +461,7 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
                 }
             }
             ir = common::optimized(ir);
-            let rendered = vlk::render::render(&ir, &[], &Default::default(), &[]);
+            let rendered = functions.render(&ir, &[], &Default::default(), &[]);
             assert!(!rendered.contains("unsupported:"), "{rendered}");
             code.push_str(&rendered);
             let expected = if output == 4 {
@@ -473,7 +474,7 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
         }
     }
     assertions.push_str("return 0;");
-    syntax::run_printed(&vlk::render::combine(&code), "", &assertions);
+    syntax::run_printed(&functions.joined(&code), "", &assertions);
 }
 
 #[test]
@@ -497,7 +498,10 @@ fn printed_arm64_entry_stack_pointer_uses_the_interpreter_frame() {
     ir.isa = Isa::AArch64;
     let candidate = printed_candidate(ir, vec![vec![]]);
     assert!(
-        candidate.code.contains("/* target entry stack pointer */"),
+        candidate
+            .entry_reads
+            .iter()
+            .any(|read| read.state == vlk::render::EntryState::StackPointer),
         "{}",
         candidate.code
     );

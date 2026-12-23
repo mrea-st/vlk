@@ -430,9 +430,9 @@ pub fn unobserved_on_entry(
     Some(candidates)
 }
 
-/// A partial write keeps the register's other bits: `v = (r & ~m) | x`.
-/// When no read of `v` looks at the kept bits, they never matter and the
-/// write is just `v = x`; with nothing written, `v = r & ~m`, it is zero.
+/// A partial write keeps the register's other bits: `v = (r & ~m) | x`. Where nothing
+/// looks at the kept bits, they never matter and the write is just `v = x`; with nothing
+/// written, `v = r & ~m`, it is zero. The same holds inside a larger value.
 pub fn narrow_partial_writes(ir: &mut FunctionIr) {
     crate::passes::checked(
         "ssa::demand::narrow_partial_writes",
@@ -442,18 +442,17 @@ pub fn narrow_partial_writes(ir: &mut FunctionIr) {
 }
 
 fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+    fn combines(expr: &Expr) -> bool {
         matches!(
-            &stmt.kind,
-            StmtKind::Assign {
-                value: Expr::Bin {
-                    op: BinOp::Or | BinOp::And,
-                    ..
-                },
+            expr,
+            Expr::Bin {
+                op: BinOp::Or | BinOp::And,
                 ..
             }
-        )
-    }) {
+        ) || vlk_ir::ir::visit::children(expr).into_iter().any(combines)
+    }
+    let mut statements = ir.blocks.iter().flat_map(|block| &block.stmts);
+    if !statements.any(|stmt| stmt.operands().into_iter().any(combines)) {
         return;
     }
     // An unmodeled instruction or an unknown jump may read any bit.
@@ -469,57 +468,67 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
         return;
     };
     let demand = demanded_bits(&ssa, &[], &FxHashMap::default());
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut changed = false;
     for stmt in ssa.ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        let StmtKind::Assign { dest, value, .. } = &mut stmt.kind else {
-            continue;
-        };
-        let needed = demand.get(&dest.index).copied().unwrap_or(0);
-        if let Expr::Bin {
-            op: BinOp::And,
-            rhs,
-            ..
-        } = value
-            && let Expr::Const(keep, _) = rhs.as_ref()
-            && needed & keep == 0
-        {
-            *value = Expr::number(0);
-            changed = true;
-            continue;
+        let needed = statement_demand(stmt, |value| demand.get(&value).copied().unwrap_or(0));
+        for (operand, needed) in stmt.operands_mut().into_iter().zip(needed) {
+            changed |= drop_unread(operand, needed, sp);
         }
-        let Expr::Bin {
-            op: BinOp::Or,
-            lhs,
-            rhs,
-            ..
-        } = value
-        else {
-            continue;
-        };
-        let kept = |expr: &Expr| match expr {
-            Expr::Const(keep, _) => Some(*keep),
+    }
+    if changed {
+        *ir = lower(ssa);
+    }
+}
+
+/// Takes out of `expr`, of which `needed` bits are read, the operands that set none of them.
+fn drop_unread(expr: &mut Expr, needed: u64, sp: u16) -> bool {
+    /// The bits that may be set.
+    fn set(expr: &Expr) -> u64 {
+        match expr {
+            Expr::Const(value, _) => *value,
             Expr::Bin {
                 op: BinOp::And,
                 rhs,
                 ..
             } => match rhs.as_ref() {
-                Expr::Const(keep, _) => Some(*keep),
-                _ => None,
+                Expr::Const(kept, _) => *kept,
+                _ => u64::MAX,
             },
-            _ => None,
-        };
-        let unread = |kept_side: &Expr| kept(kept_side).is_some_and(|keep| needed & keep == 0);
-        let written = if unread(lhs) {
+            _ => u64::MAX,
+        }
+    }
+    // A read of memory outside the frame may be volatile.
+    let unread = |expr: &Expr| {
+        needed & set(expr) == 0
+            && !crate::passes::frame::reads_outside_frame(expr, sp)
+            && !vlk_ir::ir::visit::faults(expr)
+    };
+    let mut changed = false;
+    while let Expr::Bin {
+        op: BinOp::Or,
+        lhs,
+        rhs,
+        ..
+    } = expr
+    {
+        let read = if unread(lhs) {
             rhs
         } else if unread(rhs) {
             lhs
         } else {
-            continue;
+            break;
         };
-        *value = std::mem::replace(written.as_mut(), Expr::number(0));
+        *expr = std::mem::replace(read.as_mut(), Expr::number(0));
         changed = true;
     }
-    if changed {
-        *ir = lower(ssa);
+    if matches!(expr, Expr::Bin { op: BinOp::And, .. }) && unread(expr) {
+        *expr = Expr::number(0);
+        return true;
     }
+    let below = operand_demand(expr, needed);
+    for (child, needed) in vlk_ir::ir::visit::children_mut(expr).into_iter().zip(below) {
+        changed |= drop_unread(child, needed, sp);
+    }
+    changed
 }

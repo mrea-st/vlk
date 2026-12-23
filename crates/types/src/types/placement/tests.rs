@@ -406,6 +406,34 @@ fn unknown_alignment_keeps_invariant_register_arguments_and_results() {
     }
 }
 
+/// Debug information states an alignment only where the source asks for one, so without it
+/// a structure has that of its members. Where they do not explain its size, the places have
+/// to agree for every alignment.
+#[test]
+fn an_alignment_left_out_is_that_of_the_members() {
+    let word = TypeLayout {
+        size: 4,
+        alignment: Some(4),
+        ..integer()
+    };
+    let mut wide = object(vec![integer(), integer()]);
+    for convention in [Convention::O32, Convention::N64, Convention::Elfv2] {
+        let place =
+            |layout: &TypeLayout| allocate(convention, &[word.clone(), layout.clone()], None);
+        wide.alignment = Some(8);
+        let stated = place(&wide).unwrap();
+        wide.alignment = None;
+        assert_eq!(place(&wide).unwrap(), stated, "{convention:?}");
+    }
+    let mut padded = object(vec![word.clone()]);
+    padded.size = 8;
+    padded.alignment = None;
+    assert_eq!(
+        allocate(Convention::O32, &[word, padded], None),
+        Err(AbiIssue::UnknownLayout)
+    );
+}
+
 #[test]
 fn unknown_bit_field_alignment_keeps_defined_bits_and_natural_representative() {
     let field = TypeLayout {

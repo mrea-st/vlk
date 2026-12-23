@@ -320,32 +320,36 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
             bits,
             parts,
             position,
+        }
+        | Operation::Expand {
+            bits,
+            parts,
+            position,
         } => {
             let bits = u32::from(bits);
             let per_part = 64 / bits;
             let lanes = u32::from(parts) * per_part;
-            let fallback = &args[1 + usize::from(parts)].term;
-            let selected = |lane: u32| format!("((_ extract {lane} {lane}) {a})");
-            let before = |lane: u32| {
-                (0..lane)
-                    .map(|below| format!("((_ zero_extend 63) {})", selected(below)))
-                    .fold(constant(0), |sum, bit| binary("bvadd", &sum, &bit))
+            let rest = &args[1 + usize::from(parts)].term;
+            // `below{lane}` is the number of selected lanes below it.
+            let moves = |selected: u32, count: u32| {
+                format!(
+                    "(and (= ((_ extract {selected} {selected}) {a}) #b1) (= below{selected} {}))",
+                    constant(u64::from(count))
+                )
             };
             for lane in 0..per_part {
-                let target = u32::from(position) * per_part + lane;
-                let mut value = field(fallback, lane * bits, bits);
-                for source in (0..lanes).rev() {
-                    let source_value = field(
-                        &args[1 + (source / per_part) as usize].term,
-                        (source % per_part) * bits,
-                        bits,
-                    );
-                    value = format!(
-                        "(ite (and (= {} #b1) (= {} {})) {source_value} {value})",
-                        selected(source),
-                        before(source),
-                        constant(u64::from(target))
-                    );
+                let to = u32::from(position) * per_part + lane;
+                let mut value = field(rest, lane * bits, bits);
+                for from in 0..lanes {
+                    // A lane has at most as many below it as its number.
+                    let moved = match op {
+                        Operation::Compress { .. } if to <= from => moves(from, to),
+                        Operation::Expand { .. } if from <= to => moves(to, from),
+                        _ => continue,
+                    };
+                    let source = &args[1 + (from / per_part) as usize].term;
+                    let source = field(source, from % per_part * bits, bits);
+                    value = format!("(ite {moved} {source} {value})");
                 }
                 result = binary(
                     "bvor",
@@ -353,6 +357,12 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
                     &binary("bvshl", &value, &constant(u64::from(lane * bits))),
                 );
             }
+            for lane in (1..lanes).rev() {
+                let below = lane - 1;
+                let count = format!("(bvadd below{below} {})", field(a, below, 1));
+                result = format!("(let ((below{lane} {count})) {result})");
+            }
+            return Some(format!("(let ((below0 {})) {result})", constant(0)));
         }
         Operation::SumAbsoluteDifferences => {
             let b = &args[1].term;

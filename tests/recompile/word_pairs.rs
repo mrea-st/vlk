@@ -78,6 +78,7 @@ fn stack_parameters_require_the_same_object_at_every_caller() {
 
 #[test]
 fn stack_words_and_call_results_match_original_c() {
+    let program = common::Program::default();
     if !common::tool_available("ld.lld", "i386 processor comparison") {
         return;
     }
@@ -193,7 +194,7 @@ fn stack_words_and_call_results_match_original_c() {
                 let mut definitions = String::new();
                 for function in functions {
                     let address = binary.find(function).unwrap().addr;
-                    let code = binary.decompile(address, None).unwrap();
+                    let code = program.decompile(&mut binary, address, None).unwrap();
                     if matches!(
                         function,
                         "g" | "return_callee"
@@ -242,7 +243,7 @@ fn stack_words_and_call_results_match_original_c() {
                     assert!(!code.contains("also returned by the call"), "{code}");
                     definitions.push_str(&code);
                 }
-                let code = vlk::render::combine(&definitions);
+                let code = program.joined(&definitions);
                 let mut checks = String::new();
                 for x in [-32768i32, -17, -1, 0, 1, 2, 5, 32767] {
                     writeln!(checks, "if ((uint64_t)multiply_caller({x}) != (uint64_t)reference_multiply_caller({x})) return 7;").unwrap();

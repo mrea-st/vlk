@@ -4,7 +4,7 @@
 
 use vlk_base::target::{FloatAbi, Format};
 
-use super::abi::{LayoutKind, TypeLayout, alternatives, canonical, merge_ranges};
+use super::abi::{LayoutKind, TypeLayout, candidates, canonical, merge_ranges};
 use super::{
     AbiIssue, AbiLocation, AbiPiece, Convention, Passing, Precision, RegisterClass, SignatureAbi,
     ValueAbi,
@@ -392,8 +392,8 @@ impl Abi {
         })
     }
 
-    /// The place `find` gives a value of every layout that `layout` may
-    /// stand for, with the alignment its members give it; an error where the
+    /// The place `find` gives a value of every layout that `layout`
+    /// stands for, with the alignment its members give it; an error where the
     /// places differ.
     fn settled(
         self,
@@ -420,7 +420,7 @@ impl Abi {
             return Ok(value);
         }
         let (value, after) = place(&canonical(layout)?, cursor.clone())?;
-        for layout in alternatives(layout)? {
+        for layout in candidates(layout)? {
             let (other, end) = place(&layout, cursor.clone())?;
             if value.passing != other.passing
                 || value.defined_bits != other.defined_bits

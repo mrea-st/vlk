@@ -5,6 +5,11 @@ use crate::render::structure::Node;
 use vlk_ir::ir::visit;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 
+/// The most nodes of an expression a value may have to be written where it is read, and of
+/// the one it is then part of: a longer one says less than the name of the variable.
+const MOVED: usize = 8;
+const READER: usize = 16;
+
 pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>, ctx: &Ctx<'_>) -> bool {
     if ir.blocks.iter().any(vlk_ir::ir::cfg::opaque)
         || ir
@@ -46,7 +51,7 @@ fn walk(nodes: &mut Vec<Node>, ctx: &Ctx<'_>, once: &FxHashSet<u16>) -> bool {
             || !supported_width
             || !plain_register(dest.index, ctx)
             || !once.contains(&dest.index)
-            || vlk_analysis::passes::copies::expr_size(value) > 8
+            || vlk_analysis::passes::copies::expr_size(value) > MOVED
         {
             index += 1;
             continue;
@@ -77,7 +82,7 @@ fn walk(nodes: &mut Vec<Node>, ctx: &Ctx<'_>, once: &FxHashSet<u16>) -> bool {
             || consumer
                 .operands()
                 .into_iter()
-                .any(|value| vlk_analysis::passes::copies::expr_size(value) > 16)
+                .any(|value| vlk_analysis::passes::copies::expr_size(value) > READER)
         {
             index += 1;
             continue;
@@ -103,7 +108,7 @@ fn load_into_store(stmt: &mut Stmt, dest: RegRef, load: &Expr, ctx: &Ctx<'_>) ->
     if *index != dest.index
         || !matches!(width, 1 | 2 | 4 | 8)
         || (!lossless && u32::from(dest.width.min(*read)) < u32::from(*width) * 8)
-        || !ctx.declared.get(index).is_some_and(|ty| ty.integer)
+        || !ctx.known(*index).declared.is_some_and(|ty| ty.integer)
         || vlk_ir::ir::visit::reads_memory(addr)
         || vlk_ir::ir::visit::faults(addr)
     {
@@ -134,8 +139,8 @@ fn unsigned_load_fits(value: &Expr, bits: u8) -> bool {
 fn unsigned_register(index: u16, ctx: &Ctx<'_>) -> bool {
     plain_register(index, ctx)
         && ctx
+            .known(index)
             .declared
-            .get(&index)
             .is_some_and(|ty| ty.integer && ty.bits == 64 && !ty.signed)
 }
 
@@ -150,7 +155,7 @@ pub(super) fn same_type_copy(dest: u16, value: &Expr, ctx: &Ctx<'_>) -> bool {
     let Expr::Reg { index, width: 64 } = value else {
         return false;
     };
-    let (Some(dest), Some(source)) = (ctx.declared.get(&dest), ctx.declared.get(index)) else {
+    let (Some(dest), Some(source)) = (ctx.known(dest).declared, ctx.known(*index).declared) else {
         return false;
     };
     plain_register(*index, ctx)

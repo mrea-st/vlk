@@ -12,7 +12,8 @@ use std::process::{Command, Stdio};
 use vlk::eval::trials;
 use vlk::eval::{self, Outcome};
 use vlk::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
-use vlk::render::{SegmentBase, SegmentBaseRead};
+use vlk::loader::Image;
+use vlk::render::{EntryRead, EntryState, Global, Rendered, SegmentBase, SegmentBaseRead};
 use vlk::service::Binary;
 use vlk::target::Isa;
 use vlk::types::{
@@ -496,6 +497,8 @@ pub struct Candidate {
     pub label: String,
     pub ir: FunctionIr,
     pub code: String,
+    pub globals: Vec<Global>,
+    pub entry_reads: Vec<EntryRead>,
     pub segment_bases: Vec<SegmentBaseRead>,
     pub states: Vec<SegmentState>,
     pub marshalling: Option<AggregateCall>,
@@ -509,10 +512,46 @@ pub struct Candidate {
     pub callees: BTreeMap<String, u64>,
 }
 
+impl Candidate {
+    pub fn new(ir: FunctionIr, rendered: Rendered, inputs: Vec<Vec<u64>>) -> Self {
+        let mut candidate = Self {
+            label: ir.name.clone().unwrap_or_default(),
+            code: String::new(),
+            globals: Vec::new(),
+            entry_reads: Vec::new(),
+            segment_bases: Vec::new(),
+            states: Vec::new(),
+            marshalling: None,
+            params: ir.params.iter().map(|param| param.ty.to_string()).collect(),
+            inputs,
+            void: ir.ret_type == CType::Void,
+            member: 0,
+            callees: BTreeMap::new(),
+            ir,
+        };
+        candidate.print(rendered);
+        candidate
+    }
+
+    /// Compares `rendered` in place of what was printed before.
+    pub fn print(&mut self, rendered: Rendered) {
+        self.states = if rendered.segment_bases.is_empty() {
+            Vec::new()
+        } else {
+            segment_states()
+        };
+        self.code = rendered.code;
+        self.globals = rendered.globals;
+        self.entry_reads = rendered.entry_reads;
+        self.segment_bases = rendered.segment_bases;
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AggregateCall {
     pub signature: DeclaredSignature,
-    pub result: ObjectSlice,
+    /// The parts of the result that compare, as one value.
+    pub results: Vec<ObjectSlice>,
     pub upper_bits: Vec<u64>,
 }
 
@@ -521,6 +560,16 @@ pub struct ObjectSlice {
     pub offset: u64,
     pub bytes: u8,
     pub mask: u64,
+}
+
+/// What joins the parts of a result into one value: `value * RESULT_FACTOR + part` for
+/// each. An odd factor keeps a difference in any one part.
+pub const RESULT_FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
+
+pub fn joined_results(parts: impl IntoIterator<Item = u64>) -> u64 {
+    parts.into_iter().fold(0, |value: u64, part| {
+        value.wrapping_mul(RESULT_FACTOR).wrapping_add(part)
+    })
 }
 
 pub const AGGREGATE_STORAGE: u64 = eval::STACK_TOP - 0x10_0000;
@@ -632,6 +681,27 @@ pub fn prepare(fixture: &Path, mode: Mode) -> Fixture {
     }
 }
 
+/// The function `function` alone of the fixture `name`.
+pub fn prepare_function(name: &Path, function: &str, mode: Mode) -> Fixture {
+    let mut binary =
+        Binary::open(&common::fixtures_dir().join(name)).unwrap_or_else(|error| panic!("{error}"));
+    let function = binary
+        .find(function)
+        .unwrap_or_else(|error| panic!("{}: {error}", name.display()))
+        .clone();
+    let candidates = function_candidates(&mut binary, name, &function, mode)
+        .unwrap_or_else(|reason| panic!("{}: {reason}", name.display()));
+    Fixture {
+        name: name.to_owned(),
+        convention: trials::convention(binary.image()),
+        entry_registers: trials::entry_state(binary.image()),
+        initial_memory: trials::initial_memory(binary.image()),
+        functions: 1,
+        excluded: BTreeMap::new(),
+        candidates,
+    }
+}
+
 /// The function as the comparison of `mode` runs it, once for each value it
 /// returns, or why the comparison leaves it out.
 pub fn function_candidates(
@@ -659,8 +729,7 @@ pub fn function_candidates(
     if mode == Mode::Registers && !rendered.segment_bases.is_empty() {
         return Err("requires segment state");
     }
-    let code = rendered.code;
-    let callees = calls::callees(binary, &ir, &code)?;
+    let callees = calls::callees(binary, &ir, &rendered.code)?;
     // Register inputs outside the signature have no defined C value.
     // Inspect the IR so the exclusion does not depend on local names.
     let foreign = |index: u16| {
@@ -764,18 +833,8 @@ pub fn function_candidates(
             function.name.as_deref().unwrap_or("-")
         ),
         params,
-        void: ir.ret_type == CType::Void,
-        member: 0,
-        states: if rendered.segment_bases.is_empty() {
-            Vec::new()
-        } else {
-            segment_states()
-        },
-        segment_bases: rendered.segment_bases,
-        ir,
-        code,
-        inputs,
         callees,
+        ..Candidate::new(ir, rendered, inputs)
     }];
     // Each further value a structure of results holds compares as
     // the value the function returns.
@@ -802,6 +861,8 @@ pub fn function_candidates(
             label: format!("{} result {member}", first.label),
             ir,
             code: first.code.clone(),
+            globals: first.globals.clone(),
+            entry_reads: first.entry_reads.clone(),
             segment_bases: first.segment_bases.clone(),
             states: first.states.clone(),
             marshalling: first.marshalling.clone(),
@@ -1005,7 +1066,7 @@ pub fn pure(expr: &Expr, memory: bool) -> Result<(), &'static str> {
             .and(pure(els, memory)),
         Expr::Apply { op, args } => match op {
             Operation::LongDouble
-            | Operation::ExtendSignificand(_)
+            | Operation::ExtendSignificand { .. }
             | Operation::ExtendTop(_)
             | Operation::RoundExtended(_)
             | Operation::Extended(_) => Err("computes on 80-bit floats"),
@@ -1096,6 +1157,14 @@ pub fn check_parallel(fixtures: &[Fixture], scratch: &Path, mode: Mode) -> Vec<F
         std::fs::create_dir_all(&directory)
             .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
         let candidates: Vec<&Candidate> = candidates.iter().collect();
+        // A batch that never ends is known by this line alone.
+        if let [first, ..] = candidates.as_slice() {
+            eprintln!(
+                "recompile start {index}: {} functions from {}",
+                candidates.len(),
+                first.label
+            );
+        }
         check_batch(&fixtures[*fixture], &candidates, &directory, mode, &[])
     });
     let mut results: Vec<Findings> = fixtures.iter().map(|_| Findings::default()).collect();
@@ -1336,81 +1405,59 @@ pub fn check_batch(
     result
 }
 
-pub fn project_result(
+/// `ir` returning the parts `slices` of its result as one value: those of its `registers`
+/// return registers, or of the object in memory it was given an address for.
+fn returning_joined(
     ir: &FunctionIr,
-    count: usize,
-    selected: usize,
-    bytes: u8,
-) -> Result<FunctionIr, &'static str> {
-    if count == 0 || selected >= count || !(1..=8).contains(&bytes) {
-        return Err("invalid result projection");
-    }
-    let mut used: rustc_hash::FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        used.extend(vlk::ir::visit::statement_reads(stmt));
-        used.extend(stmt.call_clobbers());
-        match &stmt.kind {
-            StmtKind::Assign { dest, .. } => {
-                used.insert(dest.index);
-            }
-            StmtKind::Call(Call { outputs, .. }) => {
-                used.extend(outputs.iter().map(|output| output.dest.index));
-            }
-            StmtKind::Unsupported { .. } => return Err("cannot project an unsupported statement"),
-            _ => {}
-        }
-    }
-    let temporaries: Vec<u16> = (0..=u16::MAX)
-        .rev()
-        .filter(|index| !used.contains(index))
-        .take(count)
-        .collect();
-    if temporaries.len() != count {
-        return Err("no registers remain for the result projection");
-    }
-    let mut projected = ir.clone();
-    projected.ret_type = CType::U64;
-    projected.declared_signature = None;
-    let mut returns = 0;
-    for block in &mut projected.blocks {
-        let mut statements = Vec::new();
-        for stmt in std::mem::take(&mut block.stmts) {
-            let StmtKind::Ret { value, .. } = stmt.kind else {
-                statements.push(stmt);
-                continue;
-            };
-            let values = match value {
+    registers: Option<usize>,
+    slices: &[ObjectSlice],
+) -> FunctionIr {
+    let mut joined = ir.clone();
+    joined.ret_type = CType::U64;
+    joined.declared_signature = None;
+    let returns = joined
+        .blocks
+        .iter_mut()
+        .flat_map(|block| &mut block.stmts)
+        .filter_map(|stmt| match &mut stmt.kind {
+            StmtKind::Ret { value, .. } => Some(value),
+            _ => None,
+        });
+    let mut found = false;
+    for value in returns {
+        let parts: Vec<Expr> = match (registers, &*value) {
+            (
+                Some(count),
                 Expr::Apply {
                     op: Operation::Results,
                     args,
-                } => args,
-                value if count == 1 => vec![value],
-                _ => return Err("return does not hold all result pieces"),
-            };
-            if values.len() != count {
-                return Err("return has a different result piece count");
+                },
+            ) => {
+                assert_eq!(args.len(), count, "the parts of a returned object");
+                args.clone()
             }
-            // Keep every operand evaluation, including faults in another piece.
-            for (index, value) in values.into_iter().enumerate() {
-                statements.push(Stmt::assign(
-                    vlk::ir::RegRef::new(temporaries[index], 64),
-                    value,
-                ));
+            (Some(count), value) => {
+                assert_eq!(count, 1, "a return of one part");
+                vec![value.clone()]
             }
-            let value = Expr::reg(temporaries[selected], 64);
-            statements.push(Stmt::ret(if bytes == 8 {
-                value
-            } else {
-                Expr::bin(BinOp::And, value, Expr::number((1u64 << (8 * bytes)) - 1))
-            }));
-            returns += 1;
-        }
-        block.stmts = statements;
+            (None, _) => slices
+                .iter()
+                .map(|slice| Expr::load(Expr::number(AGGREGATE_RESULT + slice.offset), slice.bytes))
+                .collect(),
+        };
+        *value = parts
+            .into_iter()
+            .zip(slices)
+            .map(|(part, slice)| Expr::bin(BinOp::And, part, Expr::number(slice.mask)))
+            .reduce(|value, part| {
+                let scaled = Expr::bin(BinOp::Mul, value, Expr::number(RESULT_FACTOR));
+                Expr::bin(BinOp::Add, scaled, part)
+            })
+            .expect("a result has parts");
+        found = true;
     }
-    if returns == 0 {
-        return Err("result projection needs a return");
-    }
-    Ok(projected)
+    assert!(found, "a function that returns an object needs a return");
+    joined
 }
 
 pub fn object_mask(value: &ValueAbi, offset: u64, bytes: u8) -> u64 {
@@ -1428,11 +1475,11 @@ pub fn object_mask(value: &ValueAbi, offset: u64, bytes: u8) -> u64 {
     })
 }
 
-pub fn aggregate_candidates(
+pub fn aggregate_candidate(
     ir: FunctionIr,
     inputs: Vec<Vec<u64>>,
     upper_bits: Vec<u64>,
-) -> Vec<Candidate> {
+) -> Candidate {
     let signature = ir.declared_signature.as_ref().expect("a logical signature");
     let abi = signature.abi.as_ref().expect("a supported ABI");
     assert_eq!(signature.params.len(), abi.arguments.len());
@@ -1492,73 +1539,25 @@ pub fn aggregate_candidates(
     }
     let rendered = vlk::render::render_with_dependencies(&ir, &[], &Default::default(), &[]);
     assert!(rendered.segment_bases.is_empty());
-    let count = match direct {
-        Some(pieces) => pieces.len(),
-        None => ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .find_map(|stmt| {
-                let StmtKind::Ret { value, .. } = &stmt.kind else {
-                    return None;
-                };
-                Some(match value {
-                    Expr::Apply {
-                        op: Operation::Results,
-                        args,
-                    } => args.len(),
-                    _ => 1,
-                })
-            })
-            .expect("a return"),
-    };
-    let mut candidates = Vec::new();
-    for (selected, slice) in slices.into_iter().enumerate() {
-        if slice.mask == 0 {
-            continue;
-        }
-        let mut projected = project_result(
-            &ir,
-            count,
-            if direct.is_some() { selected } else { 0 },
-            slice.bytes,
+    assert!(
+        slices.iter().any(|slice| slice.mask != 0),
+        "the result needs defined bits"
+    );
+    let signature = signature.clone();
+    Candidate {
+        params: vec!["uint64_t".to_owned(); words],
+        void: false,
+        marshalling: Some(AggregateCall {
+            signature,
+            results: slices.clone(),
+            upper_bits,
+        }),
+        ..Candidate::new(
+            returning_joined(&ir, direct.map(Vec::len), &slices),
+            rendered,
+            inputs,
         )
-        .expect("all return expressions retained");
-        for stmt in projected
-            .blocks
-            .iter_mut()
-            .flat_map(|block| &mut block.stmts)
-        {
-            if let StmtKind::Ret { value, .. } = &mut stmt.kind {
-                if direct.is_none() {
-                    *value = Expr::load(Expr::number(AGGREGATE_RESULT + slice.offset), slice.bytes);
-                }
-                *value = Expr::bin(BinOp::And, value.clone(), Expr::number(slice.mask));
-            }
-        }
-        candidates.push(Candidate {
-            label: format!(
-                "{} result {selected}",
-                ir.name.as_deref().expect("a named function")
-            ),
-            ir: projected,
-            code: rendered.code.clone(),
-            segment_bases: Vec::new(),
-            states: Vec::new(),
-            marshalling: Some(AggregateCall {
-                signature: signature.clone(),
-                result: slice,
-                upper_bits: upper_bits.clone(),
-            }),
-            params: vec!["uint64_t".to_owned(); words],
-            inputs: inputs.clone(),
-            void: false,
-            member: 0,
-            callees: BTreeMap::new(),
-        });
     }
-    assert!(!candidates.is_empty(), "the result needs defined bits");
-    candidates
 }
 
 pub fn assert_aggregate_definition(
@@ -1597,10 +1596,7 @@ pub fn assert_aggregate_definition(
     }
 }
 
-pub fn assert_aggregate_oracle(
-    candidates: &[Candidate],
-    oracle: impl Fn(&[u64], ObjectSlice) -> u64,
-) {
+pub fn assert_aggregate_oracle(candidate: &Candidate, oracle: impl Fn(&[u64], ObjectSlice) -> u64) {
     let fixture = Fixture {
         name: "aggregate oracle".into(),
         convention: eval::Convention {
@@ -1609,43 +1605,41 @@ pub fn assert_aggregate_oracle(
         },
         entry_registers: Vec::new(),
         initial_memory: Vec::new(),
-        functions: candidates.len(),
+        functions: 1,
         excluded: BTreeMap::new(),
         candidates: Vec::new(),
     };
-    for candidate in candidates {
-        let call = candidate.marshalling.as_ref().expect("an object call");
-        for (trial, input) in candidate.inputs.iter().enumerate() {
-            let outcome = interpret(&fixture, candidate, trial as u64, input, Mode::Registers)
-                .unwrap_or_else(|reason| panic!("{} trial {trial}: {reason}", candidate.label));
-            let Outcome::Return {
-                value,
-                calls,
-                memory,
-            } = outcome
-            else {
-                panic!("{} trial {trial}: {outcome:?}", candidate.label)
-            };
-            assert_eq!(
-                value,
-                oracle(input, call.result) & call.result.mask,
-                "{} trial {trial}",
-                candidate.label
-            );
-            assert!(calls.is_empty(), "{} trial {trial}", candidate.label);
-            assert!(memory.is_empty(), "{} trial {trial}", candidate.label);
-        }
+    let call = candidate.marshalling.as_ref().expect("an object call");
+    for (trial, input) in candidate.inputs.iter().enumerate() {
+        let outcome = interpret(&fixture, candidate, trial as u64, input, Mode::Registers)
+            .unwrap_or_else(|reason| panic!("{} trial {trial}: {reason}", candidate.label));
+        let Outcome::Return {
+            value,
+            calls,
+            memory,
+        } = outcome
+        else {
+            panic!("{} trial {trial}: {outcome:?}", candidate.label)
+        };
+        let expected = joined_results(
+            call.results
+                .iter()
+                .map(|slice| oracle(input, *slice) & slice.mask),
+        );
+        assert_eq!(value, expected, "{} trial {trial}", candidate.label);
+        assert!(calls.is_empty(), "{} trial {trial}", candidate.label);
+        assert!(memory.is_empty(), "{} trial {trial}", candidate.label);
     }
 }
 
-pub type EntryState = (Vec<(u16, u64)>, Vec<(u64, u64)>);
+pub type AggregateState = (Vec<(u16, u64)>, Vec<(u64, u64)>);
 
 pub fn aggregate_state(
     isa: Isa,
     call: &AggregateCall,
     arguments: &[u64],
     trial: u64,
-) -> EntryState {
+) -> AggregateState {
     let abi = call.signature.abi.as_ref().expect("a supported ABI");
     let upper = call.upper_bits[trial as usize];
     let mut registers = Vec::new();
@@ -1781,7 +1775,8 @@ pub fn interpret(
     interpret_noting(fixture, candidate, trial, arguments, mode).map(|(outcome, _)| outcome)
 }
 
-/// The outcome, and the calls as the printed code gives them.
+/// The outcome, with only what the run changed of the region, and the calls
+/// as the printed code gives them.
 fn interpret_noting(
     fixture: &Fixture,
     candidate: &Candidate,
@@ -1792,34 +1787,45 @@ fn interpret_noting(
     if arguments.len() != candidate.params.len() {
         return Err("the driver gave no arguments");
     }
-    let (mut registers, aggregate_memory): EntryState = if let Some(call) = &candidate.marshalling {
-        aggregate_state(candidate.ir.isa, call, arguments, trial)
-    } else {
-        (
-            candidate
-                .ir
-                .params
-                .iter()
-                .map(|param| param.index)
-                .zip(arguments.iter().copied())
-                .collect(),
-            Vec::new(),
-        )
-    };
+    let (mut registers, aggregate_memory): AggregateState =
+        if let Some(call) = &candidate.marshalling {
+            aggregate_state(candidate.ir.isa, call, arguments, trial)
+        } else {
+            (
+                candidate
+                    .ir
+                    .params
+                    .iter()
+                    .zip(arguments)
+                    .map(|(param, bits)| {
+                        let value = if candidate.ir.widened(param) {
+                            f64::from(f32::from_bits(*bits as u32)).to_bits()
+                        } else {
+                            *bits
+                        };
+                        (param.index, value)
+                    })
+                    .collect(),
+                Vec::new(),
+            )
+        };
     registers.extend_from_slice(&fixture.entry_registers);
-    let mut memory = Vec::new();
     // The region holds what the trial's seed hashes, whatever seed reads
     // the rest, so a second seed tells registers apart and not memory.
-    if mode == Mode::Memory {
-        let region = region_start(candidate.ir.isa);
-        memory.extend((region..region + REGION_SIZE).step_by(8).map(|addr| {
-            let word = (0..8).fold(0, |word, byte| {
-                word | (eval::hash(trial, addr + byte) & 0xff) << (8 * byte)
-            });
-            (addr, word)
-        }));
-    }
-    memory.extend_from_slice(&fixture.initial_memory);
+    let region = if mode == Mode::Memory {
+        let start = region_start(candidate.ir.isa);
+        vec![eval::DataRange {
+            start,
+            bytes: (start..start + REGION_SIZE)
+                .map(|address| eval::hash(trial, address) as u8)
+                .collect(),
+            read_only: false,
+        }]
+    } else {
+        Vec::new()
+    };
+    let region = eval::Data::new(region);
+    let mut memory = fixture.initial_memory.clone();
     memory.extend(table_words(&candidate.ir));
     memory.extend(aggregate_memory);
     if let Some(state) = segment_state(candidate, trial)
@@ -1848,12 +1854,7 @@ fn interpret_noting(
         step_limit: trials::STEP_LIMIT,
     };
     let mut relocated = None;
-    if candidate
-        .code
-        .contains("/* target frame's return-address slot */")
-        || candidate.code.contains("/* target entry stack pointer */")
-        || candidate.code.contains("/* entry stack offset: ")
-    {
+    if !candidate.entry_reads.is_empty() {
         let sp = vlk::arch::stack_pointer(candidate.ir.isa);
         if candidate.marshalling.is_some()
             || candidate
@@ -1880,7 +1881,10 @@ fn interpret_noting(
     let ir = relocated.as_ref().unwrap_or(&candidate.ir);
     let run = |setup: &eval::Setup<'_>| {
         let mut noted = calls::Noted::new(candidate, ir, trial);
-        let outcome = eval::run_with_data(ir, setup, &eval::Data::new(Vec::new()), &mut noted);
+        let mut outcome = eval::run_with_data(ir, setup, &region, &mut noted);
+        if let Outcome::Return { memory, .. } | Outcome::Trap { memory, .. } = &mut outcome {
+            memory.retain(|address, byte| region.byte(*address) != Some(*byte));
+        }
         (outcome, noted)
     };
     let (outcome, noted) = run(&setup);
@@ -1898,6 +1902,11 @@ fn interpret_noting(
         return Err("reads a register that is not a parameter");
     }
     Ok((outcome, noted.calls))
+}
+
+/// The bits of the double that holds the single `bits`.
+fn as_double(bits: u64) -> u64 {
+    f64::from(f32::from_bits(bits as u32)).to_bits()
 }
 
 pub fn mask(candidate: &Candidate) -> u64 {
@@ -2230,7 +2239,7 @@ pub fn bound_candidate(
     index: usize,
     reserved: &mut BTreeSet<String>,
 ) -> (String, Vec<(String, SegmentBase)>) {
-    let mut code = bound_globals(&renamed(&candidate.code, index));
+    let mut code = bound_globals(&renamed(&candidate.code, index), &candidate.globals, index);
     if vlk::arch::pointer_bytes(candidate.ir.isa) == 4 {
         code = narrow_member_pointers(&code);
     }
@@ -2256,55 +2265,61 @@ pub fn bound_candidate(
             SegmentBase::Gs => "gs",
         };
         let name = fresh_name(reserved, &format!("vlk_segment_{index}_{kind}"));
-        code = replace_c_identifier(&code, &dependency.provider, &name);
+        let provider = &dependency.provider;
+        code = format!("#define {provider} {name}\n{code}\n#undef {provider}\n");
         providers.push((name, dependency.segment));
     }
     (calls::bound(candidate, code, index), providers)
 }
 
-/// Where the name of the object stands in its C declaration: before its arrays, and after
-/// `(*` in a pointer to a function.
-fn declared_name(declaration: &str) -> std::ops::Range<usize> {
-    let end = match declaration.find("(*") {
-        Some(at) => declaration[at..].find(['[', ')']).map(|end| at + end),
-        None => declaration.find('['),
-    }
-    .unwrap_or(declaration.len());
-    let start = declaration[..end]
-        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .map_or(0, |at| at + 1);
-    start..end
+/// Whether `line` declares the global `name`.
+pub fn declares(line: &str, name: &str) -> bool {
+    line.starts_with("extern ") && replace_c_identifier(line, name, "") != line
 }
 
-pub fn bound_globals(code: &str) -> String {
-    let mut bindings = Vec::new();
-    let mut output = String::new();
-    for line in code.lines() {
-        let Some((declaration, address)) = line.split_once("; /* address: 0x") else {
-            writeln!(output, "{line}").expect("writing to a String");
-            continue;
-        };
-        let Some(declaration) = declaration.strip_prefix("extern ") else {
-            assert!(
-                declaration.starts_with("static const ") || declaration == "}",
-                "invalid global declaration: {line}"
-            );
-            writeln!(output, "{line}").expect("writing to a String");
-            continue;
-        };
-        let Some(address) = address.strip_suffix(" */") else {
-            panic!("invalid global address: {line}");
-        };
-        let place = declared_name(declaration);
-        let name = &declaration[place.clone()];
-        let mut ty = declaration.to_owned();
-        ty.replace_range(place, "");
-        // The type of an object is its declaration without the name.
-        let value = format!("(*(__typeof__({ty}) *)(uintptr_t)0x{address}ULL)");
-        bindings.push((name, value));
+/// `code` with each of `globals` read at its address. Its declaration stays under a name
+/// of its own, which has its type; `scope` tells apart those of one program.
+pub fn bound_globals(code: &str, globals: &[Global], scope: usize) -> String {
+    let mut code = code.to_owned();
+    for Global { name, address } in globals {
+        let ty = format!("vlk_type_{scope}_{name}");
+        let value = format!("(*(__typeof__({ty}) *)(uintptr_t)0x{address:x}ULL)");
+        code = code
+            .split_inclusive('\n')
+            .map(|line| {
+                let written = if declares(line, name) { &ty } else { &value };
+                replace_c_identifier(line, name, written)
+            })
+            .collect();
     }
-    for (name, value) in bindings {
-        output = replace_c_identifier(&output, name, &value);
+    code
+}
+
+/// `code` with each of `globals` the first bytes `image` has at its address.
+pub fn defined_globals(code: &str, globals: &[Global], image: &Image) -> String {
+    let mut output = String::new();
+    let mut declared = BTreeSet::new();
+    for line in code.lines() {
+        let global = globals.iter().find(|global| declares(line, &global.name));
+        if global.is_some_and(|global| !declared.insert(&global.name)) {
+            continue;
+        }
+        writeln!(output, "{line}").expect("writing to a String");
+        let Some(Global { name, address }) = global else {
+            continue;
+        };
+        let index = declared.len();
+        let bytes: Vec<String> = (0..256)
+            .map_while(|offset| image.read_vaddr(address.checked_add(offset)?, 1))
+            .map(|byte| byte[0].to_string())
+            .collect();
+        assert!(!bytes.is_empty(), "the bytes at {address:x}: {line}");
+        writeln!(
+            output,
+            "_Alignas(16) static uint8_t vlk_object_{index}[] = {{{}}};\n#define {name} (*(__typeof__({name}) *)vlk_object_{index})",
+            bytes.join(",")
+        )
+        .expect("writing to a String");
     }
     output
 }
@@ -2481,14 +2496,20 @@ pub fn aggregate_call(
         result.alignment
     )
     .expect("formatting into a String cannot fail");
-    writeln!(text, "        uint64_t vlk_word = 0;").expect("formatting into a String cannot fail");
-    writeln!(text, "        for (unsigned byte = 0; byte < {}; byte++) vlk_word |= (uint64_t)((const unsigned char *)&vlk_result)[{} + byte] << (8 * byte);", call.result.bytes, call.result.offset).expect("formatting into a String cannot fail");
-    writeln!(
-        text,
-        "        return vlk_word & 0x{:x}ULL;\n    }}",
-        call.result.mask
-    )
-    .expect("formatting into a String cannot fail");
+    text.push_str("        uint64_t vlk_joined = 0;\n");
+    for ObjectSlice {
+        offset,
+        bytes,
+        mask,
+    } in &call.results
+    {
+        writeln!(
+            text,
+            "        {{\n            uint64_t vlk_word = 0;\n            for (unsigned byte = 0; byte < {bytes}; byte++) vlk_word |= (uint64_t)((const unsigned char *)&vlk_result)[{offset} + byte] << (8 * byte);\n            vlk_joined = vlk_joined * 0x{RESULT_FACTOR:x}ULL + (vlk_word & 0x{mask:x}ULL);\n        }}"
+        )
+        .expect("formatting into a String cannot fail");
+    }
+    text.push_str("        return vlk_joined;\n    }\n");
 }
 
 pub fn program(
@@ -2504,64 +2525,29 @@ pub fn program(
     let region = region_start(isa);
     let frame = frame_base(isa);
     let mut text = format!("{HEADER}{}", calls::support());
-    let frame_providers: BTreeSet<_> = alive
+    let entry_reads: BTreeSet<(&str, EntryState)> = alive
         .iter()
-        .flat_map(|&index| {
-            candidates[index].code.lines().filter_map(|line| {
-                line.strip_prefix("uint64_t *").and_then(|line| {
-                    line.strip_suffix("(void); /* target frame's return-address slot */")
-                })
-            })
-        })
+        .flat_map(|&index| &candidates[index].entry_reads)
+        .map(|read| (read.provider.as_str(), read.state))
         .collect();
-    for provider in frame_providers {
-        writeln!(
-            text,
-            "uint64_t *{provider}(void) {{ return (uint64_t *)(uintptr_t)0x{:x}ULL; }}",
-            frame
-        )
-        .expect("formatting into a String cannot fail");
-    }
-    let stack_providers: BTreeSet<_> = alive
-        .iter()
-        .flat_map(|&index| {
-            candidates[index].code.lines().filter_map(|line| {
-                line.strip_prefix("uint64_t ")
-                    .and_then(|line| line.strip_suffix("(void); /* target entry stack pointer */"))
-            })
-        })
-        .collect();
-    for provider in stack_providers {
-        writeln!(
-            text,
-            "uint64_t {provider}(void) {{ return 0x{frame:x}ULL; }}"
-        )
-        .expect("formatting into a String cannot fail");
-    }
-    let mut argument_providers = BTreeSet::new();
-    for &index in alive {
-        for line in candidates[index].code.lines() {
-            let Some(line) = line.strip_prefix("extern uint8_t *") else {
-                continue;
-            };
-            let Some((provider, offset)) = line.split_once("; /* entry stack offset: 0x") else {
-                continue;
-            };
-            let Some(offset) = offset.strip_suffix(" */") else {
-                continue;
-            };
-            let offset = u64::from_str_radix(offset, 16).expect("a rendered stack offset");
-            argument_providers.insert((provider, offset));
+    for (provider, state) in entry_reads {
+        match state {
+            EntryState::StackPointer => {
+                writeln!(
+                    text,
+                    "uint64_t {provider}(void) {{ return 0x{frame:x}ULL; }}"
+                )
+            }
+            EntryState::ReturnSlot => writeln!(
+                text,
+                "uint64_t *{provider}(void) {{ return (uint64_t *)(uintptr_t)0x{frame:x}ULL; }}"
+            ),
+            EntryState::Stack(offset) => writeln!(
+                text,
+                "uint8_t *{provider} = (uint8_t *)(uintptr_t)0x{:x}ULL;",
+                frame.wrapping_add_signed(offset)
+            ),
         }
-    }
-    for (provider, offset) in argument_providers {
-        writeln!(
-            text,
-            "uint8_t *{provider} = (uint8_t *)(uintptr_t)0x{:x}ULL;",
-            frame
-                .checked_add(offset)
-                .expect("a bounded test frame offset")
-        )
         .expect("writing to a String");
     }
     if mode == Mode::Memory {
@@ -3034,7 +3020,7 @@ pub fn physical_stack_call(ir: &FunctionIr, rows: usize) -> Option<AggregateCall
     let bytes = vlk::arch::pointer_bytes(ir.isa);
     Some(AggregateCall {
         signature,
-        result: ObjectSlice {
+        results: vec![ObjectSlice {
             offset: 0,
             bytes,
             mask: if bytes == 4 {
@@ -3042,7 +3028,7 @@ pub fn physical_stack_call(ir: &FunctionIr, rows: usize) -> Option<AggregateCall
             } else {
                 u64::MAX
             },
-        },
+        }],
         upper_bits: vec![0; rows],
     })
 }

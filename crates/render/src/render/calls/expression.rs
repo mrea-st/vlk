@@ -329,7 +329,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     }
     passed.resize_with(count, Argument::missing);
     if unread {
-        return format!("{callee}({})", written(&passed, ctx));
+        return format!("{callee}({})", open_arguments(&callee, &passed, ctx));
     }
     // A list left as the frame object it is has a type of its own; where
     // `va_list` is a structure, no cast makes it one.
@@ -409,7 +409,22 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             .collect();
         return format!("{callee}({})", whole(ordered));
     }
-    format!("{callee}({})", written(&passed, ctx))
+    let passed = if direct.is_some() && unmatched.is_none() {
+        open_arguments(&callee, &passed, ctx)
+    } else {
+        written(&passed, ctx)
+    };
+    format!("{callee}({passed})")
+}
+
+/// The arguments of a call to a function whose definition may type them.
+fn open_arguments(callee: &str, arguments: &[Argument<'_>], ctx: &Ctx<'_>) -> String {
+    let arguments: Vec<String> = arguments
+        .iter()
+        .enumerate()
+        .map(|(position, argument)| argument.open_text(callee, position, ctx))
+        .collect();
+    arguments.join(", ")
 }
 
 fn written(arguments: &[Argument<'_>], ctx: &Ctx<'_>) -> String {

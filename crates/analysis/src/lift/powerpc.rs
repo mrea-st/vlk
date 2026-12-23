@@ -22,7 +22,7 @@ use super::registers::{self, WORD, is_frame_address, low, offset_by, sign_extend
 use super::{Decoded, Machine};
 use vlk_arch::arch::powerpc::{CA, CTR, F0, LR, R2, R31, SO, SP, condition, slot};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Ordering, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Ordering, Origin, RegRef, Stmt, StmtKind};
 use vlk_types::types::{Convention, Precision};
 
 /// The temporaries whose values outlive the instruction that sets them.
@@ -522,7 +522,7 @@ impl<'a> Lifter<'a> {
                     return false;
                 };
                 if link {
-                    self.assign(LR, Expr::number(next));
+                    self.assign(LR, Expr::address(next));
                     if !links_only(self.image, target, next) {
                         self.call(Some(target), None);
                     }
@@ -537,7 +537,7 @@ impl<'a> Lifter<'a> {
                 };
                 let test = self.condition(bo, bi);
                 if link {
-                    self.assign(LR, Expr::number(next));
+                    self.assign(LR, Expr::address(next));
                     if links_only(self.image, target, next) {
                         return false;
                     }
@@ -555,7 +555,7 @@ impl<'a> Lifter<'a> {
                 let test = self.condition(bo, bi);
                 if link {
                     let through = self.hold(Expr::reg(LR, width));
-                    self.assign(LR, Expr::number(next));
+                    self.assign(LR, Expr::address(next));
                     return self.call_when(pc, test, None, Some(through));
                 }
                 let ret = self.ret();
@@ -569,7 +569,7 @@ impl<'a> Lifter<'a> {
                 }
                 let test = self.condition(bo, bi);
                 if link {
-                    self.assign(LR, Expr::number(next));
+                    self.assign(LR, Expr::address(next));
                     return self.call_when(pc, test, None, Some(Expr::reg(CTR, width)));
                 }
                 let jump = Stmt::jump(Expr::reg(CTR, width));
@@ -1713,17 +1713,15 @@ impl Machine for Lifter<'_> {
             // r12; its TOC pointer is in r2 throughout, as the caller
             // restores it after each call.
             let mut at_entry = Known::default();
-            at_entry.insert(slot(12), self.start);
+            at_entry.insert(slot(12), (self.start, Origin::Address));
             if let Some(toc) = self.image.global_pointer {
-                at_entry.insert(R2, toc);
+                at_entry.insert(R2, (toc, Origin::Address));
             }
             return Rules {
                 at_entry,
                 fixed: &[R2],
                 frame: &[SP, R31],
-                saved: &[
-                    11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, R31,
-                ],
+                saved: &[],
                 folds: true,
                 calls_through_registers: false,
             };
@@ -1734,9 +1732,7 @@ impl Machine for Lifter<'_> {
             // reads, once its entry code sets it.
             fixed: &[27],
             frame: &[SP, R31],
-            saved: &[
-                11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, R31,
-            ],
+            saved: &[27],
             folds: true,
             calls_through_registers: false,
         }

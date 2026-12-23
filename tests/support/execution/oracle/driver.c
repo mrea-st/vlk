@@ -24,8 +24,9 @@ struct vlk_callee {
     uint64_t address;
     /* The integer arguments it reads as strings, one bit each. */
     uint32_t strings;
-    /* Whether it returns a structure at the address its first argument is,
-       which it returns too. */
+    /* 1 where it returns a structure at the address its first argument is,
+       which it returns too; 4 or 8, the bytes of the float it returns on the
+       x87 stack. */
     uint32_t result;
 };
 extern unsigned long long (*const vlk_entries[])(const unsigned long long *arguments);
@@ -41,6 +42,10 @@ extern const uint64_t vlk_result_keys[4];
 #define VLK_WORDS 256
 #define VLK_OUTPUT (1 << 22)
 #define VLK_SPANS 4096
+/* The words of the stack a call is recorded with. */
+#ifndef VLK_STACK
+#define VLK_STACK 8
+#endif
 /* The stack a run finds filled, and the one its faults are handled on. */
 #define VLK_FILLED (1 << 16)
 #define VLK_HANDLER (1 << 18)
@@ -316,8 +321,8 @@ static void vlk_record_call(vlk_context *context) {
     for (int i = 0; i < 8; i++) {
         vlk_hex(vlk_float_argument(context, i));
     }
-    const uint64_t *stack = vlk_stack_arguments(context);
-    for (int i = 0; i < 8; i++) {
+    __typeof__(vlk_stack_arguments(context)) stack = vlk_stack_arguments(context);
+    for (int i = 0; i < VLK_STACK; i++) {
         vlk_hex(stack[i]);
     }
     vlk_text("\n");
@@ -353,10 +358,17 @@ static void vlk_record_call(vlk_context *context) {
         integers[i] = vlk_hash(vlk_seed ^ vlk_ordinal, vlk_result_keys[i]);
         floats[i] = vlk_hash(vlk_seed ^ vlk_ordinal, vlk_result_keys[2 + i]);
     }
-    if (callee.result) {
+    if (callee.result == 1) {
         integers[0] = vlk_integer_argument(context, 0);
     }
     vlk_return(context, integers, floats);
+#ifdef __i386__
+    if (callee.result == 1) {
+        vlk_return_structure(context);
+    } else if (callee.result) {
+        vlk_return_float(context, callee.result, floats[0]);
+    }
+#endif
 }
 
 static void vlk_fault(int sig, siginfo_t *info, void *opaque) {
@@ -424,12 +436,34 @@ static void vlk_written(void) {
                 at++;
             }
             vlk_text("\n");
-            for (long word = start & ~7L; word < at; word += 8) {
-                vlk_pointee("m", page + word, *(uint64_t *)(page + word));
+            long width = sizeof(uintptr_t);
+            for (long word = start & -width; word < at; word += width) {
+                vlk_pointee("m", page + word, *(uintptr_t *)(page + word));
             }
         }
     }
 }
+
+#ifdef VLK_OWN_MAPPINGS
+/* Notes what this program has mapped, where the function would read its
+   memory in place of what the interpreter reads there. */
+static void vlk_note_own(void) {
+    FILE *maps = fopen("/proc/self/maps", "r");
+    char line[512];
+    while (maps && fgets(line, sizeof line, maps)) {
+        uintptr_t start, end;
+        char read;
+        if (sscanf(line, "%" SCNxPTR "-%" SCNxPTR " %c", &start, &end, &read) == 3 && read == 'r') {
+            /* The stack grows. */
+            int stack = start <= (uintptr_t)line && (uintptr_t)line < end;
+            vlk_add(vlk_occupied, &vlk_occupied_count, stack ? start - (1 << 20) : start, end);
+        }
+    }
+    if (!maps || fclose(maps) != 0) {
+        exit(2);
+    }
+}
+#endif
 
 static void vlk_read_image(const char *path) {
     FILE *file = fopen(path, "rb");
@@ -542,6 +576,9 @@ int main(int argc, char **argv) {
         action.sa_flags = SA_ONSTACK;
         sigaction(stops[i], &action, 0);
     }
+#ifdef VLK_OWN_MAPPINGS
+    vlk_note_own();
+#endif
     uint64_t entry, count;
     while (scanf(" r %" SCNx64 " %" SCNx64 " %" SCNx64, &entry, &vlk_seed, &count) == 3) {
         unsigned long long arguments[VLK_WORDS] = {0};

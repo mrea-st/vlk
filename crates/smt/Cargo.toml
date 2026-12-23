@@ -16,6 +16,7 @@ vlk-types.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 vlk-analysis = { path = "../analysis" }
+vlk-eval = { path = "../eval" }
 syn.workspace = true
 vlk-render = { path = "../render" }
 

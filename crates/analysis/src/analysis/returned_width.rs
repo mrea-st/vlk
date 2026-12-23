@@ -334,7 +334,12 @@ pub fn with_words(program: &Program, ir: &FunctionIr, addr: u64, returned: Retur
         .entered
         .iter()
         .all(|register| (of(&tested, register) != 0 || called) && of(&read, register) <= mask(32));
-    if words && !super::results::upper_half_read(program, addr) {
+    // A test of the low word alone tells of a word whoever reads the result.
+    let untested = returned
+        .entered
+        .iter()
+        .any(|register| of(&tested, register) == 0);
+    if words && !super::results::upper_half_read(program, addr, untested) {
         Returned {
             width: Width::Word,
             entered: Vec::new(),

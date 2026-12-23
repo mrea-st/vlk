@@ -45,6 +45,7 @@ fn run(code: &str) -> String {
 /// the source does. Skipped for a target the compiler does not have.
 #[test]
 fn structures_returned_in_registers_reach_the_caller_whole() {
+    let program = common::Program::default();
     let source = include_str!("cases/aggregates64.c");
     let functions = functions(source);
     let driver = driver(&functions);
@@ -68,13 +69,13 @@ fn structures_returned_in_registers_reach_the_caller_whole() {
             let mut code = String::new();
             for (name, _) in &functions {
                 let address = binary.find(name).unwrap().addr;
-                code.push_str(&binary.decompile(address, None).unwrap());
+                code.push_str(&program.decompile(&mut binary, address, None).unwrap());
             }
             for loss in ["also returned by", "also returns", "unsupported"] {
                 assert!(!code.contains(loss), "{tag}: {code}");
             }
             let expected = expected.get_or_insert_with(|| run(&format!("{source}{driver}")));
-            let printed = run(&format!("{}{driver}", vlk::render::combine(&code)));
+            let printed = run(&format!("{}{driver}", program.joined(&code)));
             assert_eq!(&printed, expected, "{tag}: {code}");
         }
     }

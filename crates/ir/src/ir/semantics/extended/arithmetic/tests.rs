@@ -83,7 +83,7 @@ fn single_operations_agree_with_the_machine() {
     };
     for _ in 0..200_000 {
         let (a, b) = (next(), next());
-        let wide = |value: f32| super::super::widen(u64::from(value.to_bits()), Single);
+        let wide = |value: f32| super::super::widen(u64::from(value.to_bits()), Single, true);
         for (op, expected) in [
             (Add, a + b),
             (Sub, a - b),
@@ -149,8 +149,9 @@ fn integers_convert_as_the_manual_says() {
         }
     }
     assert_eq!(from_integer(1), ONE);
-    let half =
-        |value: f64| super::super::widen(value.to_bits(), vlk_types::types::Precision::Double);
+    let half = |value: f64| {
+        super::super::widen(value.to_bits(), vlk_types::types::Precision::Double, true)
+    };
     for (value, nearest, zero, down, up) in [
         (0.5, 0, 0, 0, 1),
         (1.5, 2, 1, 1, 2),

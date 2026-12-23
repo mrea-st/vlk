@@ -241,17 +241,13 @@ impl Binary {
         &mut self,
         addresses: &[u64],
         deadline: Option<Instant>,
-    ) -> Result<Vec<Result<String>>> {
+    ) -> Result<Vec<Result<Unit>>> {
         if let [address] = addresses {
             self.refresh_project(deadline)?;
             passed(deadline)?;
-            return Ok(vec![self.decompile(*address, deadline)]);
+            return Ok(vec![self.decompile_unit(*address, deadline)]);
         }
-        let units = self.render_batch(addresses, deadline, false)?;
-        let codes = crate::parallel::map(&units, |unit| unit.as_ref().ok().map(Unit::code));
-        Ok(std::iter::zip(units, codes)
-            .map(|(unit, code)| unit.map(|_| code.expect("a rendered function has code")))
-            .collect())
+        self.render_batch(addresses, deadline, false)
     }
 
     /// Renders functions to be printed together as one program: as

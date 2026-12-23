@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 
+use vlk_ir::ir::cfg::{Cfg, UnusedStarts};
 use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -79,6 +80,51 @@ pub(super) fn same_statement(left: &Stmt, right: &Stmt) -> bool {
         ) => target == other,
         _ => false,
     }
+}
+
+/// Whether every way on from the block that dominates `members` and returns ends in one of
+/// them, so that code they share follows without a jump.
+fn meet(ir: &FunctionIr, graph: &Cfg, members: &[usize]) -> bool {
+    let dominators = graph.dominators();
+    let mut top = members[0];
+    while !members
+        .iter()
+        .all(|member| dominators.dominates(top, *member))
+    {
+        match dominators.idom[top] {
+            Some(parent) => top = parent,
+            None => return false,
+        }
+    }
+    if members.contains(&top) {
+        return false;
+    }
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut pending = vec![top];
+    while let Some(block) = pending.pop() {
+        if members.contains(&block) || !seen.insert(block) {
+            continue;
+        }
+        if !dominators.dominates(top, block)
+            || graph.successors[block].contains(&top)
+            || matches!(
+                ir.blocks[block].stmts.last(),
+                Some(
+                    Stmt {
+                        kind: StmtKind::Ret { .. },
+                        ..
+                    } | Stmt {
+                        kind: StmtKind::ExceptionReturn,
+                        ..
+                    }
+                )
+            )
+        {
+            return false;
+        }
+        pending.extend(&graph.successors[block]);
+    }
+    true
 }
 
 /// Share exact suffixes, including their explicit successor. Calls and
@@ -168,30 +214,26 @@ pub(in crate::render) fn merged(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let mut merged = ir.clone();
     let mut used = vec![false; ir.blocks.len()];
-    // Unresolved direct targets must not become edges to a new block.
-    let mut next = ir.blocks.iter().map(|block| block.start).max().unwrap_or(0);
-    for target in ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .flat_map(Stmt::targets)
-    {
-        next = next.max(*target);
-    }
+    let graph = Cfg::of(ir);
+    let mut starts = UnusedStarts::of(ir);
     let mut changed = false;
     for group in groups {
         let members: Vec<_> = group
             .into_iter()
             .filter(|(block, _)| !used[*block])
             .collect();
-        if members.len() < 2 {
+        let Some((first, position)) = members.first().copied() else {
+            continue;
+        };
+        let blocks: Vec<usize> = members.iter().map(|(block, _)| *block).collect();
+        let lines = ir.blocks[first].stmts.len() - position - 1;
+        if blocks.len() < 2
+            || super::node::repeats_well(lines * (blocks.len() - 1), blocks.len())
+                && !meet(ir, &graph, &blocks)
+        {
             continue;
         }
-        let Some(address) = next.checked_add(1) else {
-            break;
-        };
-        next = address;
-        let (first, position) = members[0];
+        let address = starts.take();
         let mut stmts = ir.blocks[first].stmts[position..].to_vec();
         for (offset, stmt) in stmts.iter_mut().enumerate() {
             if members.iter().any(|(block, position)| {
@@ -214,7 +256,7 @@ pub(in crate::render) fn merged(ir: &FunctionIr) -> Option<FunctionIr> {
     if !changed {
         return shared;
     }
-    Some(super::duplicate::threaded(&merged).unwrap_or(merged))
+    Some(super::graph::threaded(&merged).unwrap_or(merged))
 }
 
 #[cfg(test)]
@@ -240,14 +282,57 @@ mod tests {
                 ],
             })
             .collect();
+        ir.blocks.insert(
+            0,
+            Block {
+                start: 0,
+                stmts: vec![Stmt::brif(
+                    vlk_ir::ir::Cond::Eq,
+                    Expr::reg(1, 64),
+                    Expr::number(0),
+                    20,
+                )],
+            },
+        );
         ir
+    }
+
+    #[test]
+    fn a_few_shared_lines_stay_where_another_path_would_have_to_jump_past_them() {
+        let mut ir = exits();
+        ir.blocks[1].stmts.insert(
+            0,
+            Stmt::brif(vlk_ir::ir::Cond::Eq, Expr::reg(2, 64), Expr::number(0), 30),
+        );
+        let rest = ir.blocks[1].stmts.split_off(1);
+        ir.blocks.insert(
+            2,
+            Block {
+                start: 15,
+                stmts: rest,
+            },
+        );
+        ir.blocks.push(Block {
+            start: 30,
+            stmts: vec![Stmt::ret(Expr::number(3))],
+        });
+        assert!(merged(&ir).is_none());
+        // Many lines are worth the jump.
+        for block in [2, 3] {
+            let line = ir.blocks[block].stmts[0].clone();
+            ir.blocks[block].stmts.splice(
+                0..0,
+                std::iter::repeat_n(line, 2 * super::super::node::REPEATED_LINES),
+            );
+        }
+        assert!(merged(&ir).is_some());
     }
 
     #[test]
     fn constants_and_successors_must_match() {
         let mut ir = exits();
         assert!(merged(&ir).is_some());
-        ir.blocks[1].stmts[0] = Stmt::assign(
+        ir.blocks[2].stmts[0] = Stmt::assign(
             RegRef {
                 index: 0,
                 width: 64,
@@ -255,36 +340,37 @@ mod tests {
             Expr::number(20),
         );
         assert!(merged(&ir).is_none());
-        ir.blocks[1].stmts[0] = ir.blocks[0].stmts[0].clone();
-        ir.blocks[0].stmts[1] = Stmt::branch(100);
-        ir.blocks[1].stmts[1] = Stmt::branch(200);
-        assert!(merged(&ir).is_none());
+        ir.blocks[2].stmts[0] = ir.blocks[1].stmts[0].clone();
+        ir.blocks[1].stmts[1] = Stmt::branch(100);
+        ir.blocks[2].stmts[1] = Stmt::branch(200);
+        // The assignment may move before the test, but each block goes on to its own place.
+        let merged = merged(&ir).unwrap_or(ir);
+        assert_eq!(merged.blocks[1].stmts.last(), Some(&Stmt::branch(100)));
+        assert_eq!(merged.blocks[2].stmts.last(), Some(&Stmt::branch(200)));
     }
 
     #[test]
-    fn excludes_exception_regions_and_address_overflow() {
+    fn excludes_exception_regions() {
         let mut ir = exits();
         ir.landing_pads.push((20, vec![(10, 20)]));
-        assert!(merged(&ir).is_none());
-        ir.landing_pads.clear();
-        ir.blocks[1].start = u64::MAX;
         assert!(merged(&ir).is_none());
     }
 
     #[test]
     fn new_blocks_do_not_capture_external_branches() {
         let mut ir = exits();
-        for block in &mut ir.blocks {
-            block.stmts[1] = Stmt::branch(21);
+        let outside = UnusedStarts::of(&ir).take();
+        for block in &mut ir.blocks[1..] {
+            block.stmts[1] = Stmt::branch(outside);
         }
         let merged = merged(&ir).unwrap();
-        assert!(merged.blocks.iter().all(|block| block.start != 21));
+        assert!(merged.blocks.iter().all(|block| block.start != outside));
         assert!(matches!(
             merged.blocks.last().unwrap().stmts.last(),
-            Some(Stmt {
-                kind: StmtKind::Br { target: 21, .. },
+            Some(Stmt { kind: StmtKind::Br {
+                target,
                 ..
-            })
+            }, .. }) if *target == outside
         ));
     }
 }

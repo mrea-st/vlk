@@ -5,7 +5,7 @@
 use rustc_hash::FxHashMap;
 
 use super::Node;
-use vlk_ir::ir::cfg::Cfg;
+use vlk_ir::ir::cfg::{Cfg, end_of_jumps};
 use vlk_ir::ir::{Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 const MAX_TESTS: usize = 4;
@@ -187,24 +187,59 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
     }) {
         return None;
     }
-    let mut ir = ir.clone();
-    let mut changed = false;
+    let graph = Cfg::of(ir);
+    let index = &graph.index;
+    let mut entries: Vec<usize> = graph.predecessors.iter().map(Vec::len).collect();
+    let mut joined: Option<FunctionIr> = None;
+    let mut following: Vec<usize> = (1..=ir.blocks.len()).collect();
+    let mut taken_in = vec![false; ir.blocks.len()];
     let mut block = 0;
-    let mut cfg = Cfg::of(&ir);
     while block < ir.blocks.len() {
-        match join(&ir, &cfg, block) {
-            Some((stmt, removed)) => {
-                *ir.blocks[block].stmts.last_mut().expect("a test") = stmt;
-                ir.blocks.remove(removed);
-                cfg = Cfg::of(&ir);
-                changed = true;
-                // The joined test may complete the one before it in turn.
-                block = block.saturating_sub(1);
+        let current = joined.as_ref().unwrap_or(ir);
+        let found = if taken_in[block] {
+            None
+        } else {
+            join(current, &entries, index, &following, block)
+        };
+        let Some((stmt, second)) = found else {
+            block += 1;
+            continue;
+        };
+        let leads = |ir: &FunctionIr, following: &[usize], block: usize| {
+            let last = ir.blocks[block].stmts.last();
+            let mut next: Vec<usize> = last
+                .into_iter()
+                .flat_map(Stmt::targets)
+                .filter_map(|target| index.get(target).copied())
+                .collect();
+            next.extend((following[block] < ir.blocks.len()).then_some(following[block]));
+            next
+        };
+        for left in [block, second] {
+            for next in leads(current, &following, left) {
+                entries[next] -= 1;
             }
-            None => block += 1,
         }
+        let current = joined.get_or_insert_with(|| ir.clone());
+        *current.blocks[block].stmts.last_mut().expect("a test") = stmt;
+        taken_in[second] = true;
+        // What fell to the block taken in falls to the one after it.
+        if following[block] == second {
+            following[block] = following[second];
+        }
+        for next in leads(current, &following, block) {
+            entries[next] += 1;
+        }
+        // The joined test may complete the one before it in turn.
+        block = (0..block)
+            .rev()
+            .find(|before| !taken_in[*before])
+            .unwrap_or(block);
     }
-    changed.then_some(ir)
+    let mut joined = joined?;
+    let mut taken_in = taken_in.into_iter();
+    joined.blocks.retain(|_| taken_in.next() == Some(false));
+    Some(joined)
 }
 
 // These conditions read processor flags rather than compare the two values.
@@ -233,31 +268,34 @@ fn test(stmt: Option<&Stmt>) -> Option<(Cond, u8, &Expr, &Expr, u64)> {
 /// The test ending `block` joined with the block after it, or the one it
 /// branches to, when that one only tests and nothing else enters it: the
 /// new test and the position of the block it takes in.
-fn join(ir: &FunctionIr, cfg: &Cfg, block: usize) -> Option<(Stmt, usize)> {
+fn join(
+    ir: &FunctionIr,
+    entries: &[usize],
+    index: &FxHashMap<u64, usize>,
+    following: &[usize],
+    block: usize,
+) -> Option<(Stmt, usize)> {
     let Some((first, width, lhs, rhs, taken)) = test(ir.blocks[block].stmts.last()) else {
         return None;
     };
     let starts = |position: usize| ir.blocks.get(position).map(|block| block.start);
-    let Some(fallthrough) = starts(block + 1) else {
+    let next = following[block];
+    let Some(fallthrough) = starts(next) else {
         return None;
     };
-    let position = |start: u64| cfg.index.get(&start).copied();
-    let same = |one: u64, other: u64| same_place(ir, &cfg.index, one, other);
+    let position = |start: u64| index.get(&start).copied();
+    let same = |one: u64, other: u64| same_place(ir, index, one, other);
     let first_test = || (first, lhs.clone(), rhs.clone());
-    for second in [Some(block + 1), position(taken)].into_iter().flatten() {
+    for second in [Some(next), position(taken)].into_iter().flatten() {
         let candidate = &ir.blocks[second];
-        if second == 0
-            || second == block
-            || cfg.entries(candidate.start) != 1
-            || candidate.stmts.len() != 1
-        {
+        if second == 0 || second == block || entries[second] != 1 || candidate.stmts.len() != 1 {
             continue;
         }
         let Some((cond, other_width, other_lhs, other_rhs, other)) = test(candidate.stmts.last())
         else {
             continue;
         };
-        let Some(after) = starts(second + 1) else {
+        let Some(after) = starts(following[second]) else {
             continue;
         };
         if [other, after].contains(&candidate.start) {
@@ -265,7 +303,7 @@ fn join(ir: &FunctionIr, cfg: &Cfg, block: usize) -> Option<(Stmt, usize)> {
         }
         let holds = truth(cond, other_width, other_lhs, other_rhs);
         let fails = truth(cond.invert(), other_width, other_lhs, other_rhs);
-        let (test, then, els, target) = if second == block + 1 {
+        let (test, then, els, target) = if second == next {
             if same(other, taken) {
                 // a || b goes where both go; otherwise on.
                 (first_test(), Expr::number(1), holds, taken)
@@ -304,8 +342,8 @@ fn join(ir: &FunctionIr, cfg: &Cfg, block: usize) -> Option<(Stmt, usize)> {
 /// the same block, or to blocks that only return the same value.
 fn same_place(ir: &FunctionIr, index: &FxHashMap<u64, usize>, one: u64, other: u64) -> bool {
     let (one, other) = (
-        follow_branches(ir, index, one),
-        follow_branches(ir, index, other),
+        end_of_jumps(&ir.blocks, index, one),
+        end_of_jumps(&ir.blocks, index, other),
     );
     if one == other {
         return true;
@@ -372,30 +410,6 @@ fn same_place(ir: &FunctionIr, index: &FxHashMap<u64, usize>, one: u64, other: u
         ) => true,
         _ => false,
     }
-}
-
-/// Where control goes from a block start, past blocks that only jump or are empty.
-pub(super) fn follow_branches(
-    ir: &FunctionIr,
-    index: &FxHashMap<u64, usize>,
-    mut target: u64,
-) -> u64 {
-    for _ in 0..8 {
-        let Some(position) = index.get(&target).copied() else {
-            break;
-        };
-        match ir.blocks[position].stmts.as_slice() {
-            [
-                Stmt {
-                    kind: StmtKind::Br { target: next, .. },
-                    ..
-                },
-            ] if *next != target => target = *next,
-            [] if let Some(next) = ir.blocks.get(position + 1) => target = next.start,
-            _ => break,
-        }
-    }
-    target
 }
 
 /// A test as a truth value, one when it holds; a joined test already is one.

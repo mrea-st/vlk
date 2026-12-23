@@ -76,20 +76,20 @@ fn printed_codeview_names_and_types_compile_and_compute_source_results() {
                 (
                     "structs",
                     "flags_set_mode",
-                    "void *f",
-                    "for(unsigned v=0;v<256;++v)for(unsigned m=0;m<16;++m){unsigned f=v;flags_set_mode(&f,m);if(f!=((v&~14u)|((m&7)<<1)))return 12;}",
+                    "struct flags *f",
+                    "for(unsigned v=0;v<256;++v)for(unsigned m=0;m<16;++m){unsigned f=v;flags_set_mode((struct flags *)&f,m);if(f!=((v&~14u)|((m&7)<<1)))return 12;}",
                 ),
                 (
                     "structs",
                     "flags_level",
                     "flags_level(",
-                    "for(unsigned f=0;f<256;++f)if(flags_level(f)!=((f&1)?((f>>4)&15):((f>>1)&7)))return 13;",
+                    "for(unsigned f=0;f<256;++f){PARAMETER s;memcpy(&s,&f,4);if(flags_level(s)!=((f&1)?((f>>4)&15):((f>>1)&7)))return 13;}",
                 ),
                 (
                     "structs",
                     "word_low_byte",
                     "word_low_byte(",
-                    "for(unsigned w=0;w<1000;++w)if(word_low_byte(w)!=(w&255))return 14;",
+                    "for(unsigned w=0;w<1000;++w){PARAMETER s;memcpy(&s,&w,4);if(word_low_byte(s)!=(w&255))return 14;}",
                 ),
                 (
                     "l4_memory",
@@ -109,23 +109,12 @@ fn printed_codeview_names_and_types_compile_and_compute_source_results() {
                 let mut binary = Binary::open(&fixture).expect("fixture");
                 let addr = binary.find(name).expect("source function").addr;
                 let code = binary.decompile(addr, None).expect("printed C");
-                let binding = match name {
-                    "bump" => Some(("uint32_t", "g_counter")),
-                    "banner_first" => Some(("uint64_t", "banner")),
-                    _ => None,
+                let global = match name {
+                    "bump" => "extern int32_t g_counter;",
+                    "banner_first" => "extern uint64_t banner;",
+                    _ => "",
                 };
-                let code = if let Some((ty, alias)) = binding {
-                    let prefix = format!("extern {ty} ");
-                    let global = code
-                        .lines()
-                        .find_map(|line| line.strip_prefix(&prefix))
-                        .and_then(|line| line.split_once(';'))
-                        .expect("the global needs a named declaration")
-                        .0;
-                    code.replace(global, alias)
-                } else {
-                    code
-                };
+                assert!(code.contains(global), "{fixture:?}: {code}");
                 assert!(code.contains(expected), "{fixture:?}: {code}");
                 if name == "sum_until" && level == 0 {
                     assert!(code.contains("for (int32_t i = 1;"), "{code}");
@@ -145,8 +134,15 @@ fn printed_codeview_names_and_types_compile_and_compute_source_results() {
                 if name == "rect_area" {
                     assert!(code.contains("r->max.x"), "{code}");
                 }
+                // An aggregate in a register may be declared as such or as its bits.
+                let parameter = code
+                    .split_once(&format!("{name}("))
+                    .and_then(|(_, rest)| rest.split([',', ')']).next())
+                    .and_then(|first| first.rsplit_once(' '))
+                    .map_or("", |(ty, _)| ty);
+                let driver = driver.replace("PARAMETER", parameter);
                 let globals = match name {
-                    "bump" => "uint32_t g_counter = 41;\n",
+                    "bump" => "int32_t g_counter = 41;\n",
                     "banner_first" => "uint64_t banner = (uintptr_t)\"test ladder\";\n",
                     _ => "",
                 };

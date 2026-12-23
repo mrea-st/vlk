@@ -471,54 +471,6 @@ fn skipped_second_comparison_does_not_divide_by_zero() {
 
 #[test]
 fn comparison_chains_preserve_order_and_the_existing_limit() {
-    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = (0..10)
-        .map(|start| Block {
-            start,
-            stmts: vec![Stmt::branch(start + 1)],
-        })
-        .collect();
-    ir.blocks.extend([
-        Block {
-            start: 20,
-            stmts: vec![Stmt::branch(20)],
-        },
-        Block {
-            start: 30,
-            stmts: vec![Stmt::branch(31)],
-        },
-        Block {
-            start: 31,
-            stmts: vec![Stmt::branch(32)],
-        },
-        Block {
-            start: 32,
-            stmts: vec![Stmt::branch(30)],
-        },
-        Block {
-            start: 40,
-            stmts: Vec::new(),
-        },
-        Block {
-            start: 50,
-            stmts: vec![Stmt::jump(Expr::reg(0, 64))],
-        },
-    ]);
-    let index = vlk_ir::ir::cfg::index(&ir.blocks);
-    for (start, expected) in [
-        (0, 8),
-        (1, 9),
-        (2, 10),
-        (20, 20),
-        (30, 32),
-        (31, 30),
-        (32, 31),
-        (40, 50),
-        (50, 50),
-        (99, 99),
-    ] {
-        assert_eq!(super::follow_branches(&ir, &index, start), expected);
-    }
     for length in [3, 4, 5] {
         let mut body = vec![increment(1)];
         for position in (0..length).rev() {

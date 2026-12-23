@@ -1,5 +1,6 @@
 mod callers;
 pub(crate) mod inference;
+mod stack_floats;
 mod vfp;
 
 use std::sync::Arc;

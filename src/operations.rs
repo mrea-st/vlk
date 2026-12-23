@@ -66,6 +66,8 @@ pub struct Answer {
     pub value: Value,
     /// Whether an execution or a search reached what was asked for.
     pub reached: bool,
+    /// The printed functions whose code the result holds.
+    pub printed: Vec<crate::render::Unit>,
 }
 
 /// An operation on one open binary, and on a second where it compares two. A
@@ -402,6 +404,7 @@ pub fn handle(
     Ok(Answer {
         value,
         reached: true,
+        printed: Vec::new(),
     })
 }
 
@@ -422,6 +425,7 @@ impl Operation {
     /// Executes an operation that needs no second binary.
     pub fn run(self, binary: &mut Binary, deadline: Option<Instant>) -> Result<Answer> {
         let mut reached = true;
+        let mut printed = Vec::new();
         let value = match self {
             Self::Open => opened(binary),
             Self::SaveUnpacked { path } => {
@@ -451,7 +455,10 @@ impl Operation {
                 binary.set_string_decoding(decode_strings);
                 binary.set_instruction_addresses(addresses);
                 let addr = binary.find_code(&target)?;
-                json!(binary.decompile(addr, deadline)?)
+                let unit = binary.decompile_unit(addr, deadline)?;
+                let code = json!(unit);
+                printed.push(unit);
+                code
             }
             Self::DecompileMany { targets, addresses } => {
                 binary.set_string_decoding(true);
@@ -464,14 +471,19 @@ impl Operation {
                     None => binary.code_functions(),
                 };
                 let results = binary.decompile_many(&addrs, deadline)?;
-                let results = std::iter::zip(addrs, results).map(|(addr, result)| {
-                    let (code, error) = match result {
-                        Ok(code) => (Some(code), None),
-                        Err(error) => (None, Some(error.to_string())),
-                    };
-                    json!({ "addr": addr::format(addr), "code": code, "error": error })
+                let codes = crate::parallel::map(&results, |result| {
+                    result.as_ref().ok().map(crate::render::Unit::code)
                 });
-                results.collect()
+                let mut values = Vec::with_capacity(addrs.len());
+                for ((addr, result), code) in std::iter::zip(addrs, results).zip(codes) {
+                    let error = result.map(|unit| printed.push(unit)).err();
+                    values.push(json!({
+                        "addr": addr::format(addr),
+                        "code": code,
+                        "error": error.map(|error| error.to_string()),
+                    }));
+                }
+                values.into()
             }
             Self::Disasm { target, limit } => {
                 let addr = binary.find_code(&target)?;
@@ -523,7 +535,16 @@ impl Operation {
             }
             Self::CallSites { target, decompile } => {
                 let addr = binary.find_address(&target)?;
-                json!(binary.call_sites(addr, decompile, deadline)?)
+                let sites = binary.call_sites(addr, decompile, deadline)?;
+                let value = json!(sites);
+                printed.extend(
+                    sites
+                        .code
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(_, unit)| unit),
+                );
+                value
             }
             Self::Xrefs { target, from } => {
                 let addr = if from {
@@ -670,7 +691,11 @@ impl Operation {
                 json!({ "ok": true })
             }
         };
-        Ok(Answer { value, reached })
+        Ok(Answer {
+            value,
+            reached,
+            printed,
+        })
     }
 }
 

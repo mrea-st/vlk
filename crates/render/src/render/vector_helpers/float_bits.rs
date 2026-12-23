@@ -170,7 +170,9 @@ pub(super) fn extended_operation(op: ExtendedOp) -> Option<String> {
 /// The widening to the x87 80-bit format and the rounding from it, with a
 /// float of the precision as itself and the format as its two integers.
 pub(super) fn extended(op: Operation) -> Option<String> {
-    let (Operation::ExtendSignificand(precision)
+    let (Operation::ExtendSignificand {
+        from: precision, ..
+    }
     | Operation::ExtendTop(precision)
     | Operation::RoundExtended(precision)) = op
     else {
@@ -189,14 +191,20 @@ pub(super) fn extended(op: Operation) -> Option<String> {
         64 - fraction_bits
     );
     let body = match op {
-        Operation::ExtendSignificand(_) => format!(
+        Operation::ExtendSignificand { quiet, .. } => format!(
             "static inline uint64_t {name}({float} value) {{
-{taken}    if (exponent == {special} && fraction) return fraction | 0xc000000000000000u;
-    if (exponent) return fraction | 0x8000000000000000u;
+{taken}{}    if (exponent) return fraction | 0x8000000000000000u;
     while (fraction && !(fraction >> 63)) fraction <<= 1;
     return fraction;
 }}
-"
+",
+            if quiet {
+                format!(
+                    "    if (exponent == {special} && fraction) return fraction | 0xc000000000000000u;\n"
+                )
+            } else {
+                String::new()
+            }
         ),
         Operation::ExtendTop(_) => format!(
             "static inline uint64_t {name}({float} value) {{

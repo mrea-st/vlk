@@ -821,43 +821,8 @@ fn overlapping(application: &Application) -> Vec<State> {
 pub(super) fn pointers(application: &Application) -> Vec<u16> {
     let blocks = &application.before;
     let sp = application.stack_entries.0;
-    // The registers each block reads before it sets them, and those it sets.
-    let (reads, sets): (Vec<BTreeSet<u16>>, Vec<BTreeSet<u16>>) = blocks
-        .iter()
-        .map(|block| {
-            let (mut reads, mut sets) = (BTreeSet::new(), BTreeSet::new());
-            for stmt in &block.stmts {
-                for operand in stmt.operands() {
-                    let mut read = BTreeSet::new();
-                    crate::registers_read(operand, &mut read);
-                    reads.extend(read.difference(&sets).copied().collect::<Vec<_>>());
-                }
-                if let StmtKind::Assign { dest, .. } = &stmt.kind {
-                    sets.insert(dest.index);
-                }
-            }
-            (reads, sets)
-        })
-        .unzip();
     let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
-    let mut live = reads;
-    loop {
-        let mut grown = false;
-        for block in (0..blocks.len()).rev() {
-            let after: Vec<u16> = successors[block]
-                .iter()
-                .flat_map(|&next| &live[next])
-                .filter(|register| !sets[block].contains(register))
-                .copied()
-                .collect();
-            for register in after {
-                grown |= live[block].insert(register);
-            }
-        }
-        if !grown {
-            break;
-        }
-    }
+    let live = super::candidates::live(blocks, &successors);
     let Some(mut entered) = live.into_iter().next() else {
         return Vec::new();
     };

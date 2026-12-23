@@ -1,6 +1,5 @@
 use super::{
-    CType, Ctx, SegmentBase, abi, declaration, expr, stack_bytes, type_of, union_declaration,
-    variables,
+    CType, Ctx, abi, declaration, expr, stack_bytes, type_of, union_declaration, variables,
 };
 
 #[derive(Clone, Copy)]
@@ -14,7 +13,7 @@ pub(super) struct Input<'a> {
     pub(super) stack_name: &'a str,
     pub(super) argument_slots: &'a [super::super::locals::ArgumentSlot],
     pub(super) caller_argument: Option<&'a super::super::locals::CallerArgument>,
-    pub(super) segment_bases: &'a [&'a (SegmentBase, u16, String, String)],
+    pub(super) segment_bases: &'a [&'a super::register_names::SegmentValue],
     pub(super) machine: &'a [(u16, String)],
     pub(super) float_entries: &'a rustc_hash::FxHashSet<u16>,
     pub(super) go_groups: &'a [super::super::go_values::Group],
@@ -138,9 +137,10 @@ fn declare_entry_values(input: Input<'_>, out: &mut Vec<Declaration>) {
             out.push(Declaration::Fixed(declaration));
         }
     }
-    for (_, _, provider, snapshot) in segment_bases {
+    for value in segment_bases {
         out.push(Declaration::Fixed(format!(
-            "uint64_t {snapshot} = {provider}();"
+            "uint64_t {} = {}();",
+            value.name, value.base.provider
         )));
     }
 }
@@ -156,6 +156,7 @@ fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
     } = input;
     // A register the body uses beyond the parameters holds what it holds
     // on entry until the body sets it.
+    let entered = vlk_ir::ir::cfg::live_in(ctx.ir);
     for (index, name) in machine {
         if mentions.contains(name) && !variable_types.contains_key(index) {
             if float_entries.contains(index) {
@@ -173,7 +174,13 @@ fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
                 let bits = expr::float_bits(param.name.clone(), precision).text;
                 out.push(Declaration::Fixed(format!("uint64_t {name} = {bits};")));
             } else {
-                out.push(Declaration::Fixed(format!("uint64_t {name};")));
+                let note = if entered.first().is_some_and(|live| live.contains(index)) {
+                    let register = vlk_ir::ir::reg_name(ctx.isa, *index, 64);
+                    format!(" /* {register} on entry */")
+                } else {
+                    String::new()
+                };
+                out.push(Declaration::Fixed(format!("uint64_t {name};{note}")));
             }
         }
     }
@@ -216,8 +223,8 @@ fn declare_variables(input: Input<'_>, out: &mut Vec<Declaration>) {
             .params
             .iter()
             .any(|param| param.index == *index)
-            || ctx.parameter_variables.contains_key(index)
-            || ctx.declared_bindings.contains(index)
+            || ctx.known(*index).parameter.is_some()
+            || ctx.known(*index).bound
         {
             continue;
         }
@@ -241,9 +248,7 @@ fn declare_variables(input: Input<'_>, out: &mut Vec<Declaration>) {
             continue;
         }
         let address_type = CType::Named("uintptr_t".to_owned());
-        let ty = if ctx.address_locals.contains(index)
-            && ty.integer().is_some_and(|(bits, _)| bits <= 32)
-        {
+        let ty = if ctx.known(*index).address && ty.integer().is_some_and(|(bits, _)| bits <= 32) {
             &address_type
         } else {
             ty

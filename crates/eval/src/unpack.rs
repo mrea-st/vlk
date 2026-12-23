@@ -104,7 +104,12 @@ pub fn run_image(program: &Program, options: &Options) -> Result<Output> {
         skip_calls: true,
         ..Default::default()
     };
-    let run = crate::eval::emulation::run_for_unpack(program, entry, &emulation_options, options)?;
+    let run = crate::eval::emulation::runner::run_for_unpack(
+        program,
+        entry,
+        &emulation_options,
+        options,
+    )?;
     let unpacked = matches!(
         run.reason.as_str(),
         "requested address" | "written code reached"

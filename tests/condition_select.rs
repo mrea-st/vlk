@@ -5,9 +5,9 @@ use std::fmt::Write as _;
 use std::process::Command;
 
 use vlk::eval;
-use vlk::ir::StmtKind;
+use vlk::ir::{Stmt, StmtKind};
 use vlk::service::Binary;
-use vlk::types::{CType, Param};
+use vlk::types::{CType, CallKind, Param};
 
 fn fixtures() -> &'static std::path::Path {
     static OUT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -16,6 +16,7 @@ fn fixtures() -> &'static std::path::Path {
 
 #[test]
 fn condition_joins() {
+    let program = common::Program::default();
     let out = fixtures();
     let mut printed = String::new();
     let mut checks = String::new();
@@ -75,7 +76,7 @@ fn condition_joins() {
                 ir = vlk::analysis::optimized_ir(binary.program(), ir)
                     .expect("the passes finish")
                     .ir;
-                printed.push_str(&vlk::render::render(&ir, &[], &Default::default(), &[]));
+                printed.push_str(&program.render(&ir, &[], &Default::default(), &[]));
                 let mask = u64::MAX >> (64 - width);
                 let sign = 1u64 << (width - 1);
                 for a in [0, 1, sign - 1, sign, mask] {
@@ -146,7 +147,7 @@ fn condition_joins() {
             }
         }
     }
-    let code = vlk::render::combine(&format!(
+    let code = program.joined(&format!(
         "#include <stdint.h>\n{printed}\nint main(void) {{ {checks} return 0; }}"
     ));
     std::fs::write(out.join("check.c"), code).unwrap();
@@ -165,10 +166,11 @@ fn condition_joins() {
 
 #[test]
 fn internal_pc_targets() {
+    let program = common::Program::default();
     let out = fixtures();
     let mut binary = Binary::open(&out.join("arm32.elf")).unwrap();
     let ip = binary.find("pc_load_ip").unwrap().addr;
-    let ip_code = binary.decompile(ip, None).unwrap();
+    let ip_code = program.decompile(&mut binary, ip, None).unwrap();
     assert!(ip_code.contains("unsupported:"), "{ip_code}");
     for name in [
         "arm",
@@ -226,9 +228,9 @@ fn internal_pc_targets() {
             "{}",
             ir.render()
         );
-        let code = binary.decompile(function.addr, None).unwrap();
+        let code = program.decompile(&mut binary, function.addr, None).unwrap();
         assert!(!code.contains("unsupported:"), "{code}");
-        let source = vlk::render::combine(&format!(
+        let source = program.joined(&format!(
             "#include <stdint.h>\n{code}\nint main(void) {{ return pc_internal_{name}() != {expected}u; }}"
         ));
         let source_path = out.join(format!("internal-{name}.c"));
@@ -249,26 +251,21 @@ fn internal_pc_targets() {
 }
 
 #[test]
-fn rejected_pc_targets() {
+fn a_jump_to_no_instruction_of_the_function_leaves_it() {
     let out = fixtures();
     let mut binary = Binary::open(&out.join("arm32.elf")).unwrap();
     for name in ["invalid_mode", "unaligned", "outside"] {
         let function = binary.find(&format!("pc_internal_{name}")).unwrap().clone();
-        let code = binary.decompile(function.addr, None).unwrap();
+        let ir = &binary.analysis(function.addr, None).unwrap().ir;
+        let leaves = |stmt: &Stmt| match &stmt.kind {
+            StmtKind::Call(call) => call.kind == CallKind::Tail,
+            StmtKind::BrIndirect { .. } => true,
+            _ => false,
+        };
         assert!(
-            code.contains("ARM PC load with writeback requires a proven internal target"),
-            "{code}"
-        );
-        assert!(
-            !binary
-                .analysis(function.addr, None)
-                .unwrap()
-                .ir
-                .blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(&stmt.kind, StmtKind::Call(_))),
-            "{code}"
+            ir.blocks.iter().flat_map(|block| &block.stmts).any(leaves),
+            "{}",
+            ir.render()
         );
     }
 }

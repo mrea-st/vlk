@@ -398,6 +398,8 @@ struct Meaning<'f> {
     entry_extensions: &'f BTreeMap<u16, vlk_types::types::Extension>,
     result_extensions: &'f vlk_ir::ir::ResultExtensions,
     parameters: BTreeSet<u16>,
+    variadic: bool,
+    spills: Option<(i64, i64)>,
     returned: Option<(u32, bool)>,
 }
 
@@ -412,6 +414,8 @@ impl<'f> Meaning<'f> {
             entry_extensions: &ir.entry_extensions,
             result_extensions: &ir.result_extensions,
             parameters: ir.params.iter().map(|param| param.index).collect(),
+            variadic: ir.variadic,
+            spills: spills(ir),
             returned: returned(ir),
         }
     }
@@ -428,10 +432,12 @@ impl<'f> Meaning<'f> {
             self.entry_alignment,
             self.entry_extensions,
             self.result_extensions,
+            self.spills,
         ) != (
             after.entry_alignment,
             after.entry_extensions,
             after.result_extensions,
+            after.spills,
         ) {
             Some("the pass changed what the function takes of its callers or callees")
         } else {
@@ -498,9 +504,45 @@ fn unrelated(site: &str) -> Option<&'static str> {
     }
 }
 
-/// The registers `va_arg` gives the rewritten side for the arguments it reads: those the
-/// original has nowhere.
-fn variable_arguments(before: &FunctionIr, after: &FunctionIr) -> BTreeSet<u16> {
+/// What the `va_arg` instructions of a rewrite read and give, which the statements they stand
+/// for no longer tell.
+struct VariableArguments {
+    /// The registers `va_arg` gives the rewritten side for the arguments it reads: those the
+    /// original has nowhere.
+    registers: BTreeSet<u16>,
+    list_fields: Vec<(Expr, u8)>,
+}
+
+impl VariableArguments {
+    fn of(before: &FunctionIr, after: &FunctionIr) -> Self {
+        let mut list_fields = Vec::new();
+        for stmt in [before, after]
+            .into_iter()
+            .flat_map(|ir| &ir.blocks)
+            .flat_map(|block| &block.stmts)
+        {
+            if let StmtKind::Machine {
+                instruction: vlk_ir::ir::MachineInstruction::VaArg(arg),
+                inputs,
+                ..
+            } = &stmt.kind
+                && let Some(list) = inputs.first()
+            {
+                for field in arg.fields(list) {
+                    if !list_fields.contains(&field) {
+                        list_fields.push(field);
+                    }
+                }
+            }
+        }
+        Self {
+            registers: argument_registers(before, after),
+            list_fields,
+        }
+    }
+}
+
+fn argument_registers(before: &FunctionIr, after: &FunctionIr) -> BTreeSet<u16> {
     let mut taken: BTreeSet<u16> = after
         .blocks
         .iter()
@@ -533,7 +575,7 @@ fn applied(
     ir: &FunctionIr,
     callees: &vlk_analysis::passes::Callees,
 ) {
-    let variable_arguments = variable_arguments(&before, ir);
+    let variable_arguments = VariableArguments::of(&before, ir);
     let before = plain(&before).unwrap_or(before);
     let expanded = plain(ir);
     let ir = expanded.as_ref().unwrap_or(ir);
@@ -828,6 +870,7 @@ fn whole(
         loaded: LOADED.read().expect("loaded sections").clone(),
         unset_on_entry,
         variable_arguments: BTreeSet::new(),
+        list_fields: Vec::new(),
     }
 }
 
@@ -837,7 +880,7 @@ fn record(
     before: FunctionIr,
     ir: &FunctionIr,
     callees: &vlk_analysis::passes::Callees,
-    variable_arguments: BTreeSet<u16>,
+    variable_arguments: VariableArguments,
     constant_reads: &BTreeMap<u64, u8>,
 ) {
     let changed = differ(&before, ir);
@@ -931,7 +974,8 @@ fn record(
                 }
             }
             whole.unreached = unreached;
-            whole.variable_arguments = variable_arguments;
+            whole.variable_arguments = variable_arguments.registers;
+            whole.list_fields = variable_arguments.list_fields;
             if let Some((_, each)) = &mut state.revisit {
                 each(whole);
             }
@@ -1216,11 +1260,12 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::Lookup { .. }
         | Operation::Gf2Affine(_)
         | Operation::Compress { .. }
+        | Operation::Expand { .. }
         | Operation::LaneMask(_)
         | Operation::SumAbsoluteDifferences
         | Operation::HalfToFloat(_)
         | Operation::FloatToHalf(_)
-        | Operation::ExtendSignificand(_)
+        | Operation::ExtendSignificand { .. }
         | Operation::ExtendTop(_)
         | Operation::RoundExtended(_)
         | Operation::FloatQuiet(_)

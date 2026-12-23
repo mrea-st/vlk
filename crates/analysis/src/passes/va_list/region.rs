@@ -7,6 +7,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::analysis::counters::natural_loops;
 use crate::passes::frame_slots::apart;
 use vlk_ir::ir::cfg::{self, Cfg, UnusedStarts};
 use vlk_ir::ir::va_list::Arg;
@@ -308,24 +309,35 @@ fn states(ir: &FunctionIr, classes: &[List], entry: &Entry, class: usize) -> Vec
 /// The region from `entry` to the nearest place where one can end.
 fn find(ir: &FunctionIr, classes: &[List], entry: &Entry) -> Option<Region> {
     let liveness = cfg::Liveness::of(ir);
+    let loops = natural_loops(&Cfg::of(ir));
+    // A region from before a loop into it would take the arguments of the first turn alone.
+    let splits_loop = |(block, position): (usize, usize)| {
+        loops.iter().any(|(header, body)| {
+            body.contains(&block)
+                && !body.contains(&entry.at.0)
+                && (block, position) != (*header, 0)
+        })
+    };
     // A run that has loaded an argument need not go on into the next one, so
     // it is told apart by further counts only where that is not enough.
     [false, true].into_iter().find_map(|further| {
         let runs = runs(ir, classes, entry, further)?;
         let ends: Vec<(usize, usize)> = runs[0].points.iter().map(|point| point.at).collect();
-        ends.into_iter().find_map(|end| {
-            let ends: Vec<(&Run, &Point)> = runs
-                .iter()
-                .map(|run| Some((run, run.points.iter().find(|point| point.at == end)?)))
-                .collect::<Option<_>>()?;
-            let mut live = liveness.at_end(end.0);
-            let after = ir.blocks[end.0].stmts.iter().enumerate().skip(end.1);
-            for (position, stmt) in after.rev() {
-                live.before(position, stmt);
-            }
-            let start = Progress::new(&ends);
-            ordered(ir, classes, entry, &ends, &live, start, &mut Vec::new())
-        })
+        ends.into_iter()
+            .filter(|end| !splits_loop(*end))
+            .find_map(|end| {
+                let ends: Vec<(&Run, &Point)> = runs
+                    .iter()
+                    .map(|run| Some((run, run.points.iter().find(|point| point.at == end)?)))
+                    .collect::<Option<_>>()?;
+                let mut live = liveness.at_end(end.0);
+                let after = ir.blocks[end.0].stmts.iter().enumerate().skip(end.1);
+                for (position, stmt) in after.rev() {
+                    live.before(position, stmt);
+                }
+                let start = Progress::new(&ends);
+                ordered(ir, classes, entry, &ends, &live, start, &mut Vec::new())
+            })
     })
 }
 

@@ -125,21 +125,10 @@ fn copy_through_xmm0(both_halves: bool) -> FunctionIr {
     if both_halves {
         stmts.push(store(Expr::reg(XMM0 + 1, 64), at(RSI, 8)));
     }
-    stmts.push(Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            through: Some(Expr::reg(0, 64)),
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::SysV,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
-    });
+    stmts.push(Stmt::from(
+        Call::through(Expr::reg(0, 64), vlk_types::types::Convention::SysV)
+            .with_results(vlk_base::target::Isa::X86_64),
+    ));
     stmts.push(Stmt::ret(Expr::number(0)));
     let mut ir = function(vec![stmts]);
     split_variables(&mut ir, &[XMM0, XMM0 + 1]);

@@ -344,3 +344,154 @@ fn a_frame_of_32_bit_addresses_is_kept_where_they_are_followed_at_32_bits() {
     handed_on[0].stmts[1] = Stmt::store(Expr::number(0x1000), slot(), 4);
     assert!(!frame_kept(&handed_on, SP, true));
 }
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) % bound
+    }
+
+    fn register(&mut self) -> u16 {
+        [SP, SP, RBX, RAX, RDI, 1, 2][self.below(7) as usize]
+    }
+
+    fn address(&mut self) -> Expr {
+        let base = Expr::reg(self.register(), 64);
+        Expr::bin(BinOp::Add, base, Expr::number(8 * self.below(8)))
+    }
+
+    fn statement(&mut self, narrow: bool) -> Stmt {
+        let low = |value: Expr| {
+            if narrow {
+                Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
+            } else {
+                value
+            }
+        };
+        let dest = [RBX, RAX, RDI, 1, 2][self.below(5) as usize];
+        match self.below(9) {
+            0 | 1 => assign(SP, low(sp_plus(8 * self.below(9) as i64 - 32))),
+            2 | 3 => assign(dest, low(self.address())),
+            4 => assign(dest, load(self.address(), 8)),
+            5 => {
+                let op = [BinOp::Add, BinOp::Xor, BinOp::And][self.below(3) as usize];
+                let (left, right) = (self.register(), self.register());
+                assign(
+                    dest,
+                    Expr::bin(op, Expr::reg(left, 64), Expr::reg(right, 64)),
+                )
+            }
+            6 | 7 => store(self.address(), Expr::reg(self.register(), 64)),
+            _ => call(Convention::SysV, Some(vec![Expr::reg(self.register(), 64)])),
+        }
+    }
+}
+
+/// Runs functions of random statements up to each statement and compares what the
+/// registers and memory hold there with what the analysis states.
+#[test]
+fn a_run_finds_the_frame_where_the_analysis_places_it() {
+    const ENTRY: u64 = 0x7000_0000;
+    const REACHED: u16 = 500;
+    let mut random = Random(0x0f4a_3e5e_ed12_3456);
+    let in_frame = |value: u64| value.abs_diff(ENTRY) < 0x10000;
+    let (mut offsets, mut bases, mut escapes) = (0, 0, 0);
+    for round in 0..3_000u64 {
+        let narrow = round % 2 == 1;
+        let last = 4;
+        let blocks: Vec<Block> = (0..=last)
+            .map(|index| {
+                let mut stmts: Vec<Stmt> = (0..1 + random.below(4))
+                    .map(|_| random.statement(narrow))
+                    .collect();
+                if index == last {
+                    stmts.push(ret());
+                } else if random.below(2) == 0 {
+                    let target = index + 1 + random.below(last - index);
+                    let tested = Expr::reg(100 + index as u16, 64);
+                    stmts.push(Stmt::brif(Cond::Eq, tested, Expr::number(0), target));
+                }
+                block(index, stmts)
+            })
+            .collect();
+        let placed = stack_offsets(&blocks, SP, &[]);
+        let addresses = frame_addresses(&blocks, SP, narrow);
+        if placed.is_none() && addresses.is_none() {
+            continue;
+        }
+        let mut registers = vec![(SP, ENTRY)];
+        for register in [RBX, RAX, RDI, 1, 2] {
+            registers.push((register, 0x10_0000 * (1 + random.below(0x100))));
+        }
+        registers.extend((0..last as u16).map(|index| (100 + index, random.below(2))));
+        let setup = vlk_eval::eval::Setup {
+            convention: vlk_eval::eval::Convention {
+                arguments: Convention::SysV.arguments(),
+                clobbered: Convention::SysV.clobbered(),
+            },
+            registers: &registers,
+            seed: random.below(u64::MAX),
+            ..Default::default()
+        };
+        for at in 0..blocks.len() {
+            let mut state = addresses.as_ref().map(|entries| entries[at].clone());
+            for position in 0..blocks[at].stmts.len() {
+                let mut cut = blocks.clone();
+                cut[at].stmts.truncate(position);
+                cut[at]
+                    .stmts
+                    .extend([assign(REACHED, Expr::number(1)), ret()]);
+                let mut ir =
+                    vlk_ir::ir::FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
+                ir.blocks = cut;
+                let (held, memory) =
+                    vlk_eval::eval::state_after(&ir, &setup).expect("the statements run");
+                if held.get(&REACHED) == Some(&1) {
+                    if let Some(placed) = &placed {
+                        let offset = placed[at][position].expect("a block a run enters");
+                        assert_eq!(held[&SP], ENTRY.wrapping_add_signed(offset), "{blocks:#?}");
+                        offsets += 1;
+                    }
+                    if let Some(state) = &state {
+                        for register in [SP, RBX, RAX, RDI, 1, 2] {
+                            let value = held[&register];
+                            if let Some(offset) = state.bases.get(&register) {
+                                assert_eq!(value, ENTRY.wrapping_add_signed(*offset));
+                                bases += 1;
+                            } else {
+                                assert!(
+                                    !in_frame(value) || state.others.contains(&register),
+                                    "r{register} at {at}, {position} of {blocks:#?}"
+                                );
+                            }
+                        }
+                        let stored = memory.keys().any(|&start| {
+                            let bytes: Option<Vec<u8>> = (start..start + 8)
+                                .map(|address| memory.get(&address).copied())
+                                .collect();
+                            start % 8 == 0
+                                && bytes.is_some_and(|bytes| {
+                                    in_frame(u64::from_le_bytes(bytes.try_into().expect("8 bytes")))
+                                })
+                        });
+                        assert!(!stored || state.escaped, "{at}, {position} of {blocks:#?}");
+                        escapes += usize::from(stored);
+                    }
+                }
+                if let Some(state) = &mut state {
+                    state
+                        .step(&blocks[at].stmts[position], SP)
+                        .expect("a followed statement");
+                }
+            }
+        }
+    }
+    assert!(
+        offsets > 1_000 && bases > 1_000 && escapes > 100,
+        "{offsets} {bases} {escapes}"
+    );
+}

@@ -1142,6 +1142,7 @@ const UNRECOVERED: &[&str] = &[
 
 #[test]
 fn single_and_wide_reads_recompile() {
+    let program = common::Program::default();
     for (name, target) in [
         ("powerpc", "powerpc-unknown-linux-gnu"),
         ("sysv", "x86_64-unknown-linux-gnu"),
@@ -1165,7 +1166,7 @@ fn single_and_wide_reads_recompile() {
             let mut checks = String::new();
             for &(function_name, function, call) in READS {
                 let address = binary.find(function_name).unwrap().addr;
-                let code = binary.decompile(address, None).unwrap();
+                let code = program.decompile(&mut binary, address, None).unwrap();
                 let tag = format!("{name}{level}-{function_name}");
                 if UNRECOVERED.contains(&tag.as_str()) {
                     assert!(!code.contains("va_arg("), "{tag}: {code}");
@@ -1194,7 +1195,7 @@ fn single_and_wide_reads_recompile() {
                 )
                 .unwrap();
             }
-            let code = vlk::render::combine(&codes);
+            let code = program.joined(&codes);
             common::compiler::run_c(
                 "variadic-reads",
                 &format!(

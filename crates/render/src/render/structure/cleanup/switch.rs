@@ -1,124 +1,18 @@
 use crate::render::structure::Node;
-use crate::render::structure::node::{breaks_out, ends, jumps, leaves, merge_origins, read_counts};
+use crate::render::structure::node::{self, breaks_out, ends, jumps, leaves, merge_origins};
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::visit::unmasked;
 use vlk_ir::ir::{Call, Cond, Expr, Stmt, StmtKind};
-
-/// Places a continuation in the case that reaches it, letting the other
-/// cases break directly to the shared exit after the switch.
-pub(crate) fn fold_switch_exits(nodes: &mut Vec<Node>) {
-    for position in (0..nodes.len()).rev() {
-        let Node::Switch { arms, default, .. } = &nodes[position] else {
-            continue;
-        };
-        let bodies: Vec<_> = arms
-            .iter()
-            .map(|(_, body)| body)
-            .chain(default.iter())
-            .collect();
-        if bodies.iter().any(|body| !ends(body)) {
-            continue;
-        }
-        let exits: usize = bodies.iter().map(|body| switch_breaks(body)).sum();
-        if exits == 0 {
-            continue;
-        }
-        let targets: FxHashSet<u64> = bodies
-            .iter()
-            .flat_map(|body| jumps(body).into_keys())
-            .collect();
-        let destination = nodes[position + 1..]
-            .iter()
-            .position(|node| matches!(node, Node::Label(label) if targets.contains(label)))
-            .map(|offset| position + 1 + offset);
-        let Some(destination) = destination else {
-            continue;
-        };
-        let skipped = &nodes[position + 1..destination];
-        if skipped.is_empty()
-            || breaks_out(skipped)
-            || (exits != 1
-                && (skipped.len() > 3
-                    || skipped.iter().any(|node| {
-                        !matches!(
-                            node,
-                            Node::Stmt(
-                                Stmt {
-                                    kind: StmtKind::Assign { .. },
-                                    ..
-                                } | Stmt {
-                                    kind: StmtKind::Store { .. },
-                                    ..
-                                }
-                            )
-                        )
-                    })))
-        {
-            continue;
-        }
-        let Node::Label(target) = nodes[destination] else {
-            continue;
-        };
-        let skipped: Vec<_> = nodes.drain(position + 1..destination).collect();
-        let Node::Switch { arms, default, .. } = &mut nodes[position] else {
-            unreachable!("the switch remains in place");
-        };
-        for body in arms
-            .iter_mut()
-            .map(|(_, body)| body)
-            .chain(default.iter_mut())
-        {
-            extend_switch_exits(body, &skipped, target);
-        }
-    }
-    for node in nodes {
-        for body in node.bodies_mut() {
-            fold_switch_exits(body);
-        }
-    }
-}
-
-fn switch_breaks(nodes: &[Node]) -> usize {
-    nodes
-        .iter()
-        .map(|node| match node {
-            Node::Break { .. } => 1,
-            Node::If { then, els, .. } => switch_breaks(then) + switch_breaks(els),
-            _ => 0,
-        })
-        .sum()
-}
-
-fn extend_switch_exits(nodes: &mut Vec<Node>, tail: &[Node], target: u64) {
-    let mut out = Vec::new();
-    for mut node in nodes.drain(..) {
-        match &mut node {
-            Node::Break { .. } => out.extend_from_slice(tail),
-            Node::Stmt(Stmt {
-                kind: StmtKind::Br {
-                    target: address, ..
-                },
-                ..
-            }) if *address == target => {
-                node = Node::Break { at: None };
-            }
-            Node::If { then, els, .. } => {
-                extend_switch_exits(then, tail, target);
-                extend_switch_exits(els, tail, target);
-            }
-            _ => {}
-        }
-        out.push(node);
-    }
-    *nodes = out;
-}
 
 /// Orders case bodies along their edges so those edges can
 /// fall through. Bodies are moved once, without copying a shared suffix.
-pub(crate) fn order_switch_cases(nodes: &mut [Node]) {
+pub(crate) fn order_switch_cases(nodes: &mut [Node], entries: &FxHashSet<u64>) {
+    order_cases(nodes, &mut super::jumps_and_entries(nodes, entries));
+}
+
+fn order_cases(nodes: &mut [Node], counts: &mut FxHashMap<u64, usize>) {
     for node in nodes {
         for body in node.bodies_mut() {
-            order_switch_cases(body);
+            order_cases(body, counts);
         }
         let Node::Switch { arms, default, .. } = node else {
             continue;
@@ -148,7 +42,7 @@ pub(crate) fn order_switch_cases(nodes: &mut [Node]) {
                 position += 1;
             }
         }
-        let mut first = rustc_hash::FxHashMap::default();
+        let mut first = FxHashMap::default();
         for (position, (_, body)) in arms.iter().enumerate() {
             for node in body {
                 let Node::Label(label) = node else {
@@ -203,8 +97,7 @@ pub(crate) fn order_switch_cases(nodes: &mut [Node]) {
             let body = &mut arms[position].1;
             // Let the forward-exit folds see the next case without moving it.
             body.push(Node::Label(target));
-            super::fold_forward_exits(body);
-            super::fold_label_branches(body);
+            super::fold_skipped(body, None, node::NESTING, counts);
             super::drop_jumps_to_next(body, None);
             body.pop();
         }
@@ -643,128 +536,23 @@ fn share_case_prefixes(node: &Node) -> Option<Node> {
     })
 }
 
-/// A bounds check `v = x - k; if (v > n) t else switch (x)` covering `k..=k+n` makes `t`
-/// the default; `if (x == c) t` right before the switch is a case when `t` leaves. A `t`
+/// `if (x == c) t` right before a switch on `x` is a case of it when `t` leaves. A `t`
 /// with a `break` for an enclosing loop is never taken.
-pub(crate) fn absorb_switch_tests(nodes: &mut Vec<Node>) {
-    let reads = read_counts(nodes);
-    absorb_switch_tests_in_nodes(nodes, &reads);
-}
-
-fn absorb_switch_tests_in_nodes(nodes: &mut Vec<Node>, reads: &FxHashMap<u16, usize>) {
-    for node in nodes.iter_mut() {
-        for body in node.bodies_mut() {
-            absorb_switch_tests_in_nodes(body, reads);
-        }
+pub(crate) fn absorb_equalities(nodes: &mut Vec<Node>) {
+    for body in nodes.iter_mut().flat_map(Node::bodies_mut) {
+        absorb_equalities(body);
     }
     let mut index = 0;
-    while index < nodes.len() {
-        if index + 1 < nodes.len() && absorb_bounds_check(nodes, index, reads) {
-            continue;
-        }
-        if index + 1 < nodes.len() && absorb_equality(nodes, index) {
+    while index + 1 < nodes.len() {
+        if absorb_equality(nodes, index) {
             index = index.saturating_sub(1);
-            continue;
+        } else {
+            index += 1;
         }
-        index += 1;
     }
-}
-
-/// `nodes[index]` sets `v = x - k` and `nodes[index + 1]` checks `v`'s
-/// bound around a switch on `x`.
-fn absorb_bounds_check(nodes: &mut Vec<Node>, index: usize, reads: &FxHashMap<u16, usize>) -> bool {
-    let Node::Stmt(Stmt {
-        kind: StmtKind::Assign { dest, value, .. },
-        ..
-    }) = &nodes[index]
-    else {
-        return false;
-    };
-    let Node::If {
-        cond,
-        width: tested,
-        lhs,
-        rhs: Expr::Const(bound, _),
-        then,
-        els,
-        ..
-    } = &nodes[index + 1]
-    else {
-        return false;
-    };
-    if !matches!(narrowed(lhs, *tested), Expr::Reg { index, .. } if index == dest.index) {
-        return false;
+    if index < nodes.len() {
+        absorb_equality(nodes, index);
     }
-    // The values that take the switch: `v <= last`.
-    let (last, inside, outside) = match cond {
-        Cond::Hi => (*bound, els, then),
-        Cond::Ls => (*bound, then, els),
-        Cond::Cs if *bound > 0 => (*bound - 1, els, then),
-        Cond::Cc if *bound > 0 => (*bound - 1, then, els),
-        _ => return false,
-    };
-    let [
-        Node::Switch {
-            width,
-            index: switched,
-            arms,
-            default: None,
-            ..
-        },
-    ] = inside.as_slice()
-    else {
-        return false;
-    };
-    let read = narrowed(switched, *width);
-    // The difference must tell every value the switch does.
-    let (base, offset) = match unmasked(value, vlk_ir::ir::semantics::width(&read)) {
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Sub,
-            lhs,
-            rhs,
-            ..
-        } => match rhs.as_ref() {
-            Expr::Const(k, _) => (lhs.as_ref(), *k),
-            _ => return false,
-        },
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => match rhs.as_ref() {
-            Expr::Const(k, _) => (lhs.as_ref(), k.wrapping_neg()),
-            _ => return false,
-        },
-        _ => return false,
-    };
-    if read != narrowed(base, *tested) || breaks_out(outside) {
-        return false;
-    }
-    let first = offset as i64;
-    let values: FxHashSet<i64> = arms
-        .iter()
-        .flat_map(|(values, _)| values)
-        .copied()
-        .collect();
-    let covered = (0..=last).all(|step| values.contains(&first.wrapping_add(step as i64)));
-    if !covered {
-        return false;
-    }
-    let switch = Node::Switch {
-        width: *width,
-        index: switched.clone(),
-        arms: arms.clone(),
-        default: Some(outside.clone()),
-        at: None,
-    };
-    let variable = dest.index;
-    nodes[index + 1] = switch;
-    // The difference only fed the check.
-    if reads.get(&variable) == Some(&1) {
-        nodes.remove(index);
-    }
-    true
 }
 
 /// What a comparison at `at` bits reads of `expr`; a register read through a mask of its

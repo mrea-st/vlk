@@ -161,6 +161,9 @@ pub struct Application {
     /// The registers `va_arg` gives the rewritten side for the arguments it reads: those the
     /// original has nowhere.
     pub variable_arguments: BTreeSet<u16>,
+    /// The address and width of each field of an argument list a `va_arg` of either side
+    /// reads.
+    pub list_fields: Vec<(Expr, u8)>,
     /// The bytes past the stack pointer on entry the convention gives the function to
     /// keep its register arguments in, which nothing of its caller is in.
     pub spills: Option<(i64, i64)>,
@@ -225,6 +228,7 @@ impl Application {
             loaded,
             unset_on_entry,
             variable_arguments,
+            list_fields,
             spills,
             unreached,
             separated,
@@ -251,6 +255,7 @@ impl Application {
              entry_extensions {entry_extensions:?}\nresult_extensions {result_extensions:?}\n\
              constant_reads {constant_reads:?}\nloaded {loaded:?}\nunset_on_entry {unset_on_entry:?}\n\
              variable_arguments {variable_arguments:?}\n\
+             list_fields {list_fields:?}\n\
              separated {separated:?}\n"
         )
         .expect("hashing does not fail");

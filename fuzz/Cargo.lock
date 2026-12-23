@@ -168,6 +168,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -273,6 +282,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -286,6 +307,15 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys",
+]
+
+[[package]]
+name = "ferrosys-lzfse"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156b878f8e7e82c953299c46d341a3978a64c0d0abae62fb90b118b94e59145"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]
@@ -389,6 +419,8 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -505,6 +537,18 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
+]
 
 [[package]]
 name = "proc-macro2"
@@ -772,24 +816,16 @@ name = "vlk"
 version = "0.3.0"
 dependencies = [
  "clap",
- "cpp_demangle",
- "flate2",
- "gimli",
  "iced-x86",
+ "indexmap",
  "libc",
- "lzma-rs",
- "memchr",
- "memmap2",
  "object",
- "rayon",
+ "postcard",
  "rquickjs",
- "rustc-demangle",
  "rustc-hash",
- "rustix",
  "serde",
  "serde_json",
  "sha2",
- "thiserror",
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",
@@ -802,6 +838,7 @@ dependencies = [
  "vlk-sigs",
  "vlk-smt",
  "vlk-types",
+ "vlk-validate",
  "yaxpeax-arch",
  "yaxpeax-arm",
 ]
@@ -810,7 +847,6 @@ dependencies = [
 name = "vlk-analysis"
 version = "0.3.0"
 dependencies = [
- "gimli",
  "iced-x86",
  "object",
  "rayon",
@@ -850,8 +886,8 @@ name = "vlk-eval"
 version = "0.3.0"
 dependencies = [
  "iced-x86",
- "libc",
  "object",
+ "rustc-hash",
  "serde",
  "serde_json",
  "vlk-analysis",
@@ -879,6 +915,7 @@ name = "vlk-ir"
 version = "0.3.0"
 dependencies = [
  "rustc-hash",
+ "serde",
  "vlk-arch",
  "vlk-base",
  "vlk-types",
@@ -890,6 +927,8 @@ version = "0.3.0"
 dependencies = [
  "clap",
  "cpp_demangle",
+ "ferrosys-lzfse",
+ "flate2",
  "gimli",
  "iced-x86",
  "libc",
@@ -898,21 +937,22 @@ dependencies = [
  "memmap2",
  "object",
  "rustc-demangle",
+ "rustc-hash",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
  "vlk-arch",
  "vlk-base",
- "vlk-ir",
  "vlk-types",
- "yaxpeax-arch",
- "yaxpeax-arm",
 ]
 
 [[package]]
 name = "vlk-program"
 version = "0.3.0"
 dependencies = [
+ "rustc-hash",
+ "serde",
  "vlk-base",
  "vlk-ir",
  "vlk-loader",
@@ -924,13 +964,13 @@ name = "vlk-prototypes"
 version = "0.3.0"
 dependencies = [
  "object",
+ "rustc-hash",
  "serde",
  "serde_json",
  "vlk-arch",
  "vlk-base",
  "vlk-ir",
  "vlk-loader",
- "vlk-program",
  "vlk-types",
 ]
 
@@ -939,7 +979,6 @@ name = "vlk-render"
 version = "0.3.0"
 dependencies = [
  "memchr",
- "object",
  "rustc-hash",
  "serde",
  "vlk-analysis",
@@ -959,15 +998,13 @@ dependencies = [
  "flate2",
  "iced-x86",
  "object",
+ "rustc-hash",
  "serde",
  "serde_json",
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",
- "vlk-ir",
  "vlk-loader",
- "vlk-program",
- "vlk-smt",
  "yaxpeax-arch",
  "yaxpeax-arm",
 ]
@@ -976,14 +1013,10 @@ dependencies = [
 name = "vlk-smt"
 version = "0.3.0"
 dependencies = [
- "serde_json",
- "sha2",
- "vlk-analysis",
+ "rustc-hash",
  "vlk-arch",
  "vlk-base",
  "vlk-ir",
- "vlk-loader",
- "vlk-render",
  "vlk-types",
 ]
 
@@ -993,7 +1026,23 @@ version = "0.3.0"
 dependencies = [
  "rustc-hash",
  "serde",
+ "vlk-arch",
  "vlk-base",
+]
+
+[[package]]
+name = "vlk-validate"
+version = "0.3.0"
+dependencies = [
+ "rustc-hash",
+ "sha2",
+ "vlk-analysis",
+ "vlk-arch",
+ "vlk-base",
+ "vlk-ir",
+ "vlk-loader",
+ "vlk-smt",
+ "vlk-types",
 ]
 
 [[package]]

@@ -165,3 +165,52 @@ fn arm_code_reaches_data_from_the_start_of_the_table() {
     assert!(body.contains("counter = "), "{code}");
     assert!(!body.contains("*(uint32_t *)"), "{code}");
 }
+
+/// A structure too large for registers comes back through an address `AArch64` passes in a
+/// register of its own, which no declaration tells of here.
+#[test]
+fn the_result_address_of_an_undeclared_function_is_passed() {
+    let source = "struct four { long part[4]; };\nstruct four make(int);\n\
+         long sum(int x) { return make(x).part[1] + make(x + 1).part[2]; }\n\
+         struct four pass(int x) { return make(x + 3); }\n";
+    for level in ["-O0", "-O2"] {
+        let flags = ["--target=aarch64-linux-gnu", level];
+        let Some(mut binary) = common::compiler::object("outside-result", &flags, source) else {
+            return;
+        };
+        for (name, calls) in [("sum", 2), ("pass", 1)] {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None).unwrap();
+            let passed = code
+                .lines()
+                .filter(|line| line.contains("make(") && line.contains("result address"))
+                .filter(|line| line.contains(", "));
+            assert_eq!(passed.count(), calls, "{level}: {code}");
+        }
+    }
+}
+
+/// i386 code pushes a register nothing set only to make room on the stack.
+#[test]
+fn a_register_pushed_to_make_room_is_no_argument() {
+    let source = "int after(int (*f)(void)) { return f() + 1; }\n";
+    let flags = ["--target=i386-linux-gnu", "-O0"];
+    let Some(mut binary) = common::compiler::object("outside-room", &flags, source) else {
+        return;
+    };
+    let address = binary.find("after").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains(")() + 1;") || code.contains(")();"), "{code}");
+}
+
+/// A call through a variable passes what the function takes that the variable holds as the
+/// program starts, where the code leaves the arguments in place.
+#[test]
+fn a_call_through_a_variable_hands_on_what_its_first_function_takes() {
+    let path = common::fixtures_dir().join("shared_pointers_x64.so");
+    let mut binary = vlk::service::Binary::open(&path).unwrap();
+    let address = binary.find("use_ptr").unwrap().addr;
+    let code = binary.decompile(address, None).unwrap();
+    assert!(code.contains(")(a0)"), "{code}");
+    assert!(!code.contains("unknown call arguments"), "{code}");
+}

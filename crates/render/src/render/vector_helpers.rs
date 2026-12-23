@@ -25,7 +25,9 @@ fn definition(op: Operation) -> Option<String> {
     match op {
         Operation::Aes { round, high } => return Some(aes::definition(round, high)),
         Operation::HalfToFloat(_) | Operation::FloatToHalf(_) => return float_bits::half(op),
-        Operation::ExtendSignificand(_) | Operation::ExtendTop(_) | Operation::RoundExtended(_) => {
+        Operation::ExtendSignificand { .. }
+        | Operation::ExtendTop(_)
+        | Operation::RoundExtended(_) => {
             return float_bits::extended(op);
         }
         Operation::Extended(op) => return float_bits::extended_operation(op),
@@ -124,15 +126,24 @@ fn table_definition(op: Operation) -> Option<String> {
             bits,
             parts,
             position,
+        }
+        | Operation::Expand {
+            bits,
+            parts,
+            position,
         } => {
             let per_part = 64 / u32::from(bits);
+            let (from, to) = if matches!(op, Operation::Compress { .. }) {
+                ("lane", "count")
+            } else {
+                ("count", "lane")
+            };
             format!(
-                "static inline uint64_t {name}(uint64_t k, {}, uint64_t fallback) {{\n    const uint64_t source[{parts}] = {{{}}};\n    const uint64_t mask = UINT64_MAX >> {};\n    uint64_t out = 0;\n    unsigned found = 0;\n    for (unsigned lane = 0; lane < {}; ++lane) {{\n        if (lane >= 64 || !((k >> lane) & 1)) continue;\n        if (found / {per_part} == {position}) out |= ((source[lane / {per_part}] >> ((lane % {per_part}) * {bits})) & mask) << ((found % {per_part}) * {bits});\n        ++found;\n    }}\n    for (unsigned lane = 0; lane < {per_part}; ++lane) {{\n        if ({} + lane >= found) out |= ((fallback >> (lane * {bits})) & mask) << (lane * {bits});\n    }}\n    return out;\n}}\n",
+                "static inline uint64_t {name}(uint64_t k, {}, uint64_t out) {{\n    const uint64_t source[{parts}] = {{{}}};\n    const uint64_t mask = UINT64_MAX >> {};\n    unsigned count = 0;\n    for (unsigned lane = 0; lane < {}; ++lane) {{\n        if (!((k >> lane) & 1)) continue;\n        if ({to} / {per_part} == {position}) {{\n            uint64_t value = (source[{from} / {per_part}] >> ({from} % {per_part} * {bits})) & mask;\n            unsigned place = {to} % {per_part} * {bits};\n            out = (out & ~(mask << place)) | (value << place);\n        }}\n        ++count;\n    }}\n    return out;\n}}\n",
                 parameters("s", parts),
                 list("s", parts),
                 64 - bits,
-                u32::from(parts) * per_part,
-                u32::from(position) * per_part
+                u32::from(parts) * per_part
             )
         }
         Operation::GatherBits | Operation::ScatterBits => {
@@ -208,66 +219,4 @@ fn lane_expression(lane: LaneOp, bits: u8) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::render::helpers::Helpers;
-    use vlk_ir::ir::{LaneOp, Operation};
-
-    #[test]
-    fn a_checksum_step_is_defined_where_it_is_called() {
-        let op = Operation::Crc32 {
-            castagnoli: true,
-            bits: 32,
-        };
-        let helpers = Helpers::default();
-        let name = super::called(op, &helpers);
-        let dropped = super::called(Operation::GatherBits, &helpers);
-        let definitions: super::super::unit::Definitions = helpers
-            .definitions(&[name.as_str()].into_iter().collect())
-            .into_iter()
-            .collect();
-        let definitions = definitions.texts();
-        assert!(
-            definitions.contains(&format!("static inline uint32_t {name}(")),
-            "{definitions}"
-        );
-        assert!(!definitions.contains(&dropped), "{definitions}");
-    }
-
-    #[test]
-    fn lane_helpers_need_no_128_bit_integers_below_64_bit_lanes() {
-        use LaneOp::*;
-        for lane in [
-            Sub,
-            Mul,
-            Equal,
-            GreaterSigned,
-            GreaterUnsigned,
-            GreaterEqualSigned,
-            GreaterEqualUnsigned,
-            MinSigned,
-            MinUnsigned,
-            MaxSigned,
-            MaxUnsigned,
-            ShiftLeft,
-            ShiftRight,
-            ShiftRightSigned,
-            ShiftVariableUnsigned,
-            ShiftVariableSigned,
-            AddSaturatingSigned,
-            AddSaturatingUnsigned,
-            SubSaturatingSigned,
-            SubSaturatingUnsigned,
-            Average,
-            MulHighSigned,
-            MulHighUnsigned,
-            PopCount,
-            CountLeadingZeros,
-        ] {
-            for bits in [8, 16, 32] {
-                let definition =
-                    super::definition(Operation::Lanes(lane, bits)).expect("a lane helper");
-                assert!(!definition.contains("__int128"), "{definition}");
-            }
-        }
-    }
-}
+mod tests;

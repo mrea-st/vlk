@@ -1,4 +1,3 @@
-use super::fold_exit_branches;
 use crate::render::structure::Node;
 use crate::render::structure::equivalence::assert_equivalent;
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, RegRef, Stmt, StmtKind};
@@ -44,7 +43,7 @@ fn nested_forward_exits_preserve_return_values_and_memory() {
                 Node::Stmt(Stmt::ret(load.clone())),
             ]);
             let mut after = before.clone();
-            super::fold_forward_exits(&mut after);
+            super::fold_forward_exits(&mut after, &Default::default());
             let targets = crate::render::structure::node::jumps(&after);
             assert!(targets.is_empty(), "{after:?}");
             assert_equivalent(
@@ -74,7 +73,7 @@ fn forward_exit_moves_only_the_skipped_path() {
             Node::Continue { at: None },
             Node::Label(20),
         ];
-        super::fold_forward_exits(&mut nodes);
+        super::fold_forward_exits(&mut nodes, &Default::default());
         assert_eq!(nodes.len(), 2);
         let Node::If {
             cond, then, els, ..
@@ -105,10 +104,13 @@ fn forward_exit_preserves_another_entry() {
         Node::Continue { at: None },
         Node::Label(20),
     ];
-    super::fold_forward_exits(&mut nodes);
+    let original = format!("{nodes:?}");
+    super::fold_forward_exits(&mut nodes, &[10].into_iter().collect());
+    assert_eq!(format!("{nodes:?}"), original);
+    super::fold_forward_exits(&mut nodes, &Default::default());
     assert_eq!(nodes.len(), 2);
     assert!(matches!(&nodes[0], Node::If { then, .. }
-        if matches!(then.as_slice(), [Node::Label(10), Node::Continue { .. }])));
+        if matches!(then.as_slice(), [Node::Continue { .. }])));
 }
 
 #[test]
@@ -134,7 +136,7 @@ fn nested_terminal_exits_can_share_the_following_code() {
         Node::Continue { at: None },
         Node::Label(20),
     ];
-    super::fold_forward_exits(&mut nodes);
+    super::fold_forward_exits(&mut nodes, &Default::default());
     assert_eq!(nodes.len(), 2);
     let Node::If { then, els, .. } = &nodes[0] else {
         panic!("expected if");
@@ -168,48 +170,10 @@ fn a_nested_exit_with_a_fallthrough_path_keeps_its_jump() {
         Node::Continue { at: None },
         Node::Label(20),
     ];
-    super::fold_forward_exits(&mut nodes);
+    super::fold_forward_exits(&mut nodes, &Default::default());
     assert_eq!(nodes.len(), 3);
     let targets = crate::render::structure::node::jumps(&nodes);
     assert_eq!(targets.into_keys().collect::<Vec<_>>(), [20]);
-}
-
-fn branch(target: u64) -> Node {
-    Node::Stmt(Stmt::brif(
-        Cond::Eq,
-        Expr::reg(0, 64),
-        Expr::number(0),
-        target,
-    ))
-}
-
-#[test]
-fn an_exit_from_a_nested_loop_stays_a_branch() {
-    // A `break` inside the inner loop or the switch would leave that
-    // instead of the loop whose exit is 0x40.
-    let mut nodes = vec![
-        branch(0x40),
-        Node::Forever {
-            body: vec![branch(0x40)],
-        },
-        Node::Switch {
-            width: 64,
-            index: Expr::reg(1, 64),
-            arms: vec![(vec![0], vec![branch(0x40)])],
-            default: None,
-            at: None,
-        },
-    ];
-    fold_exit_branches(&mut nodes, Some(0x40));
-    assert!(
-        matches!(&nodes[0], Node::If { then, .. } if matches!(then.as_slice(), [Node::Break { .. }]))
-    );
-    assert!(
-        matches!(&nodes[1], Node::Forever { body } if matches!(body.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Brif { .. }, .. })]))
-    );
-    assert!(
-        matches!(&nodes[2], Node::Switch { arms, .. } if matches!(arms[0].1.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Brif { .. }, .. })]))
-    );
 }
 
 fn conditional_branch(then: Vec<Node>) -> Node {
@@ -409,106 +373,6 @@ fn switch(arms: Vec<(Vec<i64>, Vec<Node>)>) -> Node {
 }
 
 #[test]
-fn a_bounds_check_around_a_full_switch_becomes_its_default() {
-    // v = w0 - 10; if (v > 1) return 0; else switch (w0) { 10, 11 }.
-    let variable = vlk_ir::ir::VARIABLE_BASE;
-    let arms = vec![
-        (vec![10], vec![return_node()]),
-        (vec![11], vec![return_node()]),
-    ];
-    let shape = |arms: Vec<(Vec<i64>, Vec<Node>)>| {
-        vec![
-            Node::Stmt(Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: variable,
-                    width: 64,
-                },
-                Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 32), Expr::number(10)),
-            )),
-            Node::If {
-                width: 64,
-                cond: Cond::Hi,
-                lhs: Expr::reg(variable, 64),
-                rhs: Expr::number(1),
-                then: vec![return_node()],
-                els: vec![switch(arms)],
-                at: None,
-            },
-        ]
-    };
-    let mut nodes = shape(arms.clone());
-    super::absorb_switch_tests(&mut nodes);
-    assert!(
-        matches!(nodes.as_slice(), [Node::Switch { default: Some(body), .. }]
-            if matches!(body.as_slice(), [Node::Stmt(Stmt { kind: StmtKind::Ret { .. }, .. })])),
-        "{nodes:?}"
-    );
-    // Without a case for 11, that value leaves the switch with nothing
-    // done, which a default would change.
-    let mut nodes = shape(arms[..1].to_vec());
-    super::absorb_switch_tests(&mut nodes);
-    assert!(
-        matches!(nodes.as_slice(), [_, Node::If { .. }]),
-        "{nodes:?}"
-    );
-}
-
-#[test]
-fn a_bounds_check_of_the_low_byte_is_not_one_of_the_value_switched_on() {
-    // v = (w0 - 10) & 0xff; if (v > 1) return; else switch (w0) { 10, 11 }: 0x10a
-    // passes the check and reaches no case.
-    let variable = vlk_ir::ir::VARIABLE_BASE;
-    let shape = |mask: u64| {
-        vec![
-            Node::Stmt(Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: variable,
-                    width: 64,
-                },
-                Expr::bin(
-                    vlk_ir::ir::BinOp::And,
-                    Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(0, 32), Expr::number(10)),
-                    Expr::number(mask),
-                ),
-            )),
-            Node::If {
-                width: vlk_ir::ir::semantics::comparison_width(
-                    &Expr::reg(variable, 64),
-                    &Expr::number(1),
-                ),
-                cond: Cond::Hi,
-                lhs: Expr::reg(variable, 64),
-                rhs: Expr::number(1),
-                then: vec![return_node()],
-                els: vec![switch(vec![
-                    (vec![10], vec![return_node()]),
-                    (vec![11], vec![return_node()]),
-                ])],
-                at: None,
-            },
-        ]
-    };
-    let mut nodes = shape(0xff);
-    super::absorb_switch_tests(&mut nodes);
-    assert!(
-        matches!(nodes.as_slice(), [_, Node::If { .. }]),
-        "{nodes:?}"
-    );
-    let mut nodes = shape(0xffff_ffff);
-    super::absorb_switch_tests(&mut nodes);
-    assert!(
-        matches!(
-            nodes.as_slice(),
-            [Node::Switch {
-                default: Some(_),
-                ..
-            }]
-        ),
-        "{nodes:?}"
-    );
-}
-
-#[test]
 fn a_test_for_one_more_value_becomes_a_case() {
     let mut nodes = vec![
         Node::If {
@@ -533,7 +397,7 @@ fn a_test_for_one_more_value_becomes_a_case() {
         },
         switch(vec![(vec![50], vec![return_node()])]),
     ];
-    super::absorb_switch_tests(&mut nodes);
+    super::absorb_equalities(&mut nodes);
     assert!(
         matches!(nodes.as_slice(), [Node::Switch { arms, .. }]
             if arms.iter().map(|(values, _)| values[0]).collect::<Vec<_>>() == [1, 50]),
@@ -552,7 +416,7 @@ fn a_test_for_one_more_value_becomes_a_case() {
         },
         switch(vec![(vec![50], vec![return_node()])]),
     ];
-    super::absorb_switch_tests(&mut nodes);
+    super::absorb_equalities(&mut nodes);
     assert_eq!(nodes.len(), 2);
 }
 
@@ -584,7 +448,7 @@ fn tests_of_another_width_stay_apart() {
             switch(switched),
         ];
         let mut after = before.clone();
-        super::switch::absorb_switch_tests(&mut after);
+        super::absorb_equalities(&mut after);
         assert_eq!(after.len(), if tested == switched { 1 } else { 2 });
         assert_equivalent(
             &format!("a test at {tested} before a switch at {switched}"),
@@ -1075,7 +939,7 @@ fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
     };
     let before = shape(1);
     let mut after = before.clone();
-    super::fold_forward_exits(&mut after);
+    super::fold_forward_exits(&mut after, &Default::default());
     let targets = crate::render::structure::node::jumps(&after);
     assert!(targets.is_empty(), "{after:#?}");
     assert_equivalent(
@@ -1085,8 +949,8 @@ fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
         &[(0, &[0, 1]), (1, &[0, 1]), (2, &[0, 1])],
     );
     // Skipped code too long to copy into each path stays, and so do the jumps past it.
-    let mut long = shape(4);
-    super::fold_forward_exits(&mut long);
+    let mut long = shape(crate::render::structure::node::REPEATED_LINES + 1);
+    super::fold_forward_exits(&mut long, &Default::default());
     let targets = crate::render::structure::node::jumps(&long);
     assert_eq!(targets.into_keys().collect::<Vec<_>>(), [10], "{long:#?}");
 }
@@ -1162,8 +1026,8 @@ fn shared_tails_run_once_after_the_test() {
         let mut after = before.clone();
         super::hoist_shared_tails(&mut after);
         assert!(
-            crate::render::structure::dominance::size(&after)
-                < crate::render::structure::dominance::size(&before),
+            crate::render::structure::node::size(&after)
+                < crate::render::structure::node::size(&before),
             "{name}: {after:?}"
         );
         let Node::If {
@@ -1252,4 +1116,108 @@ fn shared_tails_stay_apart_where_they_differ_or_hold_a_label() {
         super::hoist_shared_tails(&mut after);
         assert_eq!(after, before);
     }
+}
+
+/// `if (n < 1) return; <between> i = 0; do { *(p + i) = 1; i += 1; } while (i != n); return;`
+fn inverted_loop(guard: Expr, limit: Expr, between: Vec<Node>) -> Vec<Node> {
+    use vlk_ir::ir::BinOp;
+    let counter = |value| {
+        Node::Stmt(Stmt::assign(
+            vlk_ir::ir::RegRef {
+                index: 1,
+                width: 64,
+            },
+            value,
+        ))
+    };
+    let mut nodes = vec![Node::If {
+        width: vlk_ir::ir::semantics::comparison_width(&guard, &Expr::number(1)),
+        cond: Cond::Lt,
+        lhs: guard,
+        rhs: Expr::number(1),
+        then: vec![return_node()],
+        els: Vec::new(),
+        at: None,
+    }];
+    nodes.extend(between);
+    nodes.extend([
+        counter(Expr::number(0)),
+        Node::DoWhile {
+            width: vlk_ir::ir::semantics::comparison_width(&Expr::reg(1, 64), &limit),
+            cond: Cond::Ne,
+            lhs: Expr::reg(1, 64),
+            rhs: limit,
+            body: vec![
+                Node::Stmt(Stmt::store(
+                    Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::reg(1, 64)),
+                    Expr::number(1),
+                    1,
+                )),
+                counter(Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::number(1))),
+            ],
+            at: None,
+        },
+        return_node(),
+    ]);
+    nodes
+}
+
+fn loops_while(mut nodes: Vec<Node>) -> bool {
+    super::undo_loop_inversion(&mut nodes);
+    nodes
+        .iter()
+        .any(|node| matches!(node, Node::While { cond: Cond::Lt, .. }))
+}
+
+#[test]
+fn a_loop_tested_at_its_end_after_a_guard_is_a_while() {
+    let before = inverted_loop(Expr::reg(0, 64), Expr::reg(0, 64), Vec::new());
+    let mut after = before.clone();
+    super::undo_loop_inversion(&mut after);
+    assert!(matches!(after[2], Node::While { .. }), "{after:?}");
+    assert_equivalent("guarded", &before, &after, &[(0, &[0, 1, 2, 7, u64::MAX])]);
+}
+
+#[test]
+fn a_guard_that_may_no_longer_hold_keeps_the_loop() {
+    let n = || Expr::reg(0, 64);
+    let clear = Node::Stmt(Stmt::assign(
+        vlk_ir::ir::RegRef {
+            index: 0,
+            width: 64,
+        },
+        Expr::number(0),
+    ));
+    let conditional = conditional_branch(vec![clear]);
+    assert!(!loops_while(inverted_loop(n(), n(), vec![conditional])));
+    assert!(!loops_while(inverted_loop(
+        n(),
+        n(),
+        vec![Node::Label(0x40)]
+    )));
+    assert!(!loops_while(inverted_loop(
+        Expr::reg(0, 32),
+        n(),
+        Vec::new()
+    )));
+}
+
+#[test]
+fn a_branch_with_nothing_on_either_side_goes_unless_its_test_does_something() {
+    let branch = |lhs: Expr, then| Node::If {
+        width: vlk_ir::ir::semantics::comparison_width(&lhs, &Expr::number(0)),
+        cond: Cond::Eq,
+        lhs,
+        rhs: Expr::number(0),
+        then,
+        els: Vec::new(),
+        at: None,
+    };
+    let quotient = Expr::bin(vlk_ir::ir::BinOp::DivU, Expr::number(1), Expr::reg(0, 64));
+    let mut nodes = vec![
+        branch(Expr::reg(0, 64), vec![branch(Expr::reg(1, 64), Vec::new())]),
+        branch(quotient.clone(), Vec::new()),
+    ];
+    super::drop_empty_branches(&mut nodes);
+    assert_eq!(nodes, [branch(quotient, Vec::new())]);
 }

@@ -72,51 +72,57 @@ fn whole_verdict(
     big_endian: bool,
     sides: [Vec<Stmt>; 2],
 ) -> product::Verdict {
+    let application = application_of_blocks(isa, big_endian, sides);
+    product::check(&application, 50_000_000, 1_000_000_000)
+}
+
+fn application_of_blocks(
+    isa: vlk_base::target::Isa,
+    big_endian: bool,
+    sides: [Vec<Stmt>; 2],
+) -> product::Application {
     let [before, after] =
         sides.map(|stmts| zero_divisors(vec![vlk_ir::ir::Block { start: 0, stmts }], isa));
-    product::check(
-        &product::Application {
-            site: "test",
-            tag: String::new(),
-            index: Default::default(),
-            before,
-            after,
-            unmodeled: None,
-            narrowed: None,
-            compared: BTreeMap::new(),
-            faulting_division: false,
-            addressed_saves: false,
-            frame_disputed: false,
-            landing_pads: Vec::new(),
-            separated: None,
-            narrow_stack: None,
-            big_endian,
-            stack_entries: (vlk_arch::arch::stack_pointer(isa), Default::default()),
-            private_frame: None,
-            frame_addresses: Default::default(),
-            frames: None,
-            convention: vlk_types::types::Convention::SysV,
-            entry_alignment: None,
-            returned: Some(64),
-            narrow_results: BTreeSet::new(),
-            without_result_address: BTreeSet::new(),
-            scratch_reads: BTreeMap::new(),
-            narrow_registers: BTreeSet::new(),
-            entry_pairs: BTreeMap::new(),
-            entry_halves: BTreeMap::new(),
-            entry_extensions: BTreeMap::new(),
-            result_extensions: Default::default(),
-            constant_reads: BTreeMap::new(),
-            loaded: Vec::new(),
-            unset_on_entry: BTreeSet::new(),
-            variable_arguments: BTreeSet::new(),
-            spills: None,
-            unreached: BTreeSet::new(),
-            first: None,
-        },
-        50_000_000,
-        1_000_000_000,
-    )
+    product::Application {
+        site: "test",
+        tag: String::new(),
+        index: Default::default(),
+        before,
+        after,
+        unmodeled: None,
+        narrowed: None,
+        compared: BTreeMap::new(),
+        faulting_division: false,
+        addressed_saves: false,
+        frame_disputed: false,
+        landing_pads: Vec::new(),
+        separated: None,
+        narrow_stack: None,
+        big_endian,
+        stack_entries: (vlk_arch::arch::stack_pointer(isa), Default::default()),
+        private_frame: None,
+        frame_addresses: Default::default(),
+        frames: None,
+        convention: vlk_types::types::Convention::SysV,
+        entry_alignment: None,
+        returned: Some(64),
+        narrow_results: BTreeSet::new(),
+        without_result_address: BTreeSet::new(),
+        scratch_reads: BTreeMap::new(),
+        narrow_registers: BTreeSet::new(),
+        entry_pairs: BTreeMap::new(),
+        entry_halves: BTreeMap::new(),
+        entry_extensions: BTreeMap::new(),
+        result_extensions: Default::default(),
+        constant_reads: BTreeMap::new(),
+        loaded: Vec::new(),
+        unset_on_entry: BTreeSet::new(),
+        variable_arguments: BTreeSet::new(),
+        list_fields: Vec::new(),
+        spills: None,
+        unreached: BTreeSet::new(),
+        first: None,
+    }
 }
 
 #[test]
@@ -708,13 +714,15 @@ fn a_statement_is_decided_from_kept_replies_as_solving_it_decides_it() {
 /// The verdict on `original` against `replaced` with each `va_start` and
 /// `va_arg` in the statements it stands for, as the validator sees them.
 fn va_list_verdict(original: Vec<Stmt>, replaced: Vec<Stmt>) -> product::Verdict {
-    let mut blocks = vec![vlk_ir::ir::Block {
-        start: 0,
-        stmts: replaced,
-    }];
+    let isa = vlk_base::target::Isa::X86_64;
+    let [before, after] =
+        [&original, &replaced].map(|stmts| FunctionIr::single_block(isa, stmts.clone()));
+    let mut blocks = after.blocks.clone();
     vlk_ir::ir::va_list::expand(&mut blocks, false);
-    let replaced = blocks.pop().expect("one block").stmts;
-    whole_verdict(vlk_base::target::Isa::X86_64, false, [original, replaced])
+    let expanded = blocks.pop().expect("one block").stmts;
+    let mut application = application_of_blocks(isa, false, [original, expanded]);
+    application.list_fields = VariableArguments::of(&before, &after).list_fields;
+    product::check(&application, 50_000_000, 1_000_000_000)
 }
 
 fn list_field(by: u64) -> Expr {
@@ -1457,10 +1465,11 @@ fn loads_from_loaded_addresses_are_written_by_name() {
     )));
 }
 
-/// The digest kept verdicts are tied to covers the analysis code the check
-/// runs, and no module built only for tests, so editing a test keeps them.
+/// The digest kept verdicts are tied to leaves out modules built only for tests, so
+/// editing a test keeps them, and the check runs no code of the analysis, which the
+/// digest leaves out too.
 #[test]
-fn the_check_digest_covers_the_code_the_check_runs_and_no_test() {
+fn the_check_digest_covers_the_code_the_check_runs() {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let files: Vec<&str> = env!("VLK_CHECK_FILES").split(':').collect();
     for test_only in [
@@ -1473,7 +1482,6 @@ fn the_check_digest_covers_the_code_the_check_runs_and_no_test() {
         "../ir/src/ir/proofs.rs",
         "../ir/src/ir/tests.rs",
         "../arch/src/arch/x86/tests.rs",
-        "../analysis/src/ssa/split/split_tests.rs",
     ] {
         assert!(manifest.join(test_only).exists(), "{test_only}");
         assert!(!files.contains(&test_only), "{test_only}");
@@ -1511,27 +1519,7 @@ fn the_check_digest_covers_the_code_the_check_runs_and_no_test() {
                 ) {
                     continue;
                 }
-                let mut module = std::path::PathBuf::from("../analysis/src");
-                let mut defined = None;
-                for segment in &path {
-                    let file = module.join(format!("{segment}.rs"));
-                    let inner = module.join(segment).join("mod.rs");
-                    if manifest.join(&file).exists() {
-                        defined = Some(file);
-                    } else if manifest.join(&inner).exists() {
-                        defined = Some(inner);
-                    } else {
-                        break;
-                    }
-                    module.push(segment);
-                }
-                let defined = defined.expect("an analysis module");
-                assert!(
-                    files.contains(&defined.to_str().expect("a path")),
-                    "{file} runs {} from {}, which the digest leaves out",
-                    path.join("::"),
-                    defined.display()
-                );
+                panic!("{file} runs {}", path.join("::"));
             }
         }
     }

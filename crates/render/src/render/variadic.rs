@@ -148,7 +148,7 @@ fn value(arg: Arg, ctx: &Ctx<'_>) -> String {
 /// The argument read, as `dest` holds it.
 pub(super) fn read(arg: Arg, dest: RegRef, ctx: &Ctx<'_>) -> String {
     let value = value(arg, ctx);
-    if arg.float && !ctx.floats.contains_key(&dest.index) {
+    if arg.float && ctx.known(dest.index).float.is_none() {
         super::expr::float_bits(value, vlk_types::types::Precision::Double).text
     } else {
         value

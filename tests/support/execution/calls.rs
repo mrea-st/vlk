@@ -10,7 +10,7 @@ use vlk::service::Binary;
 use vlk::types::{CType, Precision};
 
 use super::oracle::{FLOATS, identifiers};
-use super::{Candidate, declared_functions, replace_c_identifier};
+use super::{Candidate, as_double, declared_functions, replace_c_identifier};
 
 /// How many calls of a run are compared; `vlk_called` notes as many.
 const NOTED: u64 = 256;
@@ -173,6 +173,22 @@ fn target(ir: &FunctionIr, stmt: &Stmt) -> Option<u64> {
     }
 }
 
+/// Whether a trap follows every call of the function at `address`, as the
+/// lifter ends a call that does not return.
+fn never_returns(ir: &FunctionIr, address: u64) -> bool {
+    let mut calls = ir
+        .blocks
+        .iter()
+        .flat_map(|block| {
+            let next = block.stmts.iter().skip(1).map(Some).chain([None]);
+            block.stmts.iter().zip(next)
+        })
+        .filter(|(stmt, _)| target(ir, stmt) == Some(address))
+        .peekable();
+    calls.peek().is_some()
+        && calls.all(|(_, next)| next.is_some_and(|next| matches!(next.kind, StmtKind::Trap(_))))
+}
+
 /// The names the printed code gives the functions `ir` calls, or why its
 /// calls do not compare.
 pub fn callees(
@@ -257,9 +273,14 @@ pub fn bound(candidate: &Candidate, code: String, index: usize) -> String {
             None if ty.ends_with('*') => (format!("({ty})(uintptr_t)"), 0),
             None => (format!("({ty})"), 0),
         };
+        let end = if never_returns(&candidate.ir, *address) {
+            "__builtin_trap(), "
+        } else {
+            ""
+        };
         writeln!(
             stubs,
-            "#define {stub}(...) ({convert}(vlk_called(0x{address:x}ULL, 0x{:x}ULL, {bits}, 0x{:x}ULL, (struct vlk_argument[]){{VLK_ARGUMENTS(__VA_ARGS__) {{0, 0}}}})))",
+            "#define {stub}(...) ({convert}({end}vlk_called(0x{address:x}ULL, 0x{:x}ULL, {bits}, 0x{:x}ULL, (struct vlk_argument[]){{VLK_ARGUMENTS(__VA_ARGS__) {{0, 0}}}})))",
             answer.key(),
             answer.mask
         )
@@ -373,7 +394,13 @@ impl eval::Observer for Noted<'_> {
         let Some(answer) = target.and_then(|target| self.answers.get(&target)) else {
             return value;
         };
-        let whole = answer.value(self.seed, self.ordinal);
+        let mut whole = answer.value(self.seed, self.ordinal);
+        if answer
+            .float
+            .is_some_and(|precision| precision.held(self.ir.isa, self.ir.float_abi) != precision)
+        {
+            whole = as_double(whole);
+        }
         match answer.registers.as_slice() {
             [first, _] if *first == register => whole & 0xffff_ffff,
             [_, second] if *second == register => whole >> 32,

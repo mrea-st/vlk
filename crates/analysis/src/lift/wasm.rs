@@ -5,24 +5,25 @@
 //! transfer registers and gets its results back in them.
 
 pub mod decode;
+mod opcodes;
 pub mod text;
 
 use vlk_arch::arch::wasm::{LOCAL0, SP};
 use vlk_ir::ir::{
-    BinOp, Block, Call, CallOutput, Cond, Expr, Limit, Operation, RegRef, Rounding, Stmt, StmtKind,
-    Unrepresentable,
+    AtomicOp, BinOp, Block, Call, CallOutput, Cond, Expr, Limit, MachineInstruction, Operation,
+    Ordering, RegRef, Rounding, Stmt, StmtKind, Unrepresentable,
 };
 use vlk_loader::loader::wasm::{FuncType, Module, ValType};
 use vlk_types::types::{CType, CallKind, Convention, Precision, Registers};
 
 use decode::{Instruction, Op, Target, Whole};
+use opcodes::{Meaning, Relation, Row};
 
 pub(super) struct Lifter<'a> {
     out: super::Emitter,
     module: &'a Module,
     results: Vec<ValType>,
     locals: u16,
-    extra: Vec<(Block, super::carry::Exit)>,
 }
 
 /// A call made as `ty` says: its arguments in the transfer registers, its
@@ -146,50 +147,13 @@ fn precision(bits: u8) -> Precision {
 }
 
 fn choose(test: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::choice(Cond::Ne, test, Expr::number(0), then, els)
+    Expr::select(Cond::Ne, 32, test, Expr::number(0), then, els)
 }
 
-/// The smaller or the larger of two floats: a NaN if either is one, and of
-/// the two zeros the negative one is the smaller.
-fn float_extreme(p: Precision, larger: bool, a: Expr, b: Expr) -> Expr {
-    let unordered = Expr::apply(Operation::FloatUnordered(p), vec![a.clone(), b.clone()]);
-    let less =
-        |x: &Expr, y: &Expr| Expr::apply(Operation::FloatLess(p), vec![x.clone(), y.clone()]);
-    let canonical = Expr::number(match p {
-        Precision::Single => 0x7fc0_0000,
-        Precision::Double => 0x7ff8_0000_0000_0000,
-    });
-    // Equal operands differ at most in the sign of a zero.
-    let equal = Expr::bin(
-        if larger { BinOp::And } else { BinOp::Or },
-        a.clone(),
-        b.clone(),
-    );
-    let (first, second) = if larger { (&b, &a) } else { (&a, &b) };
-    choose(
-        unordered,
-        canonical,
-        choose(
-            less(&a, &b),
-            first.clone(),
-            choose(less(&b, &a), second.clone(), equal),
-        ),
-    )
-}
-
-fn float_to_int(signed: bool, bits: u8, from: Precision, value: Expr) -> Expr {
-    Expr::apply(
-        Operation::FloatToInt {
-            signed,
-            bits,
-            from,
-            // The trapping conversions agree with the saturating ones
-            // wherever they do not trap.
-            invalid: Unrepresentable::saturating(Limit::Zero),
-            rounding: Rounding::TowardZero,
-        },
-        vec![value],
-    )
+/// The number of a block inside the instruction at `pc`: none of its bytes
+/// but the first begins an instruction.
+fn inside(pc: u64, number: u64) -> u64 {
+    pc + 1 + number
 }
 
 impl<'a> Lifter<'a> {
@@ -202,7 +166,6 @@ impl<'a> Lifter<'a> {
                 .map(|ty| ty.results.clone())
                 .unwrap_or_default(),
             locals: 0,
-            extra: Vec::new(),
         }
     }
 
@@ -226,21 +189,6 @@ impl<'a> Lifter<'a> {
 
     fn set(&mut self, height: u32, width: u8, value: Expr) {
         self.assign(self.slot(height), width, value);
-    }
-
-    fn moves(&self, moves: &[(u32, u32, u8)]) -> Vec<Stmt> {
-        moves
-            .iter()
-            .map(|(from, to, width)| {
-                Stmt::assign(
-                    RegRef {
-                        index: self.slot(*to),
-                        width: *width,
-                    },
-                    self.read(*from, *width),
-                )
-            })
-            .collect()
     }
 
     /// What the function returns, from the transfer registers.
@@ -282,29 +230,46 @@ impl<'a> Lifter<'a> {
     /// The statements that take a branch to `target` from a stack `height`
     /// high, the values it carries on top.
     fn branch(&self, target: &Target, height: u32) -> Vec<Stmt> {
-        if target.address == u64::MAX {
+        let Some(address) = target.address else {
             return self.return_from(height);
+        };
+        let moves = target.moves.iter().map(|(from, to, width)| {
+            let dest = RegRef {
+                index: self.slot(*to),
+                width: *width,
+            };
+            Stmt::assign(dest, self.read(*from, *width))
+        });
+        moves.chain([Stmt::branch(address)]).collect()
+    }
+
+    /// Where a branch to `target` goes at once, or the block at `at` that
+    /// first moves the values it carries.
+    fn landing(&mut self, target: &Target, height: u32, at: u64) -> u64 {
+        match target.address {
+            Some(address) if target.moves.is_empty() => address,
+            _ => {
+                let stmts = self.branch(target, height);
+                self.extra_block(at, stmts);
+                at
+            }
         }
-        let mut stmts = self.moves(&target.moves);
-        stmts.push(Stmt::branch(target.address));
-        stmts
     }
 
     /// A block of its own at `start`, an address inside the instruction.
     fn extra_block(&mut self, start: u64, stmts: Vec<Stmt>) {
-        self.extra
+        self.out
+            .extra
             .push((Block { start, stmts }, super::carry::Exit::default()));
     }
 
     /// Runs `body` as often as the register `count` says, then goes on at
     /// `next`: blocks inside the instruction at `pc`.
     fn repeat(&mut self, count: u16, pc: u64, next: u64, mut body: Vec<Stmt>) {
-        let left = Expr::reg(count, 32);
-        self.out.stmts.push(Stmt::branch(pc + 1));
-        self.extra_block(
-            pc + 1,
-            vec![Stmt::brif(Cond::Eq, left.clone(), Expr::number(0), next)],
-        );
+        let (head, left) = (inside(pc, 0), Expr::reg(count, 32));
+        self.out.stmts.push(Stmt::branch(head));
+        let done = Stmt::branch_if(Cond::Eq, 32, left.clone(), Expr::number(0), next);
+        self.extra_block(head, vec![done]);
         body.push(Stmt::assign(
             RegRef {
                 index: count,
@@ -312,29 +277,42 @@ impl<'a> Lifter<'a> {
             },
             Expr::bin(BinOp::Sub, left, Expr::number(1)),
         ));
-        body.push(Stmt::branch(pc + 1));
-        self.extra_block(pc + 2, body);
+        body.push(Stmt::branch(head));
+        self.extra_block(inside(pc, 1), body);
     }
 
-    /// Moves the arguments of a call from the top `count` slots below
-    /// `height` into the transfer registers.
-    fn pass(&mut self, ty: &FuncType, below: u32) {
-        for (position, param) in ty.params.iter().enumerate() {
-            let value = self.read(below + position as u32, param.bits());
-            self.assign(position as u16, param.bits(), value);
+    /// A call of a function of the type `ty`, its arguments on top of a stack
+    /// `height` high, or with `tail` a jump to it; whether it is one.
+    fn call(
+        &mut self,
+        tail: bool,
+        target: Option<u64>,
+        through: Option<Expr>,
+        ty: u32,
+        height: u32,
+    ) -> bool {
+        let module = self.module;
+        let ty = &module.types[ty as usize];
+        let below = height - ty.params.len() as u32;
+        for (position, param) in (0..).zip(&ty.params) {
+            let value = self.read(below + u32::from(position), param.bits());
+            self.assign(position, param.bits(), value);
         }
-    }
-
-    fn receive(&mut self, ty: &FuncType, below: u32) {
-        for (position, result) in ty.results.iter().enumerate() {
-            let value = Expr::reg(position as u16, result.bits());
-            self.set(below + position as u32, result.bits(), value);
+        let kind = if tail {
+            CallKind::Tail
+        } else {
+            CallKind::Invoke
+        };
+        self.out.stmts.push(call(kind, target, through, ty, None));
+        if tail {
+            self.out.stmts.push(Stmt::ret(self.returned()));
+            return true;
         }
-    }
-
-    fn address(&self, height: u32, offset: u64, whole: Whole) -> Expr {
-        let bits = if whole == Whole::Yes { 64 } else { 32 };
-        Expr::bin(BinOp::Add, self.read(height, bits), Expr::number(offset))
+        for (position, result) in (0..).zip(&ty.results) {
+            let value = Expr::reg(position, result.bits());
+            self.set(below + u32::from(position), result.bits(), value);
+        }
+        false
     }
 
     fn unsupported(&mut self, op: &Op, writes: Vec<u16>) {
@@ -363,6 +341,10 @@ impl<'a> Lifter<'a> {
             Op::Entry { params, locals } => {
                 self.locals = locals.len() as u16;
                 for (index, ty) in locals.iter().enumerate() {
+                    // No register holds a vector.
+                    if *ty == ValType::V128 {
+                        continue;
+                    }
                     let value = if index < *params {
                         Expr::reg(index as u16, ty.bits())
                     } else {
@@ -378,11 +360,12 @@ impl<'a> Lifter<'a> {
             }
             Op::Nop | Op::Block(_) | Op::Loop(_) | Op::Drop => false,
             Op::If(_) => {
-                self.out.stmts.push(Stmt::brif(
+                self.out.stmts.push(Stmt::branch_if(
                     Cond::Eq,
+                    32,
                     self.read(h - 1, 32),
                     Expr::number(0),
-                    instruction.targets[0].address,
+                    instruction.targets[0].address.unwrap_or(instruction.next),
                 ));
                 true
             }
@@ -400,46 +383,32 @@ impl<'a> Lifter<'a> {
                 None => false,
             },
             Op::BrIf(_) => {
-                let target = &instruction.targets[0];
-                let condition = self.read(h - 1, 32);
-                if target.address != u64::MAX && target.moves.is_empty() {
-                    self.out.stmts.push(Stmt::brif(
-                        Cond::Ne,
-                        condition,
-                        Expr::number(0),
-                        target.address,
-                    ));
+                let taken = self.landing(&instruction.targets[0], h - 1, inside(pc, 0));
+                let (condition, never) = (self.read(h - 1, 32), Expr::number(0));
+                if self.out.extra.is_empty() {
+                    let branch = Stmt::branch_if(Cond::Ne, 32, condition, never, taken);
+                    self.out.stmts.push(branch);
                 } else {
                     // The values move only where the branch is taken.
-                    self.out.stmts.push(Stmt::brif(
-                        Cond::Eq,
-                        condition,
-                        Expr::number(0),
-                        instruction.next,
-                    ));
-                    let stmts = self.branch(target, h - 1);
-                    self.extra_block(pc + 1, stmts);
+                    let skip = Stmt::branch_if(Cond::Eq, 32, condition, never, instruction.next);
+                    self.out.stmts.push(skip);
                 }
                 true
             }
             Op::BrTable(..) => {
+                let mut landings: Vec<(&Target, u64)> = Vec::new();
                 let mut addresses = Vec::new();
-                let mut taken: Vec<(&Target, u64)> = Vec::new();
                 for target in &instruction.targets {
-                    let address = if target.address != u64::MAX && target.moves.is_empty() {
-                        target.address
-                    } else if let Some((_, at)) = taken.iter().find(|(seen, _)| *seen == target) {
-                        *at
+                    let known = landings.iter().find(|(seen, _)| *seen == target);
+                    let address = if let Some((_, address)) = known {
+                        *address
                     } else {
-                        let at = pc + 1 + taken.len() as u64;
-                        taken.push((target, at));
-                        at
+                        let at = inside(pc, landings.len() as u64);
+                        let address = self.landing(target, h - 1, at);
+                        landings.push((target, address));
+                        address
                     };
                     addresses.push(address);
-                }
-                for (target, at) in taken {
-                    let stmts = self.branch(target, h - 1);
-                    self.extra_block(at, stmts);
                 }
                 let default = addresses.pop();
                 self.out.stmts.push(Stmt {
@@ -447,11 +416,7 @@ impl<'a> Lifter<'a> {
                     kind: StmtKind::Switch {
                         width: 32,
                         index: self.read(h - 1, 32),
-                        cases: addresses
-                            .into_iter()
-                            .enumerate()
-                            .map(|(case, address)| (case as i64, address))
-                            .collect(),
+                        cases: (0..).zip(addresses).collect(),
                         default,
                         open: false,
                     },
@@ -464,61 +429,37 @@ impl<'a> Lifter<'a> {
                 true
             }
             Op::Call(function) | Op::ReturnCall(function) => {
-                let module = self.module;
-                let (Some(ty), Some((_, target))) = (
-                    module.function_type(*function),
-                    module.functions.get(*function as usize),
-                ) else {
-                    return false;
-                };
-                let below = h - ty.params.len() as u32;
-                self.pass(ty, below);
+                let (ty, target) = self.module.functions[*function as usize];
                 let tail = matches!(instruction.op, Op::ReturnCall(_));
-                let kind = if tail {
-                    CallKind::Tail
-                } else {
-                    CallKind::Invoke
-                };
-                self.out
-                    .stmts
-                    .push(call(kind, Some(*target), None, ty, None));
-                if tail {
-                    self.out.stmts.push(Stmt::ret(self.returned()));
-                    return true;
-                }
-                self.receive(ty, below);
-                false
+                self.call(tail, Some(target), None, ty, h)
             }
             Op::CallIndirect(ty, table) | Op::ReturnCallIndirect(ty, table) => {
-                let module = self.module;
-                let Some(ty) = module.types.get(*ty as usize) else {
-                    return false;
-                };
-                let below = h - 1 - ty.params.len() as u32;
+                let tail = matches!(instruction.op, Op::ReturnCallIndirect(..));
                 // A C function pointer indexes the first table.
                 if *table != 0 {
-                    let writes = (0..ty.results.len() as u32)
-                        .map(|position| self.slot(below + position))
-                        .collect();
-                    self.unsupported(&instruction.op, writes);
-                    return false;
+                    let FuncType { params, results } = &self.module.types[*ty as usize];
+                    let below = h - 1 - params.len() as u32;
+                    let first = if tail { 0 } else { self.slot(below) };
+                    self.unsupported(&instruction.op, (first..).take(results.len()).collect());
+                    if tail {
+                        self.out.stmts.push(Stmt::ret(self.returned()));
+                    }
+                    return tail;
                 }
                 let through = self.read(h - 1, 32);
-                self.pass(ty, below);
-                let tail = matches!(instruction.op, Op::ReturnCallIndirect(..));
-                let kind = if tail {
-                    CallKind::Tail
+                self.call(tail, None, Some(through), *ty, h - 1)
+            }
+            Op::Select | Op::LocalGet(_) | Op::GlobalGet(_) if width == 128 => {
+                let taken = if matches!(instruction.op, Op::Select) {
+                    3
                 } else {
-                    CallKind::Invoke
+                    0
                 };
-                self.out
-                    .stmts
-                    .push(call(kind, None, Some(through), ty, None));
-                if tail {
-                    self.out.stmts.push(Stmt::ret(self.returned()));
-                    return true;
-                }
-                self.receive(ty, below);
+                self.unsupported(&instruction.op, vec![self.slot(h - taken)]);
+                false
+            }
+            Op::LocalSet(_) | Op::LocalTee(_) | Op::GlobalSet(_) if width == 128 => {
+                self.unsupported(&instruction.op, Vec::new());
                 false
             }
             Op::Select => {
@@ -557,46 +498,6 @@ impl<'a> Lifter<'a> {
                 }
                 false
             }
-            Op::Load(opcode, memory) => {
-                let (bytes, signed) = match opcode {
-                    0x28 | 0x2a | 0x35 => (4, false),
-                    0x29 | 0x2b => (8, false),
-                    0x2c | 0x30 => (1, true),
-                    0x2d | 0x31 => (1, false),
-                    0x2e | 0x32 => (2, true),
-                    0x2f | 0x33 => (2, false),
-                    _ => (4, true),
-                };
-                let value = Expr::Load {
-                    addr: Box::new(self.address(h - 1, memory.offset, whole)),
-                    width: bytes,
-                    signed,
-                };
-                self.set(h - 1, decode::memory_type(*opcode).bits(), value);
-                false
-            }
-            Op::Store(opcode, memory) => {
-                let bytes = match opcode {
-                    0x3a | 0x3c => 1,
-                    0x3b | 0x3d => 2,
-                    0x37 | 0x39 => 8,
-                    _ => 4,
-                };
-                self.out.stmts.push(Stmt::store(
-                    self.address(h - 2, memory.offset, whole),
-                    self.read(h - 1, decode::memory_type(*opcode).bits()),
-                    bytes,
-                ));
-                false
-            }
-            Op::MemorySize => {
-                self.unsupported(&instruction.op, vec![self.slot(h)]);
-                false
-            }
-            Op::MemoryGrow => {
-                self.unsupported(&instruction.op, vec![self.slot(h - 1)]);
-                false
-            }
             Op::I32Const(value) => {
                 self.set(h, 32, Expr::number(i64::from(*value) as u64));
                 false
@@ -623,25 +524,11 @@ impl<'a> Lifter<'a> {
                     .functions
                     .get(*function as usize)
                     .map_or(0, |(_, address)| *address);
-                self.set(h, 64, Expr::number(address));
+                self.set(h, 64, Expr::address(address));
                 false
             }
-            Op::RefIsNull => {
-                let value = Expr::truth(Cond::Eq, self.read(h - 1, 64), Expr::number(0));
-                self.set(h - 1, 32, value);
-                false
-            }
-            Op::Numeric(opcode) => {
-                if let Whole::Offset { base, offset } = whole {
-                    let value =
-                        Expr::bin(BinOp::Add, self.read(base, 64), Expr::number(offset as u64));
-                    self.set(h - 2, 64, value);
-                } else {
-                    self.numeric(*opcode, h);
-                }
-                false
-            }
-            Op::Prefixed(sub, _) => self.prefixed(&instruction.op, *sub, h, pc, instruction.next),
+            Op::Plain(row, immediates) => self.plain(row, immediates, instruction, pc),
+            Op::Stop => false,
         }
     }
 
@@ -664,298 +551,237 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    fn numeric(&mut self, opcode: u8, h: u32) {
-        let binary = decode::binary(opcode);
-        let at = if binary { h - 2 } else { h - 1 };
-        let a = |bits| Expr::reg(LOCAL0 + self.locals + at as u16, bits);
-        let b = |bits| Expr::reg(LOCAL0 + self.locals + (h - 1) as u16, bits);
-        let compare = |cond, bits| Expr::truth(cond, a(bits), b(bits));
-        let float = |op: fn(Precision) -> Operation, bits: u8, args: Vec<Expr>| {
-            Expr::apply(op(precision(bits)), args)
+    /// An instruction of the table; whether it ends the block.
+    fn plain(&mut self, row: &Row, immediates: &[u32], instruction: &Instruction, pc: u64) -> bool {
+        let first = instruction.height - row.takes.len() as u32;
+        let operand = |position: usize| {
+            Expr::reg(
+                self.slot(first + position as u32),
+                row.takes[position].bits(),
+            )
         };
-        let conditions = [
-            Cond::Eq,
-            Cond::Ne,
-            Cond::Lt,
-            Cond::Cc,
-            Cond::Gt,
-            Cond::Hi,
-            Cond::Le,
-            Cond::Ls,
-            Cond::Ge,
-            Cond::Cs,
-        ];
-        let (width, value) = match opcode {
-            0x45 | 0x50 => {
-                let bits = if opcode == 0x45 { 32 } else { 64 };
-                (32, Expr::truth(Cond::Eq, a(bits), Expr::number(0)))
-            }
-            0x46..=0x4f => (32, compare(conditions[usize::from(opcode - 0x46)], 32)),
-            0x51..=0x5a => (32, compare(conditions[usize::from(opcode - 0x51)], 64)),
-            0x5b..=0x66 => {
-                let bits = if opcode < 0x61 { 32 } else { 64 };
+        let operands = || (0..row.takes.len()).map(operand).collect();
+        let bits = row.takes.first().map_or(0, |ty| ty.bits());
+        let result = row.gives.map_or(0, ValType::bits);
+        let address = || {
+            let bits = if instruction.whole == Whole::Yes {
+                64
+            } else {
+                32
+            };
+            let offset = Expr::number(u64::from(immediates[0]));
+            Expr::bin(BinOp::Add, self.read(first, bits), offset)
+        };
+        let value = match row.meaning {
+            Meaning::EqualsZero => Expr::truth(Cond::Eq, operand(0), Expr::number(0)),
+            Meaning::Compare(cond) => Expr::truth(cond, operand(0), operand(1)),
+            Meaning::CompareFloats(relation) => {
+                let (a, b) = (operand(0), operand(1));
                 let p = precision(bits);
-                let (x, y) = (a(bits), b(bits));
-                let apply =
-                    |op: Operation, x: &Expr, y: &Expr| Expr::apply(op, vec![x.clone(), y.clone()]);
-                let value = match (opcode - 0x5b) % 6 {
-                    0 => apply(Operation::FloatEqual(p), &x, &y),
-                    1 => Expr::bin(
+                match relation {
+                    Relation::Equal => Expr::apply(Operation::FloatEqual(p), vec![a, b]),
+                    Relation::Unequal => Expr::bin(
                         BinOp::Xor,
-                        apply(Operation::FloatEqual(p), &x, &y),
+                        Expr::apply(Operation::FloatEqual(p), vec![a, b]),
                         Expr::number(1),
                     ),
-                    2 => apply(Operation::FloatLess(p), &x, &y),
-                    3 => apply(Operation::FloatLess(p), &y, &x),
-                    4 => apply(Operation::FloatLessEqual(p), &x, &y),
-                    _ => apply(Operation::FloatLessEqual(p), &y, &x),
-                };
-                (32, value)
+                    Relation::Less => Expr::apply(Operation::FloatLess(p), vec![a, b]),
+                    Relation::Greater => Expr::apply(Operation::FloatLess(p), vec![b, a]),
+                    Relation::LessEqual => Expr::apply(Operation::FloatLessEqual(p), vec![a, b]),
+                    Relation::GreaterEqual => Expr::apply(Operation::FloatLessEqual(p), vec![b, a]),
+                }
             }
-            0x67..=0x69 | 0x79..=0x7b => {
-                let bits = if opcode < 0x79 { 32 } else { 64 };
-                let op = match (opcode - 0x67) % 0x12 {
-                    0 => Operation::CountLeadingZeros(bits),
-                    1 => Operation::CountTrailingZeros(bits),
-                    _ => Operation::PopCount(bits),
-                };
-                (bits, Expr::apply(op, vec![a(bits)]))
+            Meaning::Count(op) => Expr::apply(op(bits), operands()),
+            Meaning::Integer(op) => {
+                if let Whole::Offset { base, offset } = instruction.whole {
+                    let offset = Expr::number(offset as u64);
+                    let value = Expr::bin(BinOp::Add, self.read(base, 64), offset);
+                    self.set(first, 64, value);
+                    return false;
+                }
+                Expr::bin(op, operand(0), operand(1))
             }
-            0x6a..=0x78 | 0x7c..=0x8a => {
-                let bits = if opcode < 0x7c { 32 } else { 64 };
-                let (x, y) = (a(bits), b(bits));
-                let count = || Expr::bin(BinOp::And, y.clone(), Expr::number(u64::from(bits) - 1));
-                let value = match (opcode - 0x6a) % 0x12 {
-                    0 => Expr::bin(BinOp::Add, x, y),
-                    1 => Expr::bin(BinOp::Sub, x, y),
-                    2 => Expr::bin(BinOp::Mul, x, y),
-                    3 => Expr::bin(BinOp::DivS, x, y),
-                    4 => Expr::bin(BinOp::DivU, x, y),
-                    5 => Expr::bin(BinOp::ModS, x, y),
-                    6 => Expr::bin(BinOp::ModU, x, y),
-                    7 => Expr::bin(BinOp::And, x, y),
-                    8 => Expr::bin(BinOp::Or, x, y),
-                    9 => Expr::bin(BinOp::Xor, x, y),
-                    10 => Expr::bin(BinOp::Shl, x, count()),
-                    11 => Expr::bin(BinOp::Sar, x, count()),
-                    12 => Expr::bin(BinOp::Shr, x, count()),
-                    13 => super::rotate(x, y, bits, false),
-                    _ => super::rotate(x, y, bits, true),
-                };
-                (bits, value)
+            Meaning::Shift(op) => {
+                let count = Expr::number(u64::from(bits) - 1);
+                Expr::bin(op, operand(0), Expr::bin(BinOp::And, operand(1), count))
             }
-            0x8b..=0x91 | 0x99..=0x9f => {
-                let bits = if opcode < 0x99 { 32 } else { 64 };
-                let p = precision(bits);
-                let x = a(bits);
-                let value = match (opcode - 0x8b) % 14 {
-                    0 => Expr::apply(Operation::FloatAbs(p), vec![x]),
-                    1 => Expr::apply(Operation::FloatNegate(p), vec![x]),
-                    2 => Expr::apply(Operation::FloatRound(p, Rounding::Up), vec![x]),
-                    3 => Expr::apply(Operation::FloatRound(p, Rounding::Down), vec![x]),
-                    4 => Expr::apply(Operation::FloatRound(p, Rounding::TowardZero), vec![x]),
-                    5 => Expr::apply(Operation::FloatRound(p, Rounding::NearestEven), vec![x]),
-                    _ => Expr::apply(Operation::FloatSqrt(p), vec![x]),
-                };
-                (bits, value)
+            Meaning::Rotate { right } => super::rotate(operand(0), operand(1), bits, right),
+            Meaning::Float(op) => Expr::apply(op(precision(bits)), operands()),
+            Meaning::Round(rounding) => {
+                Expr::apply(Operation::FloatRound(precision(bits), rounding), operands())
             }
-            0x92..=0x98 | 0xa0..=0xa6 => {
-                let bits = if opcode < 0xa0 { 32 } else { 64 };
-                let p = precision(bits);
-                let (x, y) = (a(bits), b(bits));
-                let sign = 1u64 << (bits - 1);
-                let value = match (opcode - 0x92) % 14 {
-                    0 => float(Operation::FloatAdd, bits, vec![x, y]),
-                    1 => float(Operation::FloatSub, bits, vec![x, y]),
-                    2 => float(Operation::FloatMul, bits, vec![x, y]),
-                    3 => float(Operation::FloatDiv, bits, vec![x, y]),
-                    4 => float_extreme(p, false, x, y),
-                    5 => float_extreme(p, true, x, y),
-                    _ => Expr::bin(
-                        BinOp::Or,
-                        Expr::bin(BinOp::And, x, Expr::number(sign - 1)),
-                        Expr::bin(BinOp::And, y, Expr::number(sign)),
-                    ),
-                };
-                (bits, value)
-            }
-            0xa7 => (32, a(32)),
-            0xa8..=0xab | 0xae..=0xb1 => {
-                let bits = if opcode < 0xae { 32 } else { 64 };
-                let step = (opcode - if bits == 32 { 0xa8 } else { 0xae }) as usize;
-                let from = if step < 2 { 32 } else { 64 };
-                (
-                    bits,
-                    float_to_int(step.is_multiple_of(2), bits, precision(from), a(from)),
-                )
-            }
-            0xac => (
-                64,
-                Expr::SignExtend {
-                    value: Box::new(a(32)),
-                    width: 4,
+            Meaning::Extreme { larger } => Expr::apply(
+                Operation::FloatExtreme {
+                    precision: precision(bits),
+                    larger,
+                    numbers: false,
                 },
+                operands(),
             ),
-            0xad => (64, a(32)),
-            0xb2..=0xb5 | 0xb7..=0xba => {
-                let to = if opcode < 0xb7 { 32 } else { 64 };
-                let step = opcode - if to == 32 { 0xb2 } else { 0xb7 };
-                let from = if step < 2 { 32 } else { 64 };
-                (
-                    to,
-                    Expr::apply(
-                        Operation::IntToFloat {
-                            signed: step.is_multiple_of(2),
-                            bits: from,
-                            to: precision(to),
-                        },
-                        vec![a(from)],
-                    ),
+            Meaning::CopySign => {
+                let sign = 1u64 << (bits - 1);
+                Expr::bin(
+                    BinOp::Or,
+                    Expr::bin(BinOp::And, operand(0), Expr::number(sign - 1)),
+                    Expr::bin(BinOp::And, operand(1), Expr::number(sign)),
                 )
             }
-            0xb6 => (
-                32,
-                Expr::apply(
-                    Operation::FloatConvert {
-                        from: Precision::Double,
-                        to: Precision::Single,
-                    },
-                    vec![a(64)],
-                ),
+            Meaning::Bits => self.read(first, bits.min(result)),
+            Meaning::SignExtend(bytes) => Expr::SignExtend {
+                value: Box::new(operand(0)),
+                width: bytes,
+            },
+            Meaning::ToInteger { signed } => Expr::apply(
+                Operation::FloatToInt {
+                    signed,
+                    bits: result,
+                    from: precision(bits),
+                    invalid: Unrepresentable::saturating(Limit::Zero),
+                    rounding: Rounding::TowardZero,
+                },
+                operands(),
             ),
-            0xbb => (
-                64,
-                Expr::apply(
-                    Operation::FloatConvert {
-                        from: Precision::Single,
-                        to: Precision::Double,
-                    },
-                    vec![a(32)],
-                ),
-            ),
-            0xbc | 0xbe => (32, a(32)),
-            0xbd | 0xbf => (64, a(64)),
-            _ => {
-                let (bits, from) = match opcode {
-                    0xc0 => (32, 1),
-                    0xc1 => (32, 2),
-                    0xc2 => (64, 1),
-                    0xc3 => (64, 2),
-                    _ => (64, 4),
-                };
-                (
+            Meaning::ToFloat { signed } => Expr::apply(
+                Operation::IntToFloat {
+                    signed,
                     bits,
-                    Expr::SignExtend {
-                        value: Box::new(a(bits)),
-                        width: from,
+                    to: precision(result),
+                },
+                operands(),
+            ),
+            Meaning::Resize => Expr::apply(
+                Operation::FloatConvert {
+                    from: precision(bits),
+                    to: precision(result),
+                },
+                operands(),
+            ),
+            Meaning::Load { bytes, signed } => Expr::Load {
+                addr: Box::new(address()),
+                width: bytes,
+                signed,
+            },
+            Meaning::Store { bytes } => {
+                let store = Stmt::store(address(), operand(1), bytes);
+                self.out.stmts.push(store);
+                return false;
+            }
+            Meaning::Atomic(op, bytes) => {
+                let mut inputs = vec![address()];
+                match op {
+                    AtomicOp::Load => {}
+                    // The expected value lies below the new one.
+                    AtomicOp::CompareExchange => inputs.extend([operand(2), operand(1)]),
+                    _ => inputs.push(operand(1)),
+                }
+                let output = row.gives.map(|_| RegRef {
+                    index: self.slot(first),
+                    width: bytes * 8,
+                });
+                self.out.stmts.push(Stmt::machine(
+                    MachineInstruction::Atomic {
+                        op,
+                        width: bytes,
+                        ordering: Ordering::SeqCst,
                     },
-                )
+                    inputs,
+                    output.into_iter().collect(),
+                ));
+                if output.is_none_or(|output| output.width == result) {
+                    return false;
+                }
+                self.read(first, bytes * 8)
+            }
+            Meaning::Fence => {
+                let fence = MachineInstruction::Fence(Ordering::SeqCst);
+                self.out
+                    .stmts
+                    .push(Stmt::machine(fence, Vec::new(), Vec::new()));
+                return false;
+            }
+            Meaning::MemorySize | Meaning::MemoryGrow => {
+                let grow = matches!(row.meaning, Meaning::MemoryGrow);
+                let output = RegRef {
+                    index: self.slot(first),
+                    width: 32,
+                };
+                let pages = MachineInstruction::WasmMemory { grow };
+                let stmt = Stmt::machine(pages, operands(), vec![output]);
+                self.out.stmts.push(stmt);
+                return false;
+            }
+            Meaning::MemoryCopy => {
+                self.copy(first, pc, instruction.next);
+                return true;
+            }
+            Meaning::MemoryFill => {
+                self.fill(first, pc, instruction.next);
+                return true;
+            }
+            Meaning::DropSegment => return false,
+            Meaning::Unmodelled => {
+                let writes = row.gives.map(|_| self.slot(first));
+                self.unsupported(&instruction.op, writes.into_iter().collect());
+                return false;
             }
         };
-        self.set(at, width, value);
+        self.set(first, result, value);
+        false
     }
 
-    /// The operations after the 0xfc prefix; whether one ends the block.
-    fn prefixed(&mut self, op: &Op, sub: u32, h: u32, pc: u64, next: u64) -> bool {
-        match sub {
-            0..=7 => {
-                let bits = if sub < 4 { 32 } else { 64 };
-                let from = if sub % 4 < 2 { 32 } else { 64 };
-                let value = float_to_int(
-                    sub.is_multiple_of(2),
-                    bits,
-                    precision(from),
-                    self.read(h - 1, from),
-                );
-                self.set(h - 1, bits, value);
-                false
-            }
-            // memory.copy, which copies as if through a buffer: from the last
-            // byte down where the destination is above the source.
-            10 => {
-                let (destination, source, count) =
-                    (self.slot(h - 3), self.slot(h - 2), self.slot(h - 1));
-                let step = self.slot(h);
-                let reg = |index| Expr::reg(index, 32);
-                let add = |lhs, rhs| Expr::bin(BinOp::Add, lhs, rhs);
-                let last = Expr::bin(BinOp::Sub, reg(count), Expr::number(1));
-                let descent = Expr::number(u64::from(u32::MAX));
-                self.assign(
-                    step,
-                    32,
-                    Expr::choice(
-                        Cond::Hi,
-                        reg(destination),
-                        reg(source),
-                        descent.clone(),
-                        Expr::number(1),
-                    ),
-                );
-                for index in [source, destination] {
-                    self.assign(
-                        index,
-                        32,
-                        Expr::choice(
-                            Cond::Eq,
-                            reg(step),
-                            descent.clone(),
-                            add(reg(index), last.clone()),
-                            reg(index),
-                        ),
-                    );
-                }
-                let load = Expr::Load {
-                    addr: Box::new(reg(source)),
-                    width: 1,
-                    signed: false,
-                };
-                let advance =
-                    |index| Stmt::assign(RegRef { index, width: 32 }, add(reg(index), reg(step)));
-                self.repeat(
-                    count,
-                    pc,
-                    next,
-                    vec![
-                        Stmt::store(reg(destination), load, 1),
-                        advance(destination),
-                        advance(source),
-                    ],
-                );
-                true
-            }
-            // memory.fill, a byte at a time.
-            11 => {
-                let (destination, value, count) =
-                    (self.slot(h - 3), self.slot(h - 2), self.slot(h - 1));
-                let reg = |index| Expr::reg(index, 32);
-                self.repeat(
-                    count,
-                    pc,
-                    next,
-                    vec![
-                        Stmt::store(reg(destination), reg(value), 1),
-                        Stmt::assign(
-                            RegRef {
-                                index: destination,
-                                width: 32,
-                            },
-                            Expr::bin(BinOp::Add, reg(destination), Expr::number(1)),
-                        ),
-                    ],
-                );
-                true
-            }
-            9 | 13 => false,
-            _ => {
-                let writes = match sub {
-                    15 => vec![self.slot(h - 2)],
-                    16 => vec![self.slot(h)],
-                    _ => Vec::new(),
-                };
-                self.unsupported(op, writes);
-                false
-            }
+    /// `memory.copy`, which copies as if through a buffer: from the last byte down where
+    /// the destination, in the slot `first`, is above the source.
+    fn copy(&mut self, first: u32, pc: u64, next: u64) {
+        let [destination, source, count, step] = [0, 1, 2, 3].map(|slot| self.slot(first + slot));
+        let reg = |index| Expr::reg(index, 32);
+        let add = |lhs, rhs| Expr::bin(BinOp::Add, lhs, rhs);
+        let descent = Expr::number(u64::from(u32::MAX));
+        let direction = Expr::choice(
+            Cond::Hi,
+            reg(destination),
+            reg(source),
+            descent.clone(),
+            Expr::number(1),
+        );
+        self.assign(step, 32, direction);
+        let last = Expr::bin(BinOp::Sub, reg(count), Expr::number(1));
+        for index in [source, destination] {
+            let begin = Expr::choice(
+                Cond::Eq,
+                reg(step),
+                descent.clone(),
+                add(reg(index), last.clone()),
+                reg(index),
+            );
+            self.assign(index, 32, begin);
         }
+        let load = Expr::Load {
+            addr: Box::new(reg(source)),
+            width: 1,
+            signed: false,
+        };
+        let advance = |index| Stmt::assign(RegRef { index, width: 32 }, add(reg(index), reg(step)));
+        let body = vec![
+            Stmt::store(reg(destination), load, 1),
+            advance(destination),
+            advance(source),
+        ];
+        self.repeat(count, pc, next, body);
+    }
+
+    /// `memory.fill`, a byte at a time.
+    fn fill(&mut self, first: u32, pc: u64, next: u64) {
+        let [destination, value, count] = [0, 1, 2].map(|slot| self.slot(first + slot));
+        let reg = |index| Expr::reg(index, 32);
+        let advance = Stmt::assign(
+            RegRef {
+                index: destination,
+                width: 32,
+            },
+            Expr::bin(BinOp::Add, reg(destination), Expr::number(1)),
+        );
+        let body = vec![Stmt::store(reg(destination), reg(value), 1), advance];
+        self.repeat(count, pc, next, body);
     }
 }
 
@@ -974,10 +800,6 @@ impl super::Machine for Lifter<'_> {
 
     fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {
         self.instruction(instruction, pc)
-    }
-
-    fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {
-        std::mem::take(&mut self.extra)
     }
 }
 

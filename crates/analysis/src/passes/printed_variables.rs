@@ -39,18 +39,7 @@ pub fn split(
         .flat_map(Stmt::call_outputs)
         .map(|output| output.register)
         .collect();
-    let general = match original.isa {
-        vlk_base::target::Isa::AArch64 => 0..31,
-        vlk_base::target::Isa::X86_64 => 0..16,
-        vlk_base::target::Isa::I386 => 0..8,
-        vlk_base::target::Isa::Arm32 => 0..13,
-        vlk_base::target::Isa::RiscV32 | vlk_base::target::Isa::RiscV64 => 0..27,
-        vlk_base::target::Isa::Mips32 | vlk_base::target::Isa::Mips64 => 0..33,
-        vlk_base::target::Isa::PowerPc | vlk_base::target::Isa::PowerPc64 => 0..36,
-        vlk_base::target::Isa::Wasm32 => 0..vlk_arch::arch::wasm::LOCAL_END,
-        vlk_base::target::Isa::Unsupported => 0..0,
-    };
-    let general: Vec<u16> = general
+    let general: Vec<u16> = vlk_arch::arch::integer_registers(original.isa)
         .filter(|register| {
             original.declared_signature.is_none()
                 && *register != vlk_arch::arch::stack_pointer(original.isa)

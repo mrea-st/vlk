@@ -21,15 +21,14 @@ fn windows_aggregate_results_preserve_every_field() {
             }
         ));
         let (inputs, upper) = aggregate_inputs(&[8], 12);
-        let batch = aggregate_candidates(ir, inputs, upper);
-        assert_aggregate_oracle(&batch, |input, slice| match slice.offset {
+        let candidate = aggregate_candidate(ir, inputs, upper);
+        assert_aggregate_oracle(&candidate, |input, slice| match slice.offset {
             0 => input[0],
             8 => input[0].wrapping_add(1),
             16 => input[0] ^ 9,
             _ => panic!("unexpected result offset"),
         });
-        assert_eq!(batch.len(), 3);
-        candidates.extend(batch);
+        candidates.push(candidate);
     }
     check_candidates(
         "windows-aggregate-results",
@@ -58,7 +57,7 @@ fn windows_imports_keep_arguments_and_saved_xmm_values() {
             let address = binary.find(name).unwrap().addr;
             let code = binary.decompile(address, None).unwrap();
             assert!(code.contains("imported_value("), "{code}");
-            let body = vlk::render::Prelude::default().extract(&code);
+            let body = common::body(&code);
             assert!(!body.contains("imported_value()"), "{code}");
             let text = format!(
                 "{HEADER}\nuint64_t imported_value(int value) {{ return (uint32_t)(value * 2); }}\n{code}\nint main(void) {{ return call_import(-9) != -15; }}\n"
@@ -243,8 +242,9 @@ fn windows_argument_register_saves_share_the_target_frame() {
         let candidate = printed_candidate(ir, inputs);
         assert!(
             candidate
-                .code
-                .contains("target frame's return-address slot"),
+                .entry_reads
+                .iter()
+                .any(|read| read.state == vlk::render::EntryState::ReturnSlot),
             "{}",
             candidate.code
         );

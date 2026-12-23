@@ -1,447 +1,427 @@
 mod returns;
 mod switch;
 
-pub(crate) use returns::{flatten_early_returns, inline_return_tails, return_known_constants};
-pub(crate) use switch::absorb_switch_tests;
-pub(crate) use switch::fold_switch_exits;
+pub(crate) use returns::return_known_constants;
+pub(crate) use switch::absorb_equalities;
 pub(crate) use switch::order_switch_cases;
 pub(crate) use switch::share_switch_tails;
 
-use super::node::{breaks_out, continues_out, ends, has_label, leaves, writes};
+use super::node::{self, breaks_out, continues_out, ends, has_label, leaves, repeats_well, writes};
 use crate::render::structure::Node;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{Expr, Stmt, StmtKind};
 
-/// A conditional branch to the block right after the loop reads as `break`.
-/// Inside a nested loop or a switch a `break` would leave that instead, so
-/// branches there stay.
-pub(crate) fn fold_exit_branches(nodes: &mut [Node], exit: Option<u64>) {
-    let Some(exit) = exit else {
-        return;
-    };
-    for node in nodes.iter_mut() {
-        match node {
-            Node::Stmt(Stmt {
-                at,
-                kind:
-                    StmtKind::Brif {
-                        cond,
-                        width,
-                        lhs,
-                        rhs,
-                        target,
-                        ..
-                    },
-            }) if *target == exit => {
-                *node = Node::If {
-                    width: *width,
-                    cond: *cond,
-                    lhs: lhs.clone(),
-                    rhs: rhs.clone(),
-                    then: vec![Node::Break { at: *at }],
-                    els: Vec::new(),
-                    at: *at,
-                };
-            }
-            Node::If { then, els, .. } => {
-                fold_exit_branches(then, Some(exit));
-                fold_exit_branches(els, Some(exit));
-            }
-            _ => {}
-        }
-    }
+/// Moves the code some ways out of a construct skip into the ways that run it, where that
+/// repeats few lines, so that all of them go on to the same place without a jump.
+pub(super) fn fold_forward_exits(nodes: &mut Vec<Node>, entries: &FxHashSet<u64>) {
+    let mut jumps = jumps_and_entries(nodes, entries);
+    fold_skipped(nodes, None, node::NESTING, &mut jumps);
 }
 
-/// `if (c) goto L; ...; L:` inside one body is `if (!c) { ... } L:`. The label
-/// stays for other jumps to it; unused labels are pruned later.
-pub(crate) fn fold_label_branches(nodes: &mut Vec<Node>) {
-    let mut label_at = 0;
-    while label_at < nodes.len() {
-        let Node::Label(target) = nodes[label_at] else {
-            label_at += 1;
-            continue;
-        };
-        let branch_at = (0..label_at).rev().find(|position| {
-            matches!(
-                &nodes[*position],
-                Node::Stmt(Stmt { kind: StmtKind::Brif { target: inner, .. }, .. }) if *inner == target
-            )
-        });
-        if let Some(branch_at) = branch_at
-            && let Node::Stmt(Stmt {
-                at,
-                kind:
-                    StmtKind::Brif {
-                        cond,
-                        width,
-                        lhs,
-                        rhs,
-                        ..
-                    },
-            }) = nodes[branch_at].clone()
-        {
-            let body: Vec<Node> = nodes
-                .splice(branch_at + 1..label_at, std::iter::empty())
-                .collect();
-            nodes[branch_at] = Node::If {
-                width,
-                cond: cond.invert(),
-                lhs,
-                rhs,
-                then: body,
-                els: Vec::new(),
-                at,
-            };
-            label_at = branch_at + 1;
-        }
-        label_at += 1;
+/// How often each label is jumped to or entered from outside.
+fn jumps_and_entries(nodes: &[Node], entries: &FxHashSet<u64>) -> FxHashMap<u64, usize> {
+    let mut jumps = node::jumps(nodes);
+    for entry in entries {
+        *jumps.entry(*entry).or_default() += 1;
     }
+    jumps
 }
 
-fn terminates(nodes: &[Node]) -> bool {
-    matches!(
-        nodes.last(),
-        Some(Node::Stmt(
-            Stmt {
-                kind: StmtKind::Ret { .. },
-                ..
-            } | Stmt {
-                kind: StmtKind::Br { .. },
-                ..
-            } | Stmt {
-                kind: StmtKind::BrIndirect { .. },
-                ..
-            } | Stmt {
-                kind: StmtKind::Switch { .. },
-                ..
-            }
-        ))
-    )
-}
-
-/// Moves the statements skipped by one arm into the other arm, so the
-/// skipping arm can fall through to the shared label without a jump.
-pub(super) fn fold_forward_exits(nodes: &mut Vec<Node>) {
-    fold_forward_exits_to(nodes, None);
-}
-
-fn fold_forward_exits_to(nodes: &mut Vec<Node>, follow: Option<u64>) {
-    fn fallthroughs(nodes: &[Node]) -> usize {
-        match nodes.last() {
-            Some(Node::If { then, els, .. }) => {
-                fallthroughs(then).saturating_add(fallthroughs(els))
-            }
-            _ => usize::from(!ends(nodes)),
-        }
-    }
-    fn can_distribute(then: &[Node], els: &[Node], skipped: &[Node]) -> bool {
-        let copies = fallthroughs(then).saturating_add(fallthroughs(els));
-        skipped.len() <= 3
-            && skipped.iter().all(|node| {
-                matches!(
-                    node,
-                    Node::Stmt(
-                        Stmt {
-                            kind: StmtKind::Assign { .. },
-                            ..
-                        } | Stmt {
-                            kind: StmtKind::Store { .. },
-                            ..
-                        } | Stmt {
-                            kind: StmtKind::Call(_),
-                            ..
-                        }
-                    )
-                )
-            })
-            && copies.saturating_sub(1).saturating_mul(skipped.len()) <= returns::TAIL_LINES
-    }
-    fn distribute(nodes: &mut Vec<Node>, target: u64, skipped: &[Node]) {
-        let falls = !ends(nodes);
-        match nodes.last_mut() {
-            Some(Node::Stmt(Stmt {
-                kind: StmtKind::Br { target: jump, .. },
-                ..
-            })) if *jump == target => {
-                nodes.pop();
-            }
-            Some(Node::If { then, els, .. }) => {
-                distribute(then, target, skipped);
-                distribute(els, target, skipped);
-            }
-            _ if falls => nodes.extend_from_slice(skipped),
-            _ => {}
-        }
-    }
-    fn tail_targets(nodes: &[Node], targets: &mut Vec<u64>) {
-        match nodes.last() {
-            Some(Node::Stmt(Stmt {
-                kind: StmtKind::Br { target, .. },
-                ..
-            })) => targets.push(*target),
-            Some(Node::If { then, els, .. }) => {
-                tail_targets(then, targets);
-                tail_targets(els, targets);
-            }
-            _ => {}
-        }
-    }
-    for position in 0..nodes.len() {
+/// The same, where the end of `nodes` runs on to `follow` and `room` levels may nest in them.
+fn fold_skipped(
+    nodes: &mut Vec<Node>,
+    follow: Option<u64>,
+    room: usize,
+    jumps: &mut FxHashMap<u64, usize>,
+) {
+    let inner = room.saturating_sub(1);
+    for position in (0..nodes.len()).rev() {
         let next = match nodes.get(position + 1) {
             Some(Node::Label(label)) => Some(*label),
             Some(_) => None,
             None => follow,
         };
-        if let Node::If { then, els, .. } = &mut nodes[position] {
-            fold_forward_exits_to(then, next);
-            fold_forward_exits_to(els, next);
-        } else {
-            for child in nodes[position].bodies_mut() {
-                fold_forward_exits_to(child, None);
-            }
+        fold_arms(&mut nodes[position], next, inner, jumps);
+        while let Some(target) = fold_after(nodes, position, follow, room, jumps) {
+            // The arms now run on to the label, which can take in jumps nested deeper.
+            fold_arms(&mut nodes[position], Some(target), inner, jumps);
         }
-    }
-    let mut index = nodes.len();
-    while let Some(position) = index.checked_sub(1) {
-        index = position;
-        let Node::If { then, els, .. } = &nodes[position] else {
-            continue;
-        };
-        let destination = [then, els].into_iter().enumerate().find_map(|(arm, body)| {
-            let closed = ends(body);
-            let mut targets = Vec::new();
-            tail_targets(body, &mut targets);
-            for (offset, node) in nodes[position + 1..].iter().enumerate() {
-                if let Node::Label(label) = node
-                    && targets.contains(label)
-                    && (closed
-                        || can_distribute(then, els, &nodes[position + 1..position + 1 + offset]))
-                {
-                    return Some((arm, position + 1 + offset, *label, closed));
-                }
-            }
-            match follow {
-                Some(target)
-                    if targets.contains(&target)
-                        && (closed || can_distribute(then, els, &nodes[position + 1..])) =>
-                {
-                    Some((arm, nodes.len(), target, closed))
-                }
-                _ => None,
-            }
-        });
-        let Some((arm, destination, target, closed)) = destination else {
-            continue;
-        };
-        let skipped: Vec<Node> = nodes.drain(position + 1..destination).collect();
-        let Node::If {
-            cond, then, els, ..
-        } = &mut nodes[position]
-        else {
-            unreachable!("the branch remains in place");
-        };
-        if !closed {
-            distribute(then, target, &skipped);
-            distribute(els, target, &skipped);
-        } else if arm == 0 {
-            drop_jumps_to_next(then, Some(target));
-            els.extend(skipped);
-        } else {
-            drop_jumps_to_next(els, Some(target));
-            then.extend(skipped);
-        }
-        if then.is_empty() && !els.is_empty() {
-            *cond = cond.invert();
-            std::mem::swap(then, els);
-        }
-        // The arms now run on to the label, which can take in jumps nested deeper.
-        fold_forward_exits_to(then, Some(target));
-        fold_forward_exits_to(els, Some(target));
     }
 }
 
-/// `x8 = local_0; if (x8 == 0) break;` reads as `while (local_0 != 0)`. Only plain moves
-/// and memory reads fold, and only when neither the body first nor any block in
-/// `elsewhere` reads the temporary.
-pub(crate) fn fold_header(
-    prefix: Vec<Node>,
-    lhs: &Expr,
-    rhs: &Expr,
-    body: &[Node],
-    elsewhere: &rustc_hash::FxHashSet<u16>,
-) -> (Vec<Node>, Expr, Expr) {
-    if prefix.is_empty() {
-        return (prefix, lhs.clone(), rhs.clone());
+fn fold_arms(node: &mut Node, follow: Option<u64>, room: usize, jumps: &mut FxHashMap<u64, usize>) {
+    let follow = follow.filter(|_| matches!(node, Node::If { .. }));
+    for body in node.bodies_mut() {
+        fold_skipped(body, follow, room, jumps);
     }
-    let mut values: Vec<(u16, Expr)> = Vec::new();
-    for node in &prefix {
-        let Node::Stmt(Stmt {
-            kind: StmtKind::Assign { dest, value, .. },
-            ..
-        }) = node
-        else {
-            return (prefix, lhs.clone(), rhs.clone());
+}
+
+/// A way out of a construct to what stands after it.
+enum Way {
+    Falls,
+    Breaks,
+    Jumps {
+        target: u64,
+        /// Whether it stands where the construct ends anyway.
+        last: bool,
+    },
+    /// A test that leaves, with no place for more code.
+    Tests,
+}
+
+/// Where code leads to what stands after the construct it is in.
+#[derive(Clone, Copy)]
+struct Outward {
+    /// Where it ends.
+    end: bool,
+    /// By `break`.
+    breaks: bool,
+}
+
+impl Outward {
+    const END: Self = Self {
+        end: true,
+        breaks: false,
+    };
+}
+
+/// Asks `replace` for the code in place of each way out of `nodes`: those of `outward`, and
+/// by a jump to one of `targets`. Code none of the jumps stand in ends in one place.
+fn ways_out(
+    nodes: &mut Vec<Node>,
+    outward: Outward,
+    targets: &[u64],
+    replace: &mut dyn FnMut(Way) -> Option<Vec<Node>>,
+) {
+    let mut position = 0;
+    let mut end = outward.end && !ends(nodes);
+    while position < nodes.len() {
+        let last = outward.end && position + 1 == nodes.len();
+        let here = Outward {
+            end: last,
+            ..outward
         };
-        if !moves_value(value) {
-            return (prefix, lhs.clone(), rhs.clone());
+        let node = &mut nodes[position];
+        let descends = match node {
+            Node::If { .. } => (last || outward.breaks) && leads_out(node, here, targets),
+            Node::Switch { .. }
+            | Node::Forever { .. }
+            | Node::While { .. }
+            | Node::DoWhile { .. } => last && leads_out(node, Outward::END, targets),
+            _ => false,
+        };
+        if descends {
+            end &= !last;
+            let inner = match node {
+                Node::If { .. } => here,
+                _ => Outward {
+                    end: false,
+                    breaks: true,
+                },
+            };
+            if matches!(node, Node::While { .. } | Node::DoWhile { .. }) {
+                replace(Way::Tests);
+            }
+            for body in node.bodies_mut() {
+                ways_out(body, inner, targets, replace);
+            }
         }
-        let mut reads = rustc_hash::FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(value, &mut reads);
-        if reads.contains(&dest.index) {
-            return (prefix, lhs.clone(), rhs.clone());
+        let code = match &nodes[position] {
+            Node::Break { .. } if outward.breaks => replace(Way::Breaks),
+            Node::Stmt(Stmt {
+                kind: StmtKind::Br { target },
+                ..
+            }) if (last || outward.breaks) && targets.contains(target) => replace(Way::Jumps {
+                target: *target,
+                last,
+            }),
+            _ => None,
+        };
+        match code {
+            Some(code) => {
+                let length = code.len();
+                nodes.splice(position..=position, code);
+                position += length;
+                if last {
+                    break;
+                }
+            }
+            None => position += 1,
         }
-        let value = vlk_ir::ir::visit::substitute_values(value.clone(), &values);
-        values.retain(|(register, _)| *register != dest.index);
-        values.push((dest.index, value));
     }
-    // The body must not read a temporary before it overwrites it.
-    let mut reads = rustc_hash::FxHashSet::default();
-    collect_node_reads(body, &mut reads);
-    let killed: Option<u16> = body.first().and_then(|node| match node {
+    if end {
+        nodes.extend(replace(Way::Falls).into_iter().flatten());
+    }
+}
+
+/// Whether a `break` or a jump to one of `targets` leads out of `node`.
+fn leads_out(node: &Node, outward: Outward, targets: &[u64]) -> bool {
+    match node {
+        Node::Break { .. } => outward.breaks,
         Node::Stmt(Stmt {
-            kind: StmtKind::Assign { dest, value, .. },
+            kind: StmtKind::Br { target },
             ..
-        }) => {
-            let mut own = rustc_hash::FxHashSet::default();
-            vlk_ir::ir::visit::collect_reads(value, &mut own);
-            (!own.contains(&dest.index)).then_some(dest.index)
-        }
-        _ => None,
-    });
-    if values.iter().any(|(register, _)| {
-        (reads.contains(register) && killed != Some(*register)) || elsewhere.contains(register)
-    }) {
-        return (prefix, lhs.clone(), rhs.clone());
-    }
-    let lhs = vlk_ir::ir::visit::substitute_values(lhs.clone(), &values);
-    let rhs = vlk_ir::ir::visit::substitute_values(rhs.clone(), &values);
-    (Vec::new(), lhs, rhs)
-}
-
-fn moves_value(value: &Expr) -> bool {
-    match value {
-        Expr::Reg { .. } | Expr::Load { .. } => true,
-        Expr::Bin { op, lhs, .. } => {
-            matches!(op, vlk_ir::ir::BinOp::And)
-                && matches!(lhs.as_ref(), Expr::Reg { .. } | Expr::Load { .. })
+        }) => (outward.end || outward.breaks) && targets.contains(target),
+        Node::If { then, els, .. } => [then, els].into_iter().any(|body| {
+            let count = body.len();
+            body.iter().enumerate().any(|(position, node)| {
+                let here = Outward {
+                    end: outward.end && position + 1 == count,
+                    ..outward
+                };
+                leads_out(node, here, targets)
+            })
+        }),
+        Node::Switch { .. } | Node::Forever { .. } | Node::While { .. } | Node::DoWhile { .. }
+            if outward.end =>
+        {
+            // Its own `break` alone leaves it where it ends.
+            fn jumps_to(nodes: &[Node], targets: &[u64]) -> bool {
+                nodes.iter().any(|node| match node {
+                    Node::Stmt(Stmt {
+                        kind: StmtKind::Br { target },
+                        ..
+                    }) => targets.contains(target),
+                    Node::If { then, els, .. } => jumps_to(then, targets) || jumps_to(els, targets),
+                    _ => false,
+                })
+            }
+            node.bodies().any(|body| jumps_to(body, targets))
         }
         _ => false,
     }
 }
 
-fn collect_node_reads(nodes: &[Node], reads: &mut rustc_hash::FxHashSet<u16>) {
-    for node in nodes {
-        match node {
-            Node::Stmt(stmt) => {
-                reads.extend(vlk_ir::ir::visit::statement_reads(stmt));
+/// Moves the code between the construct at `position` and a label some ways out of it jump
+/// to into its other ways out. Gives the label.
+fn fold_after(
+    nodes: &mut Vec<Node>,
+    position: usize,
+    follow: Option<u64>,
+    room: usize,
+    jumps: &mut FxHashMap<u64, usize>,
+) -> Option<u64> {
+    if !matches!(
+        nodes[position],
+        Node::If { .. } | Node::Switch { .. } | Node::Forever { .. }
+    ) {
+        return None;
+    }
+    let start = position + 1;
+    let first = match nodes.get(start)? {
+        Node::Label(label) => Some(*label),
+        _ => None,
+    };
+    // A jump there leads on like the label itself.
+    let ends = nodes[start..]
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(offset, node)| match node {
+            Node::Label(label)
+            | Node::Stmt(Stmt {
+                kind: StmtKind::Br { target: label },
+                ..
+            }) => Some((start + offset, *label)),
+            _ => None,
+        })
+        .chain(follow.map(|label| (nodes.len(), label)));
+    let (end, target) = ends
+        .into_iter()
+        .find(|(_, label)| leads_out(&nodes[position], Outward::END, &[*label]))?;
+    let mut targets = vec![target];
+    targets.extend(first);
+
+    let mut construct = vec![nodes.remove(position)];
+    let (mut others, mut skipping, mut entering, mut tests) = (0, 0, 0, false);
+    let mut falls_only = true;
+    ways_out(&mut construct, Outward::END, &targets, &mut |way| {
+        match way {
+            Way::Falls => others += 1,
+            Way::Breaks => {
+                others += 1;
+                falls_only = false;
             }
+            Way::Tests => tests = true,
+            Way::Jumps { target: to, last } => {
+                if to == target {
+                    skipping += 1;
+                } else {
+                    entering += 1;
+                    falls_only &= last;
+                }
+            }
+        }
+        None
+    });
+    // The label before the code stays with it unless all jumps to it are replaced.
+    let first = first.filter(|label| jumps.get(label).copied().unwrap_or(0) == entering);
+    let copies = others + if first.is_some() { entering } else { 0 };
+    let code = &nodes[position + usize::from(first.is_some())..end - 1];
+    let plain = |node: &Node| {
+        matches!(
+            node,
+            Node::Stmt(Stmt {
+                kind: StmtKind::Assign { .. } | StmtKind::Store { .. } | StmtKind::Call(_),
+                ..
+            })
+        )
+    };
+    // A label that is jumped to from elsewhere stays where it is.
+    let inside = node::jumps(code);
+    let entered = code.iter().any(|node| {
+        matches!(node, Node::Label(label)
+            if jumps.get(label).copied().unwrap_or(0) > inside.get(label).copied().unwrap_or(0))
+    });
+    let fits = !tests
+        && !entered
+        && copies > 0
+        && node::height(code) < room
+        && if copies == 1 {
+            falls_only || !breaks_out(code) && !continues_out(code)
+        } else {
+            code.iter().all(plain)
+                && repeats_well(node::lines(code) * (copies - 1), skipping + copies - others)
+        };
+    if !fits {
+        nodes.insert(position, construct.remove(0));
+        return None;
+    }
+    let mut code: Vec<Node> = nodes.drain(position..end - 1).collect();
+    if first.is_some() {
+        code.remove(0);
+    }
+    *jumps.entry(target).or_default() -= skipping;
+    let mut remaining = copies;
+    let mut take = || {
+        remaining -= 1;
+        if remaining == 0 {
+            std::mem::take(&mut code)
+        } else {
+            code.clone()
+        }
+    };
+    ways_out(&mut construct, Outward::END, &targets, &mut |way| {
+        let (mut code, last) = match way {
+            Way::Falls => (take(), true),
+            Way::Breaks => (take(), false),
+            Way::Jumps { target: to, last } if to == target => (Vec::new(), last),
+            Way::Jumps { last, .. } if first.is_some() => (take(), last),
+            _ => return None,
+        };
+        if !last {
+            code.push(Node::Break { at: None });
+        }
+        Some(code)
+    });
+    let mut construct = construct.remove(0);
+    invert_empty(&mut construct);
+    nodes.insert(position, construct);
+    Some(target)
+}
+
+/// Drops each `if` with nothing on either side, unless its test can fail or reads memory.
+pub(super) fn drop_empty_branches(nodes: &mut Vec<Node>) {
+    use vlk_ir::ir::visit::{faults, reads_memory};
+    for node in nodes.iter_mut() {
+        node.bodies_mut().for_each(drop_empty_branches);
+    }
+    nodes.retain(|node| {
+        !matches!(node, Node::If { lhs, rhs, then, els, .. }
+            if then.is_empty()
+                && els.is_empty()
+                && [lhs, rhs].iter().all(|side| !faults(side) && !reads_memory(side)))
+    });
+}
+
+/// An `if` whose first side is empty tests the opposite.
+pub(super) fn invert_empty(node: &mut Node) {
+    if let Node::If {
+        cond, then, els, ..
+    } = node
+        && then.is_empty()
+        && !els.is_empty()
+    {
+        *cond = cond.invert();
+        std::mem::swap(then, els);
+    }
+}
+
+/// Whether the last node jumps, for which no code is left where its label comes next.
+fn jumps_last(nodes: &[Node]) -> bool {
+    matches!(
+        nodes.last(),
+        Some(Node::Stmt(Stmt {
+            kind: StmtKind::Br { .. },
+            ..
+        }))
+    )
+}
+
+/// `if (c) { leave } else { rest }` as `if (c) leave; rest`, and the same
+/// with the sides swapped, so the code that goes on stays at the top level.
+pub(super) fn flatten_exits(nodes: &mut Vec<Node>) {
+    let mut flat = Vec::with_capacity(nodes.len());
+    for node in nodes.drain(..) {
+        match node {
             Node::If {
+                at,
+                cond,
+                width,
                 lhs,
                 rhs,
                 then,
                 els,
-                ..
-            } => {
-                vlk_ir::ir::visit::collect_reads(lhs, reads);
-                vlk_ir::ir::visit::collect_reads(rhs, reads);
-                collect_node_reads(then, reads);
-                collect_node_reads(els, reads);
+            } if !then.is_empty() && !els.is_empty() && (ends(&then) || ends(&els)) => {
+                let (cond, leave, rest) = if ends(&then) && !(jumps_last(&then) && ends(&els)) {
+                    (cond, then, els)
+                } else {
+                    (cond.invert(), els, then)
+                };
+                flat.push(Node::If {
+                    width,
+                    cond,
+                    lhs,
+                    rhs,
+                    then: leave,
+                    els: Vec::new(),
+                    at,
+                });
+                flat.extend(rest);
             }
-            Node::While {
-                prefix,
-                lhs,
-                rhs,
-                body,
-                ..
-            } => {
-                collect_node_reads(prefix, reads);
-                vlk_ir::ir::visit::collect_reads(lhs, reads);
-                vlk_ir::ir::visit::collect_reads(rhs, reads);
-                collect_node_reads(body, reads);
-            }
-            Node::DoWhile { lhs, rhs, body, .. } => {
-                vlk_ir::ir::visit::collect_reads(lhs, reads);
-                vlk_ir::ir::visit::collect_reads(rhs, reads);
-                collect_node_reads(body, reads);
-            }
-            Node::Forever { body } => collect_node_reads(body, reads),
-            Node::Switch { arms, default, .. } => {
-                for (_, body) in arms {
-                    collect_node_reads(body, reads);
-                }
-                if let Some(body) = default {
-                    collect_node_reads(body, reads);
-                }
-            }
-            Node::Break { .. } | Node::Continue { .. } | Node::Label(_) => {}
+            other => flat.push(other),
         }
     }
-}
-
-/// A branch to the loop's exit is a `break`, and a branch back to its
-/// header is a `continue`. Nested loops keep their own exits, so their
-/// bodies are left alone.
-pub(crate) fn rewrite_loop_exits(nodes: &mut [Node], exit: Option<u64>, header: Option<u64>) {
-    for node in nodes.iter_mut() {
-        match node {
-            Node::Stmt(Stmt {
-                at,
-                kind: StmtKind::Br { target },
-            }) => {
-                if Some(*target) == exit {
-                    *node = Node::Break { at: *at };
-                } else if Some(*target) == header {
-                    *node = Node::Continue { at: *at };
-                }
-            }
-            Node::Stmt(Stmt {
-                at,
-                kind:
-                    StmtKind::Brif {
-                        cond,
-                        width,
-                        lhs,
-                        rhs,
-                        target,
-                        ..
-                    },
-            }) => {
-                if Some(*target) == exit {
-                    *node = Node::If {
-                        width: *width,
-                        cond: *cond,
-                        lhs: lhs.clone(),
-                        rhs: rhs.clone(),
-                        then: vec![Node::Break { at: *at }],
-                        els: Vec::new(),
-                        at: *at,
-                    };
-                } else if Some(*target) == header {
-                    *node = Node::If {
-                        width: *width,
-                        cond: *cond,
-                        lhs: lhs.clone(),
-                        rhs: rhs.clone(),
-                        then: vec![Node::Continue { at: *at }],
-                        els: Vec::new(),
-                        at: *at,
-                    };
-                }
-            }
-            Node::If { then, els, .. } => {
-                rewrite_loop_exits(then, exit, header);
-                rewrite_loop_exits(els, exit, header);
-            }
-            Node::Switch { arms, default, .. } => {
-                for (_, body) in arms {
-                    rewrite_loop_exits(body, exit, header);
-                }
-                if let Some(body) = default {
-                    rewrite_loop_exits(body, exit, header);
-                }
-            }
-            _ => {}
+    // `if (c) { long; leave } short; leave` reads better as
+    // `if (!c) { short; leave } long; leave`.
+    let mut longer = None;
+    let (mut size, mut leaves) = (0, false);
+    for (position, node) in flat.iter().enumerate().rev() {
+        if matches!(node, Node::Label(_)) {
+            break;
         }
+        let own = node::size(std::slice::from_ref(node));
+        if leaves
+            && let Node::If { then, els, .. } = node
+            && els.is_empty()
+            && size + 1 < own
+            && ends(then)
+        {
+            longer = Some(position);
+        }
+        size += own;
+        leaves |= ends(std::slice::from_ref(node));
     }
+    if let Some(position) = longer.filter(|_| !jumps_last(&flat)) {
+        let rest: Vec<Node> = flat.drain(position + 1..).collect();
+        let Node::If { cond, then, .. } = &mut flat[position] else {
+            unreachable!("matched above");
+        };
+        *cond = cond.invert();
+        let long = std::mem::replace(then, rest);
+        flat.extend(long);
+    }
+    *nodes = flat;
 }
 
 pub(crate) fn prune_unreachable(nodes: &mut Vec<Node>) {
@@ -649,7 +629,7 @@ pub(crate) fn fold_trailing_continues(nodes: &mut [Node]) {
     }
 }
 
-pub(crate) fn prune_labels(nodes: &mut Vec<Node>, used: &rustc_hash::FxHashSet<u64>) {
+pub(crate) fn prune_labels(nodes: &mut Vec<Node>, used: &FxHashSet<u64>) {
     nodes.retain(|node| match node {
         Node::Label(address) => used.contains(address),
         _ => true,
@@ -661,19 +641,198 @@ pub(crate) fn prune_labels(nodes: &mut Vec<Node>, used: &rustc_hash::FxHashSet<u
     }
 }
 
+/// How many of the last nodes are plain steps and leave at the end, and how many lines but
+/// one they take.
+fn way_out(nodes: &[Node]) -> Option<(usize, usize)> {
+    let (last, rest) = nodes.split_last()?;
+    let leaves = match last {
+        Node::Break { .. } | Node::Continue { .. } => true,
+        Node::Stmt(stmt) => matches!(
+            stmt.kind,
+            StmtKind::Ret { .. }
+                | StmtKind::Trap(_)
+                | StmtKind::ExceptionReturn
+                | StmtKind::Br { .. }
+        ),
+        _ => false,
+    };
+    if !leaves {
+        return None;
+    }
+    let step = |node: &'_ Node| match node {
+        Node::Stmt(stmt) => match &stmt.kind {
+            StmtKind::Assign { dest, .. } => Some(Some(dest.index)),
+            StmtKind::Store { .. } | StmtKind::Call(_) => Some(None),
+            _ => None,
+        },
+        _ => None,
+    };
+    let before = rest
+        .iter()
+        .rev()
+        .take_while(|node| step(node).is_some())
+        .count();
+    // What only names the value returned, or never comes back, is one line with the end.
+    let joined = match last {
+        Node::Stmt(Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        }) => returned(value).is_some() && rest.last().and_then(step) == Some(returned(value)),
+        Node::Stmt(Stmt {
+            kind: StmtKind::Trap(_),
+            ..
+        }) => before > 0,
+        _ => false,
+    };
+    let lines = node::lines(&nodes[rest.len() - before..]);
+    Some((before + 1, lines - 1 - usize::from(joined)))
+}
+
+/// Whether a way out with `more` lines than one stands before `nested` without being repeated.
+fn leaves_early(more: usize, nested: &[Node]) -> bool {
+    more == 0 || ends(nested)
+}
+
+fn returned(value: &Expr) -> Option<u16> {
+    match value {
+        Expr::Reg { index, .. } => Some(*index),
+        _ => None,
+    }
+}
+
+/// `if (c) { nested } leave;` as `if (!c) leave; nested; leave;`, and the same where both
+/// sides only choose what is returned.
+pub(super) fn leave_early(nodes: &mut Vec<Node>) {
+    while let Some((count, more)) = way_out(nodes)
+        && let Some(position) = (nodes.len() - count).checked_sub(1)
+    {
+        let jump = jumps_last(nodes);
+        let chosen = match &nodes[nodes.len() - 1] {
+            Node::Stmt(Stmt {
+                kind: StmtKind::Ret { value, .. },
+                ..
+            }) if count == 1 => returned(value),
+            _ => None,
+        };
+        let Node::If {
+            cond, then, els, ..
+        } = &mut nodes[position]
+        else {
+            break;
+        };
+        if node::height(then) > node::height(els) {
+            *cond = cond.invert();
+            std::mem::swap(then, els);
+        }
+        let chooses = |body: &[Node]| {
+            matches!(
+                body.last(),
+                Some(Node::Stmt(Stmt { kind: StmtKind::Assign { dest, .. }, .. }))
+                    if Some(dest.index) == chosen
+            )
+        };
+        if node::height(els) == 0 && !(chooses(then) && chooses(els))
+            || !leaves_early(more, els)
+            || jump && !ends(then) && !ends(els)
+        {
+            invert_empty(&mut nodes[position]);
+            break;
+        }
+        let nested = std::mem::take(els);
+        let falls = !ends(then);
+        let end = nodes.len();
+        let leave = nodes[end - count..].to_vec();
+        if falls && let Node::If { then, .. } = &mut nodes[position] {
+            then.extend(leave);
+        }
+        let rest = if ends(&nested) { end } else { position + 1 };
+        nodes.splice(position + 1..rest, nested);
+    }
+    for body in nodes.iter_mut().flat_map(Node::bodies_mut) {
+        leave_early(body);
+    }
+}
+
+/// `if (c) { do { ... } while (c); }` as `while (c) { ... }`.
+pub(super) fn join_loop_guards(nodes: &mut [Node]) {
+    for node in nodes {
+        for body in node.bodies_mut() {
+            join_loop_guards(body);
+        }
+        let Node::If {
+            cond,
+            width,
+            lhs,
+            rhs,
+            then,
+            els,
+            ..
+        } = &mut *node
+        else {
+            continue;
+        };
+        let guarded = els.is_empty()
+            && matches!(
+                then.as_slice(),
+                [Node::DoWhile { cond: again, width: at, lhs: left, rhs: right, .. }]
+                    if again == cond && at == width && left == lhs && right == rhs
+            );
+        if guarded
+            && let Some(Node::DoWhile {
+                at,
+                cond,
+                width,
+                lhs,
+                rhs,
+                body,
+            }) = then.pop()
+        {
+            *node = Node::While {
+                width,
+                at,
+                prefix: Vec::new(),
+                cond,
+                lhs,
+                rhs,
+                body,
+            };
+        }
+    }
+}
+
+/// Drops the labels nothing jumps to and the code nothing reaches, but keeps the labels that
+/// tell where `break` and `continue` lead.
+pub(super) fn prune_plain_labels(nodes: &mut Vec<Node>, entries: &FxHashSet<u64>) {
+    let mut used = entries.clone();
+    used.extend(node::jumps(nodes).into_keys());
+    node::for_each_sequence(nodes, &mut |nodes| {
+        for pair in nodes.windows(2) {
+            if let [Node::Label(label), Node::Forever { .. }]
+            | [
+                Node::Forever { .. } | Node::Switch { .. },
+                Node::Label(label),
+            ] = pair
+            {
+                used.insert(*label);
+            }
+        }
+    });
+    prune_labels(nodes, &used);
+    prune_unreachable(nodes);
+}
+
 /// After a test that leaves unless `n >= 1`, `i = 0; do { ...; i += 1; } while (i != n);`
 /// runs as `while (i < n)`. The body may change neither `i` nor `n` but at its last step.
 pub(crate) fn undo_loop_inversion(nodes: &mut Vec<Node>) {
-    invert_loops(nodes, &rustc_hash::FxHashSet::default());
+    invert_loops(nodes, &FxHashSet::default());
 }
 
 /// A register as a comparison reads it: how many of its bits, and at which width.
 type Compared = (u16, u8, u8);
 
-/// The same, with `known` the registers an enclosing test leaves at least
-/// one.
-fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<Compared>) {
-    use vlk_ir::ir::{BinOp, Cond, Expr};
+/// The same, with `known` the registers an enclosing test leaves at least one.
+fn invert_loops(nodes: &mut Vec<Node>, known: &FxHashSet<Compared>) {
+    use vlk_ir::ir::{BinOp, Cond};
     let register = |expr: &Expr| match expr {
         Expr::Reg { index, .. } => Some(*index),
         Expr::Bin {
@@ -701,6 +860,20 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<Compared>) 
     let mut known = known.clone();
     let mut index = 0;
     while index < nodes.len() {
+        let mut kept = known.clone();
+        if !kept.is_empty() {
+            let changed = std::slice::from_ref(&nodes[index]);
+            let written = writes(changed);
+            kept.retain(|(register, ..)| !written.contains(register));
+            // A jump to a label may come from before the test.
+            if has_label(changed) {
+                kept.clear();
+            }
+        }
+        for child in nodes[index].bodies_mut() {
+            invert_loops(child, &kept);
+        }
+        let before = std::mem::replace(&mut known, kept);
         // What a test that leaves here guarantees holds for what follows.
         if let Node::If {
             cond,
@@ -716,23 +889,6 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<Compared>) 
             && let Some(limit) = below_one(cond, compared(lhs, *width), rhs)
         {
             known.insert(limit);
-        }
-        for child in nodes[index].bodies_mut() {
-            let mut inner = rustc_hash::FxHashSet::default();
-            if !known.is_empty() {
-                let written = writes(child);
-                inner.extend(
-                    known
-                        .iter()
-                        .filter(|(register, ..)| !written.contains(register)),
-                );
-            }
-            invert_loops(child, &inner);
-        }
-        if let Node::Stmt(stmt) = &nodes[index] {
-            vlk_ir::ir::visit::for_each_write(stmt, |written| {
-                known.retain(|(register, ..)| *register != written);
-            });
         }
         let Node::DoWhile {
             cond: Cond::Ne,
@@ -769,7 +925,7 @@ fn invert_loops(nodes: &mut Vec<Node>, known: &rustc_hash::FxHashSet<Compared>) 
             (Some(a), Some(b)) if b.0 == counter => Some(a),
             _ => None,
         };
-        let Some((limit, ..)) = limit.filter(|limit| steps && known.contains(limit)) else {
+        let Some((limit, ..)) = limit.filter(|limit| steps && before.contains(limit)) else {
             index += 1;
             continue;
         };
@@ -867,6 +1023,7 @@ pub(crate) fn drop_jumps_to_next(nodes: &mut Vec<Node>, follow: Option<u64>) {
             Node::If { then, els, .. } => {
                 drop_jumps_to_next(then, next);
                 drop_jumps_to_next(els, next);
+                invert_empty(&mut nodes[index]);
             }
             node => {
                 for body in node.bodies_mut() {
@@ -906,6 +1063,10 @@ pub(super) fn hoist_shared_tails(nodes: &mut Vec<Node>) {
             && after > at + 1
             && ends(then)
             && nodes[after..] == then[..]
+            && way_out(then).is_none_or(|(count, more)| {
+                let nested = &nodes[at + 1..after];
+                count < then.len() || node::height(nested) == 0 || !leaves_early(more, nested)
+            })
             && !has_label(&nodes[at + 1..]);
         let Node::If {
             cond, then, els, ..

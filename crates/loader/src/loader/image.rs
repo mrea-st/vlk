@@ -194,14 +194,15 @@ pub struct Mips {
     pub wide_floats: bool,
 }
 
-/// What relocations put into the code of an object.
+/// What relocations put into the code.
 #[derive(Debug, Default)]
 pub struct Relocated {
-    /// The addresses, but for those of branches, that relocations put into the code of an
-    /// object, keyed by the relocated field. The sections of an object start low, where the
-    /// value alone does not tell an address from a number. Those of MIPS and PowerPC start
-    /// higher, and their relocations are not listed.
+    /// The addresses, but for those of branches, that relocations put into the code, keyed
+    /// by the relocated field.
     pub addresses: BTreeMap<u64, u64>,
+    /// Whether the code may lie anywhere, so that what it holds of an address without a
+    /// relocation is a distance.
+    pub complete: bool,
     /// Every field in the code of an object that a relocation fills, branches and those of
     /// MIPS and PowerPC included.
     pub fields: BTreeSet<u64>,
@@ -244,6 +245,9 @@ pub struct Image {
     /// big-endian (`BE32`), as objects do, is turned so where its mapping
     /// symbols tell instructions from data.
     pub arm_be8: bool,
+    /// Whether 64-bit PowerPC code follows version 2 of the ELF ABI, as all little-endian
+    /// code does and a big-endian file says of itself.
+    pub powerpc_elfv2: bool,
     pub float_abi: vlk_base::target::FloatAbi,
     pub mips: Mips,
     /// The bits x87 arithmetic keeps when a function starts, where the image tells.
@@ -323,6 +327,8 @@ pub struct Image {
     /// The entries of a MIPS global offset table that hold local addresses,
     /// as the dynamic tags give them.
     pub(crate) local_table: Option<std::ops::Range<u64>>,
+    /// Where the dynamic loader writes a value the file does not tell.
+    pub(crate) unknown_places: std::collections::BTreeSet<u64>,
     pub exception_regions: Vec<unwind::Region>,
     /// The landing pads of the exception tables, each with the code ranges
     /// whose calls unwind into it. Changed through `set_landing_pad` once
@@ -465,19 +471,16 @@ impl Image {
     }
 
     /// The convention of the image's platform, where the places of a
-    /// declaration's values are known. Of the 64-bit PowerPC ABIs only the
-    /// little-endian one is, and a 64-bit file that passes no doubles in
-    /// registers follows a variant whose results are not read as declared.
+    /// declaration's values are known. Of the 64-bit PowerPC ABIs only
+    /// version 2 is, and a 64-bit file that passes no doubles in registers
+    /// follows a variant whose results are not read as declared.
     pub fn platform_abi(&self) -> Result<vlk_types::types::Abi, vlk_types::types::AbiIssue> {
         use vlk_base::target::FloatAbi;
         use vlk_types::types::{AbiIssue, Convention, abi};
         let convention = abi::convention(self.isa, self.format)?;
         let known = match convention {
             Convention::Lp64 | Convention::N64 => self.float_abi == FloatAbi::Double,
-            Convention::Elfv2 => {
-                self.float_abi == FloatAbi::Double
-                    && self.byte_order == Some(object::Endianness::Little)
-            }
+            Convention::Elfv2 => self.float_abi == FloatAbi::Double && self.powerpc_elfv2,
             _ => true,
         };
         if !known {
@@ -486,14 +489,16 @@ impl Image {
         Ok(self.abi(convention))
     }
 
-    /// The address a MIPS or PowerPC image keeps in the entry of its global
-    /// offset table at `address`: fixed before the image runs, unless the
-    /// entry names an import or holds the zero a linker gives a symbol it
-    /// leaves to the loader; a local entry is fixed, zero too. 32-bit
-    /// PowerPC code also reads the table's offset from a word its code
-    /// holds, and 64-bit PowerPC code reads addresses from its TOC.
+    /// The word an ELF image keeps in the entry of its global offset table at
+    /// `address`: fixed before the image runs, unless the loader writes a
+    /// value there that the file does not tell or the entry holds the zero a
+    /// linker gives a symbol it leaves to the loader; a local entry is fixed,
+    /// zero too. 32-bit PowerPC code also reads the table's offset from a
+    /// word its code holds, and 64-bit PowerPC code reads addresses from its
+    /// TOC.
     pub fn fixed_table_entry(&self, address: u64) -> Option<u64> {
         if self.imports.contains_key(&address)
+            || self.unknown_places.contains(&address)
             || !self
                 .section_at(address)
                 .is_some_and(|section| self.fixed_table(section))
@@ -516,7 +521,12 @@ impl Image {
         match self.isa {
             Isa::PowerPc => matches!(section.name.as_str(), ".got" | ".got2") || section.executable,
             Isa::PowerPc64 => matches!(section.name.as_str(), ".got" | ".toc"),
-            _ => self.isa.mips() && section.name == ".got",
+            // One that is written later has entries bound at the first call.
+            _ => {
+                self.format == Format::Elf
+                    && section.name == ".got"
+                    && (section.read_only || self.isa.mips())
+            }
         }
     }
 
@@ -540,6 +550,7 @@ impl Image {
             literal_relocations: Default::default(),
             constant_sections: Vec::new(),
             arm_be8: false,
+            powerpc_elfv2: isa == Isa::PowerPc64,
             float_abi: vlk_base::target::FloatAbi::default(),
             mips: Mips::default(),
             x87_precision: matches!(isa, Isa::I386 | Isa::X86_64)
@@ -598,6 +609,7 @@ impl Image {
             qualified_imports: FxHashMap::default(),
             import_names: std::sync::OnceLock::new(),
             local_table: None,
+            unknown_places: Default::default(),
             landing_pads: BTreeMap::new(),
             exception_regions: Vec::new(),
             exception_handlers: Vec::new(),
@@ -753,9 +765,7 @@ impl Image {
     /// The bytes that hold the same values on every run, by start address:
     /// the constant data less the import slots the loader fills, the
     /// literal sections less the words their dynamic relocations write, and
-    /// the tables of fixed addresses less their import slots and the entries
-    /// that hold zero outside the local ones, as [`Self::fixed_table_entry`]
-    /// reads them.
+    /// the entries of the tables that [`Self::fixed_table_entry`] reads.
     pub fn fixed_data(&self) -> Vec<(u64, &[u8])> {
         let pointer = u64::from(vlk_arch::arch::pointer_bytes(self.isa));
         let imports: std::collections::BTreeSet<u64> = self.imports.keys().copied().collect();
@@ -768,13 +778,7 @@ impl Image {
         let unfixed: std::collections::BTreeSet<u64> = tables
             .iter()
             .flat_map(|table| table.clone().step_by(pointer as usize))
-            .filter(|&entry| {
-                imports.contains(&entry)
-                    || (!self.local_entry(entry)
-                        && self
-                            .read_vaddr(entry, pointer)
-                            .is_some_and(|bytes| self.value(bytes) == 0))
-            })
+            .filter(|&entry| self.fixed_table_entry(entry).is_none())
             .collect();
         let sections = self
             .constant_sections

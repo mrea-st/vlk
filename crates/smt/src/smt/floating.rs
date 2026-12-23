@@ -108,7 +108,9 @@ fn extended(op: Operation, args: &[Value]) -> Option<String> {
     if let Operation::Extended(op) = op {
         return extended_operation(op, args);
     }
-    let (Operation::ExtendSignificand(precision)
+    let (Operation::ExtendSignificand {
+        from: precision, ..
+    }
     | Operation::ExtendTop(precision)
     | Operation::RoundExtended(precision)
     | Operation::FloatQuiet(precision)) = op
@@ -148,10 +150,11 @@ fn extended(op: Operation, args: &[Value]) -> Option<String> {
         format!("(concat fraction {})", zeros(64 - fraction)),
     );
     let subnormal = format!("(= exponent {})", zeros(exponent));
-    if let Operation::ExtendSignificand(_) = op {
+    if let Operation::ExtendSignificand { quiet, .. } = op {
+        let fraction_bits = if quiet { "quiet" } else { "fraction" };
         return Some(terms.word(
             &format!(
-                "(ite {subnormal} n0 (concat #b1 quiet {}))",
+                "(ite {subnormal} n0 (concat #b1 {fraction_bits} {}))",
                 zeros(63 - fraction)
             ),
             64,

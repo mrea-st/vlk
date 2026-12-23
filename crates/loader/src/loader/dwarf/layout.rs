@@ -1,8 +1,9 @@
-use super::aggregates::{Aggregate, Part, parts};
+use super::aggregates::parts;
 use super::{
     Types, attribute, byte_count, member_offset, plausible_type, type_name, type_of,
     untagged_aggregate,
 };
+use crate::loader::aggregates::{Aggregate, Padding, laid_out};
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
 use vlk_types::types::{AbiIssue, Precision};
@@ -319,8 +320,9 @@ pub(super) fn declaration(
         | gimli::DW_TAG_volatile_type
         | gimli::DW_TAG_restrict_type
         | gimli::DW_TAG_atomic_type => {
-            let target = target?;
-            declaration(dwarf, unit, target, name, depth - 1)
+            let text = declaration(dwarf, unit, target?, name, depth - 1)?;
+            let ty = type_name(dwarf, unit, offset, depth)?;
+            Some(crate::loader::qualifiers::member(text, &ty))
         }
         gimli::DW_TAG_array_type => {
             let count = array_count(unit, offset).ok()?;
@@ -337,49 +339,6 @@ pub(super) fn declaration(
             let ty = type_name(dwarf, unit, offset, depth).filter(plausible_type)?;
             Some(format!("{};", ty.declaration(name)))
         }
-    }
-}
-
-fn bytes(size: u64) -> TypeLayout {
-    TypeLayout {
-        size,
-        alignment: Some(1),
-        kind: LayoutKind::Array {
-            element: Box::new(TypeLayout {
-                size: 1,
-                alignment: Some(1),
-                kind: LayoutKind::Integer,
-                trivial: true,
-            }),
-            count: size,
-        },
-        trivial: true,
-    }
-}
-
-fn rounded(value: u64, alignment: u64) -> Result<u64, AbiIssue> {
-    value
-        .checked_add(alignment - 1)
-        .map(|value| value & !(alignment - 1))
-        .ok_or(AbiIssue::UnknownLayout)
-}
-
-/// Whether a definition declares the bytes that the alignment of what
-/// follows them leaves unused.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Padding {
-    Declared,
-    /// Left to the compiler, as a structure's members decide its registers.
-    Implied,
-}
-
-impl Padding {
-    /// Whether the bytes from `end` to `next` need no declaration, where
-    /// what is at `next` has `alignment`.
-    pub(super) fn implied(self, end: u64, next: u64, alignment: Option<u64>) -> bool {
-        self == Self::Implied
-            && alignment
-                .is_some_and(|alignment| end.checked_next_multiple_of(alignment) == Some(next))
     }
 }
 
@@ -404,8 +363,14 @@ pub(super) fn generated(
         }
         gimli::DW_TAG_array_type => generated_array(dwarf, unit, offset, &entry, padding, depth),
         gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type => {
-            let union = entry.tag() == gimli::DW_TAG_union_type;
-            generated_aggregate(dwarf, unit, offset, union, &original, padding, depth)
+            let aggregate = Aggregate {
+                union: entry.tag() == gimli::DW_TAG_union_type,
+                size: original.size,
+                alignment: original.alignment,
+                padding,
+            };
+            let parts = parts(dwarf, unit, offset, aggregate, depth - 1);
+            laid_out(parts.ok_or(AbiIssue::UnknownLayout)?, &original)
         }
         _ => Ok(original),
     }
@@ -434,65 +399,6 @@ fn generated_array(
             element: Box::new(element),
             count,
         },
-    })
-}
-
-/// As the generated definition lays it out; a part it would place elsewhere than the
-/// source makes it incompatible.
-fn generated_aggregate(
-    dwarf: &Dwarf<Reader<'_>>,
-    unit: &Types<'_>,
-    offset: gimli::UnitOffset,
-    union: bool,
-    original: &TypeLayout,
-    padding: Padding,
-    depth: usize,
-) -> Result<TypeLayout, AbiIssue> {
-    let aggregate = Aggregate {
-        offset,
-        union,
-        size: original.size,
-        alignment: original.alignment,
-    };
-    let parts = parts(dwarf, unit, aggregate, padding, depth - 1).ok_or(AbiIssue::UnknownLayout)?;
-    let mut fields = Vec::new();
-    let mut end = 0u64;
-    let mut natural_alignment = 1;
-    for part in parts {
-        let (at, layout) = match part {
-            Part::Field { at, layout, .. } => (at, layout?),
-            Part::Gap { at, width } => (at, bytes(width)),
-        };
-        if layout.size == 0 {
-            continue;
-        }
-        let alignment = layout.alignment.ok_or(AbiIssue::UnknownLayout)?;
-        natural_alignment = natural_alignment.max(alignment);
-        if !union && rounded(end, alignment)? != at {
-            return Err(AbiIssue::IncompatibleDefinition);
-        }
-        let after = at.checked_add(layout.size);
-        end = end.max(after.ok_or(AbiIssue::UnknownLayout)?);
-        fields.push(LayoutField {
-            bit_offset: at.checked_mul(8).ok_or(AbiIssue::UnknownLayout)?,
-            bit_size: None,
-            layout,
-            defined: true,
-        });
-    }
-    let alignment = original.alignment.ok_or(AbiIssue::UnknownLayout)?;
-    if alignment < natural_alignment {
-        return Err(AbiIssue::IncompatibleDefinition);
-    }
-    Ok(TypeLayout {
-        size: rounded(end, alignment)?,
-        alignment: Some(alignment),
-        kind: if union {
-            LayoutKind::Union(fields)
-        } else {
-            LayoutKind::Struct(fields)
-        },
-        trivial: original.trivial,
     })
 }
 

@@ -7,11 +7,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::ConstantTable;
 use vlk_types::types::CType;
 
+use super::super::Global;
 use super::super::unit::Definition;
-use super::{Base, CLOSE, OPEN, View, table_definition, view_pointer};
+use super::{Base, CLOSE, OPEN, View, object_part, table_definition, view_pointer};
 
 /// The data one function names.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(in crate::render) struct Uses {
     pub(super) base: Arc<Base>,
     pub(super) objects: BTreeMap<u64, Object>,
@@ -23,7 +24,7 @@ pub(in crate::render) struct Uses {
 }
 
 /// Data of a known type.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct Object {
     pub(super) name: String,
     pub(super) ty: Option<CType>,
@@ -71,6 +72,8 @@ struct Group {
 /// them.
 pub(in crate::render) struct Shared {
     declarations: Vec<Definition>,
+    /// Those `declarations` leaves to be defined.
+    pub(in crate::render) globals: Vec<Global>,
     written: FxHashMap<(u64, u8), Written>,
 }
 
@@ -82,6 +85,7 @@ impl Shared {
             .collect();
         let mut shared = Self {
             declarations: Vec::new(),
+            globals: Vec::new(),
             written: FxHashMap::default(),
         };
         let Some((first, _)) = functions.first() else {
@@ -108,13 +112,14 @@ impl Shared {
             let object = objects
                 .range(..=*address)
                 .next_back()
-                .filter(|(start, object)| {
-                    (address - *start)
-                        .checked_add(view.width())
-                        .is_some_and(|end| end <= object.size)
-                });
+                .filter(|(start, object)| address - *start < object.size);
             if let Some((start, object)) = object {
-                let pointer = view_pointer(&object.pointer(), "", view.ty(), address - start);
+                let pointer = object_part(
+                    &object.pointer(),
+                    object.ty.as_ref(),
+                    *view,
+                    address - start,
+                );
                 let written = Written {
                     value: format!("*{pointer}"),
                     pointer,
@@ -144,6 +149,13 @@ impl Shared {
             .iter()
             .map(|(address, object)| object.declaration(*address));
         shared.declarations.extend(declared);
+        let external = objects.iter().filter(|(_, object)| object.header.is_none());
+        shared
+            .globals
+            .extend(external.map(|(address, object)| Global {
+                name: object.name.clone(),
+                address: *address,
+            }));
         shared
     }
 
@@ -241,6 +253,10 @@ impl Shared {
             ));
         }
         self.declarations.push(Definition::object(None, text));
+        self.globals.push(Global {
+            name: name.to_owned(),
+            address: start,
+        });
     }
 
     /// `code`, the function that has `uses`, with its places written.
@@ -373,4 +389,68 @@ fn outside_places(code: &str) -> impl Iterator<Item = &str> {
     code.split(OPEN)
         .map(|part| part.split_once(CLOSE).map_or(part, |(_, rest)| rest))
         .flat_map(super::super::function::code_names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A function that reads the datum at 0xb50 as an array of `width`-byte elements,
+    /// whose values are known when there are `values`.
+    fn reader(width: u8, values: &[u64]) -> Uses {
+        let table = ConstantTable {
+            address: 0xb50,
+            width,
+            values: values.to_vec(),
+        };
+        Uses {
+            views: [(
+                "g_b50".to_owned(),
+                (0xb50, View::Unsigned(width), /* indexed */ true),
+            )]
+            .into_iter()
+            .collect(),
+            names: [(0xb50, "g_b50".to_owned())].into(),
+            tables: if values.is_empty() {
+                Vec::new()
+            } else {
+                vec![table]
+            },
+            ..Uses::default()
+        }
+    }
+
+    fn declarations(functions: &[&Uses]) -> Vec<String> {
+        let code = format!("{OPEN}g_b50{CLOSE}[a0]");
+        Shared::of(functions.iter().map(|uses| (*uses, code.as_str())))
+            .into_declarations()
+            .into_iter()
+            .map(|definition| definition.text().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_table_two_functions_read_is_defined_as_far_as_either_reads() {
+        let (short, long) = (reader(1, &[10, 20]), reader(1, &[10, 20, 35]));
+        for order in [[&short, &long], [&long, &short], [&long, &long]] {
+            assert_eq!(
+                declarations(&order),
+                ["static const uint8_t g_b50[3] = {10, 20, 35}; /* address: 0xb50 */"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_table_another_function_reads_without_a_bound_is_declared() {
+        let table = reader(1, &[10, 20, 35]);
+        for (width, declared) in [
+            (1, "extern uint8_t g_b50[]; /* address: 0xb50 */"),
+            (4, "extern uint32_t g_b50[]; /* address: 0xb50 */"),
+        ] {
+            let other = reader(width, &[]);
+            for order in [[&table, &other], [&other, &table]] {
+                assert_eq!(declarations(&order), [declared]);
+            }
+        }
+    }
 }

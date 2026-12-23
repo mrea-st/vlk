@@ -1,4 +1,5 @@
 use crate::common;
+use crate::support::execution::defined_globals;
 
 use std::fs;
 
@@ -65,90 +66,6 @@ const FUNCTIONS: &[&str] = &[
     "copy_without_zero",
 ];
 
-fn arguments(code: &str, name: &str, expressions: &[&str]) -> String {
-    let marker = format!("{name}(");
-    let signature = code
-        .lines()
-        .find(|line| line.contains(&marker) && line.ends_with(" {"))
-        .unwrap_or_else(|| panic!("missing function {name}: {code}"));
-    let (_, parameters) = signature.split_once('(').expect("function parameters open");
-    let (parameters, _) = parameters
-        .split_once(')')
-        .expect("function parameters close");
-    let types: Vec<_> = parameters
-        .split(',')
-        .map(|parameter| {
-            let parameter = parameter.trim();
-            let end = parameter
-                .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .expect("parameter has a type and name");
-            &parameter[..=end]
-        })
-        .collect();
-    assert_eq!(types.len(), expressions.len(), "{signature}");
-    types
-        .iter()
-        .zip(expressions)
-        .map(|(ty, value)| format!("({ty})(uintptr_t)({value})"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn literal_definitions(rendered: &Rendered, binary: &Binary) -> (String, String) {
-    let mut definitions = String::new();
-    let mut initialization = String::new();
-    for line in rendered.code.lines() {
-        let Some(declaration) = line.strip_prefix("extern ") else {
-            continue;
-        };
-        let (declaration, comment) = declaration
-            .split_once(';')
-            .expect("global declaration ends");
-        let (ty, global) = declaration.rsplit_once(' ').expect("global type and name");
-        let address = comment
-            .strip_prefix(" /* address: 0x")
-            .expect("global has an address")
-            .strip_suffix(" */")
-            .expect("address comment ends");
-        let address = u64::from_str_radix(address, 16).expect("hexadecimal global address");
-        if ty == "uint8_t" && global.ends_with("[]") {
-            let global = global.strip_suffix("[]").expect("literal byte array");
-            let bytes = binary
-                .image()
-                .read_vaddr(address, 16)
-                .expect("sixteen literal bytes");
-            let values = bytes
-                .iter()
-                .map(u8::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            definitions.push_str(&format!(
-                "_Alignas(16) uint8_t {global}[16] = {{ {values} }};\n"
-            ));
-            continue;
-        }
-        let width = match ty {
-            "double" | "uint64_t" => 8,
-            "float" | "uint32_t" => 4,
-            "uint16_t" => 2,
-            "uint8_t" => 1,
-            _ => panic!("{line}"),
-        };
-        let bytes = binary
-            .image()
-            .read_vaddr(address, width)
-            .expect("fixture literal exists");
-        let mut buffer = [0; 8];
-        buffer[..width as usize].copy_from_slice(bytes);
-        let bits = u64::from_le_bytes(buffer);
-        definitions.push_str(&format!("{declaration};\n"));
-        initialization.push_str(&format!(
-            "{{ uint64_t bits=UINT64_C({bits}); memcpy(&{global}, &bits, {width}); }}\n"
-        ));
-    }
-    (definitions, initialization)
-}
-
 fn execute(name: &str, rendered: &Rendered, label: &str, binary: &Binary) {
     let mut reference = String::new();
     for function in FUNCTIONS {
@@ -172,7 +89,7 @@ fn execute(name: &str, rendered: &Rendered, label: &str, binary: &Binary) {
         "length" | "word_length" | "vector_length" | "length_plus_one" => &["a"],
         _ => &["a+8"],
     };
-    let args = arguments(&rendered.code, name, expressions);
+    let args = common::compiler::arguments(&rendered.code, name, expressions);
     let check = match name {
         "length" | "word_length" | "vector_length" | "length_plus_one" => {
             format!("a[offset]=0; if ({name}({args}) != reference_{name}(a)) return 1;")
@@ -202,10 +119,9 @@ fn execute(name: &str, rendered: &Rendered, label: &str, binary: &Binary) {
         ),
         _ => format!("{name}({args}); reference_{name}(b+8); if (memcmp(a,b,96)) return 1;"),
     };
-    let (definitions, initialization) = literal_definitions(rendered, binary);
+    let code = defined_globals(&rendered.code, &rendered.globals, binary.image());
     let source = format!(
-        "#include <stdint.h>\n#include <string.h>\n{reference}\n{}\n{definitions}\nint main(void) {{ {initialization} _Alignas(16) unsigned char a[96], b[96]; for (unsigned seed=0;seed<256;++seed) {{ for (unsigned offset=0;offset<64;++offset) {{ for(unsigned i=0;i<96;++i) a[i]=b[i]=(unsigned char)(1+(i*17+seed)%255); {check} }} }} return 0; }}\n",
-        rendered.code
+        "#include <stdint.h>\n#include <string.h>\n{reference}\n{code}\nint main(void) {{ _Alignas(16) unsigned char a[96], b[96]; for (unsigned seed=0;seed<256;++seed) {{ for (unsigned offset=0;offset<64;++offset) {{ for(unsigned i=0;i<96;++i) a[i]=b[i]=(unsigned char)(1+(i*17+seed)%255); {check} }} }} return 0; }}\n"
     );
 
     common::compiler::run_c_with(label, &["-Werror", "-fno-inline"], &source);
@@ -325,9 +241,9 @@ fn byte_pairs_bounds_terminators_and_search_targets_match_native() {
             let label = format!("{architecture}.{compiler}.O2.debug");
             let path = common::root().join(format!("tests/data/string_functions/{label}.elf"));
             let mut binary = Binary::open(&path).unwrap();
-            let mut source = String::from("#include <stdint.h>\n#include <string.h>\n");
+            let mut code = String::new();
+            let mut globals = Vec::new();
             let mut checks = String::new();
-            let mut initialization = String::new();
             let mut empty_checks = String::new();
             for name in [
                 "length",
@@ -348,7 +264,7 @@ fn byte_pairs_bounds_terminators_and_search_targets_match_native() {
                     "memory_compare" | "bounded_compare" => &["a", "b", "n"],
                     _ => &["a", "b"],
                 };
-                let args = arguments(&rendered.code, name, expressions);
+                let args = common::compiler::arguments(&rendered.code, name, expressions);
                 if matches!(name, "memory_compare" | "bounded_compare") {
                     if !rendered.inline_functions.is_empty() {
                         assert!(
@@ -357,7 +273,8 @@ fn byte_pairs_bounds_terminators_and_search_targets_match_native() {
                             rendered.code
                         );
                     }
-                    let empty_args = arguments(&rendered.code, name, &["0", "0", "0"]);
+                    let empty_args =
+                        common::compiler::arguments(&rendered.code, name, &["0", "0", "0"]);
                     empty_checks.push_str(&format!("if ({name}({empty_args}) != 0) return 5;"));
                 }
                 let check = match name {
@@ -382,12 +299,13 @@ fn byte_pairs_bounds_terminators_and_search_targets_match_native() {
                     }
                 };
                 checks.push_str(&check);
-                source.push_str(&rendered.code);
-                let (definitions, setup) = literal_definitions(&rendered, &binary);
-                source.push_str(&definitions);
-                initialization.push_str(&setup);
+                code.push_str(&rendered.code);
+                globals.extend(rendered.globals);
             }
-            source.push_str(&format!("int main(void) {{ {initialization} {empty_checks} _Alignas(16) unsigned char a[8],b[8],destination[16]; for(unsigned x=0;x<256;++x) for(unsigned y=0;y<256;++y) for(unsigned position=0;position<3;++position) for(unsigned zero=0;zero<4;++zero) {{ memset(a,1,8); memset(b,1,8); a[position]=x; b[position]=y; a[zero]=b[zero]=0; for(unsigned n=0;n<5;++n) {{ {checks} }} }} return 0; }}\n"));
+            let code = defined_globals(&code, &globals, binary.image());
+            let source = format!(
+                "#include <stdint.h>\n#include <string.h>\n{code}\nint main(void) {{ {empty_checks} _Alignas(16) unsigned char a[8],b[8],destination[16]; for(unsigned x=0;x<256;++x) for(unsigned y=0;y<256;++y) for(unsigned position=0;position<3;++position) for(unsigned zero=0;zero<4;++zero) {{ memset(a,1,8); memset(b,1,8); a[position]=x; b[position]=y; a[zero]=b[zero]=0; for(unsigned n=0;n<5;++n) {{ {checks} }} }} return 0; }}\n"
+            );
 
             common::compiler::run_c_with("byte-pairs-bounds", &["-Werror"], &source);
         }
@@ -415,8 +333,9 @@ fn pointer_typed_counts_compile_and_preserve_their_integer_value() {
             "{}",
             rendered.code
         );
-        let args = arguments(&rendered.code, "bounded_compare", &["a", "b", "n"]);
-        let empty = arguments(&rendered.code, "bounded_compare", &["0", "0", "0"]);
+        let args = common::compiler::arguments(&rendered.code, "bounded_compare", &["a", "b", "n"]);
+        let empty =
+            common::compiler::arguments(&rendered.code, "bounded_compare", &["0", "0", "0"]);
         let source = format!(
             "#include <stdint.h>\n#include <string.h>\n{}\nint main(void) {{ unsigned char a[8],b[8]; if(bounded_compare({empty})!=0) return 1; for(unsigned n=0;n<=8;++n) for(unsigned x=0;x<256;++x) for(unsigned position=0;position<8;++position) {{ memset(a,1,8); memset(b,1,8); a[position]=x; b[position]=255-x; int reference=strncmp((const char *)a,(const char *)b,n); if(bounded_compare({args})!=(reference>0)-(reference<0)) return 2; }} return 0; }}\n",
             rendered.code
@@ -465,7 +384,7 @@ fn library_names_do_not_introduce_recursive_calls() {
                     rendered.code
                 );
                 if library == "strlen" && renamed {
-                    let args = arguments(&rendered.code, library, &["data"]);
+                    let args = common::compiler::arguments(&rendered.code, library, &["data"]);
                     let source = format!(
                         "#include <stdint.h>\n{}\nint main(void) {{ unsigned char data[8]; for(unsigned x=1;x<256;++x) for(unsigned n=0;n<8;++n) {{ for(unsigned i=0;i<8;++i) data[i]=x; data[n]=0; if(strlen({args})!=n) return 1; }} return 0; }}\n",
                         rendered.code

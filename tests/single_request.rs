@@ -20,7 +20,7 @@ fn alone_matches_whole_binary(fixture: &str, sample: Option<usize>) {
         .decompile_many(&addresses, None)
         .expect("whole binary decompiles")
         .into_iter()
-        .map(text)
+        .map(|result| text(result.map(|unit| unit.code())))
         .collect();
     let checked: Vec<usize> = (0..addresses.len())
         .filter(|&index| {

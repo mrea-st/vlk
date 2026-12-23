@@ -91,3 +91,22 @@ fn a_comparison_is_made_at_the_width_it_is_given() {
         }
     }
 }
+
+#[test]
+fn expressions_are_equal_by_value_and_told_apart_by_origin() {
+    let hash = |expr: &Expr| {
+        use std::hash::BuildHasher;
+        rustc_hash::FxBuildHasher.hash_one(expr)
+    };
+    let sum = |at| Expr::bin(BinOp::Add, Expr::reg(0, 64), at);
+    let (address, number) = (sum(Expr::address(0x1000)), sum(Expr::number(0x1000)));
+    assert_eq!(address, number);
+    assert_eq!(hash(&address), hash(&number));
+    assert!(address.same_origins(&address.clone()));
+    assert!(!address.same_origins(&number));
+    assert_ne!(number, sum(Expr::number(0x1001)));
+    assert_ne!(
+        number,
+        Expr::bin(BinOp::Sub, Expr::reg(0, 64), Expr::number(0x1000))
+    );
+}

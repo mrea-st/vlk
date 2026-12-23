@@ -70,11 +70,12 @@ pub enum Convention {
     /// A Linux system call on 64-bit PowerPC, passed as on 32-bit PowerPC.
     SyscallPowerPc64,
     /// Go's write barrier on x86-64: it takes nothing, keeps every other
-    /// register, and returns in r11 where to record the pointers about to
-    /// be written.
+    /// general register, and returns in r11 where to record the pointers
+    /// about to be written. The runtime keeps no vector register over it.
     GoWriteBarrier,
     /// Go's write barrier on `AArch64`: as on x86-64, but it returns the
-    /// buffer in x25 and uses x27 on the way.
+    /// buffer in x25 and uses x27 on the way, and a linker's veneer may use
+    /// x16 and x17.
     GoWriteBarrierArm64,
     /// Go's assembly ABI on x86-64: arguments and results on the stack.
     GoAbi0,
@@ -696,6 +697,41 @@ impl Convention {
         floats.iter().chain(extra).copied().collect()
     }
 
+    /// The register that holds the return address where a function begins, unless the
+    /// call pushes it.
+    #[must_use]
+    pub fn link_register(self) -> Option<u16> {
+        match self {
+            Self::Aapcs32 => Some(14),
+            Self::Aapcs64 | Self::AppleArm64 | Self::GoArm64 | Self::GoAbi0Arm64 => Some(30),
+            Self::Lp64 | Self::Ilp32 => Some(27),
+            Self::O32 | Self::N64 => Some(30),
+            Self::PowerPc | Self::Elfv2 => Some(32),
+            _ => None,
+        }
+    }
+
+    /// The register Go keeps its frame pointer in.
+    #[must_use]
+    pub fn go_frame_pointer(self) -> Option<u16> {
+        match self {
+            Self::GoAmd64 | Self::GoAbi0 => Some(5),
+            Self::GoArm64 | Self::GoAbi0Arm64 => Some(29),
+            _ => None,
+        }
+    }
+
+    /// The registers the convention keeps that Swift passes its context, error and self in.
+    #[must_use]
+    pub fn context_registers(self) -> &'static [u16] {
+        match self {
+            Self::SysV | Self::Win64 => &[12, 13, 14],
+            Self::Aapcs64 | Self::AppleArm64 => &[20, 21, 22],
+            Self::Aapcs32 => &[8, 10],
+            _ => &[],
+        }
+    }
+
     /// The register a caller passes the address of a result returned in
     /// memory in, where that is no argument register.
     #[must_use]
@@ -945,8 +981,19 @@ impl Convention {
             ],
             Self::SyscallX86 => &[0, 1, 11],
             Self::SyscallArm | Self::SyscallI386 | Self::SyscallRiscv => &[0],
-            Self::GoWriteBarrier => &[11],
-            Self::GoWriteBarrierArm64 => &[25, 27, 30],
+            // And what Go's register ABI leaves changed but the general registers.
+            Self::GoWriteBarrier => &[
+                11, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
+                38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+                61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
+                282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297,
+            ],
+            Self::GoWriteBarrierArm64 => &[
+                16, 17, 25, 27, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68,
+                69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+                90, 91, 92, 93, 94, 95,
+            ],
             Self::Wasm => &TRANSFER,
             // Everything but the stack pointer, the goroutine in x28 and the
             // frame pointer in x29, as on x86-64. A function that does set

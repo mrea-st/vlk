@@ -8,7 +8,7 @@ use vlk_types::types::CType;
 /// A pointer whose arithmetic C scales, cast to count bytes.
 pub(in crate::render) fn byte_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     match expr {
-        Expr::Reg { index, width } if ctx.whole_address(*width) && ctx.scaled.contains(index) => {
+        Expr::Reg { index, width } if ctx.whole_address(*width) && ctx.known(*index).scaled => {
             Some(format!("(uint8_t *){}", ctx.register(*index, 64)))
         }
         Expr::Load { .. }
@@ -68,9 +68,7 @@ pub(super) fn byte_sum(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     if std::ptr::eq(terms[at].0, lhs.as_ref()) || std::ptr::eq(terms[at].0, rhs.as_ref()) {
         return None;
     }
-    let Some(mut text) = byte_pointer(terms[at].0, ctx) else {
-        return None;
-    };
+    let mut text = byte_pointer(terms[at].0, ctx)?;
     for (term, negative) in terms
         .iter()
         .enumerate()
@@ -133,7 +131,7 @@ pub(in crate::render) fn unmasked_object_address<'a>(
             } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
                 && (object_address(lhs, ctx)
                     || address_base(lhs, ctx)
-                        .is_some_and(|base| ctx.pointer_types.contains_key(&base))) =>
+                        .is_some_and(|base| ctx.known(base).pointer.is_some())) =>
             {
                 Some(lhs)
             }
@@ -177,9 +175,7 @@ pub(in crate::render) fn copy_address(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> 
 }
 
 pub(super) fn copied_load(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
-    let Some(address) = copy_address(addr, width, ctx) else {
-        return None;
-    };
+    let address = copy_address(addr, width, ctx)?;
     let ty = type_of(width, false);
     Some(format!(
         "*({ty} *)__builtin_memcpy(({ty}[1]){{0}}, {address}, {width})"
@@ -274,14 +270,18 @@ pub(in crate::render) struct Lvalue {
 }
 
 impl Lvalue {
-    fn of(text: String, ty: CType) -> Self {
+    fn new(text: String, ty: CType, strength: u8) -> Self {
         Self {
-            strength: if text.starts_with('*') { 12 } else { 13 },
+            strength,
             text,
             ty,
             variable: false,
             pointer: None,
         }
+    }
+
+    fn of(place: crate::render::naming::Place) -> Self {
+        Self::new(place.text, place.ty, place.strength)
     }
 
     /// The memory, which is at `addr`, as an object of type `ty`.
@@ -309,7 +309,7 @@ pub(in crate::render) fn lvalue(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> O
             .is_none_or(|held| precision == Some(held))
     });
     if let Some(object) = object {
-        return Some(Lvalue::of(object.text, object.ty));
+        return Some(Lvalue::of(object));
     }
     if copy_address(addr, width, ctx).is_some() {
         return None;
@@ -319,7 +319,7 @@ pub(in crate::render) fn lvalue(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> O
         None => (View::Unsigned(width), CType::int(width, false)),
     };
     if let Some(element) = array_access(addr, view, ctx) {
-        return Some(Lvalue::of(element.text, seen));
+        return Some(Lvalue::new(element.text, seen, element.precedence));
     }
     let member = member_access(addr, width, ctx).filter(|member| {
         member.ty.is_pointer() || member.integer().is_some() || member.precision().is_some()
@@ -327,8 +327,8 @@ pub(in crate::render) fn lvalue(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> O
     if let Some(member) = member {
         let held = member.ty.precision();
         return Some(
-            if precision.is_none() || held == precision || !member.text.starts_with('*') {
-                Lvalue::of(member.text, member.ty)
+            if precision.is_none() || held == precision || member.strength == 13 {
+                Lvalue::of(member)
             } else {
                 through(addr, wanted, ctx)
             },
@@ -338,16 +338,17 @@ pub(in crate::render) fn lvalue(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> O
         return Some(match variable.member(width) {
             Some(member) => Lvalue {
                 variable: true,
-                ..Lvalue::of(member.name.clone(), member.ty.clone())
+                ..Lvalue::new(member.name.clone(), member.ty.clone(), 13)
             },
-            None => Lvalue::of(format!("*({wanted} *)&{}", variable.name), wanted.clone()),
+            None => Lvalue::new(
+                format!("*({wanted} *)&{}", variable.name),
+                wanted.clone(),
+                12,
+            ),
         });
     }
     if let Some(text) = global_access(addr, view, ctx) {
-        return Some(Lvalue {
-            strength: 12,
-            ..Lvalue::of(text, seen)
-        });
+        return Some(Lvalue::new(text, seen, 12));
     }
     Some(through(addr, wanted, ctx))
 }
@@ -361,7 +362,7 @@ fn through(addr: &Expr, ty: &CType, ctx: &Ctx<'_>) -> Lvalue {
         && offset.is_none()
         && let Some(bytes) = &bytes
     {
-        return Lvalue::of(format!("*({bytes})"), ty.clone());
+        return Lvalue::new(format!("*({bytes})"), ty.clone(), 12);
     }
     let operand = match offset.or(bytes) {
         Some(address) => format!("({address})"),
@@ -369,7 +370,7 @@ fn through(addr: &Expr, ty: &CType, ctx: &Ctx<'_>) -> Lvalue {
     };
     Lvalue {
         pointer: Some(operand.clone()),
-        ..Lvalue::of(format!("*({ty} *){operand}"), ty.clone())
+        ..Lvalue::new(format!("*({ty} *){operand}"), ty.clone(), 12)
     }
 }
 

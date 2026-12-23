@@ -112,6 +112,21 @@ fn a_sequence_whose_flags_its_caller_reads_runs_in_the_caller() {
 }
 
 #[test]
+fn a_sequence_that_leaves_a_value_in_a_preserved_register_runs_in_the_caller() {
+    // bl 12; mov x0, x21; ret, with fmov x8, d0; and w21, w8, #0xff; ret
+    let caller = [0x9400_0003, 0xaa15_03e0, RET];
+    let ir = calling_from(caller, None, &[0x9e66_0008, 0x1200_1d15, RET]);
+    assert_eq!(calls(&ir), 0, "{}", ir.render());
+    match eval::run(&ir, &setup(&[(21, 5), (V0, 0x1234)])) {
+        Outcome::Return { value, .. } => assert_eq!(value, 0x34),
+        other => panic!("{other:?}\n{}", ir.render()),
+    }
+    // str x21, [sp, #-16]!; mov x21, x0; ldr x21, [sp], #16; ret
+    let saved = [0xf81f_0ff5, 0xaa00_03f5, 0xf841_07f5, RET];
+    assert_eq!(calls(&calling_from(caller, None, &saved)), 1);
+}
+
+#[test]
 fn a_sequence_that_moves_the_stack_pointer_moves_its_callers() {
     // sub sp, sp, #16; cmp x0, #0; ret
     let ir = calling_a_sequence(None, &[0xd100_43ff, 0xf100_001f, RET]);

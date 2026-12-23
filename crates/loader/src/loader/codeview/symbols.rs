@@ -1,11 +1,13 @@
 use super::{
-    CodeViewData, Procedure, locations,
-    records::{Reader, records},
-    types::{Types, valid_identifier},
+    CodeViewData, Procedure, Symbol, locations,
+    records::{Reader, leaf, records, symbol},
+    types::{Types, source, valid_identifier},
 };
 use crate::loader::Image;
+use crate::loader::aggregates::is_aggregate;
 use crate::loader::discover::read_word;
 use crate::loader::dwarf::FunctionTypes;
+use crate::loader::qualifiers::assignable;
 use vlk_types::types::DebugLocal;
 use vlk_types::types::calls::{FunctionSource, TypeSource};
 use vlk_types::types::{AbiIssue, CType};
@@ -47,19 +49,22 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
     let mut budget = bytes.len() / 4;
     for (kind, bytes) in records(bytes) {
         let mut reader = Reader(bytes);
-        if !matches!(kind, 0x113f..=0x1145)
+        if !matches!(kind, symbol::DEFRANGE..=symbol::DEFRANGE_REGISTER_REL)
             && let Some(function) = pending.as_mut()
         {
             function.current = None;
         }
         match kind {
-            0x110f | 0x1110 | 0x1146 | 0x1147 => {
+            symbol::LDATA32 | symbol::GDATA32 | symbol::PUB32 => {
+                data.symbols.extend(named(reader, sections, kind));
+            }
+            symbol::LPROC32 | symbol::GPROC32 | symbol::LPROC32_ID | symbol::GPROC32_ID => {
                 if let Some(function) = pending.take() {
                     finish(data, function, &mut budget);
                 }
                 pending = procedure_start(data, reader, sections, kind, ids);
             }
-            0x0006 | 0x114e | 0x114f => {
+            symbol::END | symbol::INLINESITE_END | symbol::PROC_ID_END => {
                 let Some(function) = pending.as_mut() else {
                     continue;
                 };
@@ -72,15 +77,15 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
                     finish(data, function, &mut budget);
                 }
             }
-            0x1103 | 0x114d | 0x115d => {
+            symbol::BLOCK32 | symbol::INLINESITE | symbol::INLINESITE2 => {
                 if let Some(function) = pending.as_mut() {
                     function.depth = function.depth.saturating_add(1);
-                    if kind != 0x1103 && function.inlined.is_none() {
+                    if kind != symbol::BLOCK32 && function.inlined.is_none() {
                         function.inlined = Some(function.depth);
                     }
                 }
             }
-            0x1012 => {
+            symbol::FRAMEPROC => {
                 let Some(function) = pending.as_mut() else {
                     continue;
                 };
@@ -89,7 +94,7 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
                     function.flags = flags;
                 }
             }
-            0x113e => {
+            symbol::LOCAL => {
                 let Some(function) = pending.as_mut() else {
                     continue;
                 };
@@ -111,24 +116,24 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
                 });
                 function.current = Some(function.variables.len() - 1);
             }
-            0x1141 => {
+            symbol::DEFRANGE_REGISTER => {
                 if let Some(function) = pending.as_mut() {
                     register_location(function, reader, sections);
                 }
             }
-            0x1142 | 0x1144 => {
+            symbol::DEFRANGE_FRAMEPOINTER_REL | symbol::DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE => {
                 if let Some(function) = pending.as_mut() {
                     frame_location(function, reader, sections, kind);
                 }
             }
-            0x1111 | 0x110b => {
+            symbol::REGREL32 | symbol::BPREL32 => {
                 let Some(function) = pending.as_mut() else {
                     continue;
                 };
                 let (Some(offset), Some(ty)) = (reader.u32(), reader.u32()) else {
                     continue;
                 };
-                let register = if kind == 0x1111 {
+                let register = if kind == symbol::REGREL32 {
                     reader.u16()
                 } else {
                     Some(334)
@@ -145,7 +150,7 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
                     register: None,
                 });
             }
-            0x113f..=0x1145 => {
+            symbol::DEFRANGE..=symbol::DEFRANGE_REGISTER_REL => {
                 if let Some(function) = pending.as_mut()
                     && let Some(variable) = function
                         .current
@@ -160,6 +165,33 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
     if let Some(function) = pending {
         finish(data, function, &mut budget);
     }
+}
+
+/// The data or the public symbol of a record. A string without a name of its
+/// own has one the compiler made from its text.
+fn named(mut reader: Reader<'_>, sections: &[(u64, u64)], kind: u16) -> Option<Symbol> {
+    let first = reader.u32()?;
+    let (offset, segment, name) = (reader.u32()?, reader.u16()?, reader.name()?);
+    if name.is_empty() || name.starts_with("??_C@") {
+        return None;
+    }
+    let (base, length) = section(sections, segment)?;
+    if u64::from(offset) >= length {
+        return None;
+    }
+    let public = kind == symbol::PUB32;
+    Some(Symbol {
+        address: base.checked_add(offset.into())?,
+        name,
+        function: public && first & 2 != 0,
+        ty: (!public).then_some(first),
+    })
+}
+
+/// The address and size of the section a symbol counts from one.
+fn section(sections: &[(u64, u64)], segment: u16) -> Option<(u64, u64)> {
+    let index = usize::from(segment).checked_sub(1)?;
+    sections.get(index).copied()
 }
 
 /// The procedure a procedure symbol opens, placed by the section it names.
@@ -187,18 +219,15 @@ fn procedure_start(
         return None;
     }
     let text = reader.name()?;
-    let (base, length) = segment
-        .checked_sub(1)
-        .and_then(|i| sections.get(usize::from(i)))
-        .copied()?;
+    let (base, length) = section(sections, segment)?;
     if u64::from(offset).saturating_add(u64::from(size)) > length || size == 0 {
         return None;
     }
     let addr = base.checked_add(u64::from(offset))?;
-    if matches!(kind, 0x1146 | 0x1147) {
+    if matches!(kind, symbol::LPROC32_ID | symbol::GPROC32_ID) {
         let types = if ids { &data.ids } else { &data.types };
         ty = match types.record(ty) {
-            Some((0x1601, mut record)) => {
+            Some((leaf::FUNC_ID, mut record)) => {
                 if record.u32().is_some() {
                     record.u32().unwrap_or(u32::MAX)
                 } else {
@@ -246,10 +275,7 @@ fn register_location(
     if attributes != 0 || !reader.0.is_empty() || variable.ranges != 1 {
         return;
     }
-    let Some((base, _)) = segment
-        .checked_sub(1)
-        .and_then(|i| sections.get(usize::from(i)))
-    else {
+    let Some((base, _)) = section(sections, segment) else {
         return;
     };
     if base.checked_add(u64::from(start)) != Some(function.addr)
@@ -284,7 +310,7 @@ fn frame_location(
         2 => 334,
         _ => return,
     };
-    if kind == 0x1142 {
+    if kind == symbol::DEFRANGE_FRAMEPOINTER_REL {
         let (Some(start), Some(segment), Some(length)) = (reader.u32(), reader.u16(), reader.u16())
         else {
             return;
@@ -292,10 +318,7 @@ fn frame_location(
         if !reader.0.is_empty() {
             return;
         }
-        let Some((base, _)) = segment
-            .checked_sub(1)
-            .and_then(|i| sections.get(usize::from(i)))
-        else {
+        let Some((base, _)) = section(sections, segment) else {
             return;
         };
         let Some(start) = base.checked_add(u64::from(start)) else {
@@ -323,13 +346,6 @@ fn register_index(register: u16) -> Option<u16> {
         336..=343 => Some(register - 328),
         154..=161 => Some(vlk_arch::arch::x86::XMM0 + (register - 154) * 2),
         _ => None,
-    }
-}
-
-fn source(index: u32) -> TypeSource {
-    TypeSource {
-        unit: super::SOURCE,
-        die: index as usize,
     }
 }
 
@@ -368,15 +384,15 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
                                 .get(i)
                                 .filter(|var| {
                                     parameters.len() == args.len()
-                                        && types.spelling(var.ty, 16) == types.spelling(*ty, 16)
+                                        && of_value(types, var.ty) == of_value(types, *ty)
                                         && valid_identifier(&var.name)
                                 })
                                 .map(|var| var.name.clone()),
-                            types.spelling(*ty, 16),
+                            of_value(types, *ty),
                         )
                     })
                     .collect(),
-                ret: types.spelling(ret, 16),
+                ret: of_value(types, ret),
                 ret_aggregate_size: aggregate_size(types, ret),
                 param_aggregate_sizes: args.iter().map(|ty| aggregate_size(types, *ty)).collect(),
                 variadic,
@@ -430,9 +446,15 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
     });
 }
 
+/// The type of what a function takes or returns, which its qualifiers say
+/// nothing of.
+fn of_value(types: &Types, index: u32) -> Option<CType> {
+    types.spelling(index, 16).map(|ty| ty.unqualified())
+}
+
 fn aggregate_size(types: &Types, index: u32) -> Option<u64> {
     match types.spelling(index, 16) {
-        Some(CType::Named(text)) if text.starts_with("struct ") => {
+        Some(CType::Named(text)) if is_aggregate(&text) => {
             types.layout(index, 16).map(|layout| layout.size)
         }
         _ => None,
@@ -456,9 +478,10 @@ pub(super) fn locals(data: &CodeViewData, image: &Image, procedure: &Procedure) 
                 _ => None,
             };
             let slot = base.and_then(|base| base.checked_add(*offset))?;
-            let (Some(ty), Some(layout)) =
-                (data.types.spelling(*ty, 16), data.types.layout(*ty, 16))
-            else {
+            let (Some(ty), Some(layout)) = (
+                data.types.spelling(*ty, 16).map(assignable),
+                data.types.layout(*ty, 16),
+            ) else {
                 return None;
             };
             Some(DebugLocal {

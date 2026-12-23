@@ -77,6 +77,44 @@ fn a_called_parameter_is_passed_where_its_type_declares_a_parameter() {
     }
 }
 
+/// Unoptimized code loads a called pointer into the register of the first argument
+/// anyway; it loads it once more to pass it.
+#[test]
+fn a_called_pointer_is_passed_where_it_is_loaded_for_that() {
+    let source = "void itself(void (*f)(void *)) { f((void *)f); }\n\
+                  void nothing(void (*f)(void)) { f(); }\n";
+    for target in [
+        "powerpc64le-linux-gnu",
+        "aarch64-linux-gnu",
+        "x86_64-linux-gnu",
+    ] {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O0"];
+        let Some(mut binary) = common::compiler::object("loaded-pointer", &flags, source) else {
+            continue;
+        };
+        for (name, call) in [("itself", ")(a0);"), ("nothing", ")();")] {
+            let code = decompiled(&mut binary, name);
+            assert!(code.contains(call), "{target}\n{code}");
+            assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
+        }
+    }
+}
+
+/// PowerPC code may hold the address of a called variable in the register of the second
+/// argument, which leaves the first one a parameter of the function in place.
+#[test]
+fn a_parameter_before_the_address_of_a_called_variable_is_passed() {
+    let source = "extern void (*volatile table)(void *);\n\
+                  void call(char *p) { table(p); }\n";
+    let flags = ["--target=powerpc64le-linux-gnu", "-O2"];
+    let Some(mut binary) = common::compiler::object("called-variable", &flags, source) else {
+        return;
+    };
+    let code = decompiled(&mut binary, "call");
+    assert!(code.contains(")(a0"), "{code}");
+}
+
 /// A function returned as the pointer its own type declares converts
 /// without a cast. Skipped without a compiler for the target.
 #[test]

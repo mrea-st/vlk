@@ -492,7 +492,8 @@ fn operands(expr: &Expr, bits: u32, pointer: u32, wanted: &mut Wanted) {
             let whole = u32::from(*width);
             match (op, rhs.as_ref()) {
                 (BinOp::And, Expr::Const(mask, _)) => {
-                    read(lhs, bits.min(64 - mask.leading_zeros()))
+                    let kept = mask & vlk_ir::ir::semantics::mask(bits);
+                    read(lhs, 64 - kept.leading_zeros())
                 }
                 (BinOp::Shl, Expr::Const(by, _)) => read(lhs, bits.saturating_sub(*by as u32 & 63)),
                 (BinOp::Shr | BinOp::Sar, Expr::Const(by, _)) => {

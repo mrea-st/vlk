@@ -90,8 +90,9 @@ fn places(ir: &FunctionIr) -> Option<BTreeMap<(usize, usize), BTreeSet<Range>>> 
                 saved: entered(state, value)
                     .filter(|register| general.contains(register) || takes_float(*register)),
                 starts: *width == descriptor.pointer
-                    && at < first
-                    && state.stack(value).is_some_and(|value| value >= first),
+                    && state
+                        .stack(value)
+                        .is_some_and(|value| value >= first && end((at, *width)) <= value),
             }),
             StmtKind::Call(_) => reads.push((place, None)),
             _ => {}

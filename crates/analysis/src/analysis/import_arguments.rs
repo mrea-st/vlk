@@ -59,13 +59,29 @@ enum Register {
 }
 
 /// What one call shows: its integer and its floating-point argument
-/// registers, in order.
+/// registers, in order, and the one for the address of a result in memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Site {
     target: u64,
     at: Option<u64>,
     integers: Vec<Register>,
     floats: Vec<Register>,
+    result_address: Option<Register>,
+}
+
+/// Whether the calls of an import show that it returns its result in memory: the
+/// register for its address is no argument, so what is written there for these calls
+/// alone is that address.
+fn returns_in_memory<'a>(sites: impl Iterator<Item = &'a Site>) -> bool {
+    let mut set = false;
+    for site in sites {
+        match site.result_address {
+            Some(Register::Set) => set = true,
+            Some(Register::Kept | Register::Entered) => {}
+            _ => return false,
+        }
+    }
+    set
 }
 
 /// How many arguments of one kind every call of an import passes: the
@@ -207,7 +223,8 @@ fn leading_floats(sites: &[Site]) -> Option<(usize, usize, usize)> {
     Some((floats, first, integers))
 }
 
-/// What the calls of one import show of its arguments.
+/// What the calls of one import show of its arguments; `None` where they show none, which
+/// does not say that it takes none.
 fn arguments(sites: &[Site], convention: Convention, float_registers: &[u16]) -> Option<Arguments> {
     if convention.counts_floats_with_integers() {
         let (positions, count) = positions(sites, convention)?;
@@ -222,10 +239,18 @@ fn arguments(sites: &[Site], convention: Convention, float_registers: &[u16]) ->
         return Some(least(convention, registers.copied(), false));
     }
     let floats = count(|site| &site.floats);
-    let integers = count(|site| &site.integers).unwrap_or(0);
+    let integers = count(|site| &site.integers);
+    if floats.is_none() && integers.is_none() {
+        return None;
+    }
     Some(least(
         convention,
-        leading(convention, float_registers, integers, floats.unwrap_or(0)),
+        leading(
+            convention,
+            float_registers,
+            integers.unwrap_or(0),
+            floats.unwrap_or(0),
+        ),
         floats.is_none(),
     ))
 }
@@ -420,10 +445,10 @@ fn unshown(site: &Site, sites: &[Site], convention: Convention) -> Option<Undeci
 
 /// Whether [`hand_on`] has parameters to list in `blocks`.
 pub(super) fn hands_on(program: &Program, blocks: &[Block]) -> bool {
-    blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        calls_absent(program.image(), stmt)
-            || may_pass_more(program, stmt).is_some_and(|call| !call.handed.is_empty())
-    })
+    blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| may_pass_more(program, stmt).is_some_and(|call| !call.handed.is_empty()))
 }
 
 /// Whether `stmt` calls code the image does not have, as a weak function no library
@@ -436,12 +461,22 @@ fn calls_absent(image: &Image, stmt: &Stmt) -> bool {
         && !image.imports.contains_key(target))
 }
 
-/// The calls in `blocks` of code the image does not have that hand on what the function
-/// was given, each with the parameters its argument registers still hold.
-fn handed_to_absent(program: &Program, blocks: &[Block]) -> Vec<((usize, usize), Vec<u16>)> {
+/// Calls, by their block and position, with the registers they hand on.
+type Handed = Vec<((usize, usize), Vec<u16>)>;
+
+/// The calls in `blocks` that show no argument themselves and hand on what the function
+/// was given, each with the argument registers that still hold it: those of code the
+/// image does not have, and those through a variable that take what the function takes
+/// which it holds first.
+pub(super) fn handed_unseen(
+    program: &Program,
+    summaries: crate::lift::Summaries<'_>,
+    blocks: &[Block],
+) -> Handed {
     let image = program.image();
     let absent = |stmt: &Stmt| calls_absent(image, stmt);
-    if !blocks.iter().flat_map(|block| &block.stmts).any(absent) {
+    let first = super::indirect::taken_by_first(program, summaries, blocks);
+    if first.is_empty() && !blocks.iter().flat_map(|block| &block.stmts).any(absent) {
         return Vec::new();
     }
     let function = blocks[0].start;
@@ -451,21 +486,30 @@ fn handed_to_absent(program: &Program, blocks: &[Block]) -> Vec<((usize, usize),
     for (index, entry) in entries(image, blocks, registers).into_iter().enumerate() {
         let Some(mut sources) = entry else { continue };
         for (position, stmt) in blocks[index].stmts.iter().enumerate() {
-            if absent(stmt) {
-                let handed: Vec<u16> = registers
-                    .iter()
-                    .zip(&sources)
-                    .take_while(|(_, sources)| sources.iter().eq([&Source::Entered]))
-                    .map(|(register, _)| *register)
-                    .collect();
+            let handed: Vec<u16> = registers
+                .iter()
+                .zip(&sources)
+                .take_while(|(_, sources)| sources.iter().eq([&Source::Entered]))
+                .map(|(register, _)| *register)
+                .collect();
+            let count = if absent(stmt) {
                 // An argument the function sets itself shows which it passes.
-                let last = handed
+                handed
                     .iter()
                     .rposition(|register| known.get(register) == Some(&true))
-                    .filter(|_| handed.len() == registers.len());
-                if let Some(last) = last {
-                    found.push(((index, position), handed[..=last].to_vec()));
-                }
+                    .filter(|_| handed.len() == registers.len())
+                    .map(|last| last + 1)
+            } else {
+                first.get(&(index, position)).copied().filter(|count| {
+                    *count <= handed.len()
+                        && !sources[*count..]
+                            .iter()
+                            .flatten()
+                            .any(|source| matches!(source, Source::Write(..)))
+                })
+            };
+            if let Some(count) = count {
+                found.push(((index, position), handed[..count].to_vec()));
             }
             pass(image, registers, &mut sources, stmt, (index, position));
         }
@@ -474,10 +518,10 @@ fn handed_to_absent(program: &Program, blocks: &[Block]) -> Vec<((usize, usize),
 }
 
 /// Lists the parameters each call in `blocks` that may pass more still has in the next
-/// argument registers.
-pub(super) fn hand_on(program: &Program, blocks: &mut [Block]) {
+/// argument registers, and those of the calls `unseen`.
+pub(super) fn hand_on(program: &Program, unseen: Handed, blocks: &mut [Block]) {
     let image = program.image();
-    for ((block, position), handed) in handed_to_absent(program, blocks) {
+    for ((block, position), handed) in unseen {
         if let StmtKind::Call(Call { args, .. }) = &mut blocks[block].stmts[position].kind {
             let width = |register| vlk_arch::arch::register_bits(image.isa, register);
             let handed = handed.into_iter();
@@ -498,16 +542,22 @@ pub(super) fn hand_on(program: &Program, blocks: &mut [Block]) {
         else {
             continue;
         };
-        if call.handed.is_empty() || args.as_ref().map_or(0, Vec::len) != call.known {
-            continue;
+        // The address of a result in memory stays the last.
+        let address = args
+            .as_mut()
+            .and_then(|args| crate::lift::take_result_address(*convention, args));
+        if !call.handed.is_empty() && args.as_ref().map_or(0, Vec::len) == call.known {
+            let width = vlk_arch::arch::pointer_bytes(image.isa) * 8;
+            let integers = convention.arguments();
+            args.get_or_insert_default()
+                .extend(call.handed.iter().map(|register| {
+                    let integer = integers.contains(register);
+                    Expr::reg(*register, if integer { width } else { 64 })
+                }));
         }
-        let width = vlk_arch::arch::pointer_bytes(image.isa) * 8;
-        let integers = convention.arguments();
-        args.get_or_insert_default()
-            .extend(call.handed.iter().map(|register| {
-                let integer = integers.contains(register);
-                Expr::reg(*register, if integer { width } else { 64 })
-            }));
+        if let Some(args) = args {
+            args.extend(address);
+        }
     }
 }
 
@@ -546,6 +596,7 @@ pub(super) fn shown(program: &Program, addr: u64, summary: Summary) -> Summary {
     Summary {
         arguments: passed.arguments.clone(),
         float_return: summary.float_return.max(passed.float_return),
+        indirect_result: summary.indirect_result || passed.indirect_result,
         ..summary
     }
 }
@@ -561,7 +612,12 @@ pub(super) fn floats(
     if !undeclared(program.image(), addr) {
         return None;
     }
-    let arguments = super::summary::summary(program, addr).arguments?;
+    let Summary {
+        arguments,
+        indirect_result,
+        ..
+    } = super::summary::summary(program, addr);
+    let arguments = arguments?;
     if count_floats(&arguments) == 0 {
         return None;
     }
@@ -586,7 +642,8 @@ pub(super) fn floats(
                 let handed = may_pass_more(program, stmt).map_or(0, |call| call.handed.len());
                 *floats_named
                     && args.as_ref().is_some_and(|args| {
-                        args.len() == params.len() || args.len() == params.len() + handed
+                        let passed = args.len() - usize::from(indirect_result).min(args.len());
+                        passed == params.len() || passed == params.len() + handed
                     })
             }
             _ => true,
@@ -604,6 +661,8 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
         let Some(call) = may_pass_more(program, stmt) else {
             continue;
         };
+        let address = crate::lift::called(program.image(), stmt)
+            .is_some_and(|target| super::summary::summary(program, target).indirect_result);
         let (
             Some(at),
             StmtKind::Call(Call {
@@ -617,6 +676,7 @@ pub(super) fn mark_undecided(program: &Program, ir: &mut FunctionIr) {
             continue;
         };
         let listed = args.as_ref().map_or(0, Vec::len);
+        let listed = listed - usize::from(address).min(listed);
         let all = call.known + call.handed.len();
         *undecided |= listed <= all;
         if listed == all {
@@ -724,6 +784,7 @@ fn all(program: &Program) -> ImportArguments {
         if !imports.contains(&target) {
             continue;
         }
+        let indirect_result = returns_in_memory(sites.iter().map(|(_, site)| site));
         // Calls that show the same registers tell the same, however many there are.
         let mut different: Vec<Site> = Vec::new();
         let mut places: FxHashMap<(Vec<Register>, Vec<Register>), usize> = FxHashMap::default();
@@ -771,6 +832,7 @@ fn all(program: &Program) -> ImportArguments {
         );
         let summary = Summary {
             arguments: shown.map(Arc::new),
+            indirect_result,
             ..Summary::default()
         };
         found.shown.insert(target, summary);
@@ -784,6 +846,56 @@ fn all(program: &Program) -> ImportArguments {
         }
     }
     found
+}
+
+/// Whether the calls of the function at `addr` show that nothing passes an argument in
+/// `register`: one of them leaves it, or one an argument before it goes in, changed by
+/// another call, and none writes it for this one or may hand a parameter on in it. One
+/// whose function was itself entered with what it holds shows what the calls of that do.
+pub(super) fn left_unset(program: &Program, addr: u64, register: u16) -> bool {
+    unset_by_callers(program, addr, register, &mut FxHashSet::default())
+}
+
+fn unset_by_callers(
+    program: &Program,
+    addr: u64,
+    register: u16,
+    seen: &mut FxHashSet<u64>,
+) -> bool {
+    if !seen.insert(addr) {
+        return false;
+    }
+    let image = program.image();
+    let targets = FxHashSet::from_iter([addr]);
+    let mut unset = false;
+    for &caller in super::results::callers(program, addr).iter() {
+        let Some(blocks) = lifted(program, caller) else {
+            return false;
+        };
+        let convention = crate::lift::convention_of(program, caller);
+        let through = super::indirect::register_calls(program, &blocks);
+        for site in sites_of(image, &blocks, convention, &targets, &through) {
+            let of = |registers: &[u16], states: &[Register]| {
+                let position = registers.iter().position(|other| *other == register)?;
+                Some(states[..=position].to_vec())
+            };
+            let Some(states) = of(convention.arguments(), &site.integers)
+                .or_else(|| of(float_registers(image, convention), &site.floats))
+            else {
+                return false;
+            };
+            if matches!(
+                states.last(),
+                Some(Register::Set | Register::Kept | Register::Handed)
+            ) {
+                return false;
+            }
+            unset |= states.contains(&Register::Lost)
+                || states.last() == Some(&Register::Entered)
+                    && unset_by_callers(program, caller, register, seen);
+        }
+    }
+    unset
 }
 
 /// The code of a function without what its callees tell of its calls.
@@ -1273,6 +1385,7 @@ fn sites_of(
         .iter()
         .chain(float_registers(image, convention))
         .copied()
+        .chain(convention.indirect_result())
         .collect();
     if blocks.is_empty() || registers.is_empty() {
         return Vec::new();
@@ -1371,12 +1484,14 @@ fn sites_of(
                     }
                 })
                 .collect();
+            let result_address = convention.indirect_result().and_then(|_| shown.pop());
             let floats = shown.split_off(integers.len());
             Site {
                 target,
                 at: origin,
                 integers: shown,
                 floats,
+                result_address,
             }
         })
         .collect()

@@ -174,7 +174,7 @@ fn batch_comments_match_single_requests() {
         binary.set_string_decoding(enabled);
         let batch = binary.decompile_many(&addresses, None).unwrap();
         for (&address, result) in addresses.iter().zip(batch) {
-            let code = result.unwrap();
+            let code = result.unwrap().code();
             assert_eq!(code.contains("/* decoded at"), enabled);
             assert_eq!(code, binary.decompile(address, None).unwrap());
         }

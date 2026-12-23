@@ -23,6 +23,7 @@ pub(super) fn apply(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
     externals: &super::Externals,
+    addresses: &mut std::collections::BTreeMap<u64, u64>,
     unresolved: &mut std::collections::BTreeMap<u64, String>,
     bytes: &mut Cow<'_, [u8]>,
 ) -> Option<MipsTable> {
@@ -54,6 +55,11 @@ pub(super) fn apply(
         };
         let Some((file_offset, _)) = section.file_range() else {
             continue;
+        };
+        let mut put = |field: u64, address: u64| {
+            if section.kind() == object::SectionKind::Text {
+                addresses.insert(field, address);
+            }
         };
         for (offset, relocation) in section.relocations() {
             let RelocationFlags::Elf { r_type } = relocation.flags() else {
@@ -109,15 +115,18 @@ pub(super) fn apply(
                 }
                 [R_MIPS_GOT_OFST | R_MIPS_LO16, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value);
+                    put(pc, value);
                 }
                 [R_MIPS_HI16, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_add(0x8000) >> 16);
+                    put(pc, value);
                 }
                 [R_MIPS_HIGHER, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_add(0x8000_8000) >> 32);
                 }
                 [R_MIPS_HIGHEST, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_add(0x8000_8000_8000) >> 48);
+                    put(pc, value);
                 }
                 [R_MIPS_GPREL16, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_sub(global_pointer));

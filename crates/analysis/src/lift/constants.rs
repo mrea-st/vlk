@@ -1,23 +1,28 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::analysis::constant_data::table_entry;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, forward, leaving};
-use vlk_ir::ir::semantics::evaluate_reading;
+use vlk_ir::ir::semantics::{Constant, constant};
 use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
-pub(super) type Known = FxHashMap<u16, u64>;
+pub(super) type Known = FxHashMap<u16, Constant>;
 
 type Slot = (u16, u64);
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Facts {
     pub registers: Known,
-    slots: FxHashMap<Slot, u64>,
+    slots: FxHashMap<Slot, Constant>,
     /// For each frame register, the lowest offset from it whose address
     /// the code has taken: what lies from there on may be written through
     /// the address.
     taken: FxHashMap<u16, u64>,
+    /// The registers of `Rules::saved` written since entry, and the slots that hold what
+    /// one held on entry.
+    written: FxHashSet<u16>,
+    saves: FxHashMap<Slot, u16>,
 }
 
 impl Facts {
@@ -28,15 +33,32 @@ impl Facts {
         }
     }
 
+    /// What is known in code that is not reached from the entry.
+    fn inside(rules: &Rules) -> Self {
+        Self {
+            written: rules.saved.iter().copied().collect(),
+            ..Self::default()
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.registers.is_empty() && self.slots.is_empty()
     }
 
     fn meet(&mut self, other: &Self) {
+        let agree = |(value, origin): &mut Constant, other: Option<&Constant>| {
+            other.is_some_and(|(other, from)| {
+                *origin = origin.either(*from);
+                value == other
+            })
+        };
         self.registers
-            .retain(|register, value| other.registers.get(register) == Some(value));
+            .retain(|register, held| agree(held, other.registers.get(register)));
         self.slots
-            .retain(|slot, value| other.slots.get(slot) == Some(value));
+            .retain(|slot, held| agree(held, other.slots.get(slot)));
+        self.written.extend(&other.written);
+        self.saves
+            .retain(|slot, register| other.saves.get(slot) == Some(register));
         for (register, offset) in &other.taken {
             let lowest = self.taken.entry(*register).or_insert(*offset);
             if (*offset as i64) < (*lowest as i64) {
@@ -105,9 +127,9 @@ pub(super) struct Rules {
     /// from the frame keeps.
     pub fixed: &'static [u16],
     pub frame: &'static [u16],
-    /// Registers a function saves in its frame and reads back: one read
-    /// back from the frame is taken to hold what it held before, as a
-    /// `fixed` one is.
+    /// The `fixed` registers a function may use for anything else and then
+    /// saves: only a reload of what one held on entry keeps the value, as
+    /// nothing after it reads the register.
     pub saved: &'static [u16],
     /// Whether what is known is written into the statements: a known value
     /// assigned as the constant, a load of a word the image fixes as the
@@ -127,8 +149,8 @@ pub(super) fn frame_load(frame: &[u16], expr: &Expr) -> bool {
 
 /// The constant `expr` computes, where its registers are known. Under
 /// rules that fold, a word the image fixes is known too.
-pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) -> Option<u64> {
-    evaluate_reading(
+pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) -> Option<Constant> {
+    constant(
         expr,
         &|register| known.registers.get(&register).copied(),
         &|load| {
@@ -141,10 +163,19 @@ pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) ->
             match slot(rules.frame, addr, image) {
                 Some(slot) => known.slots.get(&slot).copied(),
                 None => value(known, addr, image, rules)
-                    .and_then(|address| image.fixed_table_entry(address)),
+                    .and_then(|(address, _)| table_entry(image, address))
+                    .and_then(|entry| constant(&entry, &|_| None, &|_| None)),
             }
         },
     )
+}
+
+/// Whether `read` loads what `register` held on entry.
+fn restores(known: &Facts, register: u16, read: &Expr, image: &Image, rules: &Rules) -> bool {
+    matches!(low_word(read), Expr::Load { addr, width, .. }
+        if *width == vlk_arch::arch::pointer_bytes(image.isa)
+            && slot(rules.frame, addr, image)
+                .is_some_and(|slot| known.saves.get(&slot) == Some(&register)))
 }
 
 /// A call keeps known what its convention or callee's summary says it does not change.
@@ -157,9 +188,11 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
                 dest, value: read, ..
             },
             ..
-        } if (rules.saved.contains(&dest.index) || rules.fixed.contains(&dest.index))
+        } if rules.fixed.contains(&dest.index)
             && frame_load(rules.frame, read)
-            && value(known, read, image, rules).is_none() => {}
+            && value(known, read, image, rules).is_none()
+            && (!rules.saved.contains(&dest.index)
+                || restores(known, dest.index, read, image, rules)) => {}
         Stmt {
             kind:
                 StmtKind::Assign {
@@ -178,6 +211,9 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
                     *lowest = offset;
                 }
             }
+            if rules.saved.contains(&dest.index) {
+                known.written.insert(dest.index);
+            }
             match value(known, assigned, image, rules).filter(|_| dest.width == 64) {
                 Some(value) => known.registers.insert(dest.index, value),
                 None => known.registers.remove(&dest.index),
@@ -188,6 +224,20 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
                     .slots
                     .retain(|(register, _), _| *register != dest.index);
                 known.taken.remove(&dest.index);
+                let moved = slot(rules.frame, low_word(assigned), image);
+                known.saves = std::mem::take(&mut known.saves)
+                    .into_iter()
+                    .flat_map(|((base, offset), register)| {
+                        let kept = (base != dest.index).then_some((base, offset));
+                        let new = moved
+                            .filter(|moved| moved.0 == base)
+                            .map(|(_, by)| (dest.index, offset.wrapping_sub(by)));
+                        [kept, new]
+                            .into_iter()
+                            .flatten()
+                            .map(move |slot| (slot, register))
+                    })
+                    .collect();
             }
         }
         Stmt {
@@ -202,13 +252,23 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
         } if rules.folds => match slot(rules.frame, addr, image) {
             Some(slot) => {
                 let bytes = vlk_arch::arch::pointer_bytes(image.isa);
+                known
+                    .saves
+                    .retain(|saved, _| !overlaps(slot, *width, *saved, bytes));
+                if let Expr::Reg { index, .. } = low_word(stored)
+                    && *width == bytes
+                    && rules.saved.contains(index)
+                    && !known.written.contains(index)
+                {
+                    known.saves.insert(slot, *index);
+                }
                 let stored = value(known, stored, image, rules).filter(|_| *width == bytes);
                 known
                     .slots
                     .retain(|known, _| !overlaps(slot, *width, *known, bytes));
-                if let Some(value) = stored {
+                if let Some((value, origin)) = stored {
                     let value = value & vlk_ir::ir::semantics::mask(u32::from(bytes) * 8);
-                    known.slots.insert(slot, value);
+                    known.slots.insert(slot, (value, origin));
                 }
             }
             None if value(known, addr, image, rules).is_none() => known.forget_taken(),
@@ -301,8 +361,8 @@ pub(super) fn entries(
     extra_targets: &FxHashSet<u64>,
     rules: &Rules,
 ) -> FxHashMap<u64, Facts> {
-    let (begins, ends) = solve(image, blocks, extra_targets, rules, &Facts::default());
-    let mut kept = Facts::default();
+    let mut kept = Facts::inside(rules);
+    let (begins, ends) = solve(image, blocks, extra_targets, rules, &kept);
     for register in rules.fixed {
         let mut values = ends
             .iter()
@@ -319,7 +379,7 @@ pub(super) fn entries(
             });
         if !left_unknown
             && let Some(first) = values.next()
-            && values.all(|value| value == first)
+            && values.all(|value| value.0 == first.0)
         {
             kept.registers.insert(*register, *first);
         }

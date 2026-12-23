@@ -45,8 +45,8 @@ pub(crate) fn condition(cond: Cond, width: u8, lhs: &Expr, rhs: &Expr, ctx: &Ctx
             .into_iter()
             .find(|bits| *bits <= *width && *mask == 1 << (bits - 1))
         && ctx
+            .known(*index)
             .declared
-            .get(index)
             .is_some_and(|declared| declared.signed && declared.bits == u32::from(bits))
     {
         let signed = if cond == Cond::Eq { Cond::Ge } else { Cond::Lt };
@@ -193,7 +193,7 @@ fn compared(cond: Cond, bits: u32, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Pr
         {
             super::signed_constant(*value, bits)
         }
-        _ if bits == 64
+        _ if bits == u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8
             && vlk_analysis::passes::frame_slots::frame_slot(
                 side,
                 0,
@@ -397,9 +397,7 @@ pub(super) fn logic(expr: &Expr, negate: bool, ctx: &Ctx<'_>) -> Option<(String,
         }
     };
     let join = |first: (String, Joined), rest: &Expr, join: Joined| -> Option<(String, Joined)> {
-        let Some(rest) = logic(rest, negate, ctx) else {
-            return None;
-        };
+        let rest = logic(rest, negate, ctx)?;
         let operator = if join == Joined::And { "&&" } else { "||" };
         Some((
             format!("{} {operator} {}", within(first, join), within(rest, join)),

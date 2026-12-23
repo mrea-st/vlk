@@ -17,7 +17,30 @@ pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
     if shown.returns_value || callers(program, addr).is_empty() {
         return false;
     }
-    !reads(program, addr, &mut FxHashSet::default()).0
+    let result = Followed {
+        register: RETURN,
+        instead: super::float_result::float_return_slot(program.image()),
+    };
+    !reads(program, addr, result, &mut FxHashSet::default()).0
+}
+
+/// Whether the known callers of `addr` all leave alone what it returns with in the float
+/// register `slot`.
+pub(super) fn float_ignored_by_callers(program: &Program, addr: u64, slot: u16) -> bool {
+    let result = Followed {
+        register: slot,
+        instead: Some(RETURN),
+    };
+    !callers(program, addr).is_empty() && !reads(program, addr, result, &mut FxHashSet::default()).0
+}
+
+/// A register a function returns a value in.
+#[derive(Clone, Copy)]
+struct Followed {
+    register: u16,
+    /// Where a function writes this one last and does not read it again, that is what it
+    /// returns.
+    instead: Option<u16>,
 }
 
 /// Go only: its functions return several values in registers. The furthest result
@@ -285,10 +308,12 @@ fn follow(
     }
 }
 
-/// What the callers of `addr` do with its further results, each caller with its use.
+/// What the callers of `addr`, itself among them, do with its further results, each
+/// caller with its use.
 fn uses_by_callers(program: &Program, addr: u64) -> Vec<(u64, ResultUse)> {
     callers(program, addr)
         .iter()
+        .chain([&addr])
         .filter_map(|&caller| Some((caller, shown(program, caller)?.further.get(&addr)?.clone())))
         .collect()
 }
@@ -396,7 +421,7 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
             furthest = furthest.max(furthest_of(handed & taken));
         }
         // A return passes on those the caller returns.
-        if passed_on && furthest_of(uses.returned) > furthest {
+        if *caller != addr && passed_on && furthest_of(uses.returned) > furthest {
             returned = true;
             if let Some(passes) = passes.checked_sub(1) {
                 let passed = further(program, *caller, passes);
@@ -405,11 +430,15 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
         }
     }
     // Looked up last: few functions get this far.
-    if furthest > 0
-        && !go
-        && (ruled_out(&super::summary::summary(program, addr)) || declared(image, addr))
-    {
-        return (0, returned);
+    if furthest > 0 && !go {
+        let summary = super::summary::summary(program, addr);
+        let taken = &convention.arguments()[..integers_taken(convention, &summary)];
+        if ruled_out(&summary)
+            || declared(image, addr)
+            || returned::in_memory(image.isa, convention, &own, results[0], taken)
+        {
+            return (0, returned);
+        }
     }
     (furthest, returned)
 }
@@ -446,7 +475,18 @@ fn value_reads(expr: &Expr, into: &mut FxHashSet<u16>) {
     }
 }
 
+/// Whether `value`, written to `register`, keeps some of its bits and reads it for
+/// nothing else.
 fn partial_write_of(value: &Expr, register: u16) -> bool {
+    kept_part_of(value, register).is_some_and(|written| {
+        let mut reads = FxHashSet::default();
+        vlk_ir::ir::visit::collect_reads(written, &mut reads);
+        !reads.contains(&register)
+    })
+}
+
+/// The part `value` replaces of `register`, where it keeps the other bits.
+fn kept_part_of(value: &Expr, register: u16) -> Option<&Expr> {
     let Expr::Bin {
         op: vlk_ir::ir::BinOp::Or,
         lhs,
@@ -454,17 +494,15 @@ fn partial_write_of(value: &Expr, register: u16) -> bool {
         ..
     } = value
     else {
-        return false;
+        return None;
     };
-    let kept = matches!(lhs.as_ref(), Expr::Bin {
+    matches!(lhs.as_ref(), Expr::Bin {
         op: vlk_ir::ir::BinOp::And,
         lhs: inner,
         rhs: mask, ..
     } if matches!(inner.as_ref(), Expr::Reg { index, .. } if *index == register)
-        && matches!(mask.as_ref(), Expr::Const(..)));
-    let mut rest = FxHashSet::default();
-    vlk_ir::ir::visit::collect_reads(rhs, &mut rest);
-    kept && !rest.contains(&register)
+        && matches!(mask.as_ref(), Expr::Const(..)))
+    .then_some(rhs)
 }
 
 /// Whether some path returns with the return register holding no value of
@@ -516,20 +554,25 @@ pub(super) fn body(program: &Program, addr: u64) -> Option<std::sync::Arc<Vec<Bl
     super::summary::body(program, addr, &|_| vlk_program::program::Summary::default())
 }
 
-/// Whether some caller of `addr` reads its result, and whether the answer
-/// leaned on a function still being decided, which `active` holds; such an
-/// answer is not kept.
-fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bool) {
+/// Whether some caller of `addr` reads what it leaves in the result register `result`,
+/// and whether the answer leaned on a function still being decided, which `active` holds;
+/// such an answer is not kept.
+fn reads(
+    program: &Program,
+    addr: u64,
+    result: Followed,
+    active: &mut FxHashSet<(u64, u16)>,
+) -> (bool, bool) {
     // A cycle of calls passing the result on reads it only if something
     // outside the cycle does.
     program
         .facts()
         .result_reads
-        .decide(addr, active, false, |active| {
+        .decide((addr, result.register), active, false, |active| {
             let mut provisional = false;
             let mut read = false;
             let mut known = FxHashMap::default();
-            for &caller in callers(program, addr).iter() {
+            for &caller in callers(program, addr).iter().chain([&addr]) {
                 let Some(blocks) = body(program, caller) else {
                     read = true;
                     break;
@@ -544,8 +587,9 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
                         }) = &stmt.kind
                             && *target == addr
                         {
-                            match fate(&blocks, &successors, index, position + 1, &mut |target| {
-                                handed(program, target, &mut known)
+                            let from = (index, position + 1);
+                            match fate(&blocks, &successors, from, result, &mut |target| {
+                                handed(program, target, result, &mut known)
                             }) {
                                 Fate::Read => read = true,
                                 Fate::Returned => returned = true,
@@ -560,21 +604,24 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
                 // A result passed on to the caller's return is read when the caller
                 // returns a value: an explicit assignment, one its own callers read,
                 // or, without callers, any value its body leaves in the register.
-                // A caller declared to return a float or nothing returns no value in
-                // the register.
+                // A caller declared to return nothing, or a value of the other kind,
+                // returns no value in the register.
                 let declared_other =
                     vlk_loader::loader::dwarf::function_types(program.image(), caller)
                         .and_then(|types| types.ret.clone())
                         .is_some_and(|ret| {
-                            ret == vlk_types::types::CType::Void || ret.precision().is_some()
+                            ret == vlk_types::types::CType::Void
+                                || ret.precision().is_some() == (result.register == RETURN)
                         });
-                if returned && !declared_other {
-                    let returns_value = if returns_value(program.image().isa, &blocks) {
+                if returned && caller != addr && !declared_other {
+                    let own =
+                        result.register == RETURN && returns_value(program.image().isa, &blocks);
+                    let returns_value = if own {
                         true
                     } else if callers(program, caller).is_empty() {
-                        writes_result(&blocks)
+                        result.register != RETURN || writes_result(&blocks)
                     } else {
-                        let (value, leaned) = reads(program, caller, active);
+                        let (value, leaned) = reads(program, caller, result, active);
                         provisional |= leaned;
                         value
                     };
@@ -589,8 +636,9 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
 }
 
 /// Whether some known caller of `addr` observes more than the low word of its result,
-/// itself or through a caller it returns the result to.
-pub(super) fn upper_half_read(program: &Program, addr: u64) -> bool {
+/// itself or through a caller it returns the result to. Where such a caller has no known
+/// callers itself, `unknown` says whether whoever calls it does.
+pub(super) fn upper_half_read(program: &Program, addr: u64, unknown: bool) -> bool {
     const WORD: u64 = 0xffff_ffff;
     let mut seen = FxHashSet::from_iter([addr]);
     let mut pending = vec![addr];
@@ -605,6 +653,9 @@ pub(super) fn upper_half_read(program: &Program, addr: u64) -> bool {
                 return true;
             }
             if observed(u64::MAX).is_none_or(|bits| bits > WORD) && seen.insert(caller) {
+                if unknown && callers(program, caller).is_empty() {
+                    return true;
+                }
                 pending.push(caller);
             }
         }
@@ -688,9 +739,14 @@ fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
     false
 }
 
-/// What the function at `target` does with the value the return register has when it
+/// What the function at `target` does with the value the register of `result` has when it
 /// is called. `known` holds the answers so far, None for a function under way.
-fn handed(program: &Program, target: u64, known: &mut FxHashMap<u64, Option<Fate>>) -> Fate {
+fn handed(
+    program: &Program,
+    target: u64,
+    result: Followed,
+    known: &mut FxHashMap<u64, Option<Fate>>,
+) -> Fate {
     const UNDER_WAY: usize = 64;
     if let Some(fate) = known.get(&target) {
         return fate.unwrap_or(Fate::Read);
@@ -698,71 +754,86 @@ fn handed(program: &Program, target: u64, known: &mut FxHashMap<u64, Option<Fate
     if known.values().filter(|fate| fate.is_none()).count() == UNDER_WAY {
         return Fate::Read;
     }
+    let named = super::summary::by_name(program.image(), target).arguments;
+    if named.is_some_and(|named| {
+        named.further.is_none() && named.registers().all(|taken| taken != result.register)
+    }) {
+        return Fate::Unused;
+    }
     known.insert(target, None);
     let fate = body(program, target).map_or(Fate::Read, |blocks| {
         let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
-        fate(&blocks, &successors, 0, 0, &mut |target| {
-            handed(program, target, known)
+        fate(&blocks, &successors, (0, 0), result, &mut |target| {
+            handed(program, target, result, known)
         })
     });
     known.insert(target, Some(fate));
     fate
 }
 
-/// The most that is done with the return register's value on the paths from
-/// statement `position` of block `index`. `handed` tells what a function
+/// The most that is done with the value in the register of `result` on the paths from
+/// `from`, a block and a position in it. `handed` tells what a function
 /// called with that value in its first argument register does with it.
 fn fate(
     blocks: &[Block],
     successors: &[Vec<usize>],
-    index: usize,
-    position: usize,
+    from: (usize, usize),
+    result: Followed,
     handed: &mut dyn FnMut(u64) -> Fate,
 ) -> Fate {
     let mut worst = Fate::Unused;
     let mut seen = FxHashSet::default();
-    let mut pending = vec![(index, position)];
-    while let Some((index, position)) = pending.pop() {
-        if let Some(fate) = blocks[index].stmts[position..]
-            .iter()
-            .find_map(|stmt| event(stmt, handed))
-        {
-            worst = worst.max(fate);
+    let mut pending = vec![(from.0, from.1, false)];
+    while let Some((index, position, mut instead)) = pending.pop() {
+        if let Some(fate) = blocks[index].stmts[position..].iter().find_map(|stmt| {
+            instead &= matches!(&stmt.kind, StmtKind::Ret { .. })
+                || !result
+                    .instead
+                    .is_some_and(|other| vlk_ir::ir::visit::statement_reads_register(stmt, other));
+            // A pop into it may only free the stack.
+            instead |= matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
+                if Some(dest.index) == result.instead
+                    && !matches!(value, Expr::Load { addr, .. }
+                        if matches!(addr.as_ref(), Expr::Reg { .. })));
+            event(stmt, result.register, handed)
+        }) {
+            let other = instead && fate == Fate::Returned;
+            worst = worst.max(if other { Fate::Unused } else { fate });
         } else if successors[index].is_empty() {
             // A block that ends without a successor runs into unknown code.
             return Fate::Read;
         } else {
-            let unseen = successors[index].iter().filter(|next| seen.insert(**next));
-            pending.extend(unseen.map(|next| (*next, 0)));
+            let unseen = successors[index]
+                .iter()
+                .filter(|next| seen.insert((**next, instead)));
+            pending.extend(unseen.map(|next| (*next, 0, instead)));
         }
     }
     worst
 }
 
-fn first_argument(stmt: &Stmt) -> u16 {
-    match &stmt.kind {
-        StmtKind::Call(Call { convention, .. }) => {
-            convention.arguments().first().copied().unwrap_or(u16::MAX)
-        }
-        _ => u16::MAX,
-    }
+fn may_be_first_argument(stmt: &Stmt, register: u16) -> bool {
+    matches!(&stmt.kind, StmtKind::Call(Call { convention, .. })
+        if [convention.arguments(), convention.float_arguments()]
+            .iter()
+            .any(|registers| registers.first() == Some(&register)))
 }
 
-fn event(stmt: &Stmt, handed: &mut dyn FnMut(u64) -> Fate) -> Option<Fate> {
+fn event(stmt: &Stmt, register: u16, handed: &mut dyn FnMut(u64) -> Fate) -> Option<Fate> {
     let reads = |expr: &Expr| {
         let mut read = rustc_hash::FxHashSet::default();
         vlk_ir::ir::visit::collect_reads(expr, &mut read);
-        read.contains(&RETURN)
+        read.contains(&register)
     };
     match stmt {
         Stmt {
             kind: StmtKind::Assign { dest, value, .. },
             ..
-        } if dest.index == RETURN => {
+        } if dest.index == register => {
             // A write of the low bits keeps the rest without reading it.
             if let Expr::Bin { lhs, rhs, .. } = value
                 && let Expr::Bin { lhs: kept, .. } = lhs.as_ref()
-                && matches!(kept.as_ref(), Expr::Reg { index, .. } if *index == RETURN)
+                && matches!(kept.as_ref(), Expr::Reg { index, .. } if *index == register)
             {
                 return reads(rhs).then_some(Fate::Read);
             }
@@ -789,13 +860,13 @@ fn event(stmt: &Stmt, handed: &mut dyn FnMut(u64) -> Fate) -> Option<Fate> {
             ..
         } => Some(Fate::Read),
         // A call whose arguments are unknown may take the result as one,
-        // where the return register is also the first argument.
+        // where the register is also the first argument.
         Stmt {
             kind: StmtKind::Call(Call {
                 args: None, target, ..
             }),
             ..
-        } if RETURN == first_argument(stmt) => match target.map_or(Fate::Read, handed) {
+        } if may_be_first_argument(stmt, register) => match target.map_or(Fate::Read, handed) {
             // It leaves the value where it was.
             Fate::Returned => None,
             fate => Some(fate),
@@ -805,9 +876,9 @@ fn event(stmt: &Stmt, handed: &mut dyn FnMut(u64) -> Fate) -> Option<Fate> {
             ..
         } => {
             let (written, read) = vlk_ir::ir::visit::statement_registers(stmt);
-            if read.contains(&RETURN) {
+            if read.contains(&register) {
                 Some(Fate::Read)
-            } else if written.contains(&RETURN) {
+            } else if written.contains(&register) {
                 Some(Fate::Unused)
             } else {
                 None

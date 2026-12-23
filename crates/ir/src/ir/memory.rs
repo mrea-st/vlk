@@ -170,7 +170,8 @@ pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
                 | MachineInstruction::Fence(_)
                 | MachineInstruction::X86Fence { .. }
                 | MachineInstruction::ArmExclusive { .. }
-                | MachineInstruction::ArmCacheZero,
+                | MachineInstruction::ArmCacheZero
+                | MachineInstruction::WasmMemory { grow: true },
             ..
         }
     )

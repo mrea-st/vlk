@@ -10,12 +10,14 @@ mod types;
 use inputs::type_stream;
 
 use crate::loader::Image;
+use crate::loader::aggregates::is_aggregate;
 use crate::loader::dwarf::{FunctionTypes, UnitTypes};
 use object::{Object, ObjectSection, SectionIndex};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use vlk_types::types::CType;
 
 pub(super) const SOURCE: u64 = u64::MAX;
 
@@ -24,9 +26,20 @@ pub struct CodeViewData {
     types: types::Types,
     ids: types::Types,
     pub procedures: Vec<Procedure>,
+    /// The data and the public symbols, those of a type before those without.
+    symbols: Vec<Symbol>,
     /// The procedure at each address, none where several begin there.
     by_address: std::sync::OnceLock<FxHashMap<u64, Option<usize>>>,
     unit: std::sync::OnceLock<Arc<UnitTypes>>,
+}
+
+#[derive(Debug)]
+pub(super) struct Symbol {
+    pub address: u64,
+    pub name: String,
+    pub function: bool,
+    /// Of data, where the symbol gives it.
+    ty: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -52,6 +65,30 @@ impl CodeViewData {
             .collect()
     }
 
+    /// The named data, and the functions that only a public symbol names.
+    pub(super) fn symbols(&self) -> impl Iterator<Item = &Symbol> {
+        let procedures: FxHashSet<u64> = self.procedures.iter().map(|known| known.addr).collect();
+        self.symbols
+            .iter()
+            .filter(move |symbol| !procedures.contains(&symbol.address))
+    }
+
+    /// The type and size of data.
+    fn globals(&self) -> Vec<(u64, CType, u64)> {
+        let mut seen = FxHashSet::default();
+        self.symbols
+            .iter()
+            .filter(|symbol| seen.insert(symbol.address))
+            .filter_map(|symbol| {
+                let ty = symbol.ty.filter(|ty| self.types.faithful(*ty, false))?;
+                let size = self.types.layout(ty, 16)?.size;
+                symbol.address.checked_add(size)?;
+                Some((symbol.address, self.types.spelling(ty, 16)?, size))
+            })
+            .filter(|(_, _, size)| *size != 0)
+            .collect()
+    }
+
     pub fn function_types(&self, image: &Image, addr: u64) -> Option<FunctionTypes> {
         let by_address = self.by_address.get_or_init(|| {
             let mut found = FxHashMap::default();
@@ -73,15 +110,15 @@ impl CodeViewData {
             .chain(signature.ret.iter_mut())
         {
             let mut target = ty;
-            while let vlk_types::types::CType::Pointer(inner) = target {
-                if let vlk_types::types::CType::Named(name) = inner.as_ref()
-                    && name.starts_with("struct ")
+            while let CType::Pointer(inner) = target {
+                if let CType::Named(name) = inner.as_ref()
+                    && is_aggregate(name)
                     && !unit
                         .definitions
                         .iter()
                         .any(|definition| definition.name == *name)
                 {
-                    **inner = vlk_types::types::CType::Void;
+                    **inner = CType::Void;
                     break;
                 }
                 target = inner;
@@ -93,11 +130,16 @@ impl CodeViewData {
 
     pub(super) fn unit_types(&self) -> Arc<UnitTypes> {
         let read = || {
-            let (definitions, members) = self.types.definitions();
+            let definitions = self.types.definitions().values();
+            let members = self.types.members();
             Arc::new(UnitTypes {
-                definitions,
-                members,
-                ..UnitTypes::default()
+                definitions: definitions
+                    .map(|(definition, _)| definition.clone())
+                    .collect(),
+                members: members.first,
+                embedded_members: members.embedded,
+                union_members: members.others,
+                globals: self.globals(),
             })
         };
         self.unit.get_or_init(read).clone()

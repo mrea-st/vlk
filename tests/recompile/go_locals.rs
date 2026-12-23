@@ -3,6 +3,7 @@ use vlk::ir::{CallOutput, RegRef, VARIABLE_BASE};
 
 #[test]
 fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
+    let program = common::Program::default();
     let (source, saved) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let mut combined = String::new();
     for overwrite in [false, true] {
@@ -57,14 +58,14 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
                 .collect(),
             ..Default::default()
         };
-        let code = vlk::render::render(&ir, &[], &symbols, &[]);
+        let code = program.render(&ir, &[], &symbols, &[]);
         if !overwrite {
             assert!(!code.contains("snapshot"), "{code}");
         }
         combined.push_str(&code);
     }
     syntax::run_printed(
-        &vlk::render::combine(&combined),
+        &program.joined(&combined),
         "",
         "for (uint64_t i = 0; i < 100; ++i) { uint64_t x = i * UINT64_C(0xfedcba987654321); for (uint64_t flag = 0; flag < 2; ++flag) { uint64_t value = x ^ 123; if (fold_copy(x, flag) != value + value || keep_snapshot(x, flag) != value + value + 1) return 1; } } return 0;",
     );

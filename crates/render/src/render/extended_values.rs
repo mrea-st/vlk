@@ -159,7 +159,7 @@ fn extended(significand: &Expr, top: &Expr) -> bool {
     match (significand, top) {
         (
             Expr::Apply {
-                op: Operation::ExtendSignificand(from),
+                op: Operation::ExtendSignificand { from, .. },
                 args,
             },
             Expr::Apply {

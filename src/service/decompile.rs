@@ -13,8 +13,12 @@ use crate::types::DeclaredSignature;
 
 impl Binary {
     pub fn decompile(&mut self, addr: u64, deadline: Option<Instant>) -> Result<String> {
-        let (unit, _) = self.decompile_with_hashes(addr, deadline)?;
-        Ok(unit.code())
+        Ok(self.decompile_unit(addr, deadline)?.code())
+    }
+
+    /// The printed function, to be joined with others into a program.
+    pub fn decompile_unit(&mut self, addr: u64, deadline: Option<Instant>) -> Result<render::Unit> {
+        Ok(self.decompile_with_hashes(addr, deadline)?.0)
     }
 
     /// Renders pseudo-C and the external segment-base reads its caller must bind.
@@ -23,8 +27,7 @@ impl Binary {
         addr: u64,
         deadline: Option<Instant>,
     ) -> Result<render::Rendered> {
-        let (unit, _) = self.decompile_with_hashes(addr, deadline)?;
-        Ok(unit.rendered())
+        Ok(self.decompile_unit(addr, deadline)?.rendered())
     }
 
     /// The printed function with the API hashes found for its comments.

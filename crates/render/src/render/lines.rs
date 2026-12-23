@@ -1,6 +1,9 @@
 use super::stmt::Assignment;
 use std::borrow::Cow;
 
+/// How many characters a line takes that the printer could also break.
+pub(super) const WIDTH: usize = 100;
+
 /// What one line of a function's body says.
 #[derive(Clone, Debug)]
 pub(super) enum Code {
@@ -152,7 +155,6 @@ impl Body {
 /// `code`, which ends in a body and its closing brace, with the address each line of the
 /// body is read from, in `origins`, as a comment, aligned where they fit.
 pub(super) fn with_addresses(code: &str, origins: &[Option<u64>]) -> String {
-    const LIMIT: usize = 100;
     let lines: Vec<&str> = code.lines().collect();
     let start = lines.len() - 1 - origins.len();
     let comments: Vec<Option<String>> = (0..lines.len())
@@ -165,7 +167,7 @@ pub(super) fn with_addresses(code: &str, origins: &[Option<u64>]) -> String {
         .iter()
         .zip(&comments)
         .filter_map(|(line, comment)| Some((line.len(), comment.as_ref()?.len())))
-        .filter(|(line, comment)| line + comment <= LIMIT)
+        .filter(|(line, comment)| line + comment <= WIDTH)
         .map(|(line, _)| line)
         .max()
         .unwrap_or(0);
@@ -173,7 +175,7 @@ pub(super) fn with_addresses(code: &str, origins: &[Option<u64>]) -> String {
     for (line, comment) in lines.iter().zip(&comments) {
         out.push_str(line);
         if let Some(comment) = comment {
-            if column + comment.len() <= LIMIT {
+            if column + comment.len() <= WIDTH {
                 out.extend(std::iter::repeat_n(' ', column.saturating_sub(line.len())));
             }
             out.push_str(comment);

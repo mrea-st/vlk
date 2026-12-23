@@ -73,6 +73,7 @@ fn driver() -> String {
 /// computing what the original source does.
 #[test]
 fn soft_float_code_prints_the_float_operations_it_calls_for() {
+    let program = common::Program::default();
     let source = std::fs::read_to_string(common::root().join("tests/cases/soft_float.c"))
         .expect("read case");
     let prelude = "#include <math.h>\n#include <stdio.h>\n";
@@ -106,7 +107,9 @@ fn soft_float_code_prints_the_float_operations_it_calls_for() {
             let mut code = String::new();
             for function in FUNCTIONS {
                 let address = binary.find(function).expect("function exists").addr;
-                let printed = binary.decompile(address, None).expect("decompile");
+                let printed = program
+                    .decompile(&mut binary, address, None)
+                    .expect("decompile");
                 assert!(!printed.contains("unsupported"), "{tag}: {printed}");
                 assert!(
                     !["__aeabi_", "df3(", "sf3(", "df2(", "sf2(", "idf(", "isf("]
@@ -116,7 +119,7 @@ fn soft_float_code_prints_the_float_operations_it_calls_for() {
                 );
                 code.push_str(&printed);
             }
-            assert_eq!(run(&vlk::render::combine(&code)), expected, "{tag}: {code}");
+            assert_eq!(run(&program.joined(&code)), expected, "{tag}: {code}");
         }
     }
 }

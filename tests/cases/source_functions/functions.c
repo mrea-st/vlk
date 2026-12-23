@@ -315,9 +315,11 @@ unsigned char saturate_u8(int v) {
     return v < 0 ? 0 : v > 255 ? 255 : (unsigned char)v;
 }
 
+#ifdef __SIZEOF_INT128__
 long mul_hi_signed(long a, long b) {
     return (long)(((__int128)a * b) >> 64);
 }
+#endif
 
 unsigned bswap32_manual(unsigned x) {
     return (x >> 24) | ((x >> 8) & 0xff00u) | ((x << 8) & 0xff0000u) | (x << 24);

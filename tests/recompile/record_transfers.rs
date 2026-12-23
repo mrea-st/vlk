@@ -444,12 +444,12 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                 );
                 assert!(!rejected.contains("__builtin_memmove"), "{rejected}");
                 assert!(!rejected.contains("_u64"), "{rejected}");
-                candidate.code = vlk::render::render(
+                candidate.print(vlk::render::render_with_dependencies(
                     &candidate.ir,
                     &[],
                     &Default::default(),
                     &[(REGION, 16), (REGION + 64, 16)],
-                );
+                ));
                 assert!(
                     candidate.code.contains("__builtin_memmove"),
                     "{}",
@@ -672,7 +672,12 @@ fn printed_global_fills_reuse_the_stored_words_address() {
         ..Default::default()
     };
     let mut candidate = printed_candidate(ir.clone(), vec![vec![]]);
-    candidate.code = vlk::render::render(&ir, &[], &symbols, &[(REGION, 16)]);
+    candidate.print(vlk::render::render_with_dependencies(
+        &ir,
+        &[],
+        &symbols,
+        &[(REGION, 16)],
+    ));
     assert!(
         candidate
             .code

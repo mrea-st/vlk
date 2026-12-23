@@ -58,22 +58,5 @@ pub(super) fn optimized_candidate(original: FunctionIr, inputs: Vec<Vec<u64>>) -
 
 pub(super) fn printed_candidate(ir: FunctionIr, inputs: Vec<Vec<u64>>) -> Candidate {
     let rendered = vlk::render::render_with_dependencies(&ir, &[], &Default::default(), &[]);
-    let states = if rendered.segment_bases.is_empty() {
-        Vec::new()
-    } else {
-        segment_states()
-    };
-    Candidate {
-        marshalling: None,
-        label: ir.name.clone().expect("a named synthetic function"),
-        code: rendered.code,
-        segment_bases: rendered.segment_bases,
-        states,
-        params: ir.params.iter().map(|param| param.ty.to_string()).collect(),
-        inputs,
-        void: ir.ret_type == CType::Void,
-        member: 0,
-        callees: BTreeMap::new(),
-        ir,
-    }
+    Candidate::new(ir, rendered, inputs)
 }

@@ -181,11 +181,9 @@ fn compare(target: &Target, object: &Path) -> Vec<String> {
     let mut left_out = Vec::new();
     let mut texts = Vec::new();
     for ((_, name), printed) in functions.iter().zip(printed) {
-        let printed = printed
-            .unwrap_or_else(|error| panic!("{name}: {error}"))
-            .code();
+        let printed = printed.unwrap_or_else(|error| panic!("{name}: {error}"));
         // The frame of such a function is not separated from its caller's.
-        if printed.contains("vlk_entry_stack_pointer") {
+        if printed.code().contains("vlk_entry_stack_pointer") {
             left_out.push(source_name(name));
         } else {
             texts.push((source_name(name), printed));
@@ -270,11 +268,10 @@ fn run(
     target: &Target,
     object: &Path,
     names: &[&str],
-    texts: &[(&str, String)],
+    texts: &[(&str, vlk::render::Unit)],
     left_out: &[&str],
 ) -> Result<(Vec<&'static str>, std::process::Output), String> {
-    let printed: String = texts.iter().map(|(_, text)| text.as_str()).collect();
-    let mut code = vlk::render::combine(&printed);
+    let mut code = vlk::render::join(texts.iter().map(|(_, unit)| unit));
     for name in names {
         let to = format!("printed_{}", source_name(name));
         code = renamed(&code, &vlk::types::sanitize(name), &to);

@@ -19,6 +19,19 @@ fn analysis(isa: Isa, address: u64, name: &str, statements: Vec<Stmt>) -> Analys
     }
 }
 
+/// What is printed of `functions` as one program.
+fn printed(functions: &[Analysis], symbols: &Symbols) -> String {
+    let symbols = render::FunctionSymbols::new(symbols);
+    let units: Vec<_> = functions
+        .iter()
+        .map(|function| {
+            render::render_with_symbols(&function.ir, &[], &symbols, &[], None)
+                .expect("no deadline to pass")
+        })
+        .collect();
+    render::join(&units)
+}
+
 fn call(isa: Isa, target: u64, args: Vec<Expr>) -> Stmt {
     let convention = crate::types::Convention::of(isa, crate::target::Format::Elf, false);
     Stmt {
@@ -67,6 +80,14 @@ fn import_symbols(name: &str) -> Symbols {
     Symbols {
         functions: [(0x5000, name.into())].into_iter().collect(),
         ..Default::default()
+    }
+}
+
+/// The type of what a call leaves in the result register.
+fn result_register(isa: Isa) -> &'static str {
+    match crate::arch::register_bits(isa, crate::arch::RETURN) {
+        32 => "uint32_t",
+        _ => "uint64_t",
     }
 }
 
@@ -185,10 +206,7 @@ fn unused_parameters_merge_every_caller_and_compile() {
         }
         let mut source =
             String::from("#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n");
-        for function in &functions {
-            source.push_str(&render::render(&function.ir, &[], &symbols, &[]));
-        }
-        let mut source = render::combine(&source);
+        source.push_str(&printed(&functions, &symbols));
         assert!(source.contains("ignored(uint64_t unused_arg_0"), "{source}");
         assert!(!source.contains("(*)"), "{source}");
         source.push_str("int main(void) {\n");
@@ -281,11 +299,7 @@ fn conflicting_unused_pointer_and_integer_arguments_compile_without_casts() {
                 .collect(),
             ..Default::default()
         };
-        let mut source = String::new();
-        for function in &functions {
-            source.push_str(&render::render(&function.ir, &[], &symbols, &[]));
-        }
-        let source = render::combine(&source);
+        let source = printed(&functions, &symbols);
         assert!(source.contains("ignored(_Bool unused_arg_0)"), "{source}");
         assert!(!source.contains("(uintptr_t)"), "{source}");
         compile_and_run(
@@ -371,11 +385,7 @@ fn unused_function_addresses_compile_without_integer_casts() {
                 .collect(),
             ..Default::default()
         };
-        let mut source = String::new();
-        for function in &functions {
-            source.push_str(&render::render(&function.ir, &[], &symbols, &[]));
-        }
-        let source = render::combine(&source);
+        let source = printed(&functions, &symbols);
         assert!(
             source.contains("ignored(const void *unused_arg_0)"),
             "{source}"
@@ -545,9 +555,10 @@ fn unknown_import_prototypes_preserve_promoted_values() {
             source.contains("external_value(int32_t, int64_t)"),
             "{source}"
         );
+        let word = result_register(isa);
         compile_and_run(
             &format!(
-                "#include <stdint.h>\nuint64_t external_value(int32_t a, int64_t b) {{ return a + (b == INT64_C(4294967296)); }}\n{source}\nint main(void) {{ return invoke_external() != 8; }}"
+                "#include <stdint.h>\n{word} external_value(int32_t a, int64_t b) {{ return a + (b == INT64_C(4294967296)); }}\n{source}\nint main(void) {{ return invoke_external() != 8; }}"
             ),
             "import-values",
         );
@@ -787,9 +798,10 @@ fn unknown_import_string_literals_keep_their_pointer_value() {
         let source = render::render(&functions[0].ir, &functions[0].references, &symbols, &[]);
         assert!(source.contains("external_text(char *)"), "{source}");
         assert!(source.contains("external_text(\"hello\")"), "{source}");
+        let word = result_register(isa);
         compile_and_run(
             &format!(
-                "#include <stdint.h>\nuint64_t external_text(char *value) {{ return value[0]; }}\n{source}\nint main(void) {{ return call_text() != 'h'; }}"
+                "#include <stdint.h>\n{word} external_text(char *value) {{ return value[0]; }}\n{source}\nint main(void) {{ return call_text() != 'h'; }}"
             ),
             "import-text",
         );
@@ -814,9 +826,10 @@ fn unknown_import_with_only_zero_argument_calls_has_a_void_parameter_list() {
         let symbols = import_symbols("external_zero");
         let source = render::render(&functions[0].ir, &[], &symbols, &[]);
         assert!(source.contains("external_zero(void)"), "{source}");
+        let word = result_register(isa);
         compile_and_run(
             &format!(
-                "#include <stdint.h>\nuint64_t external_zero(void) {{ return 37; }}\n{source}\nint main(void) {{ return call_zero() != 37; }}"
+                "#include <stdint.h>\n{word} external_zero(void) {{ return 37; }}\n{source}\nint main(void) {{ return call_zero() != 37; }}"
             ),
             "import-zero",
         );
@@ -853,9 +866,10 @@ fn unknown_import_bool_arguments_keep_their_promoted_values() {
         let symbols = import_symbols("external_bool");
         let source = render::render(&functions[0].ir, &[], &symbols, &[]);
         assert!(source.contains("external_bool(int32_t)"), "{source}");
+        let word = result_register(isa);
         compile_and_run(
             &format!(
-                "#include <stdint.h>\nuint64_t external_bool(int32_t value) {{ return value ? 9 : 4; }}\n{source}\nint main(void) {{ return call_bool(0) != 4 || call_bool(1) != 9; }}"
+                "#include <stdint.h>\n{word} external_bool(int32_t value) {{ return value ? 9 : 4; }}\n{source}\nint main(void) {{ return call_bool(0) != 4 || call_bool(1) != 9; }}"
             ),
             "import-bool",
         );
@@ -904,7 +918,7 @@ fn an_empty_parameter_list_does_not_hide_an_observed_machine_result() {
                 ),
             ];
             let return_type = if ret == CType::Void {
-                "uint64_t"
+                result_register(isa)
             } else {
                 "int32_t"
             };
@@ -978,37 +992,44 @@ fn recovered_parameters_changed_by_promotions_keep_prototypes() {
 }
 
 #[test]
-fn calls_take_the_integer_type_their_definition_returns() {
-    let mut callee = analysis(
-        Isa::X86_64,
-        0x1000,
-        "narrow",
-        vec![Stmt::ret(Expr::number(1))],
-    );
-    callee.ir.params.push(Param {
-        index: 7,
-        name: "value".into(),
-        ty: CType::int(2, false),
-    });
-    callee.ir.ret_type = CType::int(1, true);
-    let caller = analysis(
-        Isa::X86_64,
-        0x2000,
-        "caller",
-        vec![
-            call(Isa::X86_64, 0x1000, vec![Expr::number(1)]),
-            Stmt::ret(Expr::number(0)),
-        ],
-    );
-    let mut functions = vec![callee, caller];
-    share_parameters(&mut functions, &|_| false, &|_| false);
-    assert_eq!(
-        functions[1]
-            .ir
-            .callee(0x1000)
-            .and_then(|callee| callee.returns.as_ref()),
-        Some(&CType::int(1, true))
-    );
+fn calls_take_the_type_their_definition_returns_in_the_same_register() {
+    let string = CType::pointer_to(CType::Named("char".into()));
+    for (returned, taken) in [
+        (CType::int(1, true), true),
+        (string, true),
+        (CType::Named("float".into()), false),
+    ] {
+        let mut callee = analysis(
+            Isa::X86_64,
+            0x1000,
+            "narrow",
+            vec![Stmt::ret(Expr::number(1))],
+        );
+        callee.ir.params.push(Param {
+            index: 7,
+            name: "value".into(),
+            ty: CType::int(2, false),
+        });
+        callee.ir.ret_type = returned.clone();
+        let caller = analysis(
+            Isa::X86_64,
+            0x2000,
+            "caller",
+            vec![
+                call(Isa::X86_64, 0x1000, vec![Expr::number(1)]),
+                Stmt::ret(Expr::number(0)),
+            ],
+        );
+        let mut functions = vec![callee, caller];
+        share_parameters(&mut functions, &|_| false, &|_| false);
+        assert_eq!(
+            functions[1]
+                .ir
+                .callee(0x1000)
+                .and_then(|callee| callee.returns.as_ref()),
+            taken.then_some(&returned)
+        );
+    }
 }
 
 #[test]

@@ -95,7 +95,14 @@ fn summary_body_splits_exception_boundaries_and_agrees_with_main_stack_recovery(
     ));
     assert_eq!(signature.stack, vec![0]);
     let arguments = summary.arguments.expect("known arguments");
-    assert_eq!((arguments.values.len(), arguments.pieces().count()), (1, 1));
+    let convention = crate::lift::convention_of(&program, 0);
+    assert!(arguments.stack(convention).eq([(0, 8)]));
+    // Nothing tells what the callee takes, so the registers may pass on arguments.
+    assert!(
+        arguments
+            .registers()
+            .eq(convention.arguments().iter().copied())
+    );
     let main =
         super::super::lift_function(&program, &program.image().functions[&0]).expect("main lift");
     assert_eq!(
@@ -561,4 +568,52 @@ fn a_variadic_function_that_reads_no_float_tells_its_callers() {
             floats: false,
         })
     );
+}
+
+#[test]
+fn a_register_a_function_returns_as_it_got_it_is_no_declared_argument() {
+    let source = "double kept; int count;
+        void none(void) { count++; }
+        void put(double value) { kept = value; }";
+    let directory = std::env::temp_dir().join(format!("vlk-declared-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a directory");
+    let (file, object) = (directory.join("a.c"), directory.join("a.o"));
+    std::fs::write(&file, source).expect("the source");
+    for target in [
+        "aarch64-linux-gnu",
+        "powerpc-linux-gnu",
+        "riscv32-linux-gnu",
+        "x86_64-linux-gnu",
+    ] {
+        let compiled = std::process::Command::new("clang")
+            .args(["-O2", "-g", "-c", &format!("--target={target}")])
+            .arg(&file)
+            .arg("-o")
+            .arg(&object)
+            .output();
+        if !compiled.is_ok_and(|output| output.status.success()) {
+            vlk_base::skip_test(format!("declared arguments: no compiler for {target}"));
+            continue;
+        }
+        let program =
+            vlk_program::program::Program::new(crate::lift::load(&object).expect("an object"));
+        for (name, floats) in [("none", 0), ("put", 1)] {
+            let functions = program.image().functions.values();
+            let addr = functions
+                .filter(|function| function.name.as_deref() == Some(name))
+                .map(|function| function.addr)
+                .next()
+                .expect("the function");
+            let convention = crate::lift::convention_of(&program, addr);
+            let arguments = super::summary(&program, addr)
+                .arguments
+                .expect("known arguments");
+            let expected = &convention.float_arguments()[..floats];
+            assert!(
+                arguments.registers().eq(expected.iter().copied()),
+                "{target} {name}: {arguments:?}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&directory).expect("the directory");
 }

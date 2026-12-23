@@ -393,3 +393,73 @@ fn a_member_whose_place_is_computed_has_no_constant_offset() {
     }
     assert_eq!(offsets, [Some(0), Some(4), None]);
 }
+
+#[test]
+fn a_global_keeps_its_qualifier_or_has_no_type() {
+    use vlk_types::types::CType;
+    // 1: a unit, language (data1); 2: a base type; 3: a variable, type and
+    // location; 4 to 7: a volatile, a const, an atomic type and a pointer.
+    let mut abbreviations = vec![
+        1, 0x11, 1, 0x13, 0x0b, 0, 0, 2, 0x24, 0, 0x03, 0x08, 0x3e, 0x0b, 0x0b, 0x0b, 0, 0, 3,
+        0x34, 0, 0x49, 0x13, 0x02, 0x18, 0, 0,
+    ];
+    for (code, tag) in [(4, 0x35), (5, 0x26), (6, 0x47), (7, 0x0f)] {
+        abbreviations.extend([code, tag, 0, 0x49, 0x13, 0, 0]);
+    }
+    abbreviations.push(0);
+    const HEADER: usize = 11;
+    let mut dies = vec![1, gimli::DW_LANG_C99.0 as u8];
+    let int = HEADER + dies.len();
+    dies.extend(b"\x02int\0\x05\x04");
+    let mut derived = |kind: u8, of: usize| {
+        let at = HEADER + dies.len();
+        dies.push(kind);
+        dies.extend((of as u32).to_le_bytes());
+        at
+    };
+    let volatile = derived(4, int);
+    let both = derived(5, volatile);
+    let atomic = derived(6, int);
+    let pointer = derived(7, volatile);
+    let volatile_pointer = derived(4, pointer);
+    let types = [int, volatile, both, atomic, pointer, volatile_pointer];
+    for (at, ty) in types.into_iter().enumerate() {
+        dies.push(3);
+        dies.extend((ty as u32).to_le_bytes());
+        dies.extend([9, 0x03]);
+        dies.extend((0x2000 + 8 * at as u64).to_le_bytes());
+    }
+    dies.push(0);
+    let mut image = image(&information(&dies), &abbreviations);
+    for at in 0..types.len() as u64 {
+        image.data_symbols.insert(0x2000 + 8 * at, format!("v{at}"));
+    }
+    let dwarf = super::load(&image);
+    let header = dwarf.units().next().unwrap().unwrap();
+    let unit = super::Types::of_unit(dwarf.unit(header).unwrap());
+    let named = |name: &str| CType::Named(name.to_owned());
+    assert_eq!(
+        super::globals::read(&dwarf, &unit, &image),
+        [
+            (0x2000, named("int"), 4),
+            (0x2008, named("volatile int"), 4),
+            (0x2010, named("const volatile int"), 4),
+            (0x2020, CType::pointer_to(named("volatile int")), 8),
+        ]
+    );
+}
+
+#[test]
+fn a_parameter_points_to_what_its_declaration_says() {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let path = root.join("tests/fixtures/riscv64/memory.O0.elf");
+    let image = crate::loader::load_file(&path).unwrap();
+    let first = |name| {
+        let address = crate::loader::named(&image, name).addr;
+        let types = super::function_types(&image, address).unwrap();
+        types.params[0].1.as_ref().unwrap().to_string()
+    };
+    assert_eq!(first("read_volatile"), "volatile int *");
+    assert_eq!(first("string_length"), "const char *");
+    assert_eq!(first("swap_ints"), "int *");
+}

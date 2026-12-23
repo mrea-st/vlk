@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
+    let program = common::Program::default();
     let scratch = scratch_dir("atomic-layouts");
     let mut source = String::from(".text\n");
     for (name, body) in [
@@ -35,7 +36,7 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
         let address = binary.find(name).unwrap().addr;
         let mut ir = binary.analysis(address, None).unwrap().ir.clone();
         ir.name = Some(name.into());
-        let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
+        let code = program.render(&ir, &[], &Default::default(), &[]);
         assert!(code.contains("__atomic_fetch_add"), "{code}");
         if name == "atomic_overlap" {
             assert!(ir.structures.is_empty(), "{code}");
@@ -64,7 +65,7 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
         function_returns: [(callee, CType::Void)].into_iter().collect(),
         ..Default::default()
     };
-    let code = vlk::render::render(&ir, &[], &symbols, &[]);
+    let code = program.render(&ir, &[], &symbols, &[]);
     assert!(!code.contains("rbp"), "{code}");
     text.push_str("void atomic_callee(int64_t p) { __atomic_fetch_add((uint64_t *)(uintptr_t)p, 1, __ATOMIC_SEQ_CST); }\n");
     text.push_str(&code);
@@ -77,7 +78,7 @@ fn printed_atomic_layouts_preserve_adjacent_and_overlapping_fields() {
     );
     text.push_str("return 0; }\n");
     let source = Program {
-        text: vlk::render::combine(&text),
+        text: program.joined(&text),
         ranges: Vec::new(),
     };
     for level in LEVELS {

@@ -163,7 +163,9 @@ impl Flags {
     }
 
     pub fn shift(result: Expr, carry: Expr) -> Self {
-        Self::new(Source::Shift, result, carry)
+        // The carry is one bit of a value that may be wider than the result.
+        let width = comparison_width(&result, &Expr::number(0));
+        Self::new(Source::Shift, result, carry).at(width)
     }
 
     pub fn keeping_overflow(self, overflow: Option<Expr>) -> Self {

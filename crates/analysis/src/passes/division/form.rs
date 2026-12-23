@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use vlk_ir::ir::semantics::{mask, sign_extend};
 use vlk_ir::ir::{BinOp, Cond};
 
-use super::Division;
+use super::recognize::{Division, Quotient, apart};
 use super::value::{Graph, Id, Node};
 use super::wide::Wide;
 
@@ -70,6 +70,22 @@ impl Linear {
 
     fn minus(&self, other: &Self) -> Option<Self> {
         self.plus(&other.scaled(Wide::ONE.negate()?)?)
+    }
+
+    /// The function congruent to this one modulo two to the power `width` whose factors
+    /// are nearest to zero.
+    fn reduced(&self, width: u32) -> Option<Self> {
+        let nearest = |factor: Wide| nearest_to_zero(factor, width);
+        Some(Self {
+            constant: nearest(self.constant)?,
+            unit: nearest(self.unit)?,
+            floors: self
+                .floors
+                .iter()
+                .map(|(floor, times)| Some((*floor, nearest(*times)?)))
+                .filter(|floor| floor.is_none_or(|(_, times)| !times.is_zero()))
+                .collect::<Option<_>>()?,
+        })
     }
 }
 
@@ -139,6 +155,24 @@ impl Single {
     }
 }
 
+/// The number congruent to `value` modulo two to the power `width` that is nearest to zero.
+pub(super) fn nearest_to_zero(value: Wide, width: u32) -> Option<Wide> {
+    let (_, low) = value.divide(Wide::power_of_two(width))?;
+    if low >= Wide::power_of_two(width - 1) {
+        low.subtract(Wide::power_of_two(width))
+    } else {
+        Some(low)
+    }
+}
+
+/// A sum of a dividend and its quotient by `divisor`, each so many times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Terms {
+    pub dividend: Wide,
+    pub quotient: Wide,
+    pub divisor: u64,
+}
+
 struct Floor {
     of: Linear,
     by: Wide,
@@ -147,26 +181,28 @@ struct Floor {
 /// The values of a graph as functions of one of them, over a range of its values.
 pub(super) struct Forms {
     dividend: Id,
+    bits: u32,
     pub first: Wide,
     pub last: Wide,
     floors: Vec<Floor>,
-    numbers: FxHashMap<(Linear, Wide), usize>,
+    rounded: FxHashMap<(Linear, Wide), Linear>,
     known: FxHashMap<(Id, u32), Option<Linear>>,
 }
 
 impl Forms {
-    pub fn new(dividend: Id, first: Wide, last: Wide) -> Self {
+    pub fn new(dividend: Id, bits: u32, first: Wide, last: Wide) -> Self {
         Self {
             dividend,
+            bits,
             first,
             last,
             floors: Vec::new(),
-            numbers: FxHashMap::default(),
+            rounded: FxHashMap::default(),
             known: FxHashMap::default(),
         }
     }
 
-    pub fn single(&self, linear: &Linear) -> Option<Single> {
+    fn single(&self, linear: &Linear) -> Option<Single> {
         let minus_one = Wide::ONE.negate()?;
         // A quotient that is not multiplied takes the rest in: a later one is computed
         // from earlier ones, so what they have in common cancels.
@@ -283,6 +319,164 @@ impl Forms {
     }
 
     fn floor(&mut self, of: &Linear, by: Wide) -> Option<Linear> {
+        let key = (of.clone(), by);
+        if let Some(rounded) = self.rounded.get(&key) {
+            return Some(rounded.clone());
+        }
+        let rounded = match self.unrounded(of, by) {
+            Some(value) => value,
+            None => match self.divided(of, by).and_then(|value| self.whole(&value)) {
+                Some(value) => value,
+                None => self.numbered(of, by),
+            },
+        };
+        self.rounded.insert(key, rounded.clone());
+        Some(rounded)
+    }
+
+    fn numbered(&mut self, of: &Linear, by: Wide) -> Linear {
+        let same = |floor: &Floor| floor.of == *of && floor.by == by;
+        let number = self.floors.iter().position(same).unwrap_or_else(|| {
+            self.floors.push(Floor { of: of.clone(), by });
+            self.floors.len() - 1
+        });
+        Linear {
+            floors: vec![(number, Wide::ONE)],
+            ..Linear::default()
+        }
+    }
+
+    /// The dividend read as a number of its width.
+    fn number(&self, signed: bool) -> Option<Linear> {
+        let below = signed && self.first >= Wide::power_of_two(self.bits - 1);
+        Some(Linear {
+            constant: if below {
+                Wide::power_of_two(self.bits).negate()?
+            } else {
+                Wide::ZERO
+            },
+            unit: Wide::ONE,
+            floors: Vec::new(),
+        })
+    }
+
+    /// The quotient of the dividend, rounded toward zero.
+    fn quotient(&mut self, signed: bool, divisor: u64) -> Option<Linear> {
+        let number = self.number(signed)?;
+        let by = Wide::from(divisor);
+        let (number, sign) = if number.constant.is_negative() {
+            let minus_one = Wide::ONE.negate()?;
+            (number.scaled(minus_one)?, minus_one)
+        } else {
+            (number, Wide::ONE)
+        };
+        let quotient = match self.unrounded(&number, by) {
+            Some(value) => value,
+            None => self.numbered(&number, by),
+        };
+        quotient.scaled(sign)
+    }
+
+    /// `value` in terms of the quotient of the dividend by a whole number, so that however
+    /// a quotient is computed it is the same one.
+    fn whole(&mut self, value: &Single) -> Option<Linear> {
+        let rest = Linear {
+            constant: value.constant,
+            unit: value.unit,
+            floors: Vec::new(),
+        };
+        if value.times.is_zero() {
+            return Some(rest);
+        }
+        // The dividend itself may be in the quotient too, a whole number of times.
+        let (units, slope) = value.slope.divide(value.by)?;
+        let mut splits = [
+            (units, slope),
+            (units.add(Wide::ONE)?, slope.subtract(value.by)?),
+        ];
+        if splits[1].1.magnitude()? < slope {
+            splits.swap(0, 1);
+        }
+        let minus_one = Wide::ONE.negate()?;
+        for (units, slope) in splits.into_iter().filter(|(_, slope)| !slope.is_zero()) {
+            let part = Single::quotient(slope, value.offset, value.by);
+            let nearest = value.by.floor(slope.magnitude()?)?;
+            for divisor in [nearest, nearest.add(Wide::ONE)?] {
+                let Some(divisor) = divisor.to_u64().filter(|divisor| *divisor > 1) else {
+                    continue;
+                };
+                for signed in [false, true] {
+                    let quotient = Quotient {
+                        bits: self.bits,
+                        signed,
+                        divisor,
+                        negated: slope.is_negative(),
+                    };
+                    let Some(apart) = apart(&quotient, self, &part) else {
+                        continue;
+                    };
+                    let sign = if quotient.negated {
+                        minus_one
+                    } else {
+                        Wide::ONE
+                    };
+                    let whole = self.quotient(signed, divisor)?.scaled(sign)?;
+                    let whole = whole.plus(&Linear {
+                        constant: apart,
+                        unit: units,
+                        floors: Vec::new(),
+                    })?;
+                    return rest.plus(&whole.scaled(value.times)?);
+                }
+            }
+        }
+        None
+    }
+
+    /// How often a value congruent to `linear` modulo two to the power `width` has the
+    /// dividend and its quotient by a whole number, and that number.
+    pub fn terms(&mut self, linear: &Linear, width: u32) -> Option<(Linear, Option<Terms>)> {
+        let reduced = linear.reduced(width)?;
+        let whole = |forms: &Self, linear: &Linear| match linear.floors.as_slice() {
+            [] => Some(None),
+            [(floor, times)] => {
+                let Floor { of, by } = &forms.floors[*floor];
+                let sign = of.unit;
+                let whole = of.floors.is_empty() && sign.magnitude()? == Wide::ONE;
+                whole.then_some(Some(Terms {
+                    dividend: linear.unit,
+                    quotient: times.multiply(sign)?,
+                    divisor: by.to_u64()?,
+                }))
+            }
+            _ => None,
+        };
+        if let Some(terms) = whole(self, &reduced) {
+            return Some((reduced, terms));
+        }
+        let single = self.single(&reduced)?;
+        let reduced = self.whole(&single)?.reduced(width)?;
+        let terms = whole(self, &reduced)?;
+        Some((reduced, terms))
+    }
+
+    /// Whether the value is what `division` says over the whole range.
+    pub fn agrees(&mut self, division: &Division, value: &Linear) -> Option<bool> {
+        let expected = self.combined(division)?;
+        let apart = value.minus(&expected)?.reduced(division.width)?;
+        Some(apart == Linear::default())
+    }
+
+    fn combined(&mut self, division: &Division) -> Option<Linear> {
+        let dividend = self.number(division.signed)?;
+        let quotient = self.quotient(division.signed, division.divisor)?;
+        dividend
+            .scaled(Wide::from(division.dividends))?
+            .plus(&quotient.scaled(Wide::from(division.quotients))?)
+    }
+
+    /// `floor(of / by)` where nothing is rounded, or all to one number.
+    fn unrounded(&self, of: &Linear, by: Wide) -> Option<Linear> {
         if by == Wide::ONE {
             return Some(of.clone());
         }
@@ -305,16 +499,7 @@ impl Forms {
         {
             return Some(Linear::constant(least));
         }
-        let key = (of.clone(), by);
-        let next = self.floors.len();
-        let number = *self.numbers.entry(key).or_insert(next);
-        if number == next {
-            self.floors.push(Floor { of: of.clone(), by });
-        }
-        Some(Linear {
-            floors: vec![(number, Wide::ONE)],
-            ..Linear::default()
-        })
+        None
     }
 
     /// The low bits of a value congruent to `linear`.
@@ -385,12 +570,10 @@ impl Forms {
         } else {
             self.exact(graph, found, division.dividend, depth)?
         };
-        let quotient = self.truncated(&dividend, division.divisor)?;
-        if division.remainder {
-            dividend.minus(&quotient.scaled(Wide::from(division.divisor))?)
-        } else {
-            Some(quotient)
-        }
+        let quotient = self.truncated(&dividend, i128::from(division.divisor))?;
+        dividend
+            .scaled(Wide::from(division.dividends))?
+            .plus(&quotient.scaled(Wide::from(division.quotients))?)
     }
 
     /// A function congruent to the value of the node modulo two to the power `bits`.
@@ -584,8 +767,31 @@ impl Forms {
                     None
                 }
             }
-            BinOp::Or => None,
+            BinOp::Or => {
+                // Bits that no more than one side has add up.
+                let a = self.exact(graph, found, a, depth)?;
+                let b = self.exact(graph, found, b, depth)?;
+                if self.apart(&a, &b)? || self.apart(&b, &a)? {
+                    a.plus(&b)
+                } else {
+                    None
+                }
+            }
         }
+    }
+
+    /// Whether `above` has no bit at or below the highest that `below` may have.
+    fn apart(&self, above: &Linear, below: &Linear) -> Option<bool> {
+        let (least, most) = self.bounds(below)?;
+        let power = |bits: &u32| Wide::power_of_two(*bits);
+        let end = (0..=64).find(|bits| most < power(bits))?;
+        let multiple = |factor: Wide| factor.is_multiple_of(power(&end));
+        Some(
+            !least.is_negative()
+                && multiple(above.constant)
+                && multiple(above.unit)
+                && above.floors.iter().all(|(_, times)| multiple(*times)),
+        )
     }
 
     /// The low `width` bits of a result where more of them are read.

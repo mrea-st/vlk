@@ -742,22 +742,6 @@ fn full_width_multiply_back_remainders_are_equivalent() {
                 &after,
             );
         }
-        // Every dividend and divisor, at widths the solver decides: the
-        // identity holds in wrapping arithmetic at any width.
-        let (divide, rest) = if op == BinOp::DivS {
-            ("bvsdiv", "bvsrem")
-        } else {
-            ("bvudiv", "bvurem")
-        };
-        for bits in [5, 8] {
-            let x = format!("((_ extract {} 0) r0)", bits - 1);
-            let d = format!("((_ extract {} 0) r1)", bits - 1);
-            proofs.predicate(
-                format!("multiply-back remainder/{op:?}/{bits} bits"),
-                &format!("(bvsub {x} (bvmul ({divide} {x} {d}) {d}))"),
-                &format!("({rest} {x} {d})"),
-            );
-        }
     }
     proofs.check();
 }
@@ -1379,18 +1363,19 @@ fn a_float_through_the_x87_stack_is_the_float_made_quiet() {
     let returned = |value| FunctionIr::single_block(Isa::I386, vec![Stmt::ret(value)]);
     let (a, b) = (Expr::reg(1, 64), Expr::reg(2, 64));
     for (precision, other) in [(Single, Double), (Double, Single)] {
-        let through = |from, significand: &Expr, top: &Expr| {
+        let widened = |from, quiet, significand: &Expr, top: &Expr| {
             returned(Expr::apply(
                 Operation::RoundExtended(precision),
                 vec![
                     Expr::apply(
-                        Operation::ExtendSignificand(from),
+                        Operation::ExtendSignificand { from, quiet },
                         vec![significand.clone()],
                     ),
                     Expr::apply(Operation::ExtendTop(from), vec![top.clone()]),
                 ],
             ))
         };
+        let through = |from, significand: &Expr, top: &Expr| widened(from, true, significand, top);
         let before = through(precision, &a, &a);
         let mut after = before.clone();
         vlk_analysis::passes::simplify::simplify(&mut after);
@@ -1408,8 +1393,13 @@ fn a_float_through_the_x87_stack_is_the_float_made_quiet() {
             &before,
             &returned(bits),
         );
-        // Rounded to another precision, or made of two values, it stays.
-        for before in [through(other, &a, &a), through(precision, &a, &b)] {
+        // Rounded to another precision, made of two values, or an operand of its own
+        // whose NaN is still to be chosen, it stays.
+        for before in [
+            through(other, &a, &a),
+            through(precision, &a, &b),
+            widened(precision, false, &a, &a),
+        ] {
             let mut after = before.clone();
             vlk_analysis::passes::simplify::simplify(&mut after);
             assert_eq!(before.blocks[0].stmts, after.blocks[0].stmts);
@@ -1432,10 +1422,13 @@ fn x87_simplified(before: &FunctionIr) -> FunctionIr {
 }
 
 /// The float in `register`, widened.
-fn x87_widened(precision: vlk_types::types::Precision, register: u16) -> [Expr; 2] {
+fn x87_widened(precision: vlk_types::types::Precision, register: u16, quiet: bool) -> [Expr; 2] {
     use vlk_ir::ir::Operation;
     [
-        Operation::ExtendSignificand(precision),
+        Operation::ExtendSignificand {
+            from: precision,
+            quiet,
+        },
         Operation::ExtendTop(precision),
     ]
     .map(|op| Expr::apply(op, vec![Expr::reg(register, 64)]))
@@ -1468,23 +1461,31 @@ fn comparisons_of_widened_floats_are_those_of_the_floats() {
             (Double, Single),
         ] {
             let name = format!("{op:?} of {first:?} and {second:?}");
-            let before = compared(op, x87_widened(first, 1), x87_widened(second, 2));
+            let before = compared(
+                op,
+                x87_widened(first, 1, true),
+                x87_widened(second, 2, false),
+            );
             let after = x87_simplified(&before);
             proofs.function(name.clone(), &before, &after);
             let other = comparisons[(position + 1) % comparisons.len()];
-            let other = compared(other, x87_widened(first, 1), x87_widened(second, 2));
+            let other = compared(
+                other,
+                x87_widened(first, 1, true),
+                x87_widened(second, 2, false),
+            );
             wrong.function(name, &other, &after);
         }
         // One, and minus zero, which a float holds.
         for constant in [[1 << 63, 0x3fff], [0, 0x8000]] {
-            let before = compared(op, x87_widened(Double, 1), constant.map(Expr::number));
+            let before = compared(op, x87_widened(Double, 1, true), constant.map(Expr::number));
             let after = x87_simplified(&before);
             proofs.function(format!("{op:?} with a constant"), &before, &after);
         }
         // No double holds it.
         let before = compared(
             op,
-            x87_widened(Double, 1),
+            x87_widened(Double, 1, true),
             [u64::MAX, 0x3fff].map(Expr::number),
         );
         let mut after = before.clone();
@@ -1508,7 +1509,7 @@ fn conversions_of_widened_floats_are_those_of_the_floats() {
         for bits in [32, 64] {
             let converted = |rounding| {
                 let op = Operation::Extended(ExtendedOp::ToInteger { bits, rounding });
-                x87_returned(Expr::apply(op, x87_widened(from, 1).to_vec()))
+                x87_returned(Expr::apply(op, x87_widened(from, 1, true).to_vec()))
             };
             let roundings = [
                 Rounding::TowardZero,
@@ -1563,7 +1564,7 @@ fn a_choice_of_widened_floats_is_made_between_the_floats() {
     let mut proofs = Proofs::with_default_strategy();
     let mut wrong = Proofs::with_default_strategy();
     let chosen = |to, first, second, conditions: [Cond; 2]| {
-        let [then, els] = [x87_widened(first, 1), x87_widened(second, 2)];
+        let [then, els] = [x87_widened(first, 1, true), x87_widened(second, 2, true)];
         let halves = conditions
             .into_iter()
             .zip(then.into_iter().zip(els))

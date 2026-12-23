@@ -26,16 +26,10 @@ pub(super) fn find(symbol: &str) -> Option<Call> {
         .or_else(|| mangled.then_some(Call::Unsupported))
 }
 
-/// The demangled form of a symbol. The demangler takes the first parameter
-/// of a constructor template for a result, so an argument that only selects
-/// the constructor is left out.
+/// The demangled form of a symbol.
 fn demangled(symbol: &str) -> String {
     if symbol.starts_with("_Z") || symbol.starts_with("__Z") {
-        vlk_loader::loader::demangle_name(
-            &without_tags(symbol)
-                .replace("C1ILi0EE", "C1")
-                .replace("C2ILi0EE", "C2"),
-        )
+        vlk_loader::loader::demangle_name(&without_tags(symbol))
     } else {
         symbol.to_owned()
     }
@@ -185,15 +179,19 @@ impl<'text> Function<'text> {
                 (&head[..at], name)
             }
             _ => {
-                let arguments = opening(head, b'<', b'>');
-                let head = arguments.map_or(head, |open| &head[..open]);
+                let (head, arguments) = match opening(head, b'<', b'>') {
+                    Some(open) => (&head[..open], Some(&head[open..])),
+                    None => (head, None),
+                };
                 let start = head
                     .rfind("::")
                     .map(|at| at + 2)
                     .or_else(|| head.rfind(' ').map(|at| at + 1))
                     .unwrap_or(0);
                 let name = &head[start..];
-                if arguments.is_some() && matches!(name, "string" | "basic_string") {
+                // The argument of LLVM's constructor from a pointer, which only enables it.
+                let types = arguments.is_some_and(|arguments| arguments != "<0>");
+                if types && matches!(name, "string" | "basic_string") {
                     return None;
                 }
                 (&head[..start], Cow::Borrowed(name))

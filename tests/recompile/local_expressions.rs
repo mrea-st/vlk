@@ -320,11 +320,14 @@ fn printed_volatile_fields_are_captured_once() {
     };
     *rhs = lhs.clone();
     let (inputs, upper) = aggregate_inputs(&[8, 8], 12);
-    let candidates = aggregate_candidates(ir, inputs, upper);
-    for candidate in &candidates {
-        assert!(candidate.code.contains(" = a.x;"), "{}", candidate.code);
-    }
-    check_candidates("volatile-field-captures", candidates, Mode::Registers, &[]);
+    let candidate = aggregate_candidate(ir, inputs, upper);
+    assert!(candidate.code.contains(" = a.x;"), "{}", candidate.code);
+    check_candidates(
+        "volatile-field-captures",
+        vec![candidate],
+        Mode::Registers,
+        &[],
+    );
 }
 
 #[test]
@@ -512,16 +515,14 @@ fn printed_immutable_integer_arguments_use_their_original_objects() {
                 .into_iter()
                 .map(|x| vec![x, x.rotate_right(1)])
                 .collect();
-            let variants = aggregate_candidates(ir, inputs, vec![u64::MAX; 8]);
-            for candidate in &variants {
-                if bytes == 8 && !signed {
-                    assert!(!candidate.code.contains("_bits"), "{}", candidate.code);
-                } else {
-                    assert!(candidate.code.contains("_bits"), "{}", candidate.code);
-                }
-                assert!(candidate.code.contains("value.value"), "{}", candidate.code);
+            let candidate = aggregate_candidate(ir, inputs, vec![u64::MAX; 8]);
+            if bytes == 8 && !signed {
+                assert!(!candidate.code.contains("_bits"), "{}", candidate.code);
+            } else {
+                assert!(candidate.code.contains("_bits"), "{}", candidate.code);
             }
-            candidates.extend(variants);
+            assert!(candidate.code.contains("value.value"), "{}", candidate.code);
+            candidates.push(candidate);
         }
     }
     check_candidates(
@@ -602,12 +603,13 @@ fn printed_masked_load_returns_do_not_need_integer_temporaries() {
                 );
                 let mut folded = ir.clone();
                 folded = common::optimized(folded);
-                let code = vlk::render::render(&folded, &[], &Default::default(), &[]);
+                let folded =
+                    vlk::render::render_with_dependencies(&folded, &[], &Default::default(), &[]);
                 if mask <= byte_mask(bytes) {
-                    assert!(common::temporaries(&code) == 0, "{code}");
+                    assert!(common::temporaries(&folded.code) == 0, "{}", folded.code);
                 }
                 let mut candidate = printed_candidate(ir, vec![vec![REGION]]);
-                candidate.code = code;
+                candidate.print(folded);
                 candidates.push(candidate);
             }
         }

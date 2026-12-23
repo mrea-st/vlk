@@ -1,10 +1,9 @@
 use vlk_ir::ir::{Expr, FunctionIr};
 use vlk_loader::loader::Image;
 
-/// Loads of read-only data, and of the entries of the global offset table that
-/// never change. Printed as a reference instead, such a value would need a
-/// definition only the binary holds.
-pub(super) fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
+/// Loads whose value is the same on every run. Printed as a reference instead, such a
+/// value would need a definition only the binary holds.
+pub fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
     fn fold(expr: &mut Expr, image: &Image) {
         for child in vlk_ir::ir::visit::children_mut(expr) {
             fold(child, image);
@@ -14,22 +13,9 @@ pub(super) fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
             width,
             signed,
         } = expr
-            && let Expr::Const(address, _) = addr.as_ref()
-            && let Some(value) = constant(image, *address, *width).or_else(|| {
-                (*width == vlk_arch::arch::pointer_bytes(image.isa))
-                    .then(|| image.fixed_table_entry(*address))
-                    .flatten()
-            })
+            && let Some(value) = fixed_load(image, addr, *width, *signed)
         {
-            let value = Expr::number(value);
-            *expr = if *signed {
-                Expr::SignExtend {
-                    value: Box::new(value),
-                    width: *width,
-                }
-            } else {
-                value
-            };
+            *expr = value;
         }
     }
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
@@ -39,6 +25,42 @@ pub(super) fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
     }
 }
 
+/// What a load gives on every run, if that is known: read-only data, and the entries of
+/// the global offset table that never change.
+pub(crate) fn fixed_load(image: &Image, addr: &Expr, width: u8, signed: bool) -> Option<Expr> {
+    let Expr::Const(address, _) = addr else {
+        return None;
+    };
+    let value = constant(image, *address, width)
+        .map(|value| crate::lift::origins::word(image, *address, value))
+        .or_else(|| {
+            (width == vlk_arch::arch::pointer_bytes(image.isa))
+                .then(|| table_entry(image, *address))
+                .flatten()
+        })?;
+    Some(if signed {
+        Expr::SignExtend {
+            value: Box::new(value),
+            width,
+        }
+    } else {
+        value
+    })
+}
+
+/// The fixed entry of the global offset table at `address`: the address of an
+/// object, or the offset of a thread-local one.
+pub(crate) fn table_entry(image: &Image, address: u64) -> Option<Expr> {
+    let value = image.fixed_table_entry(address)?;
+    Some(if image.section_at(value).is_some() {
+        Expr::address(value)
+    } else {
+        Expr::number(value)
+    })
+}
+
+/// The value at `address` that is the same on every run: constant data outside the import
+/// slots, or a word of the code that no dynamic relocation writes.
 pub(crate) fn constant(image: &Image, address: u64, width: u8) -> Option<u64> {
     if !matches!(width, 1 | 2 | 4 | 8) {
         return None;
@@ -46,16 +68,17 @@ pub(crate) fn constant(image: &Image, address: u64, width: u8) -> Option<u64> {
     let Some(end) = address.checked_add(u64::from(width)) else {
         return None;
     };
-    if !image
-        .constant_sections
-        .iter()
-        .any(|section| section.start <= address && end <= section.end)
-        || image
-            .imports
-            .range(address.saturating_sub(7)..end)
-            .next()
-            .is_some()
-    {
+    let within = |sections: &[std::ops::Range<u64>]| {
+        sections
+            .iter()
+            .any(|section| section.start <= address && end <= section.end)
+    };
+    let written = address.saturating_sub(7)..end;
+    let fixed = within(&image.constant_sections)
+        && image.imports.range(written.clone()).next().is_none()
+        || within(&image.literal_sections)
+            && image.literal_relocations.range(written).next().is_none();
+    if !fixed {
         return None;
     }
     let Some(bytes) = image.read_vaddr(address, u64::from(width)) else {
@@ -134,6 +157,23 @@ mod tests {
             folded(&image, sum),
             Expr::bin(BinOp::Add, Expr::number(0xffff_ffff), Expr::reg(0, 64))
         );
+    }
+
+    #[test]
+    fn an_entry_of_the_global_offset_table_is_the_address_it_holds() {
+        let mut image = data_image();
+        image.constant_sections.clear();
+        image.sections[1].name = ".got".to_owned();
+        image.bytes[16..24].copy_from_slice(&0x1004u64.to_le_bytes());
+        assert_eq!(folded(&image, load(DATA, 8, false)), Expr::address(0x1004));
+        assert_eq!(folded(&image, load(DATA, 4, false)), load(DATA, 4, false));
+        // The distance of a thread's variable from its block.
+        assert_eq!(
+            folded(&image, load(DATA + 8, 8, false)),
+            Expr::number(u64::MAX)
+        );
+        image.sections[1].read_only = false;
+        assert_eq!(folded(&image, load(DATA, 8, false)), load(DATA, 8, false));
     }
 
     #[test]

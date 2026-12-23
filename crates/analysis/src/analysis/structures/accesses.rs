@@ -207,6 +207,9 @@ impl Holders<'_> {
         let mut within_indexes = 0u64;
         for (term, negative) in terms {
             if let Expr::Const(value, _) = term {
+                if term.is_address() {
+                    return None;
+                }
                 constant = if negative {
                     constant.wrapping_sub(*value)
                 } else {

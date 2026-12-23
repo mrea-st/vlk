@@ -2,11 +2,12 @@ use super::*;
 
 #[test]
 fn header_prototypes_print_arguments_results_and_record_fields() {
+    let program = common::Program::default();
     for arch in ["arm64", "x86_64"] {
         let mut binary =
             Binary::open(&common::fixtures_dir().join(format!("type_library_{arch}"))).unwrap();
         let address = binary.find("library_group").unwrap().addr;
-        let group = binary.decompile(address, None).unwrap();
+        let group = program.decompile(&mut binary, address, None).unwrap();
         assert!(group.contains("struct group *"), "{group}");
         assert!(group.contains("->gr_gid"), "{group}");
         assert!(group.contains("getgrgid_r(7,"), "{group}");
@@ -19,9 +20,9 @@ fn header_prototypes_print_arguments_results_and_record_fields() {
             "struct group entry = {0}; return (uint32_t)library_group(&entry) != 0x80000001U;",
         );
         let address = binary.find("library_group_at").unwrap().addr;
-        let indexed = binary.decompile(address, None).unwrap();
+        let indexed = program.decompile(&mut binary, address, None).unwrap();
         assert!(indexed.contains(".gr_gid"), "{indexed}");
-        let combined = vlk::render::combine(&format!("{group}{indexed}"));
+        let combined = program.joined(&format!("{group}{indexed}"));
         assert_eq!(
             combined.matches("#include <grp.h>").count(),
             1,
@@ -36,7 +37,7 @@ fn header_prototypes_print_arguments_results_and_record_fields() {
             "struct group entries[2] = {0}; entries[1].gr_gid = 0xfedcba98U; return (uint32_t)library_group(entries) != 7 || (uint32_t)library_group_at(entries, 0) != 7 || (uint32_t)library_group_at(entries, 1) != 0xfedcba98U;",
         );
         let address = binary.find("library_wide_length").unwrap().addr;
-        let wide = binary.decompile(address, None).unwrap();
+        let wide = program.decompile(&mut binary, address, None).unwrap();
         assert!(wide.contains("const int *"), "{wide}");
         assert!(wide.contains("return wcslen("), "{wide}");
         assert!(wide.contains("size_t library_wide_length("), "{wide}");

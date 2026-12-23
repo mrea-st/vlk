@@ -188,6 +188,7 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::SumLanes(_)
                 | Operation::SumLanesLong { .. }
                 | Operation::Compress { .. }
+                | Operation::Expand { .. }
                 | Operation::LaneMask(_)
                 | Operation::SumAbsoluteDifferences => *lanes = true,
                 Operation::FloatAdd(_)
@@ -207,7 +208,7 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::FloatToInt { .. }
                 | Operation::FloatRound(..)
                 | Operation::FloatConvert { .. }
-                | Operation::ExtendSignificand(_)
+                | Operation::ExtendSignificand { .. }
                 | Operation::ExtendTop(_)
                 | Operation::RoundExtended(_)
                 | Operation::FloatQuiet(_)

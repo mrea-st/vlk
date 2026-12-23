@@ -4,14 +4,9 @@ use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 fn call() -> Stmt {
     Stmt {
         at: Some(0x4),
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            args: Some(Vec::new()),
-            ..Call::new(
-                vlk_types::types::CallKind::Invoke,
-                vlk_types::types::Convention::SysV,
-            )
-        }),
+        kind: StmtKind::Call(
+            Call::to(0x1000, vlk_types::types::Convention::SysV).with_args(vec![]),
+        ),
     }
 }
 

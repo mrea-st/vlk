@@ -216,7 +216,7 @@ impl<'a> Lifter<'a> {
     fn read(&self, register: u8) -> Expr {
         match slot(register) {
             None => Expr::number(0),
-            Some(GP) if let Some(address) = self.image.global_pointer => Expr::number(address),
+            Some(GP) if let Some(address) = self.image.global_pointer => Expr::address(address),
             Some(index) => registers::read(self.image.isa, index),
         }
     }
@@ -361,7 +361,7 @@ impl<'a> Lifter<'a> {
     }
 
     fn link(&mut self, register: u8, next: u64) {
-        self.write(register, Expr::number(next));
+        self.write(register, Expr::address(next));
     }
 
     fn call(&mut self, target: Option<u64>, through: Option<Expr>) {
@@ -866,7 +866,7 @@ impl<'a> Lifter<'a> {
             }
             Op::Auipc => {
                 let value = self.destination(pc, imm);
-                self.write(rd, Expr::number(value));
+                self.write(rd, Expr::address(value));
             }
             Op::Jal | Op::Jalr => return self.jump(step, pc),
             Op::Branch(branch) => {

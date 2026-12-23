@@ -427,6 +427,37 @@ fn a_landing_pad_reads_what_the_call_found() {
 }
 
 #[test]
+fn jumps_are_followed_to_their_end_and_a_circle_of_them_stays() {
+    let jump = |start, target| Block {
+        start,
+        stmts: vec![Stmt::branch(target)],
+    };
+    let mut blocks: Vec<Block> = (0..20).map(|start| jump(start, start + 1)).collect();
+    blocks.extend([jump(20, 40), jump(30, 31), jump(31, 32), jump(32, 30)]);
+    blocks.push(Block {
+        start: 40,
+        stmts: Vec::new(),
+    });
+    blocks.push(Block {
+        start: 50,
+        stmts: vec![Stmt::jump(Expr::reg(0, 64))],
+    });
+    let index = super::index(&blocks);
+    for (start, end) in [
+        (0, 50),
+        (19, 50),
+        (40, 50),
+        (50, 50),
+        (30, 30),
+        (31, 31),
+        (32, 32),
+        (99, 99),
+    ] {
+        assert_eq!(super::end_of_jumps(&blocks, &index, start), end);
+    }
+}
+
+#[test]
 fn an_open_graph_leads_from_a_jump_to_anywhere_to_every_block() {
     let blocks = vec![
         Block {

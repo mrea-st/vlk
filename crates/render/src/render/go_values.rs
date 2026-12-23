@@ -7,6 +7,10 @@ use super::places::Variable;
 use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
 use vlk_types::types::{CType, Convention};
 
+/// The longest name taken from the types of an interface table as it is: a longer one is
+/// cut and ends in the address, which tells it from others.
+const NAME: usize = 48;
+
 pub(super) struct Group {
     pub(super) name: String,
     pub(super) ty: &'static str,
@@ -44,8 +48,8 @@ pub(super) fn type_names(image: &vlk_loader::loader::Image) -> Vec<(u64, String)
     described
         .chain(tables)
         .map(|(address, mut identifier)| {
-            if identifier.len() > 48 {
-                identifier.truncate(48);
+            if identifier.len() > NAME {
+                identifier.truncate(NAME);
                 identifier = format!("{}_{address:x}", identifier.trim_end_matches('_'));
             } else if taken.contains(&identifier) {
                 identifier = format!("{identifier}_{address:x}");

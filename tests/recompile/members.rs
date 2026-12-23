@@ -222,7 +222,9 @@ fn printed_members_preserve_declared_types_and_access_widths() {
                     compatible_with: vec![Convention::SysV, Convention::Aapcs64, Convention::Win64],
                 },
             ];
-            let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
+            let rendered =
+                vlk::render::render_with_dependencies(&ir, &[], &Default::default(), &[]);
+            let code = &rendered.code;
             let named_return = match name.as_str() {
                 "unsigned_from_signed" | "signed_from_signed" => Some("->signed_value"),
                 "signed_from_unsigned" => Some("->unsigned_value"),
@@ -248,21 +250,10 @@ fn printed_members_preserve_declared_types_and_access_widths() {
             for field in ["array", "aggregate", "unknown", "flag"] {
                 assert!(!code.contains(&format!("->{}", field)), "{name}: {code}");
             }
-            Candidate {
-                marshalling: None,
-                label: name,
-                segment_bases: Vec::new(),
-                states: Vec::new(),
-                params: ir.params.iter().map(|param| param.ty.to_string()).collect(),
-                inputs: (0..trials::TRIALS)
-                    .map(|trial| vec![REGION + 0x2000, REGION + 0x4000, eval::hash(trial, 0)])
-                    .collect(),
-                void: false,
-                member: 0,
-                callees: BTreeMap::new(),
-                ir,
-                code,
-            }
+            let inputs = (0..trials::TRIALS)
+                .map(|trial| vec![REGION + 0x2000, REGION + 0x4000, eval::hash(trial, 0)])
+                .collect();
+            Candidate::new(ir, rendered, inputs)
         })
         .collect();
     check_candidates("members", candidates, Mode::Memory, &[]);

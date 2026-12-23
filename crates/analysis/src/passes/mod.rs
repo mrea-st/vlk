@@ -13,7 +13,6 @@ pub mod frame;
 pub mod frame_objects;
 pub mod frame_slots;
 pub mod induction;
-pub mod layout;
 mod mba;
 pub mod memory;
 pub mod parameters;

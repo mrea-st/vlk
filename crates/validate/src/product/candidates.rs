@@ -418,7 +418,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     }
     renamed.extend(copies);
     let mut classes: BTreeMap<u16, u16> = BTreeMap::new();
-    pub(super) fn root(classes: &BTreeMap<u16, u16>, mut register: u16) -> u16 {
+    fn root(classes: &BTreeMap<u16, u16>, mut register: u16) -> u16 {
         while let Some(&parent) = classes.get(&register) {
             if parent == register {
                 break;
@@ -1218,7 +1218,7 @@ fn read_anywhere(application: &Application, register: u16) -> bool {
 }
 
 /// The registers each block's side reads from its entry on before assigning them.
-fn live(blocks: &[Block], successors: &[Vec<usize>]) -> Vec<BTreeSet<u16>> {
+pub(super) fn live(blocks: &[Block], successors: &[Vec<usize>]) -> Vec<BTreeSet<u16>> {
     let effects: Vec<(BTreeSet<u16>, BTreeSet<u16>)> = blocks
         .iter()
         .map(|block| {

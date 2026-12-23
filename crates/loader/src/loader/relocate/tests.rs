@@ -468,6 +468,32 @@ fn dynamic_relocations_fill_words_in_the_byte_order_of_the_file() {
     assert_eq!(filled(8, false, true, &[3, 127], false), [0x11270, 0x11230]);
 }
 
+/// Where the loader calls a function for the value or gives a thread its place, the
+/// word in the file is not the one the code reads.
+#[test]
+fn places_whose_value_the_file_does_not_tell_are_reported() {
+    let little = object::Endianness::Little;
+    let unknown = |bytes: &[u8]| -> Vec<u64> {
+        let file = object::File::parse(bytes).unwrap();
+        let mut filled = std::borrow::Cow::Borrowed(bytes);
+        super::apply_dynamic(&file, &mut filled)
+            .into_iter()
+            .collect()
+    };
+    let types = |kinds: [elf::RelocationType; 2]| kinds.map(|kind| kind.0);
+    let i386 = [elf::R_386_IRELATIVE, elf::R_386_GLOB_DAT];
+    let mut bytes = shared_object(3, 4, little, &types(i386), false);
+    assert_eq!(unknown(&bytes), [0x10200]);
+    // The same without dynamic symbols, as a static file has it.
+    let section = |index: usize| 0x600 + index * 40;
+    bytes[section(2) + 4..][..4].fill(0);
+    bytes[section(3) + 24..][..4].fill(0);
+    assert_eq!(unknown(&bytes), [0x10200, 0x10204]);
+    let thread = [elf::R_X86_64_GLOB_DAT, elf::R_X86_64_TPOFF64];
+    let bytes = shared_object(62, 8, little, &types(thread), true);
+    assert_eq!(unknown(&bytes), [0x10208]);
+}
+
 #[test]
 fn aarch64_fields_take_the_distance_or_the_part_of_the_value_they_name() {
     // b.eq, tbz w0, #0, ldr x0 (literal) and adr x0, each to 0x10 before them.
@@ -533,17 +559,21 @@ fn a_riscv_number_in_base_128_keeps_its_length() {
 /// offset and against the function or an undefined symbol.
 fn object_file(
     format: object::BinaryFormat,
+    architecture: object::Architecture,
+    order: object::Endianness,
     code: &[u32],
     relocations: &[(u64, object::RelocationFlags, bool)],
 ) -> Vec<u8> {
     use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
-    let mut object = Object::new(
-        format,
-        object::Architecture::Aarch64,
-        object::Endianness::Little,
-    );
+    let mut object = Object::new(format, architecture, order);
     let text = object.section_id(StandardSection::Text);
-    let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let bytes: Vec<u8> = code
+        .iter()
+        .flat_map(|word| match order {
+            object::Endianness::Little => word.to_le_bytes(),
+            object::Endianness::Big => word.to_be_bytes(),
+        })
+        .collect();
     object.append_section_data(text, &bytes, 4);
     let mut symbol = |name: &str, section| {
         object.add_symbol(Symbol {
@@ -589,6 +619,8 @@ fn a_relocation_without_a_model_is_recorded() {
     let elf = |r_type| object::RelocationFlags::Elf { r_type };
     let bytes = object_file(
         object::BinaryFormat::Elf,
+        object::Architecture::Aarch64,
+        object::Endianness::Little,
         // b.eq, add x0, x0, #0 twice, ret
         &[0x5400_0000, 0x9100_0000, 0x9100_0000, 0xd65f_03c0],
         &[
@@ -610,6 +642,8 @@ fn coff_aarch64_addresses_take_the_addend_the_instructions_hold() {
     let coff = |typ| object::RelocationFlags::Coff { typ };
     let bytes = object_file(
         object::BinaryFormat::Coff,
+        object::Architecture::Aarch64,
+        object::Endianness::Little,
         // adrp x0, 8 and ldr x0, [x0, #8], then ret
         &[0x9000_0040, 0xf940_0400, 0xd65f_03c0],
         &[
@@ -624,4 +658,65 @@ fn coff_aarch64_addresses_take_the_addend_the_instructions_hold() {
     let words = [&bytes[..4], &bytes[4..]].map(|word| u32::from_le_bytes(word.try_into().unwrap()));
     let offset = (start as u32 + 8) & 0xfff;
     assert_eq!(words, [0x9000_0000, 0xf940_0000 | (offset >> 3) << 10]);
+}
+
+#[test]
+fn the_parts_of_an_address_are_listed_and_those_of_a_distance_are_not() {
+    use object::{Architecture, Endianness};
+    let addresses = |architecture, order, code: &[u32], relocations: &[(u64, _, bool)]| {
+        let relocations: Vec<_> = relocations
+            .iter()
+            .map(|&(at, r_type, own)| (at, object::RelocationFlags::Elf { r_type }, own))
+            .collect();
+        let bytes = object_file(
+            object::BinaryFormat::Elf,
+            architecture,
+            order,
+            code,
+            &relocations,
+        );
+        let image = loaded(&bytes, &format!("parts-{architecture:?}"));
+        assert!(image.relocated.complete);
+        let start = crate::loader::named(&image, "own").addr;
+        image
+            .relocated
+            .addresses
+            .iter()
+            .map(|(field, address)| {
+                assert_eq!(*address, start);
+                field - start
+            })
+            .collect::<Vec<u64>>()
+    };
+    // lis r3, own@ha; addi r3, r3, own@l; addis r4, r4, (own - .)@ha; blr
+    let powerpc = addresses(
+        Architecture::PowerPc,
+        Endianness::Big,
+        &[0x3c60_0000, 0x3863_0000, 0x3c84_0000, 0x4e80_0020],
+        &[
+            (2, elf::R_PPC_ADDR16_HA, true),
+            (6, elf::R_PPC_ADDR16_LO, true),
+            (10, elf::R_PPC_REL16_HA, true),
+        ],
+    );
+    assert_eq!(powerpc, [2, 6]);
+    // lui v0, %hi(own); addiu v0, v0, %lo(own); jr ra; nop
+    let mips = addresses(
+        Architecture::Mips,
+        Endianness::Big,
+        &[0x3c02_0000, 0x2442_0000, 0x03e0_0008, 0],
+        &[(0, elf::R_MIPS_HI16, true), (4, elf::R_MIPS_LO16, true)],
+    );
+    assert_eq!(mips, [0, 4]);
+    // lui a0, %hi(own); lui a1, %tprel_hi(own); ret
+    let riscv = addresses(
+        Architecture::Riscv64,
+        Endianness::Little,
+        &[0x0000_0537, 0x0000_05b7, 0x0000_8067],
+        &[
+            (0, elf::R_RISCV_HI20, true),
+            (4, elf::R_RISCV_TPREL_HI20, true),
+        ],
+    );
+    assert_eq!(riscv, [0]);
 }

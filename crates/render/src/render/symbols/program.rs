@@ -62,9 +62,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             .functions
             .iter()
             .filter_map(|(addr, function)| {
-                let Some(name) = function.name.as_deref() else {
-                    return None;
-                };
+                let name = function.name.as_deref()?;
                 super::super::go_values::shape(name).map(|_| (*addr, name.to_owned()))
             })
             .collect(),
@@ -72,9 +70,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             .functions
             .iter()
             .filter_map(|(address, function)| {
-                let Some(name) = function.name.as_ref() else {
-                    return None;
-                };
+                let name = function.name.as_ref()?;
                 if super::super::provenance::allocation_is_reallocated(name).is_some() {
                     Some((*address, name.clone()))
                 } else {
@@ -175,12 +171,19 @@ fn named_functions(image: &Image, import_wrappers: bool) -> Vec<Named<'_>> {
     })
 }
 
-/// The identifiers the imports are printed by, called through a slot or a stub.
+/// The identifiers the imports are printed by, called through a slot or a stub. A function
+/// of the image that its own stubs reach is none, though another module may replace it.
 fn printed_imports(image: &Image, named: &[Named<'_>], import_wrappers: bool) -> FxHashSet<String> {
+    let own: FxHashSet<&str> = image
+        .local_stubs
+        .values()
+        .filter_map(|target| image.functions.get(target)?.name.as_deref())
+        .collect();
     let imported: FxHashSet<&str> = image
         .imports
         .values()
         .map(String::as_str)
+        .filter(|name| !own.contains(name))
         .filter(|name| vlk_prototypes::prototypes::variable(name, image).is_none())
         .collect();
     let stubs = named.iter().filter(|(_, function, ..)| {
@@ -244,9 +247,7 @@ fn method_names(image: &Image) -> FxHashMap<u64, String> {
         .functions
         .iter()
         .filter_map(|(addr, function)| {
-            let Some(source) = function.name.as_deref() else {
-                return None;
-            };
+            let source = function.name.as_deref()?;
             if let Some(decorated) = source.strip_prefix('?')
                 && let Some((method, _)) = decorated.split_once('@')
                 && !method.is_empty()
@@ -272,17 +273,13 @@ fn function_returns(program: &Program) -> FxHashMap<u64, vlk_types::types::CType
         .functions
         .iter()
         .filter_map(|(address, function)| {
-            let Some(name) = function.name.as_deref() else {
-                return None;
-            };
+            let name = function.name.as_deref()?;
             let prototype = if function.is_import_stub() {
                 vlk_prototypes::prototypes::for_image(name, image)
             } else {
                 vlk_analysis::analysis::runtime::declaration(program, *address)
             };
-            let Some(prototype) = prototype else {
-                return None;
-            };
+            let prototype = prototype?;
             Some((*address, prototype.ret.clone()))
         })
         .collect()

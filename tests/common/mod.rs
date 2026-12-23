@@ -1,10 +1,14 @@
 // Each test binary uses a different subset of these helpers.
 #![allow(
     dead_code,
+    unused_imports,
     reason = "Integration test targets use different subsets of these shared helpers."
 )]
 
 pub mod compiler;
+mod program;
+
+pub use program::{Program, body};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +34,14 @@ pub fn uses_of_constant(binary: &mut vlk::service::Binary, value: u64) -> Vec<u6
         .filter(|constant| constant.value == value)
         .map(|constant| constant.instruction)
         .collect()
+}
+
+/// The type of what a call that nothing declares leaves in the result register.
+pub fn result_register(isa: vlk::target::Isa) -> &'static str {
+    match vlk::arch::register_bits(isa, vlk::arch::RETURN) {
+        32 => "uint32_t",
+        _ => "uint64_t",
+    }
 }
 
 /// What `value` gives as JSON.

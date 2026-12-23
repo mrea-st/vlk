@@ -131,12 +131,12 @@ pub(super) fn union_views(start: u64, fields: &[(u64, CType)]) -> Vec<(i64, u8, 
 
 pub(super) fn defined(name: &str, members: &[String], packed: bool) -> String {
     let end = if packed {
-        super::super::prelude::PACKED_END
+        "} __attribute__((packed));"
     } else {
         "};"
     };
     let line = format!("{name} {{ {} {end}", members.join(" "));
-    if line.len() <= MAX_INLINE_STRUCTURE_LENGTH {
+    if line.len() <= super::super::lines::WIDTH {
         return format!("{line}\n");
     }
     let mut text = format!("{name} {{\n");
@@ -259,5 +259,3 @@ pub(super) fn debug_definitions(ir: &FunctionIr, code: &str, ctx: &Ctx<'_>) -> V
         })
         .collect()
 }
-
-pub(super) const MAX_INLINE_STRUCTURE_LENGTH: usize = 100;

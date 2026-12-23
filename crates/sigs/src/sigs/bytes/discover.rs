@@ -2,11 +2,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeSet, VecDeque};
 
 use std::time::Instant;
-use yaxpeax_arch::{Decoder as _, ReaderBuilder};
-use yaxpeax_arm::armv7::{InstDecoder, Opcode, Operand};
 
 use super::{MIN_BYTES, normalize};
 use crate::sigs::Database;
+use vlk_analysis::lift::arm32_instruction;
 use vlk_base::deadline::passed;
 use vlk_base::error::Result;
 use vlk_base::target::Isa;
@@ -110,7 +109,6 @@ fn call_targets(image: &Image, deadline: Option<Instant>) -> Result<BTreeSet<u64
         .collect();
     let mut visited = FxHashSet::default();
     let mut targets: BTreeSet<_> = pending.iter().copied().collect();
-    let decoder = InstDecoder::default().allow_nonconforming(false);
     while let Some(pc) = pending.pop_front() {
         passed(deadline)?;
         if !pc.is_multiple_of(4)
@@ -132,39 +130,17 @@ fn call_targets(image: &Image, deadline: Option<Instant>) -> Result<BTreeSet<u64
         let Some(bytes) = image.read_vaddr(pc, 4) else {
             continue;
         };
-        let mut reader = ReaderBuilder::<u32, u8>::read_at(bytes, 0);
-        let instruction = match decoder.decode(&mut reader) {
-            Ok(instruction) => instruction,
-            Err(_) if vlk_analysis::lift::arm32_position_independent_instruction(bytes) => {
-                if let Some(next) = pc.checked_add(4) {
-                    pending.push_back(next);
-                }
-                continue;
-            }
-            Err(_) => continue,
+        let Some(instruction) = arm32_instruction(bytes, ArmMode::Arm, false) else {
+            continue;
         };
-        let word = u32::from_le_bytes(bytes.try_into().expect("four bytes were read"));
-        if matches!(instruction.opcode, Opcode::B | Opcode::BL) {
-            if let Some(target) = normalize::arm32::branch_target(word, pc) {
-                pending.push_back(target);
-                if instruction.opcode == Opcode::BL {
-                    targets.insert(target);
-                }
+        if let Some(target) = instruction.target(pc).filter(|_| !instruction.exchanges()) {
+            pending.push_back(target);
+            if instruction.calls() {
+                targets.insert(target);
             }
-            if instruction.opcode == Opcode::B && word >> 28 == 14 {
-                continue;
-            }
-        } else {
-            let return_load = matches!(instruction.opcode, Opcode::POP | Opcode::LDM(..))
-                && instruction
-                    .operands
-                    .iter()
-                    .any(|operand| matches!(operand, Operand::RegList(list) if list & 0x8000 != 0));
-            let unknown_jump = instruction.opcode == Opcode::BX
-                || matches!(instruction.operands[0], Operand::Reg(reg) if reg.number() == 15);
-            if (return_load || unknown_jump) && word >> 28 == 14 {
-                continue;
-            }
+        }
+        if instruction.ends() {
+            continue;
         }
         if let Some(next) = pc.checked_add(4) {
             pending.push_back(next);

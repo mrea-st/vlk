@@ -39,7 +39,13 @@ fn runtime_pointer_summaries_preserve_all_return_bits() {
             let arguments = summary.arguments.expect("known arguments");
             let convention = crate::lift::convention_of(&program, function.addr);
             let integers = arguments.count_in(convention.arguments());
-            assert_eq!(integers, prototype.fixed());
+            // The assembly convention passes every argument on the stack.
+            let fixed = if convention.go_registers() {
+                prototype.fixed()
+            } else {
+                0
+            };
+            assert_eq!(integers, fixed, "{fixture}: {:?}", function.name);
             assert_eq!(
                 crate::analysis::summary::parameter_kinds(&program, function.addr).pointers,
                 0,

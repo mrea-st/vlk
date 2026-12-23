@@ -3,12 +3,19 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{FunctionIr, Stmt};
 use vlk_types::types::{CType, Param};
 
+fn clang_available() -> bool {
+    let found = Command::new("clang").arg("--version").output().is_ok();
+    if !found {
+        vlk_base::skip_test("rendered C: clang unavailable");
+    }
+    found
+}
+
 #[test]
 fn wrapping_arithmetic_avoids_c_overflow() {
     use std::io::Write;
 
-    if Command::new("clang").arg("--version").output().is_err() {
-        vlk_base::skip_test("C overflow regression: clang unavailable");
+    if !clang_available() {
         return;
     }
     let value = raw_bin(
@@ -177,8 +184,7 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
     if !Proofs::available() {
         return;
     }
-    if Command::new("clang").arg("--version").output().is_err() {
-        vlk_base::skip_test("rendered C SMT proofs: clang unavailable");
+    if !clang_available() {
         return;
     }
     let mut source = String::from("#include <stdint.h>\n");
@@ -324,8 +330,7 @@ fn rendered_c_with_undefined_or_different_results_is_refuted() {
     if !Proofs::available() {
         return;
     }
-    if Command::new("clang").arg("--version").output().is_err() {
-        vlk_base::skip_test("rendered C SMT proofs: clang unavailable");
+    if !clang_available() {
         return;
     }
     let sum = Expr::SignExtend {
@@ -391,7 +396,7 @@ fn rendered_proofs(source: String, originals: BTreeMap<String, Value>) -> Proofs
 
 #[test]
 fn compiled_assignments_and_return_conversions_are_equivalent() {
-    if !Proofs::available() {
+    if !Proofs::available() || !clang_available() {
         return;
     }
     let mut source = String::from("#include <stdint.h>\n");
@@ -494,13 +499,8 @@ fn integer_addresses_read_memory_without_casts_to_their_sign() {
     if !Proofs::available() {
         return;
     }
-    for executable in ["uv", "clang"] {
-        if Command::new(executable).arg("--version").output().is_err() {
-            vlk_base::skip_test(format!(
-                "rendered address SMT proofs: {executable} unavailable"
-            ));
-            return;
-        }
+    if !clang_available() {
+        return;
     }
     let mut source = String::from("#include <stdint.h>\n");
     let mut originals = BTreeMap::new();

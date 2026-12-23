@@ -9,6 +9,8 @@ use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_types::types::Convention;
 
+use crate::lift::Summaries;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Base {
     Entry(u16),
@@ -512,13 +514,7 @@ fn read_only_word(image: &Image, addr: u64) -> Option<u64> {
         return None;
     };
     if !section.read_only {
-        if image.isa == vlk_base::target::Isa::Arm32
-            && let Some(Expr::Const(value, _)) =
-                crate::lift::arm32_literal(image, &Expr::number(addr), 4, false)
-        {
-            return Some(value);
-        }
-        return None;
+        return super::constant_data::constant(image, addr, pointer_bytes(image) as u8);
     }
     match image.read_pointer(addr) {
         Some(vlk_loader::loader::Pointer::Address(address)) => Some(address),
@@ -995,7 +991,10 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                 remove_call_target_assignments(stmts, position, &through);
             }
             Decision::Slot(found) => {
-                let arity = common_arity(program, &found.candidates);
+                // A variable may come to hold a function that takes more than its first.
+                let arity = (found.table != Table::Variable)
+                    .then_some(&found.candidates)
+                    .and_then(|candidates| common_arity(program, &summaries, candidates));
                 if let StmtKind::Call(Call {
                     via,
                     args,
@@ -1017,32 +1016,24 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
     }
 }
 
-/// Where the calls through registers in `blocks` go that reach a known function or an
-/// import, named by its slot, by the block and the position of the call.
-pub(super) fn register_calls(
+/// Gives `found` what is known of where each statement of `blocks` goes for which `through`
+/// has an expression, by its block and position.
+fn trace(
     program: &Program,
     blocks: &[Block],
-) -> FxHashMap<(usize, usize), u64> {
-    let image = program.image();
-    let through_register = |stmt: &Stmt| match &stmt.kind {
-        StmtKind::Call(Call {
-            target: None,
-            through: Some(through),
-            ..
-        }) => matches!(crate::passes::memory::strip_mask(through), Expr::Reg { .. }),
-        _ => false,
-    };
-    let mut targets = FxHashMap::default();
+    through: fn(&Stmt) -> Option<&Expr>,
+    mut found: impl FnMut((usize, usize), &Tracker<'_>, Value),
+) {
     if !blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(through_register)
+        .any(|stmt| through(stmt).is_some())
     {
-        return targets;
+        return;
     }
     let tracker = Tracker {
         program,
-        sp: vlk_arch::arch::stack_pointer(image.isa),
+        sp: vlk_arch::arch::stack_pointer(program.image().isa),
         loads: Default::default(),
         constructors: false,
         returns: None,
@@ -1052,31 +1043,99 @@ pub(super) fn register_calls(
         let Some(mut state) = state else { continue };
         for (position, stmt) in block.stmts.iter().enumerate() {
             let site = (index as u32, position as u32);
-            if through_register(stmt)
-                && let StmtKind::Call(Call {
-                    through: Some(through),
-                    ..
-                }) = &stmt.kind
-            {
-                let target = match tracker.eval(&state, through, site, &mut 0) {
-                    Value::Import(slot) => Some(slot),
-                    Value::Const(target, _) => Some(image.code_address(target))
-                        .filter(|target| image.functions.contains_key(target)),
-                    _ => None,
-                };
-                targets.extend(target.map(|target| ((index, position), target)));
+            if let Some(through) = through(stmt) {
+                let value = tracker.eval(&state, through, site, &mut 0);
+                found((index, position), &tracker, value);
             }
             tracker.step(&mut state, stmt, site);
         }
     }
+}
+
+/// Where the calls through registers in `blocks` go that reach a known function or an
+/// import, named by its slot, by the block and the position of the call.
+pub(super) fn register_calls(
+    program: &Program,
+    blocks: &[Block],
+) -> FxHashMap<(usize, usize), u64> {
+    let image = program.image();
+    fn through_register(stmt: &Stmt) -> Option<&Expr> {
+        match &stmt.kind {
+            StmtKind::Call(Call {
+                target: None,
+                through: Some(through),
+                ..
+            }) => matches!(crate::passes::memory::strip_mask(through), Expr::Reg { .. })
+                .then_some(through),
+            _ => None,
+        }
+    }
+    let mut targets = FxHashMap::default();
+    trace(program, blocks, through_register, |at, _, value| {
+        let target = match value {
+            Value::Import(slot) => Some(slot),
+            Value::Const(target, _) => Some(image.code_address(target))
+                .filter(|target| image.functions.contains_key(target)),
+            _ => None,
+        };
+        targets.extend(target.map(|target| (at, target)));
+    });
     targets
 }
 
-fn common_arity(program: &Program, candidates: &[u64]) -> Option<usize> {
+/// The variable the value `name` was loaded from and the function it holds as the program
+/// starts.
+fn held_first(tracker: &Tracker<'_>, name: Base) -> Option<(u64, u64)> {
+    let image = tracker.program.image();
+    let Some(Value::Const(slot, _)) = tracker.loads.borrow().get(&name).copied() else {
+        return None;
+    };
+    let Some(vlk_loader::loader::Pointer::Address(first)) = image.read_pointer(slot) else {
+        return None;
+    };
+    let first = image.code_address(first);
+    image
+        .functions
+        .contains_key(&first)
+        .then_some((slot, first))
+}
+
+/// How many arguments the function takes that a variable holds first, for each call in
+/// `blocks` through one that names none, by its block and position.
+pub(super) fn taken_by_first(
+    program: &Program,
+    summaries: Summaries<'_>,
+    blocks: &[Block],
+) -> FxHashMap<(usize, usize), usize> {
+    fn unnamed(stmt: &Stmt) -> Option<&Expr> {
+        match &stmt.kind {
+            StmtKind::Call(Call {
+                target: None,
+                through: Some(through),
+                args: None,
+                convention,
+                ..
+            }) if !convention.arguments().is_empty() => Some(through),
+            _ => None,
+        }
+    }
+    let mut found = FxHashMap::default();
+    trace(program, blocks, unnamed, |at, tracker, value| {
+        if let Value::Sym(name, 0) = value
+            && let Some((_, first)) = held_first(tracker, name)
+            && let Some(count) = common_arity(program, summaries, &[first])
+            && count != 0
+        {
+            found.insert(at, count);
+        }
+    });
+    found
+}
+
+fn common_arity(program: &Program, summaries: Summaries<'_>, candidates: &[u64]) -> Option<usize> {
     let mut arity = None;
     for candidate in candidates {
-        let summary = super::summary(program, *candidate);
-        let arguments = summary.arguments?;
+        let arguments = summaries(*candidate).arguments?;
         let registers = crate::lift::convention_of(program, *candidate).arguments();
         let found = arguments.count_in(registers);
         if arguments.further.is_some()
@@ -1169,6 +1228,13 @@ fn decide(
             Some(Decision::Direct(image.code_address(target), from))
         }
         Value::Import(slot) => Some(Decision::Import(slot)),
+        Value::Sym(name, 0) if let Some((slot, first)) = held_first(tracker, name) => {
+            Some(Decision::Slot(Via {
+                table: Table::Variable,
+                slot,
+                candidates: vec![first],
+            }))
+        }
         Value::Sym(name @ Base::Def(..), 0) if !vtables(program).is_empty() => {
             let loaded = tracker.loads.borrow();
             let Some(Value::Sym(table @ Base::Def(..), offset)) = loaded.get(&name).copied() else {

@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn i386_calling_conventions_preserve_arguments_and_cleanup() {
+    let program = common::Program::default();
     for optimization in ["O0", "O2"] {
         for variant in ["debug", "stripped"] {
             let mut binary = Binary::open(&common::fixtures_dir().join(format!(
@@ -21,7 +22,7 @@ fn i386_calling_conventions_preserve_arguments_and_cleanup() {
                 );
                 let rendered =
                     vlk::render::callee_names(binary.program()).functions[&address].clone();
-                let code = binary.decompile(address, None).unwrap();
+                let code = program.decompile(&mut binary, address, None).unwrap();
                 assert!(!code.contains("vlk_entry_stack_pointer"), "{code}");
                 syntax::run_printed(&code, "", &format!("return {rendered}({arguments}) != 20;"));
             }
@@ -30,10 +31,10 @@ fn i386_calling_conventions_preserve_arguments_and_cleanup() {
             let mut definitions = Vec::new();
             for function in ["cdecl_add", "stdcall_add", "fastcall_add", "thiscall_add"] {
                 let callee = binary.find(function).unwrap().addr;
-                definitions.push(binary.decompile(callee, None).unwrap());
+                definitions.push(program.decompile(&mut binary, callee, None).unwrap());
             }
-            definitions.push(binary.decompile(address, None).unwrap());
-            let code = vlk::render::combine(&definitions.join("\n"));
+            definitions.push(program.decompile(&mut binary, address, None).unwrap());
+            let code = program.joined(&definitions.join("\n"));
             assert!(!code.contains("vlk_entry_stack_pointer"), "{code}");
             syntax::run_printed(
                 &code,
@@ -69,6 +70,7 @@ fn i386_import_arguments_follow_the_cdecl_stack_layout() {
 
 #[test]
 fn i386_pic_calls_to_defined_plt_symbols_keep_stack_arguments() {
+    let program = common::Program::default();
     for optimization in ["O0", "O2"] {
         for variant in ["debug", "stripped"] {
             let mut binary = Binary::open(&common::fixtures_dir().join(format!(
@@ -87,10 +89,10 @@ fn i386_pic_calls_to_defined_plt_symbols_keep_stack_arguments() {
                 .addr;
             let address = binary.find("via_plt").unwrap().addr;
             let rendered = vlk::render::callee_names(binary.program()).functions[&address].clone();
-            let code = vlk::render::combine(&format!(
+            let code = program.joined(&format!(
                 "{}\n{}",
-                binary.decompile(callee, None).unwrap(),
-                binary.decompile(address, None).unwrap()
+                program.decompile(&mut binary, callee, None).unwrap(),
+                program.decompile(&mut binary, address, None).unwrap()
             ));
             assert!(!code.contains("vlk_entry_stack_pointer"), "{code}");
             syntax::run_printed(
@@ -198,9 +200,10 @@ fn windows_stdcall_imports_preserve_printed_arguments() {
 
 #[test]
 fn i386_absolute_jump_table_preserves_cases_and_values() {
+    let program = common::Program::default();
     let mut binary = Binary::open(&common::fixtures_dir().join("i386_switch.elf")).unwrap();
     let address = binary.find("sw").unwrap().addr;
-    let code = binary.decompile(address, None).unwrap();
+    let code = program.decompile(&mut binary, address, None).unwrap();
     assert!(code.contains("switch ("), "{code}");
     for (value, target) in (5..=10).zip(["a", "b", "c", "d", "e", "f"]) {
         let start = code.find(&format!("case {value}:")).expect("switch case");
@@ -212,10 +215,10 @@ fn i386_absolute_jump_table_preserves_cases_and_values() {
     let mut definitions = Vec::new();
     for name in ["a", "b", "c", "d", "e", "f"] {
         let callee = binary.find(name).unwrap().addr;
-        definitions.push(binary.decompile(callee, None).unwrap());
+        definitions.push(program.decompile(&mut binary, callee, None).unwrap());
     }
     definitions.push(code);
-    let code = vlk::render::combine(&definitions.join("\n"));
+    let code = program.joined(&definitions.join("\n"));
     syntax::run_printed(
         &code,
         "uint32_t g;",

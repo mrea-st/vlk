@@ -10,8 +10,10 @@ mod system;
 mod vector;
 
 use super::lanes::{
-    absolute_difference, complement, lane_shift, lanewise, looked_up, narrowed, replicate,
-    replicated, reverse_lanes, rounding_shift, window,
+    Halving, absolute, absolute_difference, complement, doubling_multiply_high, every_other,
+    halved, held_narrow, high_half, inserted, interleaved, lane_shift, lanewise, leading_signs,
+    looked_up, narrowed, negated, neighbours_added, replicate, replicated, reverse_lanes, selected,
+    shifted_right, transposed, widened, window,
 };
 use integer::{
     Factors, destination, extend_shift, immediate, lift_alu, lift_bitfield, lift_bitfield_insert,
@@ -20,8 +22,8 @@ use integer::{
     register_width,
 };
 use lanes::{
-    Vector, by_halves, doubling_mul_high, element_bits, immediate_lane, lane, lane_value, simd,
-    source_halves, unzip, vector, widened, write_narrow,
+    Vector, by_halves, element_bits, immediate_lane, lane, lane_value, simd, source_halves, unzip,
+    vector, write_narrow,
 };
 use memory::{lift_load, lift_pair, lift_store};
 
@@ -39,12 +41,6 @@ use vlk_types::types::{CallKind, Precision};
 pub(super) enum LaneParity {
     Odd,
     Even,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum VectorHalf {
-    Upper,
-    Lower,
 }
 
 #[derive(Clone, Copy)]
@@ -544,13 +540,12 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
             // An outlined sequence runs as part of its caller: it reads and
             // leaves flags and registers no call would.
             if let Some(body) = target.and_then(|target| {
-                let named = named_outlined(lifter.image, target);
-                if !named && !flags_read_from(lifter.image, pc + 4) {
-                    return None;
-                }
                 let body = returning_body(lifter.image, target)?;
-                (named || body.iter().any(|step| sets_flags(step.instruction.opcode)))
-                    .then_some(body)
+                (named_outlined(lifter.image, target)
+                    || body.iter().any(|step| sets_flags(step.instruction.opcode))
+                        && flags_read_from(lifter.image, pc + 4)
+                    || leaves_preserved(lifter.program, target, &body))
+                .then_some(body)
             }) {
                 link(lifter, pc);
                 for step in &body {
@@ -597,7 +592,7 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
                 pc
             };
             let address = base.wrapping_add_signed(offset);
-            lifter.put(operands[0], Expr::number(address))?;
+            lifter.put(operands[0], Expr::address(address))?;
         }
         // Pointers carry no authentication codes in this model, so signing,
         // authenticating and stripping keep their values.
@@ -745,6 +740,42 @@ fn returning_body(
         body.push(step);
     }
     None
+}
+
+/// Whether `body`, the code at `address`, returns with another value in a register that
+/// the convention preserves, which it did not store first. It is then a piece of its
+/// callers.
+fn leaves_preserved(
+    program: &vlk_program::program::Program,
+    address: u64,
+    body: &[Decoded<Instruction>],
+) -> bool {
+    use vlk_types::types::Convention;
+    let convention = crate::lift::convention_of(program, address);
+    if !matches!(convention, Convention::Aapcs64 | Convention::AppleArm64) {
+        return false;
+    }
+    let mut lifter = Lifter::new(program, address);
+    for step in body {
+        Machine::step(&mut lifter, &step.instruction, step.pc);
+    }
+    let general = 19..=28;
+    let vectors = vlk_arch::arch::aarch64::V0..vlk_arch::arch::aarch64::V0 + 64;
+    let mut stored = rustc_hash::FxHashSet::default();
+    lifter.out.stmts.iter().any(|stmt| {
+        match &stmt.kind {
+            StmtKind::Store { value, .. } => {
+                vlk_ir::ir::visit::collect_reads(value, &mut stored);
+            }
+            StmtKind::Assign { dest, .. } => {
+                return (general.contains(&dest.index) || vectors.contains(&dest.index))
+                    && !convention.clobbered().contains(&dest.index)
+                    && !stored.contains(&dest.index);
+            }
+            _ => {}
+        }
+        false
+    })
 }
 
 fn uses_flags(opcode: a64::Opcode) -> bool {

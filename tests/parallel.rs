@@ -173,14 +173,22 @@ fn batch_keeps_duplicates_failures_order_and_cached_output() {
     let results = binary.decompile_many(&selected, None).unwrap();
     let actual: Vec<_> = results
         .into_iter()
-        .map(|result| result.map_err(|error| error.to_string()))
+        .map(|result| {
+            result
+                .map(|unit| unit.code())
+                .map_err(|error| error.to_string())
+        })
         .collect();
     assert_eq!(actual, expected);
     let mut fresh = Binary::open(&common::fixtures_dir().join("calls_a64.elf")).unwrap();
     let results = fresh.decompile_many(&selected, None).unwrap();
     let actual: Vec<_> = results
         .into_iter()
-        .map(|result| result.map_err(|error| error.to_string()))
+        .map(|result| {
+            result
+                .map(|unit| unit.code())
+                .map_err(|error| error.to_string())
+        })
         .collect();
     assert_eq!(actual, expected);
     for &address in &addresses {
@@ -227,11 +235,15 @@ for (const result of b.decompile(b.functions().slice(0, 5))) {{
     assert!(outcome.error.is_none(), "{:?}", outcome.error);
     let mut binary = Binary::open(&path).unwrap();
     let addresses: Vec<_> = binary.image().functions.keys().copied().take(5).collect();
-    let code: Vec<String> = addresses
+    let units: Vec<_> = addresses
         .iter()
-        .map(|&address| binary.decompile(address, None).unwrap())
+        .map(|&address| binary.decompile_unit(address, None).unwrap())
         .collect();
-    assert_eq!(outcome.output, vlk::render::combine(&code.join("\n")));
+    let program = vlk::render::joined(&units);
+    assert_eq!(
+        outcome.output,
+        [program.declarations, program.functions.join("\n")].concat()
+    );
 }
 
 #[test]
@@ -248,7 +260,7 @@ fn single_function_batch_reuses_only_the_single_request_summaries() {
         let mut batch = Binary::open(&path).unwrap();
         let mut results = batch.decompile_many(&[addr], None).unwrap();
         assert_eq!(results.len(), 1, "{fixture}");
-        assert_eq!(results.remove(0).unwrap(), expected, "{fixture}");
+        assert_eq!(results.remove(0).unwrap().code(), expected, "{fixture}");
         // The batch reuses the structures the single request shared, so it
         // summarizes no more than that request did, and alike.
         let single = &single.program().facts().summaries;
@@ -275,7 +287,10 @@ fn timed_out_batch_can_be_retried_and_signatures_match_single_requests() {
     let mut single = Binary::open(&path).unwrap();
     single.identify(&signatures, None).unwrap();
     for (address, result) in std::iter::zip(addresses, batch) {
-        assert_eq!(result.unwrap(), single.decompile(address, None).unwrap());
+        assert_eq!(
+            result.unwrap().code(),
+            single.decompile(address, None).unwrap()
+        );
     }
 }
 
@@ -366,7 +381,11 @@ void *top(unsigned long n) { return invoke(n); }
     let results = batch.decompile_many(&[top, top], None).unwrap();
     let actual: Vec<_> = results
         .into_iter()
-        .map(|result| result.map_err(|error| error.to_string()))
+        .map(|result| {
+            result
+                .map(|unit| unit.code())
+                .map_err(|error| error.to_string())
+        })
         .collect();
     assert_eq!(actual, [first.clone(), first]);
 }

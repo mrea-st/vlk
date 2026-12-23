@@ -13,8 +13,8 @@ use integer::{
     signed_product_lost, stack_adjust, stack_reads_before, unknown_flags, wide_divide, with_carry,
 };
 use operands::{
-    gpr, load_at, memory_address, memory_width, operand, operand_width, write_destination,
-    write_operand,
+    gpr, in_segment, load_at, memory_address, memory_width, operand, operand_width,
+    write_destination, write_operand,
 };
 use string::{lift_string, string_size};
 pub(super) use x87::returned_float;
@@ -274,7 +274,7 @@ fn jump(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
             .push(Stmt::branch(resolved_target(ins, relocation_target)));
     } else {
         let target = match linkage_slot(lifter.image, ins) {
-            Some(slot) => load_at(Expr::number(slot), 4),
+            Some(slot) => load_at(Expr::address(slot), 4),
             None => operand(ins, 0)?,
         };
         match super::pointer_target(lifter.image, &target) {
@@ -315,12 +315,21 @@ fn linkage_slot(image: &Image, ins: &Instruction) -> Option<u64> {
     {
         return None;
     }
-    let table = [".got.plt", ".got"]
-        .into_iter()
-        .find_map(|name| image.sections.iter().find(|section| section.name == name))?;
+    let table = offset_table(image)?;
     Some(u64::from(
-        (table.vaddr as u32).wrapping_add(ins.memory_displacement32()),
+        (table as u32).wrapping_add(ins.memory_displacement32()),
     ))
+}
+
+/// The address position-independent i386 code counts its data from.
+pub(crate) fn offset_table(image: &Image) -> Option<u64> {
+    if image.isa != Isa::I386 {
+        return None;
+    }
+    [".got.plt", ".got"]
+        .into_iter()
+        .find_map(|name| image.sections.iter().find(|section| section.name == name))
+        .map(|section| section.vaddr)
 }
 
 /// Appends the statements of `ins` and tells whether it ends the block; none where its
@@ -511,9 +520,10 @@ fn lift_instruction(
             lifter.out.stmts.push(Stmt::trap());
             return Some(true);
         }
-        // Hints change nothing a program sees.
-        Nop | Endbr64 | Reservednop | Pause | Wait | Prefetchnta | Prefetcht0 | Prefetcht1
-        | Prefetcht2 | Prefetchw => {}
+        // Hints change nothing a program sees, and `emms` only empties the x87 stack, which
+        // is told of each instruction after it.
+        Nop | Emms | Endbr64 | Reservednop | Pause | Wait | Prefetchnta | Prefetcht0
+        | Prefetcht1 | Prefetcht2 | Prefetchw => {}
         Mfence | Lfence | Sfence => {
             lifter.out.preserve(Write::Memory);
             lifter.out.stmts.push(Stmt::machine(
@@ -812,7 +822,11 @@ impl Machine for Lifter<'_> {
     }
 
     fn written(&mut self, instruction: &Instruction) -> Option<Vec<u16>> {
-        Some(written_registers(&mut self.info, instruction))
+        let mut written = written_registers(&mut self.info, instruction);
+        if x87::is_multimedia(instruction) {
+            written.extend(x87::multimedia_writes(self, instruction));
+        }
+        Some(written)
     }
 
     fn sets_flags(&self, instruction: &Instruction) -> bool {

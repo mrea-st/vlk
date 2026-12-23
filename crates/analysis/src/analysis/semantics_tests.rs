@@ -369,9 +369,7 @@ fn constant_reads(
     let big_endian = image.byte_order() == Some(object::Endianness::Big);
     let mut words = Vec::new();
     for (address, width) in found {
-        if super::constant_data::constant(image, address, width).is_none()
-            && crate::lift::arm32_literal(image, &Expr::number(address), width, false).is_none()
-        {
+        if super::constant_data::constant(image, address, width).is_none() {
             continue;
         }
         let end = address.saturating_add(u64::from(width));

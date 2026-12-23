@@ -93,6 +93,11 @@ impl<'a> Mentions<'a> {
         Self { text, words }
     }
 
+    /// Each name once, in no order.
+    pub(super) fn words(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.words.iter().copied()
+    }
+
     pub(super) fn contains(&self, name: &str) -> bool {
         if is_identifier(name) {
             self.words.contains(name)

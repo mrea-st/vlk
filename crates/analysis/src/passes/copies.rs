@@ -187,6 +187,7 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
                 || (reads_in_reader > 1
                     && !repeats(&value, &stmts[reader], dest.index, reads_in_reader))
                 || !further_result_moves(stmts, &uses, &params, index, reader)
+                || (dest.index == sp && matches!(&stmts[reader].kind, StmtKind::Call(_)))
             {
                 continue;
             }

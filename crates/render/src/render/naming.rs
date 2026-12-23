@@ -57,9 +57,7 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
     {
         return None;
     }
-    let Some(_) = global_pointer(&Expr::number(base), view, ctx) else {
-        return None;
-    };
+    global_pointer(&Expr::number(base), view, ctx)?;
     let name = ctx.globals.array_pointer(base, view);
     // Each term as an index and how many elements one step of it moves; a
     // 32-bit mask on a term that fits changes nothing.
@@ -85,13 +83,10 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
     let parts: Vec<(Expr, u64)> = match terms.iter().copied().map(steps).collect::<Option<_>>() {
         Some(value) => value,
         None => {
-            let Some(offset) = terms
+            let offset = terms
                 .into_iter()
                 .cloned()
-                .reduce(|sum, term| Expr::bin(BinOp::Add, sum, term))
-            else {
-                return None;
-            };
+                .reduce(|sum, term| Expr::bin(BinOp::Add, sum, term))?;
             let address = format!("(uintptr_t){name}");
             let text = format!(
                 "*({} *)({address} + {})",
@@ -104,17 +99,14 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
             return Some(view.printed(text, 12));
         }
     };
-    let Some(index) = parts
+    let index = parts
         .iter()
         .rev()
         .map(|(index, step)| match step {
             1 => index.clone(),
             step => Expr::bin(BinOp::Mul, index.clone(), Expr::number(*step)),
         })
-        .reduce(|sum, term| Expr::bin(BinOp::Add, sum, term))
-    else {
-        return None;
-    };
+        .reduce(|sum, term| Expr::bin(BinOp::Add, sum, term))?;
     let index = crate::render::expr::integer_sum(&index, ctx).address_integer();
     Some(view.printed(format!("{name}[{}]", index.text), 13))
 }
@@ -189,9 +181,47 @@ pub struct Layout {
 pub(crate) struct Place {
     pub(crate) text: String,
     pub(crate) ty: CType,
+    /// How tightly the text binds, as [`Printed::precedence`].
+    pub(crate) strength: u8,
 }
 
 impl Place {
+    /// A variable, a member or an element.
+    pub(crate) fn named(text: String, ty: CType) -> Self {
+        Self {
+            text,
+            ty,
+            strength: 13,
+        }
+    }
+
+    /// The address of `object`, which has the type.
+    fn address(object: &str, ty: CType) -> Self {
+        Self {
+            text: format!("&{object}"),
+            ty,
+            strength: 12,
+        }
+    }
+
+    /// What `pointer` points to.
+    fn behind(pointer: &str, ty: CType) -> Self {
+        Self {
+            text: dereferenced(pointer),
+            ty,
+            strength: if object(pointer).is_some() { 13 } else { 12 },
+        }
+    }
+
+    /// The place as the operand of `->` or `[]`.
+    fn operand(self) -> String {
+        if self.strength < 13 {
+            format!("({})", self.text)
+        } else {
+            self.text
+        }
+    }
+
     pub(crate) fn integer(&self) -> Option<(u32, bool)> {
         self.ty.integer().filter(|_| !self.ty.is_bool())
     }
@@ -238,11 +268,8 @@ pub(super) fn object_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Pla
             });
         if let Some(ty) = ty
             && offset == 0
-            && let Some(place) = (Place {
-                text: binding.object.clone(),
-                ty: ty.clone(),
-            })
-            .scalar(u64::from(width))
+            && let Some(place) =
+                Place::named(binding.object.clone(), ty.clone()).scalar(u64::from(width))
         {
             return Some(place);
         }
@@ -250,10 +277,10 @@ pub(super) fn object_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Pla
             && let Some(structure) = ty.strip_prefix("struct ")
             && let Some(member) = field_of(structure, offset, u64::from(width), ctx)
         {
-            return Place {
-                text: format!("{}.{}", binding.object, member.name),
-                ty: member.ty.clone(),
-            }
+            return Place::named(
+                format!("{}.{}", binding.object, member.name),
+                member.ty.clone(),
+            )
             .scalar(u64::from(width));
         }
     }
@@ -269,9 +296,9 @@ pub(crate) fn member_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Pla
 
 fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     if let Expr::Const(address, _) = addr
-        && let Some((text, ty)) = ctx.globals.header_object(*address, width)
+        && let Some((pointer, ty)) = ctx.globals.header_object(*address, width)
     {
-        return Some(Place { text, ty });
+        return Some(Place::behind(&pointer, ty));
     }
     if let Some(member) = object_access(addr, width, ctx) {
         return Some(member);
@@ -283,19 +310,13 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
             .or_else(|| super::expr::local_offset_integer(addr, ctx))
     {
         let ty = CType::int(width, false);
-        return Some(Place {
-            text: format!("*({ty} *)({address})"),
-            ty,
-        });
+        return Some(Place::behind(&format!("({ty} *)({address})"), ty));
     }
     if width == 1
         && let Some(part) = ctx.address_in_object(addr)
         && !part.contains('&')
     {
-        return Some(Place {
-            text: format!("*({part})"),
-            ty: CType::int(1, false),
-        });
+        return Some(Place::behind(&format!("({part})"), CType::int(1, false)));
     }
     if let Some((name, element, index)) = element_index(addr, ctx)
         && element == u64::from(width)
@@ -303,17 +324,15 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         let Some((_, _, _, _, base)) = element_terms(addr, ctx) else {
             return None;
         };
-        let Some(ty) = pointer_target(base, ctx) else {
-            return None;
+        let ty = pointer_target(base, ctx)?;
+        let place = match index {
+            Expr::Const(0, _) => Place::behind(&name, ty),
+            index => {
+                let index = crate::render::expr::integer_sum(&index, ctx).text;
+                Place::named(format!("{name}[{index}]"), ty)
+            }
         };
-        let text = match index {
-            Expr::Const(0, _) => dereferenced(&name),
-            index => format!(
-                "{name}[{}]",
-                crate::render::expr::integer_sum(&index, ctx).text
-            ),
-        };
-        if let Some(place) = (Place { text, ty }).scalar(u64::from(width)) {
+        if let Some(place) = place.scalar(u64::from(width)) {
             return Some(place);
         }
     }
@@ -330,10 +349,10 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         && !ctx.arrays.contains_key(&pointee)
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
     {
-        return Place {
-            text: arrow(&ctx.register(base, 64), member, ctx),
-            ty: member.ty.clone(),
-        }
+        return Place::named(
+            arrow(&ctx.register(base, 64), member, ctx),
+            member.ty.clone(),
+        )
         .scalar(u64::from(width));
     }
     if let Some((base, offset)) = held_member_address(addr)
@@ -343,21 +362,14 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         && !ctx.arrays.contains_key(&pointee)
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
     {
-        return Place {
-            text: arrow(name, member, ctx),
-            ty: member.ty.clone(),
-        }
-        .scalar(u64::from(width));
+        return Place::named(arrow(name, member, ctx), member.ty.clone()).scalar(u64::from(width));
     }
     if let Some(ty) = pointer_target(addr, ctx)
         && matches!(ty, CType::Int { bytes, .. } if bytes == width)
     {
         let address = super::expr::print(addr, ctx, 64);
         if address.is_pointer() {
-            return Some(Place {
-                text: dereferenced(&address.within(12, false).text),
-                ty,
-            });
+            return Some(Place::behind(&address.within(12, false).text, ty));
         }
     }
     None
@@ -399,9 +411,9 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         // (i + c) * scale reaches c * scale past i * scale.
         let (value, inner) = match value {
             Expr::Reg { index, width }
-                if ctx.whole_address(*width) && ctx.index_constants.contains_key(index) =>
+                if ctx.whole_address(*width)
+                    && let Some(inner) = ctx.known(*index).index_constant =>
             {
-                let inner = ctx.index_constants[index];
                 (
                     Expr::bin(BinOp::Sub, value.clone(), Expr::number(inner)),
                     inner as i64,
@@ -454,14 +466,7 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         Expr::Reg { index, .. } => ctx.register(*index, 64),
         Expr::Load { addr, .. } => match ctx.named_at(addr) {
             Some(name) => name.clone(),
-            None => {
-                let text = member_access(addr, 8, ctx)?.text;
-                if text.starts_with('*') {
-                    format!("({text})")
-                } else {
-                    text
-                }
-            }
+            None => member_access(addr, 8, ctx)?.operand(),
         },
         _ => return None,
     };
@@ -472,15 +477,9 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     let place = match element {
         CType::Named(name) => {
             let member = field_of(name.strip_prefix("struct ")?, phase, u64::from(width), ctx)?;
-            Place {
-                text: format!("{array}.{}", member.name),
-                ty: member.ty.clone(),
-            }
+            Place::named(format!("{array}.{}", member.name), member.ty.clone())
         }
-        element if phase == 0 => Place {
-            text: array,
-            ty: element.clone(),
-        },
+        element if phase == 0 => Place::named(array, element.clone()),
         _ => return None,
     };
     place.scalar(u64::from(width))
@@ -540,26 +539,21 @@ fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
     let Some((name, _, index, offset, base)) = element_terms(addr, ctx) else {
         return None;
     };
-    let Some(structure) = pointee_of(base, ctx) else {
-        return None;
-    };
+    let structure = pointee_of(base, ctx)?;
     if !ctx.arrays.contains_key(&structure) {
         return None;
     }
-    let Some(member) = ctx
+    let member = ctx
         .members
         .get(&(structure.clone(), offset as i64))
         .or_else(|| {
             ctx.member_views
                 .get(&(structure, offset as i64))
                 .and_then(|views| views.first())
-        })
-    else {
-        return None;
-    };
+        })?;
     Some((
-        Place {
-            text: match index {
+        Place::named(
+            match index {
                 Expr::Const(0, _) => arrow(&name, member, ctx),
                 index => format!(
                     "{name}[{}].{}",
@@ -567,8 +561,8 @@ fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
                     member.name
                 ),
             },
-            ty: member.ty.clone(),
-        },
+            member.ty.clone(),
+        ),
         member.width,
     ))
 }
@@ -601,24 +595,15 @@ pub(crate) fn member_pointer(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)>
         .iter()
         .find(|member| member.structure == structure && member.offset == offset)
     {
-        let place = Place {
-            text: format!("&{}", arrow(&pointer, member, ctx)),
-            ty: member.ty.clone(),
-        };
+        let place = Place::address(&arrow(&pointer, member, ctx), member.ty.clone());
         return Some((place, member.width));
     }
     let member = ctx.members.get(&(structure, offset))?;
     let text = arrow(&pointer, member, ctx);
     let place = match &member.ty {
-        CType::Array(element) => Place {
-            text,
-            ty: element.as_ref().clone(),
-        },
+        CType::Array(element) => Place::named(text, element.as_ref().clone()),
         CType::Void => return None,
-        ty => Place {
-            text: format!("&{text}"),
-            ty: ty.clone(),
-        },
+        ty => Place::address(&text, ty.clone()),
     };
     Some((place, member.width))
 }
@@ -638,9 +623,7 @@ pub(crate) fn field_address(addr: &Expr, ctx: &Ctx<'_>) -> Option<String> {
 /// The structure the pointer `expr` points at: a register's, or a local's
 /// the frame holds it in.
 fn pointee_of(expr: &Expr, ctx: &Ctx<'_>) -> Option<String> {
-    let Some(target) = pointer_target(expr, ctx) else {
-        return None;
-    };
+    let target = pointer_target(expr, ctx)?;
     let CType::Named(name) = target else {
         return None;
     };
@@ -673,7 +656,7 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             }
         }
         Expr::Reg { index, width } if ctx.whole_address(*width) => {
-            ctx.element_types.get(index).cloned()
+            ctx.known(*index).element.clone()
         }
         Expr::Load { addr, width, .. } if ctx.whole_address(width.saturating_mul(8)) => {
             if let Expr::Const(address, _) = addr.as_ref()
@@ -685,9 +668,7 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             if let Some(ty) = ctx.variable_at(addr).and_then(|variable| variable.target()) {
                 return Some(ty.clone());
             }
-            let Some(member) = member_access(addr, *width, ctx) else {
-                return None;
-            };
+            let member = member_access(addr, *width, ctx)?;
             let CType::Pointer(target) = member.ty else {
                 return None;
             };
@@ -784,9 +765,7 @@ fn size_of(ty: &CType, ctx: &Ctx<'_>) -> Option<u64> {
     match ty {
         CType::Pointer(_) => Some(8),
         CType::Named(name) if name.starts_with("struct ") => {
-            let Some(type_name) = name.strip_prefix("struct ") else {
-                return None;
-            };
+            let type_name = name.strip_prefix("struct ")?;
             ctx.arrays.get(type_name).map(|layout| layout.size)
         }
         _ => CType::pointer_to(ty.clone()).pointee_size().map(u64::from),
@@ -799,47 +778,25 @@ pub(crate) fn element_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<(String, u64
             let Some((base, _)) = ctx.globals.containing(*address) else {
                 return None;
             };
-            let Some(target) = ctx.globals.target(base) else {
-                return None;
-            };
-            let Some(size) = size_of(&target, ctx) else {
-                return None;
-            };
-            let Some(name) = ctx.globals.object_pointer(base) else {
-                return None;
-            };
+            let target = ctx.globals.target(base)?;
+            let size = size_of(&target, ctx)?;
+            let name = ctx.globals.object_pointer(base)?;
             Some((name, size))
         }
         Expr::Reg { index, width } if ctx.whole_address(*width) => {
             let name = ctx.register(*index, 64);
-            let Some(target) = pointer_target(expr, ctx) else {
-                return None;
-            };
-            let Some(size) = size_of(&target, ctx) else {
-                return None;
-            };
+            let target = pointer_target(expr, ctx)?;
+            let size = size_of(&target, ctx)?;
             Some((name, size))
         }
         Expr::Load { addr, width: 8, .. } => {
-            let Some(target) = pointer_target(expr, ctx) else {
-                return None;
-            };
-            let Some(size) = size_of(&target, ctx) else {
-                return None;
-            };
+            let target = pointer_target(expr, ctx)?;
+            let size = size_of(&target, ctx)?;
             if let Some(name) = ctx.named_at(addr) {
                 return Some((name.clone(), size));
             }
-            let Some(place) = member_access(addr, 8, ctx) else {
-                return None;
-            };
-            let text = place.text;
-            let text = if text.starts_with('*') {
-                format!("({text})")
-            } else {
-                text
-            };
-            Some((text, size))
+            let place = member_access(addr, 8, ctx)?;
+            Some((place.operand(), size))
         }
         _ => None,
     }
@@ -849,9 +806,7 @@ pub(crate) fn element_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<(String, u64
 /// the pointer, the size of its elements, and the element index `i + k`,
 /// which C scales by itself.
 pub(crate) fn element_index(addr: &Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr)> {
-    let Some(terms) = element_terms(addr, ctx) else {
-        return None;
-    };
+    let terms = element_terms(addr, ctx)?;
     match terms {
         (name, size, index, 0, _) => Some((name, size, index)),
         _ => None,
@@ -877,9 +832,7 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
         .enumerate()
         .filter(|(_, (_, negative))| !negative)
         .filter_map(|(at, (term, _))| {
-            let Some(pointer) = element_pointer(term, ctx) else {
-                return None;
-            };
+            let pointer = element_pointer(term, ctx)?;
             Some((at, pointer))
         });
     let Some((base_at, (base, size))) = bases.next() else {
@@ -914,8 +867,8 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
                     if let Expr::Reg { index, width } = other
                         && ctx.whole_address(*width)
                         && ctx
-                            .scaled_offsets
-                            .get(index)
+                            .known(*index)
+                            .offset_scale
                             .is_some_and(|scale| scale.is_multiple_of(size))
                     {
                         add(Expr::bin(BinOp::DivS, (*other).clone(), Expr::number(size)));
@@ -930,17 +883,10 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
             }
         }
     }
-    let Some(size_signed) = i64::try_from(size).ok() else {
-        return None;
-    };
+    let size_signed = i64::try_from(size).ok()?;
     let offset = (constant as i64).rem_euclid(size_signed) as u64;
     let steps = (constant as i64).div_euclid(size_signed);
     let index = match (index, steps) {
-        (None, steps) if steps < 0 => Expr::bin(
-            BinOp::Sub,
-            Expr::number(0),
-            Expr::number(steps.unsigned_abs()),
-        ),
         (None, steps) => Expr::number(steps as u64),
         (Some(index), 0) => index,
         (Some(index), steps) if steps < 0 => {
@@ -973,7 +919,7 @@ pub(super) fn whole(text: String) -> String {
 }
 
 /// What `pointer` points to: the object itself for the address of one.
-pub(super) fn dereferenced(pointer: &str) -> String {
+fn dereferenced(pointer: &str) -> String {
     match object(pointer) {
         Some(object) => object.to_owned(),
         None => format!("*{pointer}"),

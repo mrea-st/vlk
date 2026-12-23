@@ -1,8 +1,10 @@
 use super::{
-    BinOp, Expr, Instruction, LaneOp, LaneParity, Lifter, Operand, Operation, Vector, VectorHalf,
-    a64, absolute_difference, by_halves, complement, doubling_mul_high, immediate, immediate_lane,
-    lane_shift, lanewise, looked_up, narrowed, replicated, reverse_lanes, rounding_shift, simd,
-    source_halves, unzip, vector, widened, window, write_narrow,
+    BinOp, Expr, Halving, Instruction, LaneOp, LaneParity, Lifter, Operand, Operation, Vector, a64,
+    absolute, absolute_difference, by_halves, complement, doubling_multiply_high, halved,
+    held_narrow, high_half, immediate, immediate_lane, inserted, interleaved, lane_shift, lanewise,
+    leading_signs, looked_up, narrowed, negated, neighbours_added, replicated, reverse_lanes,
+    selected, shifted_right, simd, source_halves, transposed, unzip, vector, widened, window,
+    write_narrow,
 };
 use vlk_ir::ir::AesRound;
 use vlk_ir::ir::semantics::mask;
@@ -270,7 +272,7 @@ fn lane_by_lane(ins: &Instruction, dest: Vector) -> Option<Halves> {
         O::SQDMULH | O::SQRDMULH if matches!(bits, 16 | 32) => {
             let rounded = ins.opcode == O::SQRDMULH;
             by_halves(first()?, source_halves(ops[2])?, |x, y| {
-                doubling_mul_high(x, y, bits, rounded)
+                doubling_multiply_high(bits, x, y, rounded).0
             })
         }
         O::CMLT | O::CMLE => {
@@ -327,101 +329,43 @@ fn lane_by_lane(ins: &Instruction, dest: Vector) -> Option<Halves> {
             let count = immediate(ops[2])?;
             both(first()?, |x| lane_shift(LaneOp::ShiftLeft, bits, x, count))
         }
-        // Shifts that insert the source's bits and keep the destination's
-        // the shift leaves empty.
         O::SLI | O::SRI => {
             let count = immediate(ops[2])?;
-            let lane = mask(bits.into());
-            let (op, inserted) = if ins.opcode == O::SLI {
-                (LaneOp::ShiftLeft, (lane << count) & lane)
+            let op = if ins.opcode == O::SLI {
+                LaneOp::ShiftLeft
             } else {
-                (
-                    LaneOp::ShiftRight,
-                    lane.checked_shr(count as u32).unwrap_or(0),
-                )
+                LaneOp::ShiftRight
             };
-            let kept = Expr::number(!replicated(inserted, bits));
             by_halves(dest.halves(), first()?, |old, x| {
-                Expr::bin(
-                    BinOp::Or,
-                    Expr::bin(BinOp::And, old, kept.clone()),
-                    lane_shift(op, bits, x, count),
-                )
+                inserted(op, bits, x, count, old)
             })
         }
         _ => return None,
     })
 }
 
-fn shifted_right(bits: u8, value: Expr, count: u64, (signed, rounded): (bool, bool)) -> Expr {
-    match (signed, rounded) {
-        (_, true) => rounding_shift(bits, value, count, signed),
-        (true, false) => lane_shift(LaneOp::ShiftRightSigned, bits, value, count),
-        (false, false) => lane_shift(LaneOp::ShiftRight, bits, value, count),
-    }
-}
-
-/// Halving forms never overflow the lane: a sum is the common bits plus half the
-/// differing ones, a rounded one either's bits less half the differing ones, and a
-/// difference the halves' difference less a borrow from the low bits.
 fn halving(opcode: a64::Opcode, bits: u8, x: Expr, y: Expr) -> Expr {
     use a64::Opcode as O;
-    let op = if matches!(opcode, O::SHADD | O::SRHADD | O::SHSUB) {
-        LaneOp::ShiftRightSigned
-    } else {
-        LaneOp::ShiftRight
+    let of = match opcode {
+        O::SHADD | O::UHADD => Halving::Sum,
+        O::SRHADD => Halving::RoundedSum,
+        _ => Halving::Difference,
     };
-    let half = |value: Expr| lane_shift(op, bits, value, 1);
-    match opcode {
-        O::SHADD | O::UHADD => lanewise(
-            LaneOp::Add,
-            bits,
-            Expr::bin(BinOp::And, x.clone(), y.clone()),
-            half(Expr::bin(BinOp::Xor, x, y)),
-        ),
-        O::SRHADD => lanewise(
-            LaneOp::Sub,
-            bits,
-            Expr::bin(BinOp::Or, x.clone(), y.clone()),
-            half(Expr::bin(BinOp::Xor, x, y)),
-        ),
-        _ => lanewise(
-            LaneOp::Sub,
-            bits,
-            lanewise(LaneOp::Sub, bits, half(x.clone()), half(y.clone())),
-            Expr::bin(
-                BinOp::And,
-                Expr::bin(BinOp::And, complement(x), y),
-                Expr::number(replicated(1, bits)),
-            ),
-        ),
-    }
+    let signed = matches!(opcode, O::SHADD | O::SRHADD | O::SHSUB);
+    halved(of, bits, signed, x, y)
 }
 
 fn of_one_lane(opcode: a64::Opcode, bits: u8, x: Expr) -> Expr {
     use a64::Opcode as O;
-    let zero = || Expr::number(0);
-    let negated = |op, x| lanewise(op, bits, zero(), x);
-    let larger = |x, y| lanewise(LaneOp::MaxSigned, bits, x, y);
+    let counted = |op, x| lanewise(op, bits, x, Expr::number(0));
     match opcode {
-        O::NEG => negated(LaneOp::Sub, x),
-        O::ABS => larger(x.clone(), negated(LaneOp::Sub, x)),
-        O::SQNEG => negated(LaneOp::SubSaturatingSigned, x),
-        O::SQABS => larger(x.clone(), negated(LaneOp::SubSaturatingSigned, x)),
-        O::CNT => lanewise(LaneOp::PopCount, bits, x, zero()),
-        O::CLZ => lanewise(LaneOp::CountLeadingZeros, bits, x, zero()),
-        // The bits below the top one that match it are the leading zeros, less
-        // one, of the lane with each bit compared to the one above it.
-        _ => {
-            let above = lane_shift(LaneOp::ShiftRightSigned, bits, x.clone(), 1);
-            let neighbours = Expr::bin(BinOp::Xor, x, above);
-            lanewise(
-                LaneOp::Sub,
-                bits,
-                lanewise(LaneOp::CountLeadingZeros, bits, neighbours, zero()),
-                Expr::number(replicated(1, bits)),
-            )
-        }
+        O::NEG => negated(LaneOp::Sub, bits, x),
+        O::ABS => absolute(LaneOp::Sub, bits, x),
+        O::SQNEG => negated(LaneOp::SubSaturatingSigned, bits, x),
+        O::SQABS => absolute(LaneOp::SubSaturatingSigned, bits, x),
+        O::CNT => counted(LaneOp::PopCount, x),
+        O::CLZ => counted(LaneOp::CountLeadingZeros, x),
+        _ => leading_signs(bits, x),
     }
 }
 
@@ -443,15 +387,11 @@ fn dot_source(operand: Operand) -> Option<Halves> {
 /// The sum of the products of the four bytes of each 32-bit lane.
 fn products_of_four(signed: bool, x: Expr, y: Expr) -> Expr {
     let sum = |high| {
-        let wide = |x: &Expr| {
-            let op = Operation::Widen {
-                bits: 8,
-                signed,
-                high,
-            };
-            Expr::apply(op, vec![x.clone()])
+        let half = |x: &Expr| {
+            let (low, upper) = widened(x.clone(), 8, signed);
+            if high { upper } else { low }
         };
-        let products = lanewise(LaneOp::Mul, 16, wide(&x), wide(&y));
+        let products = lanewise(LaneOp::Mul, 16, half(&x), half(&y));
         let op = Operation::SumLanesLong { bits: 16, signed };
         Expr::apply(op, vec![products, Expr::number(0)])
     };
@@ -481,13 +421,6 @@ fn bitwise(ins: &Instruction, dest: Vector) -> Option<Halves> {
         }
         None => (vector(ops[1])?.halves(), vector(ops[2])?.halves()),
     };
-    let select = |mask: Expr, set: Expr, clear: Expr| {
-        Expr::bin(
-            BinOp::Or,
-            Expr::bin(BinOp::And, set, mask.clone()),
-            Expr::bin(BinOp::And, clear, complement(mask)),
-        )
-    };
     let old = dest.halves();
     Some(match ins.opcode {
         O::AND => by_halves(a, b, |x, y| Expr::bin(BinOp::And, x, y)),
@@ -498,9 +431,9 @@ fn bitwise(ins: &Instruction, dest: Vector) -> Option<Halves> {
         // bsl picks from the first source where the destination is set, bit
         // inserts the first source where the second is set, and bif where it
         // is clear.
-        O::BSL => (select(old.0, a.0, b.0), select(old.1, a.1, b.1)),
-        O::BIT => (select(b.0, a.0, old.0), select(b.1, a.1, old.1)),
-        O::BIF => (select(b.0, old.0, a.0), select(b.1, old.1, a.1)),
+        O::BSL => (selected(old.0, a.0, b.0), selected(old.1, a.1, b.1)),
+        O::BIT => (selected(b.0, a.0, old.0), selected(b.1, a.1, old.1)),
+        O::BIF => (selected(b.0, old.0, a.0), selected(b.1, old.1, a.1)),
         _ => return None,
     })
 }
@@ -561,12 +494,8 @@ fn wide(ins: &Instruction, dest: Vector) -> Option<Halves> {
     use a64::Opcode as O;
     let ops = ins.operands;
     let wide = dest.bits;
-    let half = |upper| {
-        if upper {
-            VectorHalf::Upper
-        } else {
-            VectorHalf::Lower
-        }
+    let extended = |(low, high): Halves, upper, signed| {
+        widened(if upper { high } else { low }, wide / 2, signed)
     };
     let accumulate = |op, value| {
         by_halves(dest.halves(), value, |all, lane| {
@@ -576,7 +505,7 @@ fn wide(ins: &Instruction, dest: Vector) -> Option<Halves> {
     // Both sources extended, or for the wide forms only the second.
     if let Some((form, signed, upper)) = widening(ins.opcode) {
         use Widening as W;
-        let extend = |source| widened(source, half(upper), wide / 2, signed);
+        let extend = |source| extended(source, upper, signed);
         let first = vector(ops[1])?.halves();
         let first = match form {
             W::AddWide | W::SubWide => first,
@@ -601,18 +530,18 @@ fn wide(ins: &Instruction, dest: Vector) -> Option<Halves> {
             let count = immediate(ops[2])?;
             let upper = matches!(ins.opcode, O::SSHLL2 | O::USHLL2 | O::SHLL2);
             let signed = matches!(ins.opcode, O::SSHLL | O::SSHLL2);
-            let extended = widened(vector(ops[1])?.halves(), half(upper), wide / 2, signed);
+            let value = extended(vector(ops[1])?.halves(), upper, signed);
             if count == 0 {
-                extended
+                value
             } else {
-                both(extended, |x| lane_shift(LaneOp::ShiftLeft, wide, x, count))
+                both(value, |x| lane_shift(LaneOp::ShiftLeft, wide, x, count))
             }
         }
         // The sums of neighbouring lanes, each extended.
         O::SADDLP | O::UADDLP | O::SADALP | O::UADALP => {
             let signed = matches!(ins.opcode, O::SADDLP | O::SADALP);
             let sums = both(vector(ops[1])?.halves(), |x| {
-                neighbours_added(x, wide, signed)
+                neighbours_added(wide, x, signed)
             });
             if matches!(ins.opcode, O::SADALP | O::UADALP) {
                 accumulate(LaneOp::Add, sums)
@@ -624,30 +553,11 @@ fn wide(ins: &Instruction, dest: Vector) -> Option<Halves> {
     })
 }
 
-fn neighbours_added(x: Expr, wide: u8, signed: bool) -> Expr {
-    let bits = u64::from(wide / 2);
-    let (even, odd) = if signed {
-        let up = lane_shift(LaneOp::ShiftLeft, wide, x.clone(), bits);
-        (
-            lane_shift(LaneOp::ShiftRightSigned, wide, up, bits),
-            lane_shift(LaneOp::ShiftRightSigned, wide, x, bits),
-        )
-    } else {
-        let low = Expr::number(replicated(mask(bits as u32), wide));
-        (
-            Expr::bin(BinOp::And, x.clone(), low),
-            lane_shift(LaneOp::ShiftRight, wide, x, bits),
-        )
-    };
-    lanewise(LaneOp::Add, wide, even, odd)
-}
-
 /// The lanes of the source, or of what is done with it first, at half their width.
 fn narrow(ins: &Instruction, before: Before, form: Narrowing) -> Option<Expr> {
     let ops = ins.operands;
     let source = vector(ops[1])?;
     let wide = source.bits;
-    let bits = wide / 2;
     let value = match before {
         Before::Nothing => source.halves(),
         Before::Shift { signed, rounded } => {
@@ -657,32 +567,15 @@ fn narrow(ins: &Instruction, before: Before, form: Narrowing) -> Option<Expr> {
             })
         }
         Before::High { op, rounded } => {
-            let round = Expr::number(replicated(1 << (bits - 1), wide));
             by_halves(source.halves(), vector(ops[2])?.halves(), |x, y| {
-                let mut value = lanewise(op, wide, x, y);
-                if rounded {
-                    value = lanewise(LaneOp::Add, wide, value, round.clone());
-                }
-                lane_shift(LaneOp::ShiftRight, wide, value, bits.into())
+                high_half(op, wide, x, y, rounded)
             })
         }
     };
     Some(match form {
         Narrowing::Truncate => narrowed(value, wide),
-        Narrowing::SaturateSigned { unsigned } => {
-            let op = Operation::Pack {
-                from: wide,
-                unsigned,
-            };
-            Expr::apply(op, vec![value.0, value.1])
-        }
-        Narrowing::SaturateUnsigned => {
-            let limit = Expr::number(replicated(mask(bits.into()), wide));
-            let held = both(value, |x| {
-                lanewise(LaneOp::MinUnsigned, wide, x, limit.clone())
-            });
-            narrowed(held, wide)
-        }
+        Narrowing::SaturateSigned { unsigned } => held_narrow(value, wide, (true, unsigned)),
+        Narrowing::SaturateUnsigned => held_narrow(value, wide, (false, true)),
     })
 }
 
@@ -754,8 +647,7 @@ fn permuted(ins: &Instruction, dest: Vector) -> Option<Halves> {
             if bits == 64 {
                 return Some((x, y));
             }
-            let low = Expr::apply(Operation::InterleaveLow(bits), vec![x.clone(), y.clone()]);
-            let high = Expr::apply(Operation::InterleaveHigh(bits), vec![x, y]);
+            let (low, high) = interleaved(x, y, bits);
             match (full, second) {
                 (true, _) => (low, high),
                 (false, false) => (low, zero()),
@@ -773,20 +665,10 @@ fn permuted(ins: &Instruction, dest: Vector) -> Option<Halves> {
                 (a.1, b.1)
             }
         }
-        O::TRN1 | O::TRN2 => {
-            let even = replicated(mask(bits.into()), 2 * bits);
-            let count = Expr::number(bits.into());
-            by_halves(a, b, |x, y| {
-                let kept = |value, lanes| Expr::bin(BinOp::And, value, Expr::number(lanes));
-                if ins.opcode == O::TRN1 {
-                    let up = Expr::bin(BinOp::Shl, kept(y, even), count.clone());
-                    Expr::bin(BinOp::Or, kept(x, even), up)
-                } else {
-                    let down = Expr::bin(BinOp::Shr, x, count.clone());
-                    Expr::bin(BinOp::Or, kept(down, even), kept(y, !even))
-                }
-            })
-        }
+        O::TRN1 | O::TRN2 => by_halves(a, b, |x, y| {
+            let (even, odd) = transposed(x, y, bits);
+            if ins.opcode == O::TRN1 { even } else { odd }
+        }),
         _ => {
             let op = pair_operation(ins.opcode)?;
             let even = unzip(a.clone(), b.clone(), bits, full, LaneParity::Even);

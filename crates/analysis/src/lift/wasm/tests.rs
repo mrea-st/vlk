@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::FxHashSet;
 use vlk_eval::eval::{self, Outcome};
-use vlk_ir::ir::FunctionIr;
+use vlk_ir::ir::{FunctionIr, MachineInstruction, Stmt, StmtKind};
 use vlk_loader::loader::wasm::Reader;
 
 const I32: u8 = 0x7f;
@@ -754,4 +754,121 @@ fn bulk_operations_on_another_memory_do_not_decode() {
             assert!(!decodes(bytes), "{bytes:x?}");
         }
     }
+}
+
+const V128: u8 = 0x7b;
+
+/// Vectors have no register: what an operation on one leaves is unknown, and
+/// the code after it is lifted all the same.
+#[test]
+fn code_goes_on_after_an_operation_on_vectors() {
+    let vectors = Function {
+        params: vec![I32],
+        results: vec![I32],
+        code: [
+            &[0x02, V128, 0x20, 0, 0xfd, 17, 0x0b][..],
+            &[0x20, 0, 0xfd, 17, 0xfd, 0xae, 1, 0xfd, 27, 2, 0x1a],
+            &[0x20, 0, 0x41, 1, 0x6a],
+        ]
+        .concat(),
+    };
+    assert_eq!(stops("vectors", std::slice::from_ref(&vectors)), [None]);
+    let ir = lifted("lanes", &[vectors]).remove(0);
+    let texts: Vec<&str> = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Unsupported { text, writes } => {
+                assert_eq!(writes.as_ref().map(Vec::len), Some(1));
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "i32x4.splat",
+            "i32x4.splat",
+            "i32x4.add",
+            "i32x4.extract_lane 2"
+        ]
+    );
+    assert!(matches!(
+        ir.blocks.last().and_then(|block| block.stmts.last()),
+        Some(Stmt {
+            kind: StmtKind::Ret { .. },
+            ..
+        })
+    ));
+}
+
+/// `(if (local.get 0) (then (return (i32.const 7))))`, then a byte no
+/// instruction begins with.
+#[test]
+fn code_before_a_byte_that_does_not_decode_is_lifted() {
+    let function = Function {
+        params: vec![I32],
+        results: vec![I32],
+        code: vec![0x20, 0, 0x04, 0x40, 0x41, 7, 0x0f, 0x0b, 0xff, 0x41, 1],
+    };
+    let ir = lifted("unknown", &[function]).remove(0);
+    match run(&ir, &[1], &[]) {
+        Outcome::Return { value, .. } if value as u32 == 7 => {}
+        outcome => panic!("{outcome:x?}"),
+    }
+    assert!(!matches!(run(&ir, &[0], &[]), Outcome::Return { .. }));
+}
+
+#[test]
+fn atomic_operations_give_the_old_value() {
+    // i64.atomic.rmw8.add_u
+    let add = Function {
+        params: vec![I32, I64],
+        results: vec![I64],
+        code: vec![0x20, 0, 0x20, 1, 0xfe, 0x22, 0, 4],
+    };
+    // i32.atomic.rmw.cmpxchg
+    let exchange = Function {
+        params: vec![I32, I32, I32],
+        results: vec![I32],
+        code: vec![0x20, 0, 0x20, 1, 0x20, 2, 0xfe, 0x48, 2, 4],
+    };
+    let functions = lifted("atomic", &[add, exchange]);
+    let word = 0x1234_5681u64;
+    for (function, arguments, old, new) in [
+        (0, &[0x1000, 0x1ff][..], 0x81, 0x1234_5680),
+        (1, &[0x1000, word, 9], word, 9),
+        (1, &[0x1000, 1, 9], word, word),
+    ] {
+        let after: BTreeMap<u64, u8> = (0x1004..).zip(u64::to_le_bytes(new)).collect();
+        match run(&functions[function], arguments, &[(0x1004, word)]) {
+            Outcome::Return { value, memory, .. } if value == old && memory == after => {}
+            outcome => panic!("f{function} {arguments:x?}: {outcome:x?}"),
+        }
+    }
+}
+
+#[test]
+fn the_size_of_the_memory_is_asked_of_the_machine() {
+    let function = Function {
+        params: vec![I32],
+        results: vec![I32],
+        code: vec![0x20, 0, 0x40, 0, 0x1a, 0x3f, 0],
+    };
+    let ir = lifted("pages", &[function]).remove(0);
+    let grows: Vec<bool> = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt.kind {
+            StmtKind::Machine {
+                instruction: MachineInstruction::WasmMemory { grow },
+                ..
+            } => Some(grow),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(grows, [true, false]);
 }

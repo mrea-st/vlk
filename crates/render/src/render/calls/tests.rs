@@ -192,7 +192,7 @@ fn reordered_outputs_keep_the_primary_and_narrow_secondary_destinations() {
         assert!(text.contains(expected), "{expected}: {text}");
     }
     assert!(!text.contains("return sub_1000()"), "{text}");
-    let body = crate::render::Prelude::default().extract(&text);
+    let body = crate::render::unit::body(&text);
     assert_eq!(body.matches("sub_1000()").count(), 1, "{text}");
     let setup = vlk_eval::eval::Setup {
         seed: 1,
@@ -676,7 +676,7 @@ fn canonical_physical_outputs_keep_definitions_without_identity_moves() {
         }
         let ir = FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::ret(Expr::reg(2, 64))]);
         let text = crate::render::render(&ir, &[], &Default::default(), &[]);
-        let body = crate::render::Prelude::default().extract(&text);
+        let body = crate::render::unit::body(&text);
         assert_eq!(body.matches("sub_1000()").count(), 1, "{text}");
         assert_eq!(text.contains("call_values"), width == 32, "{text}");
         if width == 32 {

@@ -28,7 +28,7 @@ use vlk_arch::arch::mips32::{F0, F1, FLAG0, FP, GP, HI, LO, RA, SP, THREAD, slot
 use vlk_arch::arch::mips64;
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{
-    BinOp, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef, Stmt, StmtKind,
+    BinOp, Cond, Expr, MachineInstruction, Operation, Ordering, Origin, RegRef, Stmt, StmtKind,
 };
 use vlk_types::types::{CallKind, Convention, Precision};
 
@@ -1438,7 +1438,7 @@ impl<'a> Lifter<'a> {
             matches!(test, Branch::Equal | Branch::GreaterEqualZero) && rs == 0 && compared == 0;
         let next = pc.wrapping_add(8);
         if link {
-            self.write(31, Expr::number(next));
+            self.write(31, Expr::address(next));
         }
         if likely && link && !always {
             let test = (cond, self.read(rs), rhs);
@@ -1523,7 +1523,7 @@ impl<'a> Lifter<'a> {
         // In an object file, a symbol another module defines is
         // reached through the entry that stands for it.
         let outside = self.image.outside_calls.get(&pc).map(|slot| Expr::Load {
-            addr: Box::new(Expr::number(*slot)),
+            addr: Box::new(Expr::address(*slot)),
             width: if self.wide { 8 } else { 4 },
             signed: false,
         });
@@ -1661,21 +1661,24 @@ impl Machine for Lifter<'_> {
         if let Some(t9) = slot(25) {
             at_entry.insert(
                 t9,
-                if self.wide {
-                    self.start
-                } else {
-                    self.start & WORD
-                },
+                (
+                    if self.wide {
+                        self.start
+                    } else {
+                        self.start & WORD
+                    },
+                    Origin::Address,
+                ),
             );
         }
         if let Some(address) = self.image.global_pointer {
-            at_entry.insert(GP, address);
+            at_entry.insert(GP, (address, Origin::Address));
         }
         Rules {
             at_entry,
             fixed: &[GP],
             frame: &[SP, FP],
-            saved: &[16, 17, 18, 19, 20, 21, 22, 23, FP],
+            saved: &[],
             folds: true,
             calls_through_registers: true,
         }

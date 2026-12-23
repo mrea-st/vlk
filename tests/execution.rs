@@ -10,12 +10,58 @@ use crate::common;
 )]
 use crate::support::execution;
 use crate::support::execution::oracle;
+use vlk::target::Isa;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-/// How many fixture functions of each part must agree.
-const FLOORS: [usize; 4] = [1900, 1600, 1300, 1300];
+const PARTS: usize = 4;
+
+const HOST: Isa = if cfg!(target_arch = "x86_64") {
+    Isa::X86_64
+} else {
+    Isa::AArch64
+};
+
+/// The functions of each fixture that must be compared on x86-64 Linux: one
+/// that no longer is hides what it may have wrong.
+fn compared_before() -> BTreeMap<String, usize> {
+    let path = common::root().join("tests/execution_compared.tsv");
+    std::fs::read_to_string(path)
+        .expect("read the compared functions")
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let (fixture, count) = line.split_once('\t').expect("a fixture and a count");
+            (fixture.to_owned(), count.parse().expect("a count"))
+        })
+        .collect()
+}
+
+/// The fixtures with fewer functions compared than `before`.
+fn no_longer_compared(
+    before: &BTreeMap<String, usize>,
+    fixtures: &[PathBuf],
+    verdicts: &[(String, oracle::Verdict)],
+) -> Vec<String> {
+    let mut compared: BTreeMap<&str, usize> = BTreeMap::new();
+    for (label, verdict) in verdicts {
+        if !matches!(verdict, oracle::Verdict::NotComparable(_)) {
+            let fixture = label.split(' ').next().unwrap_or(label);
+            *compared.entry(fixture).or_default() += 1;
+        }
+    }
+    fixtures
+        .iter()
+        .filter_map(|fixture| {
+            let fixture = fixture.to_str()?;
+            let wanted = before.get(fixture)?;
+            let count = compared.get(fixture).copied().unwrap_or_default();
+            (count < *wanted)
+                .then(|| format!("compares {count} functions, {wanted} before: {fixture}"))
+        })
+        .collect()
+}
 
 /// The fixture functions known to differ, by fixture and address, and why.
 /// Any other that differs fails the test, and so does one listed here that
@@ -65,7 +111,7 @@ fn ready() -> Option<oracle::Host> {
     if !common::tool_available(execution::compiler(), "execution") {
         return None;
     }
-    let host = oracle::host();
+    let host = oracle::host(HOST);
     if host.is_none() {
         vlk_base::skip_test("execution: no call recorder for this host");
     }
@@ -83,7 +129,6 @@ fn run(
     name: &str,
     correctness: &str,
 ) -> (oracle::Counts, Vec<(String, oracle::Verdict)>) {
-    let host = oracle::host().expect("a host the oracle runs on");
     let scratch = execution::scratch_dir(name);
     // Each binary is prepared and checked on one thread, the binaries side
     // by side: preparing decompiles every function, which costs the most.
@@ -92,7 +137,17 @@ fn run(
         let started = std::time::Instant::now();
         let mut unit = oracle::prepare(path, label, only.as_ref());
         let prepared = started.elapsed();
-        let checked = oracle::check(&unit, &host, &scratch.join(index.to_string()));
+        let checked = match oracle::host(unit.isa) {
+            Some(host) => oracle::check(&unit, &host, &scratch.join(index.to_string())),
+            None => {
+                let reason = "the host builds no program for its ISA".to_owned();
+                unit.settled.extend(unit.cases.drain(..).map(|case| {
+                    let verdict = oracle::Verdict::NotComparable(reason.clone());
+                    (case.label, case.address, verdict)
+                }));
+                Vec::new()
+            }
+        };
         let settled = std::mem::take(&mut unit.settled);
         // Each binary's results as it finishes, which a run stopped for its
         // time or by another binary's failure still shows.
@@ -172,26 +227,42 @@ fn printed_code_runs_as_the_machine_code_does(part: usize) {
     let paths: Vec<Binary> = fixtures
         .into_iter()
         .enumerate()
-        .filter(|(index, _)| index % FLOORS.len() == part)
+        .filter(|(index, _)| index % PARTS == part)
         .map(|(_, fixture)| (common::fixtures_dir().join(&fixture), fixture, None))
         .collect();
-    let (counts, verdicts) = run(
+    let (_, verdicts) = run(
         &paths,
         &format!("execution_{part}"),
         &format!("correctness_{part}"),
     );
     let fixtures: Vec<PathBuf> = paths.into_iter().map(|(_, label, _)| label).collect();
-    let wrong = unexpected(KNOWN, &fixtures, &verdicts);
+    let mut wrong = unexpected(KNOWN, &fixtures, &verdicts);
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        wrong.extend(no_longer_compared(&compared_before(), &fixtures, &verdicts));
+    }
     assert!(
         wrong.is_empty(),
-        "unexpected results, see target/reports/execution_{part}.txt:\n{}",
+        "unexpected results, see target/reports/execution_{part}.txt and correctness_{part}.tsv:\n{}",
         wrong.join("\n")
     );
-    assert!(
-        counts.agree >= FLOORS[part],
-        "only {} functions agree, fewer than {}; see target/reports/execution_{part}.txt",
-        counts.agree,
-        FLOORS[part]
+}
+
+#[test]
+fn a_function_no_longer_compared_is_reported() {
+    let before = BTreeMap::from([("a.elf".to_owned(), 2), ("b.elf".to_owned(), 1)]);
+    let fixtures = ["a.elf", "b.elf", "new.elf"].map(PathBuf::from);
+    let agree = oracle::Verdict::Agree { trials: 1 };
+    let verdicts = [
+        ("a.elf 0x0 f".to_owned(), agree.clone()),
+        (
+            "a.elf 0x8 g".to_owned(),
+            oracle::Verdict::NotComparable("the interpreter stopped".to_owned()),
+        ),
+        ("b.elf 0x0 f".to_owned(), agree),
+    ];
+    assert_eq!(
+        no_longer_compared(&before, &fixtures, &verdicts),
+        ["compares 1 functions, 2 before: a.elf"]
     );
 }
 
@@ -329,7 +400,7 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_ent
     ]);
     let image = scratch.join("image.bin");
     oracle::write_image(&data, &[0x1_0020_0000, 0x2000, 0x3000], &image);
-    let region = oracle::REGION + 0x2000;
+    let region = execution::REGION + 0x2000;
     let request = format!("r 0 7 3 5 {region:x} 4000 0\nr 0 7 3 5 {region:x} 4000 1 2000\n");
     let start = || oracle::run_program(&scratch.join("program"), &image, &request).0;
     let output = start();
@@ -383,7 +454,7 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
         "undefined-words",
         "x86_64-linux-gnu",
         "
-        .globl above_five, passes_place, reads_low_byte
+        .globl above_five, passes_place, reads_low_byte, reads_both_words
         .type above_five,@function
         above_five:
             xorl %eax, %eax
@@ -408,12 +479,20 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
             addq $24, %rsp
             retq
         .size passes_place, .-passes_place
+        .type reads_both_words,@function
+        reads_both_words:
+            subq $8, %rsp
+            callq above_five
+            addq %rdx, %rax
+            addq $8, %rsp
+            retq
+        .size reads_both_words, .-reads_both_words
         ",
     );
     let unit = oracle::prepare(&object, std::path::Path::new("undefined-words"), None);
     let scratch = execution::scratch_dir("execution-undefined-words");
     let checked = oracle::check(&unit, &host, &scratch);
-    assert_eq!(checked.len(), 3, "{:?}", unit.settled);
+    assert_eq!(checked.len(), 4, "{:?}", unit.settled);
     for (checked, case) in checked.iter().zip(&unit.cases) {
         assert!(
             matches!(checked.verdict, oracle::Verdict::Agree { .. }),
@@ -426,7 +505,7 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
     // The first word of a run that leaves the second undefined still counts.
     let case = &unit.cases[0];
     let wrong = oracle::Case {
-        code: case.code.replace("{ 0, ", "{ 2, "),
+        code: case.code.replace("return 0;", "return 2;"),
         ..case.clone()
     };
     assert_ne!(wrong.code, case.code);
@@ -437,6 +516,54 @@ fn undefined_words_and_parts_of_frame_addresses_agree() {
         "{:?}",
         checked[0].verdict
     );
+}
+
+/// On i386 a call passes every argument on the stack and returns a float on
+/// the x87 stack: right C agrees, and C with one value changed does not.
+#[test]
+fn i386_code_is_compared_by_the_words_of_its_stack() {
+    if ready().is_none() {
+        return;
+    }
+    let Some(host) = oracle::host(Isa::I386) else {
+        vlk_base::skip_test("execution: the host builds no i386 programs");
+        return;
+    };
+    let scratch = execution::scratch_dir("execution-i386-words");
+    for (fixture, function, right, wrong) in [
+        ("i386/calls.O2.elf", "is_odd", "- 1)", "- 2)"),
+        (
+            "i386/calls.O2.elf",
+            "call_sum9",
+            "0x400000003",
+            "0x400000009",
+        ),
+        ("i386/calls.O2.elf", "apply_pointer", "f(x)", "f(x + 1)"),
+        ("i386/float.O2.elf", "lerp", " + v1", " - v1"),
+    ] {
+        let path = common::fixtures_dir().join(fixture);
+        let only = BTreeSet::from([function.to_owned()]);
+        let unit = oracle::prepare(&path, std::path::Path::new(fixture), Some(&only));
+        let [case] = unit.cases.as_slice() else {
+            panic!("{function}: {:?}", unit.settled);
+        };
+        let changed = oracle::Case {
+            code: case.code.replace(right, wrong),
+            ..case.clone()
+        };
+        assert_ne!(changed.code, case.code);
+        let cases = [case.clone(), changed];
+        let checked = oracle::check_cases(&unit, &cases, &host, &scratch.join(function), 1);
+        assert!(
+            matches!(checked[0].verdict, oracle::Verdict::Agree { .. })
+                && matches!(checked[1].verdict, oracle::Verdict::Disagree { .. }),
+            "{function}: {:?} and {:?}\n{}",
+            checked[0].verdict,
+            checked[1].verdict,
+            case.code
+        );
+    }
+    std::fs::remove_dir_all(&scratch).ok();
 }
 
 /// What a function leaves undefined, a local or a structure its callee was
@@ -828,6 +955,62 @@ fn seeded_faults_disagree() {
     }
     std::fs::remove_dir_all(&scratch).ok();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The source of a variadic function agrees with its machine code, and the
+/// first argument it does not name passed over is found, whatever is printed.
+#[test]
+fn a_variadic_function_is_compared_by_its_further_arguments() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let source = |first: &str| {
+        format!(
+            "#include <stdarg.h>
+#include <stdint.h>
+int vlk_function(int count, ...) {{
+    va_list args;
+    va_start(args, count);
+    {first}
+    int sum = 0;
+    for (int i = 0; i < count; i++) {{
+        sum += va_arg(args, int);
+    }}
+    va_end(args);
+    return sum;
+}}
+"
+        )
+    };
+    let scratch = execution::scratch_dir("execution-variadic");
+    for (fixture, address) in [
+        ("metrics/calls.x86_64.O2.debug.elf", 0x20_14f0),
+        ("metrics/calls.aarch64.O0.debug.elf", 0x21_05b0),
+    ] {
+        let path = common::fixtures_dir().join(fixture);
+        let unit = oracle::prepare(&path, std::path::Path::new(fixture), None);
+        let case = unit
+            .cases
+            .iter()
+            .find(|case| case.address == address)
+            .unwrap_or_else(|| panic!("{fixture} is not compared: {:?}", unit.settled));
+        let cases = ["", "(void)va_arg(args, int);"].map(|first| oracle::Case {
+            code: source(first),
+            ..case.clone()
+        });
+        let checked = oracle::check_cases(&unit, &cases, &host, &scratch, 1);
+        assert!(
+            matches!(checked[0].verdict, oracle::Verdict::Agree { .. }),
+            "{fixture}: {:?}",
+            checked[0].verdict
+        );
+        assert!(
+            matches!(checked[1].verdict, oracle::Verdict::Disagree { .. }),
+            "{fixture}: {:?}",
+            checked[1].verdict
+        );
+    }
+    std::fs::remove_dir_all(&scratch).ok();
 }
 
 /// An argument left out of a call through a pointer, which the function was

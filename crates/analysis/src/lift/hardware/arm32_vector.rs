@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use super::super::arm32::{float_instruction, media_instruction, simd_instruction};
+use super::super::arm32;
 use super::float_bits;
 use vlk_arch::arch::arm32::{D0, FPSCR_FLAGS, GE, Q, QC};
 use vlk_base::target::Isa;
@@ -198,15 +198,10 @@ fn case(seed: u64, thumb: bool) -> Option<Case> {
     } else {
         Group::Float
     };
-    let accepted = match group {
-        Group::Simd => simd_instruction(word).is_some(),
-        // Moves to and from the status register hold bits the interpreter
-        // does not model.
-        Group::Float => float_instruction(word)
-            .is_some_and(|text| !text.starts_with("vmrs") && !text.starts_with("vmsr")),
-        Group::Media => media_instruction(word, thumb).is_some(),
-    };
-    if !accepted {
+    let text = text(word, thumb && group == Group::Media)?;
+    // Moves to and from the status register hold bits the interpreter does
+    // not model.
+    if text.starts_with("vmrs") || text.starts_with("vmsr") {
         return None;
     }
     let mut registers = [0u32; CORE];
@@ -253,6 +248,17 @@ fn case(seed: u64, thumb: bool) -> Option<Case> {
     })
 }
 
+/// The text of the instruction a word encodes in A32, or in T32 with its
+/// first halfword on top.
+fn text(word: u32, thumb: bool) -> Option<String> {
+    let (bytes, mode) = if thumb {
+        (word.rotate_left(16).to_le_bytes(), ArmMode::Thumb)
+    } else {
+        (word.to_le_bytes(), ArmMode::Arm)
+    };
+    arm32::instruction(&bytes, mode, false).map(|instruction| instruction.text(0))
+}
+
 /// The T32 encoding of an A32 one.
 fn thumb(word: u32) -> u32 {
     match word >> 24 {
@@ -272,12 +278,7 @@ impl Case {
     }
 
     fn text(&self, thumb: bool) -> String {
-        match self.group {
-            Group::Simd => simd_instruction(self.word),
-            Group::Float => float_instruction(self.word),
-            Group::Media => media_instruction(self.word, thumb),
-        }
-        .unwrap_or_default()
+        text(self.word, thumb && self.group == Group::Media).unwrap_or_default()
     }
 
     /// The GE flags as the lifter holds them.
@@ -393,14 +394,7 @@ fn lift(words: &[u32], thumb: bool) -> FunctionIr {
         .arm_modes
         .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.blocks = super::super::arm32::lift(
-        &program,
-        0,
-        program.image().read_vaddr(0, size).unwrap(),
-        &FxHashSet::default(),
-        &|_| Default::default(),
-    )
-    .unwrap();
+    ir.blocks = crate::lift::lift(&program, 0, size, &FxHashSet::default()).unwrap();
     ir
 }
 

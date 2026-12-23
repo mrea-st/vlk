@@ -225,7 +225,7 @@ struct Findings {
     undefined: usize,
     /// Cases whose code was not lifted, or whose condition reads flags the
     /// lifter does not know.
-    unknown: usize,
+    unknown: BTreeMap<String, (usize, String)>,
 }
 
 impl Findings {
@@ -257,14 +257,15 @@ impl Findings {
             shown(&self.conditions),
             self.unsupported,
         );
+        let unknown: usize = self.unknown.values().map(|(count, _)| count).sum();
         assert!(
-            self.unknown <= most_unknown,
-            "{} cases could not be compared",
-            self.unknown
+            unknown <= most_unknown,
+            "{unknown} cases could not be compared\n\n{}",
+            shown(&self.unknown)
         );
         eprintln!(
             "{} cases agree, {} not run, {} not known; unsupported: {:?}",
-            self.tried, self.undefined, self.unknown, self.unsupported
+            self.tried, self.undefined, unknown, self.unsupported
         );
     }
 }

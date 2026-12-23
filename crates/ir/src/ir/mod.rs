@@ -508,6 +508,14 @@ pub enum Operation {
         parts: u8,
         position: u8,
     },
+    /// The inverse: the lowest lanes of the `parts` halves, as many as the mask selects,
+    /// in the places it selects, in their order. The result is the half `position` of
+    /// them, its other lanes from the last argument.
+    Expand {
+        bits: u8,
+        parts: u8,
+        position: u8,
+    },
     /// Each of the low `64 / bits` bits of the argument spread over a lane of
     /// `bits`: all ones where it is set, zero where not.
     LaneMask(u8),
@@ -528,9 +536,12 @@ pub enum Operation {
     /// and a NaN a quiet NaN keeping the top of its payload.
     FloatToHalf(Precision),
     /// The significand, its integer bit explicit, of a float of the precision
-    /// widened to the x87 80-bit format, exactly; a NaN becomes quiet and
-    /// keeps its payload at the top.
-    ExtendSignificand(Precision),
+    /// widened to the x87 80-bit format, exactly; a NaN keeps its payload at the
+    /// top, and with `quiet`, as a load on the register stack, becomes quiet.
+    ExtendSignificand {
+        from: Precision,
+        quiet: bool,
+    },
     /// The sign and the 15-bit exponent of the same value, in the low 16 bits.
     ExtendTop(Precision),
     /// The 80-bit value of a significand and, in the low 16 bits of the second
@@ -592,7 +603,7 @@ impl Operation {
             | Operation::FloatUnordered(p)
             | Operation::FloatToInt { from: p, .. }
             | Operation::FloatConvert { from: p, .. }
-            | Operation::ExtendSignificand(p)
+            | Operation::ExtendSignificand { from: p, .. }
             | Operation::ExtendTop(p)
             | Operation::FloatQuiet(p) => Some(p),
             _ => None,
@@ -630,6 +641,7 @@ impl Operation {
                 | Operation::Permute { .. }
                 | Operation::Lookup { .. }
                 | Operation::Compress { .. }
+                | Operation::Expand { .. }
         )
     }
 
@@ -656,14 +668,16 @@ impl Operation {
             | Operation::HalfToFloat(_)
             | Operation::FloatToHalf(_)
             | Operation::VaList
-            | Operation::ExtendSignificand(_)
+            | Operation::ExtendSignificand { .. }
             | Operation::ExtendTop(_)
             | Operation::FloatQuiet(_)
             | Operation::ReciprocalEstimate { .. } => 1,
             Operation::Permute { tables, .. } => 1 + usize::from(tables),
             Operation::Lookup { tables } => 2 + usize::from(tables),
             Operation::LongDouble => 2,
-            Operation::Compress { parts, .. } => 2 + usize::from(parts),
+            Operation::Compress { parts, .. } | Operation::Expand { parts, .. } => {
+                2 + usize::from(parts)
+            }
             Operation::Undefined => 0,
             Operation::String(StringFunction::Length) => 1,
             Operation::FloatMulAdd(_) | Operation::String(StringFunction::CompareCounted) => 3,
@@ -681,7 +695,9 @@ impl Operation {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+/// Two are equal where they compute the same value from the same registers and memory,
+/// wherever their constants come from; [`Expr::same_origins`] tells those apart.
+#[derive(Debug, Clone, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     Reg {
         index: u16,
@@ -726,7 +742,59 @@ pub enum Expr {
     },
 }
 
+impl PartialEq for Expr {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+            && visit::children(self).into_iter().eq(visit::children(other))
+    }
+}
+
+impl std::hash::Hash for Expr {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+        for child in visit::children(self) {
+            child.hash(state);
+        }
+    }
+}
+
+/// An expression without its operands and the origin of a constant.
+#[derive(PartialEq, Eq, Hash)]
+enum Parts {
+    Reg(u16, u8),
+    Const(u64),
+    Bin(BinOp, u8),
+    Load(u8, bool),
+    SignExtend(u8),
+    Select(Cond, u8),
+    Apply(Operation),
+}
+
 impl Expr {
+    fn parts(&self) -> Parts {
+        match *self {
+            Expr::Reg { index, width } => Parts::Reg(index, width),
+            Expr::Const(value, _) => Parts::Const(value),
+            Expr::Bin { op, width, .. } => Parts::Bin(op, width),
+            Expr::Load { width, signed, .. } => Parts::Load(width, signed),
+            Expr::SignExtend { width, .. } => Parts::SignExtend(width),
+            Expr::Select { cond, width, .. } => Parts::Select(cond, width),
+            Expr::Apply { op, .. } => Parts::Apply(op),
+        }
+    }
+
+    /// Whether the constants of two equal expressions come from the same places.
+    #[must_use]
+    pub fn same_origins(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Expr::Const(_, origin), Expr::Const(_, other)) => origin == other,
+            _ => visit::children(self)
+                .into_iter()
+                .zip(visit::children(other))
+                .all(|(child, other)| child.same_origins(other)),
+        }
+    }
+
     #[must_use]
     pub fn apply(op: Operation, args: Vec<Expr>) -> Self {
         debug_assert!(
@@ -824,6 +892,9 @@ pub enum Table {
     FuncValue,
     /// A pointer in constant data, at the address `slot` holds.
     Pointer,
+    /// A pointer in data the program may write, at the address `slot` holds. Its
+    /// candidate is what it holds first.
+    Variable,
     /// A register holding the code address itself.
     Register,
 }
@@ -836,13 +907,19 @@ impl Via {
             Table::Itab => format!("itab method {}", self.slot),
             Table::FuncValue => "func value".to_owned(),
             Table::Pointer => format!("pointer at 0x{:x}", self.slot),
+            Table::Variable => format!("pointer at 0x{:x}, at first", self.slot),
             Table::Register => "register".to_owned(),
         };
         if self.candidates.is_empty() {
             return place;
         }
         let names: Vec<String> = self.candidates.iter().map(|addr| name(*addr)).collect();
-        format!("{place}: {}", names.join(", "))
+        let separator = if self.table == Table::Variable {
+            ""
+        } else {
+            ":"
+        };
+        format!("{place}{separator} {}", names.join(", "))
     }
 }
 
@@ -1050,6 +1127,9 @@ pub enum MachineInstruction {
     ReadFlags,
     /// Requested RFLAGS input; the effective flags after the write as output.
     WriteFlags,
+    /// The size of a WebAssembly memory in pages of 64 KiB, before it grows by
+    /// the input, if it does: the largest unsigned number where it cannot.
+    WasmMemory { grow: bool },
     /// `va_start`, as [`va_list::Start`] describes its inputs.
     VaStart(va_list::Start),
     /// `va_arg`, as [`va_list::Arg`] describes its input and output.
@@ -1115,7 +1195,11 @@ impl MachineInstruction {
                 reads: true,
                 writes: true,
             }),
-            Self::ArmCacheZero | Self::VaStart(_) | Self::VaArg(_) => MachineAccess::Unknown,
+            // Growing makes addresses valid that were not.
+            Self::ArmCacheZero
+            | Self::VaStart(_)
+            | Self::VaArg(_)
+            | Self::WasmMemory { grow: true } => MachineAccess::Unknown,
             Self::ArmSystem { .. }
             | Self::RiscvCsr { .. }
             | Self::MipsFloatControl { .. }
@@ -1131,7 +1215,8 @@ impl MachineInstruction {
             | Self::Rdtsc
             | Self::Rdtscp
             | Self::ReadFlags
-            | Self::WriteFlags => MachineAccess::None,
+            | Self::WriteFlags
+            | Self::WasmMemory { grow: false } => MachineAccess::None,
         }
     }
 
@@ -1173,6 +1258,7 @@ impl MachineInstruction {
             | Self::Rdtscp
             | Self::ReadFlags
             | Self::WriteFlags
+            | Self::WasmMemory { .. }
             | Self::VaStart(_)
             | Self::VaArg(_)
             | Self::Kept { .. } => false,

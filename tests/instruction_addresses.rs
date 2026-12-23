@@ -77,6 +77,7 @@ if (b.decompile([f])[0].code.includes('/* 0x')) throw new Error('batch option le
 
 #[test]
 fn comments_name_the_instructions_of_the_effects() {
+    let program = common::Program::default();
     for (isa, target) in [
         ("x86_64", "x86_64-unknown-linux-gnu"),
         ("i386", "i386-unknown-linux-gnu"),
@@ -106,11 +107,14 @@ fn comments_name_the_instructions_of_the_effects() {
             let mut branches = 0;
             for &name in FUNCTIONS {
                 let addr = binary.find(name).unwrap().addr;
-                let baseline = binary.decompile(addr, None).unwrap();
+                let baseline = program.decompile(&mut binary, addr, None).unwrap();
                 binary.set_instruction_addresses(true);
-                let code = binary.decompile(addr, None).unwrap();
+                let code = program.decompile(&mut binary, addr, None).unwrap();
                 binary.set_instruction_addresses(false);
-                assert_eq!(binary.decompile(addr, None).unwrap(), baseline);
+                assert_eq!(
+                    program.decompile(&mut binary, addr, None).unwrap(),
+                    baseline
+                );
                 let mut instructions = BTreeMap::new();
                 for line in binary.disasm(addr, usize::MAX).unwrap() {
                     instructions.insert(line.addr, line.instruction);
@@ -269,7 +273,7 @@ fn comments_name_the_instructions_of_the_effects() {
                 .arg(&source)
                 .arg("-o")
                 .arg(directory.join("commented.o"));
-            common::compiler::compile_file(&mut compiler, &source, &vlk::render::combine(&printed));
+            common::compiler::compile_file(&mut compiler, &source, &program.joined(&printed));
         }
     }
 }

@@ -136,6 +136,21 @@ fn a_caller_reads_of_a_result_what_the_code_after_the_call_depends_on() {
         ]),
         BTreeMap::from([(0, 32)])
     );
+    // A byte written into a register, of which nothing else is used.
+    let byte = Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::And, r(2), Expr::number(!0xff)),
+        Expr::number(2),
+    );
+    let written = |width| {
+        read(vec![
+            assign(2, 64, byte.clone()),
+            Stmt::store(r(3), Expr::reg(2, width * 8), width),
+            ret(),
+        ])
+    };
+    assert_eq!(written(1), BTreeMap::new());
+    assert_eq!(written(2), BTreeMap::from([(2, 16)]));
     // A second result, and a register another call leaves.
     assert_eq!(
         read(vec![store(r(3), r(2)), ret()]),

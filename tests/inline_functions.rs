@@ -1,4 +1,5 @@
 use crate::common;
+use crate::support::execution::defined_globals;
 
 use vlk::render::Rendered;
 use vlk::service::Binary;
@@ -6,35 +7,6 @@ use vlk::service::Binary;
 const FUNCTIONS: &[&str] = &[
     "fill13", "fill24", "zero13", "copy24", "move16", "length", "compare",
 ];
-
-fn arguments(code: &str, name: &str, expressions: &[&str]) -> String {
-    let marker = format!("{name}(");
-    let signature = code
-        .lines()
-        .find(|line| line.contains(&marker) && line.ends_with(" {"))
-        .unwrap_or_else(|| panic!("missing function {name}: {code}"));
-    let (_, parameters) = signature.split_once('(').expect("function parameters open");
-    let (parameters, _) = parameters
-        .split_once(')')
-        .expect("function parameters close");
-    let types: Vec<_> = parameters
-        .split(',')
-        .map(|parameter| {
-            let parameter = parameter.trim();
-            let end = parameter
-                .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .expect("parameter has a type and name");
-            &parameter[..=end]
-        })
-        .collect();
-    assert_eq!(types.len(), expressions.len(), "{signature}");
-    types
-        .iter()
-        .zip(expressions)
-        .map(|(ty, value)| format!("({ty})(uintptr_t)({value})"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
 
 fn execute(name: &str, rendered: &Rendered, label: &str, binary: &Binary) {
     let mut reference = include_str!("cases/inline_functions/functions.c").to_owned();
@@ -48,7 +20,7 @@ fn execute(name: &str, rendered: &Rendered, label: &str, binary: &Binary) {
         "length" => &["a"],
         _ => &["a+8"],
     };
-    let arguments = arguments(&rendered.code, name, expressions);
+    let arguments = common::compiler::arguments(&rendered.code, name, expressions);
     let check = match name {
         "length" => {
             format!("a[offset]=0; if ({name}({arguments}) != reference_length(a)) return 1;")
@@ -66,52 +38,9 @@ fn execute(name: &str, rendered: &Rendered, label: &str, binary: &Binary) {
         ),
         _ => format!("{name}({arguments}); reference_{name}(b+8); if (memcmp(a,b,96)) return 1;"),
     };
-    let mut definitions = String::new();
-    let mut initialization = String::new();
-    for line in rendered.code.lines() {
-        let Some(declaration) = line.strip_prefix("extern ") else {
-            continue;
-        };
-        let (declaration, comment) = declaration
-            .split_once(';')
-            .expect("global declaration ends");
-        let (ty, global) = declaration.rsplit_once(' ').expect("global type and name");
-        let address = comment
-            .strip_prefix(" /* address: 0x")
-            .expect("global has an address")
-            .strip_suffix(" */")
-            .expect("address comment ends");
-        let address = u64::from_str_radix(address, 16).expect("hexadecimal global address");
-        if ty == "uint8_t" {
-            let global = global.strip_suffix("[]").expect("literal byte array");
-            let bytes = binary
-                .image()
-                .read_vaddr(address, 16)
-                .expect("sixteen literal bytes");
-            let values = bytes
-                .iter()
-                .map(u8::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            definitions.push_str(&format!(
-                "_Alignas(16) uint8_t {global}[16] = {{ {values} }};\n"
-            ));
-            continue;
-        }
-        assert!(matches!(ty, "double" | "uint64_t"), "{line}");
-        let bytes = binary
-            .image()
-            .read_vaddr(address, 8)
-            .expect("fixture literal exists");
-        let bits = u64::from_le_bytes(bytes.try_into().expect("eight literal bytes"));
-        definitions.push_str(&format!("{declaration};\n"));
-        initialization.push_str(&format!(
-            "{{ uint64_t bits=UINT64_C({bits}); memcpy(&{global}, &bits, 8); }}\n"
-        ));
-    }
+    let code = defined_globals(&rendered.code, &rendered.globals, binary.image());
     let source = format!(
-        "#include <stdint.h>\n#include <string.h>\n{reference}\n{}\n{definitions}\nint main(void) {{ {initialization} _Alignas(16) unsigned char a[96], b[96]; for (unsigned seed=0;seed<256;++seed) {{ for (unsigned offset=0;offset<64;++offset) {{ for(unsigned i=0;i<96;++i) a[i]=b[i]=(unsigned char)(1+(i*17+seed)%255); {check} }} }} return 0; }}\n",
-        rendered.code
+        "#include <stdint.h>\n#include <string.h>\n{reference}\n{code}\nint main(void) {{ _Alignas(16) unsigned char a[96], b[96]; for (unsigned seed=0;seed<256;++seed) {{ for (unsigned offset=0;offset<64;++offset) {{ for(unsigned i=0;i<96;++i) a[i]=b[i]=(unsigned char)(1+(i*17+seed)%255); {check} }} }} return 0; }}\n"
     );
 
     common::compiler::run_c_with(label, &["-Werror", "-fno-inline"], &source);

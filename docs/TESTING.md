@@ -45,24 +45,25 @@ cargo clippy --workspace --all-targets --features validate -- -D warnings
   compile and behave as the IR does, and each comparison must run at least a set number of
   functions. How many qualified and ran, and why the others were left out, is written to
   `target/reports/recompile.txt` and `target/reports/recompile_memory.txt`.
-- **Execution.** [execution.rs](../tests/execution.rs) runs the printed C of every function of
-  the 64-bit little-endian test binaries beside the IR interpreter on the function as lifted,
-  before any optimization. Every call on both sides lands on an address nothing maps; the C
-  side records it from the fault and returns the values the interpreter gives that call, so
-  targets, arguments and string arguments are compared too, along with the result and the
-  memory written. The loaded sections of the image are read on both sides, and a write to a
-  read-only one traps. What a function and its callees take and return comes from their
-  declarations, in debug information, a library prototype or a mangled name, and otherwise from
-  what the machine code is seen to read and what callers are seen to use: printed code that
-  leaves out a parameter, an argument or a result disagrees. Each function either agrees, disagrees, or is not comparable for one
-  stated reason; at least a set number must agree. The functions known to disagree are listed
-  with their reasons, and a listed one that agrees fails the test until its line is removed. The fixtures run in four parts, each a
-  test of its own; part N's report goes to `target/reports/execution_N.txt`, and
-  `target/reports/correctness_N.tsv` gives one row per function beside the rewrite
-  validation's verdicts when `target/validate-verdicts.tsv` exists. A run of the compiled C
-  is bounded by processor and wall time, and one past either is not compared.
-  For binaries outside the repository, list them in `VLK_EXECUTION_BINARIES` and run the
-  ignored test `printed_code_of_other_binaries_runs_as_their_machine_code_does`.
+- **Execution.** [execution.rs](../tests/execution.rs) runs the printed C of every function of the
+  64-bit little-endian test binaries, and on x86-64 Linux of the i386 ELF ones as a 32-bit program,
+  beside the IR interpreter on the function as lifted, before any optimization. Every call on both sides lands on an address nothing maps; the C side records it
+  from the fault and returns the values the interpreter gives that call, so targets, arguments and
+  string arguments are compared too, along with the result and the memory written. The loaded
+  sections of the image are read on both sides, and a write to a read-only one traps. What a
+  function and its callees take and return comes from their declarations, in debug information, a
+  library prototype or a mangled name, and otherwise from what the machine code is seen to read and
+  what callers are seen to use: printed code that leaves out a parameter, an argument or a result
+  disagrees. Each function either agrees, disagrees, or is not comparable for one stated reason. On
+  x86-64 Linux each fixture has at least as many functions compared as
+  `tests/execution_compared.tsv` records. The functions known to disagree are listed with their
+  reasons, and a listed one that agrees fails the test until its line is removed. The fixtures run
+  in four parts, each a test of its own; part N's report goes to `target/reports/execution_N.txt`,
+  and `target/reports/correctness_N.tsv` gives one row per function, with the reason of one not
+  compared, beside the rewrite validation's verdicts when `target/validate-verdicts.tsv` exists. A
+  run of the compiled C is bounded by processor and wall time, and one past either is not compared.
+  For binaries outside the repository, list them in `VLK_EXECUTION_BINARIES` and run the ignored
+  test `printed_code_of_other_binaries_runs_as_their_machine_code_does`.
 - **Every target against the source.** [targets.rs](../tests/targets.rs) writes the meaning of
   functions from several test sources in Rust and runs them on every build of those sources,
   32-bit, big-endian and WebAssembly ones included, with arguments placed as each calling
@@ -88,9 +89,10 @@ cargo clippy --workspace --all-targets --features validate -- -D warnings
   the script it stands for returns, and to report an error exactly when that script's result is
   one. The other tests use the script engine and the CLI alone.
 - **Running against the source.** The functions of
-  [functions.c](../tests/cases/source_functions/functions.c), built for x86-64 and AArch64 with
+  [functions.c](../tests/cases/source_functions/functions.c), built for eleven targets with
   and without optimization, are decompiled, compiled again and run beside the source on the same
-  arguments; results and written buffers must match.
+  arguments; results and written buffers must match. Of the 32-bit targets, two of them
+  big-endian, only the functions of integers run, as addresses of the host do not fit them.
 - **Compiling every function.** A check compiles the printed C of every function in every test
   binary together with the standard headers. It is split into four tests,
   `every_fixture_function_compiles_0` to `_3`, so that CI runs the parts on different jobs.

@@ -185,16 +185,18 @@ fn status_register_printed_c_matches_arm_linux() {
             &object,
         );
         let mut binary = vlk::service::Binary::open(&object).unwrap();
-        let mut printed = String::new();
+        let mut units = Vec::new();
         for index in 0..FUNCTIONS.len() {
             let name = format!("case_{index}");
             let address = binary.find(&name).unwrap().addr;
-            let code = binary.decompile(address, None).unwrap();
+            let unit = binary.decompile_unit(address, None).unwrap();
+            let code = unit.code();
             assert!(!code.contains("unsupported"), "{mode} {name}:\n{code}");
-            printed.push_str(&code.replace(&format!(" {name}("), &format!(" printed_{name}(")));
+            units.push(unit);
         }
+        let printed = vlk::render::join(&units).replace(" case_", " printed_case_");
         let printed_source = scratch.join(format!("{mode}-printed.c"));
-        fs::write(&printed_source, vlk::render::combine(&printed)).unwrap();
+        fs::write(&printed_source, printed).unwrap();
         let printed_object = scratch.join(format!("{mode}-printed.o"));
         // VCVTR's rounding prints as floorf and ceilf, which Armv8 rounds
         // in one instruction.

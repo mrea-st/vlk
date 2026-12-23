@@ -49,6 +49,7 @@ fn stripped_main_is_found_in_the_cli_and_scripts() {
 #[cfg(target_os = "macos")]
 #[test]
 fn string_arguments_recompile_with_apple_stack_varargs() {
+    let program = common::Program::default();
     let Some(mut binary) = common::compiler::object(
         "apple-string-arguments",
         &["--target=arm64-apple-macos11", "-O1", "-g", "-fno-builtin"],
@@ -67,13 +68,13 @@ int main(void) { return 0; }
     let mut functions = String::new();
     for name in ["format", "copy"] {
         let address = binary.find(name).unwrap().addr;
-        let code = binary.decompile(address, None).unwrap();
+        let code = program.decompile(&mut binary, address, None).unwrap();
         assert!(!code.contains("/* undefined */"), "{code}");
         assert!(!code.contains("(const char *)\""), "{code}");
         assert!(!code.contains("(char *)\""), "{code}");
         functions.push_str(&code);
     }
-    let functions = vlk::render::combine(&functions);
+    let functions = program.joined(&functions);
     let driver = format!(
         r#"
 #include <stdint.h>
@@ -142,7 +143,7 @@ fn go_results_types_and_returned_strings_read_by_name() {
         let switched = named_function(fixture, "runtime.preprintpanics.func1");
         assert!(
             switched.contains("== (uintptr_t)(&type_string)")
-                && switched.contains("extern uint8_t type_string; /* address: 0x"),
+                && switched.contains("extern uint8_t type_string;"),
             "{fixture}: {switched}"
         );
     }
@@ -184,7 +185,7 @@ fn go_results_types_and_returned_strings_read_by_name() {
             // comes from a caller that hands both on to another function.
             code.contains(&format!(
                 "return (struct vlk_results2){{ (uintptr_t)(&{table}), "
-            )) && code.contains(&format!("extern uint8_t {table}; /* address: 0x")),
+            )) && code.contains(&format!("extern uint8_t {table};")),
             "{fixture}: {code}"
         );
     }

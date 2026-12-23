@@ -54,7 +54,7 @@ fn stripped_functions_compute_the_weighted_sum_of_registers_and_stack() {
                     candidate.inputs.push(input);
                 }
                 candidate.marshalling = physical_stack_call(&candidate.ir, candidate.inputs.len());
-                assert_aggregate_oracle(std::slice::from_ref(&candidate), |input, _| {
+                assert_aggregate_oracle(&candidate, |input, _| {
                     assert_eq!(input.len(), weights.len(), "{isa} {optimization} {name}");
                     input.iter().zip(*weights).fold(0, |sum, (value, weight)| {
                         sum.wrapping_add(value.wrapping_mul(*weight))

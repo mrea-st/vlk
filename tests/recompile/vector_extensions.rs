@@ -40,7 +40,10 @@ fn printed_packed_extensions_keep_every_lane_and_read_only_the_source_width() {
                 let input_type = binary.analysis(address, None).unwrap().ir.params[0]
                     .ty
                     .to_string();
-                let code = binary.decompile(address, None).unwrap();
+                let code = checked
+                    .program
+                    .decompile(&mut binary, address, None)
+                    .unwrap();
                 assert!(!code.contains("unsupported"), "{code}");
                 let bytes_read = if memory {
                     128 / destination_width * source_width / 8
@@ -65,6 +68,7 @@ fn printed_packed_extensions_keep_every_lane_and_read_only_the_source_width() {
 
 #[test]
 fn unsigned_dword_packing_saturates_each_lane_and_preserves_the_callers_frame() {
+    let program = common::Program::default();
     let mut source = String::from(".text\n");
     for (name, operand) in [("pack_register", "%xmm0"), ("pack_memory", "16(%rdi)")] {
         writeln!(source, ".globl {name}\n.type {name},@function\n{name}:\npushq %rbp\nmovq %rsp, %rbp\nmovdqu (%rdi), %xmm0\npackusdw {operand}, %xmm0\nmovdqu %xmm0, (%rsi)\nmovl $7, %eax\npopq %rbp\nret\n.size {name}, .-{name}").unwrap();
@@ -78,13 +82,13 @@ fn unsigned_dword_packing_saturates_each_lane_and_preserves_the_callers_frame() 
     let mut code = String::new();
     for name in ["pack_register", "pack_memory", "packing_caller"] {
         let address = binary.find(name).unwrap().addr;
-        let printed = binary.decompile(address, None).unwrap();
+        let printed = program.decompile(&mut binary, address, None).unwrap();
         assert!(!printed.contains("unsupported"), "{printed}");
         assert!(!printed.contains("undefined"), "{printed}");
         code.push_str(&printed);
     }
     syntax::run_printed(
-        &vlk::render::combine(&code),
+        &program.joined(&code),
         "#include <string.h>\n",
         "int32_t input[8] = {INT32_MIN, -1, 0, 65535, 1, 65534, 65536, INT32_MAX};
          uint16_t output[8]; uint16_t expected[8];

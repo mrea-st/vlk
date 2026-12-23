@@ -19,7 +19,7 @@ fn program() -> Program {
     );
     let program = Program::new(image);
     program.facts().summaries.insert(0, Summary::default());
-    program.facts().result_reads.insert(0, true);
+    program.facts().result_reads.insert((0, 0), true);
     program
 }
 
@@ -28,7 +28,7 @@ fn changing_the_image_drops_every_fact() {
     let mut program = program();
     program.image_mut().go = true;
     assert!(program.facts().summaries.get(0).is_none());
-    assert!(program.facts().result_reads.get(0).is_none());
+    assert!(program.facts().result_reads.get((0, 0)).is_none());
 }
 
 #[test]

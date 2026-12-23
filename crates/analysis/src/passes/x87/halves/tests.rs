@@ -13,7 +13,10 @@ const HIGH: u16 = VARIABLE_BASE + 2;
 /// Twice the double in `X`, as its two halves.
 fn doubled() -> [Expr; 2] {
     let half = |op| Expr::apply(op, vec![Expr::reg(X, 64)]);
-    let low = half(Operation::ExtendSignificand(Precision::Double));
+    let low = half(Operation::ExtendSignificand {
+        from: Precision::Double,
+        quiet: true,
+    });
     let high = half(Operation::ExtendTop(Precision::Double));
     let args = vec![low.clone(), high.clone(), low, high];
     [

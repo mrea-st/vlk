@@ -1,23 +1,28 @@
+use super::instruction::decode as decode_one;
 use super::*;
 use vlk_eval::eval;
 use vlk_ir::ir::{Call, FunctionIr};
 
 fn lifted(code: Vec<u8>, thumb: bool) -> FunctionIr {
+    lifted_in(
+        code,
+        [(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm })],
+    )
+}
+
+fn lift_all(program: &vlk_program::program::Program, size: u64) -> Vec<Block> {
+    crate::lift::lift_unpaired(program, 0, size, &FxHashSet::default(), &|_| {
+        Default::default()
+    })
+    .unwrap()
+}
+
+fn lifted_in(code: Vec<u8>, modes: impl IntoIterator<Item = (u64, ArmMode)>) -> FunctionIr {
     let size = code.len() as u64;
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
-    program
-        .image_mut()
-        .arm_modes
-        .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
+    program.image_mut().arm_modes.extend(modes);
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.blocks = super::lift(
-        &program,
-        0,
-        program.image().read_vaddr(0, size).unwrap(),
-        &FxHashSet::default(),
-        &|_| Default::default(),
-    )
-    .unwrap();
+    ir.blocks = lift_all(&program, size);
     ir
 }
 
@@ -74,10 +79,7 @@ fn adr_uses_the_aligned_pc_and_encoded_direction() {
             .arm_modes
             .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.blocks = super::lift(&program, 0, &code, &FxHashSet::default(), &|_| {
-            Default::default()
-        })
-        .unwrap();
+        ir.blocks = lift_all(&program, code.len() as u64);
         crate::passes::simplify::simplify(&mut ir);
         ir.name = Some("address_value".into());
         let printed =
@@ -95,7 +97,9 @@ fn adr_uses_the_aligned_pc_and_encoded_direction() {
 fn carry_arithmetic_sets_all_condition_flags() {
     use std::fmt::Write as _;
 
-    let mut printed = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
+    let symbols = vlk_render::render::Symbols::default();
+    let symbols = vlk_render::render::FunctionSymbols::new(&symbols);
+    let mut units = Vec::new();
     let mut checks = String::new();
     for subtract in [false, true] {
         for condition in 0..14u32 {
@@ -110,10 +114,7 @@ fn carry_arithmetic_sets_all_condition_flags() {
             let program =
                 vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code.clone()));
             let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-            ir.blocks = super::lift(&program, 0, &code, &FxHashSet::default(), &|_| {
-                Default::default()
-            })
-            .unwrap();
+            ir.blocks = lift_all(&program, code.len() as u64);
             ir.name = Some(name.clone());
             ir.params = [(0, "a"), (1, "b"), (3, "carry")]
                 .iter()
@@ -124,12 +125,9 @@ fn carry_arithmetic_sets_all_condition_flags() {
                 })
                 .collect();
             crate::passes::simplify::simplify(&mut ir);
-            printed.push_str(&vlk_render::render::render(
-                &ir,
-                &[],
-                &vlk_render::render::Symbols::default(),
-                &[],
-            ));
+            units.push(
+                vlk_render::render::render_with_symbols(&ir, &[], &symbols, &[], None).unwrap(),
+            );
             for a in [0u32, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
                 for b in [0u32, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
                     for carry in [0u64, 1] {
@@ -184,9 +182,11 @@ fn carry_arithmetic_sets_all_condition_flags() {
             }
         }
     }
-    writeln!(printed, "int main(void) {{ {checks} return 0; }}").unwrap();
     crate::lift::atomic_tests::compile_run(
-        &vlk_render::render::combine(&printed),
+        &format!(
+            "#include <stdint.h>\n#include <stdbool.h>\n{}int main(void) {{ {checks} return 0; }}\n",
+            vlk_render::render::join(&units)
+        ),
         "arm32_carry_flags",
     );
 }
@@ -350,14 +350,7 @@ fn immediate_flag_results_test_bit_31() {
         assert_eq!(run(code.clone(), /* thumb */ false, &[], &[]), expected);
         let program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.blocks = super::lift(
-            &program,
-            0,
-            program.image().read_vaddr(0, 16).unwrap(),
-            &FxHashSet::default(),
-            &|_| Default::default(),
-        )
-        .unwrap();
+        ir.blocks = lift_all(&program, 16);
         ir.name = Some("flag_sign".into());
         let printed =
             vlk_render::render::render(&ir, &[], &vlk_render::render::Symbols::default(), &[]);
@@ -424,6 +417,34 @@ fn a_post_indexed_load_of_the_pc_from_the_stack_returns() {
         ),
         5
     );
+}
+
+#[test]
+fn a_load_into_its_index_register_writes_the_base_back_from_the_old_index() {
+    for (instruction, base, index, loaded, moved) in [
+        // ldrb r0, [r1, r0]!
+        (0xe7f1_0000, 0x1000, 8, 5, 0x1008),
+        // ldrb r0, [r1, -r0]!
+        (0xe771_0000, 0x1010, 8, 5, 0x1008),
+        // ldrb r0, [r1], r0
+        (0xe6d1_0000, 0x1000, 8, 9, 0x1008),
+        // ldr r0, [r1, r0, lsl #2]!
+        (0xe7b1_0100, 0x1000, 2, 5, 0x1008),
+        // ldrsh r0, [r1, r0]!
+        (0xe1b1_00f0, 0x1000, 8, 5, 0x1008),
+    ] {
+        // add r0, r0, r1; bx lr
+        assert_eq!(
+            run(
+                words(&[instruction, 0xe080_0001, 0xe12f_ff1e]),
+                /* thumb */ false,
+                &[(0, index), (1, base)],
+                &[(0x1000, 9), (0x1008, 5)]
+            ),
+            loaded + moved,
+            "{instruction:#x}"
+        );
+    }
 }
 
 #[test]
@@ -526,14 +547,8 @@ fn calls_pass_the_old_link_target_and_the_stack_words_and_set_the_link() {
             ..Default::default()
         };
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.blocks = super::lift(
-            &program,
-            0,
-            program.image().read_vaddr(0, size).unwrap(),
-            &FxHashSet::default(),
-            &summary,
-        )
-        .unwrap();
+        ir.blocks =
+            crate::lift::lift_unpaired(&program, 0, size, &FxHashSet::default(), &summary).unwrap();
         let sets_link = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Const(value, _), .. }
                 if dest.index == 14 && *value == link)
@@ -581,12 +596,8 @@ fn register_exchange_reaches_thumb_code_in_the_same_function() {
         .image_mut()
         .arm_modes
         .extend([(0, ArmMode::Arm), (8, ArmMode::Thumb)]);
-    let bytes = program.image().read_vaddr(0, 12).unwrap();
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
-        Default::default()
-    })
-    .unwrap();
+    ir.blocks = lift_all(&program, 12);
     let setup = eval::Setup {
         seed: 0,
         convention: eval::Convention {
@@ -661,12 +672,8 @@ fn a_literal_load_into_the_pc_changes_mode_by_bit_zero() {
             ),
         ]);
         program.image_mut().literal_sections.push(4..8);
-        let bytes = program.image().read_vaddr(0, size).unwrap();
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-        ir.blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
-            Default::default()
-        })
-        .unwrap();
+        ir.blocks = lift_all(&program, size);
         let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
         assert!(
             !statements().any(|stmt| matches!(
@@ -710,11 +717,7 @@ fn a_load_into_the_pc_jumps_through_the_loaded_word() {
         let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
         program.image_mut().arm_modes.insert(0, ArmMode::Arm);
         program.image_mut().literal_sections.extend(literal.clone());
-        let bytes = program.image().read_vaddr(0, size.min(4)).unwrap();
-        let blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
-            Default::default()
-        })
-        .unwrap();
+        let blocks = lift_all(&program, size.min(4));
         let statements: Vec<&Stmt> = blocks.iter().flat_map(|block| &block.stmts).collect();
         assert!(
             !statements
@@ -770,11 +773,7 @@ fn a_link_to_the_next_instruction_only_sets_the_link_register() {
         Some(4),
         vlk_loader::loader::NameSource::Symtab,
     );
-    let bytes = program.image().read_vaddr(0, 4).unwrap();
-    let blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
-        Default::default()
-    })
-    .unwrap();
+    let blocks = lift_all(&program, 4);
     assert!(
         blocks
             .iter()
@@ -818,7 +817,7 @@ fn decoding_goes_on_past_an_undecodable_instruction() {
     assert!(stop.is_none());
     assert!(matches!(
         decoded.iter().find(|d| d.pc == 8).map(|d| &d.instruction),
-        Some(Step::Undecodable { .. })
+        Some(Step::Undecodable)
     ));
     assert!(decoded.iter().any(|d| d.pc == 12 && d.next == 14));
 }
@@ -852,16 +851,16 @@ fn vector_and_fixed_point_encodings_print_as_the_assembler() {
         (0xf390_4850, "vqrshrun.s32 d4, q0, #16"),
         (0xf3b6_6240, "vqmovun.s32 d6, q0"),
     ] {
-        let decoded = instruction_fallback::decode(&word.to_le_bytes(), ArmMode::Arm)
+        let decoded = decode_one(&word.to_le_bytes(), ArmMode::Arm, false)
             .unwrap_or_else(|| panic!("{word:#010x} decodes"));
-        assert_eq!(decoded.to_string(), text, "{word:#010x}");
+        assert_eq!(decoded.text(0), text, "{word:#010x}");
     }
     // A table past d31 and a fixed-point number of more bits than its size
     // are unpredictable, a signed VQSHLU is undefined, and so is a
     // saturating narrow from an odd register.
     for word in [0xf3bf_0b84u32, 0xeeba_0a68, 0xf28b_2610, 0xf29b_4911] {
         assert!(
-            instruction_fallback::decode(&word.to_le_bytes(), ArmMode::Arm).is_none(),
+            decode_one(&word.to_le_bytes(), ArmMode::Arm, false).is_none(),
             "{word:#010x}"
         );
     }
@@ -937,10 +936,10 @@ fn a_halfword_table_branch_jumps_twice_its_entry_past_the_table() {
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
     program.image_mut().arm_modes.insert(0, ArmMode::Thumb);
     let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
-    ir.blocks = super::lift(
+    ir.blocks = crate::lift::lift_unpaired(
         &program,
         0,
-        program.image().read_vaddr(0, size).unwrap(),
+        size,
         &[0xc, 0x10].into_iter().collect(),
         &|_| Default::default(),
     )
@@ -975,7 +974,7 @@ fn high_multiplies_decode_in_both_modes() {
         (0xfb64_6315, true, "smmlsr r3, r4, r5, r6"),
     ] {
         let decoded = high_multiply(word, thumb).unwrap_or_else(|| panic!("{word:#010x} decodes"));
-        assert_eq!(decoded.to_string(), text, "{word:#010x}");
+        assert_eq!(decoded.text(0), text, "{word:#010x}");
     }
     // Bits 7:6 of 01 or 10 in ARM, smmls from r15 in either mode, and r13
     // in Thumb are unpredictable.
@@ -990,11 +989,15 @@ fn high_multiplies_decode_in_both_modes() {
     }
 }
 
-fn high_multiply(word: u32, thumb: bool) -> Option<instruction_fallback::Instruction> {
+fn high_multiply(word: u32, thumb: bool) -> Option<Instruction> {
     if thumb {
-        instruction_fallback::decode(&halves(&[(word >> 16) as u16, word as u16]), ArmMode::Thumb)
+        decode_one(
+            &halves(&[(word >> 16) as u16, word as u16]),
+            ArmMode::Thumb,
+            false,
+        )
     } else {
-        instruction_fallback::decode(&word.to_le_bytes(), ArmMode::Arm)
+        decode_one(&word.to_le_bytes(), ArmMode::Arm, false)
     }
 }
 
@@ -1318,4 +1321,92 @@ fn flags_set_before_a_loop_reach_the_code_after_it() {
         let memory = [(0x2000, 0x0000_0001_0000_0001), (0x2008, 0)];
         assert_eq!(run(code.clone(), true, &registers, &memory), above);
     }
+}
+
+/// A Thumb function's `bx pc; nop` goes on in A32 with the code after it.
+#[test]
+fn a_change_of_the_instruction_set_goes_on_in_the_function() {
+    let mut code = Vec::new();
+    code.extend([0x78, 0x47, 0xc0, 0x46]);
+    for word in [0xe3a0_0007u32, 0xe12f_ff1e] {
+        code.extend(word.to_le_bytes());
+    }
+    let ir = lifted_in(code, [(0, ArmMode::Thumb), (4, ArmMode::Arm)]);
+    assert!(
+        matches!(
+            ir.blocks[0].stmts.last(),
+            Some(Stmt {
+                kind: StmtKind::Br { target: 4 },
+                ..
+            })
+        ),
+        "{}",
+        ir.render()
+    );
+}
+
+/// `ldr pc, [r4, #4]!` hands its target an r4 that no tail call in C can; a scratch
+/// register such as ip, which linkage stubs use, says nothing to it.
+#[test]
+fn a_jump_that_changes_a_kept_register_is_not_lifted() {
+    for (word, refused) in [(0xe5b4_f004u32, true), (0xe5bc_f004, false)] {
+        let ir = lifted(word.to_le_bytes().to_vec(), false);
+        let unsupported = |stmt: &Stmt| matches!(stmt.kind, StmtKind::Unsupported { .. });
+        assert_eq!(
+            ir.blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .any(unsupported),
+            refused,
+            "{}",
+            ir.render()
+        );
+    }
+}
+
+/// r7 and r11 point into the frame only in a function that makes them do so; else they
+/// hold any 32-bit number, whose sum with another wraps.
+#[test]
+fn r7_that_is_no_frame_pointer_takes_a_negative_index() {
+    let memory = [(0x1000, 0x1234_5678)];
+    let minus_four = 0xffff_fffc;
+    // ldr r0, [r7, r1]; bx lr
+    let code = halves(&[0x5878, 0x4770]);
+    let registers = [(7, 0x1004), (1, minus_four)];
+    assert_eq!(run(code, true, &registers, &memory) as u32, 0x1234_5678);
+    // mvn r7, #3; ldr r0, [r7, r0]; bx lr
+    let code = words(&[0xe3e0_7003, 0xe797_0000, 0xe12f_ff1e]);
+    assert_eq!(
+        run(code, false, &[(0, 0x1004)], &memory) as u32,
+        0x1234_5678
+    );
+}
+
+/// Each way goes over two consecutive words, the lowest register at the lowest.
+#[test]
+fn a_multiple_store_starts_above_or_below_its_base() {
+    // stmXX r0, {r1, r2}; ldr r0, [r3]; bx lr
+    for (store, lowest) in [
+        (0xe880_0006u32, 0x1010),
+        (0xe980_0006, 0x1014),
+        (0xe900_0006, 0x1008),
+        (0xe800_0006, 0x100c),
+    ] {
+        for (word, value) in [(0, 11), (4, 22)] {
+            let code = words(&[store, 0xe593_0000, 0xe12f_ff1e]);
+            let registers = [(0, 0x1010), (1, 11), (2, 22), (3, lowest + word)];
+            assert_eq!(run(code, false, &registers, &[]), value, "{store:x}");
+        }
+    }
+}
+
+#[test]
+fn an_instruction_of_an_it_block_is_listed_with_its_condition() {
+    // cmp r0, #3; ite lt; bxlt lr; movge r0, #1; bx lr
+    let code = halves(&[0x2803, 0xbfb4, 0x4770, 0x2001, 0x4770]);
+    let mut image = Image::from_code(Isa::Arm32, 0, code.clone());
+    image.arm_modes.insert(0, ArmMode::Thumb);
+    let listed = disassembly(&image, &code, 0, 16, false);
+    let text: Vec<&str> = listed.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(text[2..], ["bxlt lr", "movge r0, #1", "bx lr"]);
 }

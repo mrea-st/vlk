@@ -55,6 +55,7 @@ fn link(scratch: &Path, name: &str, objects: &[PathBuf], shared: bool) -> PathBu
 
 #[test]
 fn library_format_and_distant_integer_parameters_compile() {
+    let program = common::Program::default();
     let scratch = scratch_dir("body-parameters");
     let object = compile_source(
         &scratch,
@@ -66,12 +67,12 @@ fn library_format_and_distant_integer_parameters_compile() {
     let executable = link(&scratch, "parameters.so", &[object], /* shared */ true);
     let mut binary = Binary::open(&executable).unwrap();
     let address = binary.find("forward_format").unwrap().addr;
-    let format = binary.decompile(address, None).unwrap();
+    let format = program.decompile(&mut binary, address, None).unwrap();
     assert!(format.contains("const char *"), "{format}");
     assert!(format.contains("vprintf("), "{format}");
     for function in ["forward_format", "main"] {
         let address = binary.find(function).unwrap().addr;
-        let expected = binary.decompile(address, None).unwrap();
+        let expected = program.decompile(&mut binary, address, None).unwrap();
         if function == "main" {
             assert!(expected.contains("pointer_bits(envp)"), "{expected}");
             assert!(expected.contains("pointer_bits();"), "{expected}");
@@ -80,7 +81,7 @@ fn library_format_and_distant_integer_parameters_compile() {
     let mut ir = binary.analysis(address, None).unwrap().ir.clone();
     ir.params[1].ty = CType::pointer_to(CType::U64);
     let symbols = vlk::render::callee_names(binary.program());
-    let format = vlk::render::render(&ir, &[], &symbols, &[]);
+    let format = program.render(&ir, &[], &symbols, &[]);
     assert!(format.contains("(void *)"), "{format}");
     common::compiler::object_file(
         "forwarded-format",
@@ -123,9 +124,11 @@ fn library_format_and_distant_integer_parameters_compile() {
         let mut definitions = Vec::new();
         for name in names {
             let address = binary.find(&name).unwrap().addr;
-            definitions.push(binary.decompile(address, None).unwrap());
+            definitions.push(program.decompile(&mut binary, address, None).unwrap());
         }
-        let code = vlk::render::combine(&definitions.join("\n")).replace("main(", "entry_body(");
+        let code = program
+            .joined(&definitions.join("\n"))
+            .replace("main(", "entry_body(");
         if matches!(arch, "x86_64" | "aarch64") {
             assert!(
                 code.contains("pointer_bits((uintptr_t)(envp))"),
@@ -142,6 +145,7 @@ fn library_format_and_distant_integer_parameters_compile() {
 
 #[test]
 fn i386_stack_protected_register_inputs_preserve_bytes() {
+    let program = common::Program::default();
     let scratch = scratch_dir("i386-register-inputs");
     let support = compile_source(
         &scratch,
@@ -168,11 +172,11 @@ fn i386_stack_protected_register_inputs_preserve_bytes() {
         let mut definitions = Vec::new();
         for name in ["first", "last", "check"] {
             let address = binary.find(name).unwrap().addr;
-            let code = binary.decompile(address, None).unwrap();
+            let code = program.decompile(&mut binary, address, None).unwrap();
             assert!(!code.contains("unused_arg"), "{code}");
             definitions.push(code);
         }
-        let code = vlk::render::combine(&definitions.join("\n"));
+        let code = program.joined(&definitions.join("\n"));
         let assertions = "unsigned char *s=mmap((void *)0x10000000,0x10000,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON|MAP_FIXED,-1,0); if(s==MAP_FAILED) return 2; for(unsigned i=0;i<65536;++i) {s[0]=i;s[1]=i>>8;s[2]=i;s[3]=i>>8; int a=s[0]==70 && s[1]==76; int b=s[2]==65 && s[3]==71; if(first(s)!=a || last(s)!=b || check(s)!=(a&&b)) return 1;} memcpy(s,\"FLAG\",4); return check(s)!=1;";
         let program = Program {
             text: format!(
@@ -219,13 +223,8 @@ fn i386_array_arguments_to_integer_stubs_compile() {
     let mut binary = Binary::open(&executable).unwrap();
     let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
     let definitions = binary.decompile_many(&addresses, None).unwrap();
-    let code = vlk::render::combine(
-        &definitions
-            .into_iter()
-            .map(Result::unwrap)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
+    let definitions: Vec<_> = definitions.into_iter().map(Result::unwrap).collect();
+    let code = vlk::render::join(&definitions);
     assert!(code.contains("memset_"), "{code}");
     assert!(code.contains("(uintptr_t)(local_"), "{code}");
     let path = scratch.join("argv.c");

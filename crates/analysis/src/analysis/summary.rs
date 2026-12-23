@@ -1439,8 +1439,21 @@ fn compute(
     let Some(mut blocks) = body(program, addr, summaries) else {
         return (named, named_kinds, None);
     };
-    if super::import_arguments::hands_on(program, &blocks) {
-        super::import_arguments::hand_on(program, Arc::make_mut(&mut blocks).as_mut_slice());
+    let jumps = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::BrIndirect { .. });
+    if blocks.iter().flat_map(|block| &block.stmts).any(jumps) {
+        super::lifted::tail_calls_through_pointers(
+            Arc::make_mut(&mut blocks).as_mut_slice(),
+            image,
+            addr,
+        );
+    }
+    let unseen = super::import_arguments::handed_unseen(program, summaries, &blocks);
+    if !unseen.is_empty() || super::import_arguments::hands_on(program, &blocks) {
+        super::import_arguments::hand_on(
+            program,
+            unseen,
+            Arc::make_mut(&mut blocks).as_mut_slice(),
+        );
     }
     let convention = crate::lift::convention_of(program, addr);
     let extent = addr..addr.saturating_add(function.size.unwrap_or(UNKNOWN_SIZE));
@@ -1455,40 +1468,29 @@ fn compute(
             typing,
         )),
     };
-    let count = |registers: &[u16]| argument_count(&signature, convention, registers);
-    let declared_no_arguments = matches!(
-        convention,
-        vlk_types::types::Convention::Aapcs64
-            | vlk_types::types::Convention::AppleArm64
-            | vlk_types::types::Convention::Lp64
-            | vlk_types::types::Convention::Ilp32
-            | vlk_types::types::Convention::PowerPc
-            | vlk_types::types::Convention::Elfv2
-    ) && count(convention.arguments()) == 1
-        && signature.params[0].index == vlk_arch::arch::RETURN
-        && matches!(super::calls::declaration(image, addr), Ok(Some(declaration))
-            if declaration.signature.ret == vlk_types::types::CType::Void
-                && declaration.signature.params.is_empty()
-                && !declaration.signature.variadic);
     let runtime = super::runtime::declaration(program, addr);
     // Go passes and returns as declared, whatever the code shows.
     let go_runtime = runtime.filter(|_| image.go_code(addr));
     let float_abi = crate::lift::soft_float::float_abi_at(image, addr);
     let (declared, declared_stack) = declared_places(program, addr)
         .map_or((None, 0), |(registers, stack)| (Some(registers), stack));
-    // A call passes every declared argument, also one the body never reads,
-    // and one of a runtime function no others.
+    let complete = matches!(super::calls::declaration(image, addr), Ok(Some(declaration))
+        if !declaration.signature.variadic);
+    // A call passes every declared argument, also one the body never reads, and one of a
+    // runtime function no others. Past a complete declaration only what the body reads is
+    // an argument, not a register it may return with as it got it.
     let count = |registers: &[u16]| {
-        let named = declared.and_then(|declared| {
+        let through = |held: Registers| {
             registers
                 .iter()
-                .rposition(|register| declared.contains(*register))
-        });
-        let named = named.map_or(0, |last| last + 1);
-        if runtime.is_some() && declared.is_some() {
-            named
-        } else {
-            named.max(count(registers))
+                .rposition(|register| held.contains(*register))
+                .map_or(0, |last| last + 1)
+        };
+        match declared {
+            Some(declared) if runtime.is_some() => through(declared),
+            Some(declared) if complete => through(declared.union(signature.arguments)),
+            _ => through(declared.unwrap_or_default())
+                .max(argument_count(&signature, convention, registers)),
         }
     };
     let wide_return = vlk_arch::arch::register_pairs(image.isa)
@@ -1507,11 +1509,7 @@ fn compute(
         // Its function data may list each register that passes one.
         .min(vlk_loader::loader::go::argument_registers(image, addr).unwrap_or(usize::MAX));
     let kinds = (typing == Typing::Typed).then(|| kinds_of(program, addr, &signature, &blocks));
-    let further = if runtime.is_none()
-        && !image.go_code(addr)
-        && !matches!(super::calls::declaration(image, addr), Ok(Some(declaration))
-            if !declaration.signature.variadic)
-    {
+    let further = if runtime.is_none() && !image.go_code(addr) && !complete {
         super::variadic::further_arguments(
             image.isa,
             (convention == vlk_types::types::Convention::AppleArm64)
@@ -1524,11 +1522,7 @@ fn compute(
         Default::default()
     };
     let arguments = {
-        let integers = if declared_no_arguments {
-            0
-        } else {
-            count(convention.arguments())
-        };
+        let integers = count(convention.arguments());
         let floats = count(convention.float_arguments()).min(argument_bytes);
         let stack = if runtime.is_some() && declared.is_some() {
             declared_stack

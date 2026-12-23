@@ -1,0 +1,171 @@
+use super::{Evaluation, State, Term};
+use vlk_smt::smt;
+use vlk_types::types::Convention;
+
+#[derive(Clone)]
+pub(super) enum Random {
+    Concrete(crate::eval::random::Random),
+    Symbolic { words: Vec<Term>, position: usize },
+}
+
+impl Default for Random {
+    fn default() -> Self {
+        Self::Concrete(crate::eval::random::Random::default())
+    }
+}
+
+impl State {
+    pub(super) fn seed(
+        &mut self,
+        binary: &dyn crate::emulation::Executable,
+        convention: Convention,
+    ) -> Evaluation<Term> {
+        let seed = self.argument(binary, convention, 0)?;
+        self.require_defined(&seed, 32)?;
+        if let Some(seed) = seed.concrete {
+            self.random = Random::Concrete(crate::eval::random::Random::seeded(seed as u32));
+            return Ok(Term::constant(0));
+        }
+        let seed = smt::low(&seed.text, 32);
+        let concrete = self
+            .solver
+            .borrow_mut()
+            .query(&self.constraints, None, Some(&seed))?;
+        if let Some(value) = concrete {
+            let other = format!("(not (= {seed} {}))", smt::constant(value));
+            let unique = !self.possible(&other)?;
+            if unique {
+                self.random = Random::Concrete(crate::eval::random::Random::seeded(value as u32));
+                return Ok(Term::constant(0));
+            }
+        }
+        let seed = self.bind(format!(
+            "(ite (= {seed} {}) {} {seed})",
+            smt::constant(0),
+            smt::constant(1)
+        ))?;
+        let mut value = smt::signed(&seed.text, 32);
+        let mut words = vec![seed];
+        for _ in 1..31 {
+            let next = format!(
+                "(bvsub (bvmul {} (bvsrem {value} {})) (bvmul {} (bvsdiv {value} {})))",
+                smt::constant(16807),
+                smt::constant(127773),
+                smt::constant(2836),
+                smt::constant(127773)
+            );
+            let next = format!(
+                "(ite (bvslt {next} {}) (bvadd {next} {}) {next})",
+                smt::constant(0),
+                smt::constant(2147483647)
+            );
+            let word = self.bind(next)?;
+            value.clone_from(&word.text);
+            words.push(word);
+        }
+        self.random = Random::Symbolic { words, position: 0 };
+        for _ in 0..310 {
+            self.random_next()?;
+        }
+        Ok(Term::constant(0))
+    }
+
+    pub(super) fn random_next(&mut self) -> Evaluation<Term> {
+        self.tick()?;
+        let Random::Symbolic { words, position } = &self.random else {
+            let Random::Concrete(random) = &mut self.random else {
+                unreachable!("random state has two variants");
+            };
+            return Ok(Term::constant(u64::from(random.next())));
+        };
+        let front = (position + 3) % 31;
+        let next_position = (position + 1) % 31;
+        let sum = next_word(&words[front].text, &words[*position].text);
+        let sum = self.bind(sum)?;
+        let result = self.bind(format!("(bvlshr {} {})", sum.text, smt::constant(1)))?;
+        let Random::Symbolic { words, position } = &mut self.random else {
+            unreachable!("binding a term does not change random state");
+        };
+        words[front] = sum;
+        *position = next_position;
+        Ok(result)
+    }
+}
+
+fn next_word(front: &str, rear: &str) -> String {
+    smt::low(&format!("(bvadd {front} {rear})"), 32)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::emulation::{Executable, Loaded};
+    #[test]
+    fn symbolic_seeds_match_concrete_sequences() {
+        use super::*;
+        use crate::symbolic::Options;
+        use vlk_ir::ir::Cond;
+
+        if !smt::Proofs::available() {
+            return;
+        }
+        let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("tests/fixtures/metrics/l0_arith.x86_64.O0.debug.elf");
+        let binary = Loaded::open(&path);
+        let address = *binary
+            .image()
+            .functions
+            .keys()
+            .next()
+            .expect("fixture function");
+        let mut state = State::new(
+            &binary,
+            &vlk_base::addr::format(address),
+            &Options::default(),
+        )
+        .expect("random state");
+        let seed = state.symbolic().expect("symbolic seed");
+        state
+            .registers
+            .insert(Convention::SysV.arguments()[0], seed.clone());
+        assert!(state.seed(&binary, Convention::SysV).is_ok());
+        assert!(matches!(state.random, Random::Symbolic { .. }));
+        // Zero stands for one, and the other two seed the generator through
+        // its signed value; random_sequence_matches_native compares the
+        // concrete generator with glibc on more seeds.
+        for value in [0, 0x8000_0000, u32::MAX] {
+            let mut fork = state.clone();
+            fork.constrain(Cond::Eq, &seed, &Term::constant(u64::from(value)), 32)
+                .expect("seed constraint");
+            let mut concrete = crate::eval::random::Random::seeded(value);
+            for _ in 0..4 {
+                let Ok(actual) = fork.random_next() else {
+                    panic!("symbolic random word");
+                };
+                let expected = u64::from(concrete.next());
+                let wrong = format!("(not (= {} {}))", actual.text, smt::constant(expected));
+                assert!(
+                    !fork.possible(&wrong).expect("random equivalence"),
+                    "seed {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn smt_additive_random_word() {
+        use vlk_smt::smt::Proofs;
+        if !Proofs::available() {
+            return;
+        }
+        let mut proofs = Proofs::default();
+        let result = super::next_word("r0", "r1");
+        let reference = "((_ zero_extend 32) (bvadd ((_ extract 31 0) r0) ((_ extract 31 0) r1)))";
+        proofs.predicate("additive random word wraps at 32 bits", &result, reference);
+        proofs.counterexample(
+            "random state preserves bit 31",
+            &result,
+            &vlk_smt::smt::low(reference, 31),
+        );
+        proofs.check();
+    }
+}

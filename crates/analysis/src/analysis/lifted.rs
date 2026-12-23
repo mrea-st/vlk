@@ -722,7 +722,12 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     if go || image.exception_handlers.is_empty() || function.is_import_stub() {
         drop_unreached(&mut blocks, &landing_pads);
     }
-    super::import_arguments::hand_on(program, &mut blocks);
+    let unseen = super::import_arguments::handed_unseen(
+        program,
+        &|target| summary::summary(program, target),
+        &blocks,
+    );
+    super::import_arguments::hand_on(program, unseen, &mut blocks);
     let mut signature = recover_signature(program, function, &blocks, &landing_pads);
     // Go's runtime metadata types its arguments.
     if !go {

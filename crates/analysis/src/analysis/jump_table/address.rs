@@ -87,8 +87,8 @@ impl Jump<'_> {
             return None;
         }
         let address = self.wrap(self.fact(&read.address, false).singleton()?);
-        let entry = self.image.fixed_table_entry(address)?;
-        Some((Expr::number(entry), 64))
+        let entry = crate::analysis::constant_data::table_entry(self.image, address)?;
+        Some((entry, 64))
     }
 
     /// The values `expr` comes from that nothing assigns.

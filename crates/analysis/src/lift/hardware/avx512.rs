@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 
 use iced_x86::{
     Code, CpuidFeature, Encoder, EncodingKind, Instruction, OpCodeOperandKind, OpKind, Register,
+    RoundingControl,
 };
 
 use super::{Findings, float_bits, same_float_bits, state_differences, unsupported, value};
@@ -71,6 +72,7 @@ fn has(feature: CpuidFeature) -> bool {
             CpuidFeature::AVX512DQ => std::arch::is_x86_feature_detected!("avx512dq"),
             CpuidFeature::AVX512VL => std::arch::is_x86_feature_detected!("avx512vl"),
             CpuidFeature::AVX512_VBMI => std::arch::is_x86_feature_detected!("avx512vbmi"),
+            CpuidFeature::AVX512_VBMI2 => std::arch::is_x86_feature_detected!("avx512vbmi2"),
             CpuidFeature::AVX512_BITALG => std::arch::is_x86_feature_detected!("avx512bitalg"),
             CpuidFeature::AVX512_VPOPCNTDQ => {
                 std::arch::is_x86_feature_detected!("avx512vpopcntdq")
@@ -115,6 +117,13 @@ fn operand(kind: OpCodeOperandKind, evex: bool, pick: u64) -> Option<Register> {
         _ => return None,
     })
 }
+
+const ROUNDINGS: [RoundingControl; 4] = [
+    RoundingControl::RoundToNearest,
+    RoundingControl::RoundDown,
+    RoundingControl::RoundUp,
+    RoundingControl::RoundTowardZero,
+];
 
 fn or_memory(kind: OpCodeOperandKind) -> bool {
     use OpCodeOperandKind as K;
@@ -165,6 +174,14 @@ fn build(code: Code, seed: u64, available: &dyn Fn(CpuidFeature) -> bool) -> Opt
         );
     } else if info.require_op_mask_register() {
         return None;
+    }
+    let on_registers = instruction.op_kinds().all(|kind| kind != OpKind::Memory);
+    if on_registers && hash(seed, 7).is_multiple_of(2) {
+        if info.can_use_rounding_control() {
+            instruction.set_rounding_control(ROUNDINGS[(hash(seed, 8) % 4) as usize]);
+        } else if info.can_suppress_all_exceptions() {
+            instruction.set_suppress_all_exceptions(true);
+        }
     }
     instruction
         .cpuid_features()
@@ -406,15 +423,6 @@ fn compared_avx512_forms_lift() {
         .iter()
         .filter(|(_, lifts)| **lifts == [Some(true), Some(false)])
         .map(|(form, _)| form)
-        // One to memory writes as many lanes as are selected, side by side.
-        .filter(|(code, masked)| {
-            use iced_x86::Mnemonic::{Vcompresspd, Vcompressps, Vpcompressd, Vpcompressq};
-            !masked
-                || !matches!(
-                    code.mnemonic(),
-                    Vcompresspd | Vcompressps | Vpcompressd | Vpcompressq
-                )
-        })
         .collect();
     assert!(
         only_from_registers.is_empty(),
@@ -426,7 +434,7 @@ fn compared_avx512_forms_lift() {
 /// instructions that fault on it whatever the opmask.
 #[test]
 fn a_mask_selects_what_is_read_and_written() {
-    use Register::{K1, RBX, XMM0, XMM1, YMM0, YMM1, ZMM0, ZMM1};
+    use Register::{K1, K2, RBX, XMM0, XMM1, YMM0, YMM1, ZMM0, ZMM1};
     use iced_x86::MemoryOperand;
     let place = || MemoryOperand::with_base(RBX);
     let broadcast = MemoryOperand::new(RBX, Register::None, 1, 0, 0, true, Register::None);
@@ -460,6 +468,48 @@ fn a_mask_selects_what_is_read_and_written() {
         (
             Instruction::with3(Code::EVEX_Vpsllw_zmm_k1z_zmmm512_imm8, ZMM0, place(), 3),
             true,
+        ),
+        (
+            Instruction::with2(Code::EVEX_Vpcompressd_zmmm512_k1z_zmm, place(), ZMM0),
+            false,
+        ),
+        (
+            Instruction::with2(Code::EVEX_Vpcompressb_zmmm512_k1z_zmm, place(), ZMM0),
+            false,
+        ),
+        (
+            Instruction::with2(Code::EVEX_Vpexpandd_zmm_k1z_zmmm512, ZMM0, place()),
+            false,
+        ),
+        (
+            Instruction::with2(Code::EVEX_Vpexpandb_zmm_k1z_zmmm512, ZMM0, place()),
+            false,
+        ),
+        (
+            Instruction::with3(Code::EVEX_Vaddss_xmm_k1z_xmm_xmmm32_er, XMM0, XMM1, place()),
+            false,
+        ),
+        (
+            Instruction::with2(Code::EVEX_Vmovss_xmm_k1z_m32, XMM0, place()),
+            false,
+        ),
+        (
+            Instruction::with2(Code::EVEX_Vmovss_m32_k1_xmm, place(), XMM0),
+            false,
+        ),
+        (
+            Instruction::with4(
+                Code::EVEX_Vcmppd_kr_k1_zmm_zmmm512b64_imm8_sae,
+                K2,
+                ZMM0,
+                place(),
+                1,
+            ),
+            false,
+        ),
+        (
+            Instruction::with3(Code::EVEX_Vfpclassps_kr_k1_zmmm512b32_imm8, K2, place(), 1),
+            false,
         ),
         (
             Instruction::with3(Code::VEX_Vpmaskmovd_ymm_ymm_m256, YMM0, YMM1, place()),
@@ -701,4 +751,178 @@ fn avx512_forms_give_the_documented_results() {
         &registers,
     );
     assert_eq!(slots(&after, 6), bytes(|i| u64::from(i.count_ones())));
+}
+
+/// Each class of floats has a bit in the immediate, and several name their union.
+#[test]
+fn floats_are_classified_as_documented() {
+    use Register::{K1, XMM0};
+    use std::num::FpCategory;
+    let class = |category, negative: bool, quiet| match category {
+        FpCategory::Nan => {
+            if quiet {
+                0x01
+            } else {
+                0x80
+            }
+        }
+        FpCategory::Zero => 0x02 << u32::from(negative),
+        FpCategory::Infinite => 0x08 << u32::from(negative),
+        FpCategory::Subnormal => 0x20 | u32::from(negative) << 6,
+        FpCategory::Normal => u32::from(negative) << 6,
+    };
+    let edges = |fraction: u32, exponents: u64| {
+        [0, 1, exponents / 2, exponents - 1, exponents]
+            .into_iter()
+            .flat_map(move |exponent| {
+                let quiet = 1u64 << (fraction - 1);
+                [0, 1, quiet - 1, quiet, 2 * quiet - 1]
+                    .into_iter()
+                    .map(move |rest| exponent << fraction | rest)
+            })
+    };
+    let doubles = edges(52, 0x7ff)
+        .flat_map(|bits| [bits, bits | 1 << 63])
+        .map(|bits| {
+            let float = f64::from_bits(bits);
+            let quiet = bits >> 51 & 1 == 1;
+            let class = class(float.classify(), float.is_sign_negative(), quiet);
+            (Code::EVEX_Vfpclasssd_kr_k1_xmmm64_imm8, bits, class)
+        });
+    let singles = edges(23, 0xff)
+        .flat_map(|bits| [bits, bits | 1 << 31])
+        .map(|bits| {
+            let float = f32::from_bits(bits as u32);
+            let quiet = bits >> 22 & 1 == 1;
+            let class = class(float.classify(), float.is_sign_negative(), quiet);
+            (Code::EVEX_Vfpclassss_kr_k1_xmmm32_imm8, bits, class)
+        });
+    let cases: Vec<_> = doubles.chain(singles).collect();
+    for chosen in (0..8)
+        .map(|bit| 1 << bit)
+        .chain([0, 0x06, 0x18, 0x81, 0x99, 0xff])
+    {
+        for &(code, bits, class) in &cases {
+            let instruction = Instruction::with3(code, K1, XMM0, chosen).expect("an instruction");
+            let after = run_lifted(&[instruction], &zmm(0, [bits, 0, 0, 0, 0, 0, 0, 0]));
+            assert_eq!(
+                after[&(K0 + 1)],
+                u64::from(chosen & class != 0),
+                "{instruction} of {bits:#x}"
+            );
+        }
+    }
+}
+
+/// Lanes of every width packed from the places an opmask selects, and put back there.
+#[test]
+fn lanes_are_compressed_and_expanded_as_documented() {
+    use Register::{K1, ZMM0, ZMM1};
+    let mut values = [0; 64];
+    for (code, expand, size) in [
+        (Code::EVEX_Vpcompressb_zmmm512_k1z_zmm, false, 1),
+        (Code::EVEX_Vpcompressw_zmmm512_k1z_zmm, false, 2),
+        (Code::EVEX_Vpcompressd_zmmm512_k1z_zmm, false, 4),
+        (Code::EVEX_Vpcompressq_zmmm512_k1z_zmm, false, 8),
+        (Code::EVEX_Vpexpandb_zmm_k1z_zmmm512, true, 1),
+        (Code::EVEX_Vpexpandw_zmm_k1z_zmmm512, true, 2),
+        (Code::EVEX_Vpexpandd_zmm_k1z_zmmm512, true, 4),
+        (Code::EVEX_Vpexpandq_zmm_k1z_zmmm512, true, 8),
+    ] {
+        for mask in [0, 1, 0x8000_0000_0000_0080, 0x5a5a_1234_f00f_c3a5, u64::MAX] {
+            for zeroing in [false, true] {
+                for (index, value) in values.iter_mut().enumerate() {
+                    *value = if zeroing { 0 } else { 128 + index as u64 };
+                }
+                let selected = (0..64 / size).filter(|lane| mask >> lane & 1 == 1);
+                for (count, lane) in selected.enumerate() {
+                    let (from, to) = if expand { (count, lane) } else { (lane, count) };
+                    for byte in 0..size {
+                        values[to * size + byte] = (from * size + byte) as u64;
+                    }
+                }
+                let mut registers = zmm(0, bytes(|i| 128 + i));
+                registers.extend(zmm(1, bytes(|i| i)));
+                registers.push((K0 + 1, mask));
+                let instruction = Instruction::with2(code, ZMM0, ZMM1).expect("an instruction");
+                let instruction = with_mask(instruction, K1, zeroing);
+                let after = run_lifted(&[instruction], &registers);
+                assert_eq!(
+                    slots(&after, 0),
+                    bytes(|i| values[i as usize]),
+                    "{instruction} of {mask:#x}"
+                );
+            }
+        }
+    }
+}
+
+/// Conversions round as they name, and give an integer with every bit set for what an
+/// unsigned one cannot hold.
+#[test]
+fn unsigned_conversions_give_the_documented_results() {
+    use Register::{XMM0, XMM1, XMM2, ZMM0, ZMM1};
+    let invalid = u64::from(u32::MAX);
+    let floats = [
+        2.5f32,
+        3.5,
+        -0.5,
+        -1.0,
+        4_294_967_040.0,
+        4_294_967_296.0,
+        f32::NAN,
+        0.75,
+    ];
+    let sources: [u64; 8] = std::array::from_fn(|part| {
+        [0, 1].into_iter().fold(0, |slot, half| {
+            let bits = floats[(2 * part + half) % 8].to_bits();
+            slot | u64::from(bits) << (32 * half)
+        })
+    });
+    for (rounding, expected) in ROUNDINGS.into_iter().zip([
+        [2, 4, 0, invalid, 4_294_967_040, invalid, invalid, 1],
+        [2, 3, invalid, invalid, 4_294_967_040, invalid, invalid, 0],
+        [3, 4, 0, invalid, 4_294_967_040, invalid, invalid, 1],
+        [2, 3, 0, invalid, 4_294_967_040, invalid, invalid, 0],
+    ]) {
+        let mut instruction =
+            Instruction::with2(Code::EVEX_Vcvtps2udq_zmm_k1z_zmmm512b32_er, ZMM0, ZMM1)
+                .expect("an instruction");
+        instruction.set_rounding_control(rounding);
+        let after = run_lifted(&[instruction], &zmm(1, sources));
+        let expected: [u64; 8] =
+            std::array::from_fn(|part| expected[2 * part % 8] | expected[(2 * part + 1) % 8] << 32);
+        assert_eq!(slots(&after, 0), expected, "{instruction}");
+    }
+    let mut registers = zmm(1, [7; 8]);
+    registers.push((0, u64::MAX));
+    let from =
+        |code, register| Instruction::with3(code, XMM0, XMM1, register).expect("an instruction");
+    for (instruction, expected) in [
+        (
+            from(Code::EVEX_Vcvtusi2sd_xmm_xmm_rm64_er, Register::RAX),
+            18_446_744_073_709_551_616f64.to_bits(),
+        ),
+        (
+            from(Code::EVEX_Vcvtusi2sd_xmm_xmm_rm32_er, Register::EAX),
+            4_294_967_295f64.to_bits(),
+        ),
+        (
+            from(Code::EVEX_Vcvtusi2ss_xmm_xmm_rm32_er, Register::EAX),
+            4_294_967_296f32.to_bits().into(),
+        ),
+    ] {
+        let after = run_lifted(&[instruction], &registers);
+        assert_eq!(
+            slots(&after, 0),
+            [expected, 7, 0, 0, 0, 0, 0, 0],
+            "{instruction}"
+        );
+    }
+    let narrowed = Instruction::with2(Code::EVEX_Vcvtuqq2ps_xmm_k1z_xmmm128b64, XMM2, XMM0)
+        .expect("an instruction");
+    let after = run_lifted(&[narrowed], &zmm(0, [u64::MAX, 3, 9, 9, 9, 9, 9, 9]));
+    let expected =
+        u64::from(18_446_744_073_709_551_616f32.to_bits()) | u64::from(3f32.to_bits()) << 32;
+    assert_eq!(slots(&after, 2), [expected, 0, 0, 0, 0, 0, 0, 0]);
 }

@@ -179,14 +179,14 @@ impl Lifter<'_> {
             Op::AddPc { aligned } => {
                 let address = pc.wrapping_add(imm as u64) & self.addresses();
                 let address = if aligned { address & !0xffff } else { address };
-                self.write(rt, Expr::number(address));
+                self.write(rt, Expr::address(address));
                 self.ends[usize::from(rt)] = (rt != 0).then_some((address & 3) as u8);
             }
             Op::LoadPc { bytes, signed } => {
                 let base = if bytes == 8 { pc & !7 } else { pc };
                 let address = base.wrapping_add(imm as u64) & self.addresses();
                 let value = Expr::Load {
-                    addr: Box::new(Expr::number(address)),
+                    addr: Box::new(Expr::address(address)),
                     width: bytes,
                     signed: signed && self.wide,
                 };
@@ -448,7 +448,7 @@ impl Lifter<'_> {
         };
         let (cond, lhs, rhs) = self.compare(compare, instruction.rs, instruction.rt);
         if link {
-            self.write(31, Expr::number(next));
+            self.write(31, Expr::address(next));
             let from = self.out.stmts.len();
             return self.call_when(pc, next, (cond, lhs, rhs), from, target);
         }
@@ -463,7 +463,7 @@ impl Lifter<'_> {
             self.write(31, Expr::number(pc.wrapping_add(4)));
         }
         let outside = self.image.outside_calls.get(&pc).map(|slot| Expr::Load {
-            addr: Box::new(Expr::number(*slot)),
+            addr: Box::new(Expr::address(*slot)),
             width: if self.wide { 8 } else { 4 },
             signed: false,
         });

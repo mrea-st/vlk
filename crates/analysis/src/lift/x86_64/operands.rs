@@ -29,7 +29,7 @@ pub(super) fn memory_width(instruction: &Instruction) -> Option<u8> {
 
 pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
     if instruction.memory_base() == Register::RIP {
-        return Some(Expr::number(instruction.ip_rel_memory_address()));
+        return Some(Expr::address(instruction.ip_rel_memory_address()));
     }
     let mut address: Option<Expr> = None;
     if let Some((index, width)) = gpr(instruction.memory_base()) {
@@ -77,19 +77,17 @@ pub(super) fn memory_address(instruction: &Instruction) -> Option<Expr> {
             )
         });
     }
-    let segment = match instruction.memory_segment() {
-        Register::FS => Some(vlk_arch::arch::x86::FS_BASE),
-        Register::GS => Some(vlk_arch::arch::x86::GS_BASE),
-        _ => None,
+    Some(in_segment(instruction, address.unwrap_or(Expr::number(0))))
+}
+
+/// `address` in the segment of `instruction`'s operand in memory.
+pub(super) fn in_segment(instruction: &Instruction, address: Expr) -> Expr {
+    let base = match instruction.memory_segment() {
+        Register::FS => vlk_arch::arch::x86::FS_BASE,
+        Register::GS => vlk_arch::arch::x86::GS_BASE,
+        _ => return address,
     };
-    match (segment, address) {
-        (Some(segment), Some(address)) => {
-            Some(Expr::bin(BinOp::Add, Expr::reg(segment, 64), address))
-        }
-        (Some(segment), None) => Some(Expr::reg(segment, 64)),
-        (None, None) => Some(Expr::number(0)),
-        (None, address) => address,
-    }
+    Expr::bin(BinOp::Add, Expr::reg(base, 64), address)
 }
 
 pub(super) fn load_at(addr: Expr, width: u8) -> Expr {

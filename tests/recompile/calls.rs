@@ -141,7 +141,7 @@ static uint64_t output_callee(uint64_t value) {
         );
         let printed = vlk::render::render(&ir, &[], &symbols, &[]);
         assert_eq!(!printed.contains("call_values"), direct, "{printed}");
-        let body = vlk::render::Prelude::default().extract(&printed);
+        let body = common::body(&printed);
         assert_eq!(body.matches("output_callee(").count(), 1, "{printed}");
         if direct {
             assert!(

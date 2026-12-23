@@ -164,12 +164,15 @@ pub fn run_printed(
     cases: &[Case],
     inputs: impl Fn(usize) -> Vec<Vec<u32>>,
 ) -> Vec<String> {
+    let program = common::Program::default();
     let mut printed = Vec::new();
     let mut checks = String::new();
     for (index, case) in cases.iter().enumerate() {
         let name = format!("case_{index}");
         let address = binary.find(&name).expect("the case").addr;
-        let code = binary.decompile(address, None).expect("the case prints");
+        let code = program
+            .decompile(binary, address, None)
+            .expect("the case prints");
         assert!(!code.contains("unsupported"), "{label}: {code}");
         assert!(!code.contains("vlk_entry_stack_pointer"), "{label}: {code}");
         printed.push(code);
@@ -201,7 +204,7 @@ pub fn run_printed(
          static int same(uint32_t result, uint32_t expected, int is_float) {{\n    \
          return result == expected || (is_float && nan_bits(result) && nan_bits(expected));\n}}\n\
          int main(void) {{\n{checks}return 0;\n}}\n",
-        vlk::render::combine(&format!("{prelude}{}", printed.concat()))
+        program.joined(&format!("{prelude}{}", printed.concat()))
     );
     common::compiler::run_c_with(label, &["-ffp-contract=off"], &program);
     printed

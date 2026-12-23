@@ -110,6 +110,7 @@ ret
 
 #[test]
 fn frame_pointer_and_call_spills_survive_loop_flag_joins() {
+    let program = common::Program::default();
     let mut binary = common::compiler::assembled(
         "frame-loop-flags",
         "x86_64-unknown-linux-gnu",
@@ -158,11 +159,11 @@ ret
     );
     let callee = binary.find("loop_callee").unwrap().addr;
     let caller = binary.find("frame_caller").unwrap().addr;
-    let callee_code = binary.decompile(callee, None).unwrap();
-    let caller_code = binary.decompile(caller, None).unwrap();
+    let callee_code = program.decompile(&mut binary, callee, None).unwrap();
+    let caller_code = program.decompile(&mut binary, caller, None).unwrap();
     assert!(!caller_code.contains("undefined"), "{caller_code}");
     syntax::run_printed(
-        &vlk::render::combine(&format!("{callee_code}\n{caller_code}")),
+        &program.joined(&format!("{callee_code}\n{caller_code}")),
         "",
         "uint32_t inputs[] = {0, 1, 23, 0x7fffffffU, 0x80000000U, 0xffffffffU};
          for (unsigned i = 0; i < 6; ++i) {

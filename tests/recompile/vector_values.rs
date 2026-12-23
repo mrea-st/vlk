@@ -3,6 +3,7 @@ use vlk::ir::RegRef;
 
 #[test]
 fn printed_vector_members_preserve_order_and_partial_writes() {
+    let program = common::Program::default();
     let low = vlk::ir::VARIABLE_BASE;
     let high = low + 1;
     let address = |offset| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset));
@@ -33,16 +34,15 @@ fn printed_vector_members_preserve_order_and_partial_writes() {
         ],
     );
     ir.variable_registers = [(low, 18), (high, 19)].into();
-    let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
+    let code = program.render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains("struct vlk_vector vector"), "{code}");
     assert!(
         code.contains("vector.low") && code.contains("vector.high"),
         "{code}"
     );
-    let code = vlk::render::combine(&format!(
-        "{code}{}",
-        code.replace("vector_copy", "vector_copy_again")
-    ));
+    ir.name = Some("vector_copy_again".into());
+    let again = program.render(&ir, &[], &Default::default(), &[]);
+    let code = program.joined(&format!("{code}{again}"));
     assert_eq!(code.matches("struct vlk_vector {").count(), 1, "{code}");
     let source = format!(
         "#include <stdint.h>\n{code}\nint main(void) {{\nuint64_t p[3] = {{UINT64_C(0x123456789abcdef0), UINT64_C(0xfedcba9876543210), 0}};\nuint64_t result = vector_copy(p);\nreturn p[0] != UINT64_C(0xfedcba9876543210) || p[1] != UINT64_C(0x123456789abcdef0) || p[2] != UINT64_C(0x123456789abcde5a) || result != (UINT64_C(0xde5a) + UINT64_C(0x3210));\n}}\n"

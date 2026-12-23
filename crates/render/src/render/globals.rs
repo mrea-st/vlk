@@ -5,13 +5,11 @@ use std::collections::BTreeMap;
 use super::int::{ALL, Int, Printed, Range};
 use vlk_types::types::{CType, Precision};
 
-mod combined;
 mod shared;
 
-pub(super) use combined::resolve;
 pub(super) use shared::{Shared, Uses};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum View {
     Unsigned(u8),
     Float(Precision),
@@ -94,7 +92,7 @@ struct Used<'shared> {
 
 /// What the symbol tables say about the data of the binary: the same for
 /// every function, so built once.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Base {
     linkable: FxHashSet<u64>,
     types: FxHashMap<u64, CType>,
@@ -270,19 +268,17 @@ impl<'shared> Globals<'shared> {
                 View::Unsigned(width) => ty
                     .integer()
                     .is_some_and(|(bits, _)| bits == u32::from(width) * 8),
-                View::Float(_) => ty.to_string() == view.ty(),
+                View::Float(_) => ty.unqualified().to_string() == view.ty(),
             }
             && let Some(pointer) = self.object_pointer(address)
         {
             return pointer;
         }
+        // Also where it reads on into what follows the object.
         if let Some((base, offset)) = self.containing(address)
-            && offset
-                .checked_add(view.width())
-                .is_some_and(|end| self.size(&base).is_some_and(|size| end <= size))
             && let Some(pointer) = self.object_pointer(base)
         {
-            return view_pointer(&pointer, "", view.ty(), offset);
+            return object_part(&pointer, self.ty(&base), view, offset);
         }
         let key = (address, view.key());
         let part_of = self.part_of(address, view);
@@ -466,6 +462,7 @@ impl<'shared> Globals<'shared> {
         })
     }
 
+    /// The variable of a header at `address`, as a pointer to it and its type.
     pub(super) fn header_object(&self, address: u64, width: u8) -> Option<(String, CType)> {
         if !self.base.headers.contains_key(&address)
             || self.size(&address) != Some(u64::from(width))
@@ -475,10 +472,7 @@ impl<'shared> Globals<'shared> {
         let Some(pointer) = self.object_pointer(address) else {
             return None;
         };
-        Some((
-            super::naming::dereferenced(&pointer),
-            self.ty(&address)?.clone(),
-        ))
+        Some((pointer, self.ty(&address)?.clone()))
     }
 
     pub(super) fn containing(&self, address: u64) -> Option<(u64, u64)> {
@@ -591,6 +585,16 @@ fn table_definition(ty: &str, name: &str, values: &[String], address: u64) -> St
     definition
 }
 
+/// A pointer to what `view` reads `offset` bytes into the object of type `ty` that `pointer`
+/// points to: of a volatile object, each part is volatile.
+fn object_part(pointer: &str, ty: Option<&CType>, view: View, offset: u64) -> String {
+    if ty.is_some_and(CType::is_volatile) {
+        view_pointer(pointer, "", &format!("volatile {}", view.ty()), offset)
+    } else {
+        view_pointer(pointer, "", view.ty(), offset)
+    }
+}
+
 fn view_pointer(pointer: &str, storage_type: &str, view_type: &str, offset: u64) -> String {
     if offset == 0 && view_type == storage_type {
         pointer.to_owned()
@@ -659,6 +663,26 @@ mod tests {
         assert!(code.contains("uint8_t *"), "{code}");
         assert!(code.contains("float *"), "{code}");
         assert!(code.contains("+ 1"), "{code}");
+    }
+
+    #[test]
+    fn a_volatile_object_is_volatile_in_every_view() {
+        let symbols = super::super::Symbols {
+            data: FxHashMap::from_iter([(0x1000, "sink".to_owned())]),
+            ..Default::default()
+        };
+        let mut globals = Globals::new(&symbols, [], []);
+        let ty = CType::Named("volatile int".to_owned());
+        globals.types.insert(0x1000, ty);
+        globals.sizes.insert(0x1000, 4);
+        let whole = globals.pointer(0x1000, View::Unsigned(4));
+        let byte = globals.pointer(0x1001, View::Unsigned(1));
+        assert_eq!(whole, "(&sink)");
+        assert_eq!(byte, "((volatile uint8_t *)((uint8_t *)(&sink) + 1))");
+        assert_eq!(
+            declared(&globals, &format!("*{whole} + *{byte}")).0,
+            "extern volatile int sink; /* address: 0x1000 */\n"
+        );
     }
 
     #[test]
