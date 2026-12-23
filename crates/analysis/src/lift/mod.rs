@@ -71,6 +71,7 @@ use vlk_loader::loader::Image;
 use vlk_program::program::{Program, Returned, Summary};
 
 pub use convention::callee_cleanup;
+pub(crate) use convention::only_stored;
 pub use convention::{convention_of, language_convention};
 
 #[derive(Clone, Copy, Debug)]

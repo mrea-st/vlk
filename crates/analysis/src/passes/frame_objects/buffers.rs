@@ -5,7 +5,8 @@ use super::ArgumentReach;
 use rustc_hash::FxHashMap;
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 
-use super::{FrameAccess, frame_after};
+use super::FrameAccess;
+use crate::passes::frame_slots::Displacements;
 use crate::passes::stack_origins::{Origins, origin, transfer};
 
 /// What is known of the bytes that start at a frame offset.
@@ -120,21 +121,15 @@ impl Slot {
 
 /// The lowest the stack pointer goes in the function: below it nothing is
 /// the frame's.
-pub(super) fn lowest_frame(ir: &FunctionIr, frames: &[Option<i64>], sp: u16) -> i64 {
-    let mut bottom = 0;
-    for (position, block) in ir.blocks.iter().enumerate() {
-        let mut frame = frames.get(position).copied().flatten();
-        for stmt in &block.stmts {
-            if let Some(frame) = frame {
-                bottom = frame.min(bottom);
-            }
-            frame = frame_after(stmt, frame, sp);
-        }
-        if let Some(frame) = frame {
-            bottom = frame.min(bottom);
-        }
-    }
-    bottom
+pub(super) fn lowest_frame(frames: &Displacements) -> i64 {
+    frames
+        .iter()
+        .flatten()
+        .flatten()
+        .copied()
+        .min()
+        .unwrap_or(0)
+        .min(0)
 }
 
 /// The bytes a call writes at the result address it passes last, to a

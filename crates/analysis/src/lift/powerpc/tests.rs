@@ -1,11 +1,12 @@
 use rustc_hash::FxHashSet;
 
-use super::{decode, text};
+use super::{Machine, decode, text};
 use crate::lift::testing;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
+use vlk_program::program::Program;
 
 const RETURN: u32 = 0x4e80_0020;
 const BIG: super::Variant = super::Variant {
@@ -410,6 +411,37 @@ fn zero_words_after_a_function_are_padding() {
 }
 
 #[test]
+fn traps_after_a_function_fill_space_unless_something_leads_to_them() {
+    const TRAP: u32 = 0x7fe0_0008;
+    for (name, words, expected) in [
+        (
+            // blr; zero; trap; trap; li 3, 6; blr
+            "filling",
+            &[RETURN, 0, TRAP, TRAP, 0x3860_0006, RETURN][..],
+            &[0x1010][..],
+        ),
+        (
+            // bl g; blr; g: trap
+            "a function that is called",
+            &[0x4800_0009, RETURN, TRAP],
+            &[0x1008],
+        ),
+        (
+            // b h; g: li 3, 6; blr; h: trap
+            "a function that another jumps to",
+            &[0x4800_000c, 0x3860_0006, RETURN, TRAP],
+            &[0x1004, 0x100c],
+        ),
+    ] {
+        assert_eq!(
+            function_starts(&code(words), 0x1000, BIG),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn the_traceback_table_after_a_function_is_no_code() {
     // blr; the table; li 3, 6; blr
     for table in [
@@ -463,4 +495,42 @@ fn a_jump_to_the_test_of_a_rotated_loop_starts_no_function() {
         RETURN,
     ];
     assert_eq!(function_starts(&code(&words), 0x1000, BIG), [0u64; 0]);
+}
+
+#[test]
+fn a_double_moves_to_the_single_in_the_first_word_and_back() {
+    // mtvsrd 1, 3; xscvdpspn or xscvspdpn 2, 1; mfvsrd 3, 2; blr
+    for (convert, from, to) in [
+        (0xf040_0c2c, 1.5_f64.to_bits(), 0x3fc0_0000_3fc0_0000),
+        (0xf040_0d2c, 0x3fc0_0000_0000_0000, 1.5_f64.to_bits()),
+    ] {
+        let words: [u32; 4] = [0x7c23_0166, convert, 0x7c43_0066, RETURN];
+        let bytes = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let ir = testing::lifted(Isa::PowerPc64, bytes);
+        let outcome = eval::run(&ir, &testing::setup(&[(0, from)]));
+        assert!(
+            matches!(outcome, eval::Outcome::Return { value, .. } if value == to),
+            "{outcome:?}\n{}",
+            ir.render()
+        );
+    }
+}
+
+#[test]
+fn every_word_that_decodes_can_be_lifted() {
+    for isa in [Isa::PowerPc, Isa::PowerPc64] {
+        let wide = isa == Isa::PowerPc64;
+        let program = Program::new(Image::from_code(isa, 0x1000, Vec::new()));
+        // rt, ra and rb, of which some instructions want zero or no zero.
+        for fields in [0x0064_2800, 0x0060_2800, 0x0064_0000, 0x0000_0000] {
+            for operation in 0..64 << 11 {
+                let word = (operation >> 11) << 26 | fields | operation & 0x7ff;
+                let Some(instruction) = decode::decode(word, wide) else {
+                    continue;
+                };
+                let _ = text::text(&instruction, 0x1000, wide);
+                super::Lifter::new(&program, 0x1000).step(&instruction, 0x1000);
+            }
+        }
+    }
 }

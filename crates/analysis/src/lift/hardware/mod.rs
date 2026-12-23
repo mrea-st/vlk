@@ -166,9 +166,23 @@ fn register_differences(
     name: impl Fn(u16) -> String,
     same: impl Fn(u16, u64, u64) -> bool,
 ) -> Option<String> {
-    match eval::registers_after(ir, &setup(registers)) {
-        Ok(after) => {
-            let differ: Vec<String> = registers
+    state_differences(ir, &setup(registers), &[], processor, name, same)
+}
+
+/// The same with the memory of `setup`, which the processor leaves as the words of
+/// `memory`.
+fn state_differences(
+    ir: &FunctionIr,
+    setup: &eval::Setup<'_>,
+    memory: &[(u64, u64)],
+    processor: impl Fn(u16) -> u64,
+    name: impl Fn(u16) -> String,
+    same: impl Fn(u16, u64, u64) -> bool,
+) -> Option<String> {
+    match eval::state_after(ir, setup) {
+        Ok((after, written)) => {
+            let mut differ: Vec<String> = setup
+                .registers
                 .iter()
                 .filter_map(|(index, start)| {
                     let lifted = after.get(index).copied().unwrap_or(*start);
@@ -178,6 +192,13 @@ fn register_differences(
                     })
                 })
                 .collect();
+            differ.extend(memory.iter().filter_map(|&(address, real)| {
+                let lifted = u64::from_le_bytes(std::array::from_fn(|byte| {
+                    written[&(address + byte as u64)]
+                }));
+                (lifted != real)
+                    .then(|| format!("[{address:#x}]: lifted {lifted:#x}, processor {real:#x}"))
+            }));
             (!differ.is_empty()).then(|| differ.join("\n  "))
         }
         Err("division by zero") => None,

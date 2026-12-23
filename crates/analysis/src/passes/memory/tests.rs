@@ -109,7 +109,7 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
     let store = |addr, value| Stmt::store(addr, value, 4);
     let open = || assign(SP, at(SP, -16));
     // Only the slot is forwarded: `*p` lies outside the frame and may be volatile.
-    let forwarded = |prologue: Vec<Stmt>, base: u16, spilled: Expr| {
+    let reloaded = |prologue: Vec<Stmt>, base: u16, spilled: Expr| {
         let pointer = word(at(base, 4));
         let mut stmts = prologue;
         stmts.extend([
@@ -119,11 +119,15 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
         ]);
         let mut ir = FunctionIr::single_block(Isa::Mips32, stmts);
         forward_stored_values(&mut ir);
-        matches!(
-            ir.blocks[0].stmts.last(),
-            Some(Stmt { kind: StmtKind::Ret { value: Expr::Load { addr, .. }, .. }, .. })
-                if !vlk_ir::ir::visit::reads_memory(addr)
-        )
+        match ir.blocks[0].stmts.last().map(|stmt| &stmt.kind) {
+            Some(StmtKind::Ret {
+                value: Expr::Load { addr, .. },
+            }) => addr.as_ref().clone(),
+            _ => panic!("{}", ir.render()),
+        }
+    };
+    let forwarded = |prologue, base, spilled| {
+        !vlk_ir::ir::visit::reads_memory(&reloaded(prologue, base, spilled))
     };
     // The slot below the entry stack pointer, from the stack pointer or a
     // frame pointer holding it.
@@ -133,9 +137,12 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
     assert!(!forwarded(Vec::new(), SP, reg(4)));
     // A frame pointer holding an argument rather than the stack pointer.
     assert!(!forwarded(vec![open(), assign(FP, reg(6))], FP, reg(4)));
-    // A slot holding its own address, and one holding an address the
-    // function handed out and loads back.
-    assert!(!forwarded(vec![open(), assign(FP, reg(SP))], FP, at(FP, 4)));
+    // A slot holding its own address then holds what is stored through it.
+    assert_eq!(
+        reloaded(vec![open(), assign(FP, reg(SP))], FP, at(FP, 4)),
+        Expr::bin(BinOp::And, at(5, 3), Expr::Const(0xffff_ffff))
+    );
+    // One holding an address the function handed out and loads back.
     let handed_out = store(Expr::Const(0x1000), at(FP, 4));
     assert!(!forwarded(
         vec![open(), assign(FP, reg(SP)), handed_out],
@@ -156,14 +163,12 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
             ],
         );
         forward_stored_values(&mut ir);
-        matches!(
-            ir.blocks[0].stmts.last(),
-            Some(Stmt { kind: StmtKind::Ret { value, .. }, .. }) if !vlk_ir::ir::visit::reads_memory(value)
-        )
+        ir.blocks[0].stmts.pop()
     };
-    assert!(past(4, reg(4)));
-    assert!(!past(16, reg(4)));
-    assert!(!past(4, at(SP, 4)));
+    let held = |index| Some(Stmt::ret(Expr::reg(index, 32)));
+    assert_eq!(past(4, reg(4)), held(7));
+    assert_eq!(past(16, reg(4)), Some(Stmt::ret(word(at(SP, 16)))));
+    assert_eq!(past(4, at(SP, 4)), held(5));
 }
 
 #[test]
@@ -223,7 +228,7 @@ fn a_forwarded_byte_is_extended_like_the_load() {
             value: Box::new(Expr::reg(0, 64)),
             width: 1,
         },
-        Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(0xff)),
+        Expr::reg(0, 8),
     );
     assert!(
         matches!(&ir.blocks[0].stmts[1].kind, StmtKind::Ret { value, .. } if *value == expected),
@@ -344,7 +349,8 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
         ir
     };
     let mut ir = build(false, 16);
-    super::forward_spilled_variables(&mut ir);
+    super::forward_stored_values(&mut ir);
+    crate::passes::frame::drop_dead_frame_stores(&mut ir);
     assert!(
         matches!(&ir.blocks[1].stmts[0].kind, StmtKind::Ret { value: Expr::Reg { index, .. }, .. } if *index == v1),
         "{}",
@@ -360,20 +366,15 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
     );
     // A slot stored twice holds what the later store left, and one below where the call
     // was made, what the callee left.
-    for (second_store, stack_depth) in [(true, 16), (false, 0)] {
+    let left = Expr::Load {
+        addr: Box::new(slot(-8)),
+        width: 8,
+        signed: false,
+    };
+    for (second_store, stack_depth, expected) in [(true, 16, Expr::Const(0)), (false, 0, left)] {
         let mut ir = build(second_store, stack_depth);
-        super::forward_spilled_variables(&mut ir);
-        assert!(
-            matches!(
-                &ir.blocks[1].stmts[0].kind,
-                StmtKind::Ret {
-                    value: Expr::Load { .. },
-                    ..
-                }
-            ),
-            "{}",
-            ir.render()
-        );
+        super::forward_stored_values(&mut ir);
+        assert_eq!(ir.blocks[1].stmts, [Stmt::ret(expected)], "{}", ir.render());
     }
 }
 #[test]
@@ -431,7 +432,19 @@ fn a_stored_load_is_not_forwarded_past_a_call_that_may_change_what_it_loads() {
     };
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
-        vec![store(32, load(0, 8), 8), call, Stmt::ret(load(32, 8))],
+        vec![
+            store(
+                32,
+                Expr::Load {
+                    addr: Box::new(Expr::reg(3, 64)),
+                    width: 8,
+                    signed: false,
+                },
+                8,
+            ),
+            call,
+            Stmt::ret(load(32, 8)),
+        ],
     );
     forward_stored_values(&mut ir);
     assert!(
@@ -854,15 +867,15 @@ fn a_load_outside_the_frame_reads_memory_again_after_a_store() {
 
 #[test]
 fn a_store_through_a_register_holding_a_stack_address_is_forwarded() {
-    // x9 = sp - 32; *(x9 + 8) = x0; return *(x9 + 8), with x9 a 32-bit register.
-    let at = || Expr::bin(BinOp::Add, Expr::reg(9, 32), Expr::Const(8));
+    // x9 = sp - 32; *(x9 + 8) = x0; return *(x9 + 8);
+    let at = || Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::Const(8));
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
             Stmt::assign(
                 RegRef {
                     index: 9,
-                    width: 32,
+                    width: 64,
                 },
                 slot(-32),
             ),
@@ -1097,5 +1110,36 @@ fn a_float_operation_is_not_forwarded_past_a_change_of_the_rounding_mode() {
             "{}",
             ir.render()
         );
+    }
+}
+
+#[test]
+fn a_stored_value_is_not_forwarded_where_an_unknown_case_may_skip_the_store() {
+    for open in [false, true] {
+        let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+        let switch = Stmt {
+            at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(0, 64),
+                cases: vec![(0, 0x10)],
+                default: None,
+                open,
+            },
+        };
+        let blocks = [
+            vec![store(-8, Expr::Const(1), 8), switch],
+            vec![store(-8, Expr::Const(2), 8)],
+            vec![Stmt::ret(load(-8, 8))],
+        ];
+        ir.blocks = (0..)
+            .zip(blocks)
+            .map(|(index, stmts)| vlk_ir::ir::Block {
+                start: 0x10 * index,
+                stmts,
+            })
+            .collect();
+        forward_stored_values(&mut ir);
+        let returned = if open { load(-8, 8) } else { Expr::Const(2) };
+        assert_eq!(ir.blocks[2].stmts, [Stmt::ret(returned)], "{}", ir.render());
     }
 }

@@ -167,6 +167,7 @@ fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
                     .expect("a floating formal");
                 let precision = param
                     .ty
+                    .held(ctx.isa, ctx.ir.float_abi)
                     .precision()
                     .expect("a floating entry representation");
                 let bits = expr::float_bits(param.name.clone(), precision).text;

@@ -339,8 +339,8 @@ impl Graph {
         Some((expr, *width))
     }
 
-    /// `expr` as the registers and memory hold it where the statement at `position` of
-    /// `block` starts, when they still do.
+    /// `expr` as the registers and the frame hold it where the statement at `position` of
+    /// `block` starts, when they still do. Other memory is read only where the code does.
     pub fn readable(&mut self, expr: &Expr, block: usize, position: usize) -> Option<Expr> {
         let Expr::Reg { index, width } = expr else {
             let mut read = expr.clone();
@@ -357,8 +357,11 @@ impl Graph {
             .definitions
             .iter()
             .filter(|(_, definition)| {
-                matches!(&definition.value, Some((Expr::Reg { index, width: read }, written))
-                    if *index == value && *read >= width && *written >= width)
+                definition.value.as_ref().is_some_and(|(copied, written)| {
+                    *written >= width
+                        && matches!(vlk_ir::ir::visit::unmasked(copied, width.into()),
+                            Expr::Reg { index, width: read } if *index == value && *read >= width)
+                })
             })
             .map(|(copy, _)| *copy)
             .collect();
@@ -374,6 +377,9 @@ impl Graph {
             return self.readable(&assigned, block, position);
         }
         let read = self.memory.read_of(value)?;
+        if !self.memory.in_frame(value) {
+            return None;
+        }
         let load = Expr::Load {
             addr: Box::new(read.address.clone()),
             width: read.width,

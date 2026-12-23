@@ -407,6 +407,32 @@ fn a_register_also_kept_in_the_frame_counts_as_the_other_calls_show() {
     );
 }
 
+#[test]
+fn the_register_that_holds_where_a_call_goes_is_no_argument() {
+    let slot = || Expr::Load {
+        addr: Box::new(Expr::Const(IMPORT)),
+        width: 8,
+        signed: false,
+    };
+    let jump = Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(IMPORT),
+            through: Some(slot()),
+            ..Call::new(CallKind::Tail, Convention::Aapcs64)
+        }),
+    };
+    let shown = integers(vec![vec![
+        assign(0, load(SP)),
+        assign(1, slot()),
+        jump.clone(),
+    ]]);
+    assert_eq!(shown[..2], [Register::Set, Register::Held]);
+    // Another value in the same register is one.
+    let shown = integers(vec![vec![assign(0, load(SP)), assign(1, load(SP)), jump]]);
+    assert_eq!(shown[..2], [Register::Set, Register::Set]);
+}
+
 fn site(integers: [Register; 4], floats: [Register; 3]) -> Site {
     Site {
         target: IMPORT,
@@ -476,6 +502,9 @@ fn a_call_that_shows_no_argument_is_open_while_the_first_register_is_untouched()
         // Another call shows what the import takes, or that it takes nothing.
         assert!(!open(&[site([Set, Held, Held, Held], [Held; 3])]));
         assert!(!open(&[site([Lost; 4], [Lost; 3])]));
+        // What the last call returned may be what this one takes.
+        let result = site([Register::Given, Held, Held, Held], [Held; 3]);
+        assert!(unshown(&result, std::slice::from_ref(&result), convention).is_some());
         let held = site([Held; 4], [Held; 3]);
         assert_eq!(
             unshown(&held, std::slice::from_ref(&held), convention),
@@ -555,4 +584,61 @@ fn a_write_of_part_of_a_register_reads_no_parameter() {
     };
     assert!(read(low(Expr::reg(3, 64))).is_empty());
     assert!(read(low(Expr::reg(2, 64))).contains(&2));
+}
+
+#[test]
+fn the_name_of_an_import_bounds_its_arguments() {
+    use Register::{Entered, Handed, Held, Lost, Set};
+    let settled = |name: &str, convention, integers| {
+        let mut image = image();
+        image.imports.insert(IMPORT, name.to_owned());
+        let site = site(integers, [Held; 3]);
+        let named = super::Named::of(&image, IMPORT, convention)?;
+        let settled = named.settle(&image, std::slice::from_ref(&site), convention)?;
+        let further = settled
+            .undecided(&site, convention, || unreachable!("the name bounds them"))
+            .map(|call| call.handed.len());
+        Some((
+            settled.summary.further_from,
+            settled.summary.floats,
+            further,
+        ))
+    };
+    // release(void *), whose result may be a structure only where x0 tells of it.
+    let release = "_Z7releasePv";
+    let untouched = [Entered; 4];
+    assert_eq!(
+        settled(release, Convention::Aapcs64, untouched),
+        Some((1, Some(0), None))
+    );
+    assert_eq!(
+        settled(release, Convention::SysV, [Handed, Handed, Handed, Held]),
+        Some((1, Some(0), Some(1)))
+    );
+    assert_eq!(
+        settled(release, Convention::SysV, [Handed, Lost, Lost, Lost]),
+        Some((1, Some(0), None))
+    );
+    // A::f(int) takes the object where a call sets both registers.
+    let member = "_ZN1A1fEi";
+    assert_eq!(
+        settled(member, Convention::Aapcs64, [Held, Set, Held, Held]),
+        Some((2, Some(0), None))
+    );
+    assert_eq!(
+        settled(member, Convention::Aapcs64, [Handed, Handed, Held, Held]),
+        Some((1, Some(0), Some(1)))
+    );
+    // A::f(int) const
+    assert_eq!(
+        settled("_ZNK1A1fEi", Convention::Aapcs64, untouched),
+        Some((2, Some(0), None))
+    );
+    // std::f(float, char const *, double)
+    assert_eq!(
+        settled("_ZSt1ffPKcd", Convention::Aapcs64, untouched),
+        Some((1, Some(2), None))
+    );
+    // f(A) may take a structure or an enumeration.
+    assert_eq!(settled("_Z1f1A", Convention::Aapcs64, untouched), None);
 }

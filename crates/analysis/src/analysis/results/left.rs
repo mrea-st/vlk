@@ -57,7 +57,7 @@ pub(crate) fn of_type(ty: &CType) -> Returned {
 /// The type something outside the body gives the function's result.
 fn stated(program: &Program, addr: u64) -> Option<CType> {
     let image = program.image();
-    if let Some(prototype) = crate::analysis::go_types::runtime(program, addr) {
+    if let Some(prototype) = crate::analysis::runtime::declaration(program, addr) {
         return Some(prototype.ret.clone());
     }
     if let Ok(Some(declaration)) = crate::analysis::calls::declaration(image, addr) {

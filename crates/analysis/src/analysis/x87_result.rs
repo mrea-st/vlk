@@ -35,7 +35,7 @@ pub(super) fn returns_extended(value: &Expr) -> bool {
     matches!(
         value,
         Expr::Apply {
-            op: Operation::LongDouble(_),
+            op: Operation::LongDouble,
             ..
         }
     )
@@ -100,7 +100,7 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
 
 /// For each block, whether its end finds on the stack the float a call left there,
 /// which nothing took: a function returns with the stack empty but for its result.
-fn left_by_calls(blocks: &[Block]) -> Vec<bool> {
+pub(super) fn left_by_calls(blocks: &[Block]) -> Vec<bool> {
     use vlk_ir::ir::cfg;
     // Whether the float is there, and how many statements still put it there.
     let mut analysis = cfg::analysis(
@@ -128,7 +128,8 @@ fn left_by_calls(blocks: &[Block]) -> Vec<bool> {
         |known, other| cfg::replace(known, (known.0 && other.0, known.1.min(other.1))),
     );
     let start = (!blocks.is_empty()).then_some((0, (false, 0)));
-    let entries = cfg::forward(&mut analysis, blocks, &cfg::Cfg::normal(blocks), start);
+    let entries =
+        cfg::forward_on_known_ways(&mut analysis, blocks, &cfg::Cfg::normal(blocks), start);
     cfg::leaving(&mut analysis, blocks, entries)
         .into_iter()
         .map(|state| state.is_some_and(|(left, _)| left))

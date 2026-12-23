@@ -31,7 +31,8 @@ fn runtime_pointer_summaries_preserve_all_return_bits() {
             .join(fixture);
         let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
         for function in program.image().functions.values() {
-            let Some(prototype) = runtime(&program, function.addr) else {
+            let Some(prototype) = crate::analysis::runtime::declaration(&program, function.addr)
+            else {
                 continue;
             };
             let summary = crate::analysis::summary::summary(&program, function.addr);

@@ -121,7 +121,8 @@ fn symbolic_file_solutions_replay() {
             let options =
                 serde_json::from_value(json!({"files":{"output":[]},"returns":{"eq":99}}))
                     .expect("exit options");
-            let report = symbolic::solve(&binary, "exit_file", &options).expect("exit search");
+            let report =
+                symbolic::solve(&binary, "exit_file", &options, None).expect("exit search");
             assert!(!report.found, "{report:?}");
             assert!(
                 report.diagnostics.iter().any(|message| message == "exit"),
@@ -130,7 +131,7 @@ fn symbolic_file_solutions_replay() {
             let options = serde_json::from_value(json!({"files":{"output":[]},"returns":{"eq":1}}))
                 .expect("symbolic options");
             let report =
-                symbolic::solve(&binary, "caller_buffer", &options).expect("buffer search");
+                symbolic::solve(&binary, "caller_buffer", &options, None).expect("buffer search");
             assert!(!report.found, "{report:?}");
             assert!(
                 report
@@ -150,7 +151,7 @@ fn symbolic_file_solutions_replay() {
             ] {
                 let options = json!({"files":{"input":bytes,"output":[]},"returns":{"eq":result},"stdin":if matches!(name, "combined_inputs" | "output_assignment") {1} else {0},"pathLimit":4096});
                 let parsed = serde_json::from_value(options).expect("symbolic options");
-                let report = symbolic::solve(&binary, name, &parsed).expect("solve file");
+                let report = symbolic::solve(&binary, name, &parsed, None).expect("solve file");
                 assert!(
                     report.found,
                     "{architecture} {optimization} {name}: {report:?}"
@@ -238,8 +239,8 @@ fn versioned_standard_streams_work() {
         if matches!(architecture, "x86_64" | "aarch64" | "i386") {
             let options = serde_json::from_value(json!({"stdin":1,"returns":{"eq":81}}))
                 .expect("search options");
-            let report =
-                symbolic::solve(&binary, "versioned_streams", &options).expect("stream search");
+            let report = symbolic::solve(&binary, "versioned_streams", &options, None)
+                .expect("stream search");
             assert!(report.found, "{architecture}: {report:?}");
         }
     }
@@ -306,13 +307,14 @@ fn descriptor_limits_and_symbolic_inputs() {
                     &binary,
                     "descriptor_close_preserves_pending_output",
                     &pending_options,
+                    None,
                 )
                 .expect("pending file search");
                 assert!(pending.found, "{pending:?}");
                 let inputs = pending.inputs.expect("pending file inputs");
                 assert_eq!(inputs.file_outputs["input"], inputs.files["input"]);
                 let options = serde_json::from_value(json!({"files":{"input":[0]},"returns":{"eq":(1u32 + 7)*33u32.pow(4)+81*33u32.pow(3)+1}})).expect("descriptor search options");
-                let report = symbolic::solve(&binary, "read_descriptor", &options)
+                let report = symbolic::solve(&binary, "read_descriptor", &options, None)
                     .expect("descriptor search");
                 assert!(report.found, "{architecture}: {report:?}");
                 let inputs = report.inputs.expect("descriptor inputs");

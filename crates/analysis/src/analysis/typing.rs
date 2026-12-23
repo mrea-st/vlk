@@ -29,7 +29,8 @@ pub(crate) fn apply_width_types(
         .iter()
         .map(|param| narrow(ir, param.index) && !param.ty.is_pointer() && param.ty != CType::I32)
         .collect();
-    let evidence = SignEvidence::of(ir);
+    let mut evidence = SignEvidence::of(ir);
+    evidence.follow_names(ir);
     // Without an unsigned operation on it, an integer is most likely signed,
     // as C's `int` and `long` are.
     let signed: Vec<bool> = ir
@@ -78,9 +79,13 @@ pub(crate) fn apply_width_types(
     let mut returned = SignEvidence::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let vlk_ir::ir::StmtKind::Ret { value, .. } = &stmt.kind {
-            returned.walk(value);
+            // The caller reads no more of the value than the result has.
+            let bits = ir.ret_type.integer().map_or(64, |(bits, _)| bits);
+            returned.walk_demanded(value, low_bits(bits));
             // Widening a zero-extended constant must not turn it negative.
-            if matches!(value, vlk_ir::ir::Expr::Const(value) if *value > i32::MAX as u64 && *value <= u32::MAX as u64)
+            if matches!(value, vlk_ir::ir::Expr::Const(value) if *value > i32::MAX as u64
+                && *value <= u32::MAX as u64
+                && !(bits == 32 && *value >= SMALL_NEGATIVE))
             {
                 returned.any_unsigned = true;
             }
@@ -94,6 +99,10 @@ pub(crate) fn apply_width_types(
         }
     }
 }
+
+/// From here on a word is a small negative number, such as the -1 or the error number a
+/// function fails with.
+const SMALL_NEGATIVE: u64 = 0xffff_f000;
 
 #[derive(Default)]
 pub(crate) struct SignEvidence {
@@ -168,6 +177,47 @@ impl SignEvidence {
             }
         }
         self
+    }
+
+    /// Counts what is told of a variable written once for the registers its value is a
+    /// copy, a sum, a difference or a product of: the name alone hides them.
+    fn follow_names(&mut self, ir: &FunctionIr) {
+        let mut values = rustc_hash::FxHashMap::default();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                values
+                    .entry(register)
+                    .and_modify(|value| *value = None)
+                    .or_insert(match &stmt.kind {
+                        vlk_ir::ir::StmtKind::Assign { value, .. } => Some(value),
+                        _ => None,
+                    });
+            });
+        }
+        let mut pending: Vec<(u16, bool)> = (self.signed.iter().map(|register| (*register, true)))
+            .chain(self.unsigned.iter().map(|register| (*register, false)))
+            .collect();
+        while let Some((register, signed)) = pending.pop() {
+            let Some(Some(value)) = values.get(&register) else {
+                continue;
+            };
+            // An offset compared unsigned tests a range, whatever the sign.
+            if !signed && constant_offset(value).is_some() {
+                continue;
+            }
+            let mut read = Vec::new();
+            computed_from(value, &mut read);
+            let known = if signed {
+                &mut self.signed
+            } else {
+                &mut self.unsigned
+            };
+            pending.extend(
+                read.into_iter()
+                    .filter(|register| known.insert(*register))
+                    .map(|register| (register, signed)),
+            );
+        }
     }
 
     fn note(&mut self, signed: bool, operands: &[&vlk_ir::ir::Expr]) {
@@ -330,6 +380,23 @@ impl SignEvidence {
                 }
             }
         }
+    }
+}
+
+/// The registers `expr` is a copy, a sum, a difference or a product of.
+fn computed_from(expr: &vlk_ir::ir::Expr, registers: &mut Vec<u16>) {
+    use vlk_ir::ir::{BinOp, Expr};
+    match crate::passes::memory::strip_mask(expr) {
+        Expr::Reg { index, .. } => registers.push(*index),
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            computed_from(lhs, registers);
+            computed_from(rhs, registers);
+        }
+        _ => {}
     }
 }
 
@@ -613,7 +680,7 @@ fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses:
                 }
             }
             for value in stmt.operands() {
-                if !matches!(value, vlk_ir::ir::Expr::Reg { .. }) {
+                if !matches!(value, vlk_ir::ir::Expr::Reg { width, .. } if *width > 32) {
                     scan_reads(
                         value,
                         register,
@@ -1209,45 +1276,86 @@ pub(crate) fn declared_stack_slots(
 /// stack ones.
 type Placed = (Vec<(usize, Param)>, Vec<vlk_types::types::StackParam>);
 
-/// Where the function's convention places the parameters of `types`: those
-/// in registers, each by its place in the declaration, then those on the
-/// stack. None where some parameter takes several places, as a 64-bit value
-/// in two o32 registers, and for the conventions of i386 and of Go's
-/// registers.
+/// [`place_each`] for the parameters of `types`.
 fn placed_parameters(
     types: &vlk_loader::loader::dwarf::FunctionTypes,
     isa: vlk_base::target::Isa,
     convention: vlk_types::types::Convention,
     float_abi: vlk_base::target::FloatAbi,
 ) -> Option<Placed> {
-    use vlk_types::types::abi::{LayoutKind, TypeLayout};
-    use vlk_types::types::{Abi, AbiLocation, Passing, StackParam};
-    if convention.go_registers() || isa == vlk_base::target::Isa::I386 {
+    let abi = abi_of(types, convention, float_abi);
+    place_each(&types.params, types.variadic, isa, abi)
+}
+
+/// Where `abi` places the parameters of a declaration: those in registers,
+/// each by its place in the declaration, then those on the stack. None where
+/// some parameter takes several places, as a 64-bit value in two o32
+/// registers, and on i386.
+pub(super) fn place_each(
+    params: &[(Option<String>, Option<CType>)],
+    variadic: bool,
+    isa: vlk_base::target::Isa,
+    abi: vlk_types::types::Abi,
+) -> Option<Placed> {
+    use vlk_types::types::{AbiLocation, Passing, StackParam};
+    if isa == vlk_base::target::Isa::I386 {
         return None;
     }
-    let abi = Abi {
-        convention,
-        floats: float_abi,
-        ..types
-            .abi
-            .unwrap_or_else(|_| Abi::new(convention, vlk_base::target::Format::Elf))
-    };
     let slot = vlk_arch::arch::pointer_bytes(isa);
-    let packed = convention == vlk_types::types::Convention::AppleArm64;
-    let params: Vec<(String, CType)> = types
-        .params
+    let types: Vec<CType> = params
+        .iter()
+        .map(|(_, ty)| ty.clone().unwrap_or(CType::U64))
+        .collect();
+    let layouts = parameter_layouts(&types, isa, abi)?;
+    let names = params
         .iter()
         .enumerate()
-        .map(|(index, (name, ty))| {
-            (
-                name.clone().unwrap_or_else(|| format!("a{index}")),
-                ty.clone().unwrap_or(CType::U64),
-            )
-        })
-        .collect();
-    let layouts: Vec<TypeLayout> = params
+        .map(|(index, (name, _))| name.clone().unwrap_or_else(|| format!("a{index}")));
+    let named = variadic.then_some(layouts.len());
+    let placed = abi.place(&layouts, named, None).ok()?;
+    let mut registers = Vec::new();
+    let mut stack = Vec::new();
+    for (position, ((name, ty), value)) in names.zip(types).zip(placed.arguments).enumerate() {
+        let Passing::Direct(pieces) = value.passing else {
+            return None;
+        };
+        let [piece] = pieces.as_slice() else {
+            return None;
+        };
+        match piece.location {
+            AbiLocation::Register(_) if ty.is_long_double() && value.size > 8 => return None,
+            AbiLocation::Register(index) => registers.push((position, Param { index, name, ty })),
+            AbiLocation::Stack(offset) => stack.push(StackParam {
+                offset,
+                size: if packs_stack(abi.convention) {
+                    value.size
+                } else {
+                    value.size.next_multiple_of(u64::from(slot))
+                },
+                name,
+                ty,
+                position,
+            }),
+        }
+    }
+    Some((registers, stack))
+}
+
+/// Whether the convention gives a stack argument its own size, not a slot.
+fn packs_stack(convention: vlk_types::types::Convention) -> bool {
+    convention == vlk_types::types::Convention::AppleArm64 || convention.go_assembly()
+}
+
+/// The layout of each parameter as a call under `abi` passes it.
+pub(super) fn parameter_layouts(
+    params: &[CType],
+    isa: vlk_base::target::Isa,
+    abi: vlk_types::types::Abi,
+) -> Option<Vec<vlk_types::types::abi::TypeLayout>> {
+    use vlk_types::types::abi::{LayoutKind, TypeLayout};
+    params
         .iter()
-        .map(|(_, ty)| {
+        .map(|ty| {
             if ty.is_long_double() {
                 let size = u64::from(vlk_arch::arch::DataModel::of(isa, abi.format).long_double);
                 return Some(TypeLayout {
@@ -1261,42 +1369,33 @@ fn placed_parameters(
                     trivial: true,
                 });
             }
-            let mut layout = crate::lift::pairs32::scalar_layout(ty, slot)?;
-            if packed && let Some((bits, _)) = ty.integer() {
+            let word = vlk_arch::arch::pointer_bytes(isa);
+            let mut layout = crate::lift::pairs32::scalar_layout(ty, word)?;
+            if packs_stack(abi.convention)
+                && let Some((bits, _)) = ty.integer()
+            {
                 layout.size = u64::from(bits / 8);
                 layout.alignment = Some(layout.size);
             }
             Some(layout)
         })
-        .collect::<Option<_>>()?;
-    let named = types.variadic.then_some(layouts.len());
-    let placed = abi.place(&layouts, named, None).ok()?;
-    let mut registers = Vec::new();
-    let mut stack = Vec::new();
-    for (position, ((name, ty), value)) in params.into_iter().zip(placed.arguments).enumerate() {
-        let Passing::Direct(pieces) = value.passing else {
-            return None;
-        };
-        let [piece] = pieces.as_slice() else {
-            return None;
-        };
-        match piece.location {
-            AbiLocation::Register(_) if ty.is_long_double() && value.size > 8 => return None,
-            AbiLocation::Register(index) => registers.push((position, Param { index, name, ty })),
-            AbiLocation::Stack(offset) => stack.push(StackParam {
-                offset,
-                size: if packed {
-                    value.size
-                } else {
-                    value.size.next_multiple_of(u64::from(slot))
-                },
-                name,
-                ty,
-                position,
-            }),
-        }
+        .collect()
+}
+
+/// The convention and the float ABI of a function declared with `types`.
+fn abi_of(
+    types: &vlk_loader::loader::dwarf::FunctionTypes,
+    convention: vlk_types::types::Convention,
+    floats: vlk_base::target::FloatAbi,
+) -> vlk_types::types::Abi {
+    use vlk_types::types::Abi;
+    Abi {
+        convention,
+        floats,
+        ..types
+            .abi
+            .unwrap_or_else(|_| Abi::new(convention, vlk_base::target::Format::Elf))
     }
-    Some((registers, stack))
 }
 
 /// The register parameters a declaration whose every parameter has a
@@ -1322,22 +1421,30 @@ pub(crate) fn declared_places(
     convention: vlk_types::types::Convention,
     float_abi: vlk_base::target::FloatAbi,
 ) -> Option<(vlk_types::types::Registers, usize)> {
-    if types.variadic
-        || super::abi::has_aggregate(types)
-        || types.params.iter().any(|(_, ty)| ty.is_none())
-        || (vlk_arch::arch::register_pairs(isa)
-            && types.params.iter().any(|(_, ty)| {
-                ty.as_ref().is_some_and(|ty| {
-                    let passed = crate::lift::pairs32::passed_as(ty, float_abi);
-                    crate::lift::pairs32::wide(&passed) || passed.precision().is_some()
-                })
-            }))
-    {
+    if types.variadic || super::abi::has_aggregate(types) {
         return None;
     }
-    let (params, stack) = placed_parameters(types, isa, convention, float_abi)?;
+    places_one_by_one(&types.params, isa, abi_of(types, convention, float_abi))
+}
+
+/// The registers and the words of the stack that `abi` places `params` in,
+/// where each has a type and takes one of them.
+pub(super) fn places_one_by_one(
+    params: &[(Option<String>, Option<CType>)],
+    isa: vlk_base::target::Isa,
+    abi: vlk_types::types::Abi,
+) -> Option<(vlk_types::types::Registers, usize)> {
+    let pairs = vlk_arch::arch::register_pairs(isa);
+    let single = |ty: &CType| {
+        let passed = crate::lift::pairs32::passed_as(ty, abi.floats);
+        !pairs || !crate::lift::pairs32::wide(&passed) && passed.precision().is_none()
+    };
+    if !params.iter().all(|(_, ty)| ty.as_ref().is_some_and(single)) {
+        return None;
+    }
+    let (registers, stack) = place_each(params, false, isa, abi)?;
     Some((
-        params.iter().map(|(_, param)| param.index).collect(),
+        registers.iter().map(|(_, param)| param.index).collect(),
         stack.len(),
     ))
 }
@@ -1430,13 +1537,6 @@ pub(crate) fn apply_dwarf_types(
             }
         }
     }
-    let floats = ir.convention.float_arguments();
-    for param in &mut ir.params {
-        if floats.contains(&param.index) {
-            param.ty = param.ty.held(ir.isa, ir.float_abi);
-        }
-    }
-    ir.ret_type = ir.ret_type.held(ir.isa, ir.float_abi);
 }
 
 /// Library prototypes type the values the body passes and receives, and

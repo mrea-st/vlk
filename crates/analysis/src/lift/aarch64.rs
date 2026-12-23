@@ -13,7 +13,6 @@ use super::lanes::{
     absolute_difference, complement, lane_shift, lanewise, looked_up, narrowed, replicate,
     replicated, reverse_lanes, rounding_shift, window,
 };
-pub(super) use atomic::ordering;
 use integer::{
     Factors, destination, extend_shift, immediate, lift_alu, lift_bitfield, lift_bitfield_insert,
     lift_conditional_compare, lift_conditional_select, lift_count, lift_extract, lift_mov,
@@ -957,7 +956,7 @@ impl Machine for Lifter<'_> {
     }
 
     fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
-        super::exclusive_loops::recover(blocks, ordering, vlk_ir::ir::temporaries::AARCH64_ATOMIC);
+        super::exclusive_loops::recover(blocks, vlk_ir::ir::temporaries::AARCH64_ATOMIC);
     }
 }
 

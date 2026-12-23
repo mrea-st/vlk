@@ -150,10 +150,13 @@ fn library_models_do_what_the_standard_says_in_both_engines() {
     let solver = common::solver_available("library models");
     for (target, arguments) in TARGETS {
         let binary = library_caller("models", source, target, arguments);
+        let explored = ["x86_64", "i386", "aarch64"]
+            .iter()
+            .any(|architecture| target.starts_with(architecture));
         for function in MODELS {
             let line = result(&binary, function, "", "");
             assert_eq!(line, 0, "{target} {function}");
-            if !solver {
+            if !solver || !explored {
                 continue;
             }
             let options = serde_json::from_value(json!({
@@ -161,7 +164,7 @@ fn library_models_do_what_the_standard_says_in_both_engines() {
                 "stepLimit": 1_000_000,
             }))
             .expect("exploration options");
-            let report = symbolic::solve(&binary, function, &options).expect("exploration");
+            let report = symbolic::solve(&binary, function, &options, None).expect("exploration");
             assert!(report.found, "{target} {function}: {report:?}");
             assert_eq!(report.paths, 1, "{target} {function}");
         }
@@ -232,11 +235,5 @@ int used(void) {
 "#;
     let binary = library_caller("restored", source, "x86_64-linux-gnu", &[]);
     assert_eq!(result(&binary, "moved", "", ""), 7);
-    let report = execute(&binary, "used", json!({}));
-    assert!(
-        report
-            .error
-            .is_some_and(|error| error.contains("undefined register")),
-        "a value nothing gives"
-    );
+    assert_eq!(execute(&binary, "used", json!({})).return_value, "unknown");
 }

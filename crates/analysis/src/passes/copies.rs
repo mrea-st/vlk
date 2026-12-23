@@ -10,10 +10,10 @@ use vlk_ir::ir::visit::{
 use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
 
-mod debug;
-pub use debug::fold_stack_locals;
 mod available;
+mod stack_locals;
 pub use available::redundant_copy_renames;
+pub use stack_locals::fold_stack_locals;
 
 /// A larger value reads better under its name.
 const SMALL: usize = 8;
@@ -61,20 +61,6 @@ pub(crate) fn comparison_preserved(cond: Cond, before: u32, lhs: &Expr, rhs: &Ex
         || (matches!(cond, Cond::Eq | Cond::Ne)
             && crate::ssa::ranges::of(lhs).hi <= mask
             && crate::ssa::ranges::of(rhs).hi <= mask)
-}
-
-/// Drops the copies of a 64-bit register to itself.
-pub fn drop_self_copies(ir: &mut FunctionIr) {
-    super::checked("passes::copies::drop_self_copies", ir, |ir| {
-        for block in &mut ir.blocks {
-            block.stmts.retain(|stmt| {
-                !matches!(&stmt.kind,
-                    StmtKind::Assign { dest, value: Expr::Reg { index, width: 64 }, .. }
-                        if dest.width == 64 && dest.index == *index
-                )
-            });
-        }
-    });
 }
 
 /// Folds computed integer temporaries without removing pointer or register bindings.
@@ -133,6 +119,18 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     (remaining < statements).then_some(folded)
 }
 
+/// The registers and variables declared volatile: each is read and written where the
+/// program does it.
+pub(crate) fn volatile_registers(ir: &FunctionIr) -> FxHashSet<u16> {
+    ir.params
+        .iter()
+        .map(|param| (&param.index, &param.ty))
+        .chain(&ir.value_types)
+        .filter(|(_, ty)| ty.is_volatile())
+        .map(|(index, _)| *index)
+        .collect()
+}
+
 fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let candidate = |stmt: &Stmt| match &stmt.kind {
@@ -156,17 +154,13 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
     {
         return;
     }
-    let reads = vlk_ir::ir::def_use::Reads::new(&ir.blocks);
     let live_out = live_out(ir);
+    let volatile = volatile_registers(ir);
     let params: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
     let private_frame = super::memory::fixed_private_frame(ir, sp);
     let unwinds = !ir.landing_pads.is_empty();
     for (position, block) in ir.blocks.iter_mut().enumerate() {
-        // These passes also run where a jump table's length is only estimated.
-        let left = |register: u16| {
-            live_out[position].contains(&register)
-                || (moved == Moved::Small && reads.elsewhere(position, register))
-        };
+        let left = |register: u16| live_out[position].contains(&register);
         let mut uses = Uses::new(&block.stmts, sp);
         let mut gone = vec![false; block.stmts.len()];
         for (index, gone) in gone.iter_mut().enumerate() {
@@ -176,6 +170,9 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
             let StmtKind::Assign { dest, value, .. } = &block.stmts[index].kind else {
                 continue;
             };
+            if volatile.contains(&dest.index) {
+                continue;
+            }
             let (dest, value) = (*dest, truncated(value, dest.width));
             let Some(reader) = uses.only_reader(index, dest.index, unwinds, &left) else {
                 continue;
@@ -192,6 +189,7 @@ fn fold(ir: &mut FunctionIr, moved: Moved, eligible: impl Fn(u16, &Expr) -> bool
             if sources
                 .iter()
                 .any(|source| uses.written(*source, index + 1, reader))
+                || ((reader != index + 1 || reads_in_reader > 1) && !volatile.is_disjoint(&sources))
                 || !between
                     .copied()
                     .all(|at| moves_past(&value, &stmts[at], sp, private_frame))
@@ -227,8 +225,22 @@ fn repeats(value: &Expr, stmt: &Stmt, register: u16, reads: usize) -> bool {
             && reads == accesses_at(stmt, register))
 }
 
-/// How many of the accesses to memory in `stmt` have exactly `register` as their address.
+/// How many of the accesses to memory in `stmt` have `register` as their address, or a
+/// constant added to it where the register is no variable the reader sees by name.
 fn accesses_at(stmt: &Stmt, register: u16) -> usize {
+    let at = |addr: &Expr| match addr {
+        Expr::Reg { index, .. } => *index == register,
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            register < VARIABLE_BASE
+                && matches!(lhs.as_ref(), Expr::Reg { index, width: 64 } if *index == register)
+                && matches!(rhs.as_ref(), Expr::Const(_))
+        }
+        _ => false,
+    };
     let stored = match &stmt.kind {
         StmtKind::Store { addr, .. } => Some(addr),
         _ => None,
@@ -237,7 +249,7 @@ fn accesses_at(stmt: &Stmt, register: u16) -> usize {
         .into_iter()
         .map(|(addr, _)| addr)
         .chain(stored)
-        .filter(|addr| matches!(addr, Expr::Reg { index, .. } if *index == register))
+        .filter(|addr| at(addr))
         .count()
 }
 

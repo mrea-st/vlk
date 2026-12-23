@@ -125,7 +125,7 @@ fn analysis_tools_select_a_member_and_report_missing_arguments() {
     let calls = [
         (
             "vlk_emulate",
-            json!({"path": archive, "member": "tail_calls.o", "start": "tail_one", "options": {"stepLimit": 1}}),
+            json!({"path": archive, "member": "tail_calls.o", "start": "tail_one", "options": {"stepLimit": 1000}}),
         ),
         ("vlk_emulate", json!({"path": archive, "start": "tail_one"})),
         ("vlk_emulate", json!({"start": "tail_one"})),

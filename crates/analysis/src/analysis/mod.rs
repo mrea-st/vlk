@@ -33,6 +33,7 @@ mod realigned;
 pub mod refs;
 pub mod results;
 pub mod returned_width;
+pub mod runtime;
 pub mod scales;
 #[cfg(test)]
 mod semantics_tests;

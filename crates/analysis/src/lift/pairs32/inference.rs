@@ -855,7 +855,7 @@ impl Evidence {
             return None;
         };
         let declared = target
-            .and_then(|target| super::declared_types(image, target))
+            .and_then(|target| super::declared_types(program, target))
             .or_else(|| {
                 super::format_types(image, stmt, |register| {
                     state

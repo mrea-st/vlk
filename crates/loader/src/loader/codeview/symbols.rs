@@ -1,9 +1,10 @@
 use super::{
     CodeViewData, Procedure, locations,
-    records::{Reader, records, u32_at},
+    records::{Reader, records},
     types::{Types, valid_identifier},
 };
 use crate::loader::Image;
+use crate::loader::discover::read_word;
 use crate::loader::dwarf::FunctionTypes;
 use vlk_types::types::DebugLocal;
 use vlk_types::types::calls::{FunctionSource, TypeSource};
@@ -83,7 +84,7 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
                 let Some(function) = pending.as_mut() else {
                     continue;
                 };
-                if let Some(flags) = u32_at(bytes, 22) {
+                if let Some(flags) = read_word(bytes, 22) {
                     function.frame_size = reader.u32();
                     function.flags = flags;
                 }

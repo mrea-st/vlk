@@ -36,7 +36,9 @@ fn replace(value: &mut Expr, phases: &[(u16, u64)], bits: u8) {
     }
 }
 
-pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> {
+/// Those of `phases` whose register the function can hold another value in: a variable
+/// that every statement reads and writes whole, and that has no value on entry.
+pub(super) fn movable(ir: &FunctionIr, phases: &[(u16, u64)]) -> Vec<(u16, u64)> {
     if phases.is_empty() {
         return Vec::new();
     }
@@ -44,7 +46,7 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
         return Vec::new();
     };
     let bits = super::pointer_bits(ir);
-    let phases: Vec<_> = phases
+    phases
         .iter()
         .copied()
         .filter(|(register, _)| {
@@ -58,10 +60,17 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
                         && stmt.operands().into_iter().all(|value| whole(value, *register, bits))
                 })
         })
-        .collect();
+        .collect()
+}
+
+/// Makes each register of `phases` that is [`movable`] hold what lies its phase before,
+/// and returns those registers.
+pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> {
+    let phases = movable(ir, phases);
     if phases.is_empty() {
         return Vec::new();
     }
+    let bits = super::pointer_bits(ir);
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for value in stmt.operands_mut() {
             replace(value, &phases, bits);
@@ -69,7 +78,19 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
         if let StmtKind::Assign { dest, value, .. } = &mut stmt.kind
             && let Some((_, phase)) = phases.iter().find(|(register, _)| *register == dest.index)
         {
-            *value = Expr::bin(BinOp::Sub, value.clone(), Expr::Const(*phase));
+            // The register keeps the low bits alone, whether or not the value wraps there.
+            let mut assigned = &*value;
+            if let Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } = assigned
+                && bits == 32
+                && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+            {
+                assigned = lhs;
+            }
+            *value = Expr::bin(BinOp::Sub, assigned.clone(), Expr::Const(*phase));
         }
     }
     crate::passes::simplify::simplify(ir);

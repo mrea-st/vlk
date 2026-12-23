@@ -7,6 +7,7 @@ use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{Call, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
+use vlk_program::program::Program;
 
 const RET: u32 = 0x0000_8067;
 const NOP: u32 = 0x0000_0013;
@@ -166,6 +167,27 @@ fn a_sweep_starts_functions_past_their_ends_and_not_inside_them() {
             &[],
         ),
         (
+            // ret; ebreak; csrw cycle, zero; two of c.ebreak; two of
+            // c.unimp; addi; ret
+            "past the traps that fill the space after a return",
+            vec![
+                RET,
+                0x0010_0073,
+                0xc000_1073,
+                0x9002_9002,
+                0,
+                addi(10, 10, 1),
+                RET,
+            ],
+            &[0x1014],
+        ),
+        (
+            // jal ra, g; ret; g: ebreak
+            "a called function that only traps",
+            vec![jal(1, 8), RET, 0x0010_0073],
+            &[0x1008],
+        ),
+        (
             // ld a5, 0(a0); jr a5 is a tail call.
             "past a jump through a loaded address",
             vec![0x0005_3783, 0x0007_8067, addi(10, 0, 1), RET],
@@ -309,6 +331,26 @@ fn control_register_accesses_are_machine_statements() {
 }
 
 #[test]
+fn only_a_write_to_a_read_only_status_register_traps() {
+    for (word, traps) in [
+        // csrw cycle, zero; csrs cycle, a0; csrci cycle, 1
+        (0xc000_1073, true),
+        (0xc005_2073, true),
+        (0xc000_f073, true),
+        // csrr a0, cycle; csrw fflags, a0
+        (0xc000_2573, false),
+        (0x0015_1073, false),
+    ] {
+        let ir = lifted(code(&[word, RET]));
+        let ends = matches!(
+            ir.blocks[0].stmts.last().map(|stmt| &stmt.kind),
+            Some(StmtKind::Trap)
+        );
+        assert_eq!(ends, traps, "{word:#x}: {}", ir.render());
+    }
+}
+
+#[test]
 fn a_static_rounding_mode_makes_a_machine_statement() {
     use vlk_ir::ir::{MachineInstruction, RoundedOperation};
     use vlk_types::types::Precision;
@@ -422,5 +464,39 @@ fn code_goes_on_past_bits_that_do_not_decode() {
             "{}",
             ir.render()
         );
+    }
+}
+
+#[test]
+fn every_word_that_decodes_can_be_lifted() {
+    for isa in [Isa::RiscV32, Isa::RiscV64] {
+        let program = Program::new(Image::from_code(isa, 0x1000, Vec::new()));
+        let lift = |word: u32| {
+            if let Some(instruction) = decode::decode(&word.to_le_bytes(), Xlen::of(isa)) {
+                text::text(&instruction, 0x1000);
+                let step = super::Step {
+                    instruction,
+                    far: None,
+                };
+                super::Lifter::new(&program).instruction(&step, 0x1000);
+            }
+        };
+        for word in 0..=u32::from(u16::MAX) {
+            lift(word);
+        }
+        // The upper seven bits, function and opcode, with an rs2 that some
+        // instructions use to tell them apart.
+        for operation in 0..1 << 17 {
+            for rs2 in 0..32 {
+                lift(
+                    (operation >> 10) << 25
+                        | rs2 << 20
+                        | 11 << 15
+                        | (operation >> 7 & 7) << 12
+                        | 10 << 7
+                        | operation & 0x7f,
+                );
+            }
+        }
     }
 }

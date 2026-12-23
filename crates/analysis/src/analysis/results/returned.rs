@@ -208,20 +208,16 @@ pub(crate) fn callee_results(
             .as_deref()
             .and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
             .map(|prototype| (prototype.ret.clone(), prototype.variadic))
-    } else if image.go_code(target) {
-        if let Some(results) = super::stated_results(image, target) {
+    } else {
+        if image.go_code(target)
+            && let Some(results) = super::stated_results(image, target)
+        {
             return (Some(results), false);
         }
-        crate::analysis::go_types::runtime(program, target)
-            .map(|prototype| (prototype.ret.clone(), prototype.variadic))
-    } else {
         vlk_loader::loader::dwarf::function_types(image, target)
             .and_then(|types| types.ret.clone().map(|ret| (ret, types.variadic)))
             .or_else(|| {
-                function
-                    .name
-                    .as_deref()
-                    .and_then(vlk_prototypes::prototypes::runtime)
+                crate::analysis::runtime::declaration(program, target)
                     .map(|prototype| (prototype.ret.clone(), prototype.variadic))
             })
     };

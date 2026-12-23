@@ -35,7 +35,7 @@ fn reads_pairs(expr: &Expr) -> bool {
 fn pairs(expr: &Expr) -> Option<&Vec<Expr>> {
     match expr {
         Expr::Apply {
-            op: Operation::RoundExtended(_) | Operation::LongDouble(2),
+            op: Operation::RoundExtended(_) | Operation::LongDouble,
             args,
         } => Some(args),
         Expr::Apply {

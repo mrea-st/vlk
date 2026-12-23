@@ -74,7 +74,12 @@ pub(super) fn body_variable_types(
             .iter()
             .find(|param| param.index == parameter)
         {
-            variable_types.insert(variable, param.ty.clone());
+            let ty = if ir.widened(param) {
+                param.ty.held(ir.isa, ir.float_abi)
+            } else {
+                param.ty.clone()
+            };
+            variable_types.insert(variable, ty);
         }
     }
     if let Some(incoming) = incoming {
@@ -172,21 +177,16 @@ pub(super) fn float_registers(
     interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
 ) -> FxHashMap<u16, vlk_types::types::Precision> {
-    let precision = |ty: &CType| match ty.to_string().as_str() {
-        "double" => Some(vlk_types::types::Precision::Double),
-        "float" => Some(vlk_types::types::Precision::Single),
-        _ => None,
-    };
     let mut floats: FxHashMap<_, _> = variable_types
         .iter()
-        .filter_map(|(index, ty)| Some((*index, precision(ty)?)))
+        .filter_map(|(index, ty)| Some((*index, ty.precision()?)))
         .collect();
     // A parameter holds a float only as its declaration types it.
     for param in &interface.params {
         if vlk_arch::arch::vector_half(ir.isa, param.index).is_some() {
             continue;
         }
-        match precision(&param.ty) {
+        match param.ty.precision() {
             Some(precision) => floats.insert(param.index, precision),
             None => floats.remove(&param.index),
         };

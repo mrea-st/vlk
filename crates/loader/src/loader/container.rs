@@ -145,16 +145,8 @@ fn ar_entries(input: &[u8]) -> Result<Vec<Entry<'_>>> {
 
 fn zip_entries(input: &[u8]) -> Result<Vec<Entry<'_>>> {
     let invalid = |what: &str| Error::Member(format!("ZIP file: {what}"));
-    let u16_at = |at: usize| {
-        input
-            .get(at..at + 2)
-            .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
-    };
-    let u32_at = |at: usize| {
-        input
-            .get(at..at + 4)
-            .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    };
+    let u16_at = |at| super::image_reads::field(input, at, 2, true).map(|value| value as u16);
+    let u32_at = |at| super::discover::read_word(input, at);
     // The end record is the last thing in the file, before a comment of up to 64 KiB.
     let end = (0..input.len().saturating_sub(21))
         .rev()

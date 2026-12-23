@@ -122,6 +122,9 @@ fn permute(form: &Form, lifter: &mut Lifter) -> Option<()> {
 /// The lanes the opmask selects, packed toward the lowest; the rest merged from the
 /// destination or zeroed. A store of them writes only as many as are selected.
 fn compress(form: &Form, lifter: &mut Lifter, bits: u32) -> Option<()> {
+    if form.ins.op0_kind() == OpKind::Memory {
+        return form.store(lifter, form.read(1)?, 8);
+    }
     let (number, old) = (form.destination()?, form.old()?);
     let source: Vec<Expr> = form
         .read(1)?

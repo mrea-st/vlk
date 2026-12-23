@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind, Structure};
 
-use super::structures::{FrameSlots, Layout, Strides, element_name, holds_pointer};
+use super::structures::{Accesses, FrameSlots, Layout, Strides, element_name, holds_pointer};
 
 #[cfg(test)]
 mod tests;
@@ -413,7 +413,7 @@ impl Summary {
         let facts = if asked.is_empty() {
             BTreeMap::new()
         } else {
-            let accesses = super::structures::Facts::of(ir, frame);
+            let accesses = Accesses::of(ir, frame);
             asked
                 .into_iter()
                 .map(|node| (node, node_facts(ir, &accesses, node)))
@@ -449,7 +449,7 @@ impl Summary {
     }
 }
 
-fn node_facts(ir: &FunctionIr, facts: &super::structures::Facts, node: Node) -> Facts {
+fn node_facts(ir: &FunctionIr, accesses: &Accesses, node: Node) -> Facts {
     let found = |layout: Option<Layout>| match layout {
         Some(layout) => Evidence::Layout {
             accessed: !layout.is_empty(),
@@ -459,7 +459,7 @@ fn node_facts(ir: &FunctionIr, facts: &super::structures::Facts, node: Node) -> 
     };
     match node {
         Node::Register(_, register) => {
-            let strides = Strides::of_register(ir, register, &facts.writes, &facts.touches);
+            let strides = accesses.strides_of(ir, register);
             let size = strides.as_ref().and_then(Strides::size);
             let given = ir
                 .params
@@ -477,7 +477,7 @@ fn node_facts(ir: &FunctionIr, facts: &super::structures::Facts, node: Node) -> 
             }
             Facts {
                 size,
-                anywhere: found(facts.layout_at_least(register, 0)),
+                anywhere: found(accesses.layout_at_least(register, 0)),
                 strides,
             }
         }
@@ -486,7 +486,7 @@ fn node_facts(ir: &FunctionIr, facts: &super::structures::Facts, node: Node) -> 
             anywhere: if ir.slot_types.contains_key(&slot) {
                 Evidence::Fixed
             } else {
-                found(facts.slot_layout(slot))
+                found(accesses.slot_layout(slot, 0))
             },
             strides: None,
         },
@@ -1024,12 +1024,12 @@ impl Sharing {
 /// values unoptimized code keeps in the frame have their types.
 fn field_pointers(ir: &FunctionIr) -> super::variables::FieldPointers {
     let mut folded = ir.clone();
-    crate::passes::copies::drop_self_copies(&mut folded);
+    crate::passes::dce::drop_self_copies(&mut folded);
     crate::passes::parameters::fold_saved_parameters(&mut folded);
     let types = super::variables::variable_types(
         &folded,
         &super::widths::narrow_registers(&folded),
-        folded.ret_type.precision(),
+        folded.held_result(),
         super::variables::MixedAccess::Untyped,
     );
     super::variables::field_pointers(&folded, &types)

@@ -614,7 +614,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         } else {
             &origins_of_entry[..]
         };
-        let typed = |name| {
+        let stated = |name| {
             attribute(entry, name).or_else(|| {
                 sources.iter().find_map(|offset| {
                     unit.entry(*offset)
@@ -623,7 +623,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
                 })
             })
         };
-        let ty = typed(gimli::DW_AT_type);
+        let ty = stated(gimli::DW_AT_type);
         // A unit made for line numbers alone describes no type: there
         // a subprogram without one says nothing of what it returns.
         if ty.is_none() && !describes_types(&unit) {
@@ -695,6 +695,11 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
                 && listed.iter().any(|parameter| {
                     locals::entry_place(image, &dwarf, &unit, entry, *parameter, addr).is_none()
                 });
+        // The entry of a function the source does not have, such as a thunk,
+        // has no name but the linker's, and need not tell what it takes.
+        if ty.is_none() && listed.is_empty() && stated(gimli::DW_AT_name).is_none() {
+            continue;
+        }
         let mut params = Vec::new();
         let mut param_function_results = Vec::new();
         let mut param_aggregate_sizes = Vec::new();

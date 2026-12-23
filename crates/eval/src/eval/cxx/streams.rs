@@ -46,6 +46,8 @@ pub(in crate::eval) enum Operation {
         set: u32,
         clear: u32,
     },
+    /// What a manipulator with an argument sets, for any operation after it.
+    Set(Setting),
     Read(Layout, Input),
     ReadInteger {
         signed: bool,
@@ -66,6 +68,15 @@ pub(in crate::eval) enum Operation {
         layout: Layout,
         set: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::eval) enum Setting {
+    Width,
+    Fill,
+    Base,
+    Flags,
+    ClearedFlags,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,9 +216,46 @@ fn fill<D: Domain>(domain: &mut D, object: u64, layout: Layout) -> Result<D::Val
     domain.low(&fill, 8)
 }
 
+fn set_fill<D: Domain>(
+    domain: &mut D,
+    object: u64,
+    layout: Layout,
+    byte: &D::Value,
+) -> Result<(), D::Error> {
+    let width = if matches!(layout, Layout::Llvm) { 4 } else { 1 };
+    domain.store(address(domain, object, fields(layout).fill)?, byte, width)
+}
+
 impl Stream {
     fn flags<D: Domain>(self, domain: &mut D) -> Result<u32, D::Error> {
         half(domain, self.state, fields(self.layout).flags)
+    }
+
+    fn set<D: Domain>(self, domain: &mut D, setting: Setting) -> Result<(), D::Error> {
+        if setting == Setting::Fill {
+            let byte = character(domain, 1)?;
+            return set_fill(domain, self.state, self.layout, &byte);
+        }
+        let value = domain.parameter(1, 32)?;
+        let value = domain.resolve(&value)? as u32;
+        let change = match setting {
+            Setting::Width => {
+                let field = address(domain, self.state, fields(self.layout).width)?;
+                return domain.store_word(field, i64::from(value as i32) as u64);
+            }
+            Setting::Flags => (value, 0),
+            Setting::ClearedFlags => (0, value),
+            Setting::Base | Setting::Fill => {
+                let base = match value {
+                    8 => OCTAL,
+                    10 => DECIMAL,
+                    16 => HEXADECIMAL,
+                    _ => 0,
+                };
+                (base, BASE)
+            }
+        };
+        change_format(domain, self.state, self.layout, change)
     }
 
     /// The width that the next formatted operation takes, once.
@@ -510,13 +558,19 @@ pub(super) fn execute<D: Domain>(
             let previous = fill(domain, object, layout)?;
             if set {
                 let byte = character(domain, 1)?;
-                let width = if matches!(layout, Layout::Llvm) { 4 } else { 1 };
-                domain.store(address(domain, object, fields(layout).fill)?, &byte, width)?;
+                set_fill(domain, object, layout, &byte)?;
             }
             return character_result(domain, &previous);
         }
         Operation::Format { layout, set, clear } => {
             change_format(domain, object, layout, (set, clear))?;
+            return Ok(domain.constant(object));
+        }
+        Operation::Set(setting) => {
+            let Some(&stream) = library.streams.get(&object) else {
+                return Err(domain.error("unsupported C++ stream: expected a standard one"));
+            };
+            stream.set(domain, setting)?;
             return Ok(domain.constant(object));
         }
         _ => {}
@@ -637,7 +691,8 @@ pub(super) fn execute<D: Domain>(
         | Operation::Format { .. }
         | Operation::Status(_)
         | Operation::SetState { .. }
-        | Operation::Fill { .. } => unreachable!(),
+        | Operation::Fill { .. }
+        | Operation::Set(_) => unreachable!(),
     }
     Ok(domain.constant(object))
 }

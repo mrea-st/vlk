@@ -71,9 +71,15 @@ pub struct Stats {
     /// The work z3 counted against the queries' resource limits, which
     /// is the same on any machine.
     pub units: u64,
+    /// The stages the check went through and when each began. The last one gave the verdict.
+    pub stages: Vec<(&'static str, Instant)>,
 }
 
 impl Solver {
+    pub(super) fn enter(&mut self, stage: &'static str) {
+        self.stats.stages.push((stage, Instant::now()));
+    }
+
     pub(crate) fn start() -> Option<Self> {
         Self::start_until(None)
     }

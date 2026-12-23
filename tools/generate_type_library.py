@@ -233,12 +233,17 @@ def extract(clang, sdk, target, source, extensions=True):
                 public = [name for name, target in aliased.items()
                           if target == pointee and not name.startswith("_")]
                 pointee = public[0] if len(public) == 1 else pointee
-            # Code printed for Windows includes no header: it names a record by its tag.
-            if unprintable and "mingw" not in target and pointee in typedefs and not pointee.startswith("_"):
-                # A public typedef of a type without a printable layout, such
-                # as sigset_t or DIR, is named as its header names it.
-                used_typedefs.add(pointee)
-                return f"{qualifier}{pointee} *"
+            if unprintable and pointee in typedefs and not pointee.startswith("_"):
+                if "mingw" not in target:
+                    # A public typedef of a type without a printable layout, such
+                    # as sigset_t or DIR, is named as its header names it.
+                    used_typedefs.add(pointee)
+                    return f"{qualifier}{pointee} *"
+                # Code printed for Windows includes no header: it names a record by its
+                # tag, or by the typedef's name where the header gives it none.
+                if typedefs[pointee] in (f"struct {pointee}", f"union {pointee}"):
+                    used_typedefs.add(pointee)
+                    inner = qualifier + typedefs[pointee]
             return inner + " *" if inner else None
         if text.startswith("volatile "):
             inner = normalize(text[9:], depth + 1)
@@ -625,9 +630,15 @@ def verify_target(clang, target, headers, data, sdk=None):
                 names.append(field)
                 names.extend(re.findall(r"struct (\w+)", text))
         lines.extend(undefinitions(names))
+
+        def as_declared(text):
+            # A record without a tag is known to the header by its typedef alone.
+            return re.sub(r"\b(?:struct|union) (\w+)",
+                          lambda m: m[1] if data["typedefs"].get(m[1]) == m[0] else m[0], text)
+
         for i, (name, declaration) in enumerate(data["functions"].items()):
             alias = f"vlk_api_{i}"
-            pointer = declaration.replace(name + "(", "(*" + alias + ")(", 1)
+            pointer = as_declared(declaration).replace(name + "(", "(*" + alias + ")(", 1)
             if target.startswith("i686") and data["conventions"].get(name) == "stdcall":
                 pointer = pointer.replace("(*", "(__attribute__((stdcall)) *", 1)
             lines.extend([f"typedef {pointer};",
@@ -649,7 +660,7 @@ def verify_target(clang, target, headers, data, sdk=None):
                 members.append(field_declaration(rename(printed_type(text, target)), field) + ";")
                 if re.search(r"\(\*+\)", text):
                     alias = f"vlk_field_{len(lines)}"
-                    lines.extend([f"typedef {field_declaration(text, alias)};",
+                    lines.extend([f"typedef {field_declaration(as_declared(text), alias)};",
                                   f'_Static_assert(__builtin_types_compatible_p(__typeof__((({name} *)0)->{field}), {alias}), "{field}");'])
                 offset = at + width
             if offset < record["size"]:

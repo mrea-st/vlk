@@ -4,8 +4,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use serde::{Deserialize, Serialize};
-
 use vlk::eval;
 use vlk::ir::{Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk::service::Binary;
@@ -70,7 +68,7 @@ static uint64_t vlk_called(uint64_t target, uint64_t key, unsigned bits, uint64_
 
 /// A call as one side made it: where it goes, and how many bits of each
 /// argument it gives.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Called {
     pub target: u64,
     pub arguments: Vec<(u32, u64)>,
@@ -250,8 +248,8 @@ pub fn bound(candidate: &Candidate, code: String, index: usize) -> String {
         let stub = format!("vlk_c{index}_{name}");
         renamed = replace_c_identifier(&renamed, name, &stub);
         let (convert, bits) = match answer.float {
-            Some(Precision::Single) => ("vlk_float".to_owned(), 32),
-            Some(Precision::Double) => ("vlk_double".to_owned(), 64),
+            Some(Precision::Single) => ("vlk_to_float".to_owned(), 32),
+            Some(Precision::Double) => ("vlk_to_double".to_owned(), 64),
             None if ty.ends_with('*') => (format!("({ty})(uintptr_t)"), 0),
             None => (format!("({ty})"), 0),
         };

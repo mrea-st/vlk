@@ -248,6 +248,37 @@ fn a_changed_copy_keeps_only_what_its_own_entry_shows() {
     );
 }
 
+#[test]
+fn an_entry_without_a_name_or_a_type_declares_nothing() {
+    // 1: a unit, language (data1); 2: a function, name and low_pc; 3: one with
+    // a linkage name in place of the name; 4: a declaration, name; 5: its
+    // definition, specification (ref4) and low_pc; 6: an int.
+    let abbreviations = [
+        1, 0x11, 1, 0x13, 0x0b, 0, 0, 2, 0x2e, 0, 0x03, 0x08, 0x11, 0x01, 0, 0, 3, 0x2e, 0, 0x6e,
+        0x08, 0x11, 0x01, 0, 0, 4, 0x2e, 0, 0x03, 0x08, 0, 0, 5, 0x2e, 0, 0x47, 0x13, 0x11, 0x01,
+        0, 0, 6, 0x24, 0, 0x03, 0x08, 0x3e, 0x0b, 0x0b, 0x0b, 0, 0, 0,
+    ];
+    let mut dies = vec![1, 0x04, 6];
+    dies.extend(b"int\0\x05\x04");
+    dies.extend(b"\x02plain\0");
+    dies.extend(0x1000u64.to_le_bytes());
+    dies.extend(b"\x03_ZThn16_N1D1gEi\0");
+    dies.extend(0x1010u64.to_le_bytes());
+    let declaration = dies.len() as u32 + 11;
+    dies.extend(b"\x04declared\0\x05");
+    dies.extend(declaration.to_le_bytes());
+    dies.extend(0x1020u64.to_le_bytes());
+    dies.push(0);
+    let image = image(&information(&dies), &abbreviations);
+    let declared = |address| {
+        super::function_types(&image, address).map(|types| (types.params.len(), types.ret.clone()))
+    };
+    let void = Some((0, Some(vlk_types::types::CType::Void)));
+    assert_eq!(declared(0x1000), void);
+    assert_eq!(declared(0x1010), None);
+    assert_eq!(declared(0x1020), void);
+}
+
 /// Units with code at the given addresses; one whose third entry has no abbreviation
 /// where `damaged` says so.
 fn units(entries: &[(&str, u64, bool)]) -> crate::loader::Image {

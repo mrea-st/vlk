@@ -4,7 +4,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::structure::Node;
-use std::borrow::Cow;
 use vlk_ir::ir::visit::{children, for_each_write};
 use vlk_ir::ir::{BinOp, Expr, ExtendedOp, FunctionIr, Operation, Stmt, StmtKind, VARIABLE_BASE};
 
@@ -387,22 +386,16 @@ fn read_as_pair(significand: &Expr, top: &Expr, found: &mut Vec<[u16; 2]>) {
 }
 
 /// The arguments of an operation on extended values, two for each.
-fn pairs(expr: &Expr) -> Option<Cow<'_, [Expr]>> {
+fn pairs(expr: &Expr) -> Option<&[Expr]> {
     match expr {
         Expr::Apply {
-            op: Operation::RoundExtended(_) | Operation::LongDouble(2),
+            op: Operation::RoundExtended(_) | Operation::LongDouble,
             args,
-        } => Some(Cow::Borrowed(args)),
-        Expr::Apply {
-            op: Operation::LongDouble(3),
-            args,
-        } => super::expr::operation::extended_words(args).map(|words| Cow::Owned(words.to_vec())),
+        } => Some(args),
         Expr::Apply {
             op: Operation::Extended(op),
             args,
-        } if !matches!(op, ExtendedOp::IntegerSignificand | ExtendedOp::IntegerTop) => {
-            Some(Cow::Borrowed(args))
-        }
+        } if !matches!(op, ExtendedOp::IntegerSignificand | ExtendedOp::IntegerTop) => Some(args),
         _ => None,
     }
 }
@@ -510,7 +503,7 @@ fn rewrite(nodes: &mut Vec<Node>, joined: &FxHashMap<u16, u16>) {
             }) = &mut nodes[at]
             {
                 dest.index = low;
-                *value = Expr::apply(Operation::LongDouble(2), halves);
+                *value = Expr::apply(Operation::LongDouble, halves);
             }
         }
         for body in nodes[at].bodies_mut() {

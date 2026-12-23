@@ -58,7 +58,7 @@ fn hash_comparisons_reach_indirect_calls() {
                             && call["statement"] == hashes[0]["statement"]
                     })
                     .unwrap();
-                assert_eq!(call["indirect"], hashes[0]["indirectCall"]);
+                assert_eq!(call["indirect"], hashes[0]["use"] == "called");
                 let code = binary.decompile(address, None).unwrap();
                 assert!(code.contains("candidates puts"), "{code}");
                 outcomes.push((case, Ok(())));
@@ -66,6 +66,36 @@ fn hash_comparisons_reach_indirect_calls() {
         }
     }
     common::only_known_gaps(UNRESOLVED, &outcomes);
+}
+
+#[test]
+fn addresses_that_are_stored_or_returned_keep_their_names() {
+    for architecture in ["x86_64", "i386", "aarch64", "arm32", "riscv64"] {
+        for optimization in ["O0", "O2"] {
+            let path = fixtures().join(format!("{architecture}.{optimization}.elf"));
+            let mut binary = Binary::open(&path).unwrap();
+            for (name, usage) in [("store_ror13", "stored"), ("return_ror13", "returned")] {
+                let label = format!("{architecture} {optimization} {name}");
+                let address = binary.find(name).unwrap().addr;
+                let summary = common::json(&binary.summary(address, None).unwrap());
+                let hashes = summary["apiHashes"].as_array().unwrap();
+                assert_eq!(hashes.len(), 1, "{label}: {summary}");
+                assert_eq!(hashes[0]["use"], usage, "{label}: {summary}");
+                assert_eq!(
+                    hashes[0]["candidates"],
+                    json!(["puts"]),
+                    "{label}: {summary}"
+                );
+            }
+            let address = binary.find("return_entry").unwrap().addr;
+            let summary = common::json(&binary.summary(address, None).unwrap());
+            assert_eq!(
+                summary["apiHashes"],
+                json!([]),
+                "a key is no hash: {summary}"
+            );
+        }
+    }
 }
 
 #[test]

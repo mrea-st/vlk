@@ -38,11 +38,6 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(super) fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    let tail = bytes.get(at..)?;
-    Reader(tail).u32()
-}
-
 pub(super) fn records(mut bytes: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     std::iter::from_fn(move || {
         let mut reader = Reader(bytes);

@@ -53,7 +53,7 @@ pub struct Variant {
 pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
     let (folded, folding) = super::steps(|| {
         let mut folded = ir.clone();
-        super::copies::drop_self_copies(&mut folded);
+        super::dce::drop_self_copies(&mut folded);
         super::call_targets::inline_target_loads(&mut folded, inputs.keeps_target);
         super::call_targets::inline_com_tables(&mut folded, inputs.format);
         if let Some(facts) = &inputs.va_list {
@@ -92,6 +92,7 @@ fn variant(ir: FunctionIr, inputs: &Inputs<'_>, mut steps: Vec<super::Step>) -> 
 fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
     // A saved parameter returned reads as the parameter now.
     crate::analysis::typing::apply_pointer_return(&mut ir);
+    super::signature::keep_unrounded_values(&mut ir);
     super::signature::standard_main(&mut ir, inputs.name, inputs.format == Some(Format::MachO));
     let prototypes = (inputs.prototypes)(&ir);
     let float_entries = super::signature::physical_float_parameters(&mut ir, &prototypes);
@@ -102,7 +103,6 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
     } else {
         None
     };
-    let objects = super::frame_registers::rebase(&mut ir);
     let declared = plan
         .iter()
         .flat_map(Plan::declared)
@@ -115,14 +115,13 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
     let mut types: BTreeMap<u16, CType> = crate::analysis::variables::variable_types(
         &ir,
         &crate::analysis::widths::narrow_registers(&ir),
-        ret.precision(),
+        ret.held(ir.isa, ir.float_abi).precision(),
         crate::analysis::variables::MixedAccess::Untyped,
     );
     types.extend(inputs.variable_types.iter().cloned());
     crate::analysis::variables::pointer_fields(&mut ir, &types);
-    let frames =
-        super::frame_slots::block_entry_frame_offsets(&ir, vlk_arch::arch::stack_pointer(ir.isa));
-    let frame = super::frame_objects::layout(&ir, frames, &objects, inputs.call_names);
+    let frames = super::frame_slots::displacements(&ir);
+    let frame = super::frame_objects::layout(&ir, frames, inputs.call_names);
     super::frame_objects::place(&ir, &frame);
     Variant {
         ir,

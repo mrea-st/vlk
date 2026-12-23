@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use super::{Binary, Derived, OpenOptions, Session, SignatureOptions, cache};
+use super::{Binary, CacheLocation, Derived, OpenOptions, Session, SignatureOptions, cache};
 use crate::deadline::passed;
 use crate::error::{Error, Result};
 use crate::loader;
@@ -24,6 +24,16 @@ fn canonicalize(path: &Path) -> Result<PathBuf> {
 }
 
 impl Session {
+    /// A session that keeps the analysis of each binary at `cache` where its options name
+    /// no other place.
+    #[must_use]
+    pub fn with_cache(cache: CacheLocation) -> Self {
+        Self {
+            cache: Some(cache),
+            ..Self::default()
+        }
+    }
+
     /// Loads the file, or returns cached analysis when the file is unchanged.
     pub fn open(&mut self, path: &Path) -> Result<&mut Binary> {
         self.open_with(path, &OpenOptions::default())
@@ -43,6 +53,10 @@ impl Session {
         deadline: Option<Instant>,
     ) -> Result<&mut Binary> {
         let path = canonicalize(path)?;
+        let options = &OpenOptions {
+            cache: options.cache.clone().or_else(|| self.cache.clone()),
+            ..options.clone()
+        };
         let mut entry = match self.binaries.entry((path.clone(), options.clone())) {
             Entry::Occupied(mut entry) => {
                 let binary = entry.get_mut();

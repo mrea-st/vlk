@@ -65,9 +65,9 @@ impl Stack {
         }
     }
 
-    /// What a return gives the caller there, in words of `bits` bits.
-    pub(super) fn returned(&self, bits: u8) -> Option<Expr> {
-        self.returns_value.then(|| long_double_result(bits))
+    /// What a return gives the caller there.
+    pub(super) fn returned(&self) -> Option<Expr> {
+        self.returns_value.then(long_double_result)
     }
 
     fn rounding(&self, instruction: &Instruction) -> Option<Rounding> {
@@ -745,16 +745,8 @@ pub(crate) fn float_result(precision: Precision) -> Expr {
     Expr::apply(Operation::RoundExtended(precision), vec![significand, top])
 }
 
-/// What a function returns that leaves a `long double` there, in the words of
-/// `bits` bits it fills in memory.
-pub(crate) fn long_double_result(bits: u8) -> Expr {
+/// What a function returns that leaves a `long double` there.
+pub(crate) fn long_double_result() -> Expr {
     let (significand, top) = slot(0);
-    let words = if bits == 32 {
-        let high = Expr::bin(BinOp::Shr, significand.clone(), Expr::constant(32));
-        let low = Expr::bin(BinOp::And, significand, Expr::constant(0xffff_ffff));
-        vec![low, high, top]
-    } else {
-        vec![significand, top]
-    };
-    Expr::apply(Operation::LongDouble(words.len() as u8), words)
+    Expr::apply(Operation::LongDouble, vec![significand, top])
 }

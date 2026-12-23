@@ -12,7 +12,7 @@ use crate::types::CType;
 
 const EXPORT_NAMES: &str = include_str!("api_hashes/exports.txt");
 
-/// A hash comparison connected to a returned address or indirect invocation.
+/// A hash comparison that selects an address the function calls, stores or returns.
 /// Names are candidates, not proof of the module present at runtime.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,9 +21,11 @@ pub struct ApiHash {
     pub block: u64,
     /// Statement within the optimized block, not a machine address.
     pub statement: usize,
-    /// True for an indirect invocation; false for a returned lookup result.
-    pub indirect_call: bool,
-    /// Function returning the address used by the indirect call.
+    /// What the caller does with the address; the statement is the indirect call where it
+    /// calls it, and otherwise the call of the resolver.
+    #[serde(rename = "use")]
+    pub usage: Usage,
+    /// Function returning the address.
     #[serde(serialize_with = "crate::addr::serialize")]
     pub resolver: u64,
     /// Function evaluated for each name, or the resolver when vlk emulates the lookup.
@@ -33,12 +35,26 @@ pub struct ApiHash {
     pub hash: String,
     /// Names found by evaluation; resolver emulation reports the export it returned.
     pub candidates: Vec<String>,
+    /// Whether every name was compared: those of the bundled list, or those of the tables
+    /// an emulated resolver walks, which stops at the first match.
     pub complete: bool,
+}
+
+/// What a caller does with an address it looked up, the most telling first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Usage {
+    Called,
+    Stored,
+    Returned,
 }
 
 struct Flow<'a> {
     assignments: FxHashMap<u16, (&'a Expr, u8)>,
     calls: FxHashMap<u16, (u64, &'a [Expr])>,
+    /// What the frame slots written once hold, by their offset from the stack pointer.
+    slots: FxHashMap<i64, (&'a Expr, u8)>,
+    stack_pointer: u16,
 }
 
 impl<'a> Flow<'a> {
@@ -46,7 +62,10 @@ impl<'a> Flow<'a> {
         let mut flow = Self {
             assignments: FxHashMap::default(),
             calls: FxHashMap::default(),
+            slots: FxHashMap::default(),
+            stack_pointer: crate::arch::stack_pointer(ssa.ir.isa),
         };
+        let mut stores: FxHashMap<i64, Vec<(&Expr, u8)>> = FxHashMap::default();
         for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
             match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } => {
@@ -65,10 +84,28 @@ impl<'a> Flow<'a> {
                         }
                     }
                 }
+                StmtKind::Store {
+                    addr, value, width, ..
+                } => {
+                    if let Some(slot) = flow.frame_slot(addr) {
+                        stores.entry(slot).or_default().push((value, *width));
+                    }
+                }
                 _ => {}
             }
         }
+        flow.slots = stores
+            .into_iter()
+            .filter_map(|(slot, stored)| match stored.as_slice() {
+                [once] => Some((slot, *once)),
+                _ => None,
+            })
+            .collect();
         flow
+    }
+
+    fn frame_slot(&self, addr: &Expr) -> Option<i64> {
+        crate::passes::frame_slots::frame_slot(addr, 0, self.stack_pointer)
     }
 
     fn root<'e>(&'e self, mut value: &'e Expr) -> &'e Expr {
@@ -91,6 +128,53 @@ impl<'a> Flow<'a> {
         self.calls.get(index).copied()
     }
 
+    /// The direct call whose result `value` is, with every bit of an address kept.
+    fn address_from_call(
+        &self,
+        value: &Expr,
+        isa: crate::target::Isa,
+    ) -> Option<(u64, &'a [Expr])> {
+        let address = if crate::arch::pointer_bytes(isa) == 4 {
+            u64::from(u32::MAX)
+        } else {
+            u64::MAX
+        };
+        let (value, mask) = self.comparison_source_and_mask(value);
+        if mask & address != address {
+            return None;
+        }
+        self.call(value)
+    }
+
+    /// What the function does with the addresses its direct calls return, by where the
+    /// arguments of each call are.
+    fn usages(&self, ir: &FunctionIr) -> FxHashMap<*const Expr, Usage> {
+        let mut usages = FxHashMap::default();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            let (value, usage) = match &stmt.kind {
+                StmtKind::Call(Call {
+                    target: None,
+                    through: Some(through),
+                    ..
+                }) => (through, Usage::Called),
+                StmtKind::Store { value, width, .. }
+                    if usize::from(*width) == usize::from(crate::arch::pointer_bytes(ir.isa)) =>
+                {
+                    (value, Usage::Stored)
+                }
+                StmtKind::Ret { value } => (value, Usage::Returned),
+                _ => continue,
+            };
+            if let Some((_, arguments)) = self.address_from_call(value, ir.isa) {
+                let known = usages.entry(arguments.as_ptr()).or_insert(usage);
+                *known = usage.min(*known);
+            }
+        }
+        usages
+    }
+
+    /// The value two operands of a comparison for equality come from, and the bits of it
+    /// that are compared.
     fn comparison_source_and_mask<'e>(&'e self, mut value: &'e Expr) -> (&'e Expr, u64) {
         let mut mask = u64::MAX;
         for _ in 0..64 {
@@ -123,13 +207,23 @@ impl<'a> Flow<'a> {
                     mask &= bits;
                     value = lhs;
                 }
-                Expr::Load {
+                Expr::SignExtend {
+                    value: narrow,
                     width,
-                    signed: false,
-                    ..
-                } if *width < 8 => {
-                    mask &= (1u64 << (u32::from(*width) * 8)) - 1;
-                    return (value, mask);
+                } => {
+                    mask &= low_bytes(*width);
+                    value = narrow;
+                }
+                Expr::Load { addr, width, .. } => {
+                    mask &= low_bytes(*width);
+                    let stored = self
+                        .frame_slot(addr)
+                        .and_then(|slot| self.slots.get(&slot))
+                        .filter(|(_, stored)| stored == width);
+                    match stored {
+                        Some((stored, _)) => value = stored,
+                        None => return (value, mask),
+                    }
                 }
                 _ => return (value, mask),
             }
@@ -142,6 +236,11 @@ impl<'a> Flow<'a> {
             return None;
         }
         *remaining -= 1;
+        if let Expr::SignExtend { value, width } = self.root(value) {
+            let value = self.constant(value, remaining)?;
+            let unused = 64 - 8 * u32::from((*width).clamp(1, 8));
+            return Some((((value << unused) as i64) >> unused) as u64);
+        }
         let (value, mask) = self.comparison_source_and_mask(value);
         match value {
             Expr::Const(value) => Some(*value & mask),
@@ -197,339 +296,316 @@ pub(crate) fn recover(
 
 fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<ApiHash> {
     let image = program.image();
-    if image.go_code(ir.addr)
-        || !matches!(
-            image.isa,
-            crate::target::Isa::X86_64 | crate::target::Isa::I386 | crate::target::Isa::AArch64
-        )
-    {
-        return Vec::new();
-    }
-    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(
-            &stmt.kind,
-            StmtKind::Call(Call {
-                target: None,
-                through: Some(_),
-                ..
-            })
-        )
-    }) && !(ir.isa == crate::target::Isa::I386 && ir.blocks.iter().flat_map(|block| &block.stmts)
-        .any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { target: Some(_), args: Some(args), .. }) if args.iter().any(|arg| matches!(arg, Expr::Const(_)))))) {
-        return Vec::new();
-    }
-    let mut calls = ir.blocks.iter().flat_map(|block| &block.stmts);
-    if !calls.any(|stmt| {
+    let calls_a_function = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(&stmt.kind,
-        StmtKind::Call(Call { target: Some(target), through: None, args: Some(_), .. })
-            if image.functions.contains_key(target))
-    }) {
+            StmtKind::Call(Call { target: Some(target), args: Some(args), .. })
+                if !args.is_empty() && image.functions.contains_key(target))
+    });
+    if image.go_code(ir.addr) || !calls_a_function {
         return Vec::new();
     }
     let Some(ssa) = prepare_ssa(ir) else {
         return Vec::new();
     };
     let flow = Flow::new(&ssa);
-    let mut budget = 2_000_000usize;
-    let mut results = Vec::new();
+    let usages = flow.usages(&ssa.ir);
+    let mut search = Search {
+        program,
+        caller: ir,
+        flow: &flow,
+        deadline,
+        budget: 2_000_000,
+        results: Vec::new(),
+    };
     for block in &ssa.ir.blocks {
-        let mut call_index = 0;
-        for stmt in &block.stmts {
-            if !matches!(&stmt.kind, StmtKind::Call(_)) {
-                continue;
-            }
-            let original = ir
-                .blocks
-                .iter()
-                .find(|original| original.start == block.start);
-            let position = original.and_then(|original| {
-                original
-                    .stmts
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, stmt)| matches!(&stmt.kind, StmtKind::Call(_)))
-                    .nth(call_index)
-                    .map(|(position, _)| position)
-            });
-            call_index += 1;
-            let Some(statement) = position else {
-                continue;
-            };
-            let pointer_mask = if crate::arch::pointer_bytes(ir.isa) == 4 {
-                u64::from(u32::MAX)
-            } else {
-                u64::MAX
-            };
-            let (resolver, arguments, indirect_call) = match &stmt.kind {
+        let Some(original) = ir
+            .blocks
+            .iter()
+            .find(|original| original.start == block.start)
+        else {
+            continue;
+        };
+        let is_call = |stmt: &&Stmt| matches!(stmt.kind, StmtKind::Call(_));
+        let positions = original
+            .stmts
+            .iter()
+            .enumerate()
+            .filter(|(_, stmt)| is_call(stmt))
+            .map(|(position, _)| position);
+        for (stmt, statement) in block.stmts.iter().filter(is_call).zip(positions) {
+            let (resolver, arguments, usage) = match &stmt.kind {
                 StmtKind::Call(Call {
                     target: None,
                     through: Some(through),
                     ..
                 }) => {
-                    let (through, mask) = flow.comparison_source_and_mask(through);
-                    if mask & pointer_mask != pointer_mask {
-                        continue;
-                    }
-                    let Some((resolver, arguments)) = flow.call(through) else {
+                    let Some((resolver, arguments)) = flow.address_from_call(through, ir.isa)
+                    else {
                         continue;
                     };
-                    (resolver, arguments, true)
+                    (resolver, arguments, Usage::Called)
                 }
                 StmtKind::Call(Call {
                     target: Some(target),
                     args: Some(args),
                     ..
-                }) if ir.isa == crate::target::Isa::I386 => {
-                    let returned =
-                        ssa.ir
-                            .blocks
-                            .iter()
-                            .flat_map(|block| &block.stmts)
-                            .any(|stmt| {
-                                let StmtKind::Ret { value, .. } = &stmt.kind else {
-                                    return false;
-                                };
-                                let (value, mask) = flow.comparison_source_and_mask(value);
-                                mask & pointer_mask == pointer_mask
-                                    && flow.call(value) == Some((*target, args.as_slice()))
-                            });
-                    if !returned {
-                        continue;
-                    }
-                    (*target, args.as_slice(), false)
-                }
+                }) => match usages.get(&args.as_ptr()) {
+                    Some(usage) if *usage != Usage::Called => (*target, args.as_slice(), *usage),
+                    _ => continue,
+                },
                 _ => continue,
             };
-            if !resolve(
-                program,
-                ir,
-                &flow,
-                CallCandidate {
-                    resolver,
-                    arguments,
-                    block_start: block.start,
-                    statement,
-                    indirect_call,
-                },
-                deadline,
-                &mut budget,
-                &mut results,
-            ) {
-                return results;
+            if crate::deadline::passed(deadline).is_err() {
+                return search.results;
             }
-        }
-    }
-    results
-}
-
-struct CallCandidate<'a> {
-    resolver: u64,
-    arguments: &'a [Expr],
-    block_start: u64,
-    statement: usize,
-    indirect_call: bool,
-}
-
-fn resolve(
-    program: &Program,
-    ir: &FunctionIr,
-    flow: &Flow<'_>,
-    candidate: CallCandidate<'_>,
-    deadline: Option<Instant>,
-    budget: &mut usize,
-    results: &mut Vec<ApiHash>,
-) -> bool {
-    let image = program.image();
-    let CallCandidate {
-        resolver,
-        arguments,
-        block_start,
-        statement,
-        indirect_call,
-    } = candidate;
-    if crate::deadline::passed(deadline).is_err() {
-        return false;
-    }
-    let Some(function) = image.functions.get(&resolver) else {
-        return true;
-    };
-    let Ok(analysis) = crate::analysis::analyze(program, function, deadline) else {
-        return true;
-    };
-    let Some(resolver_ssa) = prepare_ssa(&analysis.ir) else {
-        return true;
-    };
-    let resolver_flow = Flow::new(&resolver_ssa);
-    let cfg = crate::ir::cfg::Cfg::normal(&resolver_ssa.ir.blocks);
-    let loops = cfg.loops();
-    if loops.iter().all(Option::is_none) {
-        return true;
-    }
-    let comparisons = resolver_ssa
-        .ir
-        .blocks
-        .iter()
-        .enumerate()
-        .flat_map(|(index, block)| {
-            block
-                .stmts
-                .iter()
-                .map(move |stmt| (loops[index].is_some(), stmt))
-        });
-    for (cyclic_comparison, comparison) in comparisons {
-        if !cyclic_comparison {
-            continue;
-        }
-        let StmtKind::Brif {
-            cond: Cond::Eq | Cond::Ne,
-            lhs,
-            rhs,
-            ..
-        } = &comparison.kind
-        else {
-            continue;
-        };
-        for (hashed, wanted) in [(lhs, rhs), (rhs, lhs)] {
-            let (hashed, hash_mask) = resolver_flow.comparison_source_and_mask(hashed);
-            let (wanted, wanted_mask) = resolver_flow.comparison_source_and_mask(wanted);
-            if hash_mask != wanted_mask || hash_mask == 0 {
-                continue;
-            }
-            if resolver_flow.call(hashed).is_none() && has_load(&resolver_ssa.ir) {
-                let Some(position) =
-                    parameter_position(wanted, &analysis.ir, &resolver_ssa, &resolver_flow)
-                else {
-                    continue;
-                };
-                let Some(values) = constant_call_arguments(arguments, &analysis.ir, flow)
-                    .filter(|values| values.get(position).is_some())
-                    .or_else(|| raw_call_arguments(program, ir, resolver, &analysis.ir, deadline))
-                else {
-                    continue;
-                };
-                let Some(hash) = values.get(position).copied() else {
-                    continue;
-                };
-                let Some(candidate) =
-                    evaluate_resolver(program, resolver, &values, deadline, budget)
-                else {
-                    continue;
-                };
-                let complete = candidate.is_none();
-                results.push(ApiHash {
-                    block: block_start,
-                    statement,
-                    indirect_call,
-                    resolver,
-                    routine: resolver,
-                    hash: crate::addr::format(hash & hash_mask),
-                    candidates: candidate.into_iter().collect(),
-                    complete,
-                });
-                continue;
-            }
-            let Some((routine, hash_args)) = resolver_flow.call(hashed) else {
-                continue;
-            };
-            let mut call_arguments = Vec::with_capacity(hash_args.len());
-            let mut string_argument = None;
-            let mut wide_string = false;
-            let mut supported = true;
-            for (argument_index, hash_argument) in hash_args.iter().enumerate() {
-                if resolver_flow.loaded(hash_argument, 32) {
-                    if string_argument.replace(argument_index).is_some() {
-                        supported = false;
-                        break;
-                    }
-                    call_arguments.push(None);
-                    continue;
-                }
-                if let Some(value) = resolver_flow.constant(hash_argument, &mut 128) {
-                    call_arguments.push(Some(value));
-                    continue;
-                }
-                let parameter = match resolver_flow.root(hash_argument) {
-                    Expr::Reg { index, .. } => analysis.ir.params.iter().position(|param| {
-                        param.index == *index || resolver_ssa.entry.get(&param.index) == Some(index)
-                    }),
-                    _ => None,
-                };
-                let Some(value) = parameter
-                    .and_then(|position| arguments.get(position))
-                    .and_then(|value| flow.constant(value, &mut 128))
-                else {
-                    supported = false;
-                    break;
-                };
-                call_arguments.push(Some(value));
-            }
-            let Some(string_argument) = string_argument else {
-                continue;
-            };
-            if !supported {
-                continue;
-            }
-            wide_string |= wide_routine(program, routine, deadline);
-            let parameter = match resolver_flow.root(wanted) {
-                Expr::Reg { index, .. } => analysis.ir.params.iter().position(|param| {
-                    param.index == *index || resolver_ssa.entry.get(&param.index) == Some(index)
-                }),
-                Expr::Load { addr, .. } => {
-                    let sp = crate::arch::stack_pointer(ir.isa);
-                    let offset = crate::passes::frame_slots::frame_slot(addr, 0, sp);
-                    analysis
-                        .ir
-                        .stack_params
-                        .iter()
-                        .find(|param| Some(param.offset) == offset)
-                        .map(|param| param.position)
-                }
-                _ => None,
-            };
-            let Some(argument) = parameter.and_then(|position| arguments.get(position)) else {
-                continue;
-            };
-            let Some(hash) = flow.constant(argument, &mut 128) else {
-                continue;
-            };
-            let mask = hash_mask;
-            let (candidates, complete) = evaluate(
-                program,
-                Evaluation {
-                    routine,
-                    hash: hash & mask,
-                    mask,
-                    arguments: &call_arguments,
-                    string_argument,
-                    wide_string,
-                },
-                deadline,
-                budget,
-            );
-            results.push(ApiHash {
-                block: block_start,
-                statement,
-                indirect_call,
+            search.resolve(&LookupCall {
                 resolver,
-                routine,
-                hash: crate::addr::format(hash & mask),
-                candidates,
-                complete,
+                arguments,
+                block: block.start,
+                statement,
+                usage,
             });
         }
     }
-    true
+    search.results
 }
 
-fn parameter_position(value: &Expr, ir: &FunctionIr, ssa: &Ssa, flow: &Flow<'_>) -> Option<usize> {
+/// The bits of a value of `width` bytes.
+fn low_bytes(width: u8) -> u64 {
+    u64::MAX >> (64 - 8 * u32::from(width.clamp(1, 8)))
+}
+
+struct Search<'a> {
+    program: &'a Program,
+    caller: &'a FunctionIr,
+    flow: &'a Flow<'a>,
+    deadline: Option<Instant>,
+    budget: usize,
+    results: Vec<ApiHash>,
+}
+
+/// A direct call whose result is used as an address, and where that use is reported.
+struct LookupCall<'a> {
+    resolver: u64,
+    arguments: &'a [Expr],
+    block: u64,
+    statement: usize,
+    usage: Usage,
+}
+
+/// The function a call asks for an address.
+struct Resolver<'a> {
+    addr: u64,
+    ir: &'a FunctionIr,
+    ssa: &'a Ssa,
+    flow: &'a Flow<'a>,
+}
+
+/// A comparison of a hash with what the caller passed.
+struct Comparison<'a> {
+    hashed: &'a Expr,
+    /// The parameter holding the hash to find.
+    parameter: usize,
+    mask: u64,
+}
+
+impl Search<'_> {
+    fn resolve(&mut self, call: &LookupCall<'_>) {
+        let program = self.program;
+        let Some(function) = program.image().functions.get(&call.resolver) else {
+            return;
+        };
+        let repeats = |size| {
+            let loops = &program.facts().loops;
+            loops.get_or(call.resolver, || has_loop(program, call.resolver, size))
+        };
+        if !function.size.is_none_or(repeats) {
+            return;
+        }
+        let Ok(analysis) = crate::analysis::analyze(program, function, self.deadline) else {
+            return;
+        };
+        let Some(ssa) = prepare_ssa(&analysis.ir) else {
+            return;
+        };
+        let flow = Flow::new(&ssa);
+        let resolver = Resolver {
+            addr: call.resolver,
+            ir: &analysis.ir,
+            ssa: &ssa,
+            flow: &flow,
+        };
+        let cfg = crate::ir::cfg::Cfg::normal(&ssa.ir.blocks);
+        let repeated = std::iter::zip(&ssa.ir.blocks, cfg.loops())
+            .filter(|(_, header)| header.is_some())
+            .flat_map(|(block, _)| &block.stmts);
+        for stmt in repeated {
+            let StmtKind::Brif {
+                cond: Cond::Eq | Cond::Ne,
+                lhs,
+                rhs,
+                ..
+            } = &stmt.kind
+            else {
+                continue;
+            };
+            for (hashed, wanted) in [(lhs, rhs), (rhs, lhs)] {
+                let (hashed, hashed_mask) = flow.comparison_source_and_mask(hashed);
+                let (wanted, wanted_mask) = flow.comparison_source_and_mask(wanted);
+                let Some(parameter) = parameter_position(wanted, &resolver)
+                    .filter(|_| !matches!(hashed, Expr::Const(_)))
+                else {
+                    continue;
+                };
+                let declared = analysis
+                    .ir
+                    .params
+                    .get(parameter)
+                    .and_then(|param| param.ty.integer())
+                    .map_or(u64::MAX, |(bits, _)| u64::MAX >> (64 - bits.clamp(1, 64)));
+                let mask = hashed_mask & wanted_mask & declared;
+                if mask == 0 {
+                    continue;
+                }
+                let comparison = Comparison {
+                    hashed,
+                    parameter,
+                    mask,
+                };
+                let found = match flow.call(hashed) {
+                    Some((routine, arguments)) => {
+                        self.hashed_by(call, &resolver, &comparison, routine, arguments)
+                    }
+                    None => self.emulated(call, &resolver, &comparison),
+                };
+                self.results.extend(found);
+            }
+        }
+    }
+
+    /// The names whose hashes, as `routine` computes them, are the one looked for.
+    fn hashed_by(
+        &mut self,
+        call: &LookupCall<'_>,
+        resolver: &Resolver<'_>,
+        comparison: &Comparison<'_>,
+        routine: u64,
+        routine_arguments: &[Expr],
+    ) -> Option<ApiHash> {
+        let passed = |position: usize| {
+            let argument = call.arguments.get(position)?;
+            self.flow.constant(argument, &mut 128)
+        };
+        let hash = passed(comparison.parameter)? & comparison.mask;
+        let mut name = None;
+        let mut arguments = Vec::with_capacity(routine_arguments.len());
+        for (position, argument) in routine_arguments.iter().enumerate() {
+            if resolver.flow.loaded(argument, 32) {
+                if name.replace(position).is_some() {
+                    return None;
+                }
+                arguments.push(0);
+                continue;
+            }
+            let value = resolver
+                .flow
+                .constant(argument, &mut 128)
+                .or_else(|| passed(parameter_position(argument, resolver)?))?;
+            arguments.push(value);
+        }
+        let evaluation = Evaluation {
+            routine,
+            hash,
+            mask: comparison.mask,
+            arguments,
+            name: name?,
+            wide: wide_routine(self.program, routine, self.deadline),
+        };
+        let (candidates, complete) =
+            evaluate(self.program, evaluation, self.deadline, &mut self.budget);
+        Some(ApiHash {
+            block: call.block,
+            statement: call.statement,
+            usage: call.usage,
+            resolver: call.resolver,
+            routine,
+            hash: crate::addr::format(hash),
+            candidates,
+            complete,
+        })
+    }
+
+    /// The name of the address the resolver returns, for one that hashes names itself.
+    fn emulated(
+        &mut self,
+        call: &LookupCall<'_>,
+        resolver: &Resolver<'_>,
+        comparison: &Comparison<'_>,
+    ) -> Option<ApiHash> {
+        if !has_load(&resolver.ssa.ir) {
+            return None;
+        }
+        let arguments = constant_call_arguments(call.arguments, resolver.ir, self.flow)
+            .filter(|values| values.get(comparison.parameter).is_some())
+            .or_else(|| {
+                raw_call_arguments(
+                    self.program,
+                    self.caller,
+                    resolver.addr,
+                    resolver.ir,
+                    self.deadline,
+                )
+            })?;
+        let hash = *arguments.get(comparison.parameter)?;
+        let found = evaluate_resolver(
+            self.program,
+            resolver.addr,
+            &arguments,
+            self.deadline,
+            &mut self.budget,
+        )?;
+        // A key stored beside each entry is no hash of a name; a search for one that
+        // finds nothing says nothing about names.
+        let stored_key = matches!(comparison.hashed, Expr::Load { addr, .. }
+            if resolver.flow.frame_slot(addr).is_none());
+        if found.is_none() && stored_key {
+            return None;
+        }
+        Some(ApiHash {
+            block: call.block,
+            statement: call.statement,
+            usage: call.usage,
+            resolver: call.resolver,
+            routine: resolver.addr,
+            hash: crate::addr::format(hash & comparison.mask),
+            complete: found.is_none(),
+            candidates: found.into_iter().collect(),
+        })
+    }
+}
+
+/// Whether the code of a function repeats, read from its lifted blocks alone.
+fn has_loop(program: &Program, addr: u64, size: u64) -> bool {
+    let summaries = |called| crate::analysis::summary(program, called);
+    crate::lift::lift_with(program, addr, size, &FxHashSet::default(), &summaries).is_ok_and(
+        |blocks| {
+            crate::ir::cfg::Cfg::normal(&blocks)
+                .loops()
+                .iter()
+                .any(Option::is_some)
+        },
+    )
+}
+
+fn parameter_position(value: &Expr, resolver: &Resolver<'_>) -> Option<usize> {
+    let Resolver { ir, ssa, flow, .. } = resolver;
     match flow.root(value) {
         Expr::Reg { index, .. } => ir
             .params
             .iter()
             .position(|param| param.index == *index || ssa.entry.get(&param.index) == Some(index)),
         Expr::Load { addr, .. } => {
-            let sp = crate::arch::stack_pointer(ir.isa);
-            let offset = crate::passes::frame_slots::frame_slot(addr, 0, sp);
+            let offset = flow.frame_slot(addr);
             ir.stack_params
                 .iter()
                 .find(|param| Some(param.offset) == offset)
@@ -626,6 +702,8 @@ fn raw_call_arguments(
                             let flow = Flow {
                                 assignments: assignments.clone(),
                                 calls: FxHashMap::default(),
+                                slots: FxHashMap::default(),
+                                stack_pointer: sp,
                             };
                             let constant = flow.constant(value, &mut 128);
                             stores.insert(offset, (*width, constant));
@@ -637,6 +715,8 @@ fn raw_call_arguments(
             let flow = Flow {
                 assignments,
                 calls: FxHashMap::default(),
+                slots: FxHashMap::default(),
+                stack_pointer: sp,
             };
             let mut values = Vec::with_capacity(arguments.len());
             for (argument_index, argument) in arguments.iter().enumerate() {
@@ -794,23 +874,24 @@ fn prepare_ssa(ir: &FunctionIr) -> Option<Ssa> {
         inputs.append(&mut block.stmts);
         block.stmts = inputs;
     }
-    crate::passes::memory::forward_spilled_variables(&mut ssa.ir);
     crate::passes::memory::forward_stored_values(&mut ssa.ir);
     Some(ssa)
 }
 
-struct Evaluation<'a> {
+struct Evaluation {
     routine: u64,
     hash: u64,
     mask: u64,
-    arguments: &'a [Option<u64>],
-    string_argument: usize,
-    wide_string: bool,
+    arguments: Vec<u64>,
+    /// The argument that points to the name.
+    name: usize,
+    /// Whether the routine reads 16-bit characters.
+    wide: bool,
 }
 
 fn evaluate(
     program: &Program,
-    evaluation: Evaluation<'_>,
+    evaluation: Evaluation,
     deadline: Option<Instant>,
     budget: &mut usize,
 ) -> (Vec<String>, bool) {
@@ -819,21 +900,26 @@ fn evaluate(
         routine,
         hash,
         mask,
-        arguments,
-        string_argument,
-        wide_string,
+        mut arguments,
+        name: name_argument,
+        wide,
     } = evaluation;
     let Ok(memory) = Memory::new(image) else {
         return (Vec::new(), false);
     };
     let address = memory.heap_base;
+    arguments[name_argument] = address;
+    let arguments: Vec<Word> = arguments
+        .into_iter()
+        .map(|value| Word::Text(crate::addr::format(value)))
+        .collect();
     let mut candidates = Vec::new();
     let mut complete = true;
     for name in EXPORT_NAMES.lines() {
         if *budget == 0 || crate::deadline::passed(deadline).is_err() {
             return (candidates, false);
         }
-        let bytes = if wide_string {
+        let bytes = if wide {
             let mut bytes = Vec::with_capacity(name.len().saturating_mul(2).saturating_add(2));
             for unit in name.encode_utf16() {
                 bytes.extend_from_slice(&unit.to_le_bytes());
@@ -845,23 +931,8 @@ fn evaluate(
             bytes.push(0);
             bytes
         };
-        let mut call_arguments = Vec::with_capacity(arguments.len());
-        for (index, argument) in arguments.iter().enumerate() {
-            let value = if index == string_argument {
-                address
-            } else if let Some(value) = argument {
-                *value
-            } else {
-                complete = false;
-                break;
-            };
-            call_arguments.push(Word::Text(crate::addr::format(value)));
-        }
-        if call_arguments.len() != arguments.len() {
-            continue;
-        }
         let options = Options {
-            arguments: call_arguments,
+            arguments: arguments.clone(),
             memory: vec![MemoryWrite {
                 address: Word::Text(crate::addr::format(address)),
                 bytes: Some(bytes),
@@ -930,6 +1001,8 @@ mod tests {
         let flow = Flow {
             assignments: FxHashMap::from_iter([(1, (&value, 64))]),
             calls: FxHashMap::default(),
+            slots: FxHashMap::default(),
+            stack_pointer: crate::arch::stack_pointer(crate::target::Isa::X86_64),
         };
         for (width, expected) in [
             (8, 0xf0),
@@ -948,6 +1021,8 @@ mod tests {
         let flow = Flow {
             assignments: FxHashMap::from_iter([(1, (&value, 32))]),
             calls: FxHashMap::default(),
+            slots: FxHashMap::default(),
+            stack_pointer: crate::arch::stack_pointer(crate::target::Isa::X86_64),
         };
         assert_eq!(
             flow.constant(&Expr::reg(1, 64), &mut 128),
@@ -956,6 +1031,8 @@ mod tests {
         let flow = Flow {
             assignments: FxHashMap::from_iter([(1, (&value, 16))]),
             calls: FxHashMap::default(),
+            slots: FxHashMap::default(),
+            stack_pointer: crate::arch::stack_pointer(crate::target::Isa::X86_64),
         };
         assert_eq!(flow.constant(&Expr::reg(1, 64), &mut 128), None);
         assert_eq!(flow.constant(&Expr::reg(1, 16), &mut 128), Some(0xdef0));
@@ -967,6 +1044,8 @@ mod tests {
         let flow = Flow {
             assignments: FxHashMap::from_iter([(1, (&value, 64))]),
             calls: FxHashMap::default(),
+            slots: FxHashMap::default(),
+            stack_pointer: crate::arch::stack_pointer(crate::target::Isa::X86_64),
         };
         assert_eq!(flow.constant(&value, &mut 128), None);
         assert!(!flow.loaded(&value, 128));

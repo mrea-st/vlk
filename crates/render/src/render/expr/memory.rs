@@ -311,9 +311,20 @@ fn extended(value: Printed, width: u8, signed: bool) -> Printed {
     }
 }
 
+/// `value` as a pointer takes it: without the mask to 32 bits where that is all a pointer
+/// holds.
+pub(in crate::render) fn as_pointer<'a>(value: &'a Expr, ctx: &Ctx<'_>) -> &'a Expr {
+    if vlk_arch::arch::pointer_bytes(ctx.isa) == 4 {
+        vlk_ir::ir::visit::low_word(value)
+    } else {
+        value
+    }
+}
+
 /// `(uint8_t *)&local + offset` for a sum of the stack pointer, constants
 /// and other terms whose stack part addresses a local.
 pub(crate) fn local_plus_offset(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
+    let value = as_pointer(value, ctx);
     if let Some(part) = ctx.address_in_object(value) {
         return Some(part.clone());
     }

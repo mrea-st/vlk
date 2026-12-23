@@ -569,6 +569,7 @@ fn solved(
             };
         }
         solver.exact = true;
+        solver.enter("exact");
         let again = check_models(application, solver, rlimit, bounded_rlimit);
         if matches!(again, Verdict::Proved) {
             solver.horn_dropped();
@@ -596,10 +597,12 @@ fn check_models(
     if let Some((key, place)) = &keys
         && !solver.exact
         && let Some(hint) = solver.recalled_hint(key, place)
-        && proved_by(&hint, application, solver, rlimit, bounded_rlimit).is_some()
     {
-        solver.keep_hint(key, place, &hint);
-        return Verdict::Proved;
+        solver.enter("hint");
+        if proved_by(&hint, application, solver, rlimit, bounded_rlimit).is_some() {
+            solver.keep_hint(key, place, &hint);
+            return Verdict::Proved;
+        }
     }
     let (verdict, model) = check_each_model(application, solver, rlimit, bounded_rlimit);
     if let Some((key, place)) = &keys
@@ -685,16 +688,19 @@ fn check_each_model(
     let framed = Model::Framed.of(application);
     let mut model = Model::Coarse;
     let coarse = model.of(application).expect("a model of any application");
+    solver.enter("coarse");
     let mut verdict = check_model(&coarse, solver, rlimit, bounded_rlimit, framed.is_none());
     if let Some(framed) = framed
         && matches!(verdict, Verdict::NotProved { .. } | Verdict::Unknown { .. })
     {
         model = Model::Framed;
+        solver.enter("framed");
         verdict = check_model(&framed, solver, rlimit, bounded_rlimit, true);
     }
     if !matches!(verdict, Verdict::Proved)
         && let Some(separated) = Model::Separated.of(application)
     {
+        solver.enter("separated");
         let again = check_model(&separated, solver, rlimit, bounded_rlimit, true);
         // A callee whose arguments are not known may read any slot at or above its stack
         // pointer as a stack argument, or none: the model cannot tell which.
@@ -746,7 +752,8 @@ fn check_model(
 
     let tenth = tenth(rlimit, bounded_rlimit);
     let strategies = strategies(rlimit, bounded_rlimit);
-    let quickly_proved = |product: &mut Product, solver: &mut Solver| {
+    let quickly_proved = |product: &mut Product, solver: &mut Solver, stage| {
+        solver.enter(stage);
         solver.wholly = false;
         let quick = product.equations(application, solver, &tenth, false);
         product.settle(quick.settled);
@@ -757,22 +764,24 @@ fn check_model(
         proved
     };
     product.leave_turned(application);
-    if quickly_proved(&mut product, solver) {
+    if quickly_proved(&mut product, solver, "turned") {
         return Verdict::Proved;
     }
     // The turned runs may have broken a candidate that a branch keeps.
-    if product.keep_read() && quickly_proved(&mut product, solver) {
+    if product.keep_read() && quickly_proved(&mut product, solver, "read") {
         return Verdict::Proved;
     }
     // The candidates left out may have related those kept.
     let related = product.relate_every(application);
-    if (product.keep_unbroken() || related) && quickly_proved(&mut product, solver) {
+    if (product.keep_unbroken() || related) && quickly_proved(&mut product, solver, "every") {
         return Verdict::Proved;
     }
     solver.wholly = true;
+    solver.enter("full");
     let mut first = product.equations(application, solver, &strategies, false);
     product.settle(first.settled.take());
     if first.failed.is_some() && first.undecided && !solver.expired() {
+        solver.enter("thorough");
         first = product.equations(application, solver, &strategies, true);
         product.settle(first.settled.take());
     }
@@ -816,6 +825,7 @@ fn check_model(
     if !ahead && solver.horn_awaited() {
         return Verdict::Proved;
     }
+    solver.enter("clauses");
     let (text, exact) = horn(application, &first.checked, &product.registers);
     if ahead {
         solver.horn_ahead(&text, bounded_rlimit);
@@ -1168,7 +1178,14 @@ impl Product {
                 if bounded && (streak >= GIVE_UP || split) {
                     continue;
                 }
-                reply = solver.values(query, rlimit, strategy, names);
+                reply = match solver.values(query, rlimit, strategy, names) {
+                    // The query says that a candidate is broken: a model that names none
+                    // leaves the group as it was.
+                    Reply::Sat(kept) if !kept.is_empty() && kept.iter().all(|&kept| kept) => {
+                        Reply::Unknown("a model that breaks no candidate".to_owned())
+                    }
+                    reply => reply,
+                };
                 if bounded {
                     streak = if matches!(reply, Reply::Unknown(_)) {
                         streak + 1

@@ -72,6 +72,9 @@ pub(crate) struct Ctx<'a> {
     /// Registers whose readers only ever look at the low 32 bits.
     pub(in crate::render) narrow_registers: rustc_hash::FxHashSet<u16>,
     pub(in crate::render) floats: FxHashMap<u16, Precision>,
+    /// The registers and variables that hold a parameter declared `float` as a double,
+    /// with its name.
+    pub(in crate::render) singles: FxHashMap<u16, String>,
     pub(in crate::render) readonly_floats: FxHashMap<u16, (String, Precision)>,
     /// Pointers whose arithmetic C scales by a pointee wider than a byte.
     pub(in crate::render) scaled: rustc_hash::FxHashSet<u16>,

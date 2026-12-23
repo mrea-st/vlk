@@ -1,4 +1,5 @@
 mod i386;
+pub(crate) use i386::only_stored;
 
 use vlk_base::target::Isa;
 use vlk_loader::loader::Image;

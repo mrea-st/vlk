@@ -19,8 +19,7 @@ pub use vlk_ir::ir::{PARAMETER_BASE, SINGLE_PARAMETER_BASE};
 pub(crate) const TEMPORARIES: [u16; 4] = vlk_ir::ir::temporaries::PAIR_RESULTS;
 
 pub(crate) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
-    let image = program.image();
-    declared_types(image, address).or_else(|| inference::types(program, address))
+    declared_types(program, address).or_else(|| inference::types(program, address))
 }
 
 pub(crate) fn definition_types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
@@ -219,7 +218,8 @@ fn symbol_name(image: &Image, address: u64) -> Option<(&str, bool)> {
 
 /// The parameters and the result of the function at `address` where debug information or a
 /// prototype declares every one of them, and none is an aggregate.
-pub(super) fn declared_scalars(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
+pub(super) fn declared_scalars(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
+    let image = program.image();
     if let Some(types) = dwarf::function_types(image, address) {
         if types.variadic || crate::analysis::abi::has_aggregate(&types) {
             return None;
@@ -232,19 +232,22 @@ pub(super) fn declared_scalars(image: &Image, address: u64) -> Option<(Vec<CType
         return Some((params, types.ret.clone()?));
     }
     let (name, outside) = callee_name(image, address)?;
-    let prototype = outside
-        .then(|| vlk_prototypes::prototypes::for_image(name, image))
-        .flatten()
-        .or_else(|| vlk_prototypes::prototypes::runtime(name))?;
+    let prototype = if outside {
+        vlk_prototypes::prototypes::for_image(name, image)
+    } else {
+        crate::analysis::runtime::declaration(program, address)
+    }?;
     (!prototype.variadic).then(|| (prototype.params.clone(), prototype.ret.clone()))
 }
 
-pub(crate) fn declared_types(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
+pub(crate) fn declared_types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
+    let image = program.image();
     if !vlk_arch::arch::register_pairs(image.isa) {
         return None;
     }
     let abi = super::soft_float::float_abi_at(image, address);
-    declared_scalars(image, address).filter(|(params, ret)| declarable(image.isa, abi, params, ret))
+    declared_scalars(program, address)
+        .filter(|(params, ret)| declarable(image.isa, abi, params, ret))
 }
 
 /// The integer whose bits carry a value of `ty` where the convention does
@@ -385,7 +388,7 @@ pub fn listed_as_declared(program: &Program, address: u64) -> bool {
     let convention = super::convention_of(program, address);
     let abi = super::soft_float::float_abi_at(image, address);
     convention.splits_wide_arguments()
-        && declared_types(image, address).is_some_and(|(params, _)| {
+        && declared_types(program, address).is_some_and(|(params, _)| {
             call_locations(program, Some(address), convention, abi, &params).is_some()
         })
 }

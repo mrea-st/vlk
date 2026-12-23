@@ -160,14 +160,11 @@ pub(super) fn startup_main(image: &Image) -> Option<u64> {
     let Some(adrp) = read(image, pc) else {
         return None;
     };
-    if adrp & 0x9f00_001f != 0x9000_0000 {
+    // Into x0.
+    if adrp & 0x1f != 0 {
         return None;
     }
-    let immediate = (((adrp >> 5) & 0x7ffff) << 2 | (adrp >> 29) & 3) as i64;
-    let pages = (immediate << 43) >> 43;
-    let Some(page) = (pc & !0xfff).checked_add_signed(pages << 12) else {
-        return None;
-    };
+    let page = vlk_arch::arch::aarch64::page(adrp, pc)?;
     let Some(next) = pc.checked_add(4) else {
         return None;
     };

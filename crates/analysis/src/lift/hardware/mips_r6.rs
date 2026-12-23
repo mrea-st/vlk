@@ -262,7 +262,7 @@ fn float_cases(case: &mut impl FnMut(&str), wide: bool) {
         case(&format!("{SINGLES}{name}.s $f4, $f0, $f2\n{SINGLE_RESULT}"));
         case(&format!("{doubles}{name}.d $f4, $f0, $f2\n{double_result}"));
     }
-    for name in ["sqrt", "abs", "neg", "mov", "rint"] {
+    for name in ["sqrt", "abs", "neg", "mov", "rint", "recip", "rsqrt"] {
         case(&format!("{SINGLES}{name}.s $f4, $f0\n{SINGLE_RESULT}"));
         case(&format!("{doubles}{name}.d $f4, $f0\n{double_result}"));
     }

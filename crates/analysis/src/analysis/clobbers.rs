@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::{BinOp, Block, Call, Expr, MachineInstruction, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{
+    BinOp, Block, Call, Expr, MachineAccess, MachineInstruction, RegRef, Stmt, StmtKind,
+};
 use vlk_types::types::{Convention, Registers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -636,54 +638,35 @@ impl State {
         outputs: &[RegRef],
         clobbered: &[u16],
     ) {
-        if *instruction == MachineInstruction::ArmCacheZero {
-            self.slots.clear();
-        }
-        if let MachineInstruction::ArmExclusive {
-            load: false,
-            width,
-            pair,
-            ..
-        } = instruction
-        {
-            for value in inputs.iter().skip(1) {
-                self.expose(value);
-            }
-            match inputs.first() {
-                Some(addr) => self.write_through(
-                    addr,
-                    width.saturating_mul(if *pair { 2 } else { 1 }),
-                    clobbered,
-                ),
-                None => self.slots.clear(),
-            }
-        }
-        if let MachineInstruction::Atomic { width, .. } = instruction {
-            for value in inputs.iter().skip(1) {
-                self.expose(value);
-            }
-            // An atomic writes its own address as a store does; its ordering only makes
+        let reads = matches!(
+            instruction,
+            MachineInstruction::ArmExclusive { load: true, .. }
+        );
+        let addressed = match (instruction.access(), inputs.first()) {
+            (MachineAccess::None, _) => 0,
+            (MachineAccess::Bytes(_), Some(_)) if reads => 1,
+            // It writes its own address as a store does; its ordering only makes
             // visible other threads' writes, which reach no slot of this function.
-            match inputs.first() {
-                Some(addr) => self.write_through(addr, *width, clobbered),
-                None => self.write_unplaced(clobbered),
+            (MachineAccess::Bytes(width), Some(addr)) => {
+                self.write_through(addr, width, clobbered);
+                1
             }
-            // The caller's frame above the entry stack pointer is
-            // memory another thread may share.
+            (MachineAccess::Bytes(_), None) => {
+                self.write_unplaced(clobbered);
+                0
+            }
+            (MachineAccess::Unknown, _) => {
+                self.slots.clear();
+                0
+            }
+        };
+        for value in inputs.iter().skip(addressed) {
+            self.expose(value);
+        }
+        // The caller's frame above the entry stack pointer is
+        // memory another thread may share.
+        if instruction.orders_memory() {
             self.forget_above_entry();
-        } else {
-            for value in inputs {
-                self.expose(value);
-            }
-            if matches!(
-                instruction,
-                MachineInstruction::ArmBarrier { .. }
-                    | MachineInstruction::Fence(_)
-                    | MachineInstruction::X86Fence { .. }
-                    | MachineInstruction::ArmExclusive { .. }
-            ) {
-                self.forget_above_entry();
-            }
         }
         for output in outputs {
             self.set(output.index, Value::Other);

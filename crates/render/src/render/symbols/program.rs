@@ -50,7 +50,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             .functions
             .keys()
             .filter_map(|address| {
-                vlk_analysis::analysis::go_types::runtime(program, *address)
+                vlk_analysis::analysis::runtime::declaration(program, *address)
                     .map(|prototype| (*address, prototype.params.clone()))
             })
             .collect(),
@@ -82,7 +82,7 @@ pub fn callee_names(program: &Program) -> Symbols {
                 }
             })
             .collect(),
-        function_returns: function_returns(image),
+        function_returns: function_returns(program),
         import_returns: import_prototypes
             .iter()
             .map(|(slot, _, prototype)| (*slot, prototype.ret.clone()))
@@ -266,7 +266,8 @@ fn method_names(image: &Image) -> FxHashMap<u64, String> {
         .collect()
 }
 
-fn function_returns(image: &Image) -> FxHashMap<u64, vlk_types::types::CType> {
+fn function_returns(program: &Program) -> FxHashMap<u64, vlk_types::types::CType> {
+    let image = program.image();
     image
         .functions
         .iter()
@@ -277,7 +278,7 @@ fn function_returns(image: &Image) -> FxHashMap<u64, vlk_types::types::CType> {
             let prototype = if function.is_import_stub() {
                 vlk_prototypes::prototypes::for_image(name, image)
             } else {
-                vlk_prototypes::prototypes::runtime(name)
+                vlk_analysis::analysis::runtime::declaration(program, *address)
             };
             let Some(prototype) = prototype else {
                 return None;

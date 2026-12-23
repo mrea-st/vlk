@@ -1,5 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use vlk_ir::ir::cfg::{self, Cfg, Forward, Place, common, forward};
 use vlk_ir::ir::visit;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
@@ -54,63 +55,43 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
     if copies.is_empty() {
         return None;
     }
-    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
-    let mut incoming = vec![Vec::new(); ir.blocks.len()];
-    let mut disconnected = FxHashSet::default();
-    for (index, block) in ir.blocks.iter().enumerate() {
-        if !cfg.reached()[index] {
-            // Unreachable code can have an entry outside the modeled graph.
-            for stmt in &block.stmts {
-                let (writes, reads) = visit::statement_registers(stmt);
-                disconnected.extend(writes);
-                disconnected.extend(reads);
-            }
-            continue;
-        }
-        for &next in &cfg.successors[index] {
-            incoming[next].push(index);
-        }
-    }
-    copies.retain(|dest, source| !disconnected.contains(dest) && !disconnected.contains(source));
-    if copies.is_empty() {
-        return None;
-    }
-    let all: FxHashSet<u16> = copies.keys().copied().collect();
-    let mut exits = vec![all; ir.blocks.len()];
-    let entry = |index: usize, exits: &[FxHashSet<u16>]| {
-        if index == 0 || incoming[index].is_empty() {
-            return FxHashSet::default();
-        }
-        let mut available = exits[incoming[index][0]].clone();
-        for from in &incoming[index][1..] {
-            available.retain(|dest| exits[*from].contains(dest));
-        }
-        available
-    };
-    loop {
-        let mut changed = false;
-        for (index, block) in ir.blocks.iter().enumerate() {
-            let mut available = entry(index, &exits);
-            for stmt in &block.stmts {
-                transfer(stmt, &copies, &mut available);
-            }
-            changed |= available != exits[index];
-            exits[index] = available;
-        }
-        if !changed {
-            break;
-        }
-    }
-    let mut valid: FxHashSet<u16> = copies.keys().copied().collect();
-    for (index, block) in ir.blocks.iter().enumerate() {
-        let mut available = entry(index, &exits);
+    let mut available = Available { copies: &copies };
+    let entries = forward(
+        &mut available,
+        &ir.blocks,
+        &Cfg::of(ir),
+        [(0, FxHashSet::default())],
+    );
+    let mut invalid: FxHashSet<u16> = FxHashSet::default();
+    cfg::visit(
+        &mut available,
+        &ir.blocks,
+        &entries,
+        |available, _, stmt| {
+            visit::for_each_read(stmt, |register| {
+                if copies.contains_key(&register) && !available.contains(&register) {
+                    invalid.insert(register);
+                }
+            });
+        },
+    );
+    // Unreachable code can have an entry outside the modeled graph.
+    let mut disconnected: FxHashSet<u16> = FxHashSet::default();
+    for (block, _) in ir
+        .blocks
+        .iter()
+        .zip(&entries)
+        .filter(|(_, entry)| entry.is_none())
+    {
         for stmt in &block.stmts {
-            let reads = visit::statement_reads(stmt);
-            valid.retain(|dest| !reads.contains(dest) || available.contains(dest));
-            transfer(stmt, &copies, &mut available);
+            let (writes, reads) = visit::statement_registers(stmt);
+            disconnected.extend(writes);
+            disconnected.extend(reads);
         }
     }
-    copies.retain(|dest, _| valid.contains(dest));
+    copies.retain(|dest, source| {
+        !invalid.contains(dest) && !disconnected.contains(dest) && !disconnected.contains(source)
+    });
     if copies.is_empty() {
         return None;
     }
@@ -121,20 +102,31 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
     (!copies.is_empty()).then_some(copies)
 }
 
-fn transfer(stmt: &Stmt, copies: &FxHashMap<u16, u16>, available: &mut FxHashSet<u16>) {
-    let writes = visit::statement_writes(stmt);
-    available.retain(|dest| {
-        writes.binary_search(dest).is_err() && writes.binary_search(&copies[dest]).is_err()
-    });
-    if let StmtKind::Assign {
-        dest,
-        value: Expr::Reg { index, width: 64 },
-        ..
-    } = &stmt.kind
-        && dest.width == 64
-        && copies.get(&dest.index) == Some(index)
-    {
-        available.insert(dest.index);
+/// The copies whose source and destination hold the same value.
+struct Available<'a> {
+    copies: &'a FxHashMap<u16, u16>,
+}
+
+impl Forward for Available<'_> {
+    type State = FxHashSet<u16>;
+
+    fn step(&mut self, available: &mut FxHashSet<u16>, _: Place, stmt: &Stmt) {
+        visit::for_each_write(stmt, |written| {
+            available.retain(|dest| *dest != written && self.copies[dest] != written);
+        });
+        if let StmtKind::Assign {
+            dest,
+            value: Expr::Reg { index, width: 64 },
+        } = &stmt.kind
+            && dest.width == 64
+            && self.copies.get(&dest.index) == Some(index)
+        {
+            available.insert(dest.index);
+        }
+    }
+
+    fn join(&self, available: &mut FxHashSet<u16>, other: &FxHashSet<u16>, _: usize) -> bool {
+        common(available, other)
     }
 }
 

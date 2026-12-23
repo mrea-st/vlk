@@ -1,7 +1,7 @@
 //! Which model a C++ function has, by the class, the name and the parameter
 //! types it is declared with: the inline namespace belongs to the library.
 
-use super::streams::{self, Input, Operation as StreamOperation, Status};
+use super::streams::{self, Input, Operation as StreamOperation, Setting, Status};
 use super::strings::{Characters, Operation as StringOperation, Search};
 use super::{Call, Guard, Layout, LocaleCall};
 use std::borrow::Cow;
@@ -338,6 +338,11 @@ fn free_function(name: &str, parameters: &[&str], layout: Layout) -> Option<Call
             return Some(Call::String(layout, StringOperation::Equal(pattern)));
         }
         ("operator<<", ["ostream&", "string const&"]) => Stream::String(layout),
+        ("operator<<", ["ostream&", manipulator]) | ("operator>>", ["istream&", manipulator])
+            if let Some(setting) = setting(manipulator) =>
+        {
+            Stream::Set(setting)
+        }
         ("operator<<", ["ostream&", text]) if is_text(text, " const*") => Stream::Text,
         ("operator<<", ["ostream&", character]) if is_text(character, "") => Stream::Character,
         ("__ostream_insert", ["ostream&", "char const*", "long"])
@@ -360,6 +365,18 @@ fn free_function(name: &str, parameters: &[&str], layout: Layout) -> Option<Call
         _ => return None,
     };
     Some(Call::Stream(operation))
+}
+
+/// What the types of the GNU library's manipulators with an argument set.
+fn setting(parameter: &str) -> Option<Setting> {
+    Some(match parameter {
+        "_Setw" => Setting::Width,
+        "_Setfill<char>" => Setting::Fill,
+        "_Setbase" => Setting::Base,
+        "_Setiosflags" => Setting::Flags,
+        "_Resetiosflags" => Setting::ClearedFlags,
+        _ => return None,
+    })
 }
 
 /// Whether the type is one of the three character types and then `suffix`.
@@ -558,6 +575,22 @@ mod tests {
             (
                 "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEC1B9nqe230104ILi0EEEPKcRKS4_",
                 Call::String(Layout::Llvm, StringOperation::Construct(Some(text))),
+            ),
+            (
+                "_ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St5_Setw",
+                Call::Stream(StreamOperation::Set(Setting::Width)),
+            ),
+            (
+                "_ZStrsIcSt11char_traitsIcEERSt13basic_istreamIT_T0_ES6_St5_Setw",
+                Call::Stream(StreamOperation::Set(Setting::Width)),
+            ),
+            (
+                "_ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St8_SetfillIS3_E",
+                Call::Stream(StreamOperation::Set(Setting::Fill)),
+            ),
+            (
+                "_ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St14_Resetiosflags",
+                Call::Stream(StreamOperation::Set(Setting::ClearedFlags)),
             ),
             (
                 "_ZNSs6appendEPKc",

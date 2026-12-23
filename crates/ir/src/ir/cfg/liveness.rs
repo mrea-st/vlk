@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use super::{Cfg, backward, opaque};
+use super::{Cfg, Place, backward, opaque};
 use crate::ir::visit::{for_each_read, for_each_write};
 use crate::ir::{FunctionIr, Stmt, StmtKind};
 
@@ -253,6 +253,62 @@ impl Live<'_> {
             add(&mut self.held, &self.liveness.entering[unwind.pad]);
         }
     }
+}
+
+/// The statements `droppable` takes that set only registers no path reads but to compute
+/// others such.
+pub fn unneeded(ir: &FunctionIr, cfg: &Cfg, droppable: impl Fn(&Stmt) -> bool) -> FxHashSet<Place> {
+    let registers = Registers::of(ir);
+    let words = registers.ascending.len().div_ceil(64);
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let droppable: Vec<Vec<bool>> = ir
+        .blocks
+        .iter()
+        .map(|block| block.stmts.iter().map(&droppable).collect())
+        .collect();
+    // Goes from the end of `block` to its start and gives `see` the places of the
+    // statements that are not needed.
+    let walk =
+        |block: usize, entering: &[Vec<u64>], live: &mut [u64], see: &mut dyn FnMut(Place)| {
+            if opaque(&ir.blocks[block]) {
+                live.fill(u64::MAX);
+                return;
+            }
+            live.fill(0);
+            for next in cfg.branches(block) {
+                add(live, &entering[*next]);
+            }
+            let mut unwinds = cfg.unwinds[block].iter().rev().peekable();
+            for (position, stmt) in ir.blocks[block].stmts.iter().enumerate().rev() {
+                let mut needed = !droppable[block][position];
+                if !needed {
+                    for_each_write(stmt, |written| {
+                        needed |= registers
+                            .place(written)
+                            .is_some_and(|(word, bit)| live[word] & bit != 0);
+                    });
+                }
+                if needed {
+                    step(&registers, sp, stmt, live);
+                } else {
+                    see(Place { block, position });
+                }
+                while let Some(unwind) = unwinds.next_if(|unwind| unwind.position == position) {
+                    add(live, &entering[unwind.pad]);
+                }
+            }
+        };
+    let entering = backward(cfg, &vec![0u64; words], |block, entering, live| {
+        walk(block, entering, live, &mut |_| {});
+    });
+    let mut unneeded = FxHashSet::default();
+    let mut live = vec![0u64; words];
+    for block in 0..cfg.len() {
+        walk(block, &entering, &mut live, &mut |place| {
+            unneeded.insert(place);
+        });
+    }
+    unneeded
 }
 
 /// The registers live on entry to each block.

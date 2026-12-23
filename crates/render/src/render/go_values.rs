@@ -301,7 +301,7 @@ fn code(ty: &CType) -> bool {
 }
 
 fn initializer(field: &str, ty: &CType, source: &str, source_ty: &CType) -> String {
-    let value = if source_ty.to_string() == ty.to_string() {
+    let value = if source_ty == ty {
         source.to_owned()
     } else if ty.is_pointer() && (!source_ty.is_pointer() || code(source_ty) != code(ty)) {
         format!("({ty})(uintptr_t){source}")

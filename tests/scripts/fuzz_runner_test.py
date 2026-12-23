@@ -32,7 +32,7 @@ class FuzzRunnerTest(unittest.TestCase):
                 mock.patch.object(fuzz.time, "monotonic", side_effect=range(0, 100000, 10000)),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
-                success = fuzz.run("elf", args)
+                success = fuzz.run("open", args)
         return success, commands
 
     def test_build_time_cannot_satisfy_the_quiet_interval(self):

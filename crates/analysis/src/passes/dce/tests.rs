@@ -1,4 +1,4 @@
-use super::dce_flow;
+use super::dce;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
@@ -43,7 +43,7 @@ fn a_switch_keeps_what_one_of_its_cases_reads_and_drops_what_none_does() {
         start: 0x20,
         stmts: vec![assign(10, 1), ret(Expr::reg(10, 64))],
     });
-    dce_flow(&mut ir);
+    dce(&mut ir);
     let first = &ir.blocks[0].stmts;
     assert!(
         matches!(first.as_slice(), [Stmt { kind: StmtKind::Assign { dest, .. }, .. }, Stmt { kind: StmtKind::Switch { .. }, .. }] if dest.index == 9),

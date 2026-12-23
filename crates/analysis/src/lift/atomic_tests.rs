@@ -664,15 +664,9 @@ fn every_exclusive_retry_loop_becomes_an_atomic_operation() {
             (5, 0, 0, 4),
         ),
     ] {
-        let bytes: Vec<u8> = words
-            .into_iter()
-            .chain([0xd65f_03c0])
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        let ir = lifted(Isa::AArch64, &bytes, Expr::reg(0, 64));
-        let printed = check_atomic_result(ir, &[0, 1, 2], initial, operand, initial, name);
+        let words: Vec<u32> = words.into_iter().chain([0xd65f_03c0]).collect();
+        let printed = check_retry_loop(Isa::AArch64, &words, &[0, 1, 2], initial, operand, name);
         assert!(printed.contains(builtin), "{printed}");
-        assert!(!printed.contains("__asm__"), "{printed}");
         code.push_str(&printed);
         code.push('\n');
         main.push_str(&format!(
@@ -681,4 +675,191 @@ fn every_exclusive_retry_loop_becomes_an_atomic_operation() {
     }
     main.push_str("return 0; }\n");
     compile_run(&format!("{code}{main}"), "retry");
+}
+
+/// Lifts a function that returns what its retry loop loaded, and prints it.
+fn check_retry_loop(
+    isa: Isa,
+    words: &[u32],
+    registers: &[u16],
+    initial: u64,
+    operand: u64,
+    name: &str,
+) -> String {
+    let bytes: Vec<u8> = words.iter().copied().flat_map(u32::to_le_bytes).collect();
+    let ir = lifted(isa, &bytes, Expr::reg(0, 64));
+    let printed = check_atomic_result(ir, registers, initial, operand, initial, name);
+    assert!(!printed.contains("__asm__"), "{printed}");
+    printed
+}
+
+#[test]
+fn reservation_loops_become_atomic_operations_between_their_fences() {
+    const RISCV: (Isa, [u16; 3]) = (Isa::RiscV64, [0, 1, 2]);
+    const MIPS: (Isa, [u16; 3]) = (Isa::Mips64, [2, 3, 4]);
+    const POWERPC: (Isa, [u16; 3]) = (Isa::PowerPc64, [0, 1, 2]);
+    let mut code = String::from("#include <stdint.h>\n");
+    let mut main = String::from("int main(void) { uint64_t v;\n");
+    // Each takes the address, an operand or a new value, and the expected value.
+    for (name, (isa, registers), words, expected, (initial, operand, updated)) in [
+        // 1: lr.d.aq a3, (a0); add a4, a3, a1; sc.d.rl a5, a4, (a0); bnez a5, 1b; mv a0, a3; ret
+        (
+            "riscv_add",
+            RISCV,
+            vec![
+                0x1405_36af_u32,
+                0x00b6_8733,
+                0x1ae5_37af,
+                0xfe07_9ae3,
+                0x0006_8513,
+                0x0000_8067,
+            ],
+            vec!["__atomic_fetch_add", "__ATOMIC_SEQ_CST"],
+            (5_u64, 3_u64, 8_u64),
+        ),
+        // 1: lr.w.aqrl a3, (a0); bne a3, a2, 2f; sc.w.rl a4, a1, (a0); bnez a4, 1b;
+        // 2: mv a0, a3; ret
+        (
+            "riscv_compare_exchange",
+            RISCV,
+            vec![
+                0x1605_26af,
+                0x00c6_9663,
+                0x1ab5_272f,
+                0xfe07_1ae3,
+                0x0006_8513,
+                0x0000_8067,
+            ],
+            vec!["__atomic_compare_exchange_n", "__ATOMIC_SEQ_CST"],
+            (5, 9, 9),
+        ),
+        // sync; 1: lld $2, 0($4); daddu $1, $2, $5; scd $1, 0($4); beqz $1, 1b; nop; sync;
+        // jr $ra; nop
+        (
+            "mips_add",
+            MIPS,
+            vec![
+                0x0000_000f,
+                0xd082_0000,
+                0x0045_082d,
+                0xf081_0000,
+                0x1020_fffc,
+                0x0000_0000,
+                0x0000_000f,
+                0x03e0_0008,
+                0x0000_0000,
+            ],
+            vec![
+                "__atomic_thread_fence(__ATOMIC_SEQ_CST)",
+                "__atomic_fetch_add",
+                "__ATOMIC_RELAXED",
+            ],
+            (5, 3, 8),
+        ),
+        // 1: lld $2, 0($4); bne $2, $6, 2f; move $1, $5; scd $1, 0($4); beqz $1, 1b; nop;
+        // 2: jr $ra; nop
+        (
+            "mips_compare_exchange",
+            MIPS,
+            vec![
+                0xd082_0000,
+                0x1446_0004,
+                0x00a0_0825,
+                0xf081_0000,
+                0x1020_fffb,
+                0x0000_0000,
+                0x03e0_0008,
+                0x0000_0000,
+            ],
+            vec!["__atomic_compare_exchange_n"],
+            (5, 9, 9),
+        ),
+        // 1: lld $2, 0($4); and $1, $2, $5; nor $1, $zero, $1; scd $1, 0($4); beqz $1, 1b;
+        // nop; jr $ra; nop
+        (
+            "mips_nand",
+            MIPS,
+            vec![
+                0xd082_0000,
+                0x0045_0824,
+                0x0001_0827,
+                0xf081_0000,
+                0x1020_fffb,
+                0x0000_0000,
+                0x03e0_0008,
+                0x0000_0000,
+            ],
+            vec!["__atomic_compare_exchange_n"],
+            (5, 3, !1),
+        ),
+        // sync; 1: ldarx 5, 0, 3; add 6, 5, 4; stdcx. 6, 0, 3; bne- 1b; isync; mr 3, 5; blr
+        (
+            "powerpc_add",
+            POWERPC,
+            vec![
+                0x7c00_04ac,
+                0x7ca0_18a8,
+                0x7cc5_2214,
+                0x7cc0_19ad,
+                0x40c2_fff4,
+                0x4c00_012c,
+                0x7ca3_2b78,
+                0x4e80_0020,
+            ],
+            vec![
+                "__atomic_thread_fence(__ATOMIC_SEQ_CST)",
+                "__atomic_fetch_add",
+                "__atomic_thread_fence(__ATOMIC_ACQUIRE)",
+            ],
+            (5, 3, 8),
+        ),
+        // 1: ldarx 6, 0, 3; cmpd 6, 5; bne- 2f; stdcx. 4, 0, 3; bne- 1b; lwsync;
+        // 2: mr 3, 6; blr
+        (
+            "powerpc_compare_exchange",
+            POWERPC,
+            vec![
+                0x7cc0_18a8,
+                0x7c26_2800,
+                0x40c2_0010,
+                0x7c80_19ad,
+                0x40c2_fff0,
+                0x7c20_04ac,
+                0x7cc3_3378,
+                0x4e80_0020,
+            ],
+            vec![
+                "__atomic_compare_exchange_n",
+                "__atomic_thread_fence(__ATOMIC_ACQ_REL)",
+            ],
+            (5, 9, 9),
+        ),
+        // 1: ldarx 6, 0, 3; nand 7, 6, 4; stdcx. 7, 0, 3; bne- 1b; mr 3, 6; blr
+        (
+            "powerpc_nand",
+            POWERPC,
+            vec![
+                0x7cc0_18a8,
+                0x7cc7_23b8,
+                0x7ce0_19ad,
+                0x40c2_fff4,
+                0x7cc3_3378,
+                0x4e80_0020,
+            ],
+            vec!["__atomic_compare_exchange_n"],
+            (5, 3, !1),
+        ),
+    ] {
+        let printed = check_retry_loop(isa, &words, &registers, initial, operand, name);
+        for text in expected {
+            assert!(printed.contains(text), "{text}:\n{printed}");
+        }
+        code.push_str(&printed);
+        code.push('\n');
+        main.push_str(&format!(
+            "v = {initial}; if ({name}((uint64_t)&v, {operand}, {initial}) != {initial} || v != {updated}ull) return 1;\n"
+        ));
+    }
+    main.push_str("return 0; }\n");
+    compile_run(&format!("{code}{main}"), "reservation");
 }

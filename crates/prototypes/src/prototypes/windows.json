@@ -23620,7 +23620,7 @@
 "struct value_entA":{"align":4,"fields":[[0,"ve_valuename","char *",4],[4,"ve_valuelen","uint32_t",4],[8,"ve_valueptr","uint32_t",4],[12,"ve_type","uint32_t",4]],"opaque":false,"size":16},
 "struct value_entW":{"align":4,"fields":[[0,"ve_valuename","unsigned short *",4],[4,"ve_valuelen","uint32_t",4],[8,"ve_valueptr","uint32_t",4],[12,"ve_type","uint32_t",4]],"opaque":false,"size":16}
 },
-"rejected_signatures":894,
+"rejected_signatures":940,
 "typedefs":{
 "ABORTPROC":"WINBOOL (*)(HDC, int) __attribute__((stdcall))",
 "ACCESS_MASK":"unsigned long",
@@ -51091,7 +51091,7 @@
 "struct value_entA":{"align":8,"fields":[[0,"ve_valuename","char *",8],[8,"ve_valuelen","uint32_t",4],[16,"ve_valueptr","unsigned long long",8],[24,"ve_type","uint32_t",4]],"opaque":false,"size":32},
 "struct value_entW":{"align":8,"fields":[[0,"ve_valuename","unsigned short *",8],[8,"ve_valuelen","uint32_t",4],[16,"ve_valueptr","unsigned long long",8],[24,"ve_type","uint32_t",4]],"opaque":false,"size":32}
 },
-"rejected_signatures":930,
+"rejected_signatures":976,
 "typedefs":{
 "ABORTPROC":"WINBOOL (*)(HDC, int) __attribute__((stdcall))",
 "ACCESS_MASK":"unsigned long",

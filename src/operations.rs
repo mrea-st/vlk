@@ -590,18 +590,18 @@ impl Operation {
                 json!(report)
             }
             Self::Explore { start, options } => {
-                let report = crate::symbolic::explore(binary, &start, &options)?;
+                let report = crate::symbolic::explore(binary, &start, &options, deadline)?;
                 reached = report.found;
                 json!(report)
             }
             Self::Solve { start, options } => {
-                let report = crate::symbolic::solve(binary, &start, &options)?;
+                let report = crate::symbolic::solve(binary, &start, &options, deadline)?;
                 reached = report.found;
                 json!(report)
             }
             Self::BranchFeasibility { start, options } => {
                 json!(crate::symbolic::branch_feasibility(
-                    binary, &start, &options
+                    binary, &start, &options, deadline
                 )?)
             }
             Self::Similar {

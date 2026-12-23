@@ -425,20 +425,11 @@ fn rip_relative_lea(bytes: &[u8], site: u64) -> Option<u64> {
 /// (no shift) computes. An ADRP into the zero register pairs with no ADD,
 /// whose register 31 is the stack pointer.
 fn adrp_add(adrp: u32, add: u32, site: u64) -> Option<u64> {
-    if adrp & 0x9f00_0000 != 0x9000_0000
-        || adrp & 0x1f == 31
-        || add & 0xffc0_0000 != 0x9100_0000
-        || (add >> 5) & 0x1f != adrp & 0x1f
-    {
+    if adrp & 0x1f == 31 || add & 0xffc0_0000 != 0x9100_0000 || (add >> 5) & 0x1f != adrp & 0x1f {
         return None;
     }
-    let page = (((adrp >> 29) & 3) | (((adrp >> 5) & 0x7ffff) << 2)) as u64;
-    let page = ((page << 43) as i64 >> 31) as u64;
-    Some(
-        (site & !0xfff)
-            .wrapping_add(page)
-            .wrapping_add(u64::from((add >> 10) & 0xfff)),
-    )
+    let page = vlk_arch::arch::aarch64::page(adrp, site)?;
+    Some(page.wrapping_add(u64::from((add >> 10) & 0xfff)))
 }
 
 #[cfg(test)]

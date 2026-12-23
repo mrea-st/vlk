@@ -403,7 +403,7 @@ fn scalar_stack_parameter_parts_reject_ambiguous_frame_addresses() {
         assign(sp, Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(8))),
         Stmt::ret(load(address, 1)),
     ]);
-    let frames = super::block_entry_frame_offsets(&ir, sp);
+    let frames = super::displacements(&ir);
     let locals = super::stack_locals(&ir, &frames, &Default::default(), &Default::default());
     assert!(locals.places.values().all(|place| place.parts.is_empty()));
 }
@@ -3009,7 +3009,7 @@ fn walked_frame_object_offsets_cover_every_address_into_the_object() {
             ],
         );
         ir.frame_bottom = -64;
-        let frames = super::block_entry_frame_offsets(&ir, sp);
+        let frames = super::displacements(&ir);
         let locals = super::stack_locals(&ir, &frames, &Default::default(), &Default::default());
         assert_eq!(locals.declarations.len(), 1);
         let local = &locals.declarations[0];
@@ -3262,6 +3262,39 @@ fn stores_through_a_wrapping_signed_sum_keep_no_cast_to_its_sign() {
         code.contains("*(uint64_t *)((uint64_t)base + offset + 0x8) = 6;"),
         "{code}"
     );
+}
+
+#[test]
+fn an_index_far_into_a_frame_object_stays_in_the_object() {
+    let sp = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(offset as u64));
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            Stmt::store(sp(-0x20), Expr::Const(0), 8),
+            Stmt::store(sp(-0x18), Expr::Const(0), 8),
+            Stmt::store(sp(-0x10), Expr::Const(0), 8),
+            assign(VARIABLE_BASE, sp(-0x20)),
+            Stmt::store(
+                Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, 64), Expr::reg(1, 64)),
+                Expr::Const(1),
+                1,
+            ),
+            Stmt::ret(load(
+                Expr::bin(BinOp::Add, sp(-0x20 + 20), Expr::reg(0, 64)),
+                1,
+            )),
+        ],
+    );
+    ir.params = (0..2)
+        .map(|index| Param {
+            index,
+            name: format!("a{index}"),
+            ty: CType::U64,
+        })
+        .collect();
+    let text = rendered(&ir);
+    assert!(text.contains("local_0 + 0x14"), "{text}");
+    assert!(!text.contains("local_1"), "{text}");
 }
 
 #[test]

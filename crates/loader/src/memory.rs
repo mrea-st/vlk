@@ -224,15 +224,6 @@ fn pattern(image: &Image, text: &str, options: &Search) -> Result<Vec<Option<u8>
     Ok(pattern)
 }
 
-pub(crate) fn containing_function(image: &Image, address: u64) -> Option<u64> {
-    image
-        .functions
-        .range(..=address)
-        .next_back()
-        .filter(|(start, function)| function.size.is_some_and(|size| address - **start < size))
-        .map(|(start, _)| *start)
-}
-
 pub fn search(
     image: &Image,
     text: &str,
@@ -333,7 +324,7 @@ pub fn search(
                         "search exceeds 65536 matches; narrow the address range or pattern",
                     ));
                 }
-                matches.push(json!({"addr": vlk_base::addr::format(address), "section": section.name, "function": containing_function(image, address).map(vlk_base::addr::format)}));
+                matches.push(json!({"addr": vlk_base::addr::format(address), "section": section.name, "function": image.function_containing(address).map(|function| vlk_base::addr::format(function.addr))}));
             }
         }
     }

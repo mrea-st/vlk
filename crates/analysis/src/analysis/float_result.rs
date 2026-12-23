@@ -361,7 +361,7 @@ fn written_at_returns(
         },
         |known, other| cfg::replace(known, known.join(*other)),
     );
-    let entries = cfg::forward(
+    let entries = cfg::forward_on_known_ways(
         &mut analysis,
         blocks,
         &cfg::Cfg::normal(blocks),

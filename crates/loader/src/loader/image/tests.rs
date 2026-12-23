@@ -40,3 +40,40 @@ fn compressed_sections_read_as_their_uncompressed_bytes() {
     let sections = compressed_sections(&file);
     assert_eq!(sections[".debug_info"].data(&file), Some(&data[..]));
 }
+
+#[test]
+fn a_function_without_a_size_reaches_to_the_next_one_or_the_end_of_its_section() {
+    use super::super::{Image, NameSource, upsert};
+    let mut image = Image::from_code(vlk_base::target::Isa::X86_64, 0x1000, vec![0xc3; 0x400]);
+    for (address, size) in [
+        (0x1000, Some(0x10)),
+        (0x1020, None),
+        (0x1200, Some(0)),
+        (0x5000, None),
+    ] {
+        upsert(
+            &mut image.functions,
+            address,
+            None,
+            size,
+            NameSource::Symtab,
+        );
+    }
+    for (address, expected) in [
+        (0xfff, None),
+        (0x100f, Some(0x1000)),
+        (0x1010, None),
+        (0x11ff, Some(0x1020)),
+        (0x13ff, Some(0x1200)),
+        (0x1400, None),
+        (0x5000, Some(0x5000)),
+        (0x5001, None),
+    ] {
+        let found = image.function_containing(address);
+        assert_eq!(
+            found.map(|function| function.addr),
+            expected,
+            "{address:#x}"
+        );
+    }
+}

@@ -248,7 +248,7 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
             let Some(definition) = ir
                 .definitions
                 .iter()
-                .find(|definition| definition.name == ty.to_string())
+                .find(|definition| matches!(ty, CType::Named(name) if *name == definition.name))
             else {
                 return None;
             };

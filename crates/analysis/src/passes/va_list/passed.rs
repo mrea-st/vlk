@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    Facts, List, ListLayout, Variadic, address, drop_unused_addresses, mentions_arguments,
-    normalize_addresses, references_ranges, save_areas, slot, start, unread_without_floats,
+    Facts, List, ListLayout, Variadic, address, drop_unused_addresses, leaves_frame_open,
+    mentions_arguments, normalize_addresses, observed, references_ranges, save_areas, saved_places,
+    slot, start, unread_without_floats,
 };
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, MachineInstruction, Operation, Stmt, StmtKind};
@@ -620,12 +621,8 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
     let any_callee = any_callee(ir.convention, layout);
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         any_callee && matches!(&stmt.kind, StmtKind::Call(_)) || (facts.takes_list)(stmt).is_some()
-    }) || ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(
-            &stmt.kind,
-            StmtKind::Unsupported { .. } | StmtKind::Call(Call { args: None, .. })
-        ) || vlk_ir::ir::visit::statement_writes_register(stmt, sp)
-    }) {
+    }) || leaves_frame_open(ir, sp)
+    {
         return None;
     }
     let mut found = with_frame_addresses(ir, sp);
@@ -684,16 +681,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
     for base in &passed.lists {
         own.push((*base, u8::try_from(size).ok()?));
     }
-    let mut stores = Vec::new();
-    if let Some(saves) = &saves {
-        for (block, position) in &saves.stores {
-            let StmtKind::Store { addr, width, .. } = &found.blocks[*block].stmts[*position].kind
-            else {
-                return None;
-            };
-            stores.push((slot(addr, sp)?, *width));
-        }
-    }
+    let stores = saved_places(&found, saves.as_ref(), sp)?;
     let protected: Vec<(i64, i64)> = own
         .iter()
         .chain(&stores)
@@ -745,17 +733,12 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic, facts: &Facts<'_>) -> O
                     at >= *base && at + i64::from(*width) <= base + i64::from(*size))))
         });
     }
-    crate::passes::dce::dce_flow(&mut found);
+    crate::passes::dce::dce(&mut found);
     own.extend(stores);
     drop_unused_addresses(&mut found, sp, &own);
-    let seen = found
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .filter(|stmt| !vlk_ir::ir::va_list::is_list_access(stmt))
-        .flat_map(Stmt::operands)
-        .filter(|expr| !vlk_ir::ir::va_list::is_list(expr))
-        .any(|expr| references_ranges(expr, sp, &own) || mentions_arguments(expr, incoming, sp));
+    let seen = observed(&found, |expr| {
+        references_ranges(expr, sp, &own) || mentions_arguments(expr, incoming, sp)
+    });
     (!seen).then_some(found)
 }
 
@@ -768,7 +751,7 @@ pub(super) fn place(
     setup: Stmt,
 ) -> Option<()> {
     let Some(saves) = saves else {
-        ir.blocks[0].stmts.insert(0, setup);
+        ir.entry_statements().insert(0, setup);
         return Some(());
     };
     let mut stores = saves.stores.clone();

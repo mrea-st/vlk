@@ -3,8 +3,11 @@
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::Instant;
 
+use vlk_base::deadline::passed;
 use vlk_base::error::{Error, Result};
 
 const CACHE_LIMIT_BYTES: usize = 8 * 1024 * 1024;
@@ -32,7 +35,9 @@ fn insert_bounded<K: Eq + Hash, V>(
 pub struct Solver {
     child: Child,
     input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    /// The lines of the answers; a read of the pipe itself could not be given up.
+    output: Receiver<std::io::Result<String>>,
+    deadline: Option<Instant>,
     next: u64,
     failed: bool,
     definitions: FxHashMap<String, String>,
@@ -57,7 +62,7 @@ impl Solver {
         ))
     }
 
-    fn command(command: &str) -> Result<Self> {
+    pub(crate) fn command(command: &str) -> Result<Self> {
         // A command line accepts quoted arguments, without invoking a shell.
         let mut words = Vec::new();
         let mut word = String::new();
@@ -101,11 +106,14 @@ impl Solver {
             Err(error) => return Err(invalid(format!("cannot start solver {program}: {error}"))),
         };
         let input = child.stdin.take().expect("solver stdin is piped");
-        let output = BufReader::new(child.stdout.take().expect("solver stdout is piped"));
+        let lines = BufReader::new(child.stdout.take().expect("solver stdout is piped")).lines();
+        let (sender, output) = channel();
+        std::thread::spawn(move || lines.map(|line| sender.send(line)).all(|sent| sent.is_ok()));
         let mut solver = Self {
             child,
             input,
             output,
+            deadline: None,
             next: 0,
             failed: false,
             definitions: FxHashMap::default(),
@@ -117,6 +125,32 @@ impl Solver {
         Ok(solver)
     }
 
+    /// Queries after this end with [`Error::TimedOut`] once `deadline` has passed.
+    pub(crate) fn limit(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
+    }
+
+    pub(crate) fn check_deadline(&self) -> Result<()> {
+        passed(self.deadline)
+    }
+
+    fn line(&self) -> Result<String> {
+        let line = match self.deadline {
+            None => self.output.recv().map_err(RecvTimeoutError::from),
+            Some(deadline) => self
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now())),
+        };
+        match line {
+            Ok(Ok(line)) => Ok(line),
+            Ok(Err(error)) => Err(invalid(format!("reading solver response: {error}"))),
+            Err(RecvTimeoutError::Timeout) => Err(Error::TimedOut),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(invalid("solver closed stdout unexpectedly"))
+            }
+        }
+    }
+
     fn send(&mut self, command: &str) -> Result<()> {
         if let Err(error) = writeln!(self.input, "{command}").and_then(|()| self.input.flush()) {
             return Err(invalid(format!("writing to solver: {error}")));
@@ -124,17 +158,12 @@ impl Solver {
         Ok(())
     }
 
-    fn response(&mut self) -> Result<String> {
+    fn response(&self) -> Result<String> {
         let mut response = String::new();
         let mut depth = 0i64;
         let mut quoted = false;
         loop {
-            let mut line = String::new();
-            match self.output.read_line(&mut line) {
-                Ok(0) => return Err(invalid("solver closed stdout unexpectedly")),
-                Ok(_) => {}
-                Err(error) => return Err(invalid(format!("reading solver response: {error}"))),
-            }
+            let line = self.line()?;
             if line.trim().is_empty() {
                 continue;
             }
@@ -153,6 +182,7 @@ impl Solver {
                 };
             }
             response.push_str(&line);
+            response.push('\n');
             if depth <= 0 {
                 break;
             }
@@ -207,12 +237,14 @@ impl Solver {
         term: Option<&str>,
     ) -> Result<Option<u64>> {
         if self.failed {
-            return Err(invalid(
-                "solver session failed after an earlier protocol error",
-            ));
+            return Err(invalid("solver session ended by an earlier error"));
         }
-        self.query_inner(constraints, extra, term)
-            .inspect_err(|_| self.failed = true)
+        self.check_deadline()?;
+        self.query_inner(constraints, extra, term).inspect_err(|_| {
+            self.failed = true;
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        })
     }
 
     fn query_inner(
@@ -286,6 +318,24 @@ impl Drop for Solver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_solver_that_does_not_answer_is_given_up_at_the_deadline() {
+        let mut solver = Solver::command("sh -c 'echo sat; exec cat >/dev/null'").unwrap();
+        let wait = std::time::Duration::from_millis(20);
+        solver.limit(Some(Instant::now() + wait));
+        assert!(matches!(
+            solver.query(&[], None, None),
+            Err(Error::TimedOut)
+        ));
+        assert!(solver.child.try_wait().unwrap().is_some());
+        solver.limit(None);
+        assert!(matches!(
+            solver.query(&[], None, None),
+            Err(Error::Symbolic(_))
+        ));
+    }
 
     #[test]
     fn scopes_and_values() {

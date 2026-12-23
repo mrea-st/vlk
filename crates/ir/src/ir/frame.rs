@@ -7,7 +7,7 @@ use vlk_base::target::Isa;
 use vlk_types::types::{Convention, EntryAlignment};
 
 use super::cfg::{Cfg, Forward, Place, forward, leaving, visit};
-use super::memory::{NARROW_FRAME, call_reach};
+use super::memory::{CallReach, NARROW_FRAME, call_reach};
 use super::semantics;
 use super::visit::{for_each_read, for_each_write};
 use super::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -68,6 +68,48 @@ impl Address {
             end.is_some_and(|end| end <= low.offset)
         }
         past(self, other, other_bytes) || past(other, self, bytes)
+    }
+
+    /// Whether `bytes` from here lie below where the stack pointer was on entry.
+    pub fn below_entry(self, bytes: u8) -> bool {
+        let end = self.offset.checked_add(i64::from(bytes));
+        match self.base {
+            Base::Stack => end.is_some_and(|end| end <= 0),
+            Base::Moved {
+                below: Some(below), ..
+            } => end
+                .and_then(|end| end.checked_add(below))
+                .is_some_and(|end| end <= 0),
+            _ => false,
+        }
+    }
+}
+
+impl CallReach {
+    /// Whether a callee entered with the stack pointer at `sp` leaves `bytes` at `at`, a
+    /// place in the caller's frame, alone.
+    pub fn leaves(self, sp: Address, at: Address, bytes: u8) -> bool {
+        if self == Self::Entry {
+            return at.base == Base::Stack && at.offset >= 0;
+        }
+        // How far past the stack pointer at the call it is at least.
+        let start = match (at.base, sp.base) {
+            (one, other) if one == other => at.offset.checked_sub(sp.offset),
+            (
+                Base::Stack,
+                Base::Moved {
+                    below: Some(below), ..
+                },
+            ) => below
+                .checked_add(sp.offset)
+                .and_then(|sp| at.offset.checked_sub(sp)),
+            _ => None,
+        };
+        start.is_some_and(|start| {
+            start
+                .checked_add(i64::from(bytes))
+                .is_some_and(|end| self.keeps(start, end) == Some(true))
+        })
     }
 }
 
@@ -187,7 +229,7 @@ impl Rules {
 
     /// `address & mask`, or `address | mask`, where that is known: the low bits
     /// of the stack pointer on entry are, as far as its alignment tells.
-    fn with_bits(self, op: BinOp, address: Address, mask: u64) -> Option<Value> {
+    pub fn with_bits(self, op: BinOp, address: Address, mask: u64) -> Option<Value> {
         // The mask that keeps a 32-bit address to its width.
         if self.narrow && op == BinOp::And && mask as u32 == u32::MAX {
             return Some(Value::At(address));
@@ -261,6 +303,11 @@ impl State {
             .unwrap_or(Value::Outside)
     }
 
+    /// Where the stack pointer is, when known.
+    pub fn stack_pointer(&self) -> Option<Address> {
+        self.register(self.rules.sp).in_frame()
+    }
+
     /// How far the stack pointer is from its value on entry, when known.
     pub fn displacement(&self) -> Option<i64> {
         self.register(self.rules.sp).stack()
@@ -275,6 +322,13 @@ impl State {
     /// is known to.
     pub fn stack(&self, expr: &Expr) -> Option<i64> {
         self.value(expr).stack()
+    }
+
+    /// The place `by` bytes past `address`, where that is in the frame.
+    pub fn moved(&self, address: Address, by: i64) -> Option<Address> {
+        self.rules
+            .at(address.base, address.offset.checked_add(by))
+            .in_frame()
     }
 
     /// What `bytes` at `address` hold, where that was stored whole.
@@ -482,7 +536,7 @@ impl State {
             // the function's own only through one into it.
             let reaches = addr == Value::MayPoint || self.escaped;
             self.slots
-                .retain(|slot, held| !reaches && below_entry(*slot, held.bytes));
+                .retain(|slot, held| !reaches && slot.below_entry(held.bytes));
             self.escaped |= value.may_point();
             return;
         };
@@ -534,7 +588,7 @@ impl State {
         let StmtKind::Call(_) = &stmt.kind else {
             return;
         };
-        let sp = self.register(self.rules.sp).in_frame();
+        let sp = self.stack_pointer();
         let reach = sp.and_then(|sp| {
             call_reach(stmt, self.rules.convention, |addr| {
                 let addr = self.value(addr).in_frame()?;
@@ -542,28 +596,10 @@ impl State {
             })
         });
         self.slots.retain(|slot, held| {
-            let (Some(sp), Some(reach)) = (sp, reach) else {
-                return false;
-            };
-            // How far past the stack pointer at the call the slot is at least.
-            let start = match (slot.base, sp.base) {
-                (one, other) if one == other => slot.offset.checked_sub(sp.offset),
-                (
-                    Base::Stack,
-                    Base::Moved {
-                        below: Some(below), ..
-                    },
-                ) => below
-                    .checked_add(sp.offset)
-                    .and_then(|sp| slot.offset.checked_sub(sp)),
-                _ => None,
-            };
-            below_entry(*slot, held.bytes)
-                && start.is_some_and(|start| {
-                    start
-                        .checked_add(i64::from(held.bytes))
-                        .is_some_and(|end| reach.keeps(start, end) == Some(true))
-                })
+            slot.below_entry(held.bytes)
+                && sp
+                    .zip(reach)
+                    .is_some_and(|(sp, reach)| reach.leaves(sp, *slot, held.bytes))
         });
     }
 
@@ -618,20 +654,6 @@ impl State {
     }
 }
 
-/// Whether `bytes` at `address` lie below where the stack pointer was on entry.
-fn below_entry(address: Address, bytes: u8) -> bool {
-    let end = address.offset.checked_add(i64::from(bytes));
-    match address.base {
-        Base::Stack => end.is_some_and(|end| end <= 0),
-        Base::Moved {
-            below: Some(below), ..
-        } => end
-            .and_then(|end| end.checked_add(below))
-            .is_some_and(|end| end <= 0),
-        _ => false,
-    }
-}
-
 struct Follow;
 
 impl Forward for Follow {
@@ -657,7 +679,7 @@ pub struct Frame {
 
 impl Frame {
     pub fn of(ir: &FunctionIr) -> Self {
-        Self::new(&ir.blocks, &Cfg::of(ir), Rules::of(ir))
+        Self::new(&ir.blocks, &Cfg::with_unknown_cases(ir), Rules::of(ir))
     }
 
     pub fn new(blocks: &[Block], cfg: &Cfg, rules: Rules) -> Self {

@@ -1,9 +1,9 @@
+use super::extended::extended_parameter;
 use super::memory::copied_load;
 use super::{Ctx, binary, integral, print, signed_constant, type_of};
 use crate::render::float_conversions::rounding_function;
 use crate::render::globals::View;
-use crate::render::int::{ALL, Int, Printed, Range};
-use crate::render::locals::part_of;
+use crate::render::int::{ALL, Int, Printed, Range, ValueKind};
 use crate::render::naming::{global_pointer, member_access};
 use vlk_ir::ir::{BinOp, Expr, Operation, StringFunction};
 use vlk_types::types::{CType, Precision};
@@ -41,6 +41,12 @@ pub(crate) fn float_operand(
 pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed {
     let value = |text, precedence| Printed::float(text, precision, precedence);
     let expr = unmasked_float(expr, precision).unwrap_or(expr);
+    if let Some(name) = declared_single(expr, precision, ctx) {
+        return match precision {
+            Precision::Single => value(name, 13),
+            Precision::Double => value(format!("(double){name}"), 12),
+        };
+    }
     match expr {
         Expr::Const(bits) => {
             let number = match precision {
@@ -126,11 +132,50 @@ pub(crate) fn float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Printed
     }
 }
 
+/// The parameter declared `float` that `expr` reads as a float of `precision`.
+fn declared_single(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Option<String> {
+    let register = match expr {
+        Expr::Apply {
+            op:
+                Operation::FloatConvert {
+                    from: Precision::Double,
+                    to: Precision::Single,
+                },
+            args,
+        } if precision == Precision::Single => &args[0],
+        _ if precision == Precision::Double => expr,
+        _ => return None,
+    };
+    match register {
+        Expr::Reg { index, width: 64 } => ctx.singles.get(index).cloned(),
+        _ => None,
+    }
+}
+
+/// `value` as an argument of a parameter declared as a float of `declared`, passed in a
+/// float register if `register`.
+pub(in crate::render) fn float_argument(
+    value: &Expr,
+    declared: Precision,
+    register: bool,
+    ctx: &Ctx<'_>,
+) -> Printed {
+    if !register {
+        return float(value, declared, ctx);
+    }
+    let held = declared.held(ctx.isa, ctx.ir.float_abi);
+    implicit_conversion(value, held, ctx)
+        .filter(|converted| held != declared && converted.kind == ValueKind::Float(declared))
+        .unwrap_or_else(|| float(value, held, ctx))
+}
+
 /// Whether C has a float of `precision` for `expr`, not its bits.
 fn is_float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> bool {
     match unmasked_float(expr, precision).unwrap_or(expr) {
         Expr::Reg { index, width } => {
-            *width >= precision.bits() && ctx.floats.get(index) == Some(&precision)
+            *width >= precision.bits()
+                && ctx.floats.get(index) == Some(&precision)
+                && !ctx.singles.contains_key(index)
         }
         Expr::Load { width, .. } => u32::from(*width) * 8 == u32::from(precision.bits()),
         Expr::Apply { op, .. } => op.result_precision() == Some(precision),
@@ -353,27 +398,16 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         | Operation::FloatToHalf(_)
         | Operation::ReciprocalEstimate { .. } => helper(None),
         Operation::Results => Printed::opaque(call(&vlk_ir::ir::operation_name(op), None), 13),
-        Operation::LongDouble(words) => {
-            let pair = extended_words(args);
-            if let Some(value) = pair
-                .as_ref()
-                .filter(|_| !vlk_arch::arch::x87_registers(ctx.isa).is_empty())
-                .and_then(|[significand, top]| super::extended::known(significand, top, ctx))
+        Operation::LongDouble => {
+            if !vlk_arch::arch::x87_registers(ctx.isa).is_empty()
+                && let Some(value) = super::extended::known(&args[0], &args[1], ctx)
             {
                 return value;
             }
-            if let Some(name) = extended_parameter(args, ctx) {
-                return Printed::opaque(name, 13);
-            }
-            let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
-            let parts: Vec<String> = args
-                .iter()
-                .map(|arg| integral(arg, ctx, bits).text)
-                .collect();
+            let [first, second] = [0, 1].map(|half| integral(&args[half], ctx, 64).text);
             Printed::opaque(
                 format!(
-                    "(union {{ uint{bits}_t words[{words}]; long double value; }}){{ {{ {} }} }}.value",
-                    parts.join(", ")
+                    "(union {{ uint64_t words[2]; long double value; }}){{ {{ {first}, {second} }} }}.value"
                 ),
                 13,
             )
@@ -530,56 +564,6 @@ pub(super) fn widened(args: &[Expr]) -> Option<(Precision, &Expr)> {
     (from == other && value == same).then(|| (*from, &value[0]))
 }
 
-/// The significand and top of the extended value whose words in memory `args`
-/// are.
-pub(in crate::render) fn extended_words(args: &[Expr]) -> Option<[Expr; 2]> {
-    match args {
-        [significand, top] => Some([significand.clone(), top.clone()]),
-        [
-            low,
-            Expr::Bin {
-                op: BinOp::Shr,
-                lhs: significand,
-                rhs,
-            },
-            top,
-        ] if **rhs == Expr::Const(32) => {
-            let low = match low {
-                Expr::Bin {
-                    op: BinOp::And,
-                    lhs,
-                    rhs,
-                } if **rhs == Expr::Const(0xffff_ffff) => lhs,
-                low => low,
-            };
-            (low == significand.as_ref()).then(|| [low.clone(), top.clone()])
-        }
-        _ => None,
-    }
-}
-
-/// The `long double` parameter whose ten bytes `args` load, in order.
-pub(super) fn extended_parameter(args: &[Expr], ctx: &Ctx<'_>) -> Option<String> {
-    let mut start = None;
-    let mut loaded = 0;
-    for arg in args {
-        let (addr, width) = whole_load(arg)?;
-        let (base, offset) = vlk_ir::ir::memory::split_offset(addr);
-        let (_, first, from, _) = *start.get_or_insert((addr, base, offset, width));
-        if (base, offset) != (first, from + loaded) {
-            return None;
-        }
-        loaded += i64::from(width);
-    }
-    let (addr, _, _, width) = start.filter(|_| loaded == 10)?;
-    let read = ctx.named_at(addr)?;
-    ctx.ir
-        .stack_params
-        .iter()
-        .find(|param| param.ty.is_long_double() && *read == part_of(&param.name, width, 0))
-        .map(|param| param.name.clone())
-}
-
 /// The address and width of an unsigned load, under a mask that keeps all of it.
 pub(super) fn whole_load(expr: &Expr) -> Option<(&Expr, u8)> {
     match expr {
@@ -625,6 +609,9 @@ fn converted_integer(value: &Expr, bits: u8, signed: bool, ctx: &Ctx<'_>) -> Pri
 
 /// What the conversion `expr` makes to a float of `precision` converts.
 fn implicit_conversion(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Option<Printed> {
+    if let Some(name) = declared_single(expr, precision, ctx) {
+        return Some(Printed::float(name, Precision::Single, 13));
+    }
     let Expr::Apply { op, args } = expr else {
         return None;
     };
@@ -634,7 +621,9 @@ fn implicit_conversion(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Opti
         }
         Operation::RoundExtended(to) if *to == precision => match widened(args) {
             Some((from, value)) => Some(float(value, from, ctx)),
-            None => extended_parameter(args, ctx).map(|name| Printed::opaque(name, 13)),
+            None => {
+                extended_parameter(&args[0], &args[1], ctx).map(|name| Printed::opaque(name, 13))
+            }
         },
         Operation::FloatQuiet(of) if *of == precision => {
             implicit_conversion(&args[0], precision, ctx)

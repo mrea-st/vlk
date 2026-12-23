@@ -183,11 +183,12 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
         .enumerate()
         .map(|(index, block)| (block.start, index as u64))
         .collect();
-    let mut positions: rustc_hash::FxHashMap<String, Vec<u64>> = rustc_hash::FxHashMap::default();
+    let mut positions: rustc_hash::FxHashMap<(Option<u64>, String), Vec<u64>> =
+        rustc_hash::FxHashMap::default();
     for (position, block) in lowered.blocks.iter().enumerate() {
         for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
             positions
-                .entry(format!("{:?}", stmt.kind))
+                .entry((stmt.at, format!("{:?}", stmt.kind)))
                 .or_default()
                 .push(position as u64);
         }
@@ -199,14 +200,18 @@ pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
             let protecting = original.landing_pads.iter().filter(|(_, sites)| {
                 cfg::unwinds_into(&original.blocks, index, stmt.origin(), sites)
             });
+            let shown = [stmt.at, None].map(|at| (at, format!("{:?}", stmt.kind)));
             for (pad, _) in protecting {
-                if let Some(pad) = addresses.get(pad)
-                    && let Some(positions) = positions.get(&format!("{:?}", stmt.kind))
+                let Some(pad) = addresses.get(pad) else {
+                    continue;
+                };
+                for position in shown
+                    .iter()
+                    .filter_map(|call| positions.get(call))
+                    .flatten()
                 {
-                    sites
-                        .entry(*pad)
-                        .or_default()
-                        .extend(positions.iter().map(|position| (*position, position + 1)));
+                    let ends = (*position, position + 1);
+                    sites.entry(*pad).or_default().insert(ends);
                 }
             }
         }

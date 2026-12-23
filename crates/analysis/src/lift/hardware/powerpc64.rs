@@ -262,8 +262,20 @@ fn float_cases(case: &mut impl FnMut(&str)) {
         float(&format!("{loads}xssqrt{precision} 4, 1\n{RESULT}"));
     }
     for name in [
-        "xsabsdp", "xsnabsdp", "xsnegdp", "xsrsp", "xsrdpi", "xsrdpiz", "xsrdpip", "xsrdpim",
-        "frin", "friz", "frip", "frim",
+        "xsabsdp",
+        "xsnabsdp",
+        "xsnegdp",
+        "xsrsp",
+        "xsrdpi",
+        "xsrdpiz",
+        "xsrdpip",
+        "xsrdpim",
+        "frin",
+        "friz",
+        "frip",
+        "frim",
+        "xscvdpspn",
+        "xscvspdpn",
     ] {
         float(&format!("{DOUBLES}{name} 4, 1\n{RESULT}"));
     }

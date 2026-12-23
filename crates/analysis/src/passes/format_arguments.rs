@@ -233,14 +233,14 @@ mod tests {
     }
 
     #[test]
-    fn a_long_double_on_the_stack_takes_three_words() {
+    fn a_long_double_on_the_stack_is_one_argument() {
         // The format, then the twelve bytes of the x87 value: the two words
         // pushed and the one above them.
         let analysis = format_call("%Lf");
         assert_eq!(call_arguments(&analysis), Some(2));
         let text = vlk_render::render::render(&analysis.ir, &[], &Default::default(), &[]);
         assert!(
-            text.contains("(union { uint32_t words[3]; long double value; }){ { 0, 0, "),
+            text.contains("(union { uint64_t words[2]; long double value; }){ { 0, "),
             "{text}"
         );
     }

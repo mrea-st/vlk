@@ -300,6 +300,29 @@ fn a_loop_that_continues_on_a_last_test_is_a_do_while() {
 }
 
 #[test]
+fn nothing_after_a_switch_whose_cases_all_leave_is_printed() {
+    let after = |arm: Vec<Node>, default| {
+        let mut nodes = vec![
+            Node::Switch {
+                index: Expr::reg(1, 64),
+                arms: vec![(vec![0], vec![return_node()]), (vec![1], arm)],
+                default,
+                at: None,
+            },
+            return_node(),
+        ];
+        super::prune_unreachable(&mut nodes);
+        nodes.len() - 1
+    };
+    let leave = || vec![return_node()];
+    let stay = || vec![Node::Break { at: None }];
+    assert_eq!(after(leave(), None), 0);
+    assert_eq!(after(leave(), Some(leave())), 0);
+    assert_eq!(after(stay(), None), 1);
+    assert_eq!(after(leave(), Some(stay())), 1);
+}
+
+#[test]
 fn a_loop_left_by_a_break_keeps_its_shape_and_what_follows() {
     let mut nodes = vec![
         Node::Forever {

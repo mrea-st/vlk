@@ -5,10 +5,11 @@
 use rustc_hash::FxHashSet;
 
 use super::{
-    List, Variadic, add, address, below_frame, drop_unused_addresses, fresh_register, passed,
-    read_registers_from_saves, references_ranges, save_areas, slot, start,
+    List, Variadic, add, address, below_frame, drop_unused_addresses, fresh_register,
+    leaves_frame_open, observed, passed, read_registers_from_saves, references_ranges,
+    registers_of, save_areas, saved_places, slot, start,
 };
-use vlk_ir::ir::{Call, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{Expr, FunctionIr, Operation, RegRef, Stmt};
 
 /// Counts every address from `first` past the entry stack pointer on from
 /// `list`, and gives how many there were. None where an address in the frame
@@ -44,19 +45,10 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic) -> Option<FunctionIr> {
         return None;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut used = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if matches!(
-            &stmt.kind,
-            StmtKind::Unsupported { .. } | StmtKind::Call(Call { args: None, .. })
-        ) || vlk_ir::ir::visit::statement_writes_register(stmt, sp)
-        {
-            return None;
-        }
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        used.extend(writes);
-        used.extend(reads);
+    if leaves_frame_open(ir, sp) {
+        return None;
     }
+    let mut used = registers_of(ir);
     let mut found = passed::with_frame_addresses(ir, sp);
     found.variadic = true;
     if let Some(saved) = read_registers_from_saves(&found, layout, sp, &mut used) {
@@ -76,12 +68,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic) -> Option<FunctionIr> {
     };
     let areas = save_areas(&found, saves.as_ref(), &list)?;
     let setup = start(&found, &list, saves.as_ref(), areas)?;
-    let mut own = Vec::new();
-    for (block, position) in saves.iter().flat_map(|saves| &saves.stores) {
-        if let StmtKind::Store { addr, width, .. } = &found.blocks[*block].stmts[*position].kind {
-            own.push((slot(addr, sp)?, *width));
-        }
-    }
+    let own = saved_places(&found, saves.as_ref(), sp)?;
     passed::place(&mut found, saves.as_ref(), setup.clone())?;
     let pointer = fresh_register(&mut used)?;
     let incoming = layout.incoming(list.named);
@@ -129,7 +116,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic) -> Option<FunctionIr> {
             Expr::apply(Operation::VaList, vec![taken]),
         ),
     );
-    crate::passes::dce::dce_flow(&mut found);
+    crate::passes::dce::dce(&mut found);
     drop_unused_addresses(&mut found, sp, &own);
     // Every register `va_start` saves is an argument with no name.
     let unnamed: FxHashSet<u16> = setup
@@ -145,12 +132,7 @@ pub(super) fn recover(ir: &FunctionIr, layout: Variadic) -> Option<FunctionIr> {
         .stmts
         .retain(|stmt| !vlk_ir::ir::va_list::is_list_access(stmt));
     let live = vlk_ir::ir::cfg::live_in(&rest);
-    let seen = rest
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .flat_map(Stmt::operands)
-        .any(|expr| references_ranges(expr, sp, &own));
+    let seen = observed(&rest, |expr| references_ranges(expr, sp, &own));
     (!seen && live[0].iter().all(|register| !unnamed.contains(register))).then_some(found)
 }
 

@@ -1,0 +1,321 @@
+//! The saves and restores of the registers a function keeps for its caller.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use vlk_arch::arch::{link_register, stack_pointer};
+use vlk_ir::ir::cfg::{Liveness, Place};
+use vlk_ir::ir::frame::{Address, Base, Frame, State, Value};
+use vlk_ir::ir::visit::{
+    children, faults, reads_memory, statement_loads, statement_reads_register,
+    statement_writes_register,
+};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_types::types::CallKind;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// The register's value on entry is stored.
+    Save(u16),
+    /// The register is loaded whole.
+    Restore(u16),
+    Other,
+}
+
+struct Touch {
+    address: Address,
+    bytes: u8,
+    place: Place,
+    used: Use,
+}
+
+/// Removes the stores of a register's value on entry to a slot that nothing but loads
+/// back into that register reads, and those loads: where one is the register's last use on
+/// the way out, the caller finds in it what it left there.
+///
+/// A slot is taken to be reached by the addresses that name it. A pointer to another
+/// object of the frame stays in that object.
+pub fn elide_callee_saves(ir: &mut FunctionIr) {
+    crate::passes::checked("passes::frame::elide_callee_saves", ir, elide)
+}
+
+fn elide(ir: &mut FunctionIr) {
+    let unread = unread_assignments(ir);
+    let touches = touches(ir, &unread);
+    let mut slots: FxHashMap<Address, (u16, u8)> = FxHashMap::default();
+    for touch in &touches {
+        if let Use::Save(register) = touch.used {
+            slots.insert(touch.address, (register, touch.bytes));
+        }
+    }
+    // A call whose arguments are not known may read what was pushed for it.
+    let passed = ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
+        !matches!(
+            &stmt.kind,
+            StmtKind::Call(Call { args: None, .. }) | StmtKind::Unsupported { .. }
+        )
+    });
+    let mut dropped: FxHashSet<Place> = FxHashSet::default();
+    let mut saved = Vec::new();
+    for (address, (register, bytes)) in slots {
+        let round_trip: Vec<&Touch> = touches
+            .iter()
+            .filter(|touch| {
+                touch.address.base == address.base
+                    && !touch.address.apart(touch.bytes, address, bytes)
+            })
+            .collect();
+        let whole = |touch: &&Touch| {
+            touch.address == address
+                && touch.bytes == bytes
+                && matches!(touch.used, Use::Save(other) | Use::Restore(other) if other == register)
+        };
+        if !round_trip.iter().all(whole) {
+            continue;
+        }
+        let restores: Vec<Place> = round_trip
+            .iter()
+            .filter(|touch| touch.used == Use::Restore(register))
+            .map(|touch| touch.place)
+            .collect();
+        // A register that holds no parameter on entry is stored for nothing where nothing
+        // loads it, as a push that only aligns the stack does. What one that a call may
+        // change holds on entry is nothing a callee could be passed.
+        let idle = restores.is_empty()
+            && (passed || ir.convention.clobbers_register(None, register))
+            && !ir.convention.arguments().contains(&register)
+            && !ir.params.iter().any(|param| param.index == register);
+        let last = |place: &Place| unread.contains(place) || returns_through(ir, *place, register);
+        if !idle && !(!restores.is_empty() && restores.iter().all(last)) {
+            let Some(overwritten) = kept_but_for_restores(ir, register, bytes, &restores, &unread)
+            else {
+                continue;
+            };
+            dropped.extend(overwritten);
+        }
+        dropped.extend(round_trip.iter().map(|touch| touch.place));
+        if address.base == Base::Stack {
+            saved.push(address.offset);
+        }
+    }
+    saved.sort_unstable();
+    for slot in saved {
+        if !ir.saved_slots.contains(&slot) {
+            ir.saved_slots.push(slot);
+        }
+    }
+    if dropped.is_empty() {
+        return;
+    }
+    for (block, body) in ir.blocks.iter_mut().enumerate() {
+        let mut position = 0;
+        body.stmts.retain(|_| {
+            let place = Place { block, position };
+            position += 1;
+            !dropped.contains(&place)
+        });
+    }
+}
+
+/// The assignments to registers that nothing reads before they are set again.
+fn unread_assignments(ir: &FunctionIr) -> FxHashSet<Place> {
+    let liveness = Liveness::of(ir);
+    let mut unread = FxHashSet::default();
+    for (block, body) in ir.blocks.iter().enumerate() {
+        let mut live = liveness.at_end(block);
+        for (position, stmt) in body.stmts.iter().enumerate().rev() {
+            if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if !live.contains(dest.index)) {
+                unread.insert(Place { block, position });
+            }
+            live.before(position, stmt);
+        }
+    }
+    unread
+}
+
+/// The places in the frame the function reads, writes or names.
+fn touches(ir: &FunctionIr, unread: &FxHashSet<Place>) -> Vec<Touch> {
+    let sp = stack_pointer(ir.isa);
+    let mut touches = Vec::new();
+    Frame::of(ir).visit(&ir.blocks, |state, place, stmt| {
+        let mut reach = |address: Address, bytes: u8, used: Use| {
+            touches.push(Touch {
+                address,
+                bytes,
+                place,
+                used,
+            });
+        };
+        let mut touch = |address: &Expr, bytes: u8, used: Use| {
+            if let Some(address) = state.value(address).in_frame() {
+                reach(address, bytes, used);
+            }
+        };
+        match &stmt.kind {
+            StmtKind::Store {
+                addr, value, width, ..
+            } => touch(
+                addr,
+                *width,
+                saved(value, sp, state).map_or(Use::Other, Use::Save),
+            ),
+            StmtKind::Assign {
+                dest,
+                value: Expr::Load { addr, width, .. },
+                ..
+            } if dest.index != sp => {
+                touch(addr, *width, Use::Restore(dest.index));
+                for (addr, width) in vlk_ir::ir::visit::loads(addr) {
+                    touch(addr, width, Use::Other);
+                }
+                return;
+            }
+            _ => {}
+        }
+        for (addr, width) in statement_loads(stmt) {
+            touch(addr, width, Use::Other);
+        }
+        // An address that is a value, not one that is loaded or stored through.
+        let named = |expr: &Expr| named(expr, state, &mut |address| reach(address, 1, Use::Other));
+        match &stmt.kind {
+            StmtKind::Assign { dest, .. } if dest.index == sp || unread.contains(&place) => {}
+            StmtKind::Store { addr, value, .. } if state.value(addr).in_frame().is_some() => {
+                [value].into_iter().for_each(named);
+            }
+            _ => stmt.operands().into_iter().for_each(named),
+        }
+    });
+    touches
+}
+
+fn saved(value: &Expr, sp: u16, state: &State) -> Option<u16> {
+    let Expr::Reg { index, .. } = value else {
+        return None;
+    };
+    let entry = Value::At(Address {
+        base: Base::Entry(*index),
+        offset: 0,
+    });
+    (*index != sp && state.value(value) == entry).then_some(*index)
+}
+
+/// Gives `see` the addresses in the frame that `expr` computes with. A sum names the place
+/// its numbers lead to, wherever they stand in it, and its other terms count from there.
+fn named(expr: &Expr, state: &State, see: &mut impl FnMut(Address)) {
+    if let Some(address) = state.value(expr).in_frame() {
+        see(address);
+        return;
+    }
+    match expr {
+        Expr::Load { addr, .. } if state.value(addr).in_frame().is_some() => {}
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub,
+            ..
+        } => {
+            let mut sum = Sum::default();
+            sum.add(expr, state, /* subtracted */ false);
+            if let Some(place) = sum.place {
+                see(state.moved(place, sum.number).unwrap_or(place));
+            }
+            sum.rest
+                .into_iter()
+                .for_each(|term| named(term, state, see));
+        }
+        _ => children(expr)
+            .into_iter()
+            .for_each(|child| named(child, state, see)),
+    }
+}
+
+/// A place in the frame, a number and other terms that are added up.
+#[derive(Default)]
+struct Sum<'a> {
+    place: Option<Address>,
+    number: i64,
+    rest: Vec<&'a Expr>,
+}
+
+impl<'a> Sum<'a> {
+    fn add(&mut self, expr: &'a Expr, state: &State, subtracted: bool) {
+        let value = state.value(expr);
+        if let Some(number) = value.number() {
+            let number = number as i64;
+            self.number = if subtracted {
+                self.number.wrapping_sub(number)
+            } else {
+                self.number.wrapping_add(number)
+            };
+        } else if let Some(place) = value.in_frame().filter(|_| !subtracted)
+            && self.place.is_none()
+        {
+            self.place = Some(place);
+        } else if let Expr::Bin {
+            op: op @ (BinOp::Add | BinOp::Sub),
+            lhs,
+            rhs,
+        } = expr
+            && value.in_frame().is_none()
+        {
+            self.add(lhs, state, subtracted);
+            self.add(rhs, state, subtracted != (*op == BinOp::Sub));
+        } else {
+            self.rest.push(expr);
+        }
+    }
+}
+
+/// Whether after `restore` only tail calls read `register`, the link register, as the
+/// function's own return would.
+fn returns_through(ir: &FunctionIr, restore: Place, register: u16) -> bool {
+    let rest = &ir.blocks[restore.block].stmts[restore.position + 1..];
+    link_register(ir.isa) == Some(register)
+        && matches!(
+            rest.last(),
+            Some(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        )
+        && rest.iter().all(|stmt| {
+            matches!(
+                &stmt.kind,
+                StmtKind::Call(Call {
+                    kind: CallKind::Tail,
+                    ..
+                })
+            ) || !statement_reads_register(stmt, register)
+                && !statement_writes_register(stmt, register)
+        })
+}
+
+/// The assignments that have to go for `register` to hold its value on entry throughout once
+/// `restores`, each of the whole register, are gone: nothing reads what they set, but the
+/// reads after a restore would find it. `None` where another statement sets the register.
+fn kept_but_for_restores(
+    ir: &FunctionIr,
+    register: u16,
+    bytes: u8,
+    restores: &[Place],
+    unread: &FxHashSet<Place>,
+) -> Option<Vec<Place>> {
+    if restores.is_empty() || bytes < vlk_arch::arch::pointer_bytes(ir.isa) {
+        return None;
+    }
+    let mut overwritten = Vec::new();
+    for (block, body) in ir.blocks.iter().enumerate() {
+        for (position, stmt) in body.stmts.iter().enumerate() {
+            let place = Place { block, position };
+            if !statement_writes_register(stmt, register) || restores.contains(&place) {
+                continue;
+            }
+            match &stmt.kind {
+                StmtKind::Assign { value, .. }
+                    if unread.contains(&place) && !reads_memory(value) && !faults(value) =>
+                {
+                    overwritten.push(place);
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(overwritten)
+}

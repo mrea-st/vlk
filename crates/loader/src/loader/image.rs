@@ -914,6 +914,21 @@ impl Image {
             .map_or(0, |row| row.args_size)
     }
 
+    /// The function whose code holds `address`. One without a known size reaches to the
+    /// next function or the end of its section.
+    pub fn function_containing(&self, address: u64) -> Option<&Function> {
+        let (start, function) = self.functions.range(..=address).next_back()?;
+        let end = match function.size {
+            Some(size) if size != 0 => start.saturating_add(size),
+            _ => self
+                .section_at(*start)
+                .map_or(start.saturating_add(1), |section| {
+                    section.vaddr.saturating_add(section.size)
+                }),
+        };
+        (address < end).then_some(function)
+    }
+
     pub fn fragment_at(&self, address: u64) -> Option<(u64, u64)> {
         self.fragments
             .range(..=address)

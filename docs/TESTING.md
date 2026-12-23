@@ -108,8 +108,7 @@ cargo clippy --workspace --all-targets --features validate -- -D warnings
 `VLK_TEST_CC` chooses the compiler for the C checks (default `clang`). Newer compilers reject
 some conversions older ones accept, so the
 [Newer compiler workflow](../.github/workflows/compilers.yml) compiles every function with the next
-clang once a week. Compilation results are cached in `target/recompile-cache/` and
-reused when their inputs are unchanged.
+clang once a week.
 
 Checks that need a tool that is not installed (an SMT solver, a cross compiler, Docker, Wine)
 print a skip line and pass. Set `VLK_REQUIRE_TOOLS=1` to make them fail instead, as CI does. The
@@ -340,21 +339,21 @@ checks them on sampled facts instead.
 
 ### Fuzz targets
 
-[fuzz/](../fuzz/) has the `elf`, `pe` and `macho` opening targets, plus `functions`, `decompile`,
-`script_request` and `mcp_request`. Opening targets use the real loader, and the listing and
-decompilation targets use `service::Binary`; decompilation selects one function with a 100 ms
-deadline. The request targets exercise the real script-request type and MCP dispatch, with
+[fuzz/](../fuzz/) has the targets `open`, `functions`, `decompile`, `script_request` and
+`mcp_request`. `open` uses the real loader for every format, and the listing and decompilation
+targets use `service::Binary`; decompilation prints the first four functions, without a clock, so
+that an input gives the same run every time. The request targets exercise the real script-request type and MCP dispatch, with
 supplied JavaScript replaced by an empty script and paths removed.
 
 ```sh
 UV_CACHE_DIR=target/uv-cache uv run --no-project tests/scripts/fuzz.py --seed-only
 UV_CACHE_DIR=target/uv-cache uv run --no-project tests/scripts/fuzz_runner_test.py
-# Select one target, or omit its name for all seven:
-sh tests/scripts/verify.sh fuzz elf --seconds 60 --quiet 120 --rounds 20
+# Select one target, or omit its name for all five:
+sh tests/scripts/verify.sh fuzz open --seconds 60 --quiet 120 --rounds 20
 cargo +nightly fuzz build --target-dir target/fuzz
 ```
 
-Seeds come from ELF, PE and Mach-O fixtures of at most 65536 bytes, plus JSON request examples. Each
+Seeds come from the binary fixtures of at most 65536 bytes, plus JSON request examples. Each
 target runs in 60-second rounds with a 10-second input timeout, a 2048 MiB memory limit,
 AddressSanitizer, debug assertions and overflow checks. The leak check skips the one-time
 allocations named in [fuzz/lsan.supp](../fuzz/lsan.supp), which needs `llvm-symbolizer` on `PATH`.

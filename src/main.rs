@@ -14,7 +14,7 @@ use terminal::{Language, Terminal};
 #[cfg(test)]
 use cli::{Cli, Command};
 use vlk::error::{Error, Result};
-use vlk::service::Binary;
+use vlk::service::{Binary, CacheLocation};
 
 /// Lets a closed pipe end the process quietly, as for other command-line
 /// tools, instead of failing the next write.
@@ -96,12 +96,10 @@ fn open_binary(path: &Path, options: &vlk::service::OpenOptions) -> Result<Opene
 /// The options the command line gives for opening the input.
 fn open_options(cli: &cli::Cli) -> vlk::service::OpenOptions {
     vlk::service::OpenOptions {
-        cache: cli.cache.clone().map(|value| {
-            if value == "off" {
-                vlk::service::CacheLocation::Enabled(false)
-            } else {
-                vlk::service::CacheLocation::Path(value.into())
-            }
+        cache: Some(match &cli.cache {
+            None => CacheLocation::of_tools(),
+            Some(value) if value == "off" => CacheLocation::Enabled(false),
+            Some(path) => CacheLocation::Path(path.into()),
         }),
         arch: cli.arch,
         member: cli.member.clone(),

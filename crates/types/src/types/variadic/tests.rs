@@ -35,7 +35,7 @@ fn further(convention: Convention, layout: TypeLayout) -> (AbiLocation, Option<A
         .place(&[word, layout], Some(1), None)
         .expect("places");
     match &placed.arguments[1].passing {
-        Passing::Direct(pieces) => (pieces[0].location, pieces[0].copy),
+        Passing::Direct(pieces) => (pieces[0].location, pieces[0].copy.map(|(place, _)| place)),
         Passing::Indirect { .. } => panic!("{convention:?} passes a scalar by reference"),
     }
 }

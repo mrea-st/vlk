@@ -13,8 +13,8 @@ use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, MachineInstruction, RegRef, Stm
 
 use super::{
     ARGUMENT, FLOAT_TOP, Known, List, STACK, State, TOP, UNKNOWN, address, fresh_register,
-    list_reached, loop_seed, only_low_bits, reads_double, reads_slots, references_ranges, slot,
-    step_held, take_argument,
+    list_reached, loop_seed, reads_double, reads_slots, references_ranges, slot, step_held,
+    take_argument,
 };
 
 /// The arguments of a region, from here down.
@@ -972,14 +972,11 @@ fn replace(
             for operand in stmt.operands_mut() {
                 super::replace_expr(operand, &argument(number), &Expr::reg(ARGUMENT, 64));
             }
-            let reads = stmt
-                .operands()
-                .into_iter()
-                .any(|expr| vlk_ir::ir::visit::reads_register(expr, ARGUMENT));
-            low &= !reads || only_low_bits(stmt, read.width);
             for operand in stmt.operands_mut() {
                 take_argument(operand, dest);
             }
+            let bits = 8 * u32::from(read.width);
+            low &= crate::ssa::needed_by(stmt, dest) & !vlk_ir::ir::semantics::mask(bits) == 0;
         }
         stmts.push(Stmt::machine(
             MachineInstruction::VaArg(Arg {

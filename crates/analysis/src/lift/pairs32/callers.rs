@@ -233,7 +233,6 @@ fn pair(low: Value, high: Value) -> Option<Object> {
 }
 
 pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
-    let image = program.image();
     let Some(observed) = collect(program, target) else {
         return Evidence::default();
     };
@@ -244,7 +243,7 @@ pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
             continue;
         }
         for source in sources {
-            let ret = match super::declared_types(image, *source) {
+            let ret = match super::declared_types(program, *source) {
                 Some((_, ret)) => Some(ret),
                 None if depth > 0 && *source != target => {
                     super::inference::declaration(program, *source, depth - 1)
@@ -300,7 +299,7 @@ pub(super) fn reads_high_result(program: &Program, target: u64) -> bool {
 /// halves of double registers.
 fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> (u8, u8) {
     let image = program.image();
-    let declaration = match super::declared_types(image, address) {
+    let declaration = match super::declared_types(program, address) {
         Some((params, ret)) => Some(vlk_program::program::pairs32::Declaration {
             params,
             ret: Some(ret),
@@ -376,7 +375,7 @@ fn entry_state(program: &Program, function: &vlk_loader::loader::Function) -> St
             }
         }
     }
-    if let Some((params, _)) = super::declared_types(image, function.addr)
+    if let Some((params, _)) = super::declared_types(program, function.addr)
         && let convention = crate::lift::convention_of(program, function.addr)
         && convention.splits_wide_arguments()
         && let Some(locations) = super::call_locations(
@@ -544,7 +543,7 @@ fn declared_argument_words(
     convention: Convention,
 ) -> Vec<Word> {
     let image = program.image();
-    let Some((params, _)) = super::declared_types(image, target) else {
+    let Some((params, _)) = super::declared_types(program, target) else {
         return Vec::new();
     };
     let abi = crate::lift::soft_float::float_abi_at(image, target);
@@ -624,15 +623,9 @@ fn merged_calls(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
             .get()
             .and_then(|index| index.get(&target))
             .is_some_and(|sites| {
-                sites.iter().any(|site| {
-                    let Some((start, function)) = image.functions.range(..=*site).next_back()
-                    else {
-                        return true;
-                    };
-                    function
-                        .size
-                        .is_none_or(|size| size == 0 || *site >= start.saturating_add(size))
-                })
+                sites
+                    .iter()
+                    .any(|site| image.function_containing(*site).is_none())
             });
         if (super::register_words(crate::lift::convention_of(program, target)) > 0 && !complete)
             || unowned
@@ -816,7 +809,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     state.clobber(*convention);
                     let object = Object::Result(*target, state.serial);
                     state.registers.insert(0, Value::Word(object, high_first));
-                    if super::declared_types(image, *target).is_none_or(|(_, ret)| {
+                    if super::declared_types(program, *target).is_none_or(|(_, ret)| {
                         super::wide(&super::passed_as(
                             &ret,
                             crate::lift::soft_float::float_abi_at(image, *target),
@@ -838,7 +831,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                         && high != high_first
                     {
                         out.returned.insert(target);
-                        if super::declared_types(image, function.addr).is_some_and(|(_, ret)| {
+                        if super::declared_types(program, function.addr).is_some_and(|(_, ret)| {
                             super::wide(&super::passed_as(
                                 &ret,
                                 crate::lift::soft_float::float_abi_at(image, function.addr),

@@ -196,9 +196,6 @@ pub(super) fn place(
             let signed = fields[&(*offset, *width)];
             *element.entry((offset - start, *width)).or_default() |= signed;
         }
-        let fits = element
-            .keys()
-            .all(|(phase, width)| phase + u64::from(*width) <= stride);
         let reach = accesses
             .iter()
             .map(|access| (access.constant - start) / stride + 1)
@@ -210,17 +207,13 @@ pub(super) fn place(
             .next()
             .is_some();
         let previous_end = arrays.last().map_or(0, ArrayMember::end);
-        let settled = super::settle(&element).filter(|_| fits && !crossed && start >= previous_end);
-        let Some(settled) = settled.filter(|settled| {
+        let Some(settled) = super::settle(&element).filter(|settled| {
             // The fields of an element sit where C would place them.
-            settled.iter().all(|(offset, ty)| {
-                ty.integer().is_some_and(|(bits, _)| {
-                    let width = u64::from(bits / 8);
-                    stride.is_multiple_of(width)
-                        && offset.is_multiple_of(width)
-                        && start.is_multiple_of(width)
-                })
-            })
+            !crossed
+                && start >= previous_end
+                && Layout::scalars(settled.clone())
+                    .alignment(Some(stride), 0)
+                    .is_some_and(|alignment| start.is_multiple_of(alignment))
         }) else {
             continue;
         };
@@ -378,60 +371,48 @@ impl Layout {
     /// Whether every member sits where C would place it, none overlapping another but
     /// in a union cell, all within `size` when it is known.
     pub(crate) fn placed(&self, size: Option<u64>, pointer: u8) -> bool {
+        self.alignment(size, pointer).is_some()
+    }
+
+    /// The alignment of a structure whose members are [`Layout::placed`].
+    fn alignment(&self, size: Option<u64>, pointer: u8) -> Option<u64> {
         let mut spans: Vec<(u64, u64, u64)> = Vec::new();
         for (start, span, fields) in vlk_types::types::unions::cells(&self.fields, pointer) {
-            let Some(views) = fields
+            let views = fields
                 .iter()
                 .map(|(offset, ty)| {
                     let width = u8::try_from(width(ty, pointer)?).ok()?;
                     Some((i64::try_from(offset.checked_sub(start)?).ok()?, width))
                 })
-                .collect::<Option<Vec<(i64, u8)>>>()
-            else {
-                return false;
-            };
+                .collect::<Option<Vec<(i64, u8)>>>()?;
             let alignment = match views.as_slice() {
                 [(_, width)] => u64::from(*width),
-                _ => match vlk_types::types::unions::cell(&views) {
-                    Some(cell) => u64::from(cell),
-                    None => return false,
-                },
+                _ => u64::from(vlk_types::types::unions::cell(&views)?),
             };
             spans.push((start, span, alignment));
         }
         for array in &self.arrays {
-            let mut end = 0;
-            let mut alignment = 1;
-            for (offset, ty) in &array.fields {
-                let Some(width) = width(ty, pointer) else {
-                    return false;
-                };
-                if *offset < end
-                    || !offset.is_multiple_of(width)
-                    || !array.stride.is_multiple_of(width)
-                {
-                    return false;
-                }
-                end = offset + width;
-                alignment = alignment.max(width);
-            }
-            if end > array.stride {
-                return false;
-            }
+            let element = Layout::scalars(array.fields.clone());
+            let alignment = element.alignment(Some(array.stride), pointer)?;
             spans.push((array.offset, array.end() - array.offset, alignment));
         }
         spans.sort_unstable();
         let mut end = 0;
-        for (offset, span, alignment) in spans {
-            if offset < end
-                || !offset.is_multiple_of(alignment)
-                || size.is_some_and(|size| !size.is_multiple_of(alignment) || offset + span > size)
-            {
-                return false;
+        for (offset, span, alignment) in &spans {
+            if *offset < end || !offset.is_multiple_of(*alignment) {
+                return None;
             }
-            end = offset + span;
+            end = offset.checked_add(*span)?;
         }
-        true
+        let alignment = spans.iter().map(|(_, _, alignment)| *alignment).max();
+        let alignment = alignment.unwrap_or(1);
+        size.is_none_or(|size| end <= size && size.is_multiple_of(alignment))
+            .then_some(alignment)
+    }
+
+    /// Whether some of its fields overlap.
+    pub(super) fn has_union(&self, pointer: u8) -> bool {
+        vlk_types::types::unions::cells(&self.fields, pointer).len() < self.fields.len()
     }
 }
 

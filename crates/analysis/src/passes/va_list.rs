@@ -502,7 +502,7 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
             facts.format,
             Some(Format::Elf | Format::MachO | Format::Raw)
         ),
-        Convention::Win64 => false,
+        Convention::Win64 => matches!(facts.format, Some(Format::Pe | Format::Coff | Format::Raw)),
         _ => matches!(facts.format, Some(Format::Elf | Format::Raw)),
     };
     let ordered = match ir.isa {
@@ -534,18 +534,13 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts<'_>) -> Option<()> {
 
 /// Turns each read of an argument into `va_arg`, when all can be told apart.
 fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Option<()> {
-    if !recoverable_shape(ir) {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    if !recoverable(ir, sp) {
         return None;
     }
     let mut candidate = ir.clone();
     candidate.variadic = true;
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut used = FxHashSet::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        used.extend(writes);
-        used.extend(reads);
-    }
+    let mut used = registers_of(ir);
     if [TOP, STACK, UNKNOWN, ARGUMENT]
         .iter()
         .any(|placeholder| used.contains(placeholder))
@@ -633,7 +628,7 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
             };
             // What only served to read the list or to pass it on would stand
             // between the statements of an access.
-            super::dce::dce_flow(&mut rewritten);
+            super::dce::dce(&mut rewritten);
             let saves_now = crate::analysis::variadic::register_saves(&rewritten);
             if saves.is_some() != saves_now.is_some()
                 || !place_start(
@@ -654,20 +649,10 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
             if count == 0 {
                 continue;
             }
-            super::dce::dce_flow(&mut rewritten);
-            let saved_ranges: Vec<_> = saves
-                .as_ref()
-                .into_iter()
-                .flat_map(|saves| &saves.stores)
-                .filter_map(|(block, position)| {
-                    match &candidate.blocks[*block].stmts[*position].kind {
-                        StmtKind::Store { addr, width, .. } => {
-                            slot(addr, sp).map(|offset| (offset, *width))
-                        }
-                        _ => None,
-                    }
-                })
-                .collect();
+            super::dce::dce(&mut rewritten);
+            let Some(saved_ranges) = saved_places(candidate, saves.as_ref(), sp) else {
+                continue;
+            };
             // A slot that holds the address of the list or of the saves, as
             // unoptimized code keeps one, goes when nothing reads it.
             let mut addressed = saved_ranges.clone();
@@ -696,18 +681,9 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
             let own: Vec<_> = saved_ranges.iter().chain(&copies).copied().collect();
             // Nothing but the list's own statements may still observe the
             // saved registers, the list or its address.
-            if rewritten
-                .blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .filter(|stmt| !vlk_ir::ir::va_list::is_list_access(stmt))
-                .any(|stmt| {
-                    stmt.operands()
-                        .into_iter()
-                        .filter(|expr| !vlk_ir::ir::va_list::is_list(expr))
-                        .any(|expr| references_ranges(expr, sp, &own) || mentions_list(expr, &list))
-                })
-            {
+            if observed(&rewritten, |expr| {
+                references_ranges(expr, sp, &own) || mentions_list(expr, &list)
+            }) {
                 continue;
             }
             if way > 0 {
@@ -720,6 +696,54 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
         }
     }
     None
+}
+
+/// The registers `ir` reads or writes.
+fn registers_of(ir: &FunctionIr) -> FxHashSet<u16> {
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(|stmt| {
+            let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
+            writes.into_iter().chain(reads)
+        })
+        .collect()
+}
+
+/// Whether a call or statement of `ir` may read or write what it does not
+/// name, or moves the stack pointer.
+fn leaves_frame_open(ir: &FunctionIr, sp: u16) -> bool {
+    ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        matches!(
+            &stmt.kind,
+            StmtKind::Unsupported { .. } | StmtKind::Call(Call { args: None, .. })
+        ) || vlk_ir::ir::visit::statement_writes_register(stmt, sp)
+    })
+}
+
+/// The slots `saves` keep the argument registers in, each with its width.
+fn saved_places(ir: &FunctionIr, saves: Option<&RegisterSaves>, sp: u16) -> Option<Vec<(i64, u8)>> {
+    saves
+        .into_iter()
+        .flat_map(|saves| &saves.stores)
+        .map(
+            |(block, position)| match &ir.blocks[*block].stmts[*position].kind {
+                StmtKind::Store { addr, width, .. } => Some((slot(addr, sp)?, *width)),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// Whether an expression outside the statements and values of the list
+/// itself is one that `sees` it.
+fn observed(ir: &FunctionIr, sees: impl Fn(&Expr) -> bool) -> bool {
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter(|stmt| !vlk_ir::ir::va_list::is_list_access(stmt))
+        .flat_map(Stmt::operands)
+        .any(|expr| !vlk_ir::ir::va_list::is_list(expr) && sees(expr))
 }
 
 /// Where a value `width` bytes wide lies in a slot of `size` bytes.
@@ -802,22 +826,24 @@ fn read_registers_from_saves(
     if uses_area || read_after_write(&rest, registers) {
         return None;
     }
-    let bits = used_bits(&rest);
+    let ssa = crate::ssa::build(&rest)?;
+    let demand = crate::ssa::demanded_bits(&ssa, &[], &Default::default());
+    let bits = |register: &u16| demand.get(ssa.entry.get(register)?).copied();
     let read = registers
         .iter()
-        .take_while(|register| bits.contains_key(register))
+        .take_while(|register| bits(register).is_some())
         .count();
     if read == 0
         || registers[read..]
             .iter()
-            .any(|register| bits.contains_key(register))
+            .any(|register| bits(register).is_some())
     {
         return None;
     }
     let mut entry = saves;
     let mut values = Vec::new();
     for (register, (at, _)) in registers[..read].iter().zip(slots) {
-        let width = if bits[register] >> 32 == 0 { 4 } else { word };
+        let width = if bits(register)? >> 32 == 0 { 4 } else { word };
         let value = fresh_register(used)?;
         entry.push(Stmt::assign(
             RegRef {
@@ -837,7 +863,7 @@ fn read_registers_from_saves(
             rename_reads(expr, &values);
         }
     }
-    rest.blocks[0].stmts.splice(0..0, entry);
+    rest.entry_statements().splice(0..0, entry);
     Some(rest)
 }
 
@@ -1554,72 +1580,25 @@ fn plain_result(ty: &CType) -> bool {
     *ty == CType::Void || ty.integer().is_some() || ty.is_sse_float()
 }
 
-/// Whether the function has a shape recovery handles: only plain
-/// statements, parameters in general registers, a number or nothing as the
-/// result, and branches that stay inside it.
-fn recoverable_shape(ir: &FunctionIr) -> bool {
-    if !ir.landing_pads.is_empty()
-        || !plain_result(&ir.ret_type)
-        || ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            !matches!(
-                &stmt.kind,
-                StmtKind::Assign { .. }
-                    | StmtKind::Store { .. }
-                    | StmtKind::Br { .. }
-                    | StmtKind::Brif { .. }
-                    | StmtKind::Ret { .. }
-                    | StmtKind::Call(Call { args: Some(_), .. })
-            )
+/// Whether every statement and edge of the function is known, and nothing
+/// but its general registers and the list tell its arguments: no register
+/// holds the address of a result in memory, and no named one is a float.
+fn recoverable(ir: &FunctionIr, sp: u16) -> bool {
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let ends = ir
+        .blocks
+        .last()
+        .is_some_and(|block| !vlk_ir::ir::cfg::runs_on(block.stmts.last()));
+    ends && !leaves_frame_open(ir, sp)
+        && !(0..ir.blocks.len()).any(|block| cfg.leaves(block))
+        && plain_result(&ir.ret_type)
+        && ir.declared_signature.as_ref().is_none_or(|signature| {
+            plain_result(&signature.ret)
+                && signature
+                    .params
+                    .iter()
+                    .all(|(_, ty)| in_general_register(ty))
         })
-    {
-        return false;
-    }
-    if ir.declared_signature.as_ref().is_some_and(|signature| {
-        !plain_result(&signature.ret)
-            || !signature
-                .params
-                .iter()
-                .all(|(_, ty)| in_general_register(ty))
-    }) {
-        return false;
-    }
-    for (index, block) in ir.blocks.iter().enumerate() {
-        for stmt in &block.stmts {
-            match &stmt.kind {
-                StmtKind::Br { target, .. } | StmtKind::Brif { target, .. }
-                    if !ir.blocks.iter().any(|block| block.start == *target) =>
-                {
-                    return false;
-                }
-                StmtKind::Ret {
-                    value:
-                        Expr::Apply {
-                            op: vlk_ir::ir::Operation::Results,
-                            ..
-                        },
-                    ..
-                } => return false,
-                _ => {}
-            }
-        }
-        if index + 1 == ir.blocks.len()
-            && !matches!(
-                block.stmts.last(),
-                Some(
-                    Stmt {
-                        kind: StmtKind::Ret { .. },
-                        ..
-                    } | Stmt {
-                        kind: StmtKind::Br { .. },
-                        ..
-                    }
-                )
-            )
-        {
-            return false;
-        }
-    }
-    true
 }
 
 /// Replaces in `candidate` the reads of each register that the entry
@@ -2343,7 +2322,10 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
         &vlk_ir::ir::cfg::Cfg::of(ir),
         [(0, Known::default())],
     );
-    let used = used_bits(ir);
+    let Some(used) = register_demand(ir) else {
+        return;
+    };
+    let needed = |register: u16| used.get(&register).copied().unwrap_or(0);
     let mut leaving = Vec::new();
     for (block, known) in ir.blocks.iter_mut().zip(&entry) {
         let mut known = known.clone().unwrap_or_default();
@@ -2352,7 +2334,7 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
             for (operand, kept) in stmt
                 .operands_mut()
                 .into_iter()
-                .zip(kept_bits(&original, &used))
+                .zip(crate::ssa::statement_demand(&original, needed))
             {
                 replace_held(operand, kept, list, &known);
             }
@@ -2387,7 +2369,7 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
         let mut lost: Vec<(u16, Held)> = known
             .iter()
             .filter(|((register, exact), held)| {
-                (*exact || used.get(register).copied().unwrap_or(0) & !held.mask() == 0)
+                (*exact || needed(*register) & !held.mask() == 0)
                     && successors[index].iter().any(|next| {
                         live[*next].contains(register)
                             && entry[*next]
@@ -2432,81 +2414,14 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
     }
 }
 
-/// The bits of each operand of `stmt` that count, where `used` gives those
-/// of each register that anything reads.
-fn kept_bits(stmt: &Stmt, used: &FxHashMap<u16, u64>) -> Vec<u64> {
-    use vlk_ir::ir::semantics::mask;
-    match stmt {
-        Stmt {
-            kind: StmtKind::Assign { dest, .. },
-            ..
-        } => {
-            let used = used.get(&dest.index).copied().unwrap_or(0);
-            vec![used & mask(u32::from(dest.width))]
-        }
-        Stmt {
-            kind: StmtKind::Store { value, width, .. },
-            ..
-        } => stmt
-            .operands()
-            .into_iter()
-            .map(|operand| {
-                if std::ptr::eq(operand, value) {
-                    mask(u32::from(*width) * 8)
-                } else {
-                    u64::MAX
-                }
-            })
-            .collect(),
-        stmt => stmt.operands().into_iter().map(|_| u64::MAX).collect(),
+/// The bits of each register that something reads of a value it holds.
+fn register_demand(ir: &FunctionIr) -> Option<FxHashMap<u16, u64>> {
+    let ssa = crate::ssa::build(ir)?;
+    let mut used: FxHashMap<u16, u64> = FxHashMap::default();
+    for (value, bits) in crate::ssa::demanded_bits(&ssa, &[], &Default::default()) {
+        *used.entry(ssa.register_of(value)).or_default() |= bits;
     }
-}
-
-/// The bits of `expr`'s operands that count where only `kept` of `expr` do.
-fn kept_below(expr: &Expr, kept: u64) -> u64 {
-    use vlk_ir::ir::semantics::mask;
-    // The bits a carry or a shift can bring into those kept.
-    let below = mask(64 - kept.leading_zeros());
-    match expr {
-        Expr::Bin { op, rhs, .. } => match (op, rhs.as_ref()) {
-            (BinOp::And, Expr::Const(constant)) => kept & constant,
-            (BinOp::And | BinOp::Or | BinOp::Xor, _) => kept,
-            (BinOp::Add | BinOp::Sub | BinOp::Mul, _) => below,
-            (BinOp::Shl, Expr::Const(by)) if *by < 64 => kept >> by,
-            _ => u64::MAX,
-        },
-        Expr::SignExtend { width, .. } => mask(u32::from(*width) * 8),
-        _ => u64::MAX,
-    }
-}
-
-/// The bits of each register that something reads, through the registers
-/// they pass on to.
-fn used_bits(ir: &FunctionIr) -> FxHashMap<u16, u64> {
-    fn collect(expr: &Expr, kept: u64, used: &mut FxHashMap<u16, u64>) {
-        if let Expr::Reg { index, width } = expr {
-            *used.entry(*index).or_default() |=
-                kept & vlk_ir::ir::semantics::mask(u32::from(*width));
-            return;
-        }
-        let below = kept_below(expr, kept);
-        for child in vlk_ir::ir::visit::children(expr) {
-            collect(child, below, used);
-        }
-    }
-    let mut used = FxHashMap::default();
-    loop {
-        let before = used.clone();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            let kept = kept_bits(stmt, &used);
-            for (operand, kept) in stmt.operands().into_iter().zip(kept) {
-                collect(operand, kept, &mut used);
-            }
-        }
-        if used == before {
-            return used;
-        }
-    }
+    Some(used)
 }
 
 /// Reads from the list what the registers of `expr` hold of it, where only
@@ -2521,9 +2436,9 @@ fn replace_held(expr: &mut Expr, kept: u64, list: &List, known: &Known) {
         return;
     }
     let original = expr.clone();
-    let below = kept_below(expr, kept);
-    for child in vlk_ir::ir::visit::children_mut(expr) {
-        replace_held(child, below, list, known);
+    let below = crate::ssa::operand_demand(&original, kept);
+    for (child, kept) in vlk_ir::ir::visit::children_mut(expr).into_iter().zip(below) {
+        replace_held(child, kept, list, known);
     }
     // A signed operation reads the sign at its operands' width.
     let same = match (&*expr, &original) {
@@ -2613,51 +2528,6 @@ fn sign_unextended_arguments(ir: &mut FunctionIr) {
     }
     for ((arg, _), low) in reads.iter_mut().zip(low) {
         arg.signed |= low;
-    }
-}
-
-/// Whether `stmt` uses no more of the argument than its low `width` bytes.
-fn only_low_bits(stmt: &Stmt, width: u8) -> bool {
-    fn reads_argument(expr: &Expr) -> bool {
-        matches!(expr, Expr::Reg { index, .. } if *index == ARGUMENT)
-            || vlk_ir::ir::visit::children(expr)
-                .into_iter()
-                .any(reads_argument)
-    }
-    // Whether the low bits of `expr` depend on the argument only through
-    // its low bits.
-    fn low(expr: &Expr) -> bool {
-        match expr {
-            _ if !reads_argument(expr) => true,
-            Expr::Load { addr, .. } => **addr == Expr::reg(ARGUMENT, 64),
-            Expr::Bin {
-                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor,
-                lhs,
-                rhs,
-            } => low(lhs) && low(rhs),
-            Expr::Bin {
-                op: BinOp::Shl,
-                lhs,
-                rhs,
-            } => low(lhs) && !reads_argument(rhs),
-            _ => false,
-        }
-    }
-    let bits = u32::from(width) * 8;
-    let mask = vlk_ir::ir::semantics::mask(bits);
-    match &stmt.kind {
-        StmtKind::Assign { dest, value, .. } => {
-            low(value)
-                && (u32::from(dest.width) <= bits
-                    || matches!(value, Expr::Bin { op: BinOp::And, rhs, .. }
-                        if matches!(**rhs, Expr::Const(kept) if kept & !mask == 0)))
-        }
-        StmtKind::Store {
-            value,
-            width: stored,
-            ..
-        } => *stored <= width && low(value),
-        _ => false,
     }
 }
 

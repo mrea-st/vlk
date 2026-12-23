@@ -209,7 +209,7 @@ pub fn operation_name(op: Operation) -> String {
         } => format!("compress{bits}_from{parts}_part{position}"),
         Operation::LaneMask(bits) => format!("lane_mask{bits}"),
         Operation::Results => "results".to_owned(),
-        Operation::LongDouble(words) => format!("long_double{words}"),
+        Operation::LongDouble => "long_double".to_owned(),
         Operation::VaList => "va_list".to_owned(),
         Operation::String(StringFunction::Length) => "strlen".to_owned(),
         Operation::String(StringFunction::Compare) => "strcmp".to_owned(),

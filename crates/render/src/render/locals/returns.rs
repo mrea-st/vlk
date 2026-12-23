@@ -11,13 +11,9 @@ pub(in crate::render) fn fold(ir: &FunctionIr, nodes: &mut Vec<Node>) {
         return;
     }
     let bits = ir.ret_type.integer().map(|(bits, _)| bits).or_else(|| {
-        ir.ret_type.is_sse_float().then(|| {
-            if ir.ret_type.to_string().contains("double") {
-                64
-            } else {
-                32
-            }
-        })
+        ir.ret_type
+            .precision()
+            .map(|precision| u32::from(precision.bits()))
     });
     let Some(bits) = bits else { return };
     walk(nodes, sp, bits);

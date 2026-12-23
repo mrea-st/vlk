@@ -947,7 +947,19 @@ impl<'a> Lifter<'a> {
                 let value = self.alu(op, word, self.read(rs1), self.read(rs2));
                 self.write(rd, value);
             }
-            Op::Fence | Op::FenceInstructions => {}
+            Op::Fence => {
+                let (before, after) = (instruction.imm >> 4 & 15, instruction.imm & 15);
+                match (before, after) {
+                    // A hint.
+                    (0, _) | (_, 0) => {}
+                    _ if instruction.imm == 0x833 => self.out.fence(Ordering::AcqRel),
+                    // Reads before, or writes after, of memory alone.
+                    (2, 1..=3) => self.out.fence(Ordering::Acquire),
+                    (1..=3, 1) => self.out.fence(Ordering::Release),
+                    _ => self.out.fence(Ordering::SeqCst),
+                }
+            }
+            Op::FenceInstructions => {}
             Op::Ecall => {
                 self.out.stmts.push(calls::syscall(
                     Convention::SyscallRiscv,
@@ -957,11 +969,13 @@ impl<'a> Lifter<'a> {
             }
             Op::Bits { op, extent, second } => self.bits(instruction, op, extent, second),
             Op::Unknown => self.out.stmts.push(super::undecodable(pc)),
-            Op::Ebreak | Op::Illegal => {
+            Op::Csr { op, immediate } if !instruction.always_traps() => {
+                self.status(instruction, op, immediate);
+            }
+            Op::Ebreak | Op::Illegal | Op::Csr { .. } => {
                 self.out.stmts.push(Stmt::trap());
                 return true;
             }
-            Op::Csr { op, immediate } => self.status(instruction, op, immediate),
             Op::LoadReserved(_) | Op::StoreConditional(_) | Op::Atomic { .. } => {
                 self.atomic(instruction);
             }
@@ -1056,6 +1070,10 @@ pub(super) fn decode_steps(
 
 impl Machine for Lifter<'_> {
     type Instruction = Step;
+
+    fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
+        super::exclusive_loops::recover(blocks, vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED);
+    }
 
     fn out(&mut self) -> &mut super::Emitter {
         &mut self.out

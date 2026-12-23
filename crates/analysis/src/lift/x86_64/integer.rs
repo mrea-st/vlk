@@ -153,7 +153,7 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
                 return shifted_by_zero(lifter, instruction, value);
             }
             let Some(carry) = lifter.carry() else {
-                return unknown_flags(lifter, instruction, "a carry");
+                return unknown_flags(lifter, instruction, CARRY);
             };
             let carry = hold(lifter, carry);
             let left = instruction.mnemonic() == Mnemonic::Rcl;
@@ -670,7 +670,7 @@ pub(super) fn with_carry(
         operand_width(instruction, 0)?,
     );
     let Some(carry) = lifter.carry() else {
-        return unknown_flags(lifter, instruction, "a carry");
+        return unknown_flags(lifter, instruction, CARRY);
     };
     // The carry may read registers that keep the earlier flags' operands,
     // which keeping the new flags' operands overwrites.
@@ -752,7 +752,7 @@ pub(super) fn lift_lahf(lifter: &mut Lifter, instruction: &Instruction) -> Optio
             })
     });
     let Some(byte) = bits else {
-        return unknown_flags(lifter, instruction, "flags");
+        return unknown_flags(lifter, instruction, ALL);
     };
     // The byte may read registers that keep the flags' operands, which
     // writing `rax` may move there.
@@ -768,9 +768,10 @@ pub(super) fn lift_lahf(lifter: &mut Lifter, instruction: &Instruction) -> Optio
 pub(super) fn unknown_flags(
     lifter: &mut Lifter,
     instruction: &Instruction,
-    read: &str,
+    wanted: u16,
 ) -> Option<()> {
-    lifter.out.flags.wanted.set(true);
+    lifter.out.want(wanted);
+    let read = if wanted == CARRY { "a carry" } else { "flags" };
     lifter.out.stmts.push(Stmt::unsupported(format!(
         "{:?} on {read} not modelled at 0x{:x}",
         instruction.mnemonic(),

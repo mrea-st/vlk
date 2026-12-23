@@ -1991,3 +1991,107 @@ fn a_returned_address_has_the_width_of_a_pointer() {
     assert_eq!(returned(Isa::AArch64, direct(), &[]), CType::I32);
     assert_eq!(returned(Isa::Arm32, direct(), &[0x15da0]), CType::I32);
 }
+
+/// The types of register 7, a 64-bit parameter of which `ir` reads a word, and of the result.
+fn typed(stmts: Vec<Stmt>) -> (CType, CType) {
+    let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+    ir.ret_type = CType::U32;
+    ir.params = vec![vlk_types::types::Param {
+        index: 7,
+        name: "a0".into(),
+        ty: CType::U32,
+    }];
+    apply_width_types(&mut ir, &Default::default(), &|_| false);
+    (ir.params[0].ty.clone(), ir.ret_type.clone())
+}
+
+#[test]
+fn a_named_value_tells_the_sign_of_what_it_is_computed_from() {
+    let name = vlk_ir::ir::VARIABLE_BASE;
+    let word = |register| Expr::reg(register, 32);
+    let assign = |value| {
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
+                index: name,
+                width: 32,
+            },
+            value,
+        )
+    };
+    let choice = |cond, bound| {
+        Stmt::ret(Expr::Select {
+            cond,
+            lhs: Box::new(word(name)),
+            rhs: Box::new(Expr::Const(bound)),
+            then: Box::new(word(7)),
+            els: Box::new(word(name)),
+        })
+    };
+    use vlk_ir::ir::Cond;
+    let negated = || Expr::bin(BinOp::Sub, Expr::Const(0), word(7));
+    let offset = || Expr::bin(BinOp::Sub, word(7), Expr::Const(5));
+    for (stmts, expected) in [
+        (vec![assign(negated()), choice(Cond::Lt, 0)], CType::I32),
+        (vec![assign(negated())], CType::U32),
+        (
+            vec![
+                assign(word(7)),
+                Stmt::ret(Expr::bin(BinOp::ModU, word(name), Expr::Const(3))),
+            ],
+            CType::U32,
+        ),
+        // What another value of the same name tells is not known to be of this one.
+        (
+            vec![assign(word(7)), assign(Expr::Const(1)), choice(Cond::Hi, 3)],
+            CType::I32,
+        ),
+        // A range is tested the same way for either sign.
+        (
+            vec![
+                assign(offset()),
+                choice(Cond::Hi, 3),
+                Stmt::ret(Expr::bin(BinOp::DivS, word(7), Expr::Const(3))),
+            ],
+            CType::I32,
+        ),
+    ] {
+        assert_eq!(typed(stmts.clone()).0, expected, "{stmts:?}");
+    }
+}
+
+#[test]
+fn a_result_is_unsigned_only_where_the_bits_returned_say_so() {
+    let word = || Expr::reg(7, 32);
+    let whole = || Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xffff_ffff));
+    let halved = |value| Expr::bin(BinOp::Shr, value, Expr::Const(1));
+    for (value, expected) in [
+        // The bit shifted into the product of two words is above the result.
+        (halved(Expr::bin(BinOp::Mul, whole(), whole())), CType::I32),
+        (halved(word()), CType::U32),
+        (Expr::bin(BinOp::DivU, word(), Expr::Const(3)), CType::U32),
+        (Expr::Const(0xffff_ffff), CType::I32),
+        (Expr::Const(0xffff_fff2), CType::I32),
+        (Expr::Const(0x8000_0000), CType::U32),
+        (Expr::Const(0xdead_beef), CType::U32),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
+        ir.ret_type = CType::U32;
+        super::apply_width_types(&mut ir, &Default::default(), None);
+        assert_eq!(ir.ret_type, expected, "{}", ir.render());
+    }
+}
+
+#[test]
+fn a_register_passed_at_32_bits_is_a_32_bit_parameter() {
+    for (width, expected) in [(32, CType::I32), (64, CType::I64)] {
+        let passed = other_call(Some(vec![Expr::reg(7, width)]), Vec::new());
+        let mut ir = FunctionIr::single_block(Isa::AArch64, vec![passed]);
+        ir.params = vec![vlk_types::types::Param {
+            index: 7,
+            name: "a0".into(),
+            ty: CType::U64,
+        }];
+        apply_width_types(&mut ir, &Default::default(), &|_| false);
+        assert_eq!(ir.params[0].ty, expected, "{width}");
+    }
+}

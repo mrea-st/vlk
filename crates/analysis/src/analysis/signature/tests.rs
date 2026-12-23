@@ -969,6 +969,31 @@ fn stack_slot_write_proofs() {
             vec![0],
         ));
     }
+    for around in [false, true] {
+        let mut cases = vec![(0, 8)];
+        if around {
+            cases.push((1, 16));
+        }
+        let table = Stmt {
+            at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(0, 64),
+                cases,
+                default: None,
+                open: true,
+            },
+        };
+        rows.push((
+            format!("a switch with unknown cases, a known one around the store: {around}"),
+            vec![
+                block(0, vec![table]),
+                block(8, vec![stack_store(31, 0, 8), br(16)]),
+                block(16, vec![returns_slot()]),
+            ],
+            Vec::new(),
+            if around { vec![0] } else { vec![] },
+        ));
+    }
     rows.push((
         "a branch to an unknown target before the read".to_owned(),
         vec![block(0, vec![indirect()]), block(8, vec![returns_slot()])],
@@ -1412,6 +1437,35 @@ fn stack_arguments_read_through_are_pointers_to_what_is_read() {
 }
 
 #[test]
+fn an_argument_a_vector_operation_reads_memory_through_points_to_its_lanes() {
+    let low = vlk_arch::arch::x86::vector_slot(0, 0).unwrap();
+    let word = |offset| stack_load(7, offset, 8);
+    let pack = vlk_ir::ir::Operation::Pack {
+        from: 32,
+        unsigned: true,
+    };
+    let shifted = Expr::apply(
+        vlk_ir::ir::Operation::Lanes(vlk_ir::ir::LaneOp::ShiftRight, 32),
+        vec![word(0), Expr::Const(16)],
+    );
+    for value in [
+        Expr::apply(pack, vec![word(0), word(8)]),
+        Expr::apply(pack, vec![shifted, Expr::Const(0)]),
+    ] {
+        let blocks = vec![Block {
+            start: 0,
+            stmts: vec![stack_assign(low, value), Stmt::ret(Expr::Const(0))],
+        }];
+        let signature = recover(&blocks, Isa::X86_64, Convention::SysV, false);
+        assert_eq!(signature.params.len(), 1);
+        assert_eq!(
+            signature.params[0].ty,
+            vlk_types::types::CType::pointer_to(vlk_types::types::CType::int(4, false))
+        );
+    }
+}
+
+#[test]
 fn a_parameter_handed_on_where_a_callee_takes_a_pointer_is_one() {
     // rdi goes to a callee directly, rsi through a spill slot, and rdx to
     // a position the callee does not take a pointer at.
@@ -1642,6 +1696,7 @@ fn a_result_register_only_returned_is_no_register_parameter() {
             Isa::X86_64,
             Convention::Win64,
             &|_| None,
+            Default::default(),
             super::Typing::Untyped,
         );
         let takes_rax = signature.params.iter().any(|param| param.index == 0);
@@ -1745,4 +1800,32 @@ fn a_register_stored_whole_with_the_ones_before_it_is_no_argument() {
     // The value is used besides.
     let used = [ret(Expr::reg(vector(3), 64))];
     assert_eq!(params(&[&set(2), &whole, &used]), all);
+}
+
+#[test]
+fn a_case_no_table_shows_reads_no_argument() {
+    let params = |cases: Vec<(i64, u64)>| -> Vec<u16> {
+        let table = Stmt {
+            at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(7, 64),
+                cases,
+                default: None,
+                open: true,
+            },
+        };
+        let sum = Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::reg(9, 64));
+        let blocks = [
+            block(0, vec![table]),
+            block(8, vec![stack_assign(9, Expr::Const(1)), br(16)]),
+            block(16, vec![Stmt::ret(sum)]),
+        ];
+        recover(&blocks, Isa::X86_64, Convention::SysV, false)
+            .params
+            .iter()
+            .map(|param| param.index)
+            .collect()
+    };
+    assert_eq!(params(vec![(0, 8)]), [7, 6]);
+    assert_eq!(params(vec![(0, 8), (1, 16)]), [7, 6, 2, 1, 8, 9]);
 }

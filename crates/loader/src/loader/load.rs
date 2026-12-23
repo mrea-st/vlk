@@ -183,7 +183,8 @@ fn load_input(
         relocation_symbols,
         outside: outside_symbols,
     } = branch_relocations(&file, &bases, bytes, &mut sections);
-    relocations.extend(plt::local_branches(&file));
+    let local_stubs = plt::local_stubs(&file);
+    relocations.extend(plt::local_branches(&file, &local_stubs));
 
     let (mut data_symbols, mut data_sizes) = data_symbols(&file, &bases);
     if let Some((first, _)) = externals.named.first() {
@@ -312,7 +313,7 @@ fn load_input(
         objc_selector_base: outside.selector_base,
         modules,
         scope,
-        local_stubs: plt::local_stubs(&file)
+        local_stubs: local_stubs
             .into_iter()
             .map(|(stub, target)| (stub, physical(target, arm)))
             .collect(),
@@ -593,7 +594,7 @@ fn file_sections(
             file_size: file_range.map_or(0, |(_, size)| size),
             executable: is_executable(section.kind()),
             loaded: relocate::allocated(&section),
-            read_only: is_read_only(file, &section)
+            read_only: is_read_only(&section)
                 || relocated
                     .iter()
                     .any(|range| range.start <= vaddr && vaddr + section.size() <= range.end),
@@ -1683,17 +1684,18 @@ fn is_executable(kind: object::SectionKind) -> bool {
     matches!(kind, object::SectionKind::Text)
 }
 
-/// Whether a section holds constants. In an object the name alone tells the
-/// sections a linker puts where the loader makes them read-only.
-fn is_read_only(file: &ObjFile, section: &object::Section<'_, '_>) -> bool {
+/// Whether the program writes nothing to a section once its relocations are
+/// applied. Compilers keep constants that hold addresses in `.data.rel.ro`, and
+/// the global offset table is the linker's, also in a file that asks its loader
+/// for no protection.
+fn is_read_only(section: &object::Section<'_, '_>) -> bool {
     use object::SectionKind;
     matches!(
         section.kind(),
         SectionKind::ReadOnlyData | SectionKind::ReadOnlyDataWithRel | SectionKind::ReadOnlyString
-    ) || file.kind() == object::ObjectKind::Relocatable
-        && section
-            .name()
-            .is_ok_and(|name| name.starts_with(".data.rel.ro"))
+    ) || section
+        .name()
+        .is_ok_and(|name| name.starts_with(".data.rel.ro") || name == ".got")
 }
 
 /// What the loader of an ELF file makes read-only once it has applied the

@@ -385,7 +385,7 @@ fn stack_word(isa: Isa, offset: u64) -> Expr {
 }
 
 fn long_double(words: Vec<Expr>) -> Expr {
-    Expr::apply(vlk_ir::ir::Operation::LongDouble(2), words)
+    Expr::apply(vlk_ir::ir::Operation::LongDouble, words)
 }
 
 #[test]

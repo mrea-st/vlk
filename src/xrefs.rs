@@ -235,6 +235,14 @@ impl Index {
                 add_call_references(stmt, image, import_slots, &values, &mut add);
                 let at = stmt.origin().unwrap_or(block.start);
                 constants::of_statement(stmt, &values, &mut |value| {
+                    // A 32-bit machine extends its negative numbers only here.
+                    let value = if crate::arch::pointer_bytes(image.isa) == 4
+                        && i32::try_from(value as i64).is_ok()
+                    {
+                        value & u64::from(u32::MAX)
+                    } else {
+                        value
+                    };
                     index.constants.push(constants::Constant {
                         instruction: at,
                         value,

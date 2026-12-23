@@ -163,8 +163,8 @@ fn a_branch_a_constant_decides_keeps_one_side_out_of_the_join() {
 
 #[test]
 fn a_constant_under_a_comparison_keeps_the_comparison_width() {
-    // x = 0x80000000; return (int32_t)x < 0 ? rdi : 0. As a constant, x
-    // would make the comparison 64 bits wide and false.
+    // x = 0x80000000; return (int32_t)x < 0 ? rdi : 0, which is rdi. As a constant
+    // compared in 64 bits, x would not be negative.
     let select = Expr::Select {
         cond: Cond::Lt,
         lhs: Box::new(Expr::reg(0, 32)),

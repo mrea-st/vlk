@@ -1,9 +1,10 @@
 //! Values in the x87 80-bit format, each two expressions in the IR, as the
 //! `long double` expressions they are in C.
 
-use super::operation::{extended_parameter, float_operand, whole_load, widened};
+use super::operation::{float_operand, whole_load, widened};
 use super::{Ctx, integral, print};
 use crate::render::int::{ALL, Int, Printed};
+use crate::render::locals::part_of;
 use crate::render::stmt::Assignment;
 use std::borrow::Cow;
 use vlk_ir::ir::semantics::apply;
@@ -52,7 +53,7 @@ pub(super) fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Pri
             12,
         ));
     }
-    if let Some(name) = extended_parameter(&pair, ctx) {
+    if let Some(name) = extended_parameter(significand, top, ctx) {
         return Some(Printed::opaque(name, 13));
     }
     match (significand, top) {
@@ -122,14 +123,27 @@ pub(super) fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Pri
     }
 }
 
-fn loaded(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
+/// The address of the ten bytes `significand` and `top` load.
+fn whole_address<'a>(significand: &'a Expr, top: &'a Expr) -> Option<&'a Expr> {
     let ((low, 8), (high, 2)) = (whole_load(significand)?, whole_load(top)?) else {
         return None;
     };
     let (base, from) = vlk_ir::ir::memory::split_offset(low);
-    if vlk_ir::ir::memory::split_offset(high) != (base, from + 8) {
-        return None;
-    }
+    (vlk_ir::ir::memory::split_offset(high) == (base, from + 8)).then_some(low)
+}
+
+/// The `long double` parameter whose ten bytes `significand` and `top` load.
+pub(super) fn extended_parameter(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<String> {
+    let read = ctx.named_at(whole_address(significand, top)?)?;
+    ctx.ir
+        .stack_params
+        .iter()
+        .find(|param| param.ty.is_long_double() && *read == part_of(&param.name, 8, 0))
+        .map(|param| param.name.clone())
+}
+
+fn loaded(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
+    let low = whole_address(significand, top)?;
     let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
     Some(Printed::opaque(
         format!("*(long double *)({})", print(low, ctx, bits).text),

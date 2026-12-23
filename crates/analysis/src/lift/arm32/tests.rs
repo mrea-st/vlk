@@ -1151,7 +1151,7 @@ fn a_listing_names_the_address_a_program_counter_sum_gives() {
     ] {
         let mut image = Image::from_code(Isa::Arm32, 0x100, code.to_vec());
         image.arm_modes.insert(0x100, mode);
-        let line = &super::disassembly(&image, &code, 0x100, 1)[0];
+        let line = &super::disassembly(&image, &code, 0x100, 1, false)[0];
         let reference = line.reference.expect("a reference");
         assert_eq!(reference.address, address, "{}", line.text);
     }

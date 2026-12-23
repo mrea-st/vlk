@@ -18,6 +18,7 @@ use vlk_arch::arch::wasm::{CODE, GLOBALS, IMPORTS};
 use vlk_base::error::{Error, Result};
 use vlk_base::target::{Format, Isa};
 
+use super::unwind::lsda::encoding;
 use super::{Image, NameSource, Section, bytes, upsert};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,21 +141,7 @@ impl<'a> Reader<'a> {
 
     /// An unsigned LEB128 number of at most `bits`.
     pub fn unsigned(&mut self, bits: u32) -> Option<u64> {
-        let mut value = 0u64;
-        let mut shift = 0;
-        loop {
-            let byte = self.byte()?;
-            if shift >= bits
-                || (shift > 0 && bits - shift < 7 && u32::from(byte & 0x7f) >> (bits - shift) != 0)
-            {
-                return None;
-            }
-            value |= u64::from(byte & 0x7f) << shift;
-            shift += 7;
-            if byte & 0x80 == 0 {
-                return Some(value);
-            }
-        }
+        encoding::uleb(bits, |_| self.byte().map(u64::from))
     }
 
     pub fn u32(&mut self) -> Option<u32> {
@@ -163,24 +150,7 @@ impl<'a> Reader<'a> {
 
     /// A signed LEB128 number of at most `bits`, sign-extended to 64 bits.
     pub fn signed(&mut self, bits: u32) -> Option<i64> {
-        let mut value = 0i64;
-        let mut shift = 0;
-        loop {
-            let byte = self.byte()?;
-            if shift >= bits {
-                return None;
-            }
-            value |= i64::from(byte & 0x7f) << shift;
-            shift += 7;
-            if byte & 0x80 == 0 {
-                if shift < 64 && byte & 0x40 != 0 {
-                    value |= -1 << shift;
-                }
-                // The bits past `bits` repeat its sign.
-                let unused = 64 - bits;
-                return (value << unused >> unused == value).then_some(value);
-            }
-        }
+        encoding::sleb(bits, |_| self.byte().map(u64::from))
     }
 
     pub fn name(&mut self) -> Option<String> {
@@ -810,6 +780,13 @@ mod tests {
                 64
             ),
             Some(i64::MIN)
+        );
+        assert_eq!(
+            signed(
+                &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x3e],
+                64
+            ),
+            None
         );
     }
 }

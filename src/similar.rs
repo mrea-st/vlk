@@ -92,11 +92,12 @@ impl Index {
                     .insert(Cow::Owned(literal.text.clone()), 1);
             }
         }
+        let mut functions = binary.functions();
+        functions.retain(|function| binary.image().has_code(function.addr));
+        let addresses: Vec<u64> = functions.iter().map(|function| function.addr).collect();
+        binary.prepare_analyses(&addresses, deadline)?;
         let mut entries = BTreeMap::new();
-        for function in binary.functions() {
-            if !binary.image().has_code(function.addr) {
-                continue;
-            }
+        for function in functions {
             passed(deadline)?;
             let analysis = match binary.analysis(function.addr, deadline) {
                 Ok(analysis) => analysis,

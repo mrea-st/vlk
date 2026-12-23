@@ -24,7 +24,7 @@ fn leb_readers() {
         bytes: &bytes[..len],
         at: 0,
     };
-    let unsigned = super::uleb(|size| reader.take(size));
+    let unsigned = super::uleb(64, |size| reader.take(size));
     assert!(reader.at <= len);
     if unsigned.is_some() {
         assert!(reader.at > 0 && reader.at <= 10);
@@ -49,7 +49,7 @@ fn leb_readers() {
         "an overflowing unsigned LEB is rejected"
     );
     reader.at = 0;
-    let signed = super::sleb(|size| reader.take(size));
+    let signed = super::sleb(64, |size| reader.take(size));
     assert!(reader.at <= len);
     if signed.is_some() {
         assert!(reader.at > 0 && reader.at <= 10);
@@ -95,7 +95,7 @@ fn leb_round_trip() {
         bytes: &bytes[..len],
         at: 0,
     };
-    assert_eq!(super::uleb(|size| reader.take(size)), Some(value));
+    assert_eq!(super::uleb(64, |size| reader.take(size)), Some(value));
     assert_eq!(reader.at, len);
     kani::cover!(len == 10, "the longest unsigned encoding is used");
     kani::cover!(value == 0 && len == 1, "zero uses one byte");

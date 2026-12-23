@@ -86,6 +86,7 @@ elf mips32r6 elf32ltsmip "calls memory" "--target=mipsisa32r6el-linux-gnu $mips3
 elf mips32r6be elf32btsmip "calls memory" "--target=mipsisa32r6-linux-gnu $mips32r6"
 elf mips64r6 elf64ltsmip "calls memory" "--target=mipsisa64r6el-linux-gnuabi64 $mips64r6"
 elf mips64r6be elf64btsmip "calls memory" "--target=mipsisa64r6-linux-gnuabi64 $mips64r6"
+elf i386 elf_i386 "calls memory" "--target=i686-linux-gnu"
 elf powerpc elf32ppc "calls memory" "--target=powerpc-linux-gnu -mhard-float"
 elf powerpc64 elf64lppc "calls memory" "--target=powerpc64le-linux-gnu"
 elf riscv32 elf32lriscv calls "--target=riscv32-linux-gnu -march=rv32gc -mabi=ilp32d"

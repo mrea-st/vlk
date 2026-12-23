@@ -217,3 +217,46 @@ fn smt_defined_bits_survive_partial_writes() {
     );
     proofs.check();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_search_stopped_inside_an_instruction_reports_the_time_and_not_a_result() {
+    if !smt::Proofs::available() {
+        return;
+    }
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/alt.o");
+    let binary = Loaded::open(&path);
+    let address = *binary
+        .image()
+        .functions
+        .keys()
+        .next()
+        .expect("fixture function");
+    let options = Options {
+        arguments: vec![0],
+        find: vec![vlk_base::addr::Word::Integer(1)],
+        ..Options::default()
+    };
+    let mut state =
+        State::new(&binary, &vlk_base::addr::format(address), &options).expect("a state");
+    let register = state.convention.arguments()[0];
+    state.cursor = Cursor::new(Rc::new(Code::new(vec![Block {
+        start: 0,
+        stmts: vec![Stmt {
+            at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(register, 64),
+                cases: vec![(0, 0)],
+                default: Some(0),
+                open: false,
+            },
+        }],
+    }])));
+    // It answers when it starts and for the state, and not for the cases of the switch.
+    let solver = Solver::command("sh -c 'echo sat; echo sat; exec cat >/dev/null'");
+    *state.solver.borrow_mut() = solver.expect("a solver");
+    state.limit(Some(Instant::now() + std::time::Duration::from_millis(200)));
+    let result = state.explore(&binary, &options);
+    assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
+}

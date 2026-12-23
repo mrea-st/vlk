@@ -114,13 +114,7 @@ const TAG_GNU_ABI_FP: u64 = 4;
 /// of an ELF attributes section.
 fn file_attribute(data: &[u8], little: bool, vendor: &str, wanted: u64) -> Option<u64> {
     let word = |bytes: &[u8]| -> Option<usize> {
-        let bytes: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
-        let value = if little {
-            u32::from_le_bytes(bytes)
-        } else {
-            u32::from_be_bytes(bytes)
-        };
-        usize::try_from(value).ok()
+        usize::try_from(super::image_reads::field(bytes, 0, 4, little)?).ok()
     };
     let mut rest = data.strip_prefix(b"A")?;
     while !rest.is_empty() {
@@ -172,7 +166,7 @@ fn find(mut attributes: &[u8], arm: bool, wanted: u64) -> Option<u64> {
 }
 
 fn uleb(bytes: &mut &[u8]) -> Option<u64> {
-    super::unwind::lsda::encoding::uleb(|_| {
+    super::unwind::lsda::encoding::uleb(64, |_| {
         let (&byte, rest) = bytes.split_first()?;
         *bytes = rest;
         Some(u64::from(byte))

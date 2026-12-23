@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward, replace};
+use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward_on_known_ways, replace};
 use vlk_ir::ir::frame::{Frame, Rules, State};
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 use vlk_types::types::Convention;
@@ -89,7 +89,7 @@ pub(super) fn stack_arguments(
             stores.insert(at, bytes);
         }
     });
-    let written = forward(
+    let written = forward_on_known_ways(
         &mut analysis(
             |written: &mut Written, at, _| {
                 if let Some(bytes) = stores.get(&at) {

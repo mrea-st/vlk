@@ -841,3 +841,29 @@ fn a_loaded_dividend_is_kept_from_a_store_over_it() {
         after.render()
     );
 }
+
+#[test]
+fn a_dividend_less_its_rounded_multiple_is_a_signed_remainder() {
+    // t = x + 7; q = x >= 0 ? x : t; x - (q & ~7), where t wraps for the last negatives.
+    for bits in [32u8, 64] {
+        let x = || Expr::reg(0, bits);
+        let rounded = Expr::Select {
+            cond: Cond::Ge,
+            lhs: Box::new(x()),
+            rhs: Box::new(Expr::Const(0)),
+            then: Box::new(x()),
+            els: Box::new(Expr::reg(1, bits)),
+        };
+        let ir = returned(
+            vec![
+                assign(1, bits, by(BinOp::Add, x(), 7)),
+                assign(2, bits, rounded),
+                assign(3, bits, by(BinOp::And, Expr::reg(2, bits), !7)),
+                assign(4, bits, op(BinOp::Sub, x(), Expr::reg(3, bits))),
+            ],
+            Expr::reg(4, bits),
+        );
+        let after = recovered(&ir, dividends(u32::from(bits), 8));
+        assert_eq!(divisors(&after), [(BinOp::ModS, 8)], "{}", after.render());
+    }
+}

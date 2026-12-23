@@ -230,7 +230,7 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
         match name {
             "runtime.panicdivide" => (Some(0), Some(0), true, false, 0),
             _ if runtime_noreturn(name) => {
-                let Some(prototype) = vlk_prototypes::prototypes::runtime(name) else {
+                let Some(prototype) = super::runtime::declaration(program, addr) else {
                     return None;
                 };
                 (
@@ -242,7 +242,7 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
                 )
             }
             _ if name.starts_with("runtime.") => {
-                let Some(prototype) = vlk_prototypes::prototypes::runtime(name) else {
+                let Some(prototype) = super::runtime::declaration(program, addr) else {
                     return None;
                 };
                 (
@@ -373,6 +373,12 @@ fn callees(program: &Program, addr: u64) -> (Vec<u64>, bool, Vec<u64>) {
     let Some(blocks) = body(program, addr, &|_| Summary::default()) else {
         return (Vec::new(), false, Vec::new());
     };
+    // The body is seldom kept, and what the callees return is asked of it later.
+    if !image.functions[&addr].is_import_stub() {
+        program.facts().results_shown.get_or(addr, || {
+            Some(Arc::new(super::results::shown_by(image, &blocks)))
+        });
+    }
     let (mut out, mut interior): (Vec<u64>, Vec<u64>) = blocks
         .iter()
         .flat_map(|block| &block.stmts)
@@ -469,7 +475,7 @@ pub(super) fn body(
     Some(blocks)
 }
 
-fn lifted_as(image: &Image, addr: u64) -> Option<(u64, FxHashSet<u64>)> {
+pub(super) fn lifted_as(image: &Image, addr: u64) -> Option<(u64, FxHashSet<u64>)> {
     let Some(function) = image.functions.get(&addr) else {
         return None;
     };
@@ -1211,9 +1217,7 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
         float_return: prototype
             .filter(|prototype| in_float_register(&&prototype.ret))
             .and_then(|prototype| prototype.ret.precision())
-            .map_or(0, |precision| {
-                precision.held(image.isa, image.float_abi).bits() / 8
-            }),
+            .map_or(0, |precision| precision.bits() / 8),
         clobbers: None,
         further_from: 0,
         skips_further_integers: false,
@@ -1331,8 +1335,11 @@ fn argument_count(
 /// function at `addr` places its parameters in.
 fn declared_places(program: &Program, addr: u64) -> Option<(Registers, usize)> {
     let image = program.image();
+    let Some(types) = vlk_loader::loader::dwarf::function_types(image, addr) else {
+        return super::runtime::places(program, addr);
+    };
     super::typing::declared_places(
-        &*vlk_loader::loader::dwarf::function_types(image, addr)?,
+        &types,
         image.isa,
         crate::lift::convention_of(program, addr),
         crate::lift::soft_float::float_abi_at(image, addr),
@@ -1404,26 +1411,31 @@ fn compute(
             if declaration.signature.ret == vlk_types::types::CType::Void
                 && declaration.signature.params.is_empty()
                 && !declaration.signature.variadic);
+    let runtime = super::runtime::declaration(program, addr);
+    // Go passes and returns as declared, whatever the code shows.
+    let go_runtime = runtime.filter(|_| image.go_code(addr));
     let float_abi = crate::lift::soft_float::float_abi_at(image, addr);
     let (declared, declared_stack) = declared_places(program, addr)
         .map_or((None, 0), |(registers, stack)| (Some(registers), stack));
-    // A call passes every declared argument, also one the body never reads.
+    // A call passes every declared argument, also one the body never reads,
+    // and one of a runtime function no others.
     let count = |registers: &[u16]| {
-        count(registers).max(
-            declared
-                .and_then(|declared| {
-                    registers
-                        .iter()
-                        .rposition(|register| declared.contains(*register))
-                })
-                .map_or(0, |last| last + 1),
-        )
+        let named = declared.and_then(|declared| {
+            registers
+                .iter()
+                .rposition(|register| declared.contains(*register))
+        });
+        let named = named.map_or(0, |last| last + 1);
+        if runtime.is_some() && declared.is_some() {
+            named
+        } else {
+            named.max(count(registers))
+        }
     };
     let wide_return = vlk_arch::arch::register_pairs(image.isa)
         && crate::lift::pairs32::types(program, addr).is_some_and(|(_, ret)| {
             crate::lift::pairs32::wide(&crate::lift::pairs32::passed_as(&ret, float_abi))
         });
-    let runtime = super::go_types::runtime(program, addr);
     // Go's function table gives the bytes of a function's arguments, among
     // them a spill slot of at least one byte for each argument a register
     // passes: no more registers carry arguments than that.
@@ -1454,9 +1466,7 @@ fn compute(
     };
     let summary = Summary {
         arity: Some(
-            if let Some(prototype) = runtime {
-                prototype.fixed()
-            } else if declared_no_arguments {
+            if declared_no_arguments {
                 0
             } else {
                 count(convention.arguments())
@@ -1464,7 +1474,7 @@ fn compute(
             .min(argument_bytes),
         ),
         floats: Some(count(convention.float_arguments()).min(argument_bytes)),
-        inputs: if runtime.is_some() {
+        inputs: if go_runtime.is_some() {
             None
         } else {
             signature
@@ -1478,7 +1488,11 @@ fn compute(
                     .name
                     .as_deref()
                     .is_some_and(|name| RETURNING_RUNTIME.contains(&name))),
-        stack: signature.stack.len().max(declared_stack),
+        stack: if runtime.is_some() && declared.is_some() {
+            declared_stack
+        } else {
+            signature.stack.len().max(declared_stack)
+        },
         stack_structure: !signature.stack.is_empty()
             && (signature.aggregate || signature.stack_pair),
         stack_widths: std::array::from_fn(|slot| match signature.stack_widths.get(slot) {
@@ -1496,7 +1510,7 @@ fn compute(
         }),
         indirect_result: signature.indirect_result,
         // One returning on the stack leaves nothing in the return register.
-        narrow_return: runtime.map_or_else(
+        narrow_return: go_runtime.map_or_else(
             || {
                 !wide_return
                     && !vlk_arch::arch::narrow_registers(image.isa)
@@ -1556,7 +1570,8 @@ fn kinds_of(
 ) -> ParameterKinds {
     let image = program.image();
     let convention = crate::lift::convention_of(program, addr);
-    let runtime = super::go_types::runtime(program, addr);
+    let runtime = super::runtime::declaration(program, addr);
+    let go_runtime = runtime.is_some() && image.go_code(addr);
     ParameterKinds {
         promoted: (!image.go_code(addr)).then(|| {
             signature.params.iter().any(|param| vlk_types::types::promoted_parameter(&param.ty))
@@ -1568,23 +1583,25 @@ fn kinds_of(
                     })
                 })
         }),
-        pointers: runtime.map_or_else(
-            || {
-                convention
-                    .arguments()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, register)| {
-                        signature
-                            .params
-                            .iter()
-                            .any(|param| param.index == **register && param.ty.is_pointer())
-                    })
-                    .fold(0, |bits, (position, _)| bits | 1 << position)
-            },
-            |_| 0,
-        ),
-        strings: if runtime.is_some() {
+        pointers: if go_runtime {
+            0
+        } else {
+            convention
+                .arguments()
+                .iter()
+                .enumerate()
+                .filter(|(_, register)| {
+                    signature
+                        .params
+                        .iter()
+                        .any(|param| param.index == **register && param.ty.is_pointer())
+                })
+                .fold(
+                    runtime.map_or(0, vlk_prototypes::prototypes::Prototype::pointers),
+                    |bits, (position, _)| bits | 1 << position,
+                )
+        },
+        strings: if go_runtime {
             0
         } else {
             convention

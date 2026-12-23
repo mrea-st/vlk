@@ -43,7 +43,7 @@ fn normal_predecessors_keep_repeated_edges_and_entry_backedges() {
                 super::Exit {
                     flags: Some(flags.clone()),
                     touched: true,
-                    wanted: true,
+                    wanted: super::flags::ZERO,
                 },
             )
         })
@@ -1642,6 +1642,25 @@ fn constants_among_carried_flags_keep_the_width_of_the_operation() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_join_passes_the_flags_that_each_way_knows() {
+    // test esi, esi; je +3; stc; jmp +2; cmp edi, ecx; setc al; movzx eax, al; ret:
+    // one way knows only the carry of stc and what test defines, which leaves the adjust
+    // flag undefined.
+    let code = [
+        0x85, 0xf6, 0x74, 0x03, 0xf9, 0xeb, 0x02, 0x39, 0xcf, 0x0f, 0x92, 0xc0, 0x0f, 0xb6, 0xc0,
+        0xc3,
+    ];
+    for (rsi, rdi, expected) in [(1, 5, 1), (0, 5, 0), (0, 1, 1)] {
+        let registers = [(6, rsi), (7, rdi), (1, 3)];
+        assert_eq!(
+            returns(Isa::X86_64, code.to_vec(), &registers),
+            expected,
+            "{rsi} {rdi}"
+        );
     }
 }
 

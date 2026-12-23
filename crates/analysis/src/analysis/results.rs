@@ -2,18 +2,19 @@
 //! function from one that returns the register's value.
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_program::program::Program;
+use vlk_program::program::{Program, ResultUse, ResultsShown};
 
 pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
-    let Some(blocks) = body(program, addr) else {
+    let Some(shown) = shown(program, addr) else {
         return false;
     };
-    if returns_value(program.image().isa, &blocks) || callers(program, addr).is_empty() {
+    if shown.returns_value || callers(program, addr).is_empty() {
         return false;
     }
     !reads(program, addr, &mut FxHashSet::default()).0
@@ -138,138 +139,147 @@ fn further_result_registers(
         .collect()
 }
 
-struct ResultReads<'a> {
-    program: &'a Program,
-    addr: u64,
-    results: &'a [u16],
-    passed_on: bool,
-    passes: u8,
-    furthest: usize,
-    returned: bool,
+fn shown(program: &Program, addr: u64) -> Option<std::sync::Arc<ResultsShown>> {
+    program.facts().results_shown.get_or(addr, || {
+        let blocks = body(program, addr)?;
+        Some(std::sync::Arc::new(shown_by(program.image(), &blocks)))
+    })
 }
 
-impl ResultReads<'_> {
-    fn follow(
-        &mut self,
-        caller: u64,
-        blocks: &[Block],
-        successors: &[Vec<usize>],
-        first: usize,
-        from: usize,
-    ) {
-        let all = (1u32 << self.results.len()) - 1;
-        // Go keeps no value in a register over a call, so what a
-        // path from this one reads before anything writes it is
-        // what the callee left there.
-        let mut reached: FxHashMap<usize, u32> = FxHashMap::default();
-        let mut work = vec![(first, from, all)];
-        while let Some((index, from, mut pending)) = work.pop() {
-            for stmt in &blocks[index].stmts[from..] {
-                // A write barrier reads none of them and writes
-                // only where it leaves its buffer.
-                let barrier = matches!(
-                    &stmt.kind,
-                    StmtKind::Call(Call { convention, .. }) if convention.go_write_barrier()
-                );
-                // Another call writes them all; a return passes on those the caller
-                // returns. A callee takes from here the arguments it reads, which
-                // for Go are those its arguments list. Elsewhere they are found
-                // from its body, so another call to the function itself would
-                // only repeat what is being decided.
-                if let StmtKind::Call(Call {
-                    target: Some(callee),
-                    through: None,
-                    convention,
-                    ..
-                }) = &stmt.kind
-                    && (if convention.go_registers() {
-                        vlk_loader::loader::go::argument_registers(self.program.image(), *callee)
-                            .is_some()
-                    } else {
-                        *callee != self.addr
-                    })
-                    && let summary = super::summary::summary(self.program, *callee)
-                    && let Some(taken) = summary.arity
-                {
-                    for (position, register) in self.results.iter().enumerate() {
-                        if pending & (1 << position) != 0
-                            && convention.arguments()[..taken.min(convention.arguments().len())]
-                                .contains(register)
-                            && summary
-                                .inputs
-                                .is_none_or(|inputs| inputs.contains(*register))
-                        {
-                            self.furthest = self.furthest.max(position + 1);
-                        }
-                    }
-                }
-                let passed = match &stmt.kind {
-                    StmtKind::Call(_) if barrier => None,
-                    StmtKind::Call(_) | StmtKind::Unsupported { .. } => Some(0),
-                    StmtKind::Ret { .. } if !self.passed_on => Some(0),
-                    StmtKind::Ret { .. } => {
-                        self.returned = true;
-                        match self.passes.checked_sub(1) {
-                            Some(passes) => Some(further(self.program, caller, passes) + 1),
-                            None => Some(0),
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(passed) = passed {
-                    for position in 0..self.results.len() {
-                        if pending & (1 << position) != 0 && position + 1 < passed {
-                            self.furthest = self.furthest.max(position + 1);
-                        }
-                    }
-                    pending = 0;
-                    break;
-                }
-                let mut read = FxHashSet::default();
-                if !barrier {
-                    for operand in stmt.operands() {
-                        value_reads(operand, &mut read);
-                    }
-                }
-                // Writing part of a register keeps bits nobody
-                // reads; so does a bit scan, which leaves it as
-                // it was only where the code makes no use of it.
-                if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-                    && (partial_write_of(value, dest.index)
-                        || super::signature::scan_source(value, dest.index).is_some())
-                {
-                    read.remove(&dest.index);
-                }
-                let written = vlk_ir::ir::visit::statement_writes(stmt);
-                for (position, register) in self.results.iter().enumerate() {
-                    if pending & (1 << position) == 0 {
-                        continue;
-                    }
-                    if read.contains(register) {
-                        self.furthest = self.furthest.max(position + 1);
-                        pending &= !(1 << position);
-                    } else if written.contains(register) {
-                        pending &= !(1 << position);
-                    }
-                }
-                if pending == 0 {
-                    break;
-                }
-            }
-            pending &= !((1u32 << self.furthest) - 1);
-            if pending == 0 {
-                continue;
-            }
-            for &next in &successors[index] {
-                let seen = reached.entry(next).or_default();
-                let fresh = pending & !*seen;
-                if fresh != 0 {
-                    *seen |= fresh;
-                    work.push((next, 0, fresh));
-                }
+pub(super) fn shown_by(image: &Image, blocks: &[Block]) -> ResultsShown {
+    ResultsShown {
+        returns_value: returns_value(image.isa, blocks),
+        further: further_uses(image, blocks),
+    }
+}
+
+/// The integer result registers past the first that a function uses after its calls of
+/// each function, on some path before anything writes them: what `blocks`, its body
+/// without the summaries of its callees, shows.
+fn further_uses(image: &Image, blocks: &[Block]) -> BTreeMap<u64, ResultUse> {
+    let mut found: BTreeMap<u64, ResultUse> = BTreeMap::new();
+    let mut successors = None;
+    for (index, block) in blocks.iter().enumerate() {
+        for (at, stmt) in block.stmts.iter().enumerate() {
+            if let StmtKind::Call(Call {
+                target: Some(target),
+                convention,
+                ..
+            }) = &stmt.kind
+                && convention.several_results()
+                && let returned = crate::lift::language_convention(image, *target)
+                && returned.several_results()
+            {
+                let successors = successors
+                    .get_or_insert_with(|| vlk_ir::ir::cfg::Cfg::normal(blocks).successors);
+                let registers = &returned.integer_results()[1..];
+                let uses = found.entry(*target).or_default();
+                follow(image, blocks, successors, (index, at + 1), registers, uses);
             }
         }
     }
+    found.retain(|_, uses| *uses != ResultUse::default());
+    found
+}
+
+/// Adds to `uses` what the paths from `from`, a block and a position in it, do with
+/// `registers`, which a call before it left.
+fn follow(
+    image: &Image,
+    blocks: &[Block],
+    successors: &[Vec<usize>],
+    from: (usize, usize),
+    registers: &[u16],
+    uses: &mut ResultUse,
+) {
+    let all = (1u32 << registers.len()) - 1;
+    // Go keeps no value in a register over a call, so what a path from this one reads
+    // before anything writes it is what the callee left there.
+    let mut reached: FxHashMap<usize, u32> = FxHashMap::default();
+    let mut work = vec![(from.0, from.1, all)];
+    while let Some((index, from, mut pending)) = work.pop() {
+        for stmt in &blocks[index].stmts[from..] {
+            // A write barrier reads none of them and writes only where it leaves its
+            // buffer.
+            let barrier = matches!(
+                &stmt.kind,
+                StmtKind::Call(Call { convention, .. }) if convention.go_write_barrier()
+            );
+            match &stmt.kind {
+                StmtKind::Call(_) if barrier => {}
+                // Another call writes them all. Its callee takes from here the arguments
+                // it reads, which for Go are those its arguments list.
+                StmtKind::Call(call) => {
+                    if let Some(callee) = call.target
+                        && call.through.is_none()
+                        && (!call.convention.go_registers()
+                            || vlk_loader::loader::go::argument_registers(image, callee).is_some())
+                    {
+                        let handed = (callee, call.convention, pending);
+                        if !uses.handed.contains(&handed) {
+                            uses.handed.push(handed);
+                        }
+                    }
+                    pending = 0;
+                }
+                StmtKind::Unsupported { .. } => pending = 0,
+                StmtKind::Ret { .. } => {
+                    uses.returned |= pending;
+                    pending = 0;
+                }
+                _ => {}
+            }
+            if pending == 0 {
+                break;
+            }
+            let mut read = FxHashSet::default();
+            if !barrier {
+                for operand in stmt.operands() {
+                    value_reads(operand, &mut read);
+                }
+            }
+            // Writing part of a register keeps bits nobody reads; so does a bit scan,
+            // which leaves it as it was only where the code makes no use of it.
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+                && (partial_write_of(value, dest.index)
+                    || super::signature::scan_source(value, dest.index).is_some())
+            {
+                read.remove(&dest.index);
+            }
+            let written = vlk_ir::ir::visit::statement_writes(stmt);
+            for (position, register) in registers.iter().enumerate() {
+                let bit = 1 << position;
+                if pending & bit != 0 && read.contains(register) {
+                    uses.read |= bit;
+                    pending &= !bit;
+                } else if written.contains(register) {
+                    pending &= !bit;
+                }
+            }
+            if pending == 0 {
+                break;
+            }
+        }
+        if pending == 0 {
+            continue;
+        }
+        for &next in &successors[index] {
+            let seen = reached.entry(next).or_default();
+            let fresh = pending & !*seen;
+            if fresh != 0 {
+                *seen |= fresh;
+                work.push((next, 0, fresh));
+            }
+        }
+    }
+}
+
+/// What the callers of `addr` do with its further results, each caller with its use.
+fn uses_by_callers(program: &Program, addr: u64) -> Vec<(u64, ResultUse)> {
+    callers(program, addr)
+        .iter()
+        .filter_map(|&caller| Some((caller, shown(program, caller)?.further.get(&addr)?.clone())))
+        .collect()
 }
 
 fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, bool) {
@@ -295,6 +305,10 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
         summary.noreturn || further_result_registers(convention, summary).is_empty()
     };
     if summary.as_ref().is_some_and(ruled_out) {
+        return (0, false);
+    }
+    let uses = uses_by_callers(program, addr);
+    if uses.is_empty() {
         return (0, false);
     }
     let summary = summary.unwrap_or_default();
@@ -339,31 +353,47 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
     if results.is_empty() {
         return (0, false);
     }
-    let mut search = ResultReads {
-        program,
-        addr,
-        results,
-        passed_on,
-        passes,
-        furthest: 0,
-        returned: false,
+    let furthest_of = |uses: u32| {
+        let kept = uses & ((1u32 << results.len()) - 1);
+        (u32::BITS - kept.leading_zeros()) as usize
     };
-    for &caller in callers(program, addr).iter() {
-        let Some(blocks) = body(program, caller) else {
-            continue;
-        };
-        let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
-        for (first, block) in blocks.iter().enumerate() {
-            for (at, stmt) in block.stmts.iter().enumerate() {
-                if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), convention, .. })
-                    if *target == addr && convention.several_results())
-                {
-                    search.follow(caller, &blocks, &successors, first, at + 1);
-                }
+    let mut furthest = 0;
+    let mut returned = false;
+    for (caller, uses) in &uses {
+        furthest = furthest.max(furthest_of(uses.read));
+        for (callee, convention, handed) in &uses.handed {
+            // Outside Go the arguments a callee reads are found from its body, so another
+            // call to the function itself would only repeat what is being decided.
+            if (!convention.go_registers() && *callee == addr) || furthest_of(*handed) <= furthest {
+                continue;
+            }
+            let summary = super::summary::summary(program, *callee);
+            let Some(taken) = summary.arity else {
+                continue;
+            };
+            let arguments = convention.arguments();
+            let arguments = &arguments[..taken.min(arguments.len())];
+            let taken = results
+                .iter()
+                .enumerate()
+                .filter(|(_, register)| {
+                    arguments.contains(register)
+                        && summary
+                            .inputs
+                            .is_none_or(|inputs| inputs.contains(**register))
+                })
+                .fold(0, |taken, (position, _)| taken | 1 << position);
+            furthest = furthest.max(furthest_of(handed & taken));
+        }
+        // A return passes on those the caller returns.
+        if passed_on && furthest_of(uses.returned) > furthest {
+            returned = true;
+            if let Some(passes) = passes.checked_sub(1) {
+                let passed = further(program, *caller, passes);
+                furthest = furthest.max(furthest_of(uses.returned & ((1u32 << passed) - 1)));
             }
         }
     }
-    let (furthest, returned) = (search.furthest, search.returned);
     // Looked up last: few functions get this far.
     if furthest > 0
         && !go
@@ -558,11 +588,7 @@ pub fn callers(program: &Program, addr: u64) -> std::sync::Arc<[u64]> {
             .get(&addr)
             .into_iter()
             .flatten()
-            .filter_map(|site| {
-                let (start, function) = image.functions.range(..=*site).next_back()?;
-                let size = function.size.unwrap_or(super::UNKNOWN_SIZE);
-                (*site < start.saturating_add(size)).then_some(*start)
-            })
+            .filter_map(|site| Some(image.function_containing(*site)?.addr))
             .filter(|caller| *caller != addr)
             .collect();
         callers.into_iter().collect()

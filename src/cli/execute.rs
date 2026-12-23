@@ -98,9 +98,9 @@ pub(crate) fn run(
         } => {
             let binary = open(&path)?;
             let report = if options.returns.is_some() {
-                vlk::symbolic::solve(&*binary, &start, &options)?
+                vlk::symbolic::solve(&*binary, &start, &options, None)?
             } else {
-                vlk::symbolic::explore(&*binary, &start, &options)?
+                vlk::symbolic::explore(&*binary, &start, &options, None)?
             };
             if json {
                 println!("{:#}", json!(report));

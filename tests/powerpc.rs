@@ -51,6 +51,49 @@ fn singles_of_library_calls_are_converted() {
     }
 }
 
+/// A function is declared with the types its debug information gives, and a value the
+/// body keeps in the register of a `float` parameter loses no bits.
+#[test]
+fn single_parameters_are_declared_as_they_are() {
+    let source = "float unrounded(float a, double b, int n) {\n\
+                      double s = a; while (n-- > 0) s = s * b; return (float)s; }\n\
+         float rounded(float a, float b, int n) { while (n-- > 0) a = a * b; return a; }\n\
+         double product(float a, float b) { return (double)a * b; }\n";
+    for target in ["powerpc", "powerpc64le"] {
+        let triple = format!("--target={target}-linux-gnu");
+        let flags = [
+            triple.as_str(),
+            "-mhard-float",
+            "-O2",
+            "-g",
+            "-fno-unroll-loops",
+        ];
+        let Some(mut binary) = common::compiler::object("powerpc", &flags, source) else {
+            return;
+        };
+        let unrounded = printed(&mut binary, "unrounded");
+        assert!(
+            unrounded.contains("float unrounded(float a, double b, int n)"),
+            "{target}: {unrounded}"
+        );
+        assert!(unrounded.contains("double v"), "{target}: {unrounded}");
+        let rounded = printed(&mut binary, "rounded");
+        assert!(
+            rounded.contains("float rounded(float a, float b, int n)"),
+            "{target}: {rounded}"
+        );
+        assert!(
+            ![&unrounded, &rounded]
+                .iter()
+                .any(|code| code.contains(".bits")),
+            "{target}: {rounded}"
+        );
+        // C would multiply two singles as singles.
+        let product = printed(&mut binary, "product");
+        assert!(product.contains("(double)a"), "{target}: {product}");
+    }
+}
+
 /// A variadic function that returns a value in a pair of registers keeps
 /// the parameters its declaration names.
 #[test]

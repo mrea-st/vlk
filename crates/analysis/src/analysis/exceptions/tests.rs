@@ -1,6 +1,9 @@
-use super::split_at_unwinding_calls;
+use super::{receive_exceptions, split_at_unwinding_calls};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Call, CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{
+    BinOp, Block, Call, CallOutput, EXCEPTION, Expr, FunctionIr, Operation, RegRef, SELECTOR, Stmt,
+    StmtKind,
+};
 use vlk_types::types::{CallKind, Convention, Registers};
 
 const PAD: u64 = 0x100;
@@ -105,4 +108,51 @@ fn statements_without_an_address_stay_with_the_instruction_after_them() {
         returns(0, 0x18),
     ]);
     assert_eq!(blocks, [(0x10, 2), (0x14, 3), (PAD, 1)]);
+}
+
+#[test]
+fn blocks_after_a_landing_pad_read_what_the_unwinder_left() {
+    // The pad reads rax and rdx only past its first block, and rcx, which no unwinder
+    // restores; rbx is restored, and rsi is read by nothing.
+    let set = |index: u16, value: Expr| Stmt {
+        at: None,
+        kind: StmtKind::Assign {
+            dest: RegRef { index, width: 64 },
+            value,
+        },
+    };
+    let store = |register: u16| Stmt {
+        at: Some(PAD + 8),
+        kind: StmtKind::Store {
+            addr: Expr::reg(KEPT[0], 64),
+            value: Expr::reg(register, 64),
+            width: 8,
+        },
+    };
+    let pad = |first: Vec<Stmt>| {
+        let block = |start, stmts| Block { start, stmts };
+        let mut blocks = vec![
+            block(
+                0x10,
+                vec![set(0, Expr::constant(8)), call(0x10), Stmt::trap()],
+            ),
+            block(PAD, first),
+            block(
+                PAD + 8,
+                vec![store(0), store(2), store(1), returns(0, PAD + 9)],
+            ),
+        ];
+        receive_exceptions(&mut blocks, &[(PAD, vec![(0x10, 0x20)])], Convention::SysV);
+        blocks.swap_remove(1).stmts
+    };
+    let exception = set(0, Expr::reg(EXCEPTION, 64));
+    let unknown = set(1, Expr::apply(Operation::Undefined, Vec::new()));
+    let selector = set(2, Expr::reg(SELECTOR, 64));
+    assert_eq!(
+        pad(Vec::new()),
+        [exception.clone(), unknown.clone(), selector]
+    );
+    // What the pad writes itself it does not receive.
+    let own = set(2, Expr::constant(1));
+    assert_eq!(pad(vec![own.clone()]), [exception, unknown, own]);
 }

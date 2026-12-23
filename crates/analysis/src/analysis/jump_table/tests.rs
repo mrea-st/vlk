@@ -416,7 +416,8 @@ fn case(position: u64) -> u64 {
 
 /// Code with a table of 4-byte offsets from itself at `TABLE`, one to each case.
 fn table_of(entries: u64) -> vlk_program::program::Program {
-    let mut bytes = vec![0xff; 0x1000 + 4 * entries as usize + 0x100];
+    // An offset of zero after them leads to the table, which is no code.
+    let mut bytes = vec![0; 0x1000 + 4 * entries as usize + 0x100];
     for position in 0..entries {
         let offset = case(position).wrapping_sub(TABLE) as u32;
         let at = 0x1000 + 4 * position as usize;
@@ -532,7 +533,7 @@ fn a_check_bounds_the_table_wherever_it_lies_before_the_jump() {
         ],
     ));
     // Without flags: v = x < 4 ? 1 : 0; if (v == 0) goto third
-    let check = |then: u64| {
+    let check = |otherwise: Expr| {
         vec![
             vec![Stmt::branch(START + 16)],
             returned(),
@@ -543,8 +544,8 @@ fn a_check_bounds_the_table_wherever_it_lies_before_the_jump() {
                         cond: Cond::Cc,
                         lhs: Box::new(Expr::reg(0, 64)),
                         rhs: Box::new(Expr::Const(4)),
-                        then: Box::new(Expr::Const(then)),
-                        els: Box::new(Expr::Const(0)),
+                        then: Box::new(Expr::Const(1)),
+                        els: Box::new(otherwise),
                     }),
                 ),
                 branch(Cond::Eq, Expr::reg(3, 32), Expr::Const(0), 1),
@@ -552,9 +553,9 @@ fn a_check_bounds_the_table_wherever_it_lies_before_the_jump() {
             vec![through(Expr::reg(0, 64))],
         ]
     };
-    bounded(only(&program, check(1)));
-    // Where both answers may be zero, the check says nothing.
-    assert!(only(&program, check(0)).estimated);
+    bounded(only(&program, check(Expr::Const(0))));
+    // Where neither answer has to be zero, the check says nothing.
+    assert!(only(&program, check(Expr::reg(5, 64))).estimated);
 }
 
 #[test]
@@ -569,7 +570,7 @@ fn every_way_to_the_jump_adds_the_values_it_brings() {
             vec![through(Expr::reg(0, 64))],
         ],
     );
-    assert_eq!(labels(&table), [0, 1, 2, 3, 4]);
+    assert_eq!(labels(&table), [0, 1, 4]);
     assert!(!table.estimated);
 }
 
@@ -941,4 +942,35 @@ fn a_block_nothing_enters_brings_no_values() {
         ],
     );
     assert_eq!(labels(&table), [0, 1, 2, 3]);
+}
+
+#[test]
+fn an_index_from_other_memory_is_read_once() {
+    let index = Expr::Load {
+        addr: Box::new(Expr::reg(6, 64)),
+        width: 4,
+        signed: false,
+    };
+    let blocks = |jump: Vec<Stmt>| {
+        vec![
+            vec![
+                set(0, low(index.clone())),
+                branch(Cond::Hi, Expr::reg(0, 64), Expr::Const(3), 2),
+            ],
+            jump,
+            returned(),
+        ]
+    };
+    // The register that holds it is written again before the jump.
+    let entry = entry_at(Expr::bin(
+        BinOp::Add,
+        Expr::Const(TABLE),
+        Expr::bin(BinOp::Shl, Expr::reg(0, 64), Expr::Const(2)),
+    ));
+    let table = only(
+        &table_of(6),
+        blocks(vec![set(0, entry), Stmt::jump(Expr::reg(0, 64))]),
+    );
+    assert_eq!(labels(&table), [0, 1, 2, 3]);
+    assert_eq!((table.index, table.read_at), (Expr::reg(0, 64), Some(0)));
 }

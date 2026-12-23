@@ -40,3 +40,45 @@ fn a_word_returned_from_the_frame_is_read_a_member_at_a_time() {
         );
     }
 }
+
+fn part(shift: u64, kept: u64) -> Expr {
+    let word = Expr::reg(7, 64);
+    let word = if shift == 0 {
+        word
+    } else {
+        Expr::bin(BinOp::Shr, word, Expr::Const(shift))
+    };
+    Expr::bin(BinOp::And, word, Expr::Const(kept))
+}
+
+/// The members of `struct { uint32_t a; uint16_t b; uint8_t c[2]; }` in one register.
+const PLACES: [(u64, u8); 4] = [(0, 4), (4, 2), (6, 1), (7, 1)];
+
+#[test]
+fn members_of_differing_sizes_become_variables() {
+    let sum = |lhs, rhs| Expr::bin(BinOp::Add, lhs, rhs);
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![Stmt::ret(sum(
+            sum(part(0, 0xffff_ffff), part(32, 0xffff)),
+            Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::Const(56)),
+        ))],
+    );
+    let variables = split(&mut ir, 7, 8, &PLACES).expect("whole members are read");
+    assert_eq!(
+        ir.blocks[0].stmts.last(),
+        Some(&Stmt::ret(sum(
+            sum(Expr::reg(variables[0], 32), Expr::reg(variables[1], 16)),
+            Expr::reg(variables[3], 8),
+        )))
+    );
+    assert_eq!(ir.blocks[0].stmts.len(), 5);
+}
+
+#[test]
+fn a_read_across_members_keeps_the_word() {
+    let ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(part(16, 0xffff_ffff))]);
+    let mut split_ir = ir.clone();
+    assert_eq!(split(&mut split_ir, 7, 8, &PLACES), None);
+    assert_eq!(split_ir.blocks[0].stmts, ir.blocks[0].stmts);
+}

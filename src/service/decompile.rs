@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use super::{Binary, cached};
 use crate::analysis::Analysis;
+use crate::api_hashes::ApiHash;
 use crate::deadline::passed;
 use crate::error::{Error, Result};
 use crate::project::{Prepared, Project};
@@ -22,6 +23,16 @@ impl Binary {
         addr: u64,
         deadline: Option<Instant>,
     ) -> Result<render::Rendered> {
+        let (rendered, _) = self.decompile_with_hashes(addr, deadline)?;
+        Ok(rendered)
+    }
+
+    /// The printed function with the API hashes found for its comments.
+    pub(super) fn decompile_with_hashes(
+        &mut self,
+        addr: u64,
+        deadline: Option<Instant>,
+    ) -> Result<(render::Rendered, Vec<ApiHash>)> {
         self.refresh_project(deadline)?;
         let addr = self.program.image().code_address(addr);
         if !self.program.image().functions.contains_key(&addr) {
@@ -60,7 +71,7 @@ impl Binary {
         overrides: &BTreeMap<u64, DeclaredSignature>,
         decoded_strings: &[crate::eval::emulation::DecodedString],
         deadline: Option<Instant>,
-    ) -> Result<render::Rendered> {
+    ) -> Result<(render::Rendered, Vec<ApiHash>)> {
         passed(deadline)?;
         let mut ir = std::borrow::Cow::Borrowed(&analysis.ir);
         let annotations = self.annotations()?;
@@ -102,7 +113,7 @@ impl Binary {
             project.validate_rendered_names(&rendered.code)?;
         }
         self.add_heading(&mut rendered.code, &ir, annotations);
-        Ok(rendered)
+        Ok((rendered, api_hashes))
     }
 
     /// The annotation project with what it changes for every function.

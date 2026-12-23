@@ -75,12 +75,14 @@ pub(super) fn handle(
         let start: String = field(&request, "start")?;
         let options = field(&request, "options")?;
         let start_state = State::new(binary, &start, &options)?;
+        start_state.limit(deadline);
         return registry.insert(start_state, 0).map(|id| json!(id));
     }
     let id: usize = field(&request, "state")?;
     let Some(mut state) = registry.states.remove(&id) else {
         return Err(invalid("unknown symbolic state handle"));
     };
+    state.limit(deadline);
     if action == "dispose" {
         if registry.states.is_empty() {
             registry.released += registry.terms.len();

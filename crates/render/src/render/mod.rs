@@ -109,8 +109,7 @@ use crate::render::naming::member_access;
 use crate::render::structure::{Node, structure_best};
 use vlk_analysis::analysis::refs::Reference;
 use vlk_analysis::analysis::widths::narrow_registers;
-#[cfg(test)]
-use vlk_analysis::passes::frame_slots::block_entry_frame_offsets;
+use vlk_analysis::passes::frame_slots::displacements;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
 use vlk_types::types::type_of;
@@ -143,12 +142,9 @@ pub fn project_locals(
     ir: &vlk_ir::ir::FunctionIr,
 ) -> Vec<(i64, String, vlk_types::types::CType, u64)> {
     let types = vlk_analysis::analysis::variables::types(ir);
-    let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(
-        ir,
-        vlk_arch::arch::stack_pointer(ir.isa),
-    );
+    let frames = displacements(ir);
     let roles = naming::roles::infer(ir, &Symbols::default());
-    let layout = vlk_analysis::passes::frame_objects::layout(ir, frames, &[], &|_| None);
+    let layout = vlk_analysis::passes::frame_objects::layout(ir, frames, &|_| None);
     let locals = locals::stack_locals_with_roles(ir, &layout, &types, &Symbols::default(), &roles);
     let mut seen = rustc_hash::FxHashSet::default();
     locals

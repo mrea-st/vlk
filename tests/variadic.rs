@@ -124,6 +124,71 @@ fn lists_recompile_across_target_abis() {
     INTEGERS.recompiles("aarch64-unknown-linux-gnu", &["-O2"]);
 }
 
+/// A function that takes an argument of the type each character of its format
+/// names reads its list in the cases of a switch.
+#[test]
+fn a_list_read_in_the_cases_of_a_switch_recompiles() {
+    let source = "int format(const char *text, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, text);
+    int total = 0;
+    for (; *text; ++text) {
+        switch (*text) {
+        case 'c': total += 1; break;
+        case 'd': total += __builtin_va_arg(args, int); break;
+        case 'e': total -= 3; break;
+        case 'f': total += (int)__builtin_va_arg(args, double); break;
+        case 'g': total ^= 0x55; break;
+        case 'h': total *= 3; break;
+        case 'i': total -= __builtin_va_arg(args, int); break;
+        default: total += 7; break;
+        }
+    }
+    __builtin_va_end(args);
+    return total;
+}
+";
+    for target in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "arm64-apple-macos11",
+        "x86_64-pc-windows-msvc",
+        "riscv64-unknown-linux-gnu",
+    ] {
+        for level in ["-O0", "-O2"] {
+            for tables in [&[][..], &["-fno-jump-tables"]] {
+                let target_flag = format!("--target={target}");
+                let mut flags = vec![target_flag.as_str(), level, "-g"];
+                flags.extend(tables);
+                let Some(mut binary) = common::compiler::object("variadic-switch", &flags, source)
+                else {
+                    continue;
+                };
+                let address = binary
+                    .find("format")
+                    .or_else(|_| binary.find("_format"))
+                    .expect("the function of the fixture")
+                    .addr;
+                let code = binary.decompile(address, None).expect("decompiled");
+                for text in ["va_arg(varargs, int)", "va_arg(varargs, double)"] {
+                    assert!(code.contains(text), "{flags:?}: {code}");
+                }
+                common::compiler::run_c(
+                    "variadic-switch",
+                    &format!(
+                        "#include <stdint.h>\n#include <stdbool.h>\n{code}\n#define format expected\n{source}#undef format\n\
+                         #define CHECK(...) if (format(__VA_ARGS__) != expected(__VA_ARGS__)) return 1;\n\
+                         int main(void) {{\nCHECK(\"\") CHECK(\"cehg?\")\n\
+                         CHECK(\"dfdfidchfd\", 5, 2.5, -7, 9.0, 11, 13, -4.5, 1 << 20)\n\
+                         CHECK(\"ffffffffffdddddd\", 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 1, 2, 3, 4, 5, 6)\n\
+                         return 0;\n}}\n"
+                    ),
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn powerpc_lists_recompile() {
     // An object leaves the 64-bit constant pool unrelocated; a zero computed
@@ -730,7 +795,8 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
 }
 
 /// Targets whose list is a pointer to the arguments in memory.
-const POINTER_TARGETS: [&str; 8] = [
+const POINTER_TARGETS: [&str; 9] = [
+    "x86_64-pc-windows-msvc",
     "mips64el-unknown-linux-gnuabi64",
     "mips64-unknown-linux-gnuabi64",
     "riscv64-unknown-linux-gnu",
@@ -1162,11 +1228,7 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
         ) else {
             continue;
         };
-        let union = if target.starts_with("i386") {
-            "(union { uint32_t words[3]; long double value; }){ { "
-        } else {
-            "(union { uint64_t words[2]; long double value; }){ { "
-        };
+        let union = "(union { uint64_t words[2]; long double value; }){ { ";
         let mut call = |name: &str| {
             let address = binary.find(name).expect("the fixture's function").addr;
             let code = binary.decompile(address, None).expect("decompiled");

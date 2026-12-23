@@ -113,15 +113,35 @@ fn saved_virtual_target_is_not_reloaded_after_a_store() {
     let mut ir = binary.analysis(address, None).unwrap().ir.clone();
     let symbols = vlk::render::callee_names(binary.program());
     let arg = Expr::reg(ir.params[0].index, 64);
+    let saved = ir.unused_variable().expect("a variable to save it in");
     let block = &mut ir.blocks[0];
     let position = block
         .stmts
         .iter()
         .position(|stmt| matches!(&stmt.kind, StmtKind::Call(_)))
         .unwrap();
-    block
-        .stmts
-        .insert(position, Stmt::store(arg, Expr::Const(0), 8));
+    let StmtKind::Call(Call {
+        through: Some(Expr::Load { addr: entry, .. }),
+        ..
+    }) = &mut block.stmts[position].kind
+    else {
+        panic!("a call through a table");
+    };
+    let Expr::Bin { lhs: table, .. } = entry.as_mut() else {
+        panic!("an entry of the table");
+    };
+    let load = std::mem::replace(table.as_mut(), Expr::reg(saved, 64));
+    let saved = vlk::ir::RegRef {
+        index: saved,
+        width: 64,
+    };
+    block.stmts.splice(
+        position..position,
+        [
+            Stmt::assign(saved, load),
+            Stmt::store(arg, Expr::Const(0), 8),
+        ],
+    );
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(code.contains("((uint64_t (*)())"), "{code}");
     let mut text = String::from(HEADER);

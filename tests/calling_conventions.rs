@@ -288,6 +288,7 @@ fn a_call_through_a_declared_function_pointer_leaves_its_result_extended() {
         ("riscv64", true),
         ("mips64", true),
         ("powerpc64", true),
+        ("i386", false),
         ("riscv32", false),
         ("mips32", false),
     ] {

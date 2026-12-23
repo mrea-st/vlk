@@ -13,21 +13,28 @@ fn call(at: u64, target: u64) -> Vec<u8> {
 /// The functions that take eax among `functions`, the last of them called
 /// from other modules too.
 fn found(functions: &[(u64, Vec<u8>)], declared: &[(u64, u32)]) -> Vec<u64> {
+    let mut found: Vec<u64> = solved(functions, declared)
+        .into_iter()
+        .filter(|(_, inputs)| inputs.first_in_eax)
+        .map(|(addr, _)| addr)
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+fn solved(functions: &[(u64, Vec<u8>)], declared: &[(u64, u32)]) -> FxHashMap<u64, I386Inputs> {
     let flows = functions
         .iter()
-        .map(|(addr, code)| (*addr, flow_in(code, *addr, |_| None)))
+        .map(|(addr, code)| (*addr, flow_in(code, *addr, |_| None, |_| Callee::default())))
         .collect();
     let last = functions.last().unwrap().0;
-    let mut found: Vec<u64> = solve(
+    solve(
         &flows,
         |_| true,
         |addr| addr != last,
+        |_| None,
         &declared.iter().copied().collect(),
     )
-    .into_iter()
-    .collect();
-    found.sort_unstable();
-    found
 }
 
 /// Runs `before`, then calls `target` and returns.
@@ -98,11 +105,21 @@ fn a_constant_made_from_a_register_does_not_read_it() {
         vec![0x83, 0xe0, 0x00, 0xc3], // and eax, 0
         vec![0x83, 0xc8, 0xff, 0xc3], // or eax, -1
     ] {
-        assert_eq!(flow_in(&code, LEAF, |_| None).reads, 0, "{code:x?}");
+        assert_eq!(
+            flow_in(&code, LEAF, |_| None, |_| Callee::default()).reads,
+            0,
+            "{code:x?}"
+        );
     }
     // and eax, 1
     assert_eq!(
-        flow_in(&[0x83, 0xe0, 0x01, 0xc3], LEAF, |_| None).reads,
+        flow_in(
+            &[0x83, 0xe0, 0x01, 0xc3],
+            LEAF,
+            |_| None,
+            |_| Callee::default()
+        )
+        .reads,
         EAX
     );
 }
@@ -114,4 +131,90 @@ fn debug_information_decides_before_the_code() {
     let leaf = (LEAF, TRIPLE.to_vec());
     assert_eq!(found(&[leaf.clone(), unset], &[(LEAF, 0b101)]), [LEAF]);
     assert!(found(&[leaf, set], &[(LEAF, 0b110)]).is_empty());
+}
+
+/// What the function of `code` reads and only stores where nothing known calls it.
+fn alone(code: &[u8]) -> (u16, u16) {
+    let inputs = solved(&[(LEAF, code.to_vec())], &[])[&LEAF];
+    (inputs.read, inputs.stored)
+}
+
+#[test]
+fn a_register_stored_only_to_make_room_is_not_read() {
+    // push ecx; mov eax, [esp + 8]; mov [esp], eax; add eax, [esp]; pop ecx; ret
+    let room = [
+        0x51, 0x8b, 0x44, 0x24, 0x08, 0x89, 0x04, 0x24, 0x03, 0x04, 0x24, 0x59, 0xc3,
+    ];
+    assert_eq!(alone(&room), (0, ECX));
+    // push ecx; pop edx; ret
+    assert_eq!(alone(&[0x51, 0x5a, 0xc3]), (0, ECX));
+    // push ebp; mov ebp, esp; push ecx; mov [ebp - 4], 0; mov eax, [ebp - 4]; leave; ret
+    let framed = [
+        0x55, 0x89, 0xe5, 0x51, 0xc7, 0x45, 0xfc, 0, 0, 0, 0, 0x8b, 0x45, 0xfc, 0xc9, 0xc3,
+    ];
+    assert_eq!(alone(&framed), (0, ECX));
+    // push eax; call next; next: pop ecx; mov eax, [ecx]; add esp, 4; ret
+    let positioned = [
+        0x50, 0xe8, 0, 0, 0, 0, 0x59, 0x8b, 0x01, 0x83, 0xc4, 0x04, 0xc3,
+    ];
+    assert_eq!(alone(&positioned), (0, EAX));
+}
+
+#[test]
+fn a_register_read_back_from_the_stack_is_read() {
+    // push ecx; mov eax, [esp]; pop ecx; ret
+    assert_eq!(alone(&[0x51, 0x8b, 0x04, 0x24, 0x59, 0xc3]).0, ECX);
+    // push ebp; mov ebp, esp; push ecx; movzx eax, byte [ebp - 4]; leave; ret
+    let byte = [0x55, 0x89, 0xe5, 0x51, 0x0f, 0xb6, 0x45, 0xfc, 0xc9, 0xc3];
+    assert_eq!(alone(&byte).0, 0x10);
+    // push ecx; pop edx; mov eax, edx; ret
+    assert_eq!(alone(&[0x51, 0x5a, 0x89, 0xd0, 0xc3]).0, ECX);
+    // push ecx; pop eax; ret: the result may be the argument
+    assert_eq!(alone(&[0x51, 0x58, 0xc3]).0, ECX);
+    // push ecx; mov ecx, 1; pop ecx; mov eax, [ecx]; ret
+    let restored = [0x51, 0xb9, 1, 0, 0, 0, 0x59, 0x8b, 0x01, 0xc3];
+    assert_eq!(alone(&restored).0, ECX);
+}
+
+#[test]
+fn a_register_pushed_before_a_call_is_read_where_the_callee_takes_it() {
+    // mov eax, [esp + 4]; ret
+    let takes = (LEAF, vec![0x8b, 0x44, 0x24, 0x04, 0xc3]);
+    let takes_nothing = (
+        LEAF,
+        FIVE.iter().copied().chain([0xc3]).collect::<Vec<u8>>(),
+    );
+    // push ecx; call; pop ecx; ret
+    let mut pushes = calling(CALLER, &[0x51], LEAF);
+    pushes.insert(pushes.len() - 1, 0x59);
+    let read = |leaf: &(u64, Vec<u8>)| {
+        solved(&[leaf.clone(), (CALLER, pushes.clone())], &[])[&CALLER].read
+    };
+    assert_eq!(read(&takes), ECX);
+    assert_eq!(read(&takes_nothing), 0);
+    // Nothing is known of the callee, nor of the callers.
+    assert_eq!(alone(&pushes).0, ECX);
+    // call [edx]: a method reached through a table
+    assert_eq!(alone(&[0x51, 0xff, 0x12, 0xc3]).0, ECX | EDX);
+}
+
+#[test]
+fn a_function_calling_itself_takes_the_registers_it_uses() {
+    // push ebp; mov ebp, esp; push ebx; mov ebx, eax; mov eax, edx; push ecx; test ebx, ebx;
+    // jle 1f; lea eax, [edx + edx*2]; lea edx, [eax + ebx]; lea eax, [ebx - 1]; call self;
+    // xor eax, ebx; 1: pop edx; pop ebx; pop ebp; ret
+    let mut code = vec![
+        0x55, 0x89, 0xe5, 0x53, 0x89, 0xc3, 0x89, 0xd0, 0x51, 0x85, 0xdb, 0x7e, 0x10, 0x8d, 0x04,
+        0x52, 0x8d, 0x14, 0x18, 0x8d, 0x43, 0xff,
+    ];
+    code.extend(call(LEAF + code.len() as u64, LEAF));
+    code.extend([0x31, 0xd8, 0x5a, 0x5b, 0x5d, 0xc3]);
+    // mov edx, eax
+    let mut before = FIVE.to_vec();
+    before.extend([0x89, 0xc2]);
+    before.extend(FIVE);
+    let sets = (CALLER, calling(CALLER, &before, LEAF));
+    let inputs = solved(&[(LEAF, code), sets], &[])[&LEAF];
+    assert!(inputs.first_in_eax);
+    assert_eq!((inputs.read, inputs.stored), (EAX | EDX, ECX));
 }

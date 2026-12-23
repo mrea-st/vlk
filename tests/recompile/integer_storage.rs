@@ -92,11 +92,7 @@ fn folded_calls_keep_the_temporary_integer_conversion() {
             }
             let printed = vlk::render::render(&ir, &[], &symbols, &[]);
             if op != BinOp::Sar || ty == CType::I64 {
-                assert!(
-                    printed.contains("64_t)(small_result())")
-                        || printed.contains("64_t)small_result()"),
-                    "{printed}"
-                );
+                assert!(printed.contains("64_t)small_result()"), "{printed}");
             }
             let function_definition = if op == BinOp::Sar {
                 "static uint64_t small_result(void) { return UINT64_MAX; }"

@@ -2,11 +2,7 @@ use rustc_hash::FxHashMap;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 use super::indexed;
-use crate::passes::frame_slots::{Stack, Step, frame_slot};
-
-fn stack_offset(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
-    crate::passes::frame_slots::checked_frame_slot(expr, frame, sp)
-}
+use crate::passes::frame_slots::{Displacements, frame_slot};
 
 /// The operands of `stmt` that may hold frame addresses the C names: none
 /// of `va_start` and `va_arg`, whose list and save area `va_list` names, and
@@ -22,25 +18,11 @@ pub fn frame_operands(stmt: &Stmt) -> Vec<&Expr> {
     }
 }
 
-pub fn frame_after(stmt: &Stmt, frame: Option<i64>, sp: u16) -> Option<i64> {
-    if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-        && dest.index == sp
-    {
-        frame
-            .filter(|_| dest.width == 64)
-            .and_then(|frame| stack_offset(value, frame, sp))
-    } else if vlk_ir::ir::visit::statement_writes_register(stmt, sp) {
-        None
-    } else {
-        frame
-    }
-}
-
 /// All memory accesses retain unknown frame origins as evidence against a global name.
 pub fn stack_arguments(
     ir: &FunctionIr,
     sp: u16,
-    frames: &[Option<i64>],
+    frames: &Displacements,
 ) -> Vec<(Expr, Option<i64>, u8)> {
     fn visit(expr: &Expr, frame: Option<i64>, sp: u16, out: &mut Vec<(Expr, Option<i64>, u8)>) {
         if matches!(expr, Expr::Bin { .. })
@@ -48,18 +30,18 @@ pub fn stack_arguments(
         {
             out.push((
                 expr.clone(),
-                frame.and_then(|frame| stack_offset(expr, frame, sp)),
+                frame.and_then(|frame| frame_slot(expr, frame, sp)),
                 0,
             ));
         }
         if let Some((base, _)) = offset_local(expr, sp) {
-            let slot = frame.and_then(|frame| stack_offset(&base, frame, sp));
+            let slot = frame.and_then(|frame| frame_slot(&base, frame, sp));
             out.push((base, slot, 0));
         }
         if let Expr::Load { addr, width, .. } = expr {
             out.push((
                 addr.as_ref().clone(),
-                frame.and_then(|frame| stack_offset(addr, frame, sp)),
+                frame.and_then(|frame| frame_slot(addr, frame, sp)),
                 *width,
             ));
         }
@@ -67,55 +49,26 @@ pub fn stack_arguments(
             visit(child, frame, sp, out);
         }
     }
-    let invariant = frames.len() == ir.blocks.len()
-        && frames.first() == Some(&Some(0))
-        && frames
-            .iter()
-            .all(|frame| frame.is_none() || *frame == Some(0))
-        && ir.blocks.iter().all(|block| {
-            let mut frame = Some(0);
-            block.stmts.iter().all(|stmt| {
-                frame = frame_after(stmt, frame, sp);
-                !matches!(&stmt.kind, StmtKind::Unsupported { .. }) && frame == Some(0)
-            })
-        });
-    let frame_at = |index: usize| {
-        if invariant {
-            Some(0)
-        } else {
-            frames.get(index).copied().flatten()
-        }
-    };
     let mut out = Vec::new();
-    let mut consistent = frames.first() == Some(&Some(0));
+    // A jump to an unknown place in the function may find the stack pointer anywhere it
+    // ever is.
+    let still = frames.iter().flatten().all(|frame| *frame == Some(0));
+    let mut consistent = true;
     let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
-    for ((position, block), edges) in ir.blocks.iter().enumerate().zip(edges) {
-        let mut frame = frame_at(position);
-        consistent &= invariant || (!edges.unknown_normal && !edges.unknown_exceptional);
-        for stmt in &block.stmts {
+    for ((block, frames), edges) in ir.blocks.iter().zip(frames).zip(edges) {
+        consistent &= still || !edges.unknown_normal && !edges.unknown_exceptional;
+        for (stmt, frame) in block.stmts.iter().zip(frames) {
             if let StmtKind::Store { addr, width, .. } = &stmt.kind {
                 out.push((
                     addr.clone(),
-                    frame.and_then(|frame| stack_offset(addr, frame, sp)),
+                    frame.and_then(|frame| frame_slot(addr, frame, sp)),
                     *width,
                 ));
             }
             for value in frame_operands(stmt) {
-                visit(value, frame, sp, &mut out);
-            }
-            frame = frame_after(stmt, frame, sp);
-            if matches!(&stmt.kind, StmtKind::Call(_)) {
-                consistent &= edges
-                    .exceptional
-                    .iter()
-                    .all(|next| frame_at(*next) == frame);
-            } else if matches!(&stmt.kind, StmtKind::Unsupported { .. })
-                && !edges.exceptional.is_empty()
-            {
-                consistent = false;
+                visit(value, *frame, sp, &mut out);
             }
         }
-        consistent &= edges.normal.iter().all(|next| frame_at(*next) == frame);
     }
     if !consistent {
         for (_, slot, _) in &mut out {
@@ -173,7 +126,7 @@ pub type FrameAccess = (Option<i64>, Expr, u8, Option<bool>);
 pub fn frame_accesses(
     ir: &FunctionIr,
     sp: u16,
-    frames: &[Option<i64>],
+    frames: &Displacements,
 ) -> (Vec<FrameAccess>, FxHashMap<i64, Option<u8>>) {
     let mut accesses = Vec::new();
     let mut elements: FxHashMap<i64, Option<u8>> = FxHashMap::default();
@@ -184,20 +137,12 @@ pub fn frame_accesses(
         }
         _ => None,
     };
-    for (position, block) in ir.blocks.iter().enumerate() {
-        let Some(frame) = frames[position] else {
-            continue;
-        };
-        let mut frame = frame;
-        for stmt in &block.stmts {
-            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-                && dest.index == sp
-            {
-                match Stack::at(ir, sp).step(frame, value) {
-                    Step::Moves(next) => frame = next,
-                    Step::Unknown => break,
-                    Step::Other => {}
-                }
+    for (block, frames) in ir.blocks.iter().zip(frames) {
+        for (stmt, frame) in block.stmts.iter().zip(frames) {
+            let Some(frame) = *frame else {
+                continue;
+            };
+            if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp) {
                 continue;
             }
             if let StmtKind::Store { addr, width, .. } = &stmt.kind {

@@ -12,8 +12,8 @@ use super::{constants, flags};
 pub(super) struct Exit {
     pub(super) flags: Option<flags::Flags>,
     pub(super) touched: bool,
-    /// Whether an instruction of the block read flags it did not know.
-    pub(super) wanted: bool,
+    /// The flags an instruction of the block read and did not know.
+    pub(super) wanted: u16,
 }
 
 impl Exit {
@@ -22,7 +22,7 @@ impl Exit {
         Self {
             touched: flags.is_some(),
             flags,
-            wanted: false,
+            wanted: 0,
         }
     }
 }
@@ -36,17 +36,19 @@ pub(super) enum Form {
     Operands,
     /// Their values, as a byte and the overflow flag.
     Condition,
+    /// The values of those every block knows, in the same way.
+    Known,
     /// The zero flag alone.
     Zero,
 }
 
 impl Form {
-    const ALL: [Self; 3] = [Self::Operands, Self::Condition, Self::Zero];
+    const ALL: [Self; 4] = [Self::Operands, Self::Condition, Self::Known, Self::Zero];
 
     fn serves(self, isa: Isa) -> bool {
         match self {
             Self::Operands => true,
-            Self::Condition => {
+            Self::Condition | Self::Known => {
                 matches!(isa, Isa::Arm32 | Isa::AArch64 | Isa::I386 | Isa::X86_64)
             }
             Self::Zero => matches!(isa, Isa::X86_64 | Isa::I386 | Isa::Arm32),
@@ -57,10 +59,7 @@ impl Form {
     fn values(self) -> Option<flags::Flags> {
         match self {
             Self::Operands => None,
-            Self::Condition => Some(flags::Flags::stored(
-                Expr::reg(CONDITION_BYTE, 64),
-                Some(Expr::reg(CONDITION_OVERFLOW, 64)),
-            )),
+            Self::Condition | Self::Known => Some(received(0, 0)),
             Self::Zero => Some(flags::Flags::zero(Expr::reg(ZERO_CARRIED, 64))),
         }
     }
@@ -77,6 +76,25 @@ impl Form {
                 let (byte, overflow) = condition_values(flags, isa)?;
                 vec![(CONDITION_BYTE, byte), (CONDITION_OVERFLOW, overflow)]
             }
+            Self::Known => {
+                let flags = flags.settled(isa);
+                let unknown = flags.unknown();
+                let values = [
+                    (
+                        CONDITION_BYTE,
+                        flags.lhs.clone(),
+                        flags::ALL & !flags::OVERFLOW,
+                    ),
+                    (CONDITION_OVERFLOW, flags.rhs.clone(), flags::OVERFLOW),
+                ];
+                let values: Vec<_> = values
+                    .into_iter()
+                    .filter(|(_, _, held)| held & !unknown != 0)
+                    .map(|(register, value, _)| (register, value))
+                    .collect();
+                let received = received(unknown, flags.undefined());
+                return (!values.is_empty()).then_some((received, values));
+            }
             Self::Zero => {
                 let zero = flags
                     .test(Cond::Eq, isa)
@@ -86,6 +104,35 @@ impl Form {
         };
         Some((self.values()?, values))
     }
+
+    /// What reaches a block that `first` and `second` both reach.
+    fn meet(self, first: &Leaves, second: &Leaves) -> Leaves {
+        match (first, second) {
+            (first, second) if first == second => first.clone(),
+            (Leaves::Known(first), Leaves::Known(second)) if self == Self::Known => {
+                let unknown = first.unknown() | second.unknown();
+                let undefined = first.undefined() & second.undefined();
+                if unknown == flags::ALL {
+                    Leaves::Unknown
+                } else {
+                    Leaves::Known(Box::new(received(unknown, undefined)))
+                }
+            }
+            _ => Leaves::Unknown,
+        }
+    }
+}
+
+/// The flags a block receives as values, but `unknown`.
+fn received(unknown: u16, undefined: u16) -> flags::Flags {
+    let flags = flags::Flags::stored(
+        Expr::reg(CONDITION_BYTE, 64),
+        Some(Expr::reg(CONDITION_OVERFLOW, 64)),
+    );
+    if unknown == 0 {
+        return flags;
+    }
+    flags.lacking(unknown, undefined)
 }
 
 /// What blocks begin with, found by lifting: the flags each block that
@@ -96,10 +143,10 @@ pub(super) struct Carried {
     pub(super) constants: FxHashMap<u64, constants::Facts>,
     pub(super) entry: FxHashMap<u64, (Form, flags::Flags)>,
     exporters: FxHashMap<u64, Vec<Form>>,
-    /// The blocks that read flags they did not know in some lift.
-    readers: FxHashSet<u64>,
+    /// The flags that blocks read and did not know in some lift.
+    readers: FxHashMap<u64, u16>,
     /// The blocks looked at so far. Their next flags come in no form more
-    /// telling than their last.
+    /// telling than their last, and with no flag that was not known then.
     tried: FxHashSet<u64>,
 }
 
@@ -177,14 +224,17 @@ pub(super) fn flags(
         tried: last.tried.clone(),
         ..Carried::default()
     };
-    carried.readers.extend(
-        exits
-            .iter()
-            .filter(|(_, exit)| exit.wanted)
-            .map(|(start, _)| *start),
-    );
+    for (start, exit) in exits {
+        if exit.wanted != 0 {
+            *carried.readers.entry(*start).or_default() |= exit.wanted;
+        }
+    }
+    let mut wanted: Vec<u16> = blocks
+        .iter()
+        .map(|block| carried.readers.get(&block.start).copied().unwrap_or(0))
+        .collect();
     let mut readers: Vec<usize> = (0..blocks.len())
-        .filter(|index| carried.readers.contains(&blocks[*index].start))
+        .filter(|index| wanted[*index] != 0)
         .collect();
     if readers.is_empty() {
         return carried;
@@ -198,7 +248,7 @@ pub(super) fn flags(
                 .iter()
                 .map(|block| leaves(isa, form, block, exits, &last.tried))
                 .collect();
-            let arriving = arriving(blocks, &left, extra_targets, &predecessors);
+            let arriving = arriving(form, blocks, &left, extra_targets, &predecessors);
             (form, left, arriving)
         })
         .collect();
@@ -210,14 +260,20 @@ pub(super) fn flags(
         let allowed = |form: Form, flags: &flags::Flags| {
             !last.tried.contains(&start)
                 || before.is_some_and(|(last, held)| {
-                    (*last as u8) < form as u8 || (*last == form && held == flags)
+                    let fewer = held.unknown() & !flags.unknown() == 0;
+                    (*last as u8) < form as u8
+                        || *last == form && (held == flags || form == Form::Known && fewer)
                 })
         };
         let found = forms.iter().find_map(|(form, left, arriving)| {
             let Leaves::Known(flags) = &arriving[index] else {
                 return None;
             };
-            allowed(*form, flags).then_some((*form, left, flags))
+            // The zero flag alone passes in its own form.
+            let supplied = wanted[index] & !flags.unknown();
+            let zero = supplied == flags::ZERO && Form::Zero.serves(isa);
+            let useful = *form != Form::Known || supplied != 0 && !zero;
+            (useful && allowed(*form, flags)).then_some((*form, left, flags))
         });
         let Some((form, left, flags)) = found else {
             continue;
@@ -230,11 +286,17 @@ pub(super) fn flags(
                 forms.push(form);
                 forms.sort_unstable_by_key(|form| *form as u8);
             }
-            let known = exits[&start]
+            let passed = exits[&start]
                 .flags
                 .as_ref()
-                .is_some_and(|flags| form.pass(flags, isa).is_some());
-            if (!known || last.tried.contains(&start)) && seen.insert(setter) {
+                .and_then(|flags| form.pass(flags, isa));
+            let known = passed.is_some_and(|(flags, _)| flags.unknown() & wanted[index] == 0);
+            if known && !last.tried.contains(&start) {
+                continue;
+            }
+            let more = wanted[index] & !wanted[setter] != 0;
+            wanted[setter] |= wanted[index];
+            if seen.insert(setter) || more {
                 readers.push(setter);
             }
         }
@@ -272,10 +334,10 @@ fn leaves(
     }
     let passed = exit.flags.as_ref().and_then(|flags| form.pass(flags, isa));
     // An instruction left unsupported may set flags in a way not known here.
-    let decided = form != Form::Condition || !unsupported(block);
+    let decided = !matches!(form, Form::Condition | Form::Known) || !unsupported(block);
     let flags = match passed {
         Some((flags, _)) if decided => Some(flags),
-        Some(_) if !exit.wanted => None,
+        Some(_) if exit.wanted == 0 => None,
         _ if tried.contains(&block.start) => None,
         _ => form.values(),
     };
@@ -283,9 +345,10 @@ fn leaves(
 }
 
 /// A forward pass: a join keeps flags only where every block before it
-/// leaves the same. A jump-table case may be entered by a jump the blocks
-/// do not show, so it never takes flags.
+/// leaves the same, or those that each of them knows. A jump-table case may
+/// be entered by a jump the blocks do not show, so it never takes flags.
 fn arriving(
+    form: Form,
     blocks: &[Block],
     left: &[Leaves],
     extra_targets: &FxHashSet<u64>,
@@ -317,8 +380,8 @@ fn arriving(
                 };
                 if merged == Leaves::Passed {
                     merged = leaves.clone();
-                } else if *leaves != Leaves::Passed && *leaves != merged {
-                    merged = Leaves::Unknown;
+                } else if *leaves != Leaves::Passed {
+                    merged = form.meet(&merged, leaves);
                 }
             }
             if merged != entry[index] {
@@ -372,11 +435,14 @@ pub(super) fn finish_block(
         && let Some(flags) = &exit.flags
         && let Some(forms) = carried.exporters.get(&start)
     {
-        let values = forms
-            .iter()
-            .filter_map(|form| form.pass(flags, isa))
-            .flat_map(|(_, values)| values)
-            .collect();
+        let mut values: Vec<(u16, Expr)> = Vec::new();
+        for (_, passed) in forms.iter().filter_map(|form| form.pass(flags, isa)) {
+            for (register, value) in passed {
+                if values.iter().all(|(other, _)| *other != register) {
+                    values.push((register, value));
+                }
+            }
+        }
         let branches = stmts
             .iter()
             .rev()

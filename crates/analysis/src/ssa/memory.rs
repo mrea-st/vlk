@@ -435,6 +435,14 @@ impl Memory {
             .is_some_and(|stack| self.bases[place.base] == [(stack, 1)])
     }
 
+    /// Whether `value` was read from the frame, which nothing outside the function changes
+    /// or watches.
+    pub fn in_frame(&self, value: u16) -> bool {
+        self.reads
+            .get(&value)
+            .is_some_and(|read| self.framed(read.place))
+    }
+
     /// The load that gave `value`.
     pub fn read_of(&self, value: u16) -> Option<&Read> {
         self.reads.get(&value)

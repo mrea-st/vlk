@@ -33,21 +33,26 @@ pub(super) fn imports(file: &ObjFile) -> FxHashMap<u64, String> {
     ) {
         return mips_imports(file);
     }
-    let (Some(relocations), Some(symbols)) =
-        (file.dynamic_relocations(), file.dynamic_symbol_table())
-    else {
-        return macho_entries(file, false).into_iter().collect();
-    };
-    relocations
+    named_slots(file, true).unwrap_or_else(|| macho_entries(file, false).into_iter().collect())
+}
+
+/// The slots dynamic relocations fill with the address of a symbol, by its name:
+/// of any, or only of those another module defines.
+fn named_slots(file: &ObjFile, outside: bool) -> Option<FxHashMap<u64, String>> {
+    let symbols = file.dynamic_symbol_table()?;
+    let slots = file
+        .dynamic_relocations()?
         .filter_map(|(slot, relocation)| {
             let RelocationTarget::Symbol(index) = relocation.target() else {
                 return None;
             };
             let symbol = symbols.symbol_by_index(index).ok()?;
             let name = symbol.name().ok()?;
-            (!name.is_empty() && symbol.is_undefined()).then(|| (slot, name.to_owned()))
+            (!name.is_empty() && (symbol.is_undefined() || !outside))
+                .then(|| (slot, name.to_owned()))
         })
-        .collect()
+        .collect();
+    Some(slots)
 }
 
 /// The MIPS global offset table's address, its number of local entries, the
@@ -138,21 +143,9 @@ pub(super) fn stubs(file: &ObjFile) -> Vec<(u64, String)> {
     if let ObjFile::Pe64(pe) = file {
         return self::pe::stubs(pe);
     }
-    let (Some(relocations), Some(symbols)) =
-        (file.dynamic_relocations(), file.dynamic_symbol_table())
-    else {
+    let Some(slots) = named_slots(file, false) else {
         return macho_entries(file, true);
     };
-    let slots: FxHashMap<u64, String> = relocations
-        .filter_map(|(slot, relocation)| {
-            let RelocationTarget::Symbol(index) = relocation.target() else {
-                return None;
-            };
-            let symbol = symbols.symbol_by_index(index).ok()?;
-            let name = symbol.name().ok()?;
-            (!name.is_empty()).then(|| (slot, name.to_owned()))
-        })
-        .collect();
     let got = file
         .symbols()
         .find(|symbol| symbol.name() == Ok("_GLOBAL_OFFSET_TABLE_"))
@@ -567,14 +560,14 @@ fn aarch64_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
     let mut slots = Vec::new();
     for (index, pair) in words.windows(2).enumerate() {
         let (adrp, ldr) = (pair[0], pair[1]);
-        // adrp x16, and ldr x17, [x16, #imm] scaled by 8.
-        if adrp & 0x9f00_001f != 0x9000_0010 || ldr & 0xffc0_03ff != 0xf940_0211 {
+        // Into x16, and ldr x17, [x16, #imm] scaled by 8.
+        if adrp & 0x1f != 16 || ldr & 0xffc0_03ff != 0xf940_0211 {
             continue;
         }
         let pc = base.wrapping_add(4 * index as u64);
-        let immediate = (((adrp >> 5) & 0x7_ffff) << 2 | (adrp >> 29) & 0x3) as i64;
-        let pages = (immediate << 43) >> 43;
-        let page = (pc & !0xfff).wrapping_add((pages << 12) as u64);
+        let Some(page) = vlk_arch::arch::aarch64::page(adrp, pc) else {
+            continue;
+        };
         let offset = u64::from((ldr >> 10) & 0xfff) * 8;
         let guarded = index > 0 && words[index - 1] == 0xd503_245f;
         let start = if guarded { pc.wrapping_sub(4) } else { pc };
@@ -602,11 +595,12 @@ pub(super) fn local_stubs(file: &ObjFile) -> FxHashMap<u64, u64> {
         .collect()
 }
 
-pub(super) fn local_branches(file: &ObjFile) -> BTreeMap<u64, u64> {
+/// The calls and jumps of i386 code to one of the stubs `targets`, and the stubs
+/// themselves, with the function each reaches.
+pub(super) fn local_branches(file: &ObjFile, targets: &FxHashMap<u64, u64>) -> BTreeMap<u64, u64> {
     if file.architecture() != object::Architecture::I386 {
         return Default::default();
     }
-    let targets = local_stubs(file);
     let mut branches: BTreeMap<_, _> = targets
         .iter()
         .map(|(stub, target)| (*stub, *target))

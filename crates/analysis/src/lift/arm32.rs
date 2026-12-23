@@ -1624,7 +1624,7 @@ impl Lifter<'_> {
             super::carry::Exit {
                 flags: after.filter(|_| changed),
                 touched: changed,
-                wanted: false,
+                wanted: 0,
             },
         ));
         let test = self.out.test(condition, Isa::Arm32).invert();

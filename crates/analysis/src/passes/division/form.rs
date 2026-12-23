@@ -437,6 +437,13 @@ impl Forms {
         if value.is_none() {
             value = self.computed(graph, found, id, bits, depth + 1);
         }
+        // A multiple of two to the power `bits` changes none of them.
+        let power = Wide::power_of_two(bits);
+        if let Some(value) = &mut value {
+            value
+                .floors
+                .retain(|(_, times)| !times.is_multiple_of(power));
+        }
         self.known.insert((id, bits), value.clone());
         value
     }

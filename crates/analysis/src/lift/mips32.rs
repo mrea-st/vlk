@@ -26,7 +26,9 @@ use super::registers::{self, WORD, is_frame_address, low, offset_by};
 use steps::written_register;
 use vlk_arch::arch::mips32::{F0, F1, FLAG0, FP, GP, HI, LO, RA, SP, THREAD, slot};
 use vlk_arch::arch::mips64;
-use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{
+    BinOp, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef, Stmt, StmtKind,
+};
 use vlk_types::types::{CallKind, Convention, Precision};
 
 /// The registers that hold a branch's operands while its delay slot,
@@ -648,8 +650,13 @@ impl<'a> Lifter<'a> {
             Op::ReadHardware => {
                 self.write(rt, Expr::reg(THREAD, if self.wide { 64 } else { 32 }));
             }
-            // A barrier has no effect on one thread, nor a hint on any.
-            Op::Sync | Op::Hint(_) => {}
+            // The orders of the types the architecture names; any other orders all.
+            Op::Sync => self.out.fence(match instruction.imm {
+                4 | 18 => Ordering::Release,
+                17 | 19 => Ordering::Acquire,
+                _ => Ordering::SeqCst,
+            }),
+            Op::Hint(_) => {}
             // Only a trap in a delay slot is lifted here, where no block can end.
             Op::Trap { .. } => {
                 if !self.guards_division(instruction) {
@@ -1671,6 +1678,10 @@ impl Machine for Lifter<'_> {
 
     fn step(&mut self, instruction: &Step, pc: u64) -> bool {
         Lifter::step(self, instruction, pc)
+    }
+
+    fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
+        super::exclusive_loops::recover(blocks, vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED);
     }
 
     fn rules(&self) -> Rules {

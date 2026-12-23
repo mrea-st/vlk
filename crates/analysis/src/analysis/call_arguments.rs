@@ -75,6 +75,21 @@ fn collect_used_by_target(through: &Expr, out: &mut FxHashSet<u16>) {
     }
 }
 
+/// Whether `register`, which holds `value`, holds where `call` goes, so that it is no
+/// argument: lifting names the slot of an import in both.
+pub(super) fn is_target(register: u16, value: &Expr, call: &Call) -> bool {
+    use crate::passes::memory::strip_mask;
+    match (&call.through, call.target) {
+        (Some(through), _) => {
+            let through = strip_mask(through);
+            matches!(through, Expr::Reg { index, .. } if *index == register)
+                || strip_mask(value) == through
+        }
+        (None, Some(target)) => *value == Expr::Const(target),
+        (None, None) => false,
+    }
+}
+
 /// The registers that hold arguments as the function starts: its
 /// parameters, and under the Windows x64 convention those its declared
 /// parameters of a register's size take.
@@ -165,17 +180,22 @@ pub(super) fn consumed_writes(
     let stacked = stacked::decide(ir, program);
     let mut consumed = FxHashSet::default();
     for block in &ir.blocks {
-        let mut last: FxHashMap<u16, u64> = FxHashMap::default();
+        let mut last: FxHashMap<u16, (u64, Option<&Expr>)> = FxHashMap::default();
         for stmt in &block.stmts {
             let mut reads = FxHashSet::default();
             match stmt {
                 Stmt {
-                    kind: StmtKind::Call(Call { through, .. }),
+                    kind: StmtKind::Call(call),
                     ..
                 } => {
-                    if let Some(through) = through {
+                    if let Some(through) = &call.through {
                         collect_used_by_target(through, &mut reads);
                     }
+                    reads.extend(last.iter().filter_map(|(register, (_, value))| {
+                        value
+                            .is_some_and(|value| is_target(*register, value, call))
+                            .then_some(*register)
+                    }));
                 }
                 stmt => {
                     for operand in stmt.operands() {
@@ -184,7 +204,7 @@ pub(super) fn consumed_writes(
                 }
             }
             for read in reads {
-                if let Some(at) = last.remove(&read) {
+                if let Some((at, _)) = last.remove(&read) {
                     consumed.insert((at, read));
                 }
             }
@@ -193,8 +213,12 @@ pub(super) fn consumed_writes(
                 continue;
             }
             for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                let value = match &stmt.kind {
+                    StmtKind::Assign { value, .. } => Some(value),
+                    _ => None,
+                };
                 match stmt.origin() {
-                    Some(at) => last.insert(register, at),
+                    Some(at) => last.insert(register, (at, value)),
                     None => last.remove(&register),
                 };
             }
@@ -233,6 +257,10 @@ pub(super) fn set_up_arguments(
     // before its own.
     let left = constants_left(&ir.blocks);
     let entering = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).predecessors;
+    let untouched = image.map_or_else(FxHashMap::default, |image| {
+        super::import_arguments::untouched_at_pointer_calls(image, ir)
+    });
+    let parameters: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
     // What each block leaves written, for the blocks it jumps to: a call
     // can follow, as in an epilogue shared by tail calls.
     let mut exits: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.blocks.len()];
@@ -432,6 +460,25 @@ pub(super) fn set_up_arguments(
                         .collect(),
                 );
             }
+            // Nothing shows an argument, and the callee may take what is still in place:
+            // the known parameters of the function are passed on.
+            if args.is_none()
+                && let Some(count) = at.as_ref().and_then(|at| untouched.get(at))
+            {
+                *undecided = true;
+                *args = registers[..*count]
+                    .iter()
+                    .rposition(|register| parameters.contains(register))
+                    .map(|last| {
+                        registers[..=last]
+                            .iter()
+                            .map(|register| {
+                                let width = vlk_arch::arch::register_bits(isa, *register);
+                                Expr::reg(*register, width)
+                            })
+                            .collect()
+                    });
+            }
             // Where every argument goes on the stack, the registers say
             // nothing of them.
             if args.is_none()
@@ -528,10 +575,7 @@ fn declared_function(
                     let pointer = if address == global {
                         ty.clone()
                     } else {
-                        let CType::Named(name) = ty else {
-                            return None;
-                        };
-                        let structure = name.strip_prefix("struct ")?;
+                        let structure = ty.structure()?;
                         let offset = i64::try_from(address - global).ok()?;
                         declared
                             .unit

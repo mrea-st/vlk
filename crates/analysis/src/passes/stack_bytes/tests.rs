@@ -505,3 +505,56 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
     old_alias.variable_registers.insert(variable, 8);
     assert!(prepare(&mut old_alias).is_none());
 }
+
+#[test]
+fn an_access_across_two_words_of_a_32_bit_stack_reads_the_array() {
+    let load = |offset: i64, width| Expr::Load {
+        addr: Box::new(at(vlk_arch::arch::stack_pointer(Isa::I386), offset)),
+        width,
+        signed: false,
+    };
+    let prepared = |sizes: &[u8], read: Expr| {
+        let mut ir = FunctionIr::single_block(
+            Isa::I386,
+            vec![Stmt {
+                at: None,
+                kind: StmtKind::Ret { value: read },
+            }],
+        );
+        ir.convention = Convention::Cdecl;
+        let mut offset = 4;
+        for (position, &bytes) in sizes.iter().enumerate() {
+            ir.stack_params.push(StackParam {
+                offset,
+                size: bytes.into(),
+                name: format!("a{position}"),
+                ty: CType::int(bytes, false),
+                position,
+            });
+            offset += i64::from(bytes);
+        }
+        let plan = prepare(&mut ir);
+        (plan, ir)
+    };
+    let (plan, ir) = prepared(&[4, 4], load(6, 4));
+    let plan = plan.expect("an array of both words");
+    assert_eq!(plan.size, 8);
+    assert_eq!(plan.accesses, BTreeSet::from([(2, 4)]));
+    assert_eq!(
+        plan.parameters
+            .iter()
+            .map(|parameter| (parameter.offset, parameter.bytes))
+            .collect::<Vec<_>>(),
+        [(0, 4), (4, 4)]
+    );
+    assert_eq!(ir.blocks[0].stmts.len(), 2);
+    for (sizes, read) in [(&[4, 4][..], load(8, 4)), (&[4, 8], load(8, 8))] {
+        let (plan, ir) = prepared(sizes, read.clone());
+        assert!(plan.is_none(), "inside one parameter");
+        assert_eq!(
+            ir.blocks[0].stmts[0].kind,
+            StmtKind::Ret { value: read },
+            "{sizes:?}"
+        );
+    }
+}

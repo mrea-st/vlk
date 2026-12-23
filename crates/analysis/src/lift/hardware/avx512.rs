@@ -1,8 +1,9 @@
-//! Every VEX and EVEX form on registers that lifts, run on an AVX-512 processor
+//! Every VEX and EVEX form on registers or memory that lifts, run on an AVX-512 processor
 //! (`avx512.c`) and as lifted code, with random registers, opmask and immediate: the VEX
 //! ones for the bits they clear above their own. Elsewhere the comparison does not run
 //! and says so.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -11,19 +12,33 @@ use iced_x86::{
     Code, CpuidFeature, Encoder, EncodingKind, Instruction, OpCodeOperandKind, OpKind, Register,
 };
 
-use super::{Findings, float_bits, register_differences, same_float_bits, unsupported, value};
+use super::{Findings, float_bits, same_float_bits, state_differences, unsupported, value};
 use vlk_arch::arch::x86::{K0, vector_part, vector_slot};
 use vlk_base::target::Isa;
 use vlk_eval::eval::hash;
 
 const SLOTS_PER_VECTOR: usize = 8;
-const STATE_WORDS: usize = 16 + 1 + 32 * SLOTS_PER_VECTOR + 8;
+const REGISTER_WORDS: usize = 16 + 1 + 32 * SLOTS_PER_VECTOR + 8;
+/// The words at `BUFFER`: an operand of up to 64 bytes and as many on either side.
+const MEMORY_WORDS: usize = 24;
+const STATE_WORDS: usize = REGISTER_WORDS + MEMORY_WORDS;
+const BUFFER: u64 = 0x6000_0000_0000;
 
 struct Case {
     code: Vec<u8>,
     instruction: Instruction,
     registers: Vec<(u16, u64)>,
+    memory: Vec<(u64, u64)>,
     ir: vlk_ir::ir::FunctionIr,
+}
+
+impl Case {
+    fn setup(&self) -> vlk_eval::eval::Setup<'_> {
+        vlk_eval::eval::Setup {
+            memory: &self.memory,
+            ..super::setup(&self.registers)
+        }
+    }
 }
 
 /// The general registers a case may use: the runner keeps the stack in rsp
@@ -101,6 +116,14 @@ fn operand(kind: OpCodeOperandKind, evex: bool, pick: u64) -> Option<Register> {
     })
 }
 
+fn or_memory(kind: OpCodeOperandKind) -> bool {
+    use OpCodeOperandKind as K;
+    matches!(
+        kind,
+        K::zmm_or_mem | K::ymm_or_mem | K::xmm_or_mem | K::k_or_mem | K::r32_or_mem | K::r64_or_mem
+    )
+}
+
 fn build(code: Code, seed: u64, available: &dyn Fn(CpuidFeature) -> bool) -> Option<Instruction> {
     let info = code.op_code();
     let evex = info.encoding() == EncodingKind::EVEX;
@@ -109,11 +132,21 @@ fn build(code: Code, seed: u64, available: &dyn Fn(CpuidFeature) -> bool) -> Opt
     }
     let mut instruction = Instruction::default();
     instruction.set_code(code);
+    let in_memory = hash(seed, 4).is_multiple_of(2);
     for index in 0..info.op_count() {
         let kind = info.op_kind(index);
         if kind == OpCodeOperandKind::imm8 {
             instruction.set_op_kind(index, OpKind::Immediate8);
             instruction.set_immediate8(hash(seed, 100 + u64::from(index)) as u8);
+            continue;
+        }
+        if kind == OpCodeOperandKind::mem || in_memory && or_memory(kind) {
+            instruction.set_op_kind(index, OpKind::Memory);
+            instruction.set_memory_base(Register::RBX);
+            // A multiple of every operand's size, so EVEX shortens it.
+            instruction.set_memory_displacement64((hash(seed, 5) % 3 * 64).wrapping_sub(64));
+            instruction.set_memory_displ_size(1);
+            instruction.set_is_broadcast(info.can_broadcast() && hash(seed, 6).is_multiple_of(2));
             continue;
         }
         let register = operand(kind, evex, hash(seed, 10 + u64::from(index)))?;
@@ -125,8 +158,11 @@ fn build(code: Code, seed: u64, available: &dyn Fn(CpuidFeature) -> bool) -> Opt
             .nth(Register::K1 as usize + (hash(seed, 2) % 7) as usize)
             .expect("a mask register");
         instruction.set_op_mask(mask);
-        instruction
-            .set_zeroing_masking(info.can_use_zeroing_masking() && hash(seed, 3).is_multiple_of(2));
+        instruction.set_zeroing_masking(
+            info.can_use_zeroing_masking()
+                && instruction.op0_kind() == OpKind::Register
+                && hash(seed, 3).is_multiple_of(2),
+        );
     } else if info.require_op_mask_register() {
         return None;
     }
@@ -137,10 +173,15 @@ fn build(code: Code, seed: u64, available: &dyn Fn(CpuidFeature) -> bool) -> Opt
         .then_some(instruction)
 }
 
-/// The cases: each form that lifts, several times. An instruction that defines every flag
-/// is followed by ones that store them.
-fn cases(available: &dyn Fn(CpuidFeature) -> bool) -> Vec<Case> {
+/// Whether every case of a form without an opmask lifted, those on registers alone and
+/// those with an operand in memory.
+type Lifted = BTreeMap<Code, [Option<bool>; 2]>;
+
+/// The cases: each form that lifts, several times, and what did. An instruction that
+/// defines every flag is followed by ones that store them.
+fn cases(available: &dyn Fn(CpuidFeature) -> bool) -> (Vec<Case>, Lifted) {
     let mut cases = Vec::new();
+    let mut forms = Lifted::new();
     let mut seed = 0;
     for code in Code::values() {
         for _ in 0..24 {
@@ -164,6 +205,13 @@ fn cases(available: &dyn Fn(CpuidFeature) -> bool) -> Vec<Case> {
                 .filter(|index| !matches!(index, 4 | 15))
                 .map(|index| (index, value(seed, u64::from(index))))
                 .collect();
+            let in_memory = instruction.op_kinds().any(|kind| kind == OpKind::Memory);
+            if in_memory {
+                registers
+                    .iter_mut()
+                    .filter(|(index, _)| *index == 3)
+                    .for_each(|(_, value)| *value = BUFFER + 64);
+            }
             for number in 0..32 {
                 for part in 0..SLOTS_PER_VECTOR as u16 {
                     let slot = vector_slot(number, part).expect("a vector slot");
@@ -173,19 +221,28 @@ fn cases(available: &dyn Fn(CpuidFeature) -> bool) -> Vec<Case> {
             for mask in 0..8 {
                 registers.push((K0 + mask, hash(seed, 2000 + u64::from(mask))));
             }
-            let ir = lifted(Isa::X86_64, [bytes.as_slice(), &[0xc3]].concat());
-            let Some(ir) = ir.filter(|ir| unsupported(ir).is_none()) else {
+            let memory = (0..MEMORY_WORDS as u64)
+                .map(|word| (BUFFER + word * 8, float_bits(seed, 3000 + word)))
+                .collect();
+            let ir = lifted(Isa::X86_64, [bytes.as_slice(), &[0xc3]].concat())
+                .filter(|ir| unsupported(ir).is_none());
+            if !instruction.has_op_mask() {
+                let lifts = &mut forms.entry(code).or_default()[usize::from(in_memory)];
+                *lifts = Some(lifts.unwrap_or(true) && ir.is_some());
+            }
+            let Some(ir) = ir else {
                 continue;
             };
             cases.push(Case {
                 code: bytes,
                 instruction,
                 registers,
+                memory,
                 ir,
             });
         }
     }
-    cases
+    (cases, forms)
 }
 
 /// The lift that keeps every effect on the vector registers: the one
@@ -206,6 +263,9 @@ fn state(case: &Case) -> Vec<u64> {
     words[16] = 0x2;
     for (index, value) in &case.registers {
         words[word(*index)] = *value;
+    }
+    for (word, (_, value)) in words[REGISTER_WORDS..].iter_mut().zip(&case.memory) {
+        *word = *value;
     }
     words
 }
@@ -297,7 +357,7 @@ fn avx512_instructions_match_the_processor() {
         return;
     };
     let mut findings = Findings::default();
-    let prepared = cases(&has);
+    let (prepared, _) = cases(&has);
     let outcomes = run(runner, &prepared);
     for (case, (after, signal)) in prepared.iter().zip(outcomes) {
         if signal != 0 {
@@ -305,9 +365,16 @@ fn avx512_instructions_match_the_processor() {
             continue;
         }
         findings.tried += 1;
-        if let Some(differ) = register_differences(
+        let memory: Vec<(u64, u64)> = case
+            .memory
+            .iter()
+            .zip(&after[REGISTER_WORDS..])
+            .map(|((address, _), word)| (*address, *word))
+            .collect();
+        if let Some(differ) = state_differences(
             &case.ir,
-            &case.registers,
+            &case.setup(),
+            &memory,
             |index| after[word(index)],
             |index| vlk_ir::ir::reg_name(Isa::X86_64, index, 64),
             |index, a, b| {
@@ -328,15 +395,23 @@ fn avx512_instructions_match_the_processor() {
 /// itself needs a processor with AVX-512.
 #[test]
 fn compared_avx512_forms_lift() {
-    let cases = cases(&|feature| feature != CpuidFeature::KNC);
+    let (cases, lifted) = cases(&|feature| feature != CpuidFeature::KNC);
     let mut forms = std::collections::BTreeSet::new();
     for case in &cases {
-        let setup = super::setup(&case.registers);
-        vlk_eval::eval::registers_after(&case.ir, &setup)
+        vlk_eval::eval::registers_after(&case.ir, &case.setup())
             .unwrap_or_else(|error| panic!("{}: {error}", case.instruction));
         forms.insert(format!("{:?}", case.instruction.code()));
     }
     assert!(forms.len() > 1000, "{} forms: {forms:?}", forms.len());
+    let only_from_registers: Vec<_> = lifted
+        .iter()
+        .filter(|(_, lifts)| **lifts == [Some(true), Some(false)])
+        .map(|(code, _)| code)
+        .collect();
+    assert!(
+        only_from_registers.is_empty(),
+        "not lifted from memory: {only_from_registers:?}"
+    );
 }
 
 fn run_lifted(

@@ -1,4 +1,5 @@
-use super::records::{Reader, u32_at};
+use super::records::Reader;
+use crate::loader::discover::read_word;
 
 pub(super) struct Msf<'a> {
     bytes: &'a [u8],
@@ -12,26 +13,26 @@ impl<'a> Msf<'a> {
         if !bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0") {
             return None;
         }
-        let block_size = u32_at(bytes, 32).map(|n| n as usize)?;
+        let block_size = read_word(bytes, 32).map(|n| n as usize)?;
         if !matches!(block_size, 512 | 1024 | 2048 | 4096) {
             return None;
         }
-        let count = u32_at(bytes, 40).map(|n| n as usize)?;
+        let count = read_word(bytes, 40).map(|n| n as usize)?;
         if count > bytes.len() / block_size {
             return None;
         }
-        let size = u32_at(bytes, 44).map(|n| n as usize)?;
+        let size = read_word(bytes, 44).map(|n| n as usize)?;
         if size > bytes.len() {
             return None;
         }
-        let map = u32_at(bytes, 52).and_then(|n| (n as usize).checked_mul(block_size))?;
+        let map = read_word(bytes, 52).and_then(|n| (n as usize).checked_mul(block_size))?;
         let directory_blocks = size.div_ceil(block_size);
         if directory_blocks > block_size / 4 {
             return None;
         }
         let mut directory = Vec::new();
         for i in 0..directory_blocks {
-            let block = u32_at(bytes, map.saturating_add(i * 4))?;
+            let block = read_word(bytes, map.saturating_add(i * 4))?;
             let start = (block as usize).checked_mul(block_size)?;
             let block_bytes = bytes.get(start..start.saturating_add(block_size))?;
             directory.extend_from_slice(block_bytes);
@@ -99,7 +100,7 @@ impl<'a> Msf<'a> {
         let Some(dbi) = self.stream(3) else {
             return Vec::new();
         };
-        let Some(size) = u32_at(&dbi, 24).map(|n| n as usize) else {
+        let Some(size) = read_word(&dbi, 24).map(|n| n as usize) else {
             return Vec::new();
         };
         let Some(modules) = dbi.get(64..64usize.saturating_add(size)) else {
@@ -112,7 +113,7 @@ impl<'a> Msf<'a> {
         while reader.0.len() >= 64 {
             let Some(header) = reader.take(64) else { break };
             let stream = u16::from_le_bytes([header[34], header[35]]);
-            let Some(size) = u32_at(header, 36).map(|n| n as usize) else {
+            let Some(size) = read_word(header, 36).map(|n| n as usize) else {
                 break;
             };
             if reader.name().is_none() || reader.name().is_none() {
@@ -129,7 +130,7 @@ impl<'a> Msf<'a> {
             let Some(symbols) = self.prefix(usize::from(stream), size) else {
                 continue;
             };
-            if u32_at(&symbols, 0) != Some(4) {
+            if read_word(&symbols, 0) != Some(4) {
                 continue;
             }
             if let Some(symbol_records) = symbols.get(4..size) {

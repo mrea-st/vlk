@@ -203,8 +203,8 @@ fn comments_name_the_instructions_of_the_effects() {
                             assert!(
                                 mnemonic.starts_with("cmov")
                                     || mnemonic == "csel"
-                                    || isa == "arm32"
-                                        && matches!(mnemonic, "movne" | "moveq" | "mov"),
+                                    || predicated
+                                    || isa == "arm32" && mnemonic == "mov",
                                 "{line}: {instruction}"
                             );
                         } else {

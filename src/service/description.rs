@@ -310,7 +310,6 @@ impl Binary {
             .filter(|stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. }))
             .count();
         let mut calls = calls(&analysis.ir);
-        let api_hashes = crate::api_hashes::recover(&self.program, &analysis.ir, deadline)?;
         let gaps = Gaps {
             extent_unknown: size.is_none(),
             unknown_argument_counts: calls
@@ -337,9 +336,7 @@ impl Binary {
                 };
             }
         }
-        let inline_functions = self
-            .decompile_with_dependencies(addr, deadline)?
-            .inline_functions;
+        let (rendered, api_hashes) = self.decompile_with_hashes(addr, deadline)?;
         self.navigation(deadline)?;
         let (index, names) = self.built_navigation();
         let outgoing = index.from(addr);
@@ -357,7 +354,7 @@ impl Binary {
                 .filter_map(|target| self.imported_name(*target))
                 .collect(),
             incoming_xrefs: index.to(addr).len(),
-            inline_functions,
+            inline_functions: rendered.inline_functions,
             name: self.function_name(addr).map(str::to_owned),
             outgoing_xrefs: outgoing.len(),
             signature,

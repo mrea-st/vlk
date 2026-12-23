@@ -282,7 +282,7 @@ jobs:
           PATH="$(dirname "$(readlink -f "$(command -v clang)")"):$PATH"
           cargo +nightly fuzz build --target-dir target/fuzz
           failed=0
-          printf '%s\n' decompile functions elf pe macho script_request mcp_request |
+          printf '%s\n' decompile functions open script_request mcp_request |
             xargs -P 4 -I '{}' sh -c 'cargo +nightly fuzz run --target-dir target/fuzz {} -- \
               -max_total_time=60 -max_len=65536 -timeout=10 -rss_limit_mb=2048 > "$RUNNER_TEMP/fuzz-{}.log" 2>&1' || failed=1
           tail -n +1 "$RUNNER_TEMP"/fuzz-*.log

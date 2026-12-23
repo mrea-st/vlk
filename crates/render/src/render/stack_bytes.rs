@@ -1,4 +1,4 @@
-use vlk_analysis::passes::stack_bytes::Incoming;
+use vlk_analysis::passes::stack_bytes::{Incoming, Parameter};
 use vlk_ir::ir::FunctionIr;
 use vlk_types::types::StackParam;
 
@@ -24,14 +24,20 @@ impl Plan {
             "unsigned char {}[0x{:x}];",
             self.name, self.incoming.size
         )];
-        lines.extend(self.incoming.parameters.iter().map(|&(offset, position)| {
+        lines.extend(self.incoming.parameters.iter().map(|parameter| {
+            let Parameter {
+                offset,
+                bytes,
+                position,
+            } = *parameter;
             let name = &params
                 .iter()
                 .find(|param| param.position == position)
                 .expect("a stack parameter in the incoming bytes")
                 .name;
+            let ty = format!("uint{}_t", u32::from(bytes) * 8);
             format!(
-                "__builtin_memcpy({} + 0x{offset:x}, &(uint64_t){{(uint64_t){name}}}, 8);",
+                "__builtin_memcpy({} + 0x{offset:x}, &({ty}){{({ty}){name}}}, {bytes});",
                 self.name
             )
         }));

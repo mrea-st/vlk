@@ -13,7 +13,7 @@ use iced_x86::{
 
 use super::{
     Findings, branches_on_unknown_flags, condition_differs, float_bits, lifted,
-    register_differences, same_float_bits, setup, unsupported, value,
+    register_differences, same_float_bits, setup, state_differences, unsupported, value,
 };
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
@@ -867,80 +867,40 @@ fn compare_with_memory(
                 )
             }))
             .collect();
-        let before = case.memory.as_ref().expect("memory");
-        let words: Vec<(u64, u64)> = before
-            .chunks(8)
-            .enumerate()
-            .map(|(index, chunk)| {
-                (
-                    BUFFER + index as u64 * 8,
-                    u64::from_le_bytes(chunk.try_into().expect("8 bytes")),
-                )
-            })
-            .collect();
-        let setup = eval::Setup {
-            seed: 0,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &registers,
-            memory: &words,
-            step_limit: 100,
-        };
-        let kind = format!("{:?}", decoded.mnemonic());
-        let describe = || format!("{decoded} ({code:02x?})\n{}", ir.render());
-        let (after, memory) = match eval::state_after(ir, &setup) {
-            Ok(state) => state,
-            Err("division by zero") => {
-                findings.undefined += 1;
-                continue;
-            }
-            Err(reason) => {
-                Findings::note(&mut findings.registers, kind, || {
-                    format!("{}\n  {reason}", describe())
-                });
-                continue;
-            }
-        };
-        let real = |index: u16| match vector_word(index) {
-            Some(word) => outcome.vectors[word],
-            None => outcome.registers[usize::from(index)],
-        };
-        let mut differ: Vec<String> = registers
-            .iter()
-            .filter_map(|(index, start)| {
-                let lifted = after.get(index).copied().unwrap_or(*start);
-                let same = if *index >= vlk_arch::arch::x86::XMM0 {
-                    same_float_bits(lifted, real(*index))
-                } else {
-                    lifted == real(*index)
-                };
-                (!same).then(|| {
-                    format!(
-                        "{}: lifted {lifted:#x}, processor {:#x}",
-                        register_name(*index),
-                        real(*index)
+        let words = |memory: &Option<Vec<u8>>| -> Vec<(u64, u64)> {
+            let memory = memory.as_ref().expect("memory");
+            (BUFFER..)
+                .step_by(8)
+                .zip(memory.chunks(8))
+                .map(|(address, word)| {
+                    (
+                        address,
+                        u64::from_le_bytes(word.try_into().expect("8 bytes")),
                     )
                 })
-            })
-            .collect();
-        let after_memory = outcome.memory.as_ref().expect("memory back");
-        for (offset, real) in after_memory.iter().enumerate() {
-            let lifted = memory
-                .get(&(BUFFER + offset as u64))
-                .copied()
-                .unwrap_or(before[offset]);
-            if lifted != *real {
-                differ.push(format!(
-                    "byte {offset:#x}: lifted {lifted:#x}, processor {real:#x}"
-                ));
-            }
-        }
-        if !differ.is_empty() {
-            Findings::note(&mut findings.registers, kind, || {
-                format!("{}\n  {}", describe(), differ.join("\n  "))
-            });
+                .collect()
+        };
+        let before = words(&case.memory);
+        let setup = eval::Setup {
+            memory: &before,
+            ..setup(&registers)
+        };
+        if let Some(differ) = state_differences(
+            ir,
+            &setup,
+            &words(&outcome.memory),
+            |index| match vector_word(index) {
+                Some(word) => outcome.vectors[word],
+                None => outcome.registers[usize::from(index)],
+            },
+            register_name,
+            |index, a, b| a == b || index >= vlk_arch::arch::x86::XMM0 && same_float_bits(a, b),
+        ) {
+            Findings::note(
+                &mut findings.registers,
+                format!("{:?}", decoded.mnemonic()),
+                || format!("{decoded} ({code:02x?})\n{}\n  {differ}", ir.render()),
+            );
         }
     }
 }

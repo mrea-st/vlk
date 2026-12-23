@@ -133,11 +133,7 @@ const STORED: &[(&str, &str)] = &[("element_stored", "i, a")];
 
 /// Cases vlk does not get right: the target, the function and the reason.
 /// One that comes right fails the test until its line is removed.
-const KNOWN: &[(&str, &str, &str)] = &[(
-    "i686",
-    "calls_recursive",
-    "a push of a register only to make room gives local_recursive a parameter",
-)];
+const KNOWN: &[(&str, &str, &str)] = &[];
 
 /// `text` with each whole word that is `from` replaced.
 fn renamed(text: &str, from: &str, to: &str) -> String {

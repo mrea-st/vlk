@@ -12,11 +12,7 @@ pub(super) fn slice(bytes: &[u8], offset: usize, length: usize) -> Result<&[u8],
 }
 
 pub(super) fn number(bytes: &[u8], offset: usize, length: usize) -> Result<usize, DecodeError> {
-    let mut value = 0u64;
-    let field_bytes = slice(bytes, offset, length)?;
-    for (index, byte) in field_bytes.iter().enumerate() {
-        value |= u64::from(*byte) << (index * 8);
-    }
+    let value = crate::loader::image_reads::unsigned(slice(bytes, offset, length)?, true);
     match usize::try_from(value) {
         Ok(value) => Ok(value),
         Err(_) => Err(DecodeError::invalid(

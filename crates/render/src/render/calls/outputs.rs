@@ -128,11 +128,20 @@ fn assignment(output: &CallOutput, value: Printed, ctx: &Ctx<'_>) -> Assignment 
     )
 }
 
+/// The call where a result of it is read.
+fn read(call: &Stmt, ctx: &Ctx<'_>) -> String {
+    let text = expression(call, ctx);
+    match super::system::helper(call) {
+        Some(helper) => format!("{helper}({text})"),
+        None => text,
+    }
+}
+
 /// The call as the value of its scalar result: the first member when the
 /// callee returns several values in a structure.
 fn value(call: &Stmt, ctx: &Ctx<'_>) -> Printed {
-    let text = expression(call, ctx);
-    if super::results(call, ctx).is_some() {
+    let text = read(call, ctx);
+    if super::members(call, ctx).is_some() {
         return member(&text, 0);
     }
     let ty = return_type(call, ctx);
@@ -177,7 +186,7 @@ fn members(
     preserved: &[(usize, u16)],
     ctx: &Ctx<'_>,
 ) -> Option<Body> {
-    let Some(count) = super::results(call, ctx) else {
+    let Some(count) = super::members(call, ctx) else {
         return None;
     };
     // A register past what the callee returns is no member: it keeps a
@@ -188,7 +197,7 @@ fn members(
         if preserved.iter().any(|(at, _)| at == index) {
             return None;
         }
-        match pointer_results::position(call, output) {
+        match super::system::position(call, output) {
             Some(position) if position < count => positions.push((*output, position)),
             _ => past.push(*output),
         }
@@ -196,7 +205,7 @@ fn members(
     if positions.is_empty() {
         return None;
     }
-    let text = expression(call, ctx);
+    let text = read(call, ctx);
     let mut lines = Body::default();
     if let [(output, position)] = positions.as_slice() {
         lines.line(0, assignment(output, member(&text, *position), ctx), None);

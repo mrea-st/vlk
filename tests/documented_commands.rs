@@ -20,6 +20,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("kernelcache", "no such file is checked in"),
     ("packed.", "unpack.rs and packed_input.rs run these options"),
     ("\"log_message\"", "no file here has the function"),
+    ("slice(40, 80)", "no file here has a main that long"),
     ("stripped.bin", "library_signatures.rs runs these options"),
     ("signatures", "library_signatures.rs runs these options"),
 ];
@@ -75,9 +76,10 @@ const NAMES: [&str; 9] = [
     "code.bin",
 ];
 
-/// The names of `NAMES` that `text` gives as a whole path or its start.
-fn names(text: &str) -> BTreeSet<&'static str> {
-    text.split([' ', '"', '\n'])
+/// The names of `NAMES` that `text` gives as a whole path or its start. A quoted word
+/// is a path in a script, and in a shell line part of an option.
+fn names(text: &str, script: bool) -> BTreeSet<&'static str> {
+    text.split(|end: char| end.is_whitespace() || script && end == '"')
         .filter_map(|word| {
             NAMES.into_iter().find(|name| {
                 word.strip_prefix(name)
@@ -128,7 +130,7 @@ fn run(document: &str, script: bool, text: &str) {
         .replace("\"/path/", "\"path/")
         .replace("\"check\"", "\"password\"");
     let directory = common::scratch("documented");
-    for name in names(text) {
+    for name in names(text, script) {
         let target = directory.join(name);
         if name == "code.bin" {
             // lea eax, [rdi+rsi]; ret

@@ -3,9 +3,74 @@ use crate::common;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
+use vlk::loader::classes::Class;
 use vlk::service::Binary;
 
 const FORMATS: [&str; 3] = ["elf", "dll", "dylib"];
+
+/// The classes of tests/cases/cpp/rtti.cpp with the layout of one of the two
+/// C++ ABIs, for addresses of `word` bytes.
+fn check_classes(classes: &[Class], word: i64, microsoft: bool, label: &str) {
+    let names: BTreeSet<_> = classes.iter().map(|class| class.name.as_str()).collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(["Error", "Multiple", "Other", "Root", "Single", "Virtual"]),
+        "{label}: {classes:?}"
+    );
+    let class = |name| {
+        classes
+            .iter()
+            .find(|class| class.name == name)
+            .expect("the image has the class")
+    };
+    let bases = |name| {
+        class(name)
+            .bases
+            .iter()
+            .map(|base| (base.name.as_str(), base.offset, base.is_virtual))
+            .collect::<Vec<_>>()
+    };
+    let tables = |name| {
+        class(name)
+            .vtables
+            .iter()
+            .map(|table| table.offset)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bases("Single"), [("Root", Some(0), false)], "{label}");
+    // Root is an address and a number, filled up to two words.
+    let second = 2 * word;
+    assert_eq!(
+        bases("Multiple"),
+        [("Root", Some(0), false), ("Other", Some(second), false)],
+        "{label}"
+    );
+    assert_eq!(tables("Multiple"), [0, second], "{label}");
+    assert!(class("Error").vtables.is_empty(), "{label}");
+    let base = &class("Virtual").bases[0];
+    assert!(base.is_public, "{label}");
+    if microsoft {
+        assert_eq!(bases("Virtual"), [("Root", None, true)], "{label}");
+        let location = base.vbtable.as_ref().expect("a virtual base has a place");
+        assert_eq!(
+            (
+                location.pointer_offset,
+                location.entry_offset,
+                location.member_offset
+            ),
+            (0, 4, 0),
+            "{label}"
+        );
+        assert_eq!(
+            class("Virtual").vtables[0].construction_displacement,
+            Some(4),
+            "{label}"
+        );
+    } else {
+        assert_eq!(bases("Virtual"), [("Root", Some(second), true)], "{label}");
+        assert_eq!(base.vtable_offset, Some(-3 * word), "{label}");
+    }
+}
 
 #[test]
 fn stripped_classes_and_offsets_match_the_source() {
@@ -15,56 +80,7 @@ fn stripped_classes_and_offsets_match_the_source() {
             let path = common::fixtures_dir().join(format!("cpp/rtti.{variant}.{format}"));
             let binary = Binary::open(&path).unwrap();
             let classes = binary.image().classes();
-            let names: BTreeSet<_> = classes.iter().map(|class| class.name.as_str()).collect();
-            assert_eq!(
-                names,
-                BTreeSet::from(["Error", "Multiple", "Other", "Root", "Single", "Virtual"]),
-                "{format} {variant}: {classes:?}"
-            );
-            let class = |name| classes.iter().find(|class| class.name == name).unwrap();
-            assert_eq!(class("Single").bases[0].name, "Root");
-            assert_eq!(class("Single").bases[0].offset, Some(0));
-            let bases = &class("Multiple").bases;
-            assert_eq!(bases.len(), 2);
-            assert_eq!(
-                (&bases[0].name, bases[0].offset),
-                (&"Root".to_owned(), Some(0))
-            );
-            assert_eq!(
-                (&bases[1].name, bases[1].offset),
-                (&"Other".to_owned(), Some(16))
-            );
-            let base = &class("Virtual").bases[0];
-            assert_eq!(base.name, "Root");
-            assert!(base.is_virtual);
-            if format == "dll" {
-                let location = base.vbtable.as_ref().unwrap();
-                assert_eq!(
-                    (
-                        location.pointer_offset,
-                        location.entry_offset,
-                        location.member_offset
-                    ),
-                    (0, 4, 0)
-                );
-                assert_eq!(base.offset, None);
-                assert_eq!(
-                    class("Virtual").vtables[0].construction_displacement,
-                    Some(4)
-                );
-            } else {
-                assert_eq!(base.offset, Some(16));
-                assert_eq!(base.vtable_offset, Some(-24));
-            }
-            assert_eq!(
-                class("Multiple")
-                    .vtables
-                    .iter()
-                    .map(|table| table.offset)
-                    .collect::<Vec<_>>(),
-                vec![0, 16]
-            );
-            assert!(class("Error").vtables.is_empty());
+            check_classes(classes, 8, format == "dll", &format!("{format} {variant}"));
             writeln!(golden, "{format} {variant}: correct=6 wrong=0 missed=0").unwrap();
             for class in classes {
                 writeln!(
@@ -150,6 +166,17 @@ fn typed_and_nested_catches_are_printed_in_debug_and_stripped_files() {
     ) {
         panic!("{difference}");
     }
+}
+
+#[test]
+fn a_landing_pad_resumes_the_exception_rather_than_the_argument_of_the_call() {
+    // The pad at 0x10001f398 branches before it hands x0 on, which held the first argument
+    // of the call that never returns, 8.
+    let mut binary = common::fixture("rust_demo_arm64");
+    let code = binary.decompile(0x1_0001_f2b4, None).unwrap();
+    assert!(code.contains("_Unwind_Resume("), "{code}");
+    assert!(!code.contains("_Unwind_Resume((void *)0x8)"), "{code}");
+    assert_eq!(code.matches("vlk_exception_value()").count(), 2, "{code}");
 }
 
 #[test]
@@ -303,55 +330,8 @@ fn classes_and_offsets_use_the_32_bit_abi_in_debug_and_stripped_images() {
             let path = common::root().join(&fixture);
             let mut binary = Binary::open(&path).unwrap();
             let classes = binary.image().classes();
-            let names: BTreeSet<_> = classes.iter().map(|class| class.name.as_str()).collect();
-            assert_eq!(
-                names,
-                BTreeSet::from(["Error", "Multiple", "Other", "Root", "Single", "Virtual"]),
-                "{fixture}"
-            );
+            check_classes(classes, 4, architecture == "x86", &fixture);
             let class = |name| classes.iter().find(|class| class.name == name).unwrap();
-            assert_eq!(class("Single").bases[0].name, "Root");
-            assert_eq!(class("Single").bases[0].offset, Some(0));
-            let multiple = class("Multiple");
-            assert_eq!(
-                multiple
-                    .bases
-                    .iter()
-                    .map(|base| (base.name.as_str(), base.offset, base.is_virtual))
-                    .collect::<Vec<_>>(),
-                vec![("Root", Some(0), false), ("Other", Some(8), false)]
-            );
-            assert_eq!(
-                multiple
-                    .vtables
-                    .iter()
-                    .map(|table| table.offset)
-                    .collect::<Vec<_>>(),
-                vec![0, 8]
-            );
-            let base = &class("Virtual").bases[0];
-            assert!(base.is_virtual && base.is_public);
-            assert_eq!(base.name, "Root");
-            if architecture == "x86" {
-                let location = base.vbtable.as_ref().unwrap();
-                assert_eq!(
-                    (
-                        location.pointer_offset,
-                        location.entry_offset,
-                        location.member_offset
-                    ),
-                    (0, 4, 0)
-                );
-                assert_eq!(base.offset, None);
-                assert_eq!(
-                    class("Virtual").vtables[0].construction_displacement,
-                    Some(4)
-                );
-            } else {
-                assert_eq!(base.offset, Some(8));
-                assert_eq!(base.vtable_offset, Some(-12));
-            }
-            assert!(class("Error").vtables.is_empty());
             let root_method = class("Root").vtables[0].methods[0].address;
             let method_count = if architecture == "x86" { 2 } else { 3 };
             assert_eq!(class("Root").vtables[0].methods.len(), method_count);

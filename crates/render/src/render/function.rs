@@ -344,7 +344,7 @@ fn prepare(
     let variable_types = vlk_analysis::analysis::variables::variable_types(
         ir,
         &narrow_registers(ir),
-        interface.ret_type.precision(),
+        interface.ret_type.held(ir.isa, ir.float_abi).precision(),
         vlk_analysis::analysis::variables::MixedAccess::Untyped,
     );
     let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
@@ -395,6 +395,7 @@ impl Prepared {
         let returned = logical
             .as_ref()
             .map_or(&split.ret_type, abi::Plan::ret_type)
+            .held(split.isa, split.float_abi)
             .precision();
         let variable_types =
             vlk_analysis::passes::printed_variables::types(&mut split, &prototypes, returned);
@@ -495,7 +496,7 @@ fn render_with(
         .map(|param| param.index)
         .collect();
     let narrow_registers = narrow_registers(ir);
-    let float_return = interface.ret_type.precision();
+    let float_return = interface.ret_type.held(ir.isa, ir.float_abi).precision();
     let mut variable_types = body_variable_types(
         ir,
         interface,
@@ -620,6 +621,17 @@ fn render_with(
         }
     }
     let floats = float_registers(ir, interface, &variable_types);
+    let mut singles: FxHashMap<u16, String> = interface
+        .params
+        .iter()
+        .filter(|param| ir.widened(param) && readonly_floats.contains_key(&param.index))
+        .map(|param| (param.index, param.name.clone()))
+        .collect();
+    for (variable, parameter) in &parameter_variables {
+        if let Some(name) = singles.get(parameter).cloned() {
+            singles.insert(*variable, name);
+        }
+    }
     let StructureMembers {
         members,
         member_views,
@@ -723,6 +735,7 @@ fn render_with(
         void_return: interface.ret_type == CType::Void,
         float_return,
         readonly_floats,
+        singles,
         names,
         landing_pads: landing_pads.into_iter().collect(),
         strings: referenced_strings(references),
@@ -896,8 +909,16 @@ fn render_with(
         },
         ctx.call_outputs
             .site_results()
-            .filter(|count| body.contains(&super::results::type_name(*count))),
+            .filter(|count| body.contains(&super::results::type_name(*count)))
+            .chain(super::calls::system::structure(|name| {
+                code_names.contains(name)
+            })),
     );
+    output
+        .results
+        .push_str(&super::calls::system::definitions(|name| {
+            code_names.contains(name)
+        }));
     let mut declarations = declarations::emit(declarations::Input {
         ctx: &ctx,
         mentions: &mentions,

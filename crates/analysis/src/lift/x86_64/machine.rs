@@ -1,5 +1,6 @@
 use super::{DIRECTION, Lifter, Write, load_at, stack_adjust};
 use crate::lift::flags::Flags;
+use crate::lift::flags::{ADJUST, PARITY};
 use iced_x86::Mnemonic;
 use vlk_arch::arch::x86::{RAX, RBX, RCX, RDX, RSP};
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, Stmt};
@@ -47,8 +48,8 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) -> Option<()> {
             let mut bits = Expr::bin(BinOp::Shl, Expr::reg(DIRECTION, 64), Expr::constant(10));
             for (test, bit) in [
                 (lifter.test(Cond::Cc), 0),
-                (lifter.out.ask(|flags| flags.parity(true)), 2),
-                (lifter.out.ask(Flags::adjust), 4),
+                (lifter.out.ask(PARITY, |flags| flags.parity(true)), 2),
+                (lifter.out.ask(ADJUST, Flags::adjust), 4),
                 (lifter.test(Cond::Eq), 6),
                 (lifter.test(Cond::Mi), 7),
                 (lifter.test(Cond::Vs), 11),

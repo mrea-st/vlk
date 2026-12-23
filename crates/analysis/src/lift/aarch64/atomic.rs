@@ -2,20 +2,8 @@ use super::{
     BinOp, Expr, Instruction, Lifter, Operand, RegRef, SizeCode, Stmt, Write, a64, memory,
     register_width,
 };
+use crate::lift::exclusive_loops::ordering;
 use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
-
-/// The order of an access with acquire or release semantics or both. A load
-/// with both, as an update has, is not moved before an earlier store with them:
-/// the order C calls sequentially consistent, which plain acquire loads and
-/// release stores of the architecture have too, but for `ldapr`.
-pub(in crate::lift) fn ordering(acquires_and_releases: (bool, bool)) -> Ordering {
-    match acquires_and_releases {
-        (false, false) => Ordering::Relaxed,
-        (true, false) => Ordering::Acquire,
-        (false, true) => Ordering::Release,
-        (true, true) => Ordering::SeqCst,
-    }
-}
 
 /// `casp`: the two words at an address compared with a pair of registers, which take
 /// them, and replaced by another pair where they are equal.

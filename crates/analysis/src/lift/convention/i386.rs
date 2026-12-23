@@ -1,18 +1,24 @@
+use std::collections::BTreeMap;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use iced_x86::{
     Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess,
-    OpKind, Register,
+    OpKind, Register, UsedMemory,
 };
 
 use vlk_loader::loader::{Image, NameSource};
-use vlk_program::program::{I386Scan, Program};
+use vlk_program::program::{I386Inputs, I386Scan, Program};
 use vlk_types::types::Convention;
 
 /// The four bytes of eax, of ecx and of edx, one bit each.
 const EAX: u16 = 0xf;
 const ECX: u16 = 0xf0;
 const EDX: u16 = 0xf00;
+/// By the numbers of the registers.
+const ENTRY: [u16; 3] = [EAX, ECX, EDX];
+const ESP: usize = 4;
+const EBP: usize = 5;
 
 pub(super) fn properties(program: &Program, addr: u64) -> (Convention, Option<u16>) {
     let image = program.image();
@@ -32,33 +38,64 @@ pub(super) fn properties(program: &Program, addr: u64) -> (Convention, Option<u1
     let Some(size) = function.size else {
         return (named.unwrap_or(Convention::Cdecl), None);
     };
-    let registers = || {
-        facts
-            .register_callees
-            .get_or_init(|| register_callees(program))
-            .contains(&addr)
-    };
     let scanned = facts
         .scans
         .get_or((addr, size), || Some(flow(image, addr, size)?.scan()));
     let Some(I386Scan { inputs, cleanup }) = scanned else {
         return (named.unwrap_or(Convention::Cdecl), None);
     };
-    // The code may read or push a register that holds no parameter.
-    let inputs = declared_registers(program)
-        .get(&addr)
-        .map_or(inputs, |registers| {
+    let shown = || match declared_registers(program).get(&addr) {
+        // The code may read a register that holds no parameter.
+        Some(registers) => {
             let bits = |dwarf: u32, bits: u16| if registers >> dwarf & 1 != 0 { bits } else { 0 };
-            ((bits(1, ECX) | bits(2, EDX)) >> 4) as u8
-        });
-    let convention = named.unwrap_or_else(|| match inputs {
-        _ if registers() => Convention::Regparm,
-        mask if mask & 0xf0 != 0 => Convention::Fastcall,
-        mask if mask & 15 != 0 => Convention::Thiscall,
+            (
+                registers & 1 != 0,
+                ((bits(1, ECX) | bits(2, EDX)) >> 4) as u8,
+            )
+        }
+        None => all_inputs(program)
+            .get(&addr)
+            .map_or((false, inputs), |all| {
+                (all.first_in_eax, (all.read >> 4) as u8)
+            }),
+    };
+    let convention = named.unwrap_or_else(|| match shown() {
+        (true, _) => Convention::Regparm,
+        (_, mask) if mask & 0xf0 != 0 => Convention::Fastcall,
+        (_, mask) if mask & 15 != 0 => Convention::Thiscall,
         _ if cleanup.is_some_and(|bytes| bytes > 0) => Convention::Stdcall,
         _ => Convention::Cdecl,
     });
     (convention, cleanup)
+}
+
+fn all_inputs(program: &Program) -> &FxHashMap<u64, I386Inputs> {
+    program
+        .facts()
+        .i386
+        .inputs
+        .get_or_init(|| register_inputs(program))
+}
+
+/// The registers whose value on entry the function at `addr` stores and nothing reads.
+pub(crate) fn only_stored(program: &Program, addr: u64) -> vlk_types::types::Registers {
+    if program.image().isa != vlk_base::target::Isa::I386 {
+        return Default::default();
+    }
+    let stored = all_inputs(program)
+        .get(&addr)
+        .map_or(0, |inputs| inputs.stored & !spread(inputs.read));
+    ENTRY
+        .iter()
+        .zip(0..)
+        .filter(|(bits, _)| stored & **bits != 0)
+        .map(|(_, register)| register)
+        .collect()
+}
+
+/// All bytes of the registers of which `bits` has any.
+fn spread(bits: u16) -> u16 {
+    ENTRY.iter().filter(|register| bits & **register != 0).sum()
 }
 
 fn declared_registers(program: &Program) -> &FxHashMap<u64, u32> {
@@ -92,15 +129,20 @@ fn named_convention(function: &vlk_loader::loader::Function) -> Option<Conventio
         })
 }
 
-/// What the code of a function does with eax, ecx and edx, by the bytes of
-/// the constants above.
+/// What the code of a function does with the values eax, ecx and edx hold on entry, by
+/// the bytes of the constants above. A push or a store in the frame moves such a value,
+/// and so does the pop or the load that restores it: only what reads it then counts.
 #[derive(Default)]
 struct Flow {
-    /// The bytes some instruction but a push reads as the caller left them.
     reads: u16,
-    /// Those pushed as the caller left them, as an argument or only to move
-    /// the stack pointer.
-    pushed: u16,
+    /// Stored in the frame, as an argument, to keep it or only to make room.
+    stored: u16,
+    /// Those stored where code that is not followed may read them: by the address of
+    /// a slot, as the argument of a call that nothing tells of, or in the register of
+    /// the result.
+    passed: u16,
+    /// The words of its stack arguments the function reads, one bit each.
+    arguments: u64,
     cleanup: Option<u16>,
     calls: Vec<Site>,
 }
@@ -109,56 +151,375 @@ struct Flow {
 struct Site {
     target: u64,
     state: State,
+    /// What the words at the top of the stack hold, for a call.
+    words: Vec<u16>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What a call removes from the stack and which words of it are arguments, where
+/// that is known.
+#[derive(Clone, Copy, Default)]
+struct Callee {
+    removed: Option<u16>,
+    words: Option<u64>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct State {
-    /// The bytes that may be as the function's caller left them.
-    entry: u16,
+    /// For each register the bytes of the values on entry that it may hold: byte `n`
+    /// of a value is always in byte `n`.
+    held: [u16; 8],
     /// The registers whose value was written for what follows: nothing has
     /// read it yet.
     unread: u16,
+    /// Where the stack and the frame pointer are, from the return address.
+    stack: Option<i32>,
+    frame: Option<i32>,
+    /// The same as `held` for the words of the frame.
+    slots: BTreeMap<i32, u16>,
 }
 
 impl State {
-    const ENTRY: Self = Self {
-        entry: EAX | ECX | EDX,
-        unread: 0,
-    };
-
-    fn merge(self, other: Self) -> Self {
+    fn on_entry() -> Self {
+        let mut held = [0; 8];
+        held[..3].copy_from_slice(&ENTRY);
         Self {
-            entry: self.entry | other.entry,
-            unread: self.unread & other.unread,
+            held,
+            unread: 0,
+            stack: Some(0),
+            frame: None,
+            slots: BTreeMap::new(),
         }
     }
+
+    /// The bytes of eax, ecx and edx that may be as the function's caller left them.
+    fn entry(&self) -> u16 {
+        (0..3).map(|number| self.held[number] & ENTRY[number]).sum()
+    }
+
+    fn stored(&self) -> u16 {
+        self.slots.values().fold(0, |all, held| all | held)
+    }
+
+    fn merge(&self, other: &Self) -> Self {
+        let mut slots = self.slots.clone();
+        for (at, held) in &other.slots {
+            *slots.entry(*at).or_default() |= held;
+        }
+        Self {
+            held: std::array::from_fn(|number| self.held[number] | other.held[number]),
+            unread: self.unread & other.unread,
+            stack: self.stack.filter(|_| self.stack == other.stack),
+            frame: self.frame.filter(|_| self.frame == other.frame),
+            slots,
+        }
+    }
+
+    /// The address of `memory` from the return address, where it is one of the stack.
+    fn place(&self, memory: &UsedMemory) -> Option<Place> {
+        let base = match number(memory.base()) {
+            Some(ESP) => self.stack,
+            Some(EBP) if self.frame.is_some() => self.frame,
+            _ => return None,
+        };
+        Some(match base {
+            Some(base) if memory.index() == Register::None => {
+                Place::At(base.wrapping_add(memory.displacement() as i32))
+            }
+            _ => Place::Unknown,
+        })
+    }
+
+    /// Moves the stack pointer: what is below it is gone.
+    fn move_stack(&mut self, to: Option<i32>) {
+        self.stack = to;
+        if let Some(to) = to {
+            self.slots.retain(|at, _| *at >= to);
+        }
+    }
+}
+
+enum Place {
+    At(i32),
+    /// In the stack, where is not known.
+    Unknown,
 }
 
 impl Flow {
     fn scan(&self) -> I386Scan {
         I386Scan {
-            inputs: ((self.reads | self.pushed) >> 4) as u8,
+            inputs: ((self.reads | self.passed) >> 4) as u8,
             cleanup: self.cleanup,
+        }
+    }
+
+    /// Takes `instruction` from `state` on: moves the values on entry and notes the
+    /// reads of them. `access` are the registers and the memory it uses.
+    fn step(&mut self, instruction: &Instruction, access: &Access, state: &mut State) {
+        let mnemonic = instruction.mnemonic();
+        let register = |operand| {
+            (operand < instruction.op_count() && instruction.op_kind(operand) == OpKind::Register)
+                .then(|| instruction.op_register(operand))
+                .filter(|register| register.is_gpr32())
+                .and_then(number)
+        };
+        let stack = |state: &State, by: i32| state.stack.map(|at| at.wrapping_add(by));
+        match (mnemonic, register(0), register(1)) {
+            (Mnemonic::Push, Some(ESP), _) => {
+                self.passed |= state.stored();
+                state.move_stack(stack(state, -4));
+                return;
+            }
+            (Mnemonic::Push, Some(number), _) => {
+                let held = state.held[number];
+                state.move_stack(stack(state, -4));
+                self.store(state, state.stack, held);
+                return;
+            }
+            (Mnemonic::Pop, Some(number), _) => {
+                state.held[number] = match state.stack {
+                    Some(at) => state.slots.get(&at).copied().unwrap_or(0),
+                    None => 0,
+                };
+                state.unread &= !ENTRY.get(number).copied().unwrap_or(0);
+                if number == EBP {
+                    state.frame = None;
+                }
+                state.move_stack(stack(state, 4));
+                return;
+            }
+            (Mnemonic::Mov, Some(EBP), Some(ESP)) => {
+                state.frame = state.stack;
+                return;
+            }
+            (Mnemonic::Mov, Some(ESP), Some(EBP)) => {
+                self.leave_stack(state, state.frame);
+                return;
+            }
+            (Mnemonic::Leave, ..) => {
+                self.leave_stack(state, state.frame.map(|at| at.wrapping_add(4)));
+                state.frame = None;
+                return;
+            }
+            (Mnemonic::Add | Mnemonic::Sub, Some(ESP), None)
+                if instruction.op1_kind() != OpKind::Memory =>
+            {
+                let by = instruction.immediate(1) as i32;
+                let by = if mnemonic == Mnemonic::Add {
+                    by
+                } else {
+                    by.wrapping_neg()
+                };
+                self.leave_stack(state, stack(state, by));
+                return;
+            }
+            // `mov` of a whole register to a slot stores the value, and back into the
+            // register it came from restores it.
+            (Mnemonic::Mov, None, Some(number)) if number != ESP && number != EBP => {
+                if let Some(Place::At(at)) = access
+                    .memory
+                    .first()
+                    .and_then(|(memory, _)| state.place(memory))
+                    && at < 0
+                {
+                    let held = state.held[number];
+                    self.store(state, Some(at), held);
+                    return;
+                }
+            }
+            (Mnemonic::Mov, Some(number), None) if number < 3 && !access.memory.is_empty() => {
+                if let Some(Place::At(at)) = state.place(&access.memory[0].0)
+                    && let Some(held) = state.slots.get(&at)
+                    && *held & !ENTRY[number] == 0
+                {
+                    state.held[number] = *held;
+                    state.unread &= !ENTRY[number];
+                    return;
+                }
+            }
+            _ => {}
+        }
+
+        for (number, positions) in &access.reads {
+            self.reads |= state.held[*number] & positions;
+        }
+        for (memory, how) in &access.memory {
+            self.memory(state, memory, *how);
+        }
+        // The address of a slot leaves for code that may read it.
+        let addresses = |operand: u32| {
+            matches!(register(operand), Some(ESP | EBP))
+                && (register(operand) == Some(ESP) || state.frame.is_some())
+        };
+        let taken = match mnemonic {
+            Mnemonic::Lea => {
+                !matches!(register(0), Some(ESP | EBP))
+                    && (instruction.memory_base() == Register::ESP
+                        || instruction.memory_base() == Register::EBP && state.frame.is_some())
+            }
+            Mnemonic::Cmp | Mnemonic::Test => false,
+            _ => addresses(1) || addresses(0) && !access.writes(ESP) && !access.writes(EBP),
+        };
+        if taken {
+            self.passed |= state.stored();
+        }
+        for (number, positions) in &access.writes {
+            state.held[*number] &= !positions;
+        }
+        match mnemonic {
+            Mnemonic::Lea if matches!(register(0), Some(ESP | EBP)) => {
+                let base = match number(instruction.memory_base()) {
+                    Some(ESP) => state.stack,
+                    Some(EBP) => state.frame,
+                    _ => None,
+                };
+                let at = base
+                    .filter(|_| instruction.memory_index() == Register::None)
+                    .map(|at| at.wrapping_add(instruction.memory_displacement32() as i32));
+                if register(0) == Some(ESP) {
+                    self.leave_stack(state, at);
+                } else {
+                    state.frame = at;
+                }
+            }
+            _ => {
+                if access.writes(EBP) {
+                    state.frame = None;
+                }
+                let by = instruction.stack_pointer_increment();
+                if by != 0 {
+                    state.move_stack(stack(state, by));
+                } else if access.writes(ESP) {
+                    self.leave_stack(state, None);
+                }
+            }
+        }
+    }
+
+    /// Stores what `held` tells at `at`.
+    fn store(&mut self, state: &mut State, at: Option<i32>, held: u16) {
+        self.stored |= held;
+        match at {
+            Some(at) if held != 0 => {
+                state.slots.insert(at, held);
+            }
+            Some(at) => {
+                state.slots.remove(&at);
+            }
+            None => self.passed |= held,
+        }
+    }
+
+    /// Moves the stack pointer to `to`; where that is not known, nor is what reads the
+    /// slots.
+    fn leave_stack(&mut self, state: &mut State, to: Option<i32>) {
+        if to.is_none() {
+            self.passed |= state.stored();
+            state.slots.clear();
+        }
+        state.move_stack(to);
+    }
+
+    fn memory(&mut self, state: &mut State, memory: &UsedMemory, access: OpAccess) {
+        let at = match state.place(memory) {
+            None => return,
+            Some(Place::Unknown) => {
+                if access != OpAccess::Write {
+                    self.passed |= state.stored();
+                    self.arguments = u64::MAX;
+                }
+                return;
+            }
+            Some(Place::At(at)) => at,
+        };
+        let size = memory.memory_size().size().max(1) as i32;
+        if !matches!(access, OpAccess::Write | OpAccess::CondWrite) {
+            for (slot, held) in state
+                .slots
+                .range(at.saturating_sub(3)..at.saturating_add(size))
+            {
+                let bytes = (0..4)
+                    .filter(|byte| (at..at.saturating_add(size)).contains(&(slot + byte)))
+                    .fold(0, |bytes, byte| bytes | 0x111 << byte);
+                self.reads |= held & bytes;
+            }
+            for word in (at.max(4) - 4) / 4..(at.saturating_add(size) - 1).div_euclid(4) {
+                if word < 64 {
+                    self.arguments |= 1 << word;
+                }
+            }
+        }
+        if matches!(access, OpAccess::Write | OpAccess::ReadWrite) {
+            state
+                .slots
+                .retain(|slot, _| *slot < at || slot + 4 > at.saturating_add(size));
         }
     }
 }
 
-/// The register's four bits.
-fn whole(register: Register) -> u16 {
-    match register.full_register() {
-        Register::RAX => EAX,
-        Register::RCX => ECX,
-        Register::RDX => EDX,
-        _ => 0,
+/// The number of the general register that `register` is, or is part of.
+fn number(register: Register) -> Option<usize> {
+    let full = register.full_register();
+    full.is_gpr64()
+        .then(|| full.number())
+        .filter(|number| *number < 8)
+}
+
+/// The bytes of its register that `register` is, for every value on entry.
+fn positions(register: Register) -> u16 {
+    match register {
+        Register::AH | Register::CH | Register::DH | Register::BH => 0x222,
+        register => ((1u16 << register.size().min(4)) - 1) * 0x111,
     }
 }
 
-fn bytes_of(register: Register) -> u16 {
-    let bytes = match register {
-        Register::AH | Register::CH | Register::DH => 0x222,
-        register => ((1u16 << register.size().min(4)) - 1) * 0x111,
-    };
-    bytes & whole(register)
+/// The registers an instruction reads and writes, by number and bytes, and the memory.
+#[derive(Default)]
+struct Access {
+    reads: Vec<(usize, u16)>,
+    writes: Vec<(usize, u16)>,
+    memory: Vec<(UsedMemory, OpAccess)>,
+}
+
+impl Access {
+    fn of(instruction: &Instruction, factory: &mut InstructionInfoFactory) -> Self {
+        let mut found = Self::default();
+        let info = factory.info(instruction);
+        for used in info.used_registers() {
+            let Some(number) = number(used.register()) else {
+                continue;
+            };
+            let place = (number, positions(used.register()));
+            if matches!(
+                used.access(),
+                OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+            ) && !(sets_constant(instruction)
+                && number == self::number(instruction.op0_register()).unwrap_or(ESP))
+            {
+                found.reads.push(place);
+            }
+            if matches!(used.access(), OpAccess::Write | OpAccess::ReadWrite) {
+                found.writes.push(place);
+            }
+        }
+        found.memory = info
+            .used_memory()
+            .iter()
+            .filter(|memory| memory.access() != OpAccess::NoMemAccess)
+            .map(|memory| (*memory, memory.access()))
+            .collect();
+        found
+    }
+
+    fn writes(&self, register: usize) -> bool {
+        self.writes.iter().any(|(number, _)| *number == register)
+    }
+
+    fn entry(places: &[(usize, u16)]) -> u16 {
+        places
+            .iter()
+            .map(|(number, positions)| positions & ENTRY.get(*number).copied().unwrap_or(0))
+            .fold(0, |all, bytes| all | bytes)
+    }
 }
 
 /// Whether the instruction gives its first operand a value that does not
@@ -187,14 +548,67 @@ fn sets_constant(instruction: &Instruction) -> bool {
 
 fn flow(image: &Image, addr: u64, size: u64) -> Option<Flow> {
     let bytes = image.read_vaddr(addr, size)?;
-    Some(flow_in(bytes, addr, |site| {
-        image.relocations.get(&site).copied()
-    }))
+    Some(flow_in(
+        bytes,
+        addr,
+        |site| image.relocations.get(&site).copied(),
+        |target| callee(image, target),
+    ))
+}
+
+/// What the code or the prototype of the function at `target` tells of a call of it.
+fn callee(image: &Image, target: u64) -> Callee {
+    let Some(function) = image.functions.get(&target) else {
+        return Callee::default();
+    };
+    if function.sources.contains(&NameSource::Plt) {
+        let removed = function
+            .name
+            .as_deref()
+            .and_then(|name| vlk_prototypes::prototypes::i386_import(image, name))
+            .map(|(_, removed)| removed);
+        return Callee {
+            removed,
+            // One that removes nothing may take any number of words.
+            words: removed
+                .filter(|removed| *removed > 0)
+                .map(|removed| (1u64 << (removed / 4).min(63)) - 1),
+        };
+    }
+    let removed = function
+        .size
+        .and_then(|size| image.read_vaddr(target, size))
+        .and_then(|bytes| {
+            let mut removed = Decoder::with_ip(32, bytes, target, DecoderOptions::NONE)
+                .into_iter()
+                .filter(|instruction| instruction.flow_control() == FlowControl::Return)
+                .map(|instruction| popped(&instruction));
+            let first = removed.next()?;
+            removed.all(|next| next == first).then_some(first)
+        });
+    Callee {
+        removed,
+        words: None,
+    }
+}
+
+/// The bytes of arguments a return removes.
+fn popped(instruction: &Instruction) -> u16 {
+    if instruction.op_count() == 0 {
+        0
+    } else {
+        instruction.immediate16()
+    }
 }
 
 /// `relocated` gives the target a relocation tells for the branch at an
-/// address.
-fn flow_in(bytes: &[u8], addr: u64, relocated: impl Fn(u64) -> Option<u64>) -> Flow {
+/// address, `callee` what is known of a call of a function.
+fn flow_in(
+    bytes: &[u8],
+    addr: u64,
+    relocated: impl Fn(u64) -> Option<u64>,
+    callee: impl Fn(u64) -> Callee,
+) -> Flow {
     let instructions: Vec<_> = Decoder::with_ip(32, bytes, addr, DecoderOptions::NONE)
         .into_iter()
         .collect();
@@ -211,29 +625,9 @@ fn flow_in(bytes: &[u8], addr: u64, relocated: impl Fn(u64) -> Option<u64>) -> F
     let mut accesses = Vec::with_capacity(instructions.len());
     let mut conflicting = false;
     for instruction in &instructions {
-        let (mut reads, mut writes) = (0, 0);
-        for used in factory.info(instruction).used_registers() {
-            let bits = bytes_of(used.register());
-            if matches!(
-                used.access(),
-                OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite
-            ) {
-                reads |= bits;
-            }
-            if matches!(used.access(), OpAccess::Write | OpAccess::ReadWrite) {
-                writes |= bits;
-            }
-        }
-        if sets_constant(instruction) {
-            reads &= !whole(instruction.op0_register());
-        }
-        accesses.push((reads, writes));
+        accesses.push(Access::of(instruction, &mut factory));
         if instruction.flow_control() == FlowControl::Return {
-            let value = if instruction.op_count() == 0 {
-                0
-            } else {
-                instruction.immediate16()
-            };
+            let value = popped(instruction);
             conflicting |= flow.cleanup.is_some_and(|previous| previous != value);
             flow.cleanup = Some(value);
         }
@@ -242,25 +636,68 @@ fn flow_in(bytes: &[u8], addr: u64, relocated: impl Fn(u64) -> Option<u64>) -> F
         flow.cleanup = None;
     }
 
+    let target = |instruction: &Instruction| {
+        relocated(instruction.ip()).unwrap_or_else(|| instruction.near_branch_target())
+    };
+    // Such a call only pushes the address of what follows it.
+    let calls_next = |instruction: &Instruction| {
+        instruction.flow_control() == FlowControl::Call
+            && target(instruction) == instruction.next_ip()
+    };
     let mut states: Vec<Option<State>> = vec![None; instructions.len()];
-    states[0] = Some(State::ENTRY);
+    states[0] = Some(State::on_entry());
     let mut pending = vec![0];
     while let Some(index) = pending.pop() {
-        let Some(mut state) = states[index] else {
+        let Some(mut state) = states[index].clone() else {
             continue;
         };
         let instruction = &instructions[index];
-        let (reads, writes) = accesses[index];
-        if instruction.mnemonic() == Mnemonic::Push {
-            flow.pushed |= reads & state.entry;
-        } else {
-            flow.reads |= reads & state.entry;
-        }
-        state.entry &= !writes;
-        state.unread &= !(reads | writes);
-        // Other instructions write registers they do not name.
-        if instruction.op0_kind() == OpKind::Register && instruction.mnemonic() != Mnemonic::Pop {
-            state.unread |= writes & whole(instruction.op0_register());
+        let access = &accesses[index];
+        match instruction.flow_control() {
+            FlowControl::Call if calls_next(instruction) => {
+                let to = state.stack.map(|at| at.wrapping_sub(4));
+                state.move_stack(to);
+                flow.store(&mut state, to, 0);
+            }
+            FlowControl::Call | FlowControl::IndirectCall => {
+                for (number, positions) in &access.reads {
+                    flow.reads |= state.held[*number] & positions;
+                }
+                let called = if instruction.flow_control() == FlowControl::Call {
+                    callee(target(instruction))
+                } else {
+                    for (memory, how) in &access.memory {
+                        if number(memory.base()) != Some(ESP) || memory.displacement() as i32 >= 0 {
+                            flow.memory(&mut state, memory, *how);
+                        }
+                    }
+                    flow.passed |= top(&state).iter().fold(0, |all, held| all | held);
+                    Callee::default()
+                };
+                state.held[..3].fill(0);
+                state.unread = 0;
+                // The caller removes them itself where nothing tells otherwise.
+                let removed = i32::from(called.removed.unwrap_or(0));
+                let to = state.stack.map(|at| at.wrapping_add(removed));
+                state.move_stack(to);
+            }
+            FlowControl::Return => {
+                // A pop into eax may only take the room back.
+                flow.passed |= state.held[0];
+            }
+            _ => {
+                let used = Access::entry(&access.reads) | Access::entry(&access.writes);
+                flow.step(instruction, access, &mut state);
+                state.unread &= !used;
+                // Other instructions write registers they do not name.
+                if instruction.op0_kind() == OpKind::Register
+                    && instruction.mnemonic() != Mnemonic::Pop
+                {
+                    let number = number(instruction.op0_register());
+                    let whole = number.and_then(|number| ENTRY.get(number));
+                    state.unread |= Access::entry(&access.writes) & whole.copied().unwrap_or(0);
+                }
+            }
         }
         let branches = matches!(
             instruction.flow_control(),
@@ -269,15 +706,6 @@ fn flow_in(bytes: &[u8], addr: u64, relocated: impl Fn(u64) -> Option<u64>) -> F
         let taken = branches
             .then(|| index_of(instruction.near_branch_target()))
             .flatten();
-        if matches!(
-            instruction.flow_control(),
-            FlowControl::Call | FlowControl::IndirectCall
-        ) {
-            state = State {
-                entry: 0,
-                unread: 0,
-            };
-        }
         let falls_through = !matches!(
             instruction.flow_control(),
             FlowControl::Return
@@ -289,40 +717,53 @@ fn flow_in(bytes: &[u8], addr: u64, relocated: impl Fn(u64) -> Option<u64>) -> F
             .then_some(index + 1)
             .filter(|next| *next < instructions.len());
         for successor in taken.into_iter().chain(next) {
-            let merged = states[successor].map_or(state, |known| known.merge(state));
-            if states[successor] != Some(merged) {
+            let merged = states[successor]
+                .as_ref()
+                .map_or_else(|| state.clone(), |known| known.merge(&state));
+            if states[successor].as_ref() != Some(&merged) {
+                // Paths that leave the stack at different heights.
+                if merged.stack.is_none() && !merged.slots.is_empty() {
+                    flow.passed |= merged.stored();
+                }
                 states[successor] = Some(merged);
                 pending.push(successor);
             }
         }
     }
-    for (instruction, state) in instructions.iter().zip(&states) {
+    for (instruction, state) in instructions.iter().zip(states) {
         let Some(state) = state else { continue };
-        let leaves = match instruction.flow_control() {
-            FlowControl::Call => true,
-            FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch => {
-                index_of(instruction.near_branch_target()).is_none()
-            }
-            _ => false,
-        };
+        let call = instruction.flow_control() == FlowControl::Call && !calls_next(instruction);
+        let leaves = call
+            || matches!(
+                instruction.flow_control(),
+                FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch
+            ) && index_of(instruction.near_branch_target()).is_none();
         if leaves {
             flow.calls.push(Site {
-                target: relocated(instruction.ip())
-                    .unwrap_or_else(|| instruction.near_branch_target()),
-                state: *state,
+                target: target(instruction),
+                words: if call { top(&state) } else { Vec::new() },
+                state,
             });
         }
     }
     flow
 }
 
-/// The functions that take their first argument in eax. The debug
-/// information tells it of a parameter in a register on entry. Without it,
-/// the function reads eax as its caller left it, and each caller known sets
-/// eax, or takes it from its own caller in turn. A push may only move the
-/// stack pointer: it counts as reading eax where no other module can call the
-/// function and a caller sets eax and has no other use for the value.
-fn register_callees(program: &Program) -> FxHashSet<u64> {
+/// What the words at the top of the stack hold, up to one that holds no value on entry.
+fn top(state: &State) -> Vec<u16> {
+    let Some(stack) = state.stack else {
+        return Vec::new();
+    };
+    (0..)
+        .map_while(|word| state.slots.get(&stack.wrapping_add(4 * word)).copied())
+        .collect()
+}
+
+/// The values on entry each function reads or only stores, and those that take their
+/// first argument in eax. The debug information tells the latter of a parameter in a
+/// register on entry. Without it, the function reads eax as its caller left it, and
+/// each caller known sets eax, or takes it from its own caller in turn.
+fn register_inputs(program: &Program) -> FxHashMap<u64, I386Inputs> {
     let image = program.image();
     let flows: FxHashMap<u64, Flow> = image
         .functions
@@ -351,45 +792,85 @@ fn register_callees(program: &Program) -> FxHashSet<u64> {
                     && !image.global_functions.contains(&addr)
             })
         },
+        |target| callee(image, target).words,
         declared_registers(program),
     )
 }
 
 /// `undecided` tells whether nothing but its code says how a function is
 /// called, `only_known_callers` whether all its callers are in `flows`,
+/// `words` the stack arguments of a function not in `flows`,
 /// `declared` the registers debug information has parameters in on entry, by
 /// the DWARF numbers, of which eax's is zero.
 fn solve(
     flows: &FxHashMap<u64, Flow>,
     undecided: impl Fn(u64) -> bool,
     only_known_callers: impl Fn(u64) -> bool,
+    words: impl Fn(u64) -> Option<u64>,
     declared: &FxHashMap<u64, u32>,
-) -> FxHashSet<u64> {
-    let mut callers: FxHashMap<u64, Vec<(u64, State)>> = FxHashMap::default();
+) -> FxHashMap<u64, I386Inputs> {
+    let mut callers: FxHashMap<u64, Vec<(u64, &State)>> = FxHashMap::default();
     for (caller, flow) in flows {
         for site in &flow.calls {
             callers
                 .entry(site.target)
                 .or_default()
-                .push((*caller, site.state));
+                .push((*caller, &site.state));
         }
     }
     let local = |addr| undecided(addr) && only_known_callers(addr);
-    let seed = |addr: u64, flow: &Flow| {
-        if let Some(registers) = declared.get(&addr) {
-            return registers & 1 != 0;
+    // A value stored and read by nothing known is a parameter where a caller sets the
+    // register and has no other use for the value. Where the callers are not known, it
+    // is one if something else may read it; eax holds none without a caller that says so.
+    let read = |addr: u64, flow: &Flow| {
+        let (mut reads, mut passed) = (flow.reads, flow.passed);
+        for site in &flow.calls {
+            let arguments = match flows.get(&site.target) {
+                Some(callee) => Some(callee.arguments),
+                None => words(site.target),
+            };
+            for (word, held) in site.words.iter().enumerate() {
+                match arguments {
+                    Some(arguments) if word < 64 && arguments >> word & 1 != 0 => reads |= held,
+                    Some(_) => {}
+                    None => passed |= held,
+                }
+            }
         }
-        let set_for_it = || {
-            local(addr)
-                && callers
-                    .get(&addr)
-                    .is_some_and(|callers| callers.iter().any(|(_, state)| state.unread & EAX != 0))
-        };
-        undecided(addr) && (flow.reads & EAX != 0 || flow.pushed & EAX != 0 && set_for_it())
+        let known = callers.get(&addr).filter(|_| local(addr));
+        for register in ENTRY {
+            if reads & register != 0 {
+                continue;
+            }
+            let taken = match known {
+                Some(callers) => callers
+                    .iter()
+                    .any(|(_, state)| state.unread & register != 0),
+                None => register != EAX && passed & register != 0,
+            };
+            if taken {
+                reads |= flow.stored & register;
+            }
+        }
+        reads
     };
-    let seeds: Vec<u64> = flows
+    let mut inputs: FxHashMap<u64, I386Inputs> = flows
         .iter()
-        .filter(|(addr, flow)| seed(**addr, flow))
+        .map(|(addr, flow)| {
+            let inputs = I386Inputs {
+                first_in_eax: false,
+                read: read(*addr, flow),
+                stored: flow.stored,
+            };
+            (*addr, inputs)
+        })
+        .collect();
+    let seeds: Vec<u64> = inputs
+        .iter()
+        .filter(|(addr, inputs)| match declared.get(addr) {
+            Some(registers) => registers & 1 != 0,
+            None => undecided(**addr) && inputs.read & EAX != 0,
+        })
         .map(|(addr, _)| *addr)
         .collect();
     let mut refused = FxHashSet::default();
@@ -398,13 +879,13 @@ fn solve(
         let mut taken: FxHashMap<u64, u16> = seeds
             .iter()
             .filter(|addr| !refused.contains(*addr))
-            .map(|addr| (*addr, flows[addr].reads | flows[addr].pushed))
+            .map(|addr| (*addr, inputs[addr].read))
             .collect();
         let mut pending: Vec<u64> = taken.keys().copied().collect();
         let mut unset = Vec::new();
         while let Some(addr) = pending.pop() {
             for (caller, state) in callers.get(&addr).into_iter().flatten() {
-                let passed = state.entry & taken[&addr];
+                let passed = state.entry() & taken[&addr];
                 if passed == 0 {
                     continue;
                 }
@@ -416,7 +897,7 @@ fn solve(
                 };
                 if takes {
                     let known = taken.get(caller).copied();
-                    let all = known.unwrap_or(flows[caller].reads | flows[caller].pushed) | passed;
+                    let all = known.unwrap_or(inputs[caller].read) | passed;
                     if known != Some(all) {
                         taken.insert(*caller, all);
                         pending.push(*caller);
@@ -427,7 +908,12 @@ fn solve(
             }
         }
         if unset.is_empty() {
-            return taken.into_keys().collect();
+            for (addr, read) in taken {
+                let inputs = inputs.get_mut(&addr).expect("a function of a known flow");
+                inputs.first_in_eax = true;
+                inputs.read = read;
+            }
+            return inputs;
         }
         refused.extend(unset);
     }

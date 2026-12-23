@@ -7,6 +7,7 @@ use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
+use vlk_program::program::Program;
 use vlk_types::types::CallKind;
 
 const NOP: u32 = 0;
@@ -414,6 +415,38 @@ fn a_sweep_starts_functions_past_their_ends_and_not_inside_them() {
             &[0x1010, 0x101c],
         ),
         (
+            // jr $ra; nop; break; break; addiu; jr $ra; nop
+            "past the traps that fill the space after a return",
+            &[
+                RETURN,
+                NOP,
+                0x0000_000d,
+                0x0000_000d,
+                0x2484_0001,
+                RETURN,
+                NOP,
+            ],
+            plain,
+            &[],
+            &[0x1010],
+        ),
+        (
+            // bal g; nop; jr $ra; nop; g: break
+            "a called function that only traps",
+            &[0x0411_0003, NOP, RETURN, NOP, 0x0000_000d],
+            plain,
+            &[],
+            &[0x1010],
+        ),
+        (
+            // jr $v0; nop; break; the case: addiu; jr $ra; nop
+            "a case past the trap after the jump of its switch",
+            &[0x0040_0008, NOP, 0x0000_000d, 0x2484_0001, RETURN, NOP],
+            plain,
+            &[0x100c],
+            &[],
+        ),
+        (
             // The same with padding before g.
             "code that read-only data points at past padding",
             &[
@@ -617,8 +650,12 @@ fn a_format_set_across_a_block_start_counts_the_arguments() {
     words[12] = u32::from_le_bytes(*b"none");
     words[16] = RETURN;
     assert_eq!(format_call(&words, 0x24), Some((CallKind::Invoke, 1)));
-    // The branch's slot leaves another address in a0: every register.
+    // The branch's slot leaves another address in a0: what the caller sets,
+    // and a1, which its own code reads.
     words[1] = 0x3c04_0001;
+    assert_eq!(format_call(&words, 0x24), Some((CallKind::Invoke, 2)));
+    // li $a3, 1 in the slot of the call: every register up to it.
+    words[6] = 0x2407_0001;
     assert_eq!(format_call(&words, 0x24), Some((CallKind::Invoke, 4)));
 }
 
@@ -860,8 +897,11 @@ fn a_jump_to_a_function_that_takes_a_format_counts_its_arguments() {
     // "%d%s": two more.
     words[12] = u32::from_le_bytes(*b"%d%s");
     assert_eq!(format_call(&words, 0x10), Some((CallKind::Tail, 3)));
-    // An address that is not a string: every register.
+    // An address that is not a string: what the caller sets.
     words[1] = 0x2484_2000;
+    assert_eq!(format_call(&words, 0x10), Some((CallKind::Tail, 1)));
+    // li $a3, 1 in the slot of the jump: every register up to it.
+    words[3] = 0x2407_0001;
     assert_eq!(format_call(&words, 0x10), Some((CallKind::Tail, 4)));
 }
 
@@ -1420,4 +1460,49 @@ fn a_load_reads_the_table_through_the_sum_of_a_constant_and_the_entry_address() 
         super::function_loads(&image),
         [(0x100c, 0x8020), (0x1018, 0x8020)]
     );
+}
+
+#[test]
+fn every_word_that_decodes_can_be_lifted() {
+    for (isa, r6) in [
+        (Isa::Mips32, false),
+        (Isa::Mips64, false),
+        (Isa::Mips32, true),
+        (Isa::Mips64, true),
+    ] {
+        let mut image = Image::from_code(isa, 0x1000, Vec::new());
+        image.mips_r6 = r6;
+        let variant = decode::Variant::of(&image);
+        let program = Program::new(image);
+        let lift = |word: u32| {
+            let decode = |word: u32| decode::decode(&word.to_le_bytes(), variant);
+            let Some(instruction) = decode(word) else {
+                return;
+            };
+            text::text(&instruction, 0x1000);
+            for unaligned in [false, true] {
+                let step = super::Step {
+                    instruction,
+                    slot: decode(NOP),
+                    then: None,
+                    unaligned,
+                    shared_pairs: 0,
+                };
+                super::Lifter::new(&program, 0x1000).step(&step, 0x1000);
+            }
+        };
+        for primary in 0..64 {
+            for registers in 0..1 << 10 {
+                lift(primary << 26 | registers << 16 | 0x1810);
+            }
+        }
+        // The primary opcodes that a function and a shift amount extend.
+        for primary in [0, 17, 19, 28, 31] {
+            for rs in 0..32 {
+                for function in 0..1 << 11 {
+                    lift(primary << 26 | rs << 21 | 2 << 16 | 3 << 11 | function);
+                }
+            }
+        }
+    }
 }

@@ -606,8 +606,15 @@ fn check_one(
         assumed,
         stats,
     } = check;
+    let ends = stats.stages.iter().skip(1).map(|&(_, began)| began);
+    let stages: Vec<String> = stats
+        .stages
+        .iter()
+        .zip(ends.chain([std::time::Instant::now()]))
+        .map(|((stage, began), end)| format!("{stage} {:.1}", (end - *began).as_secs_f64()))
+        .collect();
     let line = format!(
-        "{}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{:?}\t{:?}\t{:?}\t{}\t{}\n",
+        "{}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{:?}\t{:?}\t{:?}\t{}\t{}\t{}\n",
         application.tag,
         application.site,
         application.index,
@@ -619,7 +626,8 @@ fn check_one(
         stats.undecided,
         stats.seconds.map(|seconds| seconds.round()),
         stats.units,
-        named(&verdict)
+        named(&verdict),
+        stages.join(", ")
     );
     if let Verdict::NotProved { what, state } | Verdict::Unsure { what, state, .. } = &verdict {
         std::fs::write(

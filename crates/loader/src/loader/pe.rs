@@ -146,10 +146,7 @@ impl Headers {
 pub type Mapped<'data, 'reader> = &'reader dyn Fn(u32) -> Option<&'data [u8]>;
 
 fn number(bytes: &[u8], offset: usize, width: usize) -> Option<u64> {
-    let field = bytes.get(offset..)?.get(..width)?;
-    let mut value = [0; 8];
-    value[..width].copy_from_slice(field);
-    Some(u64::from_le_bytes(value))
+    super::image_reads::field(bytes, offset, width, true)
 }
 
 fn word(bytes: &[u8], offset: usize) -> Option<u32> {

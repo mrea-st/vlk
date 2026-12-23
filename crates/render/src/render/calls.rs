@@ -19,6 +19,7 @@ pub(super) mod composites;
 mod expression;
 pub(super) mod formats;
 mod outputs;
+pub(super) mod system;
 
 pub(super) use expression::expression;
 pub(super) use outputs::{captured, render, returned};
@@ -110,7 +111,13 @@ impl Outputs {
         }
         outputs.unread.retain(|result| !read.contains(result));
         outputs.sites = pointer_results::counts(ir);
-        for count in outputs.sites.values().copied() {
+        let flagged = ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(system::flags_failure)
+            .then_some(2);
+        for count in outputs.sites.values().copied().chain(flagged) {
             outputs
                 .results
                 .entry(count)
@@ -278,6 +285,15 @@ pub(super) fn results(call: &Stmt, ctx: &Ctx<'_>) -> Option<usize> {
         return (ctx.results > 0).then_some(ctx.results);
     }
     ctx.ir.callee(*target)?.results
+}
+
+/// How many values the printed call returns in a structure when a result of it is read.
+fn members(call: &Stmt, ctx: &Ctx<'_>) -> Option<usize> {
+    if system::flags_failure(call) {
+        Some(2)
+    } else {
+        results(call, ctx)
+    }
 }
 
 pub(super) fn scalar_fusion(call: &Stmt, ctx: &Ctx<'_>) -> Option<vlk_ir::ir::RegRef> {

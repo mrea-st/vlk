@@ -26,7 +26,8 @@ const fn target(directory: &'static str, global_pointer: bool) -> Target {
     }
 }
 
-const TARGETS: [Target; 12] = [
+const TARGETS: [Target; 13] = [
+    target("i386", false),
     target("mips32", true),
     target("mips32be", true),
     target("mips64", true),

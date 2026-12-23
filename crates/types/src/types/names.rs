@@ -53,7 +53,8 @@ fn matching_angle_close(text: &str) -> Option<usize> {
     None
 }
 
-fn without_generics(text: &str) -> String {
+/// A demangled name or type without the arguments of its templates.
+pub fn without_generics(text: &str) -> String {
     let mut out = String::new();
     let mut depth = 0usize;
     for c in text.chars() {
@@ -70,9 +71,15 @@ fn without_generics(text: &str) -> String {
 /// A demangled name without the parameter list it ends in, as
 /// `ns::f(int, long) const` without `(int, long) const`.
 fn without_parameters(name: &str) -> &str {
+    split_parameters(name).map_or(name, |(name, _)| name)
+}
+
+/// The parts of a demangled name before and in the parameter list it ends in, as
+/// `ns::f` and `int, long` of `ns::f(int, long) const`.
+pub fn split_parameters(name: &str) -> Option<(&str, &str)> {
     let trimmed = name.trim_end_matches(" const").trim_end_matches(['&', ' ']);
     if !trimmed.ends_with(')') {
-        return name;
+        return None;
     }
     let mut depth = 0;
     for (at, c) in trimmed.char_indices().rev() {
@@ -81,11 +88,12 @@ fn without_parameters(name: &str) -> &str {
             '(' => {
                 depth -= 1;
                 if depth == 0 {
-                    return if at == 0 { name } else { &trimmed[..at] };
+                    return (at != 0)
+                        .then(|| (&trimmed[..at], &trimmed[at + 1..trimmed.len() - 1]));
                 }
             }
             _ => {}
         }
     }
-    name
+    None
 }

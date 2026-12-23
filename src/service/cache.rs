@@ -20,13 +20,28 @@ const MAX_SIZE: u64 = 256 << 20;
 const MAX_HEADER: u64 = 4096;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// Persistent cache selection. Omission uses `VLK_CACHE` or the binary sidecar.
+/// Where the analysis of a binary is kept between processes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Location {
-    /// Whether to use the default sidecar; false disables reads and writes.
+    /// Whether to use `<binary>.vlk-cache`; false disables reads and writes.
     Enabled(bool),
     Path(PathBuf),
+}
+
+impl Location {
+    /// What the command line and the servers use unless told otherwise: `VLK_CACHE`, a path
+    /// or `off`, or else the file beside the binary.
+    #[must_use]
+    pub fn of_tools() -> Self {
+        std::env::var_os("VLK_CACHE").map_or(Self::Enabled(true), |value| {
+            if value == "off" {
+                Self::Enabled(false)
+            } else {
+                Self::Path(value.into())
+            }
+        })
+    }
 }
 
 /// The parts of the file, in the order they follow the header line.
@@ -176,19 +191,10 @@ impl Cache {
         project: Option<&Project>,
     ) -> Option<Self> {
         let source_digest = source_digest?;
-        let selection = options.cache.clone().or_else(|| {
-            std::env::var_os("VLK_CACHE").map(|value| {
-                if value == "off" {
-                    Location::Enabled(false)
-                } else {
-                    Location::Path(value.into())
-                }
-            })
-        });
-        let path = match selection {
-            Some(Location::Enabled(false)) => return None,
-            Some(Location::Path(path)) => path,
-            _ => {
+        let path = match &options.cache {
+            None | Some(Location::Enabled(false)) => return None,
+            Some(Location::Path(path)) => path.clone(),
+            Some(Location::Enabled(true)) => {
                 let mut name = binary.as_os_str().to_owned();
                 name.push(".vlk-cache");
                 name.into()

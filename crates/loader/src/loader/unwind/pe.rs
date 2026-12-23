@@ -1,5 +1,6 @@
 use super::{Frame, FrameKind};
 use crate::loader::Image;
+use crate::loader::discover::read_word;
 use vlk_base::target::Isa;
 
 pub(super) fn frames(image: &Image) -> Vec<Frame> {
@@ -14,13 +15,8 @@ pub(super) fn frames(image: &Image) -> Vec<Frame> {
     };
     let mut frames = Vec::new();
     for entry in entries.as_chunks::<12>().0 {
-        let rva = |offset| {
-            u64::from(u32::from_le_bytes(
-                entry[offset..offset + 4]
-                    .try_into()
-                    .expect("each field is a four-byte slice of a twelve-byte entry"),
-            ))
-        };
+        let rva =
+            |offset| u64::from(read_word(entry, offset).expect("each field lies in its entry"));
         let (Some(start), Some(end), Some(unwind)) = (
             base.checked_add(rva(0)),
             base.checked_add(rva(4)),
@@ -80,20 +76,19 @@ fn arm_frames(image: &Image, unit: u64) -> Vec<Frame> {
     };
     let mut frames = Vec::new();
     for entry in entries.as_chunks::<8>().0 {
-        let start = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
-        let unwind = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        let [start, unwind] =
+            [0, 4].map(|at| read_word(entry, at).expect("each field lies in its entry"));
         let Some(start) = base.checked_add(u64::from(start & !1)) else {
             continue;
         };
         let (length, fragment) = match unwind & 3 {
             0 => {
-                let Some(record) = base
+                let Some(header) = base
                     .checked_add(u64::from(unwind))
-                    .and_then(|address| image.read_vaddr(address, 4))
+                    .and_then(|address| read_word(image.read_vaddr(address, 4)?, 0))
                 else {
                     continue;
                 };
-                let header = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
                 (header & 0x3_ffff, unit == 2 && header >> 22 & 1 != 0)
             }
             flag @ (1 | 2) => (unwind >> 2 & 0x7ff, flag == 2),

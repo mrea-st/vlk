@@ -1,5 +1,6 @@
 use super::ArgumentReach;
 use super::layout;
+use crate::passes::frame_slots::displacements;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 
@@ -67,7 +68,7 @@ fn filled(bytes: i64) -> super::Layout {
         )
         .then(|| "memset".to_owned())
     };
-    layout(&ir, vec![Some(0)], &[], &named)
+    layout(&ir, displacements(&ir), &named)
 }
 
 #[test]
@@ -111,7 +112,7 @@ fn through_a_kept_address(offset: Expr) -> super::Layout {
             Stmt::ret(Expr::Const(0)),
         ],
     );
-    layout(&ir, vec![Some(0)], &[], &|_| None)
+    layout(&ir, displacements(&ir), &|_| None)
 }
 
 #[test]
@@ -161,7 +162,7 @@ fn an_address_that_reaches_the_next_slot_makes_one_object_of_both() {
                 size: 8,
             });
         }
-        let layout = layout(&ir, vec![Some(0)], &[], &|_| None);
+        let layout = layout(&ir, displacements(&ir), &|_| None);
         let object = &layout.objects[&-24];
         assert_eq!((object.width, object.size), (width, size));
         assert_eq!(layout.enclosing.get(&-20), second.then_some(&-24));

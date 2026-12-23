@@ -1,4 +1,4 @@
-use iced_x86::{EncodingKind, MemorySize, RoundingControl};
+use iced_x86::{EncodingKind, MemorySize, OpCodeOperandKind, RoundingControl};
 
 use super::super::{
     BinOp, Cond, Expr, Instruction, Lifter, OpKind, Operation, Register, Stmt, Write, gpr, load_at,
@@ -111,11 +111,12 @@ impl<'a> Form<'a> {
         Expr::reg(index, 64)
     }
 
-    /// The slots operand `index` has: a register's, or as many as the memory fills.
+    /// The slots operand `index` has, a vector register or memory in place of one.
     pub(super) fn length(&self, index: u32) -> Option<usize> {
-        match self.ins.op_kind(index) {
-            OpKind::Register => vector(self.ins.op_register(index)).map(|(_, parts)| parts),
-            OpKind::Memory => Some(self.ins.memory_size().size().div_ceil(8)),
+        match self.ins.op_code().op_kind(index) {
+            OpCodeOperandKind::xmm_or_mem => Some(2),
+            OpCodeOperandKind::ymm_or_mem => Some(4),
+            OpCodeOperandKind::zmm_or_mem => Some(8),
             _ => None,
         }
     }

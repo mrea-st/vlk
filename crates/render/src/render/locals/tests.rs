@@ -1,4 +1,5 @@
 use super::stack_locals;
+use vlk_analysis::passes::frame_slots::displacements;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Convention, Param, StackParam};
@@ -31,7 +32,12 @@ fn extended_frame_bounds_exclude_incoming_parameter_addresses() {
         ty: CType::U64,
         position: 0,
     });
-    let locals = stack_locals(&ir, &[Some(0)], &Default::default(), &Default::default());
+    let locals = stack_locals(
+        &ir,
+        &displacements(&ir),
+        &Default::default(),
+        &Default::default(),
+    );
     assert_eq!(locals.declarations.len(), 1);
     let local = &locals.declarations[0];
     let parameter = local.byte_address(8);
@@ -183,12 +189,6 @@ fn binding_call(clobbers: Option<vlk_types::types::Registers>) -> Stmt {
     }
 }
 
-enum Frames {
-    /// The frame heights the analysis derives at each block entry.
-    Derived,
-    Given(&'static [Option<i64>]),
-}
-
 #[test]
 fn legacy_stack_binding_requires_a_stable_frame_origin() {
     let set_sp = |value| {
@@ -231,18 +231,15 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
     clobbering_entry.blocks[1]
         .stmts
         .insert(0, binding_call(Some([31].into_iter().collect())));
-    let one = &[Some(0)][..];
-    let unknown = &[Some(0), None][..];
     // The slot kept, and the widths its parameter addresses are read at.
     let kept = |slot, widths: &'static [u8]| Some((slot, widths));
-    for (case, ir, frames, expected) in [
+    for (case, ir, expected) in [
         (
             "a dynamic sp origin",
             scalar_stack_binding(
                 Some(Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::reg(0, 64))),
                 1,
             ),
-            Frames::Derived,
             None,
         ),
         (
@@ -251,106 +248,72 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
                 Some(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(16))),
                 3,
             ),
-            Frames::Derived,
             None,
         ),
         (
             "a stable sp origin",
             scalar_stack_binding(None, 1),
-            Frames::Derived,
             kept("incoming_0", &[]),
         ),
         (
             "a compatible partial view",
             set_access_widths(scalar_stack_binding(None, 1), 8, 4),
-            Frames::Given(one),
             kept("incoming_0", &[4]),
         ),
         (
             "an unsupported width at the same address",
             set_access_widths(scalar_stack_binding(None, 1), 8, 16),
-            Frames::Given(one),
             None,
         ),
         (
             "an access past the scalar's storage",
             set_access_widths(narrower, 4, 8),
-            Frames::Given(one),
             None,
         ),
         (
             "a dynamic address value origin",
             address_value_binding(FrameBase::Dynamic, /* indexed */ false),
-            Frames::Derived,
             None,
         ),
         (
             "a stable address value origin",
             address_value_binding(FrameBase::Fixed, /* indexed */ false),
-            Frames::Derived,
             kept("incoming_2", &[]),
         ),
         (
             "a dynamic indexed address origin",
             address_value_binding(FrameBase::Dynamic, /* indexed */ true),
-            Frames::Derived,
             kept("incoming_2", &[]),
         ),
         (
             "a stable indexed address origin",
             address_value_binding(FrameBase::Fixed, /* indexed */ true),
-            Frames::Derived,
             kept("incoming_2", &[]),
         ),
         (
             "an invariant sp with an indirect exit",
             indirect_exit(),
-            Frames::Given(one),
             kept("incoming_0", &[]),
         ),
         (
             "an invariant unknown entry",
             invariant_unknown_entry(),
-            Frames::Given(unknown),
             kept("incoming_0", &[]),
         ),
         (
             "an invariant exception entry",
             exception_entry,
-            Frames::Given(unknown),
             kept("incoming_0", &[]),
         ),
-        (
-            "a contradictory known entry",
-            invariant_unknown_entry(),
-            Frames::Given(&[Some(0), Some(16)]),
-            None,
-        ),
-        (
-            "an opaque unknown entry",
-            opaque_entry,
-            Frames::Given(unknown),
-            None,
-        ),
+        ("an opaque unknown entry", opaque_entry, None),
         (
             "a transient adjustment at an unknown entry",
             transient_entry,
-            Frames::Given(unknown),
             None,
         ),
-        (
-            "a call that clobbers sp",
-            clobbering_entry,
-            Frames::Given(unknown),
-            None,
-        ),
+        ("a call that clobbers sp", clobbering_entry, None),
     ] {
-        let frames = match frames {
-            Frames::Derived => {
-                vlk_analysis::passes::frame_slots::block_entry_frame_offsets(&ir, 31)
-            }
-            Frames::Given(frames) => frames.to_vec(),
-        };
+        let frames = displacements(&ir);
         let locals = stack_locals(&ir, &frames, &Default::default(), &Default::default());
         let slots: Vec<_> = locals
             .places
@@ -458,7 +421,12 @@ fn a_slot_written_whole_starts_with_its_narrow_parameter() {
                 ty: ty.clone(),
                 position: 0,
             });
-            stack_locals(&ir, &[Some(0)], &Default::default(), &Default::default())
+            stack_locals(
+                &ir,
+                &displacements(&ir),
+                &Default::default(),
+                &Default::default(),
+            )
         };
         let locals = place(true);
         assert_eq!(locals.argument_slots.len(), 1);

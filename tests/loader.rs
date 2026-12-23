@@ -608,36 +608,41 @@ fn a_stub_with_a_symbol_is_named_after_its_import() {
     assert_eq!(stub.aliases, ["__plt_outside"]);
 }
 
-/// The program headers of a linked file say what stays writable, not the names
-/// of its sections.
+/// The program writes nothing to its constants that hold addresses or to the
+/// global offset table, whether or not the program headers ask for protection;
+/// they add what only they tell.
 #[test]
-fn the_loader_makes_what_the_program_headers_name_read_only() {
+fn constants_that_hold_addresses_are_read_only_in_every_linked_file() {
     let object = common::compiler::assembled_file(
         "relocated-object",
         "x86_64-linux-gnu",
-        ".globl run\nrun: movq outside@GOTPCREL(%rip), %rax\nret\n\
-         .section .data.rel.ro,\"aw\"\n.quad run\n.data\n.quad 1\n",
+        ".globl run\n.type run,@function\nrun: jmp *table+8(%rip)\n.size run, .-run\n\
+         .globl read\nread: movq outside@GOTPCREL(%rip), %rax\nret\n\
+         .type first,@function\nfirst: movl $1, %eax\nret\n.size first, .-first\n\
+         .type second,@function\nsecond: movl $2, %eax\nret\n.size second, .-second\n\
+         .section .data.rel.ro,\"aw\"\ntable: .quad first, second\n\
+         .section .init_array,\"aw\"\n.quad first\n.data\n.quad 1\n",
     );
-    for (flag, relocated) in [("relro", true), ("norelro", false)] {
+    for (flag, protected) in [("relro", true), ("norelro", false)] {
         let path = common::compiler::link(
             &format!("relocated-{flag}"),
             &["-shared", "-z", flag],
             &[&object],
         );
-        let binary = Binary::open(&path).unwrap();
+        let mut binary = Binary::open(&path).unwrap();
         for (name, read_only) in [
-            (".data.rel.ro", relocated),
-            (".got", relocated),
+            (".data.rel.ro", true),
+            (".got", true),
+            (".init_array", protected),
             (".data", false),
         ] {
-            let section = binary
-                .image()
-                .sections
-                .iter()
-                .find(|section| section.name == name)
-                .unwrap();
+            let mut sections = binary.image().sections.iter();
+            let section = sections.find(|section| section.name == name).unwrap();
             assert_eq!(section.read_only, read_only, "{flag} {name}");
         }
+        let address = binary.find("run").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains("return second("), "{flag}: {code}");
     }
 }
 

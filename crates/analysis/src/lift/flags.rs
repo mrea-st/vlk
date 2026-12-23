@@ -26,8 +26,8 @@ pub(super) struct State {
     pub pending: Option<Flags>,
     pub touched: bool,
     pub written: bool,
-    /// Whether an instruction of the block read a flag that is not known.
-    pub wanted: Cell<bool>,
+    /// The flags an instruction of the block read that are not known.
+    pub wanted: Cell<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +318,11 @@ impl Flags {
         self
     }
 
+    /// The x86 flags that are not known although the kind of the source decides them.
+    pub fn unknown(&self) -> u16 {
+        self.rest.as_ref().map_or(0, |rest| rest.unknown)
+    }
+
     /// The flags the manual leaves undefined.
     pub fn undefined(&self) -> u16 {
         let source = match self.source {
@@ -398,9 +403,8 @@ impl Flags {
         Some((own | known, least))
     }
 
-    /// The same x86 flags as a stored byte and overflow.
-    pub fn settled(&self) -> Self {
-        let isa = Isa::X86_64;
+    /// The same flags as a stored byte and overflow.
+    pub fn settled(&self, isa: Isa) -> Self {
         let (mut byte, mut unknown) = (Expr::constant(0), 0);
         for (test, bit) in self.byte_tests(isa) {
             match test.select(Expr::constant(1 << bit), Expr::constant(0)) {
@@ -693,8 +697,8 @@ fn of_single_flags(cond: Cond, flag: &dyn Fn(Cond) -> Test) -> Test {
     }
 }
 
-/// The x86 flags `cond` reads.
-fn flags_read(cond: Cond) -> u16 {
+/// The flags `cond` reads, at the places of the x86 ones.
+pub(super) fn flags_read(cond: Cond) -> u16 {
     match cond {
         Cond::Eq | Cond::Ne => ZERO,
         Cond::Cs | Cond::Cc => CARRY,

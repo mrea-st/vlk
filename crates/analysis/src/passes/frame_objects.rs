@@ -11,9 +11,8 @@ mod kept;
 #[cfg(test)]
 mod tests;
 
-pub use accesses::{
-    FrameAccess, frame_accesses, frame_after, frame_operands, offset_local, stack_arguments,
-};
+use crate::passes::frame_slots::Displacements;
+pub use accesses::{FrameAccess, frame_accesses, frame_operands, offset_local, stack_arguments};
 use buffers::{Slots, buffer_extents, lowest_frame};
 pub use debug::candidates;
 
@@ -55,8 +54,7 @@ pub struct ArgumentReach {
 }
 
 pub struct Layout {
-    /// The frame offset the stack pointer has on entry to each block.
-    pub frames: Vec<Option<i64>>,
+    pub frames: Displacements,
     pub accesses: Vec<FrameAccess>,
     /// Every address that may be a stack argument's, with its slot and
     /// the width accessed there.
@@ -108,13 +106,11 @@ pub fn place(ir: &FunctionIr, layout: &Layout) {
     super::placed("passes::frame_objects::place", ir, layout);
 }
 
-/// The frame objects of a function, with `objects` the ranges known to be
-/// single objects already and `call_names` the name of the function a
+/// The frame objects of a function, with `call_names` the name of the function a
 /// call reaches, whose buffer arguments bound the objects passed to it.
 pub fn layout(
     ir: &FunctionIr,
-    frames: Vec<Option<i64>>,
-    objects: &[(i64, i64)],
+    frames: Displacements,
     call_names: &dyn Fn(&Stmt) -> Option<String>,
 ) -> Layout {
     let sp = stack_pointer(ir.isa);
@@ -185,10 +181,15 @@ pub fn layout(
         .filter_map(|(slot, ..)| *slot)
         .collect();
     // A leaf function may use the bytes below the stack pointer, too.
-    let bottom = lowest_frame(ir, frames_ref, sp)
+    let bottom = lowest_frame(frames_ref)
         .min(ir.frame_bottom)
         .min(slots.lowest().unwrap_or(0));
-    let mut merged_ranges: Vec<(i64, i64)> = objects.to_vec();
+    let mut merged_ranges: Vec<(i64, i64)> = ir
+        .pointed_ranges
+        .iter()
+        .copied()
+        .filter(|(start, end)| slot_names.keys().any(|slot| (*start..*end).contains(slot)))
+        .collect();
     if let Some(entries) = &origins {
         merged_ranges.extend(kept::ranges(ir, entries, &end_of).into_iter().filter(
             |(start, end)| {

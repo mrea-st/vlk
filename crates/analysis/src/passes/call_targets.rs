@@ -101,11 +101,9 @@ pub fn receiver_type<'ir>(
             receiver_type(ir, value, depth - 1)
         }
         Expr::Load { addr, width, .. } if *width == vlk_arch::arch::pointer_bytes(ir.isa) => {
-            let Some(offset) = super::frame_slots::checked_frame_slot(
-                addr,
-                0,
-                vlk_arch::arch::stack_pointer(ir.isa),
-            ) else {
+            let Some(offset) =
+                super::frame_slots::frame_slot(addr, 0, vlk_arch::arch::stack_pointer(ir.isa))
+            else {
                 return None;
             };
             ir.stack_params

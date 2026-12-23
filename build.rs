@@ -2,7 +2,18 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 
+/// Whether the file or directory reaches no analysis: tests, and what only documents.
+fn left_out(path: &Path) -> bool {
+    path.file_stem().is_some_and(|stem| stem == "tests")
+        || path
+            .extension()
+            .is_some_and(|extension| extension == "md" || extension == "ts")
+}
+
 fn hash_build_inputs(path: &Path, hash: &mut Sha256) {
+    if left_out(path) {
+        return;
+    }
     if path.is_dir() {
         let mut paths: Vec<_> = fs::read_dir(path)
             .expect("source directory")

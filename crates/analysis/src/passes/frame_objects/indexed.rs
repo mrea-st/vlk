@@ -2,11 +2,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, VecDeque};
 
 use super::FrameAccess;
-use crate::passes::frame_slots::frame_slot;
+use crate::passes::frame_slots::{Displacements, displacements, frame_slot};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 /// An offset from an escaped frame pointer can cross any inferred slot boundary.
-pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i64>]) -> bool {
+pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &Displacements) -> bool {
     fn based(expr: &Expr, pointers: &FxHashSet<u16>) -> bool {
         match expr {
             Expr::Reg { index, .. } => pointers.contains(index),
@@ -35,8 +35,7 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i
             continue;
         };
         let mut exceptional = pointers.clone();
-        let mut frame = frames.get(position).copied().flatten();
-        for stmt in &ir.blocks[position].stmts {
+        for (stmt, frame) in ir.blocks[position].stmts.iter().zip(&frames[position]) {
             let mut pending = super::frame_operands(stmt);
             while let Some(value) = pending.pop() {
                 if matches!(
@@ -69,7 +68,6 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i
             if assigned && let StmtKind::Assign { dest, .. } = &stmt.kind {
                 pointers.insert(dest.index);
             }
-            frame = super::frame_after(stmt, frame, sp);
         }
         let edges = &all[position];
         if (edges.unknown_normal && !pointers.is_empty())
@@ -107,17 +105,14 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i
 pub(super) fn extend(
     ir: &FunctionIr,
     sp: u16,
-    frames: &[Option<i64>],
+    frames: &Displacements,
     accesses: &mut Vec<FrameAccess>,
 ) {
     let mut starts = BTreeMap::new();
     let mut advanced = FxHashSet::default();
     let mut invalid = FxHashSet::default();
     for (block, frame) in ir.blocks.iter().zip(frames) {
-        let mut frame = *frame;
-        for stmt in &block.stmts {
-            let before = frame;
-            frame = super::frame_after(stmt, frame, sp);
+        for (stmt, frame) in block.stmts.iter().zip(frame) {
             let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                 invalid.extend(vlk_ir::ir::visit::statement_writes(stmt));
                 continue;
@@ -126,7 +121,7 @@ pub(super) fn extend(
                 invalid.insert(dest.index);
                 continue;
             }
-            if let Some(slot) = before.and_then(|frame| frame_slot(value, frame, sp))
+            if let Some(slot) = frame.and_then(|frame| frame_slot(value, frame, sp))
                 && slot < 0
             {
                 if starts
@@ -217,13 +212,13 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> FxHashMap<i64, i64> {
         return extents;
     };
     let ranges = crate::ssa::ranges::Ranges::solve(&ssa);
-    let frames = crate::passes::frame_slots::block_entry_frame_offsets(ir, sp);
+    let frames = displacements(ir);
     let block_pairs = ir.blocks.iter().zip(&ssa.ir.blocks).enumerate();
     for (index, (block, renamed)) in block_pairs {
-        let Some(mut frame) = frames[index] else {
-            continue;
-        };
-        for (stmt, renamed) in block.stmts.iter().zip(&renamed.stmts) {
+        for ((stmt, renamed), frame) in block.stmts.iter().zip(&renamed.stmts).zip(&frames[index]) {
+            let Some(frame) = *frame else {
+                continue;
+            };
             let inspect =
                 |addr: &Expr, renamed: &Expr, width: u8, extents: &mut FxHashMap<i64, i64>| {
                     let Some((base, _)) = super::offset_local(addr, sp) else {
@@ -289,10 +284,6 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> FxHashMap<i64, i64> {
                         .zip(vlk_ir::ir::visit::children(renamed)),
                 );
             }
-            frame = match super::frame_after(stmt, Some(frame), sp) {
-                Some(frame) => frame,
-                None => break,
-            };
         }
     }
     extents

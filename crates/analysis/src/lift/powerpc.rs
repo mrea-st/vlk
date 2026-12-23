@@ -22,7 +22,7 @@ use super::registers::{self, WORD, is_frame_address, low, offset_by, sign_extend
 use super::{Decoded, Machine};
 use vlk_arch::arch::powerpc::{CA, CTR, F0, LR, R2, R31, SO, SP, condition, slot};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Cond, Expr, Operation, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Ordering, RegRef, Stmt, StmtKind};
 use vlk_types::types::{Convention, Precision};
 
 /// The temporaries whose values outlive the instruction that sets them.
@@ -1509,8 +1509,14 @@ impl<'a> Lifter<'a> {
                     .stmts
                     .push(calls::syscall(convention, self.image.isa, None));
             }
-            Op::Barrier(Barrier::Sync | Barrier::InstructionSync | Barrier::EnforceOrder)
-            | Op::CacheHint => {}
+            Op::Barrier(barrier) => self.out.fence(match barrier {
+                Barrier::Sync if instruction.rt() & 3 == 1 => Ordering::AcqRel,
+                // eieio orders the accesses to devices in all pairs too.
+                Barrier::Sync | Barrier::EnforceOrder => Ordering::SeqCst,
+                // After a branch on a loaded value, no later access comes first.
+                Barrier::InstructionSync => Ordering::Acquire,
+            }),
+            Op::CacheHint => {}
             Op::Select => {
                 let first = match self.base(ra) {
                     None => Expr::constant(0),
@@ -1713,6 +1719,10 @@ impl Machine for Lifter<'_> {
 
     fn enter_block(&mut self) {
         self.singles = 0;
+    }
+
+    fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
+        super::exclusive_loops::recover(blocks, vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED);
     }
 
     fn rules(&self) -> Rules {

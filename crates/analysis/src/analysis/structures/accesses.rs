@@ -1,0 +1,1352 @@
+//! What the code of a function shows of the objects its pointers point to: the accesses
+//! through each pointer, with their addresses taken apart, and what holds the pointer.
+
+use std::collections::BTreeMap;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_arch::arch::pointer_bytes;
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, MachineAccess, Stmt, StmtKind, visit};
+use vlk_types::types::CType;
+
+use super::members::{self, Layout};
+use super::{FrameSlots, field_type, index_constants, pointers, settle};
+
+/// Where a statement is: its block and its place there.
+type Position = (usize, usize);
+
+struct MemoryAccess {
+    addr: Expr,
+    at: Position,
+    width: u8,
+    signed: Option<bool>,
+}
+
+/// The terms of the sum `expr`, each with whether it is subtracted. Addresses of 32 bits
+/// add up modulo 2^32, so a wrap to 32 bits inside one changes nothing.
+pub(super) fn address_terms<'e>(
+    expr: &'e Expr,
+    negative: bool,
+    pointer: u8,
+    out: &mut Vec<(&'e Expr, bool)>,
+) {
+    match expr {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => {
+            address_terms(lhs, negative, pointer, out);
+        }
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            address_terms(lhs, negative, pointer, out);
+            address_terms(rhs, negative, pointer, out);
+        }
+        Expr::Bin {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(_)) => {
+            address_terms(lhs, negative, pointer, out);
+            address_terms(rhs, !negative, pointer, out);
+        }
+        other => out.push((other, negative)),
+    }
+}
+
+/// The terms of [`address_terms`] but the constants that are subtracted.
+fn terms_mut(expr: &mut Expr, pointer: u8) -> Vec<&mut Expr> {
+    // How many operands of `expr` are sums of terms in turn.
+    let sums = match expr {
+        Expr::Bin { op: BinOp::Add, .. } => 2,
+        Expr::Bin {
+            op: BinOp::And,
+            rhs,
+            ..
+        } if pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => 1,
+        Expr::Bin {
+            op: BinOp::Sub,
+            rhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(_)) => 1,
+        _ => return vec![expr],
+    };
+    visit::children_mut(expr)
+        .into_iter()
+        .take(sums)
+        .flat_map(|operand| terms_mut(operand, pointer))
+        .collect()
+}
+
+/// `expr` as an index and the constant it is scaled by.
+fn scaled(expr: &Expr) -> Option<(&Expr, u64)> {
+    let Expr::Bin { op, lhs, rhs } = expr else {
+        return None;
+    };
+    match (op, lhs.as_ref(), rhs.as_ref()) {
+        (BinOp::Mul, index, Expr::Const(scale)) | (BinOp::Mul, Expr::Const(scale), index) => {
+            Some((index, *scale))
+        }
+        (BinOp::Shl, index, Expr::Const(shift)) if *shift < 32 => Some((index, 1 << shift)),
+        _ => None,
+    }
+}
+
+/// As [`scaled`], also for `i + i * k`.
+fn index_scale(value: &Expr) -> Option<(&Expr, u64)> {
+    match scaled(value) {
+        Some((inner, scale)) => Some(match repeated(inner) {
+            Some((index, times)) => (index, times.wrapping_mul(scale)),
+            None => (inner, scale),
+        }),
+        None => repeated(value),
+    }
+}
+
+fn repeated(value: &Expr) -> Option<(&Expr, u64)> {
+    let Expr::Bin {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+    } = value
+    else {
+        return None;
+    };
+    [(lhs, rhs), (rhs, lhs)]
+        .into_iter()
+        .find_map(|(one, other)| {
+            let (index, times) = scaled(other)?;
+            (index == one.as_ref()).then_some((one.as_ref(), times.wrapping_add(1)))
+        })
+}
+
+/// The constant terms of the sum `expr`, added up.
+pub(super) fn summed_constant(expr: &Expr) -> u64 {
+    let mut terms = Vec::new();
+    visit::sum_terms(expr, false, &mut terms);
+    terms.iter().fold(0u64, |sum, (term, negative)| match term {
+        Expr::Const(value) if *negative => sum.wrapping_sub(*value),
+        Expr::Const(value) => sum.wrapping_add(*value),
+        _ => sum,
+    })
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Base {
+    Register(u16),
+    Slot,
+}
+
+/// An address taken apart at the pointer it adds to.
+#[derive(Debug, Clone)]
+struct Place {
+    base: Base,
+    /// The constants its indexes are scaled by.
+    scales: Vec<u64>,
+    /// Whether it adds something else, which may have been scaled elsewhere.
+    unscaled: bool,
+    constant: i64,
+    /// What the constants inside its indexes add: (i + c) * scale reaches c * scale
+    /// past i * scale.
+    within_indexes: u64,
+}
+
+impl Place {
+    fn steps_by_elements(&self) -> bool {
+        !self.unscaled && !self.scales.contains(&0)
+    }
+
+    fn fixed(&self) -> bool {
+        self.scales.is_empty() && !self.unscaled
+    }
+}
+
+/// What holds a pointer: registers, and slots that only ever hold it.
+#[derive(Default)]
+struct Holders<'a> {
+    registers: FxHashSet<u16>,
+    slots: FxHashSet<&'a Expr>,
+    pointer: u8,
+}
+
+impl Holders<'_> {
+    /// The holder that `term` reads whole.
+    fn base(&self, term: &Expr) -> Option<Base> {
+        match term {
+            Expr::Reg { index, width }
+                if *width == self.pointer * 8 && self.registers.contains(index) =>
+            {
+                Some(Base::Register(*index))
+            }
+            Expr::Load { addr, width, .. }
+                if *width == self.pointer && self.slots.contains(&**addr) =>
+            {
+                Some(Base::Slot)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the value of `expr` comes from the pointer; one loaded through it is
+    /// another value.
+    fn used_in(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Reg { index, .. } => self.registers.contains(index),
+            Expr::Load { .. } => self.base(expr).is_some(),
+            other => visit::children(other)
+                .into_iter()
+                .any(|child| self.used_in(child)),
+        }
+    }
+
+    /// `addr` taken apart, or None where it uses the pointer in another way than adding
+    /// to it once. `scale` gives what a register holds an index scaled by.
+    fn place(
+        &self,
+        addr: &Expr,
+        constants: &FxHashMap<u16, u64>,
+        scale: impl Fn(u16) -> Option<u64>,
+    ) -> Option<Place> {
+        let whole = |term: &Expr| match term {
+            Expr::Reg { index, width } if *width == self.pointer * 8 => Some(*index),
+            _ => None,
+        };
+        let mut terms = Vec::new();
+        address_terms(addr, false, self.pointer, &mut terms);
+        let mut base = None;
+        let mut scales = Vec::new();
+        let mut unscaled = false;
+        let mut constant = 0u64;
+        let mut within_indexes = 0u64;
+        for (term, negative) in terms {
+            if let Expr::Const(value) = term {
+                constant = if negative {
+                    constant.wrapping_sub(*value)
+                } else {
+                    constant.wrapping_add(*value)
+                };
+                continue;
+            }
+            if negative {
+                return None;
+            }
+            if let Some(found) = self.base(term) {
+                if base.replace(found).is_some() {
+                    return None;
+                }
+                continue;
+            }
+            if self.used_in(term) {
+                return None;
+            }
+            let (index, factor) = scaled(term).unwrap_or((term, 1));
+            if let Some(scale) = whole(index).and_then(&scale) {
+                scales.push(scale.wrapping_mul(factor));
+            } else if index == term {
+                unscaled = true;
+            } else {
+                scales.push(factor);
+                let inner = whole(index)
+                    .and_then(|index| constants.get(&index).copied())
+                    .unwrap_or_else(|| summed_constant(index));
+                within_indexes = within_indexes.wrapping_add(inner.wrapping_mul(factor));
+            }
+        }
+        let unused = 64 - u32::from(self.pointer) * 8;
+        Some(Place {
+            base: base?,
+            scales,
+            unscaled,
+            constant: (constant << unused) as i64 >> unused,
+            within_indexes,
+        })
+    }
+}
+
+/// Each register the function writes, with the register each definition copies whole,
+/// if it is such a copy: of the register itself, or a whole load of a frame slot that
+/// only ever holds it.
+struct Copies {
+    sources: BTreeMap<u16, Vec<Option<u16>>>,
+    copied_to: FxHashMap<u16, Vec<u16>>,
+}
+
+impl Copies {
+    fn of(ir: &FunctionIr, frame: &FrameSlots) -> Self {
+        let bits = pointer_bytes(ir.isa) * 8;
+        let mut sources: BTreeMap<u16, Vec<Option<u16>>> = BTreeMap::new();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            let source = match &stmt.kind {
+                StmtKind::Assign { dest, value, .. } if dest.width == bits => match value {
+                    Expr::Reg { index, width } if *width == bits => Some(*index),
+                    _ => frame
+                        .loaded(value)
+                        .and_then(|slot| frame.held.get(&slot).copied()),
+                },
+                _ => None,
+            };
+            visit::for_each_write(stmt, |register| {
+                sources.entry(register).or_default().push(source);
+            });
+        }
+        let mut copied_to: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+        for (dest, sources) in &sources {
+            for source in sources.iter().flatten() {
+                copied_to.entry(*source).or_default().push(*dest);
+            }
+        }
+        Copies { sources, copied_to }
+    }
+
+    /// `base` and the registers that only ever hold a copy of it. A reload of a
+    /// register from its own slot copies the register.
+    fn among(&self, base: u16) -> FxHashSet<u16> {
+        let mut aliases = FxHashSet::from_iter([base]);
+        let mut pending = vec![base];
+        while let Some(register) = pending.pop() {
+            for dest in self.copied_to.get(&register).into_iter().flatten() {
+                if !aliases.contains(dest)
+                    && self.sources[dest].iter().all(|source| {
+                        source.is_some_and(|source| source == *dest || aliases.contains(&source))
+                    })
+                {
+                    aliases.insert(*dest);
+                    pending.push(*dest);
+                }
+            }
+        }
+        aliases
+    }
+
+    /// The register `base` copies, through copies every definition of which is one.
+    fn copied_from(&self, base: u16) -> u16 {
+        let mut root = base;
+        let mut seen = vec![root];
+        loop {
+            let Some(sources) = self.sources.get(&root) else {
+                return root;
+            };
+            let mut others = sources.iter().filter(|source| **source != Some(root));
+            let Some(Some(source)) = others.next().copied() else {
+                return root;
+            };
+            if others.any(|other| *other != Some(source)) || seen.contains(&source) {
+                return root;
+            }
+            root = source;
+            seen.push(root);
+        }
+    }
+}
+
+/// How a function writes its registers and memory, for finding what holds a pointer.
+struct Writes {
+    /// The assignments to each register that only assignments as wide as a pointer write.
+    values: FxHashMap<u16, Vec<Position>>,
+    /// A store to each address that every store writes the same whole register to, by
+    /// that register.
+    slots: FxHashMap<u16, Vec<Position>>,
+    /// The registers of `values` that some assignment sets to a sum with each register,
+    /// or with what is loaded whole from the address of a store in `slots`.
+    register_sums: FxHashMap<u16, Vec<u16>>,
+    slot_sums: FxHashMap<Position, Vec<u16>>,
+}
+
+fn positions(ir: &FunctionIr) -> impl Iterator<Item = (Position, &Stmt)> {
+    ir.blocks.iter().enumerate().flat_map(|(at, block)| {
+        block
+            .stmts
+            .iter()
+            .enumerate()
+            .map(move |(position, stmt)| ((at, position), stmt))
+    })
+}
+
+fn stmt_at(ir: &FunctionIr, (block, position): Position) -> &Stmt {
+    &ir.blocks[block].stmts[position]
+}
+
+impl Writes {
+    fn of(ir: &FunctionIr) -> Self {
+        let pointer = pointer_bytes(ir.isa);
+        let mut stored: FxHashMap<&Expr, (Position, Option<u16>)> = FxHashMap::default();
+        let mut values: FxHashMap<u16, Vec<Position>> = FxHashMap::default();
+        let mut others: FxHashSet<u16> = FxHashSet::default();
+        let mut atomic = false;
+        for (at, stmt) in positions(ir) {
+            match &stmt.kind {
+                StmtKind::Store {
+                    addr, value, width, ..
+                } => {
+                    let register = match value {
+                        Expr::Reg { index, .. } if *width == pointer => Some(*index),
+                        _ => None,
+                    };
+                    let (_, known) = stored.entry(addr).or_insert((at, register));
+                    if *known != register {
+                        *known = None;
+                    }
+                }
+                StmtKind::Assign { dest, .. } => {
+                    if dest.width == pointer * 8 {
+                        values.entry(dest.index).or_default().push(at);
+                    } else {
+                        others.insert(dest.index);
+                    }
+                }
+                _ => {
+                    atomic |= stmt.machine_access() != MachineAccess::None;
+                    visit::for_each_write(stmt, |register| {
+                        others.insert(register);
+                    });
+                }
+            }
+        }
+        values.retain(|register, _| !others.contains(register));
+        let sp = vlk_arch::arch::stack_pointer(ir.isa);
+        if atomic && !crate::passes::memory::fixed_private_frame(ir, sp) {
+            stored.clear();
+        } else if atomic {
+            stored.retain(|addr, _| crate::passes::memory::private_address(addr, pointer, sp));
+        }
+        let stored: FxHashMap<_, _> = stored
+            .into_iter()
+            .filter_map(|(addr, (at, register))| Some((addr, (at, register?))))
+            .collect();
+        let mut slots: FxHashMap<u16, Vec<Position>> = FxHashMap::default();
+        for (at, register) in stored.values() {
+            slots.entry(*register).or_default().push(*at);
+        }
+        let mut register_sums: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+        let mut slot_sums: FxHashMap<Position, Vec<u16>> = FxHashMap::default();
+        for (_, stmt) in positions(ir) {
+            let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
+                continue;
+            };
+            if !values.contains_key(&dest.index) {
+                continue;
+            }
+            let mut terms = Vec::new();
+            address_terms(value, false, pointer, &mut terms);
+            for (term, negative) in terms {
+                match term {
+                    Expr::Reg { index, width } if !negative && *width == pointer * 8 => {
+                        register_sums.entry(*index).or_default().push(dest.index);
+                    }
+                    Expr::Load { addr, width, .. } if !negative && *width == pointer => {
+                        if let Some((at, _)) = stored.get(&**addr) {
+                            slot_sums.entry(*at).or_default().push(dest.index);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Writes {
+            values,
+            slots,
+            register_sums,
+            slot_sums,
+        }
+    }
+}
+
+/// The registers that hold a scaled index (`i << n`, `i * k`, `i + i * k`).
+#[derive(Default)]
+struct Indexes {
+    /// The index and the scale of each, with the place of its assignment.
+    scaled: FxHashMap<u16, (Expr, u64, Position)>,
+    /// Each register the function writes, with whether one assignment is all.
+    assigned_once: FxHashMap<u16, bool>,
+}
+
+impl Indexes {
+    fn of(ir: &FunctionIr) -> Self {
+        let mut assigned_once: FxHashMap<u16, bool> = FxHashMap::default();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            let assigns = matches!(&stmt.kind, StmtKind::Assign { .. });
+            visit::for_each_write(stmt, |register| {
+                assigned_once
+                    .entry(register)
+                    .and_modify(|once| *once = false)
+                    .or_insert(assigns);
+            });
+        }
+        let scaled = positions(ir)
+            .filter_map(|(at, stmt)| match &stmt.kind {
+                StmtKind::Assign { dest, value, .. }
+                    if dest.index >= vlk_ir::ir::VARIABLE_BASE && assigned_once[&dest.index] =>
+                {
+                    let (index, scale) = index_scale(value)?;
+                    Some((dest.index, (index.clone(), scale, at)))
+                }
+                _ => None,
+            })
+            .collect();
+        Indexes {
+            scaled,
+            assigned_once,
+        }
+    }
+
+    /// The index and the scale that `register` holds, where the index reads the same at
+    /// `used` as where the register is set: in the same block when nothing between
+    /// writes what it reads, elsewhere when it reads no memory and only registers set at
+    /// most once.
+    fn at(&self, ir: &FunctionIr, register: u16, used: Position) -> Option<(&Expr, u64)> {
+        let (index, scale, (block, set)) = self.scaled.get(&register)?;
+        let mut reads = FxHashSet::default();
+        visit::collect_reads(index, &mut reads);
+        let memory = visit::reads_memory(index);
+        let same = if used.0 == *block && used.1 > *set {
+            ir.blocks[*block].stmts[set + 1..used.1].iter().all(|stmt| {
+                visit::statement_writes(stmt)
+                    .iter()
+                    .all(|register| !reads.contains(register))
+                    && !(memory
+                        && matches!(
+                            &stmt.kind,
+                            StmtKind::Store { .. }
+                                | StmtKind::Call(_)
+                                | StmtKind::Unsupported { .. }
+                                | StmtKind::Machine { .. }
+                        ))
+            })
+        } else {
+            !memory
+                && reads
+                    .iter()
+                    .all(|register| self.assigned_once.get(register).copied().unwrap_or(true))
+        };
+        same.then_some((index, *scale))
+    }
+
+    /// The statements of `ir` that add a register holding a scaled index to a pointer of
+    /// `holders`, with the index itself in its place.
+    fn put_back(&self, ir: &FunctionIr, holders: &Holders<'_>) -> Vec<(Position, Stmt)> {
+        if self.scaled.is_empty() {
+            return Vec::new();
+        }
+        positions(ir)
+            .filter(|(_, stmt)| {
+                visit::statement_reads(stmt)
+                    .iter()
+                    .any(|register| self.scaled.contains_key(register))
+            })
+            .filter_map(|(at, stmt)| {
+                let mut stmt = stmt.clone();
+                let mut changed = false;
+                for operand in stmt.operands_mut() {
+                    changed |= put_back(operand, holders, &|register| self.at(ir, register, at));
+                }
+                changed.then_some((at, stmt))
+            })
+            .collect()
+    }
+
+    /// Writes the statements of [`Indexes::put_back`] to `ir` and takes out the
+    /// assignments of the registers that nothing reads any more.
+    fn write_back(&self, ir: &mut FunctionIr, changed: Vec<(Position, Stmt)>) {
+        for ((block, position), stmt) in changed {
+            ir.blocks[block].stmts[position] = stmt;
+        }
+        let read: FxHashSet<u16> = ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .flat_map(visit::statement_reads)
+            .collect();
+        for block in &mut ir.blocks {
+            block.stmts.retain(|stmt| {
+                !matches!(&stmt.kind, StmtKind::Assign { dest, .. }
+                    if self.scaled.contains_key(&dest.index) && !read.contains(&dest.index))
+            });
+        }
+    }
+}
+
+fn put_back<'i>(
+    expr: &mut Expr,
+    holders: &Holders<'_>,
+    index_of: &impl Fn(u16) -> Option<(&'i Expr, u64)>,
+) -> bool {
+    let sum = matches!(
+        expr,
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub,
+            ..
+        }
+    ) && {
+        let mut terms = Vec::new();
+        address_terms(expr, false, holders.pointer, &mut terms);
+        terms
+            .iter()
+            .any(|(term, negative)| !negative && holders.base(term).is_some())
+    };
+    let parts: Vec<&mut Expr> = if sum {
+        terms_mut(expr, holders.pointer)
+    } else {
+        visit::children_mut(expr).into_iter().collect()
+    };
+    let mut changed = false;
+    for part in parts {
+        let found = match scaled(part).unwrap_or((part, 1)) {
+            (Expr::Reg { index, width }, factor) if sum && *width == holders.pointer * 8 => {
+                index_of(*index).map(|(index, scale)| (index, scale.wrapping_mul(factor)))
+            }
+            _ => None,
+        };
+        match found {
+            Some((index, scale)) => {
+                *part = Expr::bin(BinOp::Mul, index.clone(), Expr::Const(scale));
+                changed = true;
+            }
+            None => changed |= put_back(part, holders, index_of),
+        }
+    }
+    changed
+}
+
+/// What the pointers of a function are found from, gathered once for the many pointers
+/// asked about. It holds until the code changes.
+pub(in crate::analysis) struct Accesses {
+    accesses: Vec<MemoryAccess>,
+    /// The accesses whose address takes a value from each register, and from what each
+    /// address holds.
+    by_register: FxHashMap<u16, Vec<usize>>,
+    by_slot: FxHashMap<Expr, Vec<usize>>,
+    constants: FxHashMap<u16, u64>,
+    indexes: Indexes,
+    writes: Writes,
+    copies: Copies,
+    pub(super) frame: FrameSlots,
+    pointer: u8,
+}
+
+/// The registers and slots that hold a pointer or one stepped from it, with the parts of
+/// each value the registers are assigned.
+struct Sources<'ir> {
+    holders: Holders<'ir>,
+    definitions: BTreeMap<u16, Vec<Place>>,
+}
+
+/// How a register holds a pointer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Held {
+    Throughout,
+    /// Unless it is an index, and then what it is added to points to no structure.
+    MayBeIndex,
+    /// It is written later, and only the slots it was stored to keep the pointer.
+    InSlots,
+}
+
+/// The structure that the accesses through a pointer show.
+pub(super) struct Pointed {
+    pub(super) layout: Layout,
+    /// The size of an element where it points into an array of them.
+    pub(super) size: Option<u64>,
+    /// The other registers that hold a pointer to the start of one.
+    pub(super) copies: Vec<u16>,
+}
+
+impl Accesses {
+    pub(in crate::analysis) fn of(ir: &FunctionIr, frame: FrameSlots) -> Self {
+        fn sources(addr: &Expr, pointer: u8, registers: &mut Vec<u16>, slots: &mut Vec<Expr>) {
+            match addr {
+                Expr::Reg { index, .. } => registers.push(*index),
+                Expr::Load { addr, width, .. } => {
+                    if *width == pointer {
+                        slots.push(addr.as_ref().clone());
+                    }
+                }
+                other => {
+                    for child in visit::children(other) {
+                        sources(child, pointer, registers, slots);
+                    }
+                }
+            }
+        }
+        let pointer = pointer_bytes(ir.isa);
+        let accesses = memory_accesses(ir);
+        let mut by_register: FxHashMap<u16, Vec<usize>> = FxHashMap::default();
+        let mut by_slot: FxHashMap<Expr, Vec<usize>> = FxHashMap::default();
+        for (at, access) in accesses.iter().enumerate() {
+            let (mut registers, mut slots) = (Vec::new(), Vec::new());
+            sources(&access.addr, pointer, &mut registers, &mut slots);
+            for register in registers {
+                by_register.entry(register).or_default().push(at);
+            }
+            for slot in slots {
+                by_slot.entry(slot).or_default().push(at);
+            }
+        }
+        Accesses {
+            accesses,
+            by_register,
+            by_slot,
+            constants: index_constants(ir),
+            indexes: Indexes::of(ir),
+            writes: Writes::of(ir),
+            copies: Copies::of(ir, &frame),
+            frame,
+            pointer,
+        }
+    }
+
+    /// The registers whose value the addresses of the accesses take, or that a slot
+    /// they load from holds.
+    pub(super) fn pointers(&self) -> impl Iterator<Item = u16> {
+        let held = self.by_slot.keys().filter_map(|addr| {
+            let slot = self.frame.places.get(addr)?;
+            self.frame.held.get(slot).copied()
+        });
+        self.by_register.keys().copied().chain(held)
+    }
+
+    fn through(&self, holders: &Holders<'_>) -> Vec<&MemoryAccess> {
+        let registers = holders
+            .registers
+            .iter()
+            .filter_map(|register| self.by_register.get(register));
+        let slots = holders
+            .slots
+            .iter()
+            .filter_map(|slot| self.by_slot.get(*slot));
+        let mut found: Vec<usize> = registers.chain(slots).flatten().copied().collect();
+        found.sort_unstable();
+        found.dedup();
+        found.into_iter().map(|at| &self.accesses[at]).collect()
+    }
+
+    /// What holds the pointer in `register`, or in a slot alone unless it is `direct`,
+    /// and what steps it by whole elements.
+    fn sources<'ir>(
+        &self,
+        ir: &'ir FunctionIr,
+        register: u16,
+        direct: bool,
+        indexes: &Indexes,
+    ) -> Sources<'ir> {
+        let writes = &self.writes;
+        let slots = writes.slots.get(&register).map_or(&[][..], Vec::as_slice);
+        // Every register some definition of which adds to a holder, and then
+        // only those every definition of which splits, stepping themselves or
+        // each other as loops do. Only registers assignments alone define can
+        // become holders.
+        let sums = |register: u16| writes.register_sums.get(&register).into_iter().flatten();
+        let mut reached: Vec<u16> = slots
+            .iter()
+            .filter_map(|at| writes.slot_sums.get(at))
+            .flatten()
+            .chain(direct.then(|| sums(register)).into_iter().flatten())
+            .copied()
+            .collect();
+        let mut definitions: BTreeMap<u16, Vec<Place>> = BTreeMap::new();
+        while let Some(found) = reached.pop() {
+            if found != register && !definitions.contains_key(&found) {
+                definitions.insert(found, Vec::new());
+                reached.extend(sums(found));
+            }
+        }
+        let mut holders = Holders {
+            registers: definitions
+                .keys()
+                .copied()
+                .chain(direct.then_some(register))
+                .collect(),
+            slots: slots
+                .iter()
+                .filter_map(|at| match &stmt_at(ir, *at).kind {
+                    StmtKind::Store { addr, .. } => Some(addr),
+                    _ => None,
+                })
+                .collect(),
+            pointer: self.pointer,
+        };
+        loop {
+            let before = definitions.len();
+            definitions.retain(|register, places| {
+                let found: Option<Vec<Place>> = writes.values[register]
+                    .iter()
+                    .map(|at| match &stmt_at(ir, *at).kind {
+                        StmtKind::Assign { value, .. } => holders
+                            .place(value, &self.constants, |register| {
+                                indexes.at(ir, register, *at).map(|(_, scale)| scale)
+                            })
+                            .filter(Place::steps_by_elements),
+                        _ => None,
+                    })
+                    .collect();
+                match found {
+                    Some(found) => {
+                        *places = found;
+                        true
+                    }
+                    None => {
+                        holders.registers.remove(register);
+                        false
+                    }
+                }
+            });
+            if definitions.len() == before {
+                return Sources {
+                    holders,
+                    definitions,
+                };
+            }
+        }
+    }
+
+    /// None where an access uses the pointer in a way no split shows.
+    fn strides(
+        &self,
+        ir: &FunctionIr,
+        sources: &Sources<'_>,
+        register: u16,
+        direct: bool,
+        indexes: &Indexes,
+    ) -> Option<Strides> {
+        let touched = self
+            .through(&sources.holders)
+            .into_iter()
+            .map(|access| {
+                let place = sources
+                    .holders
+                    .place(&access.addr, &self.constants, |register| {
+                        indexes.at(ir, register, access.at).map(|(_, scale)| scale)
+                    })
+                    .filter(Place::steps_by_elements)?;
+                Some((place, access.width, access.signed))
+            })
+            .collect::<Option<_>>()?;
+        Some(Strides {
+            param: register,
+            direct,
+            definitions: sources.definitions.clone(),
+            touched,
+            pointer: self.pointer,
+        })
+    }
+
+    pub(in crate::analysis) fn strides_of(&self, ir: &FunctionIr, base: u16) -> Option<Strides> {
+        let indexes = Indexes::default();
+        let sources = self.sources(ir, base, true, &indexes);
+        self.strides(ir, &sources, base, true, &indexes)
+    }
+
+    /// The members read through `holders`, each register of which may point past the
+    /// start of the structure by its offset in `offsets`.
+    fn layout(
+        &self,
+        holders: &Holders<'_>,
+        offsets: &FxHashMap<u16, i64>,
+        minimum: usize,
+    ) -> Option<Layout> {
+        let mut fields: BTreeMap<(u64, u8), bool> = BTreeMap::new();
+        let mut indexed: Vec<members::Indexed> = Vec::new();
+        for access in self.through(holders) {
+            if !matches!(access.width, 1 | 2 | 4 | 8) {
+                return None;
+            }
+            let signed = access.signed.unwrap_or(false);
+            let place = holders.place(&access.addr, &self.constants, |_| None)?;
+            let from = match place.base {
+                Base::Register(register) => offsets.get(&register).copied().unwrap_or(0),
+                Base::Slot => 0,
+            };
+            let constant = place.constant.wrapping_add(from) as u64;
+            if !place.fixed() {
+                indexed.push(members::Indexed {
+                    constant: constant.wrapping_add(place.within_indexes),
+                    width: access.width,
+                    stride: if place.unscaled {
+                        0
+                    } else {
+                        place.scales.iter().copied().fold(0, gcd)
+                    },
+                    signed,
+                });
+                continue;
+            }
+            if constant >= 1 << 31 {
+                return None;
+            }
+            // An access C could not place as a member, such as one wide access to
+            // two adjacent fields, leaves the members it overlaps.
+            if constant.is_multiple_of(u64::from(access.width)) {
+                *fields.entry((constant, access.width)).or_default() |= signed;
+            }
+        }
+        // Indexed accesses of one width, which every fixed one shares, may be
+        // the elements of an array of scalars rather than members.
+        if let Some(first) = indexed.first() {
+            let element = u64::from(first.width);
+            if indexed.iter().all(|access| {
+                access.width == first.width
+                    && access.stride.is_multiple_of(element)
+                    && access.constant.is_multiple_of(element)
+            }) && fields
+                .keys()
+                .all(|(offset, other)| *other == first.width && offset.is_multiple_of(element))
+            {
+                return None;
+            }
+        }
+        // An access that fits no member reads through a cast.
+        let arrays = members::place(&indexed, &mut fields);
+        let layout = Layout {
+            fields: settle(&fields)?,
+            arrays,
+        };
+        (layout.placed(None, self.pointer) && layout.members(self.pointer) >= minimum)
+            .then_some(layout)
+    }
+
+    fn holding(&self, registers: FxHashSet<u16>) -> Holders<'_> {
+        Holders {
+            slots: self.frame.holding(&registers),
+            registers,
+            pointer: self.pointer,
+        }
+    }
+
+    /// The fields read through `base` and the registers and slots holding what it
+    /// copies, or the copies of it.
+    pub(in crate::analysis) fn layout_at_least(&self, base: u16, minimum: usize) -> Option<Layout> {
+        let holders = self.holding(self.copies.among(self.copies.copied_from(base)));
+        self.layout(&holders, &FxHashMap::default(), minimum)
+    }
+
+    /// The fields read through the pointers a frame slot holds.
+    pub(in crate::analysis) fn slot_layout(&self, slot: i64, minimum: usize) -> Option<Layout> {
+        let holders = Holders {
+            registers: FxHashSet::default(),
+            slots: self.frame.addresses(slot),
+            pointer: self.pointer,
+        };
+        self.layout(&holders, &FxHashMap::default(), minimum)
+    }
+
+    /// The structure the pointer in `register` points at: an element of an array, or
+    /// else, for one held throughout, one read at fixed offsets. The code of `ir` changes where another form shows it: an index scaled
+    /// in a register of its own goes back into the addresses, and a register that
+    /// points past the start of the structure comes to point at the start.
+    pub(super) fn pointed(
+        &mut self,
+        ir: &mut FunctionIr,
+        register: u16,
+        held: Held,
+    ) -> Option<Pointed> {
+        let direct = held != Held::InSlots;
+        let indexes = &self.indexes;
+        let sources = self.sources(ir, register, direct, indexes);
+        let array = self
+            .strides(ir, &sources, register, direct, indexes)
+            .and_then(|strides| strides.array(2));
+        let mut changed = false;
+        let (pointed, offsets) = match array {
+            Some(array) => {
+                let put_back = indexes.put_back(ir, &sources.holders);
+                changed = !put_back.is_empty();
+                if changed {
+                    indexes.write_back(ir, put_back);
+                }
+                let pointed = Pointed {
+                    layout: Layout::scalars(array.fields),
+                    size: Some(array.size),
+                    copies: array.elements,
+                };
+                (pointed, array.phases)
+            }
+            None if held == Held::Throughout => self.fixed(ir, register)?,
+            None => return None,
+        };
+        let mut pointed = pointed;
+        let moved = pointers::normalize(ir, &offsets);
+        if changed || !moved.is_empty() {
+            *self = Accesses::of(ir, FrameSlots::of(ir));
+        }
+        pointed.copies.extend(moved);
+        pointed.copies.retain(|copy| *copy != register);
+        pointed.copies.sort_unstable();
+        pointed.copies.dedup();
+        Some(pointed)
+    }
+
+    /// The structure read at fixed offsets from `base`, its copies and the registers that
+    /// always point a constant past it, with the constant of each of those.
+    fn fixed(&self, ir: &FunctionIr, base: u16) -> Option<(Pointed, Vec<(u16, u64)>)> {
+        let copies = self.copies.among(base);
+        self.adjusted(ir, base, &copies).or_else(|| {
+            let mut aliases: Vec<u16> = copies.iter().copied().collect();
+            aliases.sort_unstable();
+            let layout = self.layout(&self.holding(copies), &FxHashMap::default(), 2)?;
+            let pointed = Pointed {
+                layout,
+                size: None,
+                copies: aliases,
+            };
+            Some((pointed, Vec::new()))
+        })
+    }
+
+    fn adjusted(
+        &self,
+        ir: &FunctionIr,
+        base: u16,
+        copies: &FxHashSet<u16>,
+    ) -> Option<(Pointed, Vec<(u16, u64)>)> {
+        let mut offsets = self.constant_offsets(ir, base);
+        offsets.extend(copies.iter().map(|copy| (*copy, 0)));
+        let mut moved: Vec<(u16, u64)> = offsets
+            .iter()
+            .filter(|(_, offset)| **offset != 0)
+            .map(|(register, offset)| (*register, *offset as u64))
+            .collect();
+        // Nothing tells which bytes these reach.
+        let unknown = ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| stmt.machine_access() == MachineAccess::Unknown);
+        if moved.is_empty() || unknown {
+            return None;
+        }
+        moved.sort_unstable();
+        let (at_start, past): (FxHashSet<u16>, FxHashSet<u16>) =
+            offsets.keys().partition(|register| offsets[register] == 0);
+        let mut aliases: Vec<u16> = at_start.iter().copied().collect();
+        aliases.sort_unstable();
+        let mut holders = self.holding(at_start);
+        holders.registers.extend(past);
+        let layout = self.layout(&holders, &offsets, 2)?;
+        let distinct = layout.arrays.is_empty() && !layout.has_union(self.pointer);
+        (distinct && pointers::movable(ir, &moved).len() == moved.len()).then_some((
+            Pointed {
+                layout,
+                size: None,
+                copies: aliases,
+            },
+            moved,
+        ))
+    }
+
+    /// How far past `base` each register points that every definition gives one constant
+    /// distance from it.
+    fn constant_offsets(&self, ir: &FunctionIr, base: u16) -> FxHashMap<u16, i64> {
+        let mut definitions = self
+            .sources(ir, base, true, &Indexes::default())
+            .definitions;
+        definitions.retain(|_, places| places.iter().all(Place::fixed));
+        let from = |offsets: &FxHashMap<u16, i64>, place: &Place| match place.base {
+            Base::Slot => Some(place.constant),
+            Base::Register(register) => offsets.get(&register)?.checked_add(place.constant),
+        };
+        let mut offsets = FxHashMap::from_iter([(base, 0i64)]);
+        loop {
+            let before = offsets.len();
+            for (register, places) in &definitions {
+                if !offsets.contains_key(register)
+                    && let Some(offset) = places.iter().find_map(|place| from(&offsets, place))
+                {
+                    offsets.insert(*register, offset);
+                }
+            }
+            if offsets.len() == before {
+                break;
+            }
+        }
+        loop {
+            let wrong: Vec<u16> = offsets
+                .iter()
+                .filter(|(register, offset)| {
+                    definitions.get(register).is_some_and(|places| {
+                        places
+                            .iter()
+                            .any(|place| from(&offsets, place) != Some(**offset))
+                    })
+                })
+                .map(|(register, _)| *register)
+                .collect();
+            if wrong.is_empty() {
+                return offsets;
+            }
+            for register in wrong {
+                offsets.remove(&register);
+            }
+        }
+    }
+}
+
+fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
+    let mut accesses = Vec::new();
+    // A load into a variable only ever used as a signed number, or compared as one
+    // itself, reads a signed field.
+    let signs = crate::analysis::typing::SignEvidence::of(ir);
+    for (at, stmt) in positions(ir) {
+        let accessed = match &stmt.kind {
+            StmtKind::Store { addr, width, .. } => Some((addr, *width)),
+            _ => stmt.machine_memory(),
+        };
+        accesses.extend(accessed.map(|(addr, width)| MemoryAccess {
+            addr: addr.clone(),
+            at,
+            width,
+            signed: None,
+        }));
+        let compared = matches!(
+            &stmt.kind,
+            StmtKind::Brif {
+                cond: Cond::Lt | Cond::Le | Cond::Gt | Cond::Ge,
+                ..
+            }
+        );
+        for operand in stmt.operands() {
+            match operand {
+                Expr::Load {
+                    addr,
+                    width,
+                    signed: false,
+                } if compared
+                    || matches!(&stmt.kind, StmtKind::Assign { dest, .. }
+                        if u32::from(dest.width) == u32::from(*width) * 8
+                            && signs.signed.contains(&dest.index)
+                            && !signs.unsigned.contains(&dest.index)) =>
+                {
+                    accesses.push(MemoryAccess {
+                        addr: addr.as_ref().clone(),
+                        at,
+                        width: *width,
+                        signed: Some(true),
+                    });
+                    loads(addr, at, &mut accesses);
+                }
+                _ => loads(operand, at, &mut accesses),
+            }
+        }
+    }
+    accesses
+}
+
+fn loads(expr: &Expr, at: Position, out: &mut Vec<MemoryAccess>) {
+    let (loaded, extended) = match expr {
+        Expr::SignExtend { value, width } if matches!(value.as_ref(), Expr::Load { width: loaded, .. } if loaded == width) => {
+            (value.as_ref(), true)
+        }
+        _ => (expr, false),
+    };
+    if let Expr::Load {
+        addr,
+        width,
+        signed,
+    } = loaded
+    {
+        out.push(MemoryAccess {
+            addr: addr.as_ref().clone(),
+            at,
+            width: *width,
+            signed: Some(*signed || extended),
+        });
+    }
+    for child in visit::children(loaded) {
+        loads(child, at, out);
+    }
+}
+
+const MAX_STRUCTURE_SIZE: u64 = 1 << 16;
+
+struct Array {
+    size: u64,
+    fields: Vec<(u64, CType)>,
+    elements: Vec<u16>,
+    phases: Vec<(u16, u64)>,
+}
+
+/// What the accesses through a pointer show of the array of structures it points
+/// into, apart from the IR they come from: each access split at the pointer or at a
+/// register stepping it, with its width and sign, and the definitions of those
+/// registers.
+pub(crate) struct Strides {
+    param: u16,
+    direct: bool,
+    definitions: BTreeMap<u16, Vec<Place>>,
+    touched: Vec<(Place, u8, Option<bool>)>,
+    pointer: u8,
+}
+
+impl Strides {
+    fn splits(&self) -> impl Iterator<Item = &Place> {
+        self.touched
+            .iter()
+            .map(|(split, _, _)| split)
+            .chain(self.definitions.values().flatten())
+    }
+
+    /// The fields of an element `size` bytes long.
+    pub(in crate::analysis) fn with_size(&self, size: u64) -> Option<Vec<(u64, CType)>> {
+        if !(2..=MAX_STRUCTURE_SIZE).contains(&size)
+            || self
+                .splits()
+                .any(|split| split.scales.iter().any(|scale| !scale.is_multiple_of(size)))
+        {
+            return None;
+        }
+        self.arrange(size, 0).map(|array| array.fields)
+    }
+
+    /// The element size the accesses show.
+    pub(in crate::analysis) fn size(&self) -> Option<u64> {
+        self.array(1).map(|array| array.size)
+    }
+
+    /// The fields must sit where C would place them, so that the size is the
+    /// structure's own and indexing by it moves as the code does.
+    fn array(&self, minimum: usize) -> Option<Array> {
+        let scale = self
+            .splits()
+            .flat_map(|split| split.scales.iter().copied())
+            .fold(0, gcd);
+        let sizes = 2..=MAX_STRUCTURE_SIZE;
+        if scale != 0 {
+            return sizes
+                .contains(&scale)
+                .then(|| self.arrange(scale, minimum))
+                .flatten();
+        }
+        // Without an index, the steps of a loop's pointer give the size, or a
+        // multiple of it when the loop handles several elements a turn: then
+        // the fields repeat within a step.
+        let step = self
+            .definitions
+            .iter()
+            .flat_map(|(register, splits)| {
+                splits
+                    .iter()
+                    .filter(move |split| split.base == Base::Register(*register))
+            })
+            .map(|split| split.constant.unsigned_abs())
+            .fold(0, gcd);
+        if !sizes.contains(&step) {
+            return None;
+        }
+        let whole = self.arrange(step, minimum)?;
+        let fields: FxHashMap<u64, &CType> = whole
+            .fields
+            .iter()
+            .map(|(offset, ty)| (*offset, ty))
+            .collect();
+        let period = (2..step).filter(|size| step % size == 0).find(|size| {
+            whole
+                .fields
+                .iter()
+                .all(|(offset, ty)| fields.get(&((offset + size) % step)) == Some(&ty))
+        });
+        match period {
+            Some(size) => self.arrange(size, minimum),
+            None => Some(whole),
+        }
+    }
+
+    fn arrange(&self, size: u64, minimum: usize) -> Option<Array> {
+        // Where in an element each pointer points; a register stepped by whole
+        // elements keeps its place.
+        let mut phases: FxHashMap<Base, u64> = FxHashMap::from_iter([(Base::Slot, 0)]);
+        if self.direct {
+            phases.insert(Base::Register(self.param), 0);
+        }
+        let within = |phase: u64, constant: i64| {
+            (i128::from(phase) + i128::from(constant)).rem_euclid(i128::from(size)) as u64
+        };
+        loop {
+            let mut progress = false;
+            for (register, splits) in &self.definitions {
+                let own = Base::Register(*register);
+                if phases.contains_key(&own) {
+                    continue;
+                }
+                if let Some(phase) = splits.iter().find_map(|split| {
+                    if split.base == own {
+                        return None;
+                    }
+                    Some(within(*phases.get(&split.base)?, split.constant))
+                }) {
+                    phases.insert(own, phase);
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        for (register, splits) in &self.definitions {
+            let own = Base::Register(*register);
+            let phase = *phases.get(&own)?;
+            for split in splits {
+                let (from, to) = if split.base == own {
+                    (0, 0)
+                } else {
+                    (*phases.get(&split.base)?, phase)
+                };
+                if within(from, split.constant) != to {
+                    return None;
+                }
+            }
+        }
+
+        let mut fields: BTreeMap<u64, (u8, Option<bool>)> = BTreeMap::new();
+        for (split, width, signed) in &self.touched {
+            if !matches!(*width, 1 | 2 | 4 | 8) {
+                return None;
+            }
+            let offset = within(phases[&split.base], split.constant);
+            let field = fields.entry(offset).or_insert((*width, *signed));
+            if field.0 != *width {
+                return None;
+            }
+            match (field.1, *signed) {
+                (Some(known), Some(signed)) if known != signed && *width < 4 => return None,
+                (None, signed) => field.1 = signed,
+                _ => {}
+            }
+        }
+        let layout = Layout::scalars(
+            fields
+                .into_iter()
+                .map(|(offset, (width, signed))| {
+                    (offset, field_type(width, signed.unwrap_or(false)))
+                })
+                .collect(),
+        );
+        if layout.fields.len() < minimum
+            || layout.has_union(self.pointer)
+            || !layout.placed(Some(size), self.pointer)
+        {
+            return None;
+        }
+        Some(Array {
+            size,
+            fields: layout.fields,
+            elements: self
+                .definitions
+                .keys()
+                .filter(|register| phases[&Base::Register(**register)] == 0)
+                .copied()
+                .collect(),
+            phases: self
+                .definitions
+                .keys()
+                .filter_map(|register| {
+                    let phase = phases[&Base::Register(*register)];
+                    (phase != 0).then_some((*register, phase))
+                })
+                .collect(),
+        })
+    }
+}

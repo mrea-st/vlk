@@ -71,3 +71,56 @@ fn programs_of_every_compiler_release_decompile() {
         }
     });
 }
+
+#[test]
+fn a_runtime_function_has_the_parameters_its_release_reads() {
+    for (release, function, parameters) in [
+        ("rust1.75", "__rust_dealloc", 3),
+        ("rust1.75", "__rdl_dealloc", 3),
+        ("rust1.66", "core::panicking::panic_fmt", 2),
+        ("rust1.100", "core::panicking::panic_fmt", 3),
+    ] {
+        let path = common::fixtures_dir().join(format!("compilers/rust_probe.{release}"));
+        let mut binary = Binary::open(&path).unwrap();
+        let address = binary.find(function).unwrap().addr;
+        let ir = &binary.analysis(address, None).unwrap().ir;
+        assert_eq!(ir.params.len(), parameters, "{release} {function}");
+    }
+}
+
+#[test]
+fn a_call_passes_a_runtime_function_what_it_ignores() {
+    let path = common::fixtures_dir().join("compilers/rust_probe.rust1.75");
+    let mut binary = Binary::open(&path).unwrap();
+    // It frees two strings, whose alignment is 1.
+    let code = binary.decompile(0x6ee0, None).unwrap();
+    let calls: Vec<&str> = code
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("__rust_dealloc("))
+        .collect();
+    assert_eq!(calls.len(), 2, "{code}");
+    for call in calls {
+        assert_eq!(call.matches(',').count(), 2, "{code}");
+        assert!(call.ends_with(", 1);"), "{code}");
+    }
+}
+
+#[test]
+fn a_go_runtime_function_keeps_its_known_declaration() {
+    for (function, head) in [
+        (
+            "runtime.newobject",
+            "struct S3 *runtime_newobject(uint64_t *a0) {",
+        ),
+        (
+            "runtime.printstring",
+            "void runtime_printstring(const void *a0, int64_t a1) {",
+        ),
+    ] {
+        let mut binary = Binary::open(&common::fixtures_dir().join("go_probe")).unwrap();
+        let address = binary.find(function).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains(head), "{code}");
+    }
+}

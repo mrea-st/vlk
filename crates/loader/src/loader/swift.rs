@@ -124,13 +124,12 @@ fn indirectable(image: &Image, address: u64) -> Option<u64> {
 }
 
 fn word(image: &Image, address: u64) -> Option<u32> {
-    let bytes = image.read_vaddr(address, 4)?;
-    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    super::image_reads::word(image, address, 4).map(|value| value as u32)
 }
 
 fn pointer(image: &Image, address: u64) -> Option<u64> {
-    let bytes = image.read_vaddr(address, 8)?;
-    Some(u64::from_le_bytes(bytes.try_into().ok()?) & 0x00ff_ffff_ffff_ffff)
+    super::image_reads::word(image, address, 8)
+        .map(|value| value & 0x00ff_ffff_ffff_ffff)
         .filter(|value| *value != 0)
 }
 

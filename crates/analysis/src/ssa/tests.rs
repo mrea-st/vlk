@@ -130,7 +130,7 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
             );
         }
         assert_eq!(eval::run(&lower(rebuilt), &setup), before);
-        crate::passes::dce::dce_flow(&mut renamed);
+        crate::passes::dce::dce(&mut renamed);
         assert_eq!(eval::run(&renamed, &setup), before);
     }
 }
@@ -240,7 +240,7 @@ fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
                 assert!(rebuilt.implicit_reads[&(0, next)].contains(&(0, physical)));
             }
             assert_eq!(eval::run(&lower(rebuilt), &setup), before);
-            crate::passes::dce::dce_flow(&mut ir);
+            crate::passes::dce::dce(&mut ir);
             assert_eq!(eval::run(&ir, &setup), before);
         }
     }
@@ -323,7 +323,7 @@ fn preserved_call_output_keeps_its_producer_and_snapshots_crossed_destinations()
     assert_eq!(eval::run(&lower(ssa), &setup), before);
     super::split_variables(&mut ir, &[0, 1]);
     assert_eq!(eval::run(&ir, &setup), before);
-    crate::passes::dce::dce_flow(&mut ir);
+    crate::passes::dce::dce(&mut ir);
     assert_eq!(eval::run(&ir, &setup), before);
 }
 

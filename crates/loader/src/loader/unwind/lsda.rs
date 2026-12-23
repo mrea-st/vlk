@@ -39,11 +39,11 @@ impl<'a> Reader<'a> {
     }
 
     fn uleb(&mut self) -> Option<u64> {
-        encoding::uleb(|size| self.take(size))
+        encoding::uleb(64, |size| self.take(size))
     }
 
     fn sleb(&mut self) -> Option<i64> {
-        encoding::sleb(|size| self.take(size))
+        encoding::sleb(64, |size| self.take(size))
     }
 
     fn encoded(&mut self, encoding: u8) -> Option<u64> {

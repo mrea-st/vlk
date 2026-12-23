@@ -14,7 +14,7 @@ use rquickjs::{
 
 use crate::error::{Error, Result};
 use crate::operations;
-use crate::service::Session;
+use crate::service::{CacheLocation, Session};
 
 const PRELUDE: &str = include_str!("api/prelude.js");
 const MEMORY_LIMIT: usize = 512 << 20;
@@ -72,7 +72,7 @@ impl Engine {
         })));
         Ok(Self {
             runtime,
-            session: Rc::default(),
+            session: Rc::new(RefCell::new(Session::with_cache(CacheLocation::of_tools()))),
             deadline,
             unopened: Rc::default(),
             log: Rc::default(),

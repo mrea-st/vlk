@@ -130,7 +130,7 @@ pub(in crate::lift) fn units(bytes: &[u8], base: u64, variant: Variant) -> Vec<U
             && instruction.op == Op::Illegal
             && !sets_toc(&instructions, index + 1)
             && units.last().is_some_and(|before| {
-                !before.padding && matches!(before.flow, Flow::Jump(_) | Flow::End)
+                !before.padding && matches!(before.flow, Flow::Jump(_) | Flow::End | Flow::Trap)
             })
             && let Some(words) = traceback_table(&bytes[index * 4..], variant.big)
         {
@@ -152,8 +152,8 @@ pub(in crate::lift) fn units(bytes: &[u8], base: u64, variant: Variant) -> Vec<U
             (Op::BranchConditional, Some(target)) => Flow::Branch(target),
             (Op::BranchToLink, _) if instruction.rt() & 0x14 == 0x14 => Flow::End,
             // A jump through ctr may choose a switch case, which follows it.
-            (Op::Trap { .. }, _) if instruction.always_traps() => Flow::End,
-            (Op::Illegal, _) => Flow::End,
+            (Op::Trap { .. }, _) if instruction.always_traps() => Flow::Trap,
+            (Op::Illegal, _) => Flow::Trap,
             _ => Flow::Next,
         };
         let enters = sets_toc(&instructions, index);

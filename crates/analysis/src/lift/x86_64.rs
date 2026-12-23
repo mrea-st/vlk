@@ -97,7 +97,7 @@ impl<'a> Lifter<'a> {
     }
 
     fn condition_test(&self, code: ConditionCode) -> Test {
-        let parity = |even| self.out.ask(|flags| flags.parity(even));
+        let parity = |even| self.out.ask(flags::PARITY, |flags| flags.parity(even));
         match code {
             ConditionCode::p => parity(true),
             ConditionCode::np => parity(false),
@@ -484,7 +484,7 @@ fn lift_instruction(
         }
         Ret | Retf => {
             let bits = lifter.word_bits();
-            let value = lifter.x87.returned(bits);
+            let value = lifter.x87.returned();
             lifter.out.stmts.push(Stmt::ret(
                 value.unwrap_or_else(|| Lifter::read_reg(RAX, bits)),
             ));
@@ -537,7 +537,7 @@ fn lift_instruction(
                 _ => Some(Expr::constant(u64::from(mnemonic == Stc))),
             };
             if carry.is_none() {
-                unknown_flags(lifter, ins, "a carry")?;
+                unknown_flags(lifter, ins, flags::CARRY)?;
             }
             let flags = Flags::carry_if_known(carry);
             lifter.set_flags(flags.keeping(flags::ALL & !flags::CARRY, lifter.earlier()));

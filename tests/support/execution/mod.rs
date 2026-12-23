@@ -1,6 +1,5 @@
 //! Compiles printed C and runs it against the IR interpreter.
 
-pub mod cache;
 pub mod calls;
 pub mod oracle;
 
@@ -9,8 +8,6 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-
-use serde::{Deserialize, Serialize};
 
 use vlk::eval::trials;
 use vlk::eval::{self, Outcome};
@@ -26,10 +23,6 @@ use vlk::types::{
 use calls::Called;
 
 use crate::common;
-
-thread_local! {
-    pub static COMPILATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
 
 pub fn compiler() -> PathBuf {
     std::env::var_os("VLK_TEST_CC")
@@ -161,12 +154,12 @@ static uint64_t vlk_hash(uint64_t seed, uint64_t key) {
     value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
     return value ^ (value >> 31);
 }
-static float vlk_float(uint64_t bits) {
+static float vlk_to_float(uint64_t bits) {
     float value;
     __builtin_memcpy(&value, &bits, sizeof value);
     return value;
 }
-static double vlk_double(uint64_t bits) {
+static double vlk_to_double(uint64_t bits) {
     double value;
     __builtin_memcpy(&value, &bits, sizeof value);
     return value;
@@ -647,10 +640,11 @@ pub fn function_candidates(
     function: &vlk::loader::Function,
     mode: Mode,
 ) -> Result<Vec<Candidate>, &'static str> {
-    // The comparison with the lifted code runs the calls of the others.
+    // The comparison with the lifted code runs the calls of these.
     if calls(binary.program(), function)
         && vlk::arch::pointer_bytes(binary.image().isa) == 8
         && binary.image().byte_order() == Some(object::Endianness::Little)
+        && !binary.image().go
     {
         return Err("calls");
     }
@@ -1010,7 +1004,7 @@ pub fn pure(expr: &Expr, memory: bool) -> Result<(), &'static str> {
             .and(pure(then, memory))
             .and(pure(els, memory)),
         Expr::Apply { op, args } => match op {
-            Operation::LongDouble(_)
+            Operation::LongDouble
             | Operation::ExtendSignificand(_)
             | Operation::ExtendTop(_)
             | Operation::RoundExtended(_)
@@ -1054,13 +1048,13 @@ pub enum ExecutionOutcome {
     Other(String),
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq)]
 pub enum ExpectedOutcome {
     Return { value: u64 },
     Trap,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq)]
 pub struct Interpretation {
     pub outcome: ExpectedOutcome,
     pub checksum: Option<u64>,
@@ -1185,21 +1179,8 @@ pub fn check_batch(
     if candidates.is_empty() {
         return result;
     }
-    let source = program(
-        candidates,
-        &initial_memory,
-        &(0..candidates.len()).collect::<Vec<_>>(),
-        mode,
-    );
-    let inputs: Vec<_> = candidates
-        .iter()
-        .map(|candidate| &candidate.inputs)
-        .collect();
-    let cache = cache::Cache::new(&source.text, &inputs, compiler_args);
     let syntax_started = std::time::Instant::now();
-    let (alive, failures) = cache.get_or_compute("syntax", &(), || {
-        compiles(candidates, &initial_memory, &scratch.join("check.c"), mode)
-    });
+    let (alive, failures) = compiles(candidates, &initial_memory, &scratch.join("check.c"), mode);
     let syntax_seconds = syntax_started.elapsed().as_secs_f64();
     for (index, message) in &failures {
         let candidate = candidates[*index];
@@ -1213,21 +1194,9 @@ pub fn check_batch(
         return result;
     }
     let source = program(candidates, &initial_memory, &alive, mode);
-    let build_seconds = std::cell::Cell::new(0.0);
-    let mut programs = None;
-    let mut build_programs = || {
-        programs
-            .get_or_insert_with(|| {
-                let start = std::time::Instant::now();
-                let built = LEVELS
-                    .iter()
-                    .map(|level| build(&source, scratch, level, compiler_args))
-                    .collect::<Vec<_>>();
-                build_seconds.set(build_seconds.get() + start.elapsed().as_secs_f64());
-                built
-            })
-            .clone()
-    };
+    let build_started = std::time::Instant::now();
+    let programs = LEVELS.map(|level| build(&source, scratch, level, compiler_args));
+    let build_seconds = build_started.elapsed().as_secs_f64();
 
     let mut requests = String::new();
     for &index in &alive {
@@ -1236,12 +1205,7 @@ pub fn check_batch(
         }
     }
     let canonical_started = std::time::Instant::now();
-    let printed = cache.get_or_compute_if(
-        "canonical",
-        &(&source.text, &requests),
-        || run(&build_programs()[0], &requests),
-        |output| can_cache_run(output),
-    );
+    let printed = run(&programs[0], &requests);
     let canonical_seconds = canonical_started.elapsed().as_secs_f64();
     let interpretation_started = std::time::Instant::now();
     let mut canonical = printed.lines().map(|line| {
@@ -1291,26 +1255,7 @@ pub fn check_batch(
     for run in &expected {
         requests.push_str(&request_run(run.function, run.trial, &run.arguments));
     }
-    let expectations: Vec<_> = expected
-        .iter()
-        .map(|run| match &run.outcome {
-            ExpectedOutcome::Return { value } => {
-                format!("value {value:x} {:?} {:?}", run.checksum, run.calls)
-            }
-            ExpectedOutcome::Trap => "trap".to_owned(),
-        })
-        .collect();
-    let printed: Vec<String> = cache.get_or_compute_if(
-        "execute",
-        &(&source.text, &requests, expectations),
-        || {
-            build_programs()
-                .iter()
-                .map(|program| run(program, &requests))
-                .collect()
-        },
-        |outputs: &Vec<String>| outputs.iter().all(|output| can_cache_run(output)),
-    );
+    let printed = programs.map(|program| run(&program, &requests));
     let execution_seconds = execution_started.elapsed().as_secs_f64();
     let comparison_started = std::time::Instant::now();
     let outputs: Vec<Vec<ExecutionOutcome>> = printed
@@ -1384,7 +1329,7 @@ pub fn check_batch(
         "recompile phase {}: total={:.3} syntax={syntax_seconds:.3} canonical={canonical_seconds:.3} interpret={interpretation_seconds:.3} execute={execution_seconds:.3} build={:.3} compare={:.3}",
         fixture.name.display(),
         started.elapsed().as_secs_f64(),
-        build_seconds.get(),
+        build_seconds,
         comparison_started.elapsed().as_secs_f64()
     );
     result
@@ -1802,57 +1747,34 @@ pub fn interpretations(
     arguments: &[Vec<u64>],
     mode: Mode,
 ) -> Vec<Result<Interpretation, String>> {
-    let input = (
-        format!("{:?}", candidate.ir),
-        arguments,
-        mode == Mode::Memory,
-        fixture.convention.arguments,
-        fixture.convention.clobbered,
-        &fixture.entry_registers,
-        &fixture.initial_memory,
-        format!("{:?}", candidate.marshalling),
-        format!("{:?}", candidate.segment_bases),
-        format!("{:?}", candidate.states),
-        (
-            candidate
-                .code
-                .contains("/* target frame's return-address slot */"),
-            candidate.code.contains("/* target entry stack pointer */"),
-        ),
-        candidate.params.len(),
-        (candidate.void, &candidate.callees, &candidate.code),
-    );
-    cache::Cache::expectations().get_or_compute("interpret", &input, || {
-        let mut interpreted = Vec::new();
-        let trials = arguments.iter().enumerate();
-        for (trial, arguments) in trials {
-            let trial = trial as u64;
-            let (outcome, calls) =
-                match interpret_noting(fixture, candidate, trial, arguments, mode) {
-                    Ok(ran) => ran,
-                    Err(reason) => {
-                        interpreted.push(Err(reason.to_owned()));
-                        continue;
-                    }
-                };
-            let checksum =
-                (mode == Mode::Memory).then(|| region_checksum(&outcome, trial, candidate.ir.isa));
-            let outcome = match outcome {
-                Outcome::Return { value, .. } => ExpectedOutcome::Return { value },
-                Outcome::Trap { .. } => ExpectedOutcome::Trap,
-                Outcome::Unknown(reason) => {
-                    interpreted.push(Err(reason.to_owned()));
-                    continue;
-                }
-            };
-            interpreted.push(Ok(Interpretation {
-                outcome,
-                checksum,
-                calls,
-            }));
-        }
-        interpreted
-    })
+    let mut interpreted = Vec::new();
+    let trials = arguments.iter().enumerate();
+    for (trial, arguments) in trials {
+        let trial = trial as u64;
+        let (outcome, calls) = match interpret_noting(fixture, candidate, trial, arguments, mode) {
+            Ok(ran) => ran,
+            Err(reason) => {
+                interpreted.push(Err(reason.to_owned()));
+                continue;
+            }
+        };
+        let checksum =
+            (mode == Mode::Memory).then(|| region_checksum(&outcome, trial, candidate.ir.isa));
+        let outcome = match outcome {
+            Outcome::Return { value, .. } => ExpectedOutcome::Return { value },
+            Outcome::Trap { .. } => ExpectedOutcome::Trap,
+            Outcome::Unknown(reason) => {
+                interpreted.push(Err(reason.to_owned()));
+                continue;
+            }
+        };
+        interpreted.push(Ok(Interpretation {
+            outcome,
+            checksum,
+            calls,
+        }));
+    }
+    interpreted
 }
 
 pub fn interpret(
@@ -2134,7 +2056,6 @@ pub fn compiles(
     for _ in 0..COMPILE_ROUNDS {
         let text = program(candidates, initial_memory, &alive, mode);
         std::fs::write(source, &text.text).unwrap_or_else(|error| panic!("{error}"));
-        COMPILATIONS.set(COMPILATIONS.get() + 1);
         let checked = Command::new(compiler())
             .args(FLAGS)
             .args(target_flags(
@@ -2200,7 +2121,6 @@ pub fn build(source: &Program, scratch: &Path, level: &str, compiler_args: &[&st
     let path = scratch.join(format!("check{level}.c"));
     let output = scratch.join(format!("check{level}"));
     std::fs::write(&path, &source.text).unwrap_or_else(|error| panic!("{error}"));
-    COMPILATIONS.set(COMPILATIONS.get() + 1);
     let compiled = Command::new(compiler())
         .arg(level)
         .args(FLAGS)
@@ -2705,8 +2625,8 @@ pub fn program(
             .iter()
             .enumerate()
             .map(|(position, ty)| match mode {
-                _ if ty == "float" => format!("vlk_float(a[{position}])"),
-                _ if ty == "double" => format!("vlk_double(a[{position}])"),
+                _ if ty == "float" => format!("vlk_to_float(a[{position}])"),
+                _ if ty == "double" => format!("vlk_to_double(a[{position}])"),
                 Mode::Registers => format!("a[{position}]"),
                 Mode::Memory if ty.trim_end().ends_with('*') => {
                     format!("(void *)(uintptr_t)a[{position}]")
@@ -2930,10 +2850,6 @@ pub fn renamed(code: &str, index: usize) -> String {
 
 pub fn timed_out(output: &str) -> bool {
     output.lines().any(|line| line == "timeout")
-}
-
-pub fn can_cache_run(output: &str) -> bool {
-    !timed_out(output) && !output.lines().any(|line| line == "unreachable")
 }
 
 /// The program's output for `input`, retrying one timed-out run.

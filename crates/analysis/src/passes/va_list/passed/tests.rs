@@ -75,6 +75,11 @@ fn variadic(isa: Isa, convention: Convention, body: Vec<Stmt>) -> FunctionIr {
 }
 
 fn recovered(ir: &FunctionIr) -> bool {
+    after_recovery(ir).0
+}
+
+/// Whether a call is handed the list, and the function then.
+fn after_recovery(ir: &FunctionIr) -> (bool, FunctionIr) {
     let facts = Facts {
         format: Some(Format::Elf),
         declared_variadic: false,
@@ -92,7 +97,7 @@ fn recovered(ir: &FunctionIr) -> bool {
         .any(vlk_ir::ir::va_list::is_list);
     assert!(started || !passed, "{}", after.render());
     assert_eq!(!started, after.render() == ir.render());
-    passed
+    (passed, after)
 }
 
 #[test]
@@ -315,4 +320,90 @@ fn a_list_on_the_stack_starts_past_the_named_parameters() {
             .collect();
         assert_eq!(recovered(&ir), expected, "{what}: {}", ir.render());
     }
+}
+
+#[test]
+fn a_list_reached_through_a_register_is_handed_on_once_its_address_is_named() {
+    let isa = Isa::AArch64;
+    let list = vlk_ir::ir::VARIABLE_BASE;
+    let format = Expr::reg(Convention::Aapcs64.arguments()[0], 64);
+    let fields = [
+        at(isa, 0),
+        at(isa, 0),
+        at(isa, -208),
+        Expr::Const(0xffff_ff80_ffff_ffc8),
+    ];
+    let mut body = vec![Stmt::assign(
+        RegRef {
+            index: list,
+            width: 64,
+        },
+        at(isa, LIST),
+    )];
+    body.extend(
+        fields
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| Stmt::store(address(list, 8 * index as i64), value, 8)),
+    );
+    body.push(call(isa, PRINT, vec![format, Expr::reg(list, 64)]));
+    let mut ir = variadic(isa, Convention::Aapcs64, body);
+    let stores = |ir: &FunctionIr| {
+        let stmts = ir.blocks[0].stmts.iter();
+        stmts
+            .filter(|stmt| matches!(&stmt.kind, StmtKind::Store { .. }))
+            .count()
+    };
+    let before = stores(&ir);
+    crate::passes::frame_slots::name_addresses(&mut ir);
+    crate::passes::dce::dce(&mut ir);
+    crate::passes::frame::drop_dead_frame_stores(&mut ir);
+    assert_eq!(stores(&ir), before, "{}", ir.render());
+    assert!(ir.pointed_ranges.is_empty());
+    assert!(recovered(&ir), "{}", ir.render());
+}
+
+#[test]
+fn a_list_starts_before_the_loop_a_function_starts_with() {
+    let isa = Isa::I386;
+    let format = Expr::Load {
+        addr: Box::new(at(isa, 4)),
+        width: 4,
+        signed: false,
+    };
+    let mut ir = FunctionIr::single_block(
+        isa,
+        vec![
+            Stmt::store(at(isa, -8), at(isa, 8), 4),
+            call(isa, PRINT, vec![format, at(isa, 8)]),
+            Stmt {
+                at: None,
+                kind: StmtKind::Brif {
+                    cond: vlk_ir::ir::Cond::Ne,
+                    lhs: Expr::reg(3, 32),
+                    rhs: Expr::Const(0),
+                    target: 0,
+                },
+            },
+        ],
+    );
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 1,
+        stmts: vec![Stmt::ret(Expr::Const(0))],
+    });
+    ir.convention = Convention::Cdecl;
+    ir.variadic = true;
+    ir.ret_type = CType::I32;
+    ir.stack_params = vec![vlk_types::types::StackParam {
+        offset: 4,
+        size: 4,
+        name: "format".into(),
+        ty: CType::I32,
+        position: 0,
+    }];
+    let (passed, after) = after_recovery(&ir);
+    assert!(passed, "{}", after.render());
+    let entry = &after.blocks[0];
+    assert!(entry.stmts.iter().any(vlk_ir::ir::va_list::is_list_access));
+    assert_eq!(vlk_ir::ir::cfg::Cfg::of(&after).entries(entry.start), 0);
 }

@@ -1,3 +1,4 @@
+use vlk_base::target::Format;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
@@ -525,9 +526,9 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
 /// The entry of `f(a, ...)` under a convention whose list is a pointer into
 /// its argument save area: the registers past the first go to their places
 /// there, and the list starts at the second's.
-fn pointer_entry(isa: Isa, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
+fn pointer_entry((isa, format): (Isa, Format), mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
     let sp = vlk_arch::arch::stack_pointer(isa);
-    let convention = vlk_types::types::Convention::of(isa, vlk_base::target::Format::Elf, false);
+    let convention = vlk_types::types::Convention::of(isa, format, false);
     let (area, word) = convention.variadic().unwrap().joined_saves().unwrap();
     let bits = word * 8;
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
@@ -549,6 +550,7 @@ fn pointer_entry(isa: Isa, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
     stmts.push(Stmt::ret(Expr::reg(arguments[0], bits)));
     mutate(&mut stmts);
     let mut ir = FunctionIr::single_block(isa, stmts);
+    ir.convention = convention;
     ir.params = arguments
         .iter()
         .map(|index| Param {
@@ -564,13 +566,18 @@ fn pointer_entry(isa: Isa, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
 fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
     use vlk_types::types::Convention;
     for (isa, convention, area) in [
+        (Isa::X86_64, Convention::Win64, (8, 8)),
         (Isa::Mips64, Convention::N64, (-64, 8)),
         (Isa::RiscV64, Convention::Lp64, (-64, 8)),
         (Isa::RiscV32, Convention::Ilp32, (-32, 4)),
         (Isa::Mips32, Convention::O32, (0, 4)),
         (Isa::Arm32, Convention::Aapcs32, (-16, 4)),
     ] {
-        let ir = pointer_entry(isa, |_| {});
+        let target = match convention {
+            Convention::Win64 => (isa, Format::Pe),
+            _ => (isa, Format::Elf),
+        };
+        let ir = pointer_entry(target, |_| {});
         assert_eq!(ir.convention, convention);
         assert_eq!(convention.variadic().unwrap().joined_saves(), Some(area));
         let arguments = convention.arguments();
@@ -588,14 +595,14 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         let last = arguments.len() - 2;
         // A save missing, one byte off its place, or of the wrong width.
         assert!(
-            super::register_saves(&pointer_entry(isa, |stmts| {
+            super::register_saves(&pointer_entry(target, |stmts| {
                 stmts.remove(last);
             }))
             .is_none(),
             "{isa:?}"
         );
         assert!(
-            super::register_saves(&pointer_entry(isa, |stmts| {
+            super::register_saves(&pointer_entry(target, |stmts| {
                 let StmtKind::Store { addr, .. } = &mut stmts[last].kind else {
                     unreachable!()
                 };
@@ -608,7 +615,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
             "{isa:?}"
         );
         assert!(
-            super::register_saves(&pointer_entry(isa, |stmts| {
+            super::register_saves(&pointer_entry(target, |stmts| {
                 let StmtKind::Store { width, .. } = &mut stmts[0].kind else {
                     unreachable!()
                 };
@@ -619,7 +626,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         );
         // The list starts at the named register's place.
         assert!(
-            super::register_saves(&pointer_entry(isa, |stmts| {
+            super::register_saves(&pointer_entry(target, |stmts| {
                 let StmtKind::Store { value, .. } = &mut stmts[last + 1].kind else {
                     unreachable!()
                 };
@@ -633,7 +640,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         );
         // A register written before its save holds no argument.
         assert!(
-            super::register_saves(&pointer_entry(isa, |stmts| {
+            super::register_saves(&pointer_entry(target, |stmts| {
                 stmts.insert(
                     0,
                     Stmt::assign(
@@ -650,7 +657,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         );
         // An unnamed register read elsewhere is a parameter.
         assert!(
-            super::register_saves(&pointer_entry(isa, |stmts| {
+            super::register_saves(&pointer_entry(target, |stmts| {
                 let ret = stmts.len() - 1;
                 stmts[ret] = Stmt::ret(Expr::reg(arguments[1], 64));
             }))
@@ -709,9 +716,13 @@ fn a_function_that_saves_its_registers_names_the_ones_before() {
         .insert(0, Stmt::store(Expr::Const(0x4000), Expr::reg(sp, 64), 8));
     assert_eq!(from(&ir), 3);
     for isa in [Isa::RiscV64, Isa::RiscV32, Isa::Arm32] {
-        assert_eq!(from(&pointer_entry(isa, |_| {})), 1, "{isa:?}");
+        assert_eq!(
+            from(&pointer_entry((isa, Format::Elf), |_| {})),
+            1,
+            "{isa:?}"
+        );
         // Without the address of the first, the saves are plain spills.
-        let spilled = pointer_entry(isa, |stmts| {
+        let spilled = pointer_entry((isa, Format::Elf), |stmts| {
             let list = stmts.len() - 2;
             stmts.remove(list);
         });

@@ -18,9 +18,19 @@ use vlk_ir::ir::{
 /// The largest expression followed from the load to the store.
 const LARGEST: usize = 64;
 
-/// `order` gives the order of an access with acquire and with release semantics, and
-/// `observed` a register that keeps what a compare-exchange found.
-pub(super) fn recover(blocks: &mut [Block], order: fn((bool, bool)) -> Ordering, observed: u16) {
+/// The order of an access with acquire or release semantics or both. Both together give
+/// the order C calls sequentially consistent, the strongest the pair can stand for.
+pub(super) fn ordering(acquires_and_releases: (bool, bool)) -> Ordering {
+    match acquires_and_releases {
+        (false, false) => Ordering::Relaxed,
+        (true, false) => Ordering::Acquire,
+        (false, true) => Ordering::Release,
+        (true, true) => Ordering::SeqCst,
+    }
+}
+
+/// `observed` is a register that keeps what a compare-exchange found.
+pub(super) fn recover(blocks: &mut [Block], observed: u16) {
     let mut entered: FxHashMap<u64, usize> = FxHashMap::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Br { target, .. }
@@ -32,7 +42,7 @@ pub(super) fn recover(blocks: &mut [Block], order: fn((bool, bool)) -> Ordering,
     }
     for first in 0..blocks.len() {
         if let Some(found) = Loop::find(blocks, first, &entered) {
-            found.replace(blocks, order, observed);
+            found.replace(blocks, observed);
         }
     }
 }
@@ -196,7 +206,7 @@ impl Loop {
         })
     }
 
-    fn replace(self, blocks: &mut [Block], order: fn((bool, bool)) -> Ordering, observed: u16) {
+    fn replace(self, blocks: &mut [Block], observed: u16) {
         let bits = self.width * 8;
         let atomic = |op, ordering, inputs, output| {
             Stmt::machine(
@@ -212,12 +222,12 @@ impl Loop {
                 }],
             )
         };
-        let ordering = order((self.acquire, self.release));
+        let order = ordering((self.acquire, self.release));
         let whole = Expr::reg(self.loaded, bits);
         let (load, stored, status) = match self.update {
             Update::Once(op, mut operands) => {
                 operands.insert(0, self.address);
-                let once = atomic(op, ordering, operands, self.loaded);
+                let once = atomic(op, order, operands, self.loaded);
                 (once, None, Expr::constant(0))
             }
             Update::Compare => {
@@ -230,11 +240,11 @@ impl Loop {
                 inputs.push(whole.clone());
                 let load = atomic(
                     AtomicOp::Load,
-                    order((self.acquire, false)),
+                    ordering((self.acquire, false)),
                     vec![self.address],
                     self.loaded,
                 );
-                let stored = atomic(AtomicOp::CompareExchange, ordering, inputs, observed);
+                let stored = atomic(AtomicOp::CompareExchange, order, inputs, observed);
                 let status = Expr::truth(Cond::Ne, Expr::reg(observed, bits), whole.clone());
                 (load, Some(stored), status)
             }
@@ -296,7 +306,7 @@ fn retries(stmts: &[Stmt], status: u16, start: u64) -> bool {
         Stmt {
             kind:
                 StmtKind::Brif {
-                    cond: Cond::Ne,
+                    cond,
                     lhs,
                     rhs,
                     target,
@@ -310,14 +320,40 @@ fn retries(stmts: &[Stmt], status: u16, start: u64) -> bool {
         return false;
     };
     *target == start
-        && *rhs == Expr::Const(0)
         && between.iter().all(|stmt| values.follow(stmt).is_some())
         && values
             .read(lhs)
-            .is_some_and(|tested| *low(&tested, 1) == Expr::reg(status, 64))
+            .zip(values.read(rhs))
+            .is_some_and(|(lhs, rhs)| {
+                let (cond, lhs, rhs) = test(*cond, lhs, rhs);
+                cond == Cond::Ne && rhs == Expr::Const(0) && *low(&lhs, 1) == Expr::reg(status, 64)
+            })
 }
 
-/// `expr` without the masks that keep its low `bits`.
+/// The comparison that decides a test of its truth value against zero.
+fn test(cond: Cond, lhs: Expr, rhs: Expr) -> (Cond, Expr, Expr) {
+    if rhs == Expr::Const(0)
+        && matches!(cond, Cond::Eq | Cond::Ne)
+        && let Expr::Select {
+            cond: inner,
+            lhs: left,
+            rhs: right,
+            then,
+            els,
+        } = low(&lhs, 1)
+        && (then.as_ref(), els.as_ref()) == (&Expr::Const(1), &Expr::Const(0))
+    {
+        let inner = if cond == Cond::Ne {
+            *inner
+        } else {
+            inner.invert()
+        };
+        return test(inner, left.as_ref().clone(), right.as_ref().clone());
+    }
+    (cond, lhs, rhs)
+}
+
+/// `expr` without the masks and extensions that keep its low `bits`.
 fn low(expr: &Expr, bits: u32) -> &Expr {
     match expr {
         Expr::Bin {
@@ -327,6 +363,7 @@ fn low(expr: &Expr, bits: u32) -> &Expr {
         } if matches!(rhs.as_ref(), Expr::Const(kept) if kept & mask(bits) == mask(bits)) => {
             low(lhs, bits)
         }
+        Expr::SignExtend { value, width } if u32::from(*width) * 8 >= bits => low(value, bits),
         _ => expr,
     }
 }
@@ -340,6 +377,12 @@ struct Old {
 impl Old {
     fn is(&self, expr: &Expr) -> bool {
         matches!(low(expr, self.bits), Expr::Reg { index, .. } if *index == self.register)
+    }
+
+    /// Whether `expr` is a value of the location's width, sign-extended.
+    fn extended(&self, expr: &Expr) -> bool {
+        self.bits < 64
+            && matches!(expr, Expr::SignExtend { width, .. } if u32::from(*width) * 8 <= self.bits)
     }
 
     fn read_in(&self, expr: &Expr) -> bool {
@@ -357,17 +400,25 @@ impl Old {
             let (op, operand) = self.operation(low(&new, self.bits))?;
             return Some(Update::Once(op, vec![operand]));
         };
-        let expected = match (lhs?, rhs?) {
-            (lhs, rhs) if self.is(&lhs) => rhs,
-            (lhs, rhs) if self.is(&rhs) => lhs,
-            _ => return None,
+        let (cond, lhs, rhs) = test(cond, lhs?, rhs?);
+        let (old, expected) = if self.is(&lhs) {
+            (lhs, rhs)
+        } else if self.is(&rhs) {
+            (rhs, lhs)
+        } else {
+            return None;
         };
-        let compares = cond == Cond::Ne
-            && !self.read_in(&expected)
-            && value_width_in(&expected, &FxHashMap::default()) <= self.bits;
-        if !compares || self.read_in(&new) {
+        // A sign-extended value equals another only where that is one too.
+        let width = value_width_in(&expected, &FxHashMap::default());
+        let compares = if self.extended(&old) {
+            width < self.bits || self.extended(&expected)
+        } else {
+            width <= self.bits
+        };
+        if cond != Cond::Ne || !compares || self.read_in(&expected) || self.read_in(&new) {
             return None;
         }
+        let expected = low(&expected, self.bits).clone();
         Some(Update::Once(AtomicOp::CompareExchange, vec![new, expected]))
     }
 

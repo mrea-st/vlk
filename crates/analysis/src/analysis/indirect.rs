@@ -313,15 +313,9 @@ impl Tracker<'_> {
                 outputs,
                 ..
             } => {
-                if matches!(
-                    instruction,
-                    vlk_ir::ir::MachineInstruction::Atomic { .. }
-                        | vlk_ir::ir::MachineInstruction::ArmBarrier { .. }
-                        | vlk_ir::ir::MachineInstruction::Fence(_)
-                        | vlk_ir::ir::MachineInstruction::X86Fence { .. }
-                        | vlk_ir::ir::MachineInstruction::ArmExclusive { .. }
-                        | vlk_ir::ir::MachineInstruction::ArmCacheZero
-                ) {
+                if instruction.orders_memory()
+                    || instruction.access() != vlk_ir::ir::MachineAccess::None
+                {
                     state.memory.clear();
                 }
                 for output in outputs {

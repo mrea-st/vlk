@@ -30,6 +30,8 @@ struct Object { struct Vtable *lpVtbl; };
 struct __attribute__((packed)) Packed { char tag; Query method; };
 int named_parameters(int count, const void *buffer);
 void take_position(const POSITION *where);
+typedef struct { int bits : 3; } UNTAGGED;
+void take_untagged(const UNTAGGED *what);
 """
         for target, width in [("i686-w64-mingw32", 4), ("x86_64-w64-mingw32", 8)]:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temp:
@@ -44,6 +46,7 @@ void take_position(const POSITION *where);
                     ["count", "buffer"],
                 )
                 self.assertIn("(const union Position *)", type_library["functions"]["take_position"])
+                self.assertIn("(const struct UNTAGGED *)", type_library["functions"]["take_untagged"])
                 self.assertEqual(type_library["guids"]["IID_TypeTest"], list(bytes.fromhex("67452381cdab01ef23456789abcdefff")))
                 fields = type_library["records"]["struct Vtable"]["fields"]
                 self.assertEqual([field[1] for field in fields],

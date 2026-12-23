@@ -26,7 +26,7 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
     };
     for statement in &ir.blocks[block].stmts {
         let read = |expr| {
-            let target = (pointer_bits, false);
+            let target = (pointer_bits, ir.big_endian);
             memory_value_resolved(
                 expr,
                 &state.registers,
@@ -52,7 +52,12 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
                 state.defined =
                     format!("(and {} {} {})", state.defined, addr.defined, value.defined);
                 for byte in 0..*width {
-                    let at = format!("(bvadd {} {})", addr.term, constant(u64::from(byte)));
+                    let place = if ir.big_endian {
+                        *width - 1 - byte
+                    } else {
+                        byte
+                    };
+                    let at = format!("(bvadd {} {})", addr.term, constant(u64::from(place)));
                     let first = u32::from(byte) * 8;
                     state.memory = format!(
                         "(store {} {} ((_ extract {} {first}) {}))",

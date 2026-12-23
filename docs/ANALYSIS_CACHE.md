@@ -32,7 +32,9 @@ uncached.getFunction("main").decompile();
 ```
 
 Omitting `cache` uses the environment variable or default location. `cache: true`
-selects the default location. MCP's `vlk_run_script` accepts these scripts.
+selects the default location. The Rust library keeps no cache unless `OpenOptions::cache` or
+`Session::with_cache` names one, and does not read `VLK_CACHE`; `CacheLocation::of_tools`
+gives the location the tools use. MCP's `vlk_run_script` accepts these scripts.
 
 A cache is reused only when the binary contents, vlk version and build, cache
 format, host, archive member, architecture and raw mapping, signature options and

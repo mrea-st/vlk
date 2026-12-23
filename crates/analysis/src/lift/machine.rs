@@ -2,7 +2,9 @@ use rustc_hash::FxHashSet;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::visit::{collect_reads, reads_memory, reads_register};
-use vlk_ir::ir::{Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{
+    Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, Ordering, RegRef, Stmt, StmtKind,
+};
 
 use super::{carry, constants, flags};
 
@@ -188,7 +190,7 @@ impl Emitter {
         if let Some(flags) = &mut self.flags.pending
             && flags.operands_mut().len() > FLAG_OPERANDS.len()
         {
-            *flags = flags.settled();
+            *flags = flags.settled(Isa::X86_64);
             for position in 0..flags.operands_mut().len() {
                 self.save_operand(position);
             }
@@ -245,21 +247,30 @@ impl Emitter {
     /// `cond` under the pending flags; flags set in another block are
     /// unknown.
     pub(super) fn test(&self, cond: vlk_ir::ir::Cond, isa: Isa) -> flags::Test {
-        self.ask(|flags| flags.test(cond, isa))
+        self.ask(flags::flags_read(cond), |flags| flags.test(cond, isa))
     }
 
-    /// What `test` finds in the pending flags. An unknown answer makes the
+    /// What `test`, which reads the flags `read`, finds in the pending flags. An unknown answer makes the
     /// block one that the blocks before it may pass their flags to.
-    pub(super) fn ask(&self, test: impl FnOnce(&flags::Flags) -> flags::Test) -> flags::Test {
+    pub(super) fn ask(
+        &self,
+        read: u16,
+        test: impl FnOnce(&flags::Flags) -> flags::Test,
+    ) -> flags::Test {
         let answer = self
             .flags
             .pending
             .as_ref()
             .map_or(flags::Test::Unknown, test);
         if matches!(answer, flags::Test::Unknown) {
-            self.flags.wanted.set(true);
+            self.want(read);
         }
         answer
+    }
+
+    /// Has the blocks before this one pass the flags `read`.
+    pub(super) fn want(&self, read: u16) {
+        self.flags.wanted.set(self.flags.wanted.get() | read);
     }
 
     pub(super) fn hold(&mut self, value: Expr) -> Expr {
@@ -272,6 +283,15 @@ impl Emitter {
             value,
         ));
         Expr::reg(vlk_ir::ir::EXCHANGE, 64)
+    }
+
+    pub(super) fn fence(&mut self, ordering: Ordering) {
+        self.preserve(Write::Memory);
+        self.stmts.push(Stmt::machine(
+            MachineInstruction::Fence(ordering),
+            Vec::new(),
+            Vec::new(),
+        ));
     }
 
     /// Before a write, keeps the pending compare testing the values its flags were set from:

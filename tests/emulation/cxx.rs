@@ -249,6 +249,7 @@ fn explored_inputs_replay_natively() {
                         &binary,
                         function,
                         &serde_json::from_value(options).expect("exploration options"),
+                        None,
                     )
                     .expect("C++ exploration");
                     assert!(report.found, "{} {function}: {report:?}", path.display());
@@ -507,7 +508,7 @@ fn symbolic_stream_abi_inputs_replay() {
                 let line = function.ends_with("line");
                 let options = serde_json::from_value(json!({"stdin":if line {5} else {3},"find":[format!("0x{:x}",binary.find("abi_accepted").expect("target").addr)],"pathLimit":512})).expect("ABI exploration options");
                 let report =
-                    symbolic::explore(&binary, function, &options).expect("ABI exploration");
+                    symbolic::explore(&binary, function, &options, None).expect("ABI exploration");
                 assert!(report.found, "{arch} O{opt} {function}: {report:?}");
                 let input = report.inputs.expect("found ABI input");
                 let native_function = if line {
@@ -541,7 +542,7 @@ fn symbolic_unsupported_calls_report_the_import() {
         )
         .expect("exploration options");
         let report =
-            symbolic::explore(&binary, function, &options).expect("unsupported exploration");
+            symbolic::explore(&binary, function, &options, None).expect("unsupported exploration");
         assert!(!report.found, "{report:?}");
         assert!(
             report

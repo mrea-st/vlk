@@ -618,7 +618,10 @@ fn flags_of_several_instructions_are_equivalent() {
             ),
         ];
         for (name, flags, [n, z, c, v]) in cases {
-            for (form, flags) in [("as they are", flags.clone()), ("settled", flags.settled())] {
+            for (form, flags) in [
+                ("as they are", flags.clone()),
+                ("settled", flags.settled(isa)),
+            ] {
                 for cond in CONDITIONS {
                     proofs.predicate(
                         format!("{name}/{form}/{bits}/{cond:?}"),
@@ -644,7 +647,7 @@ fn flags_an_instruction_leaves_undefined_are_unknown() {
     );
     // What it left undefined stays so under an instruction that keeps it.
     let after = Flags::carry(Expr::constant(1)).keeping(ALL & !CARRY, Some(&tested));
-    for flags in [&tested, &after, &after.settled()] {
+    for flags in [&tested, &after, &after.settled(isa)] {
         for cond in [Cond::Mi, Cond::Vs, Cond::Lt, Cond::Gt] {
             assert_eq!(
                 flags.test(cond, isa),

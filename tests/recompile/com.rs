@@ -44,9 +44,28 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
                 *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::ret(Expr::reg(output, 64));
             }
             _ => {
-                ir.blocks[0].stmts.insert(
-                    position,
-                    Stmt::store(Expr::reg(ir.params[0].index, 64), Expr::Const(0), 8),
+                let object = Expr::reg(ir.params[0].index, 64);
+                let table = vlk::ir::RegRef {
+                    index: vlk::ir::VARIABLE_BASE + 100,
+                    width: 64,
+                };
+                let StmtKind::Call(Call {
+                    through: Some(Expr::Load { addr, .. }),
+                    ..
+                }) = &mut ir.blocks[0].stmts[position].kind
+                else {
+                    panic!("the method is called through its table");
+                };
+                let Expr::Bin { lhs, .. } = addr.as_mut() else {
+                    panic!("the method is not the first of its table");
+                };
+                let loaded = std::mem::replace(lhs.as_mut(), Expr::reg(table.index, table.width));
+                ir.blocks[0].stmts.splice(
+                    position..position,
+                    [
+                        Stmt::assign(table, loaded),
+                        Stmt::store(object, Expr::Const(0), 8),
+                    ],
                 );
             }
         }

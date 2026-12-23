@@ -25,6 +25,9 @@ pub struct Facts {
     /// where a table begins.
     #[serde(with = "whole")]
     pub addressed: OnceLock<FxHashSet<u64>>,
+    /// Whether the code of a function repeats.
+    #[serde(skip)]
+    pub loops: Memo<u64, bool>,
     /// The functions some caller reads the float return register after,
     /// before anything else writes it.
     #[serde(skip)]
@@ -35,6 +38,10 @@ pub struct Facts {
     /// function read, for each number of callers in a row that may pass
     /// the results on by returning them.
     pub further_results: Memo<(u64, u8), usize>,
+    /// What the body of each function shows of results; none where it has no body to
+    /// lift.
+    #[serde(skip)]
+    pub results_shown: Memo<u64, Option<Arc<ResultsShown>>>,
     /// How many result registers each function sets on every path to its
     /// returns, by its own code and what its callees return; none where its
     /// code does not tell.
@@ -44,6 +51,10 @@ pub struct Facts {
     /// value of several words, with where its convention places each word.
     #[serde(skip)]
     pub composite_results: Memo<u64, Option<Arc<vlk_types::types::DeclaredSignature>>>,
+    /// Whether the known declaration of a runtime function holds for the
+    /// function of its name at each address.
+    #[serde(skip)]
+    pub runtime_declarations: Memo<u64, bool>,
     #[serde(skip)]
     pub lifts: Lifts,
     pub word_pairs: pairs32::Cache,
@@ -82,13 +93,33 @@ impl Facts {
     }
 }
 
+/// What the body of a function, without the summaries of its callees, shows of results.
+#[derive(Debug, Default)]
+pub struct ResultsShown {
+    /// Whether it returns a value of its own.
+    pub returns_value: bool,
+    /// What it does with the integer results past the first of the functions it calls,
+    /// by their addresses.
+    pub further: BTreeMap<u64, ResultUse>,
+}
+
+/// A bit for each result register past the first, from the lowest up.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResultUse {
+    pub read: u32,
+    /// Those it returns with as the call left them.
+    pub returned: u32,
+    /// Those another call finds as this one left them, with its callee and convention.
+    pub handed: Vec<(u64, vlk_types::types::Convention, u32)>,
+}
+
 /// What tells the conventions of i386 functions.
 #[derive(Debug, Default)]
 pub struct I386 {
     /// By address and size; none where the code cannot be read.
     pub scans: Memo<(u64, u64), Option<I386Scan>>,
-    /// The functions that take their first argument in eax.
-    pub register_callees: OnceLock<FxHashSet<u64>>,
+    /// For the functions whose code is known.
+    pub inputs: OnceLock<FxHashMap<u64, I386Inputs>>,
     /// The registers debug information has the parameters in on entry.
     pub declared_registers: OnceLock<FxHashMap<u64, u32>>,
 }
@@ -96,11 +127,22 @@ pub struct I386 {
 /// What the code of an i386 function shows of its convention.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct I386Scan {
-    /// The bytes of ecx, in the low four bits, and of edx it reads before
-    /// writing them.
+    /// The bytes of ecx, in the low four bits, and of edx whose value on entry
+    /// it reads.
     pub inputs: u8,
     /// The bytes its returns pop, when they all agree.
     pub cleanup: Option<u16>,
+}
+
+/// What an i386 function does with the values eax, ecx and edx hold on entry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct I386Inputs {
+    /// Whether its first argument is in eax.
+    pub first_in_eax: bool,
+    /// The bytes it reads, four bits for each register in that order.
+    pub read: u16,
+    /// Those it only stores.
+    pub stored: u16,
 }
 
 /// The C++ virtual tables.

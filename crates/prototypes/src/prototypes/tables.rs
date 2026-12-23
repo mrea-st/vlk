@@ -1,9 +1,12 @@
+/// The library has it in a shared object, a static program among its own functions.
+const STARTUP: &str = "int __libc_start_main(int (*)(int, char **, char **), int, char **, void (*)(void), void (*)(void), void (*)(void), void *)";
+
 /// What the generated declarations of Linux lack or spell with resolved types: the C
 /// library and POSIX, and the entry points of the C++ runtime.
 pub(super) const LIBRARY: &[&str] = &[
     "int __cxa_atexit(void (*)(void *), void *, void *)",
     "void __cxa_finalize(void *)",
-    "int __libc_start_main(int (*)(int, char **, char **), int, char **, void (*)(void), void (*)(void), void (*)(void), void *)",
+    STARTUP,
     "void __stack_chk_fail(void)",
     "void __assert_rtn(const char *, const char *, int, const char *)",
     "void *__tls_get_addr(void *)",
@@ -225,6 +228,7 @@ pub(super) const DEMANGLED: &[(&str, &str)] = &[
 /// in the registers of the language's own convention. A Go `int` and
 /// `uintptr` are 64 bits.
 pub(super) const RUNTIME: &[&str] = &[
+    STARTUP,
     "int32_t __divsi3(int32_t, int32_t)",
     "uint32_t __udivsi3(uint32_t, uint32_t)",
     "int32_t __modsi3(int32_t, int32_t)",

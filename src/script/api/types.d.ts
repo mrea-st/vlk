@@ -236,7 +236,7 @@ interface ConstantsResult {
 }
 
 interface FunctionSummary {
-  /** Export-name candidates from emulated hash comparisons linked to indirect calls. */
+  /** Export-name candidates for addresses looked up by the hash of a name. */
   apiHashes: ApiHash[];
   inlineFunctions: InlineFunction[];
   simplification: Simplification;
@@ -268,13 +268,15 @@ interface SummaryGaps {
 
 /** A name match alone does not establish which library is loaded at runtime. */
 interface ApiHash {
+  /** The indirect call for an address that is called, otherwise the call of the resolver. */
   block: Addr;
   statement: number;
-  indirectCall: boolean;
+  use: "called" | "stored" | "returned";
   resolver: Addr;
   routine: Addr;
   hash: string;
   candidates: string[];
+  /** Whether every name was compared; an emulated resolver stops at its first match. */
   complete: boolean;
 }
 

@@ -1,6 +1,8 @@
 use rustc_hash::FxHashMap;
 
-use super::super::expr::{float, print_address, print_declared_value, print_value_at};
+use super::super::expr::{
+    float, float_argument, print_address, print_declared_value, print_value_at,
+};
 use super::super::int::{ALL, Int, Printed, ValueKind};
 use super::super::stmt::value_precision;
 use super::super::{argument, conformed, variadic};
@@ -125,25 +127,21 @@ pub(super) fn arguments<'a>(
                     },
                 }
             };
-            let number = match (numbers[position], &kind) {
-                // The registers of a definition are declared as they hold its floats.
-                (None, Kind::Declared(ty, known)) if !known.recovered && direct.is_none() => {
-                    ty.precision().map(|precision| match value {
-                        Expr::Load { width: 4, .. } => precision,
-                        _ => precision.held(ctx.isa, ctx.ir.float_abi),
-                    })
-                }
-                (number, _) => number,
-            };
             Argument {
                 value: Some(value),
-                number,
+                number: numbers[position],
                 kind,
                 untyped: false,
                 note: None,
             }
         })
         .collect()
+}
+
+/// Whether `value`, a float argument, is that of a float register, not of a word of the
+/// stack.
+fn in_float_register(value: &Expr) -> bool {
+    !matches!(value, Expr::Load { width: 4, .. })
 }
 
 /// For each value of a call, the precision of the number whose bits it passes.
@@ -257,10 +255,11 @@ impl Argument<'_> {
                 let ty = CType::pointer_to(CType::Named("const void".to_owned()));
                 conformed(value, print_address(value, ctx), Some(&ty), ctx)
             }
-            Kind::Declared(ty, known) => match self.number.or_else(|| ty.precision()) {
-                Some(precision)
-                    if ty.precision().is_some() || keeps_own_text(value, ty, *known, ctx) =>
-                {
+            Kind::Declared(ty, known) => match (ty.precision(), self.number) {
+                (Some(precision), _) => {
+                    float_argument(value, precision, in_float_register(value), ctx)
+                }
+                (None, Some(precision)) if keeps_own_text(value, ty, *known, ctx) => {
                     float(value, precision, ctx)
                 }
                 _ => declared_argument(value, ty, *known, ctx),
@@ -406,7 +405,7 @@ pub(super) fn declared_argument(
 /// standard prototype gives the parameter.
 fn prototype_argument(value: &Expr, ty: &CType, retyped: bool, ctx: &Ctx<'_>) -> Printed {
     if let Some(precision) = ty.precision() {
-        return float(value, precision.held(ctx.isa, ctx.ir.float_abi), ctx);
+        return float_argument(value, precision, in_float_register(value), ctx);
     }
     if let Some(printed) = truth_value(value, ty, ctx) {
         return printed;

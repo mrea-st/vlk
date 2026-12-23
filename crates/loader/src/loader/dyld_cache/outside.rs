@@ -413,10 +413,8 @@ fn add_exports(index: &mut Index, endian: Endianness, trie: &[u8], base: u64) {
 fn addressed(word: u32, pc: u64, pages: &mut [Option<u64>; 32]) -> Option<u64> {
     let rd = (word & 31) as usize;
     let rn = ((word >> 5) & 31) as usize;
-    if word & 0x9f00_0000 == 0x9000_0000 {
-        let immediate = ((word >> 29) & 3) | ((word >> 5) & 0x7_ffff) << 2;
-        let offset = i64::from((immediate << 11) as i32 >> 11) << 12;
-        pages[rd] = (pc & !0xfff).checked_add_signed(offset);
+    if let Some(page) = vlk_arch::arch::aarch64::page(word, pc) {
+        pages[rd] = Some(page);
         return None;
     }
     let address = if word & 0xff80_0000 == 0x9100_0000 {
@@ -504,11 +502,8 @@ pub(super) fn follow_stub<'data, R: ReadRef<'data>>(
         let pc = address + position as u64 * 4;
         let rd = (word & 31) as usize;
         let rn = ((word >> 5) & 31) as usize;
-        if word & 0x9f00_0000 == 0x9000_0000 {
-            // adrp
-            let immediate = ((word >> 29) & 3) | ((word >> 5) & 0x7_ffff) << 2;
-            let offset = i64::from((immediate << 11) as i32 >> 11) << 12;
-            registers[rd] = (pc & !0xfff).checked_add_signed(offset);
+        if let Some(page) = vlk_arch::arch::aarch64::page(word, pc) {
+            registers[rd] = Some(page);
         } else if word & 0xff80_0000 == 0x9100_0000 {
             // add (immediate, 64-bit)
             let shift = if word & (1 << 22) != 0 { 12 } else { 0 };

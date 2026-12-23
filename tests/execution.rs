@@ -94,8 +94,8 @@ fn run(
         let prepared = started.elapsed();
         let checked = oracle::check(&unit, &host, &scratch.join(index.to_string()));
         let settled = std::mem::take(&mut unit.settled);
-        // Each binary's count as it finishes, which a run stopped for its
-        // time still shows.
+        // Each binary's results as it finishes, which a run stopped for its
+        // time or by another binary's failure still shows.
         let (counts, _) = oracle::report(&[(&unit, settled.clone(), checked.clone())]);
         eprintln!(
             "{}: {} of {} agree ({} discovered), prepared in {:.1} s, checked in {:.1} s",
@@ -106,6 +106,11 @@ fn run(
             prepared.as_secs_f64(),
             (started.elapsed() - prepared).as_secs_f64()
         );
+        for checked in &checked {
+            if let oracle::Verdict::Disagree { detail } = &checked.verdict {
+                eprintln!("  {}: {detail}", checked.label);
+            }
+        }
         (unit, settled, checked)
     });
     std::fs::remove_dir_all(&scratch).ok();
@@ -364,6 +369,61 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_ent
     assert_eq!(targets, [0x1_0020_0000, 0x2000], "{output}");
     assert_eq!(ended.end, ("trap".to_owned(), 0x2000), "{output}");
     assert!(ended.written.is_empty(), "{output}");
+}
+
+/// What the machine code leaves to chance is no difference: the second word
+/// of a result where the first says there is none, and the low byte of an
+/// address in the frame.
+#[test]
+fn undefined_words_and_parts_of_frame_addresses_agree() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let object = common::compiler::assembled_file(
+        "undefined-words",
+        "x86_64-linux-gnu",
+        "
+        .globl above_five, passes_place, reads_low_byte
+        .type above_five,@function
+        above_five:
+            xorl %eax, %eax
+            cmpq $5, %rdi
+            jbe 1f
+            movl $1, %eax
+            movq %rdi, %rdx
+        1:  retq
+        .size above_five, .-above_five
+        .type reads_low_byte,@function
+        reads_low_byte:
+            andl $1, %edi
+            movl %edi, %eax
+            retq
+        .size reads_low_byte, .-reads_low_byte
+        .type passes_place,@function
+        passes_place:
+            subq $24, %rsp
+            movq %rdi, 8(%rsp)
+            leaq 8(%rsp), %rdi
+            callq reads_low_byte
+            addq $24, %rsp
+            retq
+        .size passes_place, .-passes_place
+        ",
+    );
+    let unit = oracle::prepare(&object, std::path::Path::new("undefined-words"), None);
+    let scratch = execution::scratch_dir("execution-undefined-words");
+    let checked = oracle::check(&unit, &host, &scratch);
+    std::fs::remove_dir_all(&scratch).ok();
+    assert_eq!(checked.len(), 3, "{:?}", unit.settled);
+    for (checked, case) in checked.iter().zip(&unit.cases) {
+        assert!(
+            matches!(checked.verdict, oracle::Verdict::Agree { .. }),
+            "{}: {:?}\n{}",
+            checked.label,
+            checked.verdict,
+            case.code
+        );
+    }
 }
 
 /// What a function leaves undefined, a local or a structure its callee was
@@ -681,6 +741,27 @@ fn seeded_faults_disagree() {
         ("l6_abi_x64.o", 0x10, "tail_target(a0 + 2)", "(a0 + 2)"),
         // An argument left out, which the callee's code reads.
         ("l6_abi_x64.o", 0x10, "tail_target(a0 + 2)", "tail_target()"),
+        // An argument left out on the stack.
+        (
+            "metrics/calls.x86_64.O2.debug.elf",
+            0x20_14b0,
+            "sum9(x, 1, 2, 3, 4, 5, 6, 7, 8)",
+            "((long (*)())sum9)(x, 1, 2, 3, 4, 5, 6, 7)",
+        ),
+        // The first of the arguments a variadic function does not name
+        // passed over, in registers and on the stack.
+        (
+            "metrics/calls.x86_64.O2.stripped.elf",
+            0x20_14f0,
+            "va_start(varargs, a0);",
+            "va_start(varargs, a0);\n    va_arg(varargs, int);",
+        ),
+        (
+            "metrics/calls.aarch64.O0.debug.elf",
+            0x21_05b0,
+            "va_start(varargs, count);",
+            "va_start(varargs, count);\n    va_arg(varargs, int);",
+        ),
         ("cpp_virtual_x64.elf", 0x20_1440, "    a0->f_c = a2;\n", ""),
         // Structures passed and returned in registers and by address.
         (
@@ -703,45 +784,85 @@ fn seeded_faults_disagree() {
         ),
     ];
     let scratch = execution::scratch_dir("execution-seeded");
-    for (index, (fixture, address, from, to)) in faults.into_iter().enumerate() {
+    let check = |index: usize, (fixture, address, from, to): (&str, u64, &str, &str)| {
         let path = common::fixtures_dir().join(fixture);
         let unit = oracle::prepare(&path, std::path::Path::new(fixture), None);
-        let case = unit
-            .cases
-            .iter()
-            .find(|case| case.address == address)
-            .unwrap_or_else(|| {
-                panic!(
-                    "{fixture} 0x{address:x} is not compared: {:?}",
-                    unit.settled.iter().find(|(_, at, _)| *at == address)
-                )
-            });
-        assert!(
-            case.code.contains(from),
-            "{fixture} 0x{address:x}: no `{from}`:\n{}",
-            case.code
-        );
+        let Some(case) = unit.cases.iter().find(|case| case.address == address) else {
+            let settled = unit.settled.iter().find(|(_, at, _)| *at == address);
+            return Err(format!("is not compared: {settled:?}"));
+        };
+        if !case.code.contains(from) {
+            return Err(format!("no `{from}`:\n{}", case.code));
+        }
         let mut broken = case.clone();
         broken.code = case.code.replacen(from, to, 1);
-        let checked = oracle::check_cases(
-            &unit,
-            &[case.clone(), broken],
-            &host,
-            &scratch.join(index.to_string()),
-            1,
-        );
-        assert!(
-            matches!(checked[0].verdict, oracle::Verdict::Agree { .. }),
-            "{fixture} 0x{address:x} as printed: {:?}",
-            checked[0].verdict
-        );
-        assert!(
-            matches!(checked[1].verdict, oracle::Verdict::Disagree { .. }),
-            "{fixture} 0x{address:x} with `{from}` made `{to}`: {:?}",
-            checked[1].verdict
-        );
+        let directory = scratch.join(index.to_string());
+        let checked = oracle::check_cases(&unit, &[case.clone(), broken], &host, &directory, 1);
+        match (&checked[0].verdict, &checked[1].verdict) {
+            (oracle::Verdict::Agree { .. }, oracle::Verdict::Disagree { .. }) => Ok(()),
+            (oracle::Verdict::Agree { .. }, verdict) => {
+                Err(format!("with `{from}` made `{to}`: {verdict:?}"))
+            }
+            (verdict, _) => Err(format!("as printed: {verdict:?}")),
+        }
+    };
+    let mut wrong = Vec::new();
+    for (index, fault) in faults.into_iter().enumerate() {
+        if let Err(problem) = check(index, fault) {
+            wrong.push(format!("{} 0x{:x}: {problem}", fault.0, fault.1));
+        }
     }
     std::fs::remove_dir_all(&scratch).ok();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An argument left out of a call through a pointer, which the function was
+/// given in the same register.
+#[test]
+fn an_argument_left_in_its_register_is_not_passed() {
+    let Some(host) = ready() else {
+        return;
+    };
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let Some(object) = common::compiler::object_file(
+            "argument-left-in-register",
+            &[&format!("--target={target}"), "-O2", "-g"],
+            "long handed(long (*f)(void *, long), long x) { return f((void *)f, x) + 1; }",
+        ) else {
+            continue;
+        };
+        let unit = oracle::prepare(&object, std::path::Path::new(target), None);
+        let [case] = unit.cases.as_slice() else {
+            panic!("{target}: {:?}", unit.settled);
+        };
+        let passing = |arguments: &str| {
+            const CALL: &str = "f((void *)f, x)";
+            assert!(case.code.contains(CALL), "{}", case.code);
+            let call = format!("((long (*)())f)({arguments})");
+            oracle::Case {
+                code: case.code.replace(CALL, &call),
+                ..case.clone()
+            }
+        };
+        let cases = [case.clone(), passing("(void *)f"), passing("")];
+        let scratch = execution::scratch_dir("execution-register");
+        let checked = oracle::check_cases(&unit, &cases, &host, &scratch, 1);
+        std::fs::remove_dir_all(&scratch).ok();
+        assert!(
+            matches!(checked[0].verdict, oracle::Verdict::Agree { .. }),
+            "{target}: {:?}",
+            checked[0].verdict
+        );
+        for (checked, argument) in checked[1..].iter().zip([2, 1]) {
+            match &checked.verdict {
+                oracle::Verdict::Disagree { detail } => assert!(
+                    detail.contains(&format!("passes no argument {argument}")),
+                    "{target}: {detail}"
+                ),
+                verdict => panic!("{target}: {verdict:?}"),
+            }
+        }
+    }
 }
 
 /// A register the machine code takes an argument from is a parameter, and

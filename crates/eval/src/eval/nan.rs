@@ -1,5 +1,6 @@
 use vlk_base::target::Isa;
-use vlk_ir::ir::Operation;
+use vlk_ir::ir::semantics::apply;
+use vlk_ir::ir::{Expr, ExtendedArithmetic, ExtendedOp, Operation};
 use vlk_types::types::Precision;
 
 /// Which NaN an instruction set gives for an operation without a number as
@@ -25,8 +26,7 @@ const NEGATIVE: u64 = 0xfff8_0000_0000_0000;
 /// None where the choice is left to the processor.
 fn rule(isa: Isa) -> Option<Rule> {
     let (choice, default) = match isa {
-        // SSE. The x87 instructions differ only for two NaN operands, of
-        // which they take the one with the larger significand.
+        // SSE; [`x87`] tells the operations of the other unit.
         Isa::X86_64 | Isa::I386 => (Choice::First, NEGATIVE),
         Isa::AArch64 | Isa::Arm32 => (Choice::SignalingFirst, POSITIVE),
         Isa::PowerPc | Isa::PowerPc64 => (Choice::First, POSITIVE),
@@ -87,6 +87,42 @@ pub(super) fn result(isa: Isa, op: Operation, args: &[u64], result: u64) -> u64 
     }
 }
 
+/// What an operation on doubles computes for an x87 instruction whose results
+/// the control word rounds to doubles: its operands are values of the register
+/// stack, rounded, or made quiet where they were doubles before.
+pub(super) fn x87(op: Operation, args: &[Expr]) -> Option<ExtendedArithmetic> {
+    let arithmetic = match op {
+        Operation::FloatAdd(Precision::Double) => ExtendedArithmetic::Add,
+        Operation::FloatSub(Precision::Double) => ExtendedArithmetic::Sub,
+        Operation::FloatMul(Precision::Double) => ExtendedArithmetic::Mul,
+        Operation::FloatDiv(Precision::Double) => ExtendedArithmetic::Div,
+        Operation::FloatSqrt(Precision::Double) => ExtendedArithmetic::Sqrt,
+        _ => return None,
+    };
+    args.iter()
+        .all(|arg| {
+            matches!(
+                arg,
+                Expr::Apply {
+                    op: Operation::RoundExtended(_) | Operation::FloatQuiet(_),
+                    ..
+                }
+            )
+        })
+        .then_some(arithmetic)
+}
+
+/// The NaN the x87 unit gives for `operands`, the two halves of each value: the
+/// choice looks at all 64 bits of the significands.
+pub(super) fn x87_result(arithmetic: ExtendedArithmetic, operands: &[u64]) -> u64 {
+    let halves = [
+        ExtendedOp::Significand(arithmetic),
+        ExtendedOp::Top(arithmetic),
+    ]
+    .map(|half| apply(Operation::Extended(half), operands));
+    apply(Operation::RoundExtended(Precision::Double), &halves)
+}
+
 fn is_nan(value: u64, precision: Precision) -> bool {
     match precision {
         Precision::Double => f64::from_bits(value).is_nan(),
@@ -106,7 +142,7 @@ mod tests {
     use super::*;
 
     fn run(isa: Isa, op: Operation, args: &[u64]) -> u64 {
-        result(isa, op, args, vlk_ir::ir::semantics::apply(op, args))
+        result(isa, op, args, apply(op, args))
     }
 
     #[test]

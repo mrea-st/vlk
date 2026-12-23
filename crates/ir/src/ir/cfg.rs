@@ -10,8 +10,11 @@ mod flow;
 mod liveness;
 mod old;
 pub use dominators::Dominators;
-pub use flow::{Forward, Place, agree, analysis, backward, forward, leaving, replace, visit};
-pub use liveness::{Live, Liveness, live_in, live_in_and_out, live_out};
+pub use flow::{
+    Forward, Place, agree, analysis, backward, common, forward, forward_on_known_ways, leaving,
+    replace, visit,
+};
+pub use liveness::{Live, Liveness, live_in, live_in_and_out, live_out, unneeded};
 pub use old::*;
 
 /// The landing pads of a function, each with the ranges of code whose calls
@@ -95,15 +98,10 @@ impl Cfg {
             let anywhere = |position| (0..blocks.len()).map(move |pad| Unwind { position, pad });
             let mut outside = matches!(
                 code.stmts.last(),
-                Some(
-                    Stmt {
-                        kind: StmtKind::BrIndirect { .. },
-                        ..
-                    } | Stmt {
-                        kind: StmtKind::Switch { open: true, .. },
-                        ..
-                    }
-                )
+                Some(Stmt {
+                    kind: StmtKind::BrIndirect { .. },
+                    ..
+                })
             );
             // The edges are those of the last statement.
             let mut early = false;
@@ -129,7 +127,14 @@ impl Cfg {
                 next.sort_unstable();
                 next.dedup();
             }
-            outside |= early;
+            outside |= early
+                || matches!(
+                    code.stmts.last(),
+                    Some(Stmt {
+                        kind: StmtKind::Switch { open: true, .. },
+                        ..
+                    })
+                );
             branches.push(next.len());
             for (pad, sites) in landing_pads {
                 let pad = index.get(pad);
@@ -176,7 +181,9 @@ impl Cfg {
     }
 
     /// The edges of [`Cfg::new`], and one to every block from each that may lead
-    /// where none is known: for what must hold wherever such a jump goes.
+    /// where none is known: for what must hold wherever such a jump goes. The cases
+    /// a switch does not show are no edges, as in every graph but
+    /// [`Cfg::with_unknown_cases`]; [`forward`] follows them.
     pub fn open(blocks: &[Block], landing_pads: &LandingPads) -> Cfg {
         Cfg::build(blocks, landing_pads, true)
     }

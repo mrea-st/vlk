@@ -107,6 +107,32 @@ fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
     ir.variadic = false;
 }
 
+/// Reads a `float` parameter whose register holds a double through a variable of its
+/// own where the body assigns the register: what it assigns may be no `float`.
+pub(super) fn keep_unrounded_values(ir: &mut FunctionIr) {
+    let widened: Vec<_> = ir
+        .params
+        .iter()
+        .filter(|param| ir.widened(param) && super::parameters::assigned(ir, param.index))
+        .map(|param| (param.index, param.ty.held(ir.isa, ir.float_abi)))
+        .collect();
+    for (register, ty) in widened {
+        let Some(variable) = ir.unused_variable() else {
+            return;
+        };
+        super::checked("passes::signature::keep_unrounded_values", ir, |ir| {
+            let renamed = FxHashMap::from_iter([(register, variable)]);
+            for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                super::coalesce::rename(stmt, &renamed);
+            }
+            let whole = |index| vlk_ir::ir::RegRef { index, width: 64 };
+            let entry = vlk_ir::ir::Stmt::assign(whole(variable), Expr::reg(register, 64));
+            ir.entry_statements().insert(0, entry);
+            ir.value_types.insert(variable, ty);
+        });
+    }
+}
+
 /// Types as whole registers the float parameters in vector registers that
 /// the function reads past their float bits, and gives the ones it reads
 /// only as floats.
@@ -140,7 +166,7 @@ fn narrow_single_arguments(ir: &mut FunctionIr, prototypes: &Prototypes) {
     let floats: FxHashSet<u16> = ir
         .params
         .iter()
-        .filter(|param| param.ty.precision() == Some(Precision::Single))
+        .filter(|param| param.ty.precision() == Some(Precision::Single) && !ir.widened(param))
         .map(|param| param.index)
         .filter(|index| vlk_arch::arch::vector_half(isa, *index).is_some())
         .collect();
@@ -195,11 +221,12 @@ fn float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -> FxHashSet<u
         }
     }
     let reads = crate::ssa::entry_demands(&printed, &[]);
+    let (isa, abi) = (ir.isa, ir.float_abi);
     for param in &mut ir.params {
         if vlk_arch::arch::vector_half(ir.isa, param.index).is_none() {
             continue;
         }
-        let Some(precision) = param.ty.precision() else {
+        let Some(precision) = param.ty.held(isa, abi).precision() else {
             continue;
         };
         let supplied = vlk_ir::ir::semantics::mask(u32::from(precision.bits()));

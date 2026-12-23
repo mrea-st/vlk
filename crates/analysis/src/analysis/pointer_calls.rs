@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use rustc_hash::FxHashMap;
 
 use crate::lift::pairs32;
-use crate::passes::frame_slots::{Stack, Step};
 use vlk_base::target::Isa;
+use vlk_ir::ir::frame::{Address, Rules};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, CallKind, Convention};
@@ -71,7 +71,7 @@ struct Pointers<'a> {
     ir: &'a FunctionIr,
     image: &'a Image,
     declared: &'a Declared,
-    stack: Stack,
+    rules: Rules,
     /// The convention of a type that names none. Not every i386 compiler
     /// records one that is not the default.
     unnamed: Convention,
@@ -135,7 +135,7 @@ impl Pointers<'_> {
 
     fn eval(&self, expr: &Expr, state: &State) -> Option<Held> {
         match unmasked(expr) {
-            Expr::Reg { index, .. } if *index == self.stack.sp => state.frame.map(Held::Frame),
+            Expr::Reg { index, .. } if *index == self.rules.sp => state.frame.map(Held::Frame),
             Expr::Reg {
                 index,
                 width: 32 | 64,
@@ -164,15 +164,13 @@ impl Pointers<'_> {
                 let Held::Frame(slot) = self.eval(lhs, state)? else {
                     return None;
                 };
-                let rounded = Expr::bin(
-                    BinOp::And,
-                    Expr::reg(self.stack.sp, 64),
-                    rhs.as_ref().clone(),
-                );
-                match self.stack.step(slot, &rounded) {
-                    Step::Moves(slot) => Some(Held::Frame(slot)),
-                    Step::Unknown | Step::Other => None,
-                }
+                let Expr::Const(mask) = rhs.as_ref() else {
+                    return None;
+                };
+                self.rules
+                    .with_bits(BinOp::And, Address::stack(slot), *mask)?
+                    .stack()
+                    .map(Held::Frame)
             }
             Expr::Load { addr, width: 4, .. } => self.loaded(addr, state),
             _ => None,
@@ -337,14 +335,10 @@ impl Pointers<'_> {
     /// Follows `stmt`, and returns the declared function it calls.
     fn step(&self, stmt: &Stmt, state: &mut State) -> Option<(CType, Convention)> {
         match &stmt.kind {
-            StmtKind::Assign { dest, value, .. } if dest.index == self.stack.sp => {
-                state.frame = match state.frame.map(|frame| self.stack.step(frame, value)) {
-                    Some(Step::Moves(frame)) => Some(frame),
-                    Some(Step::Unknown) => None,
-                    Some(Step::Other) | None => match self.eval(value, state) {
-                        Some(Held::Frame(frame)) => Some(frame),
-                        _ => None,
-                    },
+            StmtKind::Assign { dest, value, .. } if dest.index == self.rules.sp => {
+                state.frame = match self.eval(value, state) {
+                    Some(Held::Frame(frame)) => Some(frame),
+                    _ => None,
                 };
             }
             StmtKind::Assign { dest, value, .. } => {
@@ -463,7 +457,7 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Opti
             ir,
             image,
             declared,
-            stack: Stack::of(ir),
+            rules: Rules::of(ir),
             unnamed,
             abi,
         }

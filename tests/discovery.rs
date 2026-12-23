@@ -3,11 +3,9 @@
 use crate::common;
 
 use std::fs;
-use std::path::Path;
 use std::process::Command;
 
 use object::{Object, ObjectSymbol};
-use serde_json::Value;
 use vlk::emulation::{self, Options};
 use vlk::service::Binary;
 
@@ -144,7 +142,11 @@ fn runtime_startup_proves_an_interior_entry() {
             .unwrap()
             .address();
         let mut binary = Binary::open(&path).unwrap();
-        assert_eq!(binary.image().functions.contains_key(&target), !clobber);
+        assert_eq!(
+            binary.image().functions.contains_key(&target),
+            !clobber,
+            "{flags:?}"
+        );
         if !clobber {
             assert_eq!(binary.find("main").unwrap().addr, target);
             let code = binary.decompile(target, None).unwrap();
@@ -181,162 +183,156 @@ fn runtime_startup_proves_an_interior_entry() {
     }
 }
 
-#[test]
-fn aarch64_runtime_startup_names_main() {
-    let target = "aarch64-unknown-linux-gnu";
-    let runtime = common::compiler::assembled_file(
-        "aarch64-startup-runtime",
-        target,
-        ".text\n.globl __libc_start_main\n.type __libc_start_main,%function\n__libc_start_main: ret\n",
-    );
-    let library = common::compiler::link("aarch64-startup-library", &["-shared"], &[&runtime]);
-    let assembly = ".text\n.globl _start\n_start:\n mov x29, #0\n mov x30, #0\n mov x5, x0\n ldr x1, [sp]\n add x2, sp, #8\n mov x6, sp\n adrp x0, called\n add x0, x0, :lo12:called\n mov x3, #0\n mov x4, #0\n bl __libc_start_main\n brk #0\n.globl called\n.type called,%function\ncalled:\n mov w0, #7\n ret\n";
-    let object = common::compiler::assembled_file("aarch64-startup", target, assembly);
-    let link = |flags: &[&str], object: &Path, runtime: &Path| {
-        let mut all = vec!["--no-relax", "-e", "_start"];
-        all.extend(flags);
-        common::compiler::link("aarch64-startup-linked", &all, &[object, runtime])
-    };
-    let called = |path: &Path| {
-        let bytes = fs::read(path).unwrap();
-        let file = object::File::parse(bytes.as_slice()).unwrap();
-        file.symbols()
-            .find(|symbol| symbol.name().ok() == Some("called"))
-            .unwrap()
-            .address()
-    };
-    let address = called(&link(&[], &object, &library));
-    let path = link(&["-s"], &object, &library);
-    let binary = Binary::open(&path).unwrap();
-    assert_eq!(binary.find("main").unwrap().addr, address);
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--cache", "off", "--emulate"])
-        .arg(&*path)
-        .args(["main", "--json"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["returnValue"], "0x7");
-    let static_address = called(&link(&[], &object, &runtime));
-    let static_path = link(&["-s"], &object, &runtime);
-    let static_binary = Binary::open(&static_path).unwrap();
-    assert!(static_binary.image().stripped);
-    assert_eq!(static_binary.find("main").unwrap().addr, static_address);
-    let report = emulation::run(&static_binary, "main", &Options::default(), None).unwrap();
-    assert_eq!(report.return_value, "0x7");
-    let got_assembly = assembly
-        .replace("adrp x0, called", "adrp x0, :got:called")
-        .replace("add x0, x0, :lo12:called", "ldr x0, [x0, :got_lo12:called]");
-    let got_object = common::compiler::assembled_file("aarch64-startup-got", target, &got_assembly);
-    let got_path = link(&["-s"], &got_object, &library);
-    let got_binary = Binary::open(&got_path).unwrap();
-    assert_eq!(
-        got_binary.find("main").unwrap().name.as_deref(),
-        Some("main")
-    );
-    let report = emulation::run(&got_binary, "main", &Options::default(), None).unwrap();
-    assert_eq!(report.return_value, "0x7");
+/// A start sequence that hands `called`, a function that returns 7, to the
+/// C runtime.
+struct Startup {
+    target: &'static str,
+    entry: &'static str,
+    called: &'static str,
+    /// The runtime is in the image and not in a shared library.
+    static_runtime: bool,
+    /// The word of the stack that holds the function is taken off again.
+    popped: bool,
 }
+
+impl Startup {
+    const fn new(target: &'static str, entry: &'static str, called: &'static str) -> Self {
+        Self {
+            target,
+            entry,
+            called,
+            static_runtime: false,
+            popped: false,
+        }
+    }
+
+    const fn in_image(self) -> Self {
+        Self {
+            static_runtime: true,
+            ..self
+        }
+    }
+
+    const fn popped(self) -> Self {
+        Self {
+            popped: true,
+            ..self
+        }
+    }
+}
+
+const AARCH64: &str = " mov x29, #0\n mov x30, #0\n mov x5, x0\n ldr x1, [sp]\n add x2, sp, #8\n mov x6, sp\n adrp x0, called\n add x0, x0, :lo12:called\n mov x3, #0\n mov x4, #0\n bl __libc_start_main\n brk #0\n";
+const AARCH64_TABLE: &str = " mov x5, x0\n ldr x1, [sp]\n add x2, sp, #8\n mov x6, sp\n adrp x0, :got:called\n ldr x0, [x0, :got_lo12:called]\n mov x3, #0\n mov x4, #0\n bl __libc_start_main\n brk #0\n";
+const I386: &str = " push $called\n call __libc_start_main@PLT\n hlt\n";
+const I386_STATIC: &str = " xor %ebp, %ebp\n pop %esi\n mov %esp, %ecx\n and $-16, %esp\n push %eax\n push %esp\n push %edx\n push $0\n push $0\n push %ecx\n push %esi\n push $called\n call __libc_start_main\n hlt\n";
+
+const STARTUPS: &[Startup] = &[
+    Startup::new("aarch64-unknown-linux-gnu", AARCH64, " mov w0, #7\n ret\n"),
+    Startup::new("aarch64-unknown-linux-gnu", AARCH64, " mov w0, #7\n ret\n").in_image(),
+    Startup::new(
+        "aarch64-unknown-linux-gnu",
+        AARCH64_TABLE,
+        " mov w0, #7\n ret\n",
+    ),
+    Startup::new(
+        "riscv64-unknown-linux-gnu",
+        " la a0, called\n call __libc_start_main\n ebreak\n",
+        " li a0, 7\n ret\n",
+    ),
+    Startup::new(
+        "armv7-unknown-linux-gnueabihf",
+        " ldr r0, =called\n bl __libc_start_main\n udf #0\n .ltorg\n",
+        " mov r0, #7\n bx lr\n",
+    ),
+    Startup::new(
+        "mipsel-unknown-linux-gnu",
+        " lui $a0, %hi(called)\n addiu $a0, $a0, %lo(called)\n jal __libc_start_main\n break\n",
+        " li $v0, 7\n jr $ra\n",
+    ),
+    // The runtime takes the address of a structure, whose second word is `main`.
+    Startup::new(
+        "powerpc-unknown-linux-gnu",
+        " lis 8, addresses@ha\n addi 8, 8, addresses@l\n b __libc_start_main\naddresses:\n .long 0, called, 0, 0\n",
+        " li 3, 7\n blr\n",
+    ),
+    Startup::new(
+        "powerpc64le-unknown-linux-gnu",
+        " addis 2, 12, .TOC.-_start@ha\n addi 2, 2, .TOC.-_start@l\n addis 8, 2, addresses@toc@ha\n addi 8, 8, addresses@toc@l\n bl __libc_start_main\n nop\n .align 3\naddresses:\n .quad 0, called, 0, 0\n",
+        " li 3, 7\n blr\n",
+    ),
+    Startup::new("i386-unknown-linux-gnu", I386, " mov $7, %eax\n ret\n"),
+    Startup::new("i386-unknown-linux-gnu", I386, " mov $7, %eax\n ret\n").popped(),
+    Startup::new(
+        "i386-unknown-linux-gnu",
+        I386_STATIC,
+        " mov $7, %eax\n ret\n",
+    )
+    .in_image(),
+    Startup::new(
+        "i386-unknown-linux-gnu",
+        I386_STATIC,
+        " mov $7, %eax\n ret\n",
+    )
+    .in_image()
+    .popped(),
+];
 
 #[test]
 fn runtime_startup_names_main_on_every_architecture() {
-    for (target, passes, body) in [
-        (
-            "riscv64-unknown-linux-gnu",
-            " la a0, called\n call __libc_start_main\n ebreak\n",
-            " li a0, 7\n ret\n",
-        ),
-        (
-            "armv7-unknown-linux-gnueabihf",
-            " ldr r0, =called\n bl __libc_start_main\n udf #0\n .ltorg\n",
-            " mov r0, #7\n bx lr\n",
-        ),
-        (
-            "mipsel-unknown-linux-gnu",
-            " lui $a0, %hi(called)\n addiu $a0, $a0, %lo(called)\n jal __libc_start_main\n break\n",
-            " li $v0, 7\n jr $ra\n",
-        ),
-        // The runtime takes the address of a structure, whose second word is `main`.
-        (
-            "powerpc-unknown-linux-gnu",
-            " lis 8, addresses@ha\n addi 8, 8, addresses@l\n b __libc_start_main\naddresses:\n .long 0, called, 0, 0\n",
-            " li 3, 7\n blr\n",
-        ),
-        (
-            "powerpc64le-unknown-linux-gnu",
-            " addis 2, 12, .TOC.-_start@ha\n addi 2, 2, .TOC.-_start@l\n addis 8, 2, addresses@toc@ha\n addi 8, 8, addresses@toc@l\n bl __libc_start_main\n nop\n .align 3\naddresses:\n .quad 0, called, 0, 0\n",
-            " li 3, 7\n blr\n",
-        ),
-    ] {
+    for startup in STARTUPS {
+        let target = startup.target;
+        let entry = if startup.popped {
+            startup.entry.replace(" call", " pop %eax\n call")
+        } else {
+            startup.entry.to_owned()
+        };
         let assembly = |name: &str, body: &str| {
             format!(
                 ".text\n.globl {name}\n.type {name},%function\n{name}:\n{body}.size {name}, .-{name}\n"
             )
         };
         let runtime = common::compiler::assembled_file(
-            "every-startup-runtime",
+            "startup-runtime",
             target,
-            &assembly("__libc_start_main", body),
+            &assembly("__libc_start_main", startup.called),
         );
-        let library = common::compiler::link("every-startup-library", &["-shared"], &[&runtime]);
+        let library = common::compiler::link("startup-library", &["-shared"], &[&runtime]);
         let object = common::compiler::assembled_file(
-            "every-startup",
+            "startup",
             target,
-            &format!("{}{}", assembly("_start", passes), assembly("called", body)),
+            &format!(
+                "{}{}",
+                assembly("_start", &entry),
+                assembly("called", startup.called)
+            ),
         );
         let path = common::compiler::link(
-            "every-startup-linked",
-            &["-s", "-e", "_start"],
-            &[&object, &library],
+            "startup-linked",
+            &["-s", "--no-relax", "-e", "_start"],
+            &[
+                &object,
+                if startup.static_runtime {
+                    &runtime
+                } else {
+                    &library
+                },
+            ],
         );
         let binary = Binary::open(&path).unwrap();
-        let main = binary
-            .find("main")
-            .unwrap_or_else(|error| panic!("{target}: {error}"));
-        assert_ne!(Some(main.addr), binary.image().entry, "{target}");
-        let report = emulation::run(&binary, "main", &Options::default(), None).unwrap();
-        assert_eq!(report.return_value, "0x7", "{target}");
-    }
-}
-
-#[test]
-fn i386_runtime_startup_names_main() {
-    let target = "i386-unknown-linux-gnu";
-    let runtime = common::compiler::assembled_file(
-        "i386-startup-runtime",
-        target,
-        ".text\n.globl __libc_start_main\n.type __libc_start_main,@function\n__libc_start_main: ret\n",
-    );
-    let library = common::compiler::link("i386-startup-library", &["-shared"], &[&runtime]);
-    for (clobber, static_runtime) in [(false, false), (true, false), (false, true), (true, true)] {
-        let assembly = if static_runtime {
-            let extra = if clobber { "pop %eax\n" } else { "" };
-            format!(
-                ".text\n.globl _start\n_start:\n xor %ebp, %ebp\n pop %esi\n mov %esp, %ecx\n and $-16, %esp\n push %eax\n push %esp\n push %edx\n push $0\n push $0\n push %ecx\n push %esi\n push $called\n {extra} call __libc_start_main\n hlt\n.globl called\n.type called,@function\ncalled:\n mov $7, %eax\n ret\n"
-            )
-        } else {
-            let extra = if clobber { "pop %eax\n" } else { "" };
-            format!(
-                ".text\n.globl _start\n_start:\n push $called\n {extra} call __libc_start_main@PLT\n hlt\n.globl called\n.type called,@function\ncalled:\n mov $7, %eax\n ret\n"
-            )
-        };
-        let object = common::compiler::assembled_file("i386-startup", target, &assembly);
-        let path = common::compiler::link(
-            "i386-startup-linked",
-            &["-s", "-e", "_start"],
-            &[&object, if static_runtime { &runtime } else { &library }],
-        );
-        let binary = Binary::open(&path).unwrap();
-        let found = binary.image().functions.values().any(|function| {
+        assert!(binary.image().stripped);
+        // A search would also find a name that only contains this one.
+        let main = binary.image().functions.values().find(|function| {
             function.name.as_deref() == Some("main")
                 || function.aliases.iter().any(|name| name == "main")
         });
-        assert_eq!(found, !clobber);
-        if !clobber {
-            let report = emulation::run(&binary, "main", &Options::default(), None).unwrap();
-            assert_eq!(report.return_value, "0x7");
-        }
+        let label = format!("{target}:\n{entry}");
+        assert_eq!(main.is_some(), !startup.popped, "{label}");
+        let Some(main) = main else {
+            continue;
+        };
+        assert_ne!(Some(main.addr), binary.image().entry, "{label}");
+        let report = emulation::run(&binary, "main", &Options::default(), None).unwrap();
+        assert_eq!(report.return_value, "0x7", "{label}");
     }
 }
 

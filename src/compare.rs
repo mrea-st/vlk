@@ -177,6 +177,7 @@ impl Snapshot {
             .map(|addr| binary.image().functions[addr].clone())
             .collect();
         let rendered = binary.decompile_many(&addresses, deadline)?;
+        binary.prepare_analyses(&addresses, deadline)?;
         for (function, code) in std::iter::zip(functions, rendered) {
             passed(deadline)?;
             let bytes = function.size.and_then(|size| {

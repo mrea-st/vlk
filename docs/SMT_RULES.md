@@ -639,6 +639,8 @@ went, one line per application checked as a whole, to `target/validate-profile.t
 statement checks that took five seconds or more in `target/validate-slow.tsv`. A profile line also
 gives the work z3 counted against the queries' resource limits. Unlike the seconds, that count is
 the same on every machine, so it compares two runs that ran on machines of different speed.
+Its last column names the stages of the check in order with the seconds each took. The last of
+them gave the verdict.
 `target/validate-verdicts.tsv` gives the verdict of each of those applications by fixture and
 function entry, with a line for each refuted fact and for each fixture validated, so that the
 execution test can set them beside its own results (see [TESTING.md](TESTING.md)).

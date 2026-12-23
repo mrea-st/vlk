@@ -41,7 +41,7 @@ pub(super) fn optimize(
     let declared_return = declared
         .as_ref()
         .is_some_and(|declared| declared.types.ret.is_some())
-        || go_types::runtime(program, ir.addr).is_some();
+        || super::runtime::declaration(program, ir.addr).is_some();
     let (uniform_32, returned, mut simplification) =
         simplify_registers(&mut ir, program, deadline)?;
     if let Err(error) =
@@ -121,7 +121,7 @@ fn prepare_frame(
                 &mut ir.blocks,
             )
         });
-        passes::frame_slots::settle_i386(ir);
+        passes::frame_slots::settle(ir);
     } else if ir.isa == vlk_base::target::Isa::Arm32 {
         // The arguments past the registers are read from the stack as the
         // call finds it, before the stack adjustments are dropped.
@@ -441,8 +441,8 @@ fn apply_types(
     passes::checked("analysis::typing::apply_dwarf_types", ir, |ir| {
         typing::apply_dwarf_types(declared, ir)
     });
-    passes::checked("analysis::go_types::apply_runtime_signature", ir, |ir| {
-        go_types::apply_runtime_signature(ir, program)
+    passes::checked("analysis::runtime::apply", ir, |ir| {
+        super::runtime::apply(ir, program)
     });
     if let Some((params, ret)) = inferred {
         passes::checked("analysis::pairs32::place_inferred", ir, |ir| {
@@ -687,13 +687,10 @@ fn cleanup_after_split(
         return Err(error);
     }
     passes::memory::forward_stored_values(ir);
-    if let Err(error) = passed(deadline) {
-        return Err(error);
-    }
-    passes::memory::forward_spilled_variables(ir);
     if matches!(frame_slot_promotion, FrameSlotPromotion::Allowed) {
         passes::memory::promote_frame_slots(ir);
     }
+    passes::frame::drop_dead_frame_stores(ir);
     if let Err(error) = passed(deadline) {
         return Err(error);
     }

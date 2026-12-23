@@ -17,6 +17,7 @@ pub(super) use values::fold as fold_values;
 pub(crate) use vlk_analysis::passes::frame_objects::offset_local;
 use vlk_analysis::passes::frame_objects::{FrameAccess, frame_accesses, stack_arguments};
 pub(super) use vlk_analysis::passes::frame_objects::{Layout, scalar_storage_size};
+use vlk_analysis::passes::frame_slots::displacements;
 
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::stack_pointer;
@@ -172,13 +173,13 @@ impl Locals {
 #[cfg(test)]
 pub(crate) fn stack_locals(
     ir: &FunctionIr,
-    frames: &[Option<i64>],
+    frames: &vlk_analysis::passes::frame_slots::Displacements,
     variables: &std::collections::BTreeMap<u16, CType>,
     symbols: &super::Symbols,
 ) -> Locals {
     let roles = super::naming::roles::infer(ir, symbols);
     let layout =
-        vlk_analysis::passes::frame_objects::layout(ir, frames.to_vec(), &[], &call_names(symbols));
+        vlk_analysis::passes::frame_objects::layout(ir, frames.clone(), &call_names(symbols));
     stack_locals_with_roles(ir, &layout, variables, symbols, &roles)
 }
 
@@ -520,18 +521,17 @@ pub(super) fn stack_locals_with_roles(
             let Some(within) = slot.checked_sub(param.offset) else {
                 return None;
             };
-            let spelling = param.ty.to_string();
             // A pointer to a structure is a scalar; a `long double` is read
             // by its words, as a structure is.
-            let aggregate = (spelling.starts_with("struct ") || spelling.starts_with("union "))
-                && !spelling.ends_with('*')
-                || spelling == "long double";
+            let aggregate = matches!(&param.ty, CType::Named(name)
+                if name.starts_with("struct ") || name.starts_with("union "))
+                || param.ty.is_long_double();
             // A field of the structure the analysis made for the argument,
             // as wide as the access.
             let field = ir
                 .structures
                 .iter()
-                .find(|structure| format!("struct {}", structure.name) == spelling)
+                .find(|structure| param.ty.structure() == Some(structure.name.as_str()))
                 .and_then(|structure| {
                     structure.fields.iter().find(|(offset, ty)| {
                         i64::try_from(*offset).is_ok_and(|offset| offset == within)
@@ -708,7 +708,7 @@ fn scalar_parameter_parts(
 
 pub(super) fn bind_return_slot(ir: &FunctionIr, provider: &str, ctx: &mut Ctx<'_>) {
     let sp = stack_pointer(ir.isa);
-    let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(ir, sp);
+    let frames = displacements(ir);
     let home = ir.convention == vlk_types::types::Convention::Win64
         && ir.stack_params.is_empty()
         && frame_accesses(ir, sp, &frames)

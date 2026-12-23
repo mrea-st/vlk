@@ -15,7 +15,7 @@ use super::go_entry::{drop_stack_growth_check, initialize_go_registers};
 use super::mips_calls::keep_registers_read_after_calls;
 use super::x87_result::{self, X87Result};
 use super::{
-    UNKNOWN_SIZE, abi, declared_result, go_types, indirect, jump_table, results, signature, summary,
+    UNKNOWN_SIZE, abi, declared_result, indirect, jump_table, results, signature, summary,
 };
 use crate::lift;
 
@@ -133,9 +133,7 @@ pub(super) fn tail_calls_through_pointers(
                     op: vlk_ir::ir::BinOp::And,
                     lhs,
                     rhs,
-                } if image.isa == vlk_base::target::Isa::Arm32
-                    && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff | 0xffff_fffe)) =>
-                {
+                } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff | 0xffff_fffe)) => {
                     copied = lhs;
                 }
                 Expr::Reg { index, .. } => {
@@ -306,7 +304,8 @@ fn settle_register_return(
         if image.isa == Isa::I386 {
             set_returns(blocks, &lift::x87_float_result(precision));
         } else if let Some(slot) = convention.float_result() {
-            set_returns(blocks, &Expr::reg(slot, precision.bits()));
+            let held = precision.held(image.isa, abi);
+            set_returns(blocks, &Expr::reg(slot, held.bits()));
         }
     }
     if extended
@@ -314,8 +313,7 @@ fn settle_register_return(
             && matches!(image.isa, Isa::I386 | Isa::X86_64)
             && vlk_arch::arch::DataModel::of(image.isa, image.format).long_double > 8
     {
-        let word = vlk_arch::arch::pointer_bytes(image.isa) * 8;
-        set_returns(blocks, &lift::x87_long_double_result(word));
+        set_returns(blocks, &lift::x87_long_double_result());
     }
     if further > 0 {
         let convention = lift::language_convention(image, function.addr);
@@ -639,7 +637,6 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     let size = function.size.unwrap_or(UNKNOWN_SIZE);
     let extent = function.addr..function.addr.saturating_add(size);
     let landing_pads = image.landing_pads_of(extent.clone());
-    let pads: FxHashSet<u64> = landing_pads.iter().map(|(pad, _)| *pad).collect();
     let starts = exception_starts(&landing_pads, extent.clone());
     let (mut blocks, tables) = match lift_with_tables(program, extent, starts, |starts| {
         lift::lift(program, function.addr, size, starts)
@@ -654,7 +651,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     }
     receive_exceptions(
         &mut blocks,
-        &pads,
+        &landing_pads,
         lift::convention_of(program, function.addr),
     );
     if !landing_pads.is_empty() {
@@ -786,6 +783,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         saved_slots: Vec::new(),
         slot_types: Default::default(),
         frame_bottom: 0,
+        pointed_ranges: Vec::new(),
         entry_alignment: entry_alignment(program, function.addr),
         entry_extensions: Default::default(),
         result_extensions: Default::default(),
@@ -808,19 +806,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     super::extensions::narrow_stack_reads(image, &mut ir);
     add_indirect_result_parameter(&mut ir);
     add_returned_parameters(&mut ir);
-    go_types::apply_runtime_signature(&mut ir, program);
-    // Its callers take what a runtime function returns from its known
-    // declaration; so does its definition.
-    if !go
-        && ir.declared_signature.is_none()
-        && !function.is_import_stub()
-        && let Some(prototype) = function
-            .name
-            .as_deref()
-            .and_then(vlk_prototypes::prototypes::runtime)
-    {
-        ir.ret_type = prototype.ret.held(ir.isa, ir.float_abi);
-    }
+    super::runtime::apply(&mut ir, program);
     split_at_unwinding_calls(&mut ir);
     Ok(Lifted {
         ir,

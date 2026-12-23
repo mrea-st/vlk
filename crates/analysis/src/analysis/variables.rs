@@ -18,7 +18,7 @@ pub fn types(ir: &FunctionIr) -> BTreeMap<u16, CType> {
     variable_types(
         ir,
         &super::widths::narrow_registers(ir),
-        ir.ret_type.precision(),
+        ir.held_result(),
         MixedAccess::Untyped,
     )
 }
@@ -98,12 +98,12 @@ pub fn variable_types(
             Stmt {
                 kind:
                     StmtKind::Machine {
-                        instruction: vlk_ir::ir::MachineInstruction::Atomic { .. },
+                        instruction,
                         inputs,
                         ..
                     },
                 ..
-            } => {
+            } if matches!(instruction.access(), vlk_ir::ir::MachineAccess::Bytes(_)) => {
                 for value in inputs.iter().skip(1) {
                     integer_reads(value, &mut integer_copies);
                 }
@@ -193,16 +193,9 @@ pub fn variable_types(
                     }
                 }
             }
-            StmtKind::Machine {
-                instruction,
-                inputs,
-                outputs,
-                ..
-            } => {
-                if let vlk_ir::ir::MachineInstruction::Atomic { width, .. } = instruction
-                    && let Some(addr) = inputs.first()
-                {
-                    uses.address(addr, *width);
+            StmtKind::Machine { outputs, .. } => {
+                if let Some((addr, width)) = stmt.machine_memory() {
+                    uses.address(addr, width);
                 }
                 for output in outputs {
                     uses.seen.insert(output.index);

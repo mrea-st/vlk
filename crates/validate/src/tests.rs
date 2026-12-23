@@ -968,14 +968,14 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
         .stmts
         .insert(0, assign(2, 64, Expr::reg(2, 64)));
     vlk_analysis::passes::pipeline(0x40, || {
-        vlk_analysis::passes::copies::drop_self_copies(&mut analyzed);
+        vlk_analysis::passes::dce::drop_self_copies(&mut analyzed);
     });
     // The third step does not start where the second ended: something between them
     // rewrote the function without reporting it.
     vlk_analysis::passes::printed(
         0x40,
         &[
-            step("passes::copies::drop_self_copies", 0, 1),
+            step("passes::dce::drop_self_copies", 0, 1),
             step("passes::signature::call_pointer_types", 1, 2),
             step("passes::read_once::fold_values_read_once", 3, 4),
         ],

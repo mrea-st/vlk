@@ -80,7 +80,7 @@ pub(in crate::lift) fn units(bytes: &[u8], base: u64, xlen: Xlen) -> Vec<Unit> {
             Op::Jalr if target.is_none() && chosen => Flow::Next,
             Op::Jal | Op::Jalr => Flow::Jump(target),
             Op::Branch(_) => Flow::Branch(destination(xlen, step.pc, imm)),
-            Op::Ebreak | Op::Illegal => Flow::End,
+            _ if instruction.always_traps() => Flow::Trap,
             _ => Flow::Next,
         };
         let adds = matches!(

@@ -86,36 +86,6 @@ fn elf32_jump_slot_replaces_the_implicit_plt_address() {
 }
 
 #[test]
-fn unknown_i386_call_arguments_are_marked() {
-    let mut object = object::write::Object::new(
-        object::BinaryFormat::Elf,
-        object::Architecture::I386,
-        object::Endianness::Little,
-    );
-    let text = object.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
-    object.append_section_data(text, &[0xff, 0xd0, 0xc3], 1);
-    object.add_symbol(object::write::Symbol {
-        name: b"unknown_call".to_vec(),
-        value: 0,
-        size: 3,
-        kind: object::SymbolKind::Text,
-        scope: object::SymbolScope::Linkage,
-        weak: false,
-        section: object::write::SymbolSection::Section(text),
-        flags: object::SymbolFlags::None,
-    });
-    let directory = common::scratch("i386-unknown-call");
-    let path = directory.join("unknown.o");
-    std::fs::write(&path, object.write().unwrap()).unwrap();
-    let mut binary = vlk::service::Binary::open(&path).unwrap();
-    let address = binary.find("unknown_call").unwrap().addr;
-    let code = binary
-        .decompile(address, None)
-        .expect("partial decompilation");
-    assert!(code.contains("/* unknown call arguments */"), "{code}");
-}
-
-#[test]
 fn pe32_import_uses_windows_header_types() {
     let image = vlk::lift::load(&common::fixtures_dir().join("windows_types.pe32.dll")).unwrap();
     assert_eq!(image.isa, Isa::I386);
@@ -142,44 +112,23 @@ fn pe32_import_uses_windows_header_types() {
 
 #[test]
 fn unknown_call_arguments_remain_visible_and_compile() {
-    use std::fs;
-    use std::process::Command;
-
-    let directory = common::scratch("i386-unknown-arguments");
-    let source = directory.join("call.c");
-    let object = directory.join("call.elf");
-    common::compiler::compile_file(
-        Command::new("clang")
-            .args([
-                "--target=i386-linux-gnu",
-                "-O0",
-                "-fno-stack-protector",
-                "-fno-builtin",
-                "-fPIC",
-                "-shared",
-                "-nostdlib",
-                "-fuse-ld=lld",
-            ])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object),
-        &source,
+    let register = common::compiler::assembled(
+        "i386-unknown-register",
+        "i386-linux-gnu",
+        ".text\n.globl uncertain\n.type uncertain,@function\nuncertain:\n\
+         call *%eax\nret\n.size uncertain, .-uncertain\n",
+    );
+    let parameter = common::compiler::object(
+        "i386-unknown-parameter",
+        &["--target=i386-linux-gnu", "-O0", "-fno-pic"],
         "int uncertain(int (*callback)(void)) { return callback(); }\n",
     );
-    let mut binary = vlk::service::Binary::open(&object).expect("call fixture");
-    let address = binary.find("uncertain").expect("call function").addr;
-    let code = binary
-        .decompile(address, None)
-        .expect("partial decompilation");
-    assert!(code.contains("/* unknown call arguments */"), "{code}");
-    let printed = directory.join("printed.c");
-    fs::write(&printed, &code).expect("printed C");
-    let output = Command::new("clang")
-        .args(["-ffreestanding", "-fsyntax-only"])
-        .arg(&printed)
-        .output()
-        .expect("C compiler");
-    assert!(output.status.success(), "{code}\n{output:?}");
+    for mut binary in [Some(register), parameter].into_iter().flatten() {
+        let address = binary.find("uncertain").unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert!(code.contains("/* unknown call arguments */"), "{code}");
+        common::compiler::compiles("i386-unknown-arguments", &code);
+    }
 }
 
 /// A caller that passes its arguments on to printf reads them where the

@@ -39,8 +39,9 @@ fn tables_and_vector_sums_reach_success_and_return_one() {
                 }))
                 .expect("solve options");
                 let reports = [
-                    symbolic::explore(&binary, "main", &explore_options).expect("explore crackme"),
-                    symbolic::solve(&binary, "check", &solve_options).expect("solve crackme"),
+                    symbolic::explore(&binary, "main", &explore_options, None)
+                        .expect("explore crackme"),
+                    symbolic::solve(&binary, "check", &solve_options, None).expect("solve crackme"),
                 ];
                 for (mode, report) in reports.into_iter().enumerate() {
                     assert!(report.found, "{arch} O{opt} {name}: {report:?}");
@@ -224,6 +225,7 @@ fn protected_crackmes_emulate_explore_and_replay() {
                                 &binary,
                                 "main",
                                 &serde_json::from_value(options).expect("protected search options"),
+                                None,
                             )
                             .expect("protected exploration");
                             assert!(report.found, "{path:?}: {report:?}");
@@ -283,7 +285,7 @@ fn protected_crackmes_emulate_explore_and_replay() {
                     if arch != "i386" && has_solver {
                         let options = serde_json::from_value(json!({"returns":{"eq":7}}))
                             .expect("corrupted guard search options");
-                        let report = symbolic::explore(&binary, "corrupt_guard", &options)
+                        let report = symbolic::explore(&binary, "corrupt_guard", &options, None)
                             .expect("corrupted guard search");
                         assert!(!report.found, "{path:?}: {report:?}");
                         assert!(

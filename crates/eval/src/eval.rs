@@ -578,6 +578,36 @@ impl Machine<'_> {
         }
     }
 
+    /// The two halves of each value of the x87 register stack that `args`
+    /// round to the doubles `values`.
+    fn x87_operands(
+        &self,
+        args: &[Expr],
+        values: &[u64],
+        resolved: &[(&Expr, u64)],
+    ) -> Result<Vec<u64>, &'static str> {
+        use vlk_ir::ir::Operation::{ExtendSignificand, ExtendTop, RoundExtended};
+        use vlk_types::types::Precision::Double;
+        let mut operands = Vec::new();
+        for (arg, value) in args.iter().zip(values) {
+            if let Expr::Apply {
+                op: RoundExtended(_),
+                args: halves,
+            } = arg
+            {
+                for half in halves {
+                    operands.push(self.eval_resolved(half, resolved)?);
+                }
+            } else {
+                operands.extend(
+                    [ExtendSignificand(Double), ExtendTop(Double)]
+                        .map(|half| vlk_ir::ir::semantics::apply(half, &[*value])),
+                );
+            }
+        }
+        Ok(operands)
+    }
+
     fn eval(&self, expr: &Expr) -> Result<u64, &'static str> {
         self.eval_resolved(expr, &[])
     }
@@ -601,7 +631,13 @@ impl Machine<'_> {
                     return Err("division by zero");
                 }
                 let result = vlk_ir::ir::semantics::apply(*op, &values);
-                nan::result(self.isa, *op, &values, result)
+                match nan::x87(*op, args) {
+                    Some(arithmetic) if f64::from_bits(result).is_nan() => {
+                        let operands = self.x87_operands(args, &values, resolved)?;
+                        nan::x87_result(arithmetic, &operands)
+                    }
+                    _ => nan::result(self.isa, *op, &values, result),
+                }
             }
             Expr::Reg { index, width } => {
                 if self.strict_memory.is_some() && !self.registers.contains_key(index) {
@@ -1063,6 +1099,76 @@ mod tests {
             if isa == Isa::I386 {
                 assert_eq!(start % 16, 12);
             }
+        }
+    }
+
+    /// Table 4-7 of the first volume of the manual, in the column of the x87
+    /// unit, for each pair of kinds in both orders.
+    #[test]
+    fn the_x87_unit_chooses_its_nan_by_the_table() {
+        use vlk_ir::ir::Operation::{
+            FloatAdd, FloatDiv, FloatMul, FloatQuiet, FloatSqrt, FloatSub, RoundExtended,
+        };
+        use vlk_types::types::Precision::Double;
+
+        const NUMBER: (u64, u64) = (1 << 63, 0x3fff);
+        const QUIET: (u64, u64) = (0xc000_0000_0000_0800, 0x7fff);
+        const LARGER_QUIET: (u64, u64) = (0xc000_0000_0000_1000, 0xffff);
+        const SIGNALING: (u64, u64) = (0xa000_0000_0000_1800, 0x7fff);
+        const LARGER_SIGNALING: (u64, u64) = (0xa000_0000_0000_2000, 0xffff);
+        // No value has this encoding.
+        const UNSUPPORTED: (u64, u64) = (1, 0x3fff);
+        const INFINITY: (u64, u64) = (1 << 63, 0x7fff);
+        const DEFAULT: u64 = 0xfff8_0000_0000_0000;
+
+        let run = |op, operands: Vec<Expr>| {
+            let value = Expr::Apply { op, args: operands };
+            returned(
+                &FunctionIr::single_block(vlk_base::target::Isa::I386, vec![Stmt::ret(value)]),
+                &[],
+            )
+        };
+        let rounded = |(significand, top)| {
+            Expr::apply(
+                RoundExtended(Double),
+                vec![Expr::Const(significand), Expr::Const(top)],
+            )
+        };
+        let quieted = |bits| Expr::apply(FloatQuiet(Double), vec![Expr::Const(bits)]);
+        for op in [
+            FloatAdd(Double),
+            FloatSub(Double),
+            FloatMul(Double),
+            FloatDiv(Double),
+        ] {
+            for (a, b, expected) in [
+                (SIGNALING, QUIET, 0x7ff8_0000_0000_0001),
+                (LARGER_SIGNALING, SIGNALING, 0xfffc_0000_0000_0004),
+                (QUIET, LARGER_QUIET, 0xfff8_0000_0000_0002),
+                (SIGNALING, NUMBER, 0x7ffc_0000_0000_0003),
+                (QUIET, NUMBER, 0x7ff8_0000_0000_0001),
+                // Equal significands: the positive one.
+                (QUIET, (QUIET.0, 0xffff), 0x7ff8_0000_0000_0001),
+                (QUIET, UNSUPPORTED, DEFAULT),
+            ] {
+                for operands in [[a, b], [b, a]] {
+                    let result = run(op, operands.map(rounded).to_vec());
+                    assert_eq!(result, expected, "{op:?} {operands:x?}: {result:x}");
+                }
+            }
+            let (small, large) = (0x7ff0_0000_0000_0001, 0xfff8_0000_0000_0002);
+            for operands in [[small, large], [large, small]] {
+                assert_eq!(run(op, operands.map(quieted).to_vec()), large, "{op:?}");
+            }
+        }
+        let invalid = [INFINITY, INFINITY].map(rounded).to_vec();
+        assert_eq!(run(FloatSub(Double), invalid), DEFAULT);
+        for (operand, expected) in [
+            (SIGNALING, 0x7ffc_0000_0000_0003),
+            (QUIET, 0x7ff8_0000_0000_0001),
+            ((NUMBER.0, 0xbfff), DEFAULT),
+        ] {
+            assert_eq!(run(FloatSqrt(Double), vec![rounded(operand)]), expected);
         }
     }
 

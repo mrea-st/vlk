@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::hash::Hash;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Cfg;
 use crate::ir::{Block, Stmt, StmtKind};
@@ -75,6 +75,27 @@ pub fn forward<A: Forward>(
     cfg: &Cfg,
     starts: impl IntoIterator<Item = (usize, A::State)>,
 ) -> Vec<Option<A::State>> {
+    solve(analysis, blocks, cfg, starts, true)
+}
+
+/// [`forward`] on the ways known to exist, which leaves out the cases a table does
+/// not show: for what one such way proves, as that a register is read as it came in.
+pub fn forward_on_known_ways<A: Forward>(
+    analysis: &mut A,
+    blocks: &[Block],
+    cfg: &Cfg,
+    starts: impl IntoIterator<Item = (usize, A::State)>,
+) -> Vec<Option<A::State>> {
+    solve(analysis, blocks, cfg, starts, false)
+}
+
+fn solve<A: Forward>(
+    analysis: &mut A,
+    blocks: &[Block],
+    cfg: &Cfg,
+    starts: impl IntoIterator<Item = (usize, A::State)>,
+    unknown_cases: bool,
+) -> Vec<Option<A::State>> {
     if blocks.is_empty() {
         return Vec::new();
     }
@@ -123,13 +144,15 @@ pub fn forward<A: Forward>(
         for &next in cfg.branches(block) {
             enter(analysis, &mut entries, &mut pending, next, &state);
         }
-        if matches!(
-            blocks[block].stmts.last(),
-            Some(Stmt {
-                kind: StmtKind::Switch { open: true, .. },
-                ..
-            })
-        ) {
+        if unknown_cases
+            && matches!(
+                blocks[block].stmts.last(),
+                Some(Stmt {
+                    kind: StmtKind::Switch { open: true, .. },
+                    ..
+                })
+            )
+        {
             for (next, after) in cfg.after([block]).into_iter().enumerate() {
                 if after {
                     enter(analysis, &mut entries, &mut pending, next, &state);
@@ -190,6 +213,13 @@ pub fn agree<K: Eq + Hash, V: PartialEq>(
 ) -> bool {
     let before = known.len();
     known.retain(|key, value| other.get(key) == Some(value));
+    known.len() != before
+}
+
+/// [`agree`] for a set of what is known.
+pub fn common<K: Eq + Hash>(known: &mut FxHashSet<K>, other: &FxHashSet<K>) -> bool {
+    let before = known.len();
+    known.retain(|key| other.contains(key));
     known.len() != before
 }
 

@@ -21,6 +21,18 @@ for architecture in x86_64 i386 aarch64; do
             tests/api_hashes/resolvers.c -o "$out/resolvers.$architecture.$optimization.elf"
     done
 done
+for architecture in arm32 riscv64; do
+    case "$architecture" in
+        arm32) triple=armv7-linux-gnueabihf ;;
+        riscv64) triple=riscv64-linux-gnu ;;
+    esac
+    for optimization in O0 O2; do
+        clang --target="$triple" "-$optimization" -fPIC -shared -nostdlib \
+            -fno-stack-protector -fno-optimize-sibling-calls -fno-builtin \
+            -fuse-ld=lld -Wl,-Bsymbolic -Wl,--build-id=none \
+            tests/api_hashes/fixtures.c -o "$out/$architecture.$optimization.elf"
+    done
+done
 for architecture in win64 win32; do
     case "$architecture" in
         win64) triple=x86_64-w64-windows-gnu; machine=x64; export=case_pe ;;

@@ -6737,6 +6737,40 @@ fn a_landing_pad_finds_no_value_in_a_register_callees_may_change() {
 }
 
 #[test]
+fn a_landing_pad_finds_the_exception_where_an_argument_was_passed() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // rax holds 8 at the call, which never returns, so its summary has no register changed.
+    let throwing = |pad: Vec<Stmt>| {
+        let mut call = call();
+        call.at = Some(0x10);
+        let StmtKind::Call(callee) = &mut call.kind else {
+            panic!("a call");
+        };
+        callee.clobbers = Some(vlk_types::types::Registers::from_low(0));
+        vec![
+            block(0, vec![assign(0, Expr::Const(8)), call, Stmt::trap()]),
+            block(0x40, pad),
+        ]
+    };
+    let unwinding = |before, after| {
+        let mut application = application(throwing(before), throwing(after));
+        application.landing_pads = vec![(0x40, vec![(0, 0x20)])];
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    let exception = || r(vlk_ir::ir::EXCEPTION);
+    let received = || vec![assign(0, exception()), ret(r(0))];
+    assert_eq!(
+        unwinding(received(), vec![ret(exception())]),
+        Verdict::Proved
+    );
+    let argument = || vec![ret(Expr::Const(8))];
+    assert!(not_proved(&unwinding(received(), argument())));
+    assert!(not_proved(&unwinding(vec![ret(r(0))], argument())));
+}
+
+#[test]
 fn a_landing_pad_starts_with_the_arguments_pushed_for_the_call_taken_off() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
@@ -10262,4 +10296,34 @@ fn a_narrower_result_is_right_where_it_extends_to_the_whole_or_no_caller_reads_m
     assert!(not_proved(&void(r(0), Some(1)).0));
     assert_eq!(void(r(0), None), proved(&[Assumption::MeaninglessScratch]));
     assert_eq!(void(r(7), None), proved(&[Assumption::UnseenCallers]));
+}
+
+#[test]
+fn a_variable_read_past_a_branch_without_its_assignment_is_refuted() {
+    let [kept, moved] = [4360, 4358];
+    let branch = Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond: Cond::Eq,
+            lhs: r(0),
+            rhs: Expr::Const(4),
+            target: 2,
+        },
+    };
+    let passing = |register| call_of(Convention::SysV, Some(vec![r(register)]));
+    let function = |entry: Vec<Stmt>, later| {
+        vec![
+            block(0, [entry, vec![branch.clone()]].concat()),
+            block(1, vec![passing(later), ret(Expr::Const(1))]),
+            block(2, vec![ret(Expr::Const(0))]),
+        ]
+    };
+    let before = function(
+        vec![assign(kept, r(7)), assign(moved, r(kept)), passing(kept)],
+        moved,
+    );
+    let assigned = function(vec![assign(kept, r(7)), passing(kept)], kept);
+    let unassigned = function(vec![passing(7)], kept);
+    assert_eq!(verdict(before.clone(), assigned), Verdict::Proved);
+    assert!(not_proved(&verdict(before, unassigned)));
 }

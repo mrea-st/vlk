@@ -37,7 +37,13 @@ struct Target {
     at_least: usize,
 }
 
-const TARGETS: [Target; 14] = [
+const TARGETS: [Target; 15] = [
+    Target {
+        directories: &["i386"],
+        named: "",
+        agree: x86,
+        at_least: 5000,
+    },
     Target {
         directories: &["mips32", "mips32be"],
         named: "",

@@ -207,7 +207,7 @@ fn printed_structures_of_the_32_bit_fixtures_have_the_layout_of_the_target() {
     let mut wrong = String::new();
     let mut printed = 0;
     for directory in [
-        "arm32", "arm32be", "mips32", "mips32be", "riscv32", "metrics",
+        "i386", "arm32", "arm32be", "mips32", "mips32be", "riscv32", "metrics",
     ] {
         let mut paths: Vec<_> = std::fs::read_dir(common::fixtures_dir().join(directory))
             .expect("the fixtures")

@@ -46,6 +46,9 @@ pub const AARCH64_ATOMIC: u16 = TEMP_BASE + 0x60;
 /// or a floating-point control register access.
 pub const MIPS_OUTPUT: u16 = TEMP_BASE + 0x60;
 pub const RISCV_OUTPUT: u16 = TEMP_BASE + 0x60;
+/// What a compare-exchange found that replaces an exclusive load and store of
+/// MIPS, PowerPC or RISC-V.
+pub const EXCLUSIVE_OBSERVED: u16 = TEMP_BASE + 0x61;
 /// The outputs of an x86 atomic instruction, and the accumulator and data
 /// registers `cmpxchg16b` writes.
 pub const X86_ATOMIC: u16 = TEMP_BASE + 0x60;
@@ -177,6 +180,18 @@ pub const ALL: &[Temporary] = &[
     one("aarch64 atomic", AARCH64_ATOMIC, &[Isa::AArch64]),
     one("mips output", MIPS_OUTPUT, MIPS),
     one("riscv output", RISCV_OUTPUT, &[Isa::RiscV32, Isa::RiscV64]),
+    one(
+        "exclusive observed",
+        EXCLUSIVE_OBSERVED,
+        &[
+            Isa::RiscV32,
+            Isa::RiscV64,
+            Isa::Mips32,
+            Isa::Mips64,
+            Isa::PowerPc,
+            Isa::PowerPc64,
+        ],
+    ),
     Temporary {
         name: "x86 atomic",
         first: X86_ATOMIC,

@@ -510,6 +510,30 @@ fn a_jump_through_a_register_is_a_tail_call_only_with_the_stack_as_on_entry() {
             ..
         })
     ));
+    // mov eax, [esp + 4]; jmp eax
+    assert!(matches!(
+        ends_through_pointer(Isa::I386, vec![0x8b, 0x44, 0x24, 0x04, 0xff, 0xe0]),
+        Some(Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        })
+    ));
+    // jr t1
+    assert!(matches!(
+        ends_through_pointer(Isa::RiscV32, vec![0x67, 0x00, 0x03, 0x00]),
+        Some(Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        })
+    ));
+    // lea eax, [ecx + 8]; jmp eax
+    assert!(!matches!(
+        ends_through_pointer(Isa::I386, vec![0x8d, 0x41, 0x08, 0xff, 0xe0]),
+        Some(Stmt {
+            kind: StmtKind::Call(_),
+            ..
+        })
+    ));
     // lea rax, [rdi + 8]; jmp rax
     assert!(!matches!(
         ends_through_pointer(Isa::X86_64, vec![0x48, 0x8d, 0x47, 0x08, 0xff, 0xe0]),
@@ -1115,6 +1139,71 @@ fn a_zero_result_takes_the_precision_of_the_other_paths() {
     assert_eq!(result(sum(single), Expr::Const(0)), Some(single));
     assert_eq!(result(Expr::Const(0), sum(double)), Some(double));
     assert_eq!(result(sum(single), sum(double)), Some(double));
+}
+
+#[test]
+fn a_float_every_known_case_leaves_is_the_result() {
+    use vlk_arch::arch::x86::{X87_RESULT, XMM0, st};
+    use vlk_ir::ir::{Block, Call, CallOutput, Expr, RegRef, Stmt, StmtKind};
+    use vlk_types::types::{CallKind, Convention, Precision};
+
+    let blocks = |cases: Vec<(i64, u64)>, write: Stmt| {
+        let table = Stmt {
+            at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(1, 64),
+                cases,
+                default: None,
+                open: true,
+            },
+        };
+        [
+            vec![table],
+            vec![write, Stmt::branch(16)],
+            vec![Stmt::ret(Expr::reg(0, 64))],
+        ]
+        .into_iter()
+        .zip([0, 8, 16])
+        .map(|(stmts, start)| Block { start, stmts })
+        .collect::<Vec<_>>()
+    };
+    let load = Expr::Load {
+        addr: Box::new(Expr::Const(0x1000)),
+        width: 8,
+        signed: false,
+    };
+    let float = Stmt::assign(
+        RegRef {
+            index: XMM0,
+            width: 64,
+        },
+        load,
+    );
+    let call = Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x2000),
+            args: Some(Vec::new()),
+            outputs: vec![CallOutput {
+                register: X87_RESULT,
+                dest: RegRef {
+                    index: st(0, false),
+                    width: 64,
+                },
+            }],
+            ..Call::new(CallKind::Invoke, Convention::Cdecl)
+        }),
+    };
+    let image = Image::from_code(Isa::X86_64, 0, Vec::new());
+    // The second list has a case that goes round the write.
+    for (cases, set) in [(vec![(0, 8)], true), (vec![(0, 8), (1, 16)], false)] {
+        assert_eq!(
+            float_result(&blocks(cases.clone(), float.clone()), &image, &|_| 0),
+            set.then_some(Precision::Double)
+        );
+        let left = super::x87_result::left_by_calls(&blocks(cases, call.clone()));
+        assert_eq!(left[2], set);
+    }
 }
 
 /// 0: movsb; std; dec ecx; jnz 0; mov rax, rdi; ret

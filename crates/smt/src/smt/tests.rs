@@ -730,3 +730,54 @@ fn word_stores_join_where_addresses_wrap() {
     proofs(Isa::Arm32).check();
     proofs(Isa::X86_64).refuted().check();
 }
+
+/// The word at the lower address is the high one of a doubleword on a big-endian
+/// target, and its low half lies two bytes past its address.
+#[test]
+fn functions_read_and_write_memory_in_their_byte_order() {
+    if !Proofs::available() {
+        return;
+    }
+    let at = |offset| raw_bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(offset));
+    let word = |register| Expr::reg(register, 32);
+    let load = |offset, width| Expr::Load {
+        addr: Box::new(at(offset)),
+        width,
+        signed: false,
+    };
+    let joined = |high, low| {
+        let high = raw_bin(BinOp::Shl, word(high), Expr::Const(32));
+        raw_bin(BinOp::Or, high, word(low))
+    };
+    let half = |value| raw_bin(BinOp::And, value, Expr::Const(0xffff));
+    let words = |ret| {
+        vec![
+            Stmt::store(at(0), word(1), 4),
+            Stmt::store(at(4), word(2), 4),
+            Stmt::ret(ret),
+        ]
+    };
+    for big_endian in [false, true] {
+        let (high, low, past) = if big_endian { (1, 2, 2) } else { (2, 1, 0) };
+        let function = |stmts| {
+            let mut ir = FunctionIr::single_block(Isa::Arm32, stmts);
+            ir.big_endian = big_endian;
+            ir
+        };
+        let whole = |high, low| {
+            let store = Stmt::store(at(0), joined(high, low), 8);
+            function(vec![store, Stmt::ret(joined(high, low))])
+        };
+        let stored = function(words(load(0, 8)));
+        let masked = function(vec![Stmt::ret(half(load(0, 4)))]);
+        let narrow = |past| function(vec![Stmt::ret(load(past, 2))]);
+        let mut right = Proofs::default();
+        right.function(format!("words/{big_endian}"), &stored, &whole(high, low));
+        right.function(format!("half/{big_endian}"), &masked, &narrow(past));
+        right.check();
+        let mut wrong = Proofs::default();
+        wrong.function(format!("words/{big_endian}"), &stored, &whole(low, high));
+        wrong.function(format!("half/{big_endian}"), &masked, &narrow(2 - past));
+        wrong.refuted().check();
+    }
+}

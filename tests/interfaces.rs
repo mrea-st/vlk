@@ -185,7 +185,7 @@ fn search_options() -> Value {
     })
 }
 
-/// Every option of an emulation, for a function that takes two integers.
+/// Every option of an emulation but `argv`, for a function that takes a pointer.
 fn emulation_options() -> Value {
     json!({
         "tlsBase": "0x20000000",
@@ -198,13 +198,12 @@ fn emulation_options() -> Value {
         "windows": {"commandLine": "tool x", "imagePath": "C:\\tool.exe",
             "environment": {"KEY": "value"},
             "registry": {"HKLM\\Software": {"Name": {"type": 1, "bytes": [65, 0]}}}},
-        "argv": ["tool", "x"],
-        "reads": [{"address": "0x30000000", "length": 4, "format": "integers", "width": 2}],
+        "reads": [{"address": "0x10000000", "length": 4, "format": "integers", "width": 2}],
         "end": ["0x7fff0000"],
         "registers": {"x9": 5},
-        "arguments": ["0x30000000"],
-        "memory": [{"address": "0x30000000", "bytes": [1, 0, 0, 0, 2, 0, 0, 0]},
-            {"address": "0x30000010", "value": 7, "width": 4}],
+        "arguments": ["0x10000000"],
+        "memory": [{"address": "0x10000000", "bytes": [1, 0, 0, 0, 2, 0, 0, 0]},
+            {"address": "0x10000010", "value": 7, "width": 4}],
         "stepLimit": 1000,
         "timeLimitMs": 60000,
         "trace": true,
@@ -242,14 +241,33 @@ fn the_option_objects_here_name_every_declared_option() {
             .cloned()
             .collect()
     };
+    let mut emulation = names(&emulation_options());
+    // `argv` starts a C main, which takes no `arguments`.
+    emulation.insert("argv".to_owned());
     assert_eq!(
-        names(&emulation_options()),
+        emulation,
         declared_options("emulation.d.ts", "EmulationOptions")
     );
     let mut search = names(&search_options());
     // `registers` chooses symbolic registers, which `arguments` excludes.
     search.extend(["find", "avoid", "returns", "registers"].map(str::to_owned));
     assert_eq!(search, declared_options("symbolic.d.ts", "SymbolicOptions"));
+}
+
+/// `value` with whole numbers written without a fraction, as scripts write 1.0.
+fn numbers_as_in_scripts(value: Value) -> Value {
+    match value {
+        Value::Number(number) => match number.as_f64() {
+            Some(float) if number.is_f64() && float.fract() == 0.0 => json!(float as i64),
+            _ => Value::Number(number),
+        },
+        Value::Array(values) => values.into_iter().map(numbers_as_in_scripts).collect(),
+        Value::Object(fields) => fields
+            .into_iter()
+            .map(|(name, value)| (name, numbers_as_in_scripts(value)))
+            .collect(),
+        other => other,
+    }
 }
 
 fn with(mut options: Value, name: &str, value: Value) -> Value {
@@ -264,6 +282,7 @@ fn with(mut options: Value, name: &str, value: Value) -> Value {
 fn analysis_tools_give_what_their_scripts_give() {
     let engine = Engine::new().expect("a script engine");
     let arm64 = common::fixtures_dir().join("arm64.o");
+    let program = common::fixtures_dir().join("i386_switch.elf");
     let universal = common::root().join("tests/universal/universal.o");
     let classes = common::fixtures_dir().join("cpp/rtti.stripped.elf");
     let emulation = emulation_options();
@@ -282,6 +301,11 @@ fn analysis_tools_give_what_their_scripts_give() {
             "vlk_emulate",
             json!({"path": arm64, "start": "pair_sum", "options": {"stepLimit": 1}}),
             format!("vlk.open({arm64:?}).emulate('pair_sum', {{stepLimit: 1}})"),
+        ),
+        (
+            "vlk_emulate",
+            json!({"path": program, "start": "main", "options": {"argv": ["tool", "x"]}}),
+            format!("vlk.open({program:?}).emulate('main', {{argv: ['tool', 'x']}})"),
         ),
         (
             "vlk_emulate",
@@ -442,7 +466,7 @@ fn operations_give_what_their_scripts_give() {
         ),
         (
             vec!["--iocs", &bytes, "--json"],
-            format!("vlk.open({bytes:?}).iocs().indicators"),
+            format!("vlk.open({bytes:?}).iocs()"),
         ),
         (
             vec!["--constants", &calls, "0x1"],
@@ -596,14 +620,14 @@ fn operations_give_what_their_scripts_give() {
             .expect("the command line runs");
         let printed: Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|error| panic!("{arguments:?}: {error}: {output:?}"));
-        let printed = match arguments[0] {
-            "--functions" => &printed["functions"],
-            _ => &printed,
-        };
+        let printed = numbers_as_in_scripts(match arguments[0] {
+            "--functions" => printed["functions"].clone(),
+            _ => printed,
+        });
         let outcome = engine.run(&format!("JSON.stringify({code})"), None);
         assert_eq!(outcome.error, None, "{code}");
         let expected: Value = serde_json::from_str(&outcome.output).expect("JSON");
-        assert_eq!(*printed, expected, "{arguments:?}");
+        assert_eq!(printed, expected, "{arguments:?}");
         let found = !matches!(arguments[0], "--solve" | "--explore") || expected["found"] == true;
         assert_eq!(output.status.success(), found, "{arguments:?}");
     }
@@ -660,8 +684,8 @@ fn the_command_line_gives_what_scripts_give() {
         (vec!["--constants", "0x4"], "b.constants('0x4')"),
         (vec!["--detect-constants"], "b.detectConstants()"),
         (
-            vec!["--search", "00", "--width", "8"],
-            "b.search('00', {width: 8})",
+            vec!["--search", "0", "--encoding", "integer", "--width", "8"],
+            "b.search('0', {encoding: 'integer', width: 8})",
         ),
         (
             vec!["--read-memory", "0x0", "--type", "u32"],

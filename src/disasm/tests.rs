@@ -108,3 +108,24 @@ fn uses_a_previously_decoded_string_at_the_referenced_address() {
     let lines = listing(&image, 0x1000, 7, 1, &[decoded]).expect("listing with a decoded string");
     assert_eq!(lines[0].comment.as_deref(), Some("\"decoded-name\""));
 }
+
+#[test]
+fn an_arm_preview_ends_at_the_first_exit() {
+    for (code, lines) in [
+        // bx lr; the literal after it is no code.
+        (vec![0xe3a0_0001u32, 0xe12f_ff1e, 0x0000_2000], 2),
+        // bxeq lr; pop {pc}
+        (vec![0x012f_ff1e, 0xe49d_f004, 0xe1a0_0000], 2),
+        (vec![0xe92d_4000, 0xe8bd_8000, 0xe1a0_0000], 2),
+        // b .
+        (vec![0xeaff_fffe, 0xe1a0_0000], 1),
+        // bl; nop
+        (vec![0xebff_fffe, 0xe1a0_0000], 2),
+    ] {
+        let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let length = bytes.len() as u64;
+        let image = Image::from_code(Isa::Arm32, 0x1000, bytes);
+        let preview = super::preview(&image, 0x1000, length, usize::MAX);
+        assert_eq!(preview.len(), lines, "{preview:#?}");
+    }
+}

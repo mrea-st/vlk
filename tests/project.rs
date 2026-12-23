@@ -12,9 +12,12 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::of("arm64.o")
+    }
+    fn of(name: &str) -> Self {
         let directory = common::scratch("project");
         let binary = directory.join("app.o");
-        std::fs::copy(common::fixtures_dir().join("arm64.o"), &binary)
+        std::fs::copy(common::fixtures_dir().join(name), &binary)
             .expect("test binary can be copied");
         Self { directory, binary }
     }
@@ -524,6 +527,24 @@ fn renaming_to_a_library_function_cannot_enable_library_assumptions() {
     fixture.set(json!({"target":{"kind":"function","address":address},"name":"malloc"}));
     let error = binary.decompile(address, None).unwrap_err();
     assert!(error.to_string().contains("name_collision"));
+}
+
+#[test]
+fn an_annotated_signature_goes_before_the_known_one_of_a_runtime_function() {
+    let fixture = Fixture::of("compilers/rust_probe.rust1.75");
+    let mut binary = Binary::open(&fixture.binary).unwrap();
+    let address = binary.find("__rust_dealloc").unwrap().addr;
+    fixture.set(json!({"target":{"kind":"signature","function":address},"text":"void (uint64_t *block, uint64_t bytes, uint64_t alignment)"}));
+    let code = binary.decompile(address, None).unwrap();
+    assert!(
+        code.contains("void __rust_dealloc(uint64_t *block, uint64_t bytes, uint64_t alignment) {"),
+        "{code}"
+    );
+    let code = binary.decompile(0x6ee0, None).unwrap();
+    assert!(
+        code.contains("void __rust_dealloc(uint64_t *, uint64_t, uint64_t);"),
+        "{code}"
+    );
 }
 
 #[test]

@@ -9,6 +9,7 @@ use rustc_hash::FxHashSet;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Instant;
 
 use super::code::Code;
 use crate::emulation::Memory;
@@ -683,6 +684,12 @@ impl State {
         Ok(())
     }
 
+    /// Ends the work of this state and its forks with [`Error::TimedOut`] once `deadline` has
+    /// passed. A query given up on leaves them no solver.
+    pub fn limit(&self, deadline: Option<Instant>) {
+        self.solver.borrow_mut().limit(deadline);
+    }
+
     /// Checks the complete path constraints without changing them.
     pub fn satisfiable(&self) -> Result<bool> {
         let model = self
@@ -1157,6 +1164,7 @@ impl State {
             if let Some(reason) = &self.stop {
                 return Ok(Step::Stopped(reason.clone()));
             }
+            self.solver.borrow().check_deadline()?;
             let code = Rc::clone(&self.cursor.code);
             let Some(block) = code.blocks.get(self.cursor.block) else {
                 return Ok(Step::Stopped(Stop::LeftCode));
@@ -1205,6 +1213,7 @@ impl State {
                 Err(Failure::Error(error)) => {
                     let reason = Stop::Failed(format!("0x{:x}: {error}", self.address));
                     self.stop = Some(reason.clone());
+                    self.solver.borrow().check_deadline()?;
                     return Ok(Step::Stopped(reason));
                 }
                 Err(Failure::Address(term, values, limited)) => {
@@ -2099,6 +2108,7 @@ impl State {
             match step {
                 Ok(Step::Branch(states)) => pending.extend(states.into_iter().rev()),
                 Ok(Step::Stopped(Stop::Return | Stop::Trap)) => {}
+                Err(Error::TimedOut) => return Err(Error::TimedOut),
                 result => {
                     report.complete = false;
                     report.diagnostics.push(match result {

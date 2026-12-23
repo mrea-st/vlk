@@ -61,14 +61,17 @@ The script time budget is `timeout_ms` (default 10,000, maximum 120,000), checke
 at JavaScript interrupts and analysis boundaries rather than a hard wall-clock
 cutoff. The first navigation query builds a whole-binary index; on large files,
 start with function listings or cards and increase the navigation timeout.
-Interrupted index builds restart on retry. Opening a file that ran out of time
-goes on from the last stage finished when the file is opened again. Errors have `isError: true` in the MCP
+An interrupted index build restarts on retry; the pass that shares structures over
+the binary, which the first decompilation runs, goes on from where it stopped. Opening
+a file that ran out of time goes on from the last stage finished when the file is opened
+again. Errors have `isError: true` in the MCP
 tool result, with a short message and no runtime stack trace.
 
 Topics (read one with `vlk_read_api({ topic })`):
 
 - `binary`: opening, function discovery, navigation, string/constant queries, persistent annotations and library signatures.
 - `func`: cards, C, disassembly, IR, signatures, origins, references, summaries and call graph queries.
+- `symbolic`: searches for inputs that reach an address or satisfy a condition, and symbolic states.
 - `emulation`: initial registers, arguments, memory, limits, hooks and final execution state.
 - `types`: addresses, cards, signatures and all navigation result fields. Annotation types are in `binary`.
 
@@ -192,7 +195,7 @@ strings and incoming/outgoing reference counts.
 
 A reference's `function` and `block` are virtual addresses; `statement` is a
 zero-based lifted IR statement ordinal, not an instruction address. Constant
-matches instead report the decoded instruction address and operand index.
+matches instead report the address of the instruction that completes the value.
 `candidateCall` references are possible indirect targets, excluded from call
 graph traversal. The `failures` field lists functions that could not be lifted;
 results can be incomplete even when a query succeeds. An interrupted index build

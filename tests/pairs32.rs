@@ -486,6 +486,78 @@ fn word_runtime_calls_and_indexed_frames_compile_and_run() {
     }
 }
 
+/// The address of an element of a local array is an argument. An index no code bounds may
+/// take it past the end of the address space, so that it is reduced to 32 bits.
+#[test]
+fn an_element_passed_by_address_lies_in_the_printed_array() {
+    let source = "\
+__attribute__((weak)) void fill(int *p) { for (int k = 0; k < 8; k++) p[k] = k * 3 + 1; }
+__attribute__((weak)) int first(int *p) { return p[0]; }
+int any_index(int i) { int a[8]; fill(a); return first(&a[i]); }
+int next_index(int i) { int a[8]; fill(a); return first(&a[i + 1]); }
+int masked_index(int i) { int a[8]; fill(a); return first(&a[i & 7]); }
+int kept_index(int i) { int a[8]; fill(a); int *p = &a[i]; return first(p) + *p; }
+";
+    for (target, emulation) in [
+        ("i386-linux-gnu", "elf_i386"),
+        ("armv7a-linux-gnueabihf", "armelf_linux_eabi"),
+        ("mipsel-linux-gnu", "elf32ltsmip"),
+        ("powerpc-linux-gnu", "elf32ppc"),
+        ("riscv32-linux-gnu", "elf32lriscv"),
+    ] {
+        for level in ["-O0", "-O2"] {
+            let flags = [
+                "-target",
+                target,
+                "-g",
+                level,
+                "-fno-pic",
+                "-fno-vectorize",
+                "-fno-slp-vectorize",
+                "-fno-unroll-loops",
+            ];
+            let Some(object) = common::compiler::object_file("element-address", &flags, source)
+            else {
+                continue;
+            };
+            let image = common::compiler::link(
+                "element-address-linked",
+                &["-shared", "-Bsymbolic", "-z", "notext", "-m", emulation],
+                &[&object],
+            );
+            let mut binary = Binary::open(&image).unwrap();
+            let mut code = String::new();
+            for function in [
+                "fill",
+                "first",
+                "any_index",
+                "next_index",
+                "masked_index",
+                "kept_index",
+            ] {
+                let address = binary.find(function).unwrap().addr;
+                let printed = binary.decompile(address, None).unwrap();
+                assert!(
+                    !printed.contains("vlk_entry_stack_pointer"),
+                    "{target} {level}: {printed}"
+                );
+                code.push_str(&printed);
+            }
+            code.push_str(
+                "int main(void) { for (int i = 0; i < 8; i++) { int is = i * 3 + 1; if (any_index(i) != is || next_index(i - 1) != is || masked_index(i + 24) != is || kept_index(i) != 2 * is) return i + 1; } return 0; }\n",
+            );
+            common::compiler::run_c_with(
+                "element-address",
+                &["-Werror", "-Wno-unused-variable"],
+                &format!(
+                    "#include <stdint.h>\n#include <stdbool.h>\n{}",
+                    vlk::render::combine(&code)
+                ),
+            );
+        }
+    }
+}
+
 #[test]
 fn aligned_i386_frame_addresses_use_local_storage() {
     let mut source = String::from(

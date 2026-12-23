@@ -37,22 +37,21 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
         return;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let frames = crate::passes::frame_slots::block_entry_frame_offsets(ir, sp);
-    let mut call_frames = Vec::new();
-    for (block, mut frame) in ir.blocks.iter().zip(frames) {
-        let mut calls = Vec::new();
-        for stmt in &block.stmts {
-            if matches!(&stmt.kind, StmtKind::Call(_)) {
-                calls.push(frame);
-            }
-            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-                && dest.index == sp
-            {
-                frame = frame.and_then(|frame| frame_slot(value, frame, sp));
-            }
-        }
-        call_frames.push(calls);
-    }
+    let frames = crate::passes::frame_slots::displacements(ir);
+    let call_frames: Vec<Vec<Option<i64>>> = ir
+        .blocks
+        .iter()
+        .zip(&frames)
+        .map(|(block, frames)| {
+            block
+                .stmts
+                .iter()
+                .zip(frames)
+                .filter(|(stmt, _)| matches!(&stmt.kind, StmtKind::Call(_)))
+                .map(|(_, frame)| *frame)
+                .collect()
+        })
+        .collect();
     let mut normalized = ir.clone();
     crate::passes::frame_slots::settle(&mut normalized);
     // Settling must have removed every stack adjustment. Otherwise a remembered

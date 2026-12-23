@@ -2,9 +2,7 @@
 
 use iced_x86::OpCodeTableKind;
 
-use super::super::{
-    BinOp, Cond, Expr, Instruction, Lifter, Mnemonic, OpKind, Operation, Precision,
-};
+use super::super::{BinOp, Cond, Expr, Instruction, Lifter, Mnemonic, Operation, Precision};
 use super::form::{Form, lane, packed};
 use crate::lift::lanes::{complement, lanewise};
 use vlk_ir::ir::semantics::mask;
@@ -406,17 +404,9 @@ fn convert(form: &Form, lifter: &mut Lifter) -> Option<()> {
         let values = each_lane(source, op, from, to);
         return form.write(lifter, values, to);
     }
-    // Half as many bits; what is left of an xmm register is cleared, whatever its lanes'
-    // bits of an opmask.
-    let parts = match form.ins.op1_kind() {
-        OpKind::Memory if form.ins.is_broadcast() => return None,
-        _ => form.length(1)?,
-    };
-    let mut values = each_lane(form.read_parts(1, parts)?, op, from, to);
-    if values.len() == 1 {
-        if form.mask.is_some() {
-            return None;
-        }
+    // Half as many bits; the legacy encodings too clear what is left of the register.
+    let mut values = each_lane(form.read_parts(1, form.length(1)?)?, op, from, to);
+    if form.legacy() {
         values.push(Expr::constant(0));
     }
     form.write(lifter, values, to)

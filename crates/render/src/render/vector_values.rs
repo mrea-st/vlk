@@ -120,11 +120,10 @@ fn member(ty: &CType) -> Option<&'static str> {
         Some((32, true)) => Some("s32"),
         Some((64, false)) => Some("u64"),
         Some((64, true)) => Some("s64"),
-        _ => match ty.to_string().as_str() {
-            "float" => Some("f32"),
-            "double" => Some("f64"),
-            _ => None,
-        },
+        _ => ty.precision().map(|precision| match precision {
+            vlk_types::types::Precision::Single => "f32",
+            vlk_types::types::Precision::Double => "f64",
+        }),
     }
 }
 

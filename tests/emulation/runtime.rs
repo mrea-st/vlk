@@ -202,7 +202,7 @@ fn symbolic_runtime_state() {
             ] {
                 let parsed: symbolic::Options =
                     serde_json::from_value(options.clone()).expect("search options");
-                let report = symbolic::solve(&binary, name, &parsed).expect("runtime solve");
+                let report = symbolic::solve(&binary, name, &parsed, None).expect("runtime solve");
                 assert!(report.found, "{architecture} {name}: {report:?}");
                 let inputs = report.inputs.expect("satisfying inputs");
                 let arguments = if parsed.arguments.is_empty() {
@@ -269,7 +269,7 @@ fn modeled_network_and_unsupported_process_state_have_clear_results() {
             if matches!(architecture, "i386" | "x86_64" | "aarch64") {
                 let options =
                     serde_json::from_value(json!({"returns":{"eq":0}})).expect("search options");
-                let report = symbolic::solve(&binary, "process_control", &options)
+                let report = symbolic::solve(&binary, "process_control", &options, None)
                     .expect("unsupported process state search");
                 assert!(format!("{report:?}").contains(message), "{report:?}");
             }

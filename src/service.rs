@@ -56,6 +56,7 @@ impl Default for SignatureOptions {
 #[derive(Default)]
 pub struct Session {
     binaries: FxHashMap<(PathBuf, OpenOptions), Binary>,
+    cache: Option<CacheLocation>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -69,7 +70,8 @@ pub struct OpenOptions {
     pub raw: Option<loader::RawOptions>,
     /// Emulation bounds and stop address for unpacking.
     pub unpack: Option<crate::unpack::Options>,
-    /// Persistent cache path or false to disable it; omission uses `VLK_CACHE`.
+    /// Where the analysis is kept for later processes; omission keeps none, or uses what
+    /// the session was made with.
     pub cache: Option<CacheLocation>,
     /// The annotation file; omission uses the one beside the binary.
     pub project: Option<PathBuf>,
@@ -452,6 +454,65 @@ impl Binary {
         })
     }
 
+    /// Makes the analyses of `addresses` on all threads, for `analysis` to find.
+    pub(crate) fn prepare_analyses(
+        &mut self,
+        addresses: &[u64],
+        deadline: Option<Instant>,
+    ) -> Result<()> {
+        let sharing = self.sharing(deadline)?;
+        let program = &self.program;
+        let Derived {
+            analyses,
+            shared_analyses,
+            ..
+        } = &mut self.derived;
+        let functions = &program.image().functions;
+        let wanted: Vec<&Function> = addresses
+            .iter()
+            .filter(|addr| !shared_analyses.contains_key(addr))
+            .filter_map(|addr| functions.get(addr))
+            .collect();
+        let missing: Vec<&Function> = wanted
+            .iter()
+            .copied()
+            .filter(|function| !analyses.contains_key(&function.addr))
+            .collect();
+        let made = crate::parallel::map(&missing, |function| analyzed(program, function, deadline));
+        for (function, analysis) in missing.iter().zip(made) {
+            analyses.insert(function.addr, analysis?);
+        }
+        let shared = crate::parallel::map(&wanted, |function| {
+            passed(deadline)?;
+            let applied = |analysis: &Analysis| {
+                let mut analysis = analysis.clone();
+                sharing.apply(&mut analysis.ir);
+                analysis
+            };
+            let root = match &analyses[&function.addr] {
+                Ok(analysis) => applied(analysis),
+                Err(source) => return Ok(Err(source.clone())),
+            };
+            let analysis = crate::analysis::sharing::shared(program, root, |address| {
+                if let Some(analysis) = analyses.get(&address) {
+                    return Ok(analysis.as_ref().ok().map(applied));
+                }
+                let Some(function) = functions.get(&address) else {
+                    return Ok(None);
+                };
+                let analysis = analyzed(program, function, deadline)?;
+                Ok(analysis.as_ref().ok().map(applied))
+            })?;
+            Ok(Ok(analysis))
+        });
+        for (function, analysis) in wanted.iter().zip(shared) {
+            shared_analyses.insert(function.addr, analysis?);
+        }
+        // Every function was lifted for this; what is asked later lifts again.
+        program.facts().lifts.clear();
+        Ok(())
+    }
+
     pub(crate) fn annotated_ir(
         &mut self,
         addr: u64,
@@ -600,6 +661,24 @@ impl Binary {
     }
 }
 
+/// The analysis that is kept for `function`; only that one records the passes it applies.
+fn analyzed(
+    program: &Program,
+    function: &Function,
+    deadline: Option<Instant>,
+) -> Result<Result<Analysis, LiftError>> {
+    passed(deadline)?;
+    let analyzed = match crate::passes::pipeline(function.addr, || {
+        analysis::analyze(program, function, deadline)
+    }) {
+        Ok(analysis) => Ok(analysis),
+        Err(Error::Lift { source, .. }) => Err(source),
+        Err(error) => return Err(error),
+    };
+    passed(deadline)?;
+    Ok(analyzed)
+}
+
 fn cached<'a>(
     analyses: &'a mut FxHashMap<u64, Result<Analysis, LiftError>>,
     program: &Program,
@@ -608,16 +687,7 @@ fn cached<'a>(
 ) -> Result<&'a Result<Analysis, LiftError>> {
     passed(deadline)?;
     if let Entry::Vacant(entry) = analyses.entry(function.addr) {
-        // Only the analysis the function is kept with records the passes it applies.
-        let analyzed = match crate::passes::pipeline(function.addr, || {
-            analysis::analyze(program, function, deadline)
-        }) {
-            Ok(analysis) => Ok(analysis),
-            Err(Error::Lift { source, .. }) => Err(source),
-            Err(error) => return Err(error),
-        };
-        passed(deadline)?;
-        entry.insert(analyzed);
+        entry.insert(analyzed(program, function, deadline)?);
     }
     Ok(analyses.get(&function.addr).expect("analysis was inserted"))
 }

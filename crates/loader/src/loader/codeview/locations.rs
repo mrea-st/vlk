@@ -7,7 +7,7 @@ use iced_x86::{
 use object::{Object, ObjectSection, ObjectSymbol, SectionIndex};
 use rustc_hash::FxHashMap;
 
-use super::records::u32_at;
+use crate::loader::discover::read_word;
 
 /// The frame a prologue sets up, counted from the stack pointer on entry.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -140,7 +140,7 @@ pub(super) fn frames(
             .data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION)
             .and_then(|directory| directory.data(file.data(), &sections).ok());
         for entry in table.unwrap_or_default().as_chunks::<12>().0 {
-            let (Some(start), Some(record)) = (u32_at(entry, 0), u32_at(entry, 8)) else {
+            let (Some(start), Some(record)) = (read_word(entry, 0), read_word(entry, 8)) else {
                 continue;
             };
             let record = sections.pe_data_at(file.data(), record);
@@ -163,7 +163,7 @@ pub(super) fn frames(
                     return None;
                 };
                 let symbol = file.symbol_by_index(symbol).ok()?;
-                let added = u32_at(entries, usize::try_from(at).ok()?)?;
+                let added = read_word(entries, usize::try_from(at).ok()?)?;
                 let offset = symbol.address().checked_add(u64::from(added))?;
                 Some((at, (symbol.section_index()?, offset)))
             })

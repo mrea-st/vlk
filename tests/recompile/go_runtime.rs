@@ -47,10 +47,8 @@ fn integer_runtime_results_used_as_pointers_are_typed_once() {
         ..Default::default()
     };
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
-    assert!(code.contains("runtime_consume_pointer(v"), "{code}");
-    assert!(!code.contains("runtime_consume_pointer((void *)"), "{code}");
     assert!(
-        code.contains("(void *)(runtime_word())") || code.contains("(void *)runtime_word()"),
+        code.contains("runtime_consume_pointer((void *)runtime_word());"),
         "{code}"
     );
     syntax::run_printed(
@@ -95,14 +93,15 @@ fn runtime_pointer_return_variables_keep_their_pointer_type() {
                 cond: Cond::Eq,
                 lhs: Expr::reg(result, 64),
                 rhs: Expr::Const(0),
-                target: 1,
+                target: 8,
             },
         });
-        ir.blocks[0].stmts.push(Stmt::ret(Expr::reg(result, 64)));
-        ir.blocks.push(Block {
-            start: 1,
-            stmts: vec![Stmt::ret(Expr::Const(0))],
-        });
+        for (start, value) in [(4, Expr::reg(result, 64)), (8, Expr::Const(0))] {
+            ir.blocks.push(Block {
+                start,
+                stmts: vec![Stmt::ret(value)],
+            });
+        }
         let symbols = vlk::render::Symbols {
             functions: [(0x1000, "runtime_allocate".into())].into_iter().collect(),
             function_returns: [(0x1000, CType::pointer_to(CType::Void))]

@@ -14,7 +14,7 @@ pub mod variadic;
 use std::fmt;
 
 pub use convention::{CallKind, Convention, EntryAlignment, Extension};
-pub use names::{short_name, structure_prefix};
+pub use names::{short_name, split_parameters, structure_prefix, without_generics};
 pub use placement::Abi;
 pub use registers::Registers;
 
@@ -60,9 +60,10 @@ pub struct AbiPiece {
     /// end: a big-endian target keeps a short structure in the high end, and
     /// the odd 32-bit ARM float registers are the upper halves of doubles.
     pub low: u8,
-    /// A general register that holds the piece as well: Windows and ELF v2
-    /// pass an unnamed float in both kinds.
-    pub copy: Option<AbiLocation>,
+    /// The general register, with the byte of it the piece begins at, or the
+    /// stack slot that holds the piece as well: Windows and ELF v2 pass an
+    /// unnamed float in both kinds of places.
+    pub copy: Option<(AbiLocation, u8)>,
     pub object_offset: u64,
     pub bytes: u64,
     pub class: Option<RegisterClass>,
@@ -457,10 +458,16 @@ impl CType {
 
     pub fn pointee_struct(&self) -> Option<&str> {
         match self {
-            CType::Pointer(target) => match target.as_ref() {
-                CType::Named(name) => name.strip_prefix("struct ").map(str::trim),
-                _ => None,
-            },
+            CType::Pointer(target) => target.structure(),
+            _ => None,
+        }
+    }
+
+    /// The name of the structure it is.
+    #[must_use]
+    pub fn structure(&self) -> Option<&str> {
+        match self {
+            CType::Named(name) => name.strip_prefix("struct ").map(str::trim),
             _ => None,
         }
     }

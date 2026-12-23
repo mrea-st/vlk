@@ -50,7 +50,7 @@ struct Abi {
     long_bits: u32,
     pointer_bits: u32,
     arguments: Vec<u16>,
-    convention: eval::Convention<'static>,
+    clobbered: &'static [u16],
     /// Where the first argument passed on the stack lies above the stack
     /// pointer, and how many bytes each takes.
     stack: u64,
@@ -60,7 +60,6 @@ struct Abi {
 impl Abi {
     fn of(image: &vlk::loader::Image) -> Self {
         let isa = image.isa;
-        let convention = trials::convention(image);
         let windows = matches!(image.format, Format::Pe | Format::Coff);
         let register_bits = match isa {
             Isa::I386 | Isa::Arm32 | Isa::Mips32 | Isa::PowerPc | Isa::RiscV32 => 32,
@@ -84,10 +83,26 @@ impl Abi {
             Isa::Arm32 | Isa::RiscV32 => (0, 4),
             _ => (0, 8),
         };
-        let arguments = if isa == Isa::Wasm32 {
-            (0..16).collect()
-        } else {
-            convention.arguments.to_vec()
+        // The registers in the order of the target's convention, by the numbers
+        // that lifted code gives them.
+        let arguments = match isa {
+            // rcx, rdx, r8, r9.
+            Isa::X86_64 if windows => vec![1, 2, 8, 9],
+            // rdi, rsi, rdx, rcx, r8, r9.
+            Isa::X86_64 => vec![7, 6, 2, 1, 8, 9],
+            Isa::I386 => vec![],
+            // r0 to r3.
+            Isa::Arm32 => (0..4).collect(),
+            // $a0 to $a3 of o32, to $a7 of n64, after $v0 and $v1.
+            Isa::Mips32 => (2..6).collect(),
+            Isa::Mips64 => (2..10).collect(),
+            // x0 to x7, a0 to a7, r3 to r10.
+            Isa::AArch64 | Isa::RiscV32 | Isa::RiscV64 | Isa::PowerPc | Isa::PowerPc64 => {
+                (0..8).collect()
+            }
+            // Locals.
+            Isa::Wasm32 => (0..16).collect(),
+            Isa::Unsupported => unreachable!("no fixture"),
         };
         Self {
             isa,
@@ -100,7 +115,7 @@ impl Abi {
             },
             pointer_bits,
             arguments,
-            convention,
+            clobbered: trials::convention(image).clobbered,
             stack,
             slot,
         }
@@ -199,20 +214,15 @@ struct Checked {
     functions: usize,
 }
 
-/// Fails with what went wrong, or when a target had no function to run,
-/// but for those in `unbuilt`, which the sources have no build for.
-fn assert_checked(checked: Vec<Checked>, unbuilt: &[(Isa, bool)]) {
+/// Fails with what went wrong, or when a target had no function to run.
+fn assert_checked(checked: Vec<Checked>) {
     for target in TARGETS {
         let functions: usize = checked
             .iter()
             .filter(|build| build.target == *target)
             .map(|build| build.functions)
             .sum();
-        assert_eq!(
-            functions == 0,
-            unbuilt.contains(target),
-            "{functions} functions ran for {target:?}"
-        );
+        assert_ne!(functions, 0, "no function ran for {target:?}");
     }
     let failures: Vec<String> = checked
         .into_iter()
@@ -573,8 +583,8 @@ fn run(
     let setup = eval::Setup {
         seed: 0,
         convention: eval::Convention {
-            arguments: abi.convention.arguments,
-            clobbered: abi.convention.clobbered,
+            arguments: &abi.arguments,
+            clobbered: abi.clobbered,
         },
         registers: &registers,
         memory: &memory,
@@ -875,7 +885,7 @@ fn every_target_computes_what_the_source_says() {
             functions,
         }
     });
-    assert_checked(checked, &[]);
+    assert_checked(checked);
 }
 
 /// Where pointer arguments point: two buffers, apart.
@@ -1159,7 +1169,7 @@ fn every_target_reads_and_writes_memory_as_the_source_says() {
             functions,
         }
     });
-    assert_checked(checked, &[(Isa::I386, false)]);
+    assert_checked(checked);
 }
 
 /// Functions of a source printed together as one program, and calls whose
@@ -1370,5 +1380,5 @@ fn every_target_calls_as_the_source_does() {
             functions: program.functions.len(),
         }
     });
-    assert_checked(checked, &[(Isa::I386, false)]);
+    assert_checked(checked);
 }

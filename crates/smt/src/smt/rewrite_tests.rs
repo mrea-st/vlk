@@ -917,7 +917,7 @@ fn private_frame_and_spill_rewrites_are_equivalent() {
                     ],
                 );
                 after = before.clone();
-                vlk_analysis::passes::memory::forward_spilled_variables(&mut after);
+                vlk_analysis::passes::memory::forward_stored_values(&mut after);
                 assert_ne!(
                     before.render(),
                     after.render(),
@@ -1144,7 +1144,7 @@ fn caller_frame_stores_preserve_memory() {
                 );
                 let mut after = before.clone();
                 vlk_analysis::passes::frame::drop_dead_frame_stores(&mut after);
-                vlk_analysis::passes::memory::forward_spilled_variables(&mut after);
+                vlk_analysis::passes::memory::forward_stored_values(&mut after);
                 proofs.function(
                     format!("caller memory/{isa:?}/{width}/{offset}"),
                     &before,
@@ -1198,7 +1198,7 @@ fn abi_spill_removal_preserves_results_and_caller_memory() {
                 before.stack_spills = spills;
                 let mut after = before.clone();
                 vlk_analysis::passes::frame::drop_dead_frame_stores(&mut after);
-                vlk_analysis::passes::memory::forward_spilled_variables(&mut after);
+                vlk_analysis::passes::memory::forward_stored_values(&mut after);
                 // Exclude only the ABI's private bytes from the final memory comparison.
                 for ir in [&mut before, &mut after] {
                     let position = ir.blocks[0].stmts.len() - 1;

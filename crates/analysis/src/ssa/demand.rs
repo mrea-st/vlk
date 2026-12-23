@@ -23,69 +23,79 @@ impl Demand {
 
     /// Needs what `expr` reads for its `needed` bits.
     fn walk(&mut self, expr: &Expr, needed: u64) {
-        match expr {
-            Expr::Reg { index, width } => self.need(*index, needed & mask(u32::from(*width))),
-            Expr::Const(_) => {}
-            Expr::Bin { op, lhs, rhs } => match op {
-                BinOp::And => {
-                    let (left, right) = match (lhs.as_ref(), rhs.as_ref()) {
-                        (_, Expr::Const(kept)) => (needed & kept, 0),
-                        (Expr::Const(kept), _) => (0, needed & kept),
-                        _ => (needed, needed),
-                    };
-                    self.walk(lhs, left);
-                    self.walk(rhs, right);
-                }
-                BinOp::Or | BinOp::Xor => {
-                    self.walk(lhs, needed);
-                    self.walk(rhs, needed);
-                }
-                BinOp::Shr => match rhs.as_ref() {
-                    Expr::Const(count) => self.walk(lhs, needed << (count & 63)),
-                    count => {
-                        self.walk(lhs, u64::MAX);
-                        self.walk(count, u64::MAX);
-                    }
-                },
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl => {
-                    let low = needed
-                        .checked_ilog2()
-                        .map_or(0, |highest| mask(highest + 1));
-                    self.walk(lhs, low);
-                    // A shift amount is needed whole.
-                    self.walk(rhs, if *op == BinOp::Shl { u64::MAX } else { low });
-                }
-                _ => {
-                    self.walk(lhs, u64::MAX);
-                    self.walk(rhs, u64::MAX);
-                }
-            },
-            Expr::SignExtend { value, width } => {
-                self.walk(value, mask(u32::from(*width) * 8));
-            }
-            Expr::Select {
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
-                self.walk(lhs, u64::MAX);
-                self.walk(rhs, u64::MAX);
-                self.walk(then, needed);
-                self.walk(els, needed);
-            }
-            Expr::Apply { op, args } => {
-                let bits = op
-                    .argument_precision()
-                    .map_or(64, |precision| u32::from(precision.bits()));
-                for arg in args {
-                    self.walk(arg, mask(bits));
-                }
-            }
-            Expr::Load { addr, .. } => self.walk(addr, u64::MAX),
+        if let Expr::Reg { index, width } = expr {
+            self.need(*index, needed & mask(u32::from(*width)));
+            return;
+        }
+        let below = operand_demand(expr, needed);
+        for (child, needed) in vlk_ir::ir::visit::children(expr).into_iter().zip(below) {
+            self.walk(child, needed);
         }
     }
+}
+
+/// The bits needed of each of a number of operands, without an end.
+type Needs = std::iter::Chain<std::array::IntoIter<u64, 2>, std::iter::Repeat<u64>>;
+
+/// The bits needed of each operand of `expr` for its `needed` bits, in the
+/// order of [`vlk_ir::ir::visit::children`].
+pub(crate) fn operand_demand(expr: &Expr, needed: u64) -> Needs {
+    const ALL: u64 = u64::MAX;
+    // Those of the first operands, and those of all the others.
+    let (first, others) = match expr {
+        Expr::Bin { op, lhs, rhs } => {
+            // A carry goes up only.
+            let below = needed
+                .checked_ilog2()
+                .map_or(0, |highest| mask(highest + 1));
+            match (op, lhs.as_ref(), rhs.as_ref()) {
+                (BinOp::And, _, Expr::Const(kept)) => ([needed & kept, 0], 0),
+                (BinOp::And, Expr::Const(kept), _) => ([0, needed & kept], 0),
+                (BinOp::And | BinOp::Or | BinOp::Xor, ..) => ([needed; 2], 0),
+                (BinOp::Shr, _, Expr::Const(count)) => ([needed << (count & 63), ALL], 0),
+                (BinOp::Shl, _, Expr::Const(count)) => ([needed >> (count & 63), ALL], 0),
+                (BinOp::Add | BinOp::Sub | BinOp::Mul, ..) => ([below; 2], 0),
+                // A shift amount is needed whole.
+                (BinOp::Shl, ..) => ([below, ALL], 0),
+                _ => ([ALL; 2], 0),
+            }
+        }
+        Expr::SignExtend { width, .. } => ([mask(u32::from(*width) * 8); 2], 0),
+        Expr::Select { .. } => ([ALL; 2], needed),
+        Expr::Apply { op, .. } => {
+            let bits = mask(
+                op.argument_precision()
+                    .map_or(64, |precision| u32::from(precision.bits())),
+            );
+            ([bits; 2], bits)
+        }
+        Expr::Load { .. } | Expr::Reg { .. } | Expr::Const(_) => ([ALL; 2], 0),
+    };
+    first.into_iter().chain(std::iter::repeat(others))
+}
+
+/// The bits `stmt` needs of each of its operands where `set` are needed of
+/// the register it assigns, in the order of [`Stmt::operands`].
+pub(crate) fn statement_demand(stmt: &Stmt, set: impl Fn(u16) -> u64) -> Needs {
+    let first = match &stmt.kind {
+        StmtKind::Assign { dest, .. } => [set(dest.index) & mask(u32::from(dest.width)), u64::MAX],
+        StmtKind::Store { width, .. } => [u64::MAX, mask(u32::from(*width) * 8)],
+        _ => [u64::MAX; 2],
+    };
+    first.into_iter().chain(std::iter::repeat(u64::MAX))
+}
+
+/// The bits of `register` that `stmt` needs where everything it sets is.
+pub(crate) fn needed_by(stmt: &Stmt, register: u16) -> u64 {
+    let mut demand = Demand::default();
+    for (operand, needed) in stmt
+        .operands()
+        .into_iter()
+        .zip(statement_demand(stmt, |_| u64::MAX))
+    {
+        demand.walk(operand, needed);
+    }
+    demand.of(register)
 }
 
 /// A store needs its width, a mask its bits, and the low bits of a sum, product or
@@ -141,13 +151,6 @@ fn statement(
             demand.walk(value, needed);
         }
         Stmt {
-            kind: StmtKind::Assign { dest, value, .. },
-            ..
-        } => {
-            let needed = demand.of(dest.index) & mask(u32::from(dest.width));
-            demand.walk(value, needed);
-        }
-        Stmt {
             kind: StmtKind::Ret { value, .. },
             ..
         } if !returns.is_empty() => {
@@ -163,8 +166,9 @@ fn statement(
             }
         }
         other => {
-            for expr in other.operands() {
-                demand.walk(expr, u64::MAX);
+            let needed = statement_demand(other, |register| demand.of(register));
+            for (expr, needed) in other.operands().into_iter().zip(needed) {
+                demand.walk(expr, needed);
             }
         }
     }
@@ -209,7 +213,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
         return None;
     }
     fn slot(addr: &Expr, frame: i64, sp: u16) -> Option<i64> {
-        crate::passes::frame_slots::checked_frame_slot(addr, frame, sp)
+        crate::passes::frame_slots::frame_slot(addr, frame, sp)
     }
     fn range(addr: &Expr, width: u8, frame: i64, sp: u16) -> Option<(i64, i64)> {
         if !(1..=8).contains(&width) {
@@ -237,25 +241,13 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
         }
         Some(())
     }
-    let frames = crate::passes::frame_slots::block_entry_frame_offsets(ir, sp);
+    let frames = crate::passes::frame_slots::displacements(ir);
     let mut read = Vec::new();
-    let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
     let mut stores = Vec::new();
     for (block, body) in ir.blocks.iter().enumerate() {
-        let Some(mut frame) = frames[block] else {
-            return None;
-        };
-        for (at, stmt) in body.stmts.iter().enumerate() {
-            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-                && dest.index == sp
-            {
-                if dest.width != 64 {
-                    return None;
-                }
-                let Some(next) = slot(value, frame, sp) else {
-                    return None;
-                };
-                frame = next;
+        for ((at, stmt), frame) in body.stmts.iter().enumerate().zip(&frames[block]) {
+            let frame = (*frame)?;
+            if matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp) {
                 continue;
             }
             if let StmtKind::Store { addr, width, .. } = &stmt.kind {
@@ -270,11 +262,6 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
                 let Some(()) = loads(operand, frame, sp, &mut read) else {
                     return None;
                 };
-            }
-        }
-        for &successor in &successors[block] {
-            if frames[successor] != Some(frame) {
-                return None;
             }
         }
     }

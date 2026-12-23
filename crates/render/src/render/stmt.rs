@@ -65,7 +65,8 @@ pub(super) fn conformed(
             return Printed::opaque(format!("({address} & 0x{mask:x})"), 13).pointing(target);
         }
     }
-    if let Some(address) = expr::local_offset_integer(value, ctx).or_else(|| {
+    let taken = expr::as_pointer(value, ctx);
+    if let Some(address) = expr::local_offset_integer(taken, ctx).or_else(|| {
         // An end of a local already printed as one, as a loop's bound is; an
         // address printed otherwise may lie outside every local.
         ctx.bound_at(value)

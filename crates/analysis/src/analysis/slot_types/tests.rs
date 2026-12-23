@@ -1,7 +1,7 @@
 use super::slot_types;
 use vlk_base::target::Isa;
 use vlk_ir::ir::frame::Frame;
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Convention, Param};
 
 #[test]
@@ -88,5 +88,74 @@ fn pointer_parameters_retype_spilled_words_without_integer_uses() {
             "integer use: {integer_use}, inferred type: {:?}",
             types.get(&-8)
         );
+    }
+}
+
+#[test]
+fn a_slot_copied_to_a_signed_one_is_signed() {
+    let slot = |offset: i64| {
+        Expr::bin(
+            BinOp::Add,
+            Expr::reg(vlk_arch::arch::stack_pointer(Isa::AArch64), 64),
+            Expr::Const(offset as u64),
+        )
+    };
+    let load = |offset| Expr::Load {
+        addr: Box::new(slot(offset)),
+        width: 4,
+        signed: false,
+    };
+    let store = |offset, value| Stmt {
+        at: None,
+        kind: StmtKind::Store {
+            addr: slot(offset),
+            value,
+            width: 4,
+        },
+    };
+    let signs = |last: Expr| {
+        let stmts = vec![
+            store(-8, Expr::Const(0xffff_ffc8)),
+            store(-12, Expr::Const(0xffff_ff80)),
+            store(-16, Expr::Const(0x8000_0000)),
+            Stmt::assign(
+                RegRef {
+                    index: VARIABLE_BASE,
+                    width: 32,
+                },
+                load(-8),
+            ),
+            store(-20, Expr::reg(VARIABLE_BASE, 32)),
+            Stmt {
+                at: None,
+                kind: StmtKind::Ret { value: last },
+            },
+        ];
+        let ir = FunctionIr::single_block(Isa::AArch64, stmts);
+        slot_types(&ir, &Frame::of(&ir), &Default::default(), &|_| None).signs
+    };
+    let extended = |offset| Expr::SignExtend {
+        value: Box::new(load(offset)),
+        width: 4,
+    };
+    let signed = signs(extended(-20));
+    assert_eq!(signed.get(&-20), Some(&true));
+    assert_eq!(signed.get(&-8), Some(&true), "copied through a register");
+    assert_eq!(signed.get(&-12), Some(&true), "never read");
+    assert_eq!(signed.get(&-16), None, "far below zero");
+    let read = signs(Expr::bin(BinOp::Add, load(-12), load(-20)));
+    assert_eq!(read.get(&-12), None, "read without a sign");
+    assert_eq!(read.get(&-8), None, "copied to a slot of no known sign");
+    let below = |offset| Expr::Select {
+        cond: Cond::Cc,
+        lhs: Box::new(load(offset)),
+        rhs: Box::new(Expr::Const(0xffff_fff0)),
+        then: Box::new(extended(-20)),
+        els: Box::new(Expr::Const(0)),
+    };
+    for slot in [-8, -12] {
+        let compared = signs(below(slot));
+        assert_eq!(compared.get(&slot), Some(&false), "compared without a sign");
+        assert_eq!(compared.get(&-20), Some(&true));
     }
 }

@@ -17,8 +17,9 @@ pub struct Abi {
     pub format: Format,
     pub floats: FloatAbi,
     pub big_endian: bool,
-    /// Whether an i386 value that is too wide for a register still uses the
-    /// registers up, which compilers disagree on.
+    /// Whether `fastcall` on i386 counts every argument against its registers:
+    /// one too wide for them uses them up, and the address of a result takes
+    /// the first. Compilers disagree on it.
     pub wide_uses_registers: bool,
 }
 
@@ -35,6 +36,7 @@ struct Leaf {
     /// Within an array of more than one element.
     repeated: bool,
     bit_field: bool,
+    pointer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,8 @@ struct Shape {
     /// The alignment its members give it, an `aligned` attribute on the
     /// whole aside.
     natural: u64,
+    /// The alignment of the most aligned scalar in it.
+    scalars: u64,
     composite: bool,
     union: bool,
     leaves: Vec<Leaf>,
@@ -77,6 +81,7 @@ impl Shape {
                     .unwrap_or(1),
                 _ => alignment,
             },
+            scalars: 1,
             composite,
             union: matches!(layout.kind, LayoutKind::Union(_)),
             leaves: Vec::new(),
@@ -91,6 +96,7 @@ impl Shape {
             shared: false,
             repeated: false,
             bit_field: false,
+            pointer: false,
         };
         shape.collect(layout, place, 0, &mut { MOST_NODES })?;
         merge_ranges(&mut shape.defined);
@@ -194,7 +200,13 @@ impl Shape {
             bits
         };
         self.defined.push((at.offset, defined));
-        self.leaves.push(Leaf { bits, kind, ..at });
+        self.leaves.push(Leaf {
+            bits,
+            kind,
+            pointer: layout.kind == LayoutKind::Pointer,
+            ..at
+        });
+        self.scalars = self.scalars.max(alignment);
         Ok(())
     }
 
@@ -209,6 +221,7 @@ impl Shape {
         {
             return Err(AbiIssue::UnsupportedType);
         }
+        self.scalars = self.scalars.max(layout.alignment.unwrap_or(1));
         if width != 0 {
             self.defined.push((at.offset, width));
             self.leaves.push(Leaf {
@@ -225,27 +238,52 @@ impl Shape {
         (!self.composite).then(|| self.leaves[0].kind)
     }
 
-    /// The precision and the number of the members of an aggregate made of
-    /// up to `most` floats of one precision and nothing else, or of one float.
-    fn homogeneous(&self, most: usize) -> Option<(Precision, u64)> {
-        let LeafKind::Float(precision) = self.leaves.first()?.kind else {
+    /// The kind and the number of the members of an aggregate made of up to
+    /// `most` floats of one format and nothing else, or of one float.
+    fn homogeneous(&self, most: usize) -> Option<(LeafKind, u64)> {
+        let Leaf { kind, bits, .. } = *self.leaves.first()?;
+        if kind == LeafKind::Integer {
             return None;
-        };
+        }
         let mut offsets: Vec<u64> = self
             .leaves
             .iter()
-            .map(|leaf| (leaf.kind == LeafKind::Float(precision)).then_some(leaf.offset))
+            .map(|leaf| (leaf.kind == kind).then_some(leaf.offset))
             .collect::<Option<_>>()?;
         offsets.sort_unstable();
         offsets.dedup();
-        let bits = u64::from(precision.bits());
         let count = offsets.len() as u64;
         (offsets.len() <= most
             && count * bits == self.size * 8
             && (0..count)
                 .zip(&offsets)
                 .all(|(at, offset)| at * bits == *offset))
-        .then_some((precision, count))
+        .then_some((kind, count))
+    }
+
+    /// The precision of the only member of a structure that is a float.
+    fn lone_float(&self) -> Option<Precision> {
+        match self.leaves.as_slice() {
+            [
+                Leaf {
+                    kind: LeafKind::Float(precision),
+                    shared: false,
+                    bits,
+                    ..
+                },
+            ] if self.composite && *bits == self.size * 8 => Some(*precision),
+            _ => None,
+        }
+    }
+
+    /// [`Shape::homogeneous`] of up to four floats no wider than `floats` passes.
+    fn homogeneous_floats(&self, floats: FloatAbi) -> Option<(Precision, u64)> {
+        match self.homogeneous(4)? {
+            (LeafKind::Float(precision), count) => floats
+                .in_registers(u64::from(precision.bits() / 8))
+                .then_some((precision, count)),
+            _ => None,
+        }
     }
 }
 
@@ -329,7 +367,7 @@ impl Abi {
                 let start = cursor.clone();
                 Some(self.settled(layout, &mut cursor, |shape, cursor| {
                     *cursor = start.clone();
-                    self.result(shape, cursor)
+                    self.result(shape, named.is_some(), cursor)
                 })?)
             }
             None => None,
@@ -431,6 +469,14 @@ impl Abi {
         self.floats.in_registers(u64::from(precision.bits() / 8))
     }
 
+    /// Whether a value, or its last part, narrower than a register or a slot
+    /// begins where the register or the slot does on a big-endian target. A
+    /// scalar ends where that ends, and so does a structure of less than a
+    /// doubleword under ELF v2.
+    fn begins_at_start(self, shape: &Shape) -> bool {
+        shape.composite && !(self.convention == Convention::Elfv2 && shape.size < 8)
+    }
+
     /// Takes `size` bytes of the stack at `alignment`, in whole slots.
     /// A scalar narrower than its slot lies in the slot's low part.
     fn on_stack(
@@ -454,7 +500,11 @@ impl Abi {
         cursor.stack = start
             .checked_add(bytes.checked_next_multiple_of(word).ok_or(overflow)?)
             .ok_or(overflow)?;
-        let shift = if self.big_endian && !shape.composite && bytes < word {
+        // The n64 ABI right-justifies integers alone.
+        let at_start = self.begins_at_start(shape)
+            || self.convention == Convention::N64
+                && matches!(shape.scalar(), Some(LeafKind::Float(_)));
+        let shift = if self.big_endian && !at_start && bytes < word {
             word - bytes
         } else {
             0
@@ -474,12 +524,10 @@ impl Abi {
         })
     }
 
-    /// The bytes of `shape` from `from` that one general register holds. A
-    /// composite lies in it as a load from memory leaves it: on a big-endian
-    /// target one narrower than the register fills its high end.
+    /// The bytes of `shape` from `from` that one general register holds.
     fn in_general(self, index: u16, shape: &Shape, from: u64) -> AbiPiece {
         let bytes = (shape.size - from).min(self.word());
-        let low = if self.big_endian && shape.composite {
+        let low = if self.big_endian && self.begins_at_start(shape) {
             self.word() - bytes
         } else {
             0
@@ -513,6 +561,7 @@ impl Abi {
             size: self.word(),
             alignment: self.word(),
             natural: self.word(),
+            scalars: self.word(),
             composite: false,
             union: false,
             leaves: Vec::new(),
@@ -544,7 +593,7 @@ impl Abi {
             | Convention::Stdcall
             | Convention::Fastcall
             | Convention::Thiscall
-            | Convention::Regparm => self.i386(shape, cursor),
+            | Convention::Regparm => self.i386(shape, role, cursor),
             Convention::GoAmd64
             | Convention::GoArm64
             | Convention::GoAbi0
@@ -566,7 +615,12 @@ impl Abi {
 
     /// The place of the result, and in `cursor` what the address of a result
     /// in memory takes of the arguments' places.
-    fn result(self, shape: &Shape, cursor: &mut Cursor) -> Result<Passing, AbiIssue> {
+    fn result(
+        self,
+        shape: &Shape,
+        variadic: bool,
+        cursor: &mut Cursor,
+    ) -> Result<Passing, AbiIssue> {
         let integers = self.convention.integer_results();
         let general = |most: usize| {
             self.all_general(shape, integers, 0)
@@ -585,20 +639,16 @@ impl Abi {
                 _ => None,
             },
             Convention::Aapcs64 | Convention::AppleArm64 => match shape.homogeneous(4) {
-                Some((precision, count)) => Some(Passing::Direct(self.members(
-                    precision,
+                Some((kind, count)) => Some(Passing::Direct(self.members(
+                    kind,
                     count,
                     &self.convention.float_arguments()[..4],
                 ))),
-                None if scalar == Some(LeafKind::LongDouble) => {
-                    Some(Passing::Direct(self.vector(32, 0)))
-                }
                 None => general(2),
             },
             Convention::Aapcs32 => {
-                let homogeneous = shape
-                    .homogeneous(4)
-                    .filter(|(precision, _)| self.float_fits(*precision));
+                // A variadic function follows the base standard.
+                let homogeneous = shape.homogeneous_floats(self.floats).filter(|_| !variadic);
                 if let Some((precision, count)) = homogeneous {
                     let first = Cursor::default().singles(count, precision);
                     first.map(|first| Passing::Direct(self.vfp(first, count, precision)))
@@ -633,14 +683,13 @@ impl Abi {
                 Some(_) => general(2),
                 None => None,
             },
-            Convention::Elfv2 => match shape.homogeneous(8) {
-                Some((precision, count)) if self.float_fits(precision) => Some(Passing::Direct(
-                    self.members(precision, count, &self.convention.float_arguments()[..8]),
-                )),
-                _ if scalar == Some(LeafKind::LongDouble) => {
-                    Some(Passing::Direct(self.pair_of_doubles(37)))
-                }
-                _ => general(2),
+            Convention::Elfv2 => match self.in_doublewords(shape) {
+                Some((precision, count)) => Some(Passing::Direct(self.members(
+                    LeafKind::Float(precision),
+                    count,
+                    &self.convention.float_arguments()[..8],
+                ))),
+                None => general(2),
             },
             Convention::Cdecl
             | Convention::Stdcall
@@ -660,14 +709,20 @@ impl Abi {
         }
         let pointer = match self.convention.indirect_result() {
             Some(index) => AbiLocation::Register(index),
-            None if matches!(self.convention, Convention::Thiscall) => {
-                // The object's address has the only register.
+            None if self.convention == Convention::Thiscall
+                || self.convention == Convention::Fastcall && !self.wide_uses_registers =>
+            {
+                // The registers are for the arguments.
                 cursor.integer = self.convention.arguments().len();
                 let pointer = self.pointer(cursor)?;
                 cursor.integer = 0;
                 pointer
             }
-            None => self.pointer(cursor)?,
+            None => {
+                // The address is an argument, and no float.
+                cursor.leading = false;
+                self.pointer(cursor)?
+            }
         };
         Ok(Passing::Indirect {
             pointer,
@@ -713,12 +768,29 @@ impl Abi {
     }
 
     /// One register for each of the `count` floats of an aggregate.
-    fn members(self, precision: Precision, count: u64, registers: &[u16]) -> Vec<AbiPiece> {
-        let bytes = u64::from(precision.bits() / 8);
+    fn members(self, kind: LeafKind, count: u64, registers: &[u16]) -> Vec<AbiPiece> {
         (0..count)
             .zip(registers)
-            .map(|(member, index)| self.float_piece(*index, 0, member * bytes, bytes))
+            .flat_map(|(member, index)| match kind {
+                LeafKind::Float(precision) => {
+                    let bytes = u64::from(precision.bits() / 8);
+                    vec![self.float_piece(*index, 0, member * bytes, bytes)]
+                }
+                _ => self.vector(*index, member * 16),
+            })
             .collect()
+    }
+
+    /// The floats ELF v2 passes a homogeneous aggregate as, of which a
+    /// `long double` has two.
+    fn in_doublewords(self, shape: &Shape) -> Option<(Precision, u64)> {
+        match shape.homogeneous(8)? {
+            (LeafKind::Float(precision), count) if self.float_fits(precision) => {
+                Some((precision, count))
+            }
+            (LeafKind::LongDouble, count @ ..=4) => Some((Precision::Double, 2 * count)),
+            _ => None,
+        }
     }
 
     fn system_v(self, shape: &Shape, cursor: &mut Cursor) -> Result<Passing, AbiIssue> {
@@ -784,7 +856,7 @@ impl Abi {
                 0,
                 shape.size,
             );
-            piece.copy = (!role.named).then_some(AbiLocation::Register(*general));
+            piece.copy = (!role.named).then_some((AbiLocation::Register(*general), 0));
         }
         Ok(direct(piece))
     }
@@ -795,14 +867,15 @@ impl Abi {
         // Windows passes every argument of a variadic call as an integer.
         let vectors = !(self.windows() && role.variadic);
         let homogeneous = shape.homogeneous(4).filter(|_| vectors);
-        let quad = shape.scalar() == Some(LeafKind::LongDouble) && vectors;
-        if homogeneous.is_none() && !quad && shape.composite && shape.size > 16 {
+        if homogeneous.is_none() && shape.composite && shape.size > 16 {
             if self.apple() && !role.named {
                 cursor.integer = integers.len();
             }
             return self.by_reference(cursor);
         }
-        let alignment = if shape.composite {
+        // The standard asks for the alignment the members give; Windows and
+        // Apple for the type's own.
+        let alignment = if shape.composite && !self.windows() && !self.apple() {
             shape.natural
         } else {
             shape.alignment
@@ -811,18 +884,13 @@ impl Abi {
         if self.apple() && !role.named {
             return self.on_stack(cursor, shape, 0, alignment).map(direct);
         }
-        if let Some((precision, count)) = homogeneous {
+        if let Some((kind, count)) = homogeneous {
             let taken = usize::try_from(count).map_err(|_| AbiIssue::UnknownLayout)?;
             if let Some(registers) = floats.get(cursor.float..cursor.float + taken) {
                 cursor.float += taken;
-                return Ok(Passing::Direct(self.members(precision, count, registers)));
+                return Ok(Passing::Direct(self.members(kind, count, registers)));
             }
             cursor.float = floats.len();
-        } else if quad {
-            if let Some(slot) = floats.get(cursor.float) {
-                cursor.float += 1;
-                return Ok(Passing::Direct(self.vector(*slot, 0)));
-            }
         } else {
             // Apple's ABI lets a value aligned to 16 bytes start in any register.
             let first = if alignment == 16 && !self.apple() {
@@ -834,9 +902,12 @@ impl Abi {
                 cursor.integer = first + pieces.len();
                 return Ok(Passing::Direct(pieces));
             }
-            if self.windows() && role.variadic && cursor.integer < integers.len() {
+            if self.windows()
+                && role.variadic
+                && let Some(last) = integers.get(first)
+            {
                 // The stack goes on where the registers end.
-                let mut piece = self.in_general(integers[first.min(7)], shape, 0);
+                let mut piece = self.in_general(*last, shape, 0);
                 piece.bytes = 8;
                 cursor.integer = integers.len();
                 let rest = self.on_stack(cursor, shape, 8, 8)?;
@@ -891,8 +962,8 @@ impl Abi {
         let alignment = if aligned { 8 } else { 4 };
         // A variadic function follows the base standard.
         let homogeneous = shape
-            .homogeneous(4)
-            .filter(|(precision, _)| !role.variadic && self.float_fits(*precision));
+            .homogeneous_floats(self.floats)
+            .filter(|_| !role.variadic);
         if let Some((precision, count)) = homogeneous {
             if let Some(first) = cursor.singles(count, precision) {
                 return Ok(Passing::Direct(self.vfp(first, count, precision)));
@@ -966,8 +1037,8 @@ impl Abi {
             .map(direct)
     }
 
-    /// A float, or a structure of one or two scalars at least one of which is
-    /// a float, in a register for each.
+    /// A float, or a structure of one or two floats, or of one and an integer,
+    /// in a register for each.
     fn flattened(
         self,
         shape: &Shape,
@@ -987,7 +1058,9 @@ impl Abi {
                     vector += 1;
                     floats.get(vector - 1)
                 }
-                LeafKind::Integer if bytes <= self.word() && leaf.offset % 8 == 0 => {
+                LeafKind::Integer
+                    if !leaf.pointer && bytes <= self.word() && leaf.offset % 8 == 0 =>
+                {
                     general += 1;
                     integers.get(general - 1)
                 }
@@ -1162,13 +1235,9 @@ impl Abi {
         } else {
             cursor.integer
         };
-        let members = match shape.homogeneous(8) {
-            Some((precision, count)) if self.float_fits(precision) => {
-                Some((u64::from(precision.bits() / 8), count))
-            }
-            _ if shape.scalar() == Some(LeafKind::LongDouble) => Some((8, 2)),
-            _ => None,
-        };
+        let members = self
+            .in_doublewords(shape)
+            .map(|(precision, count)| (u64::from(precision.bits() / 8), count));
         let Some((bytes, count)) = members.filter(|_| cursor.float < floats.len()) else {
             return self.at_places(shape, cursor, first, |_, _| None);
         };
@@ -1185,35 +1254,60 @@ impl Abi {
         let Passing::Direct(places) = self.at_places(shape, cursor, first, |_, _| None)? else {
             unreachable!("places are direct")
         };
-        for mut place in places {
-            if !role.named
-                && let Some(piece) = pieces
-                    .iter_mut()
-                    .find(|piece| piece.object_offset == place.object_offset)
-            {
-                piece.copy = Some(place.location);
-            }
+        let mut left_over = Vec::new();
+        for place in places {
             let last = place.object_offset + place.bytes;
-            if last <= end {
-                continue;
+            if !role.named {
+                for piece in &mut pieces {
+                    if (place.object_offset..last).contains(&piece.object_offset) {
+                        let copy = self.part(&place, piece.object_offset, piece.bytes);
+                        piece.copy = Some((copy.location, copy.low));
+                    }
+                }
             }
             // What the float registers do not reach.
-            let skipped = end.saturating_sub(place.object_offset);
-            place.object_offset += skipped;
-            place.bytes -= skipped;
-            match &mut place.location {
-                AbiLocation::Stack(offset) => *offset += skipped as i64,
-                AbiLocation::Register(_) if !self.big_endian => place.low += skipped as u8,
-                AbiLocation::Register(_) => {}
+            let from = end.max(place.object_offset);
+            if from < last {
+                left_over.push(self.part(&place, from, last - from));
             }
-            pieces.push(place);
         }
+        pieces.append(&mut left_over);
         Ok(Passing::Direct(pieces))
     }
 
-    fn i386(self, shape: &Shape, cursor: &mut Cursor) -> Result<Passing, AbiIssue> {
+    /// The `bytes` bytes of the object from `from` where `place` holds them.
+    fn part(self, place: &AbiPiece, from: u64, bytes: u64) -> AbiPiece {
+        let before = from - place.object_offset;
+        let after = place.bytes - before - bytes;
+        let (location, low) = match place.location {
+            AbiLocation::Stack(offset) => (AbiLocation::Stack(offset + before as i64), 0),
+            register @ AbiLocation::Register(_) => (
+                register,
+                place.low + if self.big_endian { after } else { before } as u8,
+            ),
+        };
+        AbiPiece {
+            location,
+            low,
+            object_offset: from,
+            bytes,
+            ..place.clone()
+        }
+    }
+
+    fn i386(self, shape: &Shape, role: Role, cursor: &mut Cursor) -> Result<Passing, AbiIssue> {
+        // Windows passes the address of a structure that an attribute, on it
+        // or within it, aligns past a word.
+        if self.windows() && role.named && shape.composite && shape.alignment > shape.scalars.max(4)
+        {
+            return self.by_reference(cursor);
+        }
         let registers = self.convention.arguments();
-        let integer = shape.composite || shape.scalar() == Some(LeafKind::Integer);
+        let integer = if shape.composite {
+            shape.lone_float().is_none()
+        } else {
+            shape.scalar() == Some(LeafKind::Integer)
+        };
         if integer && cursor.integer < registers.len() {
             let words = usize::try_from(shape.size.div_ceil(4)).unwrap_or(usize::MAX);
             if self.convention == Convention::Regparm {
@@ -1229,26 +1323,11 @@ impl Abi {
                     shape,
                     0,
                 )));
-            } else if self.wide_uses_registers {
+            } else if self.wide_uses_registers || shape.composite && !self.windows() {
                 cursor.integer = cursor.integer.saturating_add(words).min(registers.len());
             }
         }
-        if self.windows() && shape.composite && shape.alignment > shape.natural.max(4) {
-            let registers = std::mem::replace(&mut cursor.integer, registers.len());
-            let passing = self.by_reference(cursor);
-            cursor.integer = registers;
-            return passing;
-        }
-        // Linux keeps the alignment of a type made for vectors.
-        let alignment = if shape.composite
-            && self.format == Format::Elf
-            && matches!(shape.alignment, 16 | 32 | 64)
-        {
-            shape.alignment
-        } else {
-            4
-        };
-        self.on_stack(cursor, shape, 0, alignment).map(direct)
+        self.on_stack(cursor, shape, 0, 4).map(direct)
     }
 
     fn i386_result(self, shape: &Shape) -> Option<Passing> {
@@ -1262,13 +1341,14 @@ impl Abi {
             Some(LeafKind::Integer) => {}
             // System V returns every composite in memory. Windows and Apple
             // return in registers one that is as large as a register or two.
-            None if !(self.windows() || self.apple()) || !matches!(shape.size, 1 | 2 | 4 | 8) => {
+            None if !(self.windows() || self.format == Format::MachO)
+                || !matches!(shape.size, 1 | 2 | 4 | 8) =>
+            {
                 return None;
             }
             None => {
-                if self.apple()
-                    && let [leaf] = shape.leaves.as_slice()
-                    && let LeafKind::Float(precision) = leaf.kind
+                if self.format == Format::MachO
+                    && let Some(precision) = shape.lone_float()
                 {
                     return Some(float(precision));
                 }

@@ -1,18 +1,19 @@
-use super::records::{Reader, u32_at};
+use super::records::Reader;
 use super::{CodeViewData, msf, symbols, types};
+use crate::loader::discover::read_word;
 use object::{Object, ObjectSection, ObjectSymbol};
 use std::path::Path;
 
 pub(super) fn type_stream(bytes: &[u8]) -> types::Types {
     let (Some(header), Some(start), Some(end), Some(size)) = (
-        u32_at(bytes, 4),
-        u32_at(bytes, 8),
-        u32_at(bytes, 12),
-        u32_at(bytes, 16),
+        read_word(bytes, 4),
+        read_word(bytes, 8),
+        read_word(bytes, 12),
+        read_word(bytes, 16),
     ) else {
         return types::Types::default();
     };
-    if u32_at(bytes, 0) != Some(20040203) || header < 56 || start != 0x1000 || end < start {
+    if read_word(bytes, 0) != Some(20040203) || header < 56 || start != 0x1000 || end < start {
         return types::Types::default();
     }
     let Some(bytes) = bytes.get(header as usize..(header as usize).saturating_add(size as usize))
@@ -52,7 +53,7 @@ pub(super) fn pdb(
     let Some(identity) = msf.stream(1) else {
         return data;
     };
-    if u32_at(&identity, 8) != Some(age) || identity.get(12..28) != Some(guid.as_slice()) {
+    if read_word(&identity, 8) != Some(age) || identity.get(12..28) != Some(guid.as_slice()) {
         return data;
     }
     if let Some(types) = msf.stream(2) {
@@ -65,20 +66,20 @@ pub(super) fn pdb(
     let Some(dbi) = msf.stream(3) else {
         return data;
     };
-    if u32_at(&dbi, 0) != Some(u32::MAX)
-        || u32_at(&dbi, 8) != Some(age)
+    if read_word(&dbi, 0) != Some(u32::MAX)
+        || read_word(&dbi, 8) != Some(age)
         || dbi.get(58..60) != Some(0x8664u16.to_le_bytes().as_slice())
     {
         return CodeViewData::default();
     }
-    let sizes = [24, 28, 32, 36, 40, 52].map(|at| u32_at(&dbi, at).unwrap_or(u32::MAX) as usize);
+    let sizes = [24, 28, 32, 36, 40, 52].map(|at| read_word(&dbi, at).unwrap_or(u32::MAX) as usize);
     let Some(offset) = sizes
         .into_iter()
         .try_fold(64usize, |sum, size| sum.checked_add(size))
     else {
         return CodeViewData::default();
     };
-    let Some(size) = u32_at(&dbi, 48).map(|size| size as usize) else {
+    let Some(size) = read_word(&dbi, 48).map(|size| size as usize) else {
         return CodeViewData::default();
     };
     let Some(table) = dbi.get(offset..offset.saturating_add(size)) else {
@@ -102,7 +103,7 @@ pub(super) fn coff(file: &object::File<'_>, sections: &[(u64, u64)]) -> CodeView
     for section in file.sections() {
         if section.name().ok() == Some(".debug$T")
             && let Ok(bytes) = section.data()
-            && u32_at(bytes, 0) == Some(4)
+            && read_word(bytes, 0) == Some(4)
         {
             data.types = types::Types::read(&bytes[4..], 0x1000);
             break;
@@ -130,7 +131,7 @@ pub(super) fn coff(file: &object::File<'_>, sections: &[(u64, u64)]) -> CodeView
             };
             match relocation.kind() {
                 object::RelocationKind::SectionOffset => {
-                    let Some(addend) = u32_at(&bytes, offset) else {
+                    let Some(addend) = read_word(&bytes, offset) else {
                         continue;
                     };
                     let Some(value) = symbol
@@ -155,7 +156,7 @@ pub(super) fn coff(file: &object::File<'_>, sections: &[(u64, u64)]) -> CodeView
                 _ => {}
             }
         }
-        if u32_at(&bytes, 0) != Some(4) {
+        if read_word(&bytes, 0) != Some(4) {
             continue;
         }
         let mut reader = Reader(&bytes[4..]);

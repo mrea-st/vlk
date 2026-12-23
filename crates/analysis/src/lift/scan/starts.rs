@@ -13,8 +13,10 @@ pub(in crate::lift) enum Flow {
     Jump(Option<u64>),
     /// A conditional branch.
     Branch(u64),
-    /// A return or a trap.
+    /// A return.
     End,
+    /// A trap that always happens.
+    Trap,
 }
 
 /// An instruction, with its delay slot where it has one, as the search for
@@ -117,9 +119,13 @@ pub(in crate::lift) fn function_starts(
     for (index, unit) in units.iter().enumerate() {
         // Data lies before a function more often than within one.
         let after_data = std::mem::replace(&mut next, unit.next) != unit.at;
-        if unit.padding {
-            padded |= closed;
-            closed |= unit.flow == Flow::End;
+        // A trap that nothing leads to fills space too, but also stands
+        // before the first case of a switch without a default.
+        let filling =
+            unit.flow == Flow::Trap && !jumps.contains_key(&unit.at) && !tabled.contains(&unit.at);
+        if unit.padding || filling {
+            padded |= closed && unit.padding;
+            closed |= matches!(unit.flow, Flow::End | Flow::Trap);
             continue;
         }
         // A frame is not opened right after a call that returns: the caller's
@@ -138,7 +144,7 @@ pub(in crate::lift) fn function_starts(
                 entries.insert(unit.at);
             }
         }
-        closed = matches!(unit.flow, Flow::Jump(_) | Flow::End);
+        closed = matches!(unit.flow, Flow::Jump(_) | Flow::End | Flow::Trap);
         padded = false;
         returns = match unit.flow {
             Flow::Call(target) if target != Some(unit.next) => Some(unit.next),

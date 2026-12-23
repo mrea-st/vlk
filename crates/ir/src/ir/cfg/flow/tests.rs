@@ -111,6 +111,10 @@ fn a_switch_with_unknown_cases_may_enter_any_block_after_it() {
         let start = [(0, FxHashMap::default())];
         let entry = forward(&mut Constants, &blocks, &Cfg::normal(&blocks), start);
         assert_eq!(entry[2].as_ref().unwrap().get(&1).copied(), expected);
+        let start = [(0, FxHashMap::default())];
+        let known =
+            super::forward_on_known_ways(&mut Constants, &blocks, &Cfg::normal(&blocks), start);
+        assert_eq!(known[2].as_ref().unwrap().get(&1).copied(), Some(8));
     }
 }
 

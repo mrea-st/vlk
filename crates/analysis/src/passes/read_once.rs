@@ -2,7 +2,7 @@ use rustc_hash::FxHashSet;
 
 use vlk_ir::ir::cfg::{Cfg, live_in_and_out, opaque};
 
-use crate::passes::copies::{left_by_call, substitute, truncated};
+use crate::passes::copies::{left_by_call, substitute, truncated, volatile_registers};
 use vlk_ir::ir::visit::{
     children, collect_reads, count_register, expr_width, faults, reads_memory, statement_registers,
 };
@@ -71,6 +71,7 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
     let types = crate::analysis::variables::types(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let (mut live_in, mut live_out) = live_in_and_out(ir);
+    let volatile = volatile_registers(ir);
     let cfg = Cfg::of(ir);
     let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
     let kept = |index: u16, value: &Expr, ir: &FunctionIr| {
@@ -100,7 +101,10 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             let StmtKind::Assign { dest, value, .. } = &ir.blocks[block].stmts[index].kind else {
                 continue;
             };
-            if declared.contains(&dest.index) || kept(dest.index, value, ir) {
+            if declared.contains(&dest.index)
+                || volatile.contains(&dest.index)
+                || kept(dest.index, value, ir)
+            {
                 continue;
             }
             let (dest, value) = (*dest, truncated(value, dest.width));
@@ -118,6 +122,13 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>)
             ) else {
                 continue;
             };
+            if (at, reader) != (block, index + 1) {
+                let mut sources = FxHashSet::default();
+                collect_reads(&value, &mut sources);
+                if !volatile.is_disjoint(&sources) {
+                    continue;
+                }
+            }
             let mut folded = ir.blocks[at].stmts[reader].clone();
             if !substitute(&mut folded, dest, &value) {
                 if definitions.of(dest.index).len() != 1

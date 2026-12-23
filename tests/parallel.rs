@@ -325,7 +325,7 @@ void *top(unsigned long n) { return invoke(n); }
     let top = named.find("top").unwrap().addr;
     let mut database = named.build_signatures(None).unwrap();
     assert!(database.entries.iter().any(|entry| entry.name == "malloc"));
-    // A recognized name changes the types inferred for the annotated caller.
+    // The recognized name shows in the annotated caller.
     for entry in &mut database.entries {
         if entry.name == "malloc" {
             entry.name = "abort".to_owned();
@@ -342,7 +342,7 @@ void *top(unsigned long n) { return invoke(n); }
     .unwrap();
     let unrecognized = Binary::open(&stripped)
         .unwrap()
-        .decompile(top, None)
+        .decompile(invoke, None)
         .map_err(|error| error.to_string());
     let mut sequential = Binary::open(&stripped).unwrap();
     sequential.identify(&database, None).unwrap();
@@ -352,8 +352,15 @@ void *top(unsigned long n) { return invoke(n); }
     let second = sequential
         .decompile(top, None)
         .map_err(|error| error.to_string());
-    assert_ne!(first, unrecognized);
+    let recognized = sequential
+        .decompile(invoke, None)
+        .map_err(|error| error.to_string());
+    let third = sequential
+        .decompile(top, None)
+        .map_err(|error| error.to_string());
+    assert_ne!(recognized, unrecognized);
     assert_eq!(first, second);
+    assert_eq!(first, third);
     let mut batch = Binary::open(&stripped).unwrap();
     batch.identify(&database, None).unwrap();
     let results = batch.decompile_many(&[top, top], None).unwrap();

@@ -4,7 +4,7 @@ use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{
     BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
 };
-use vlk_types::types::{CType, Convention, Param};
+use vlk_types::types::{CType, Convention, DebugLocal, Param};
 
 const V1: u16 = VARIABLE_BASE;
 const V2: u16 = VARIABLE_BASE + 1;
@@ -464,12 +464,12 @@ fn a_value_that_a_declaration_gives_does_not_move() {
         Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::Const(16)),
         Expr::Const(0xff),
     );
-    let slot = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(8));
+    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(-8i64 as u64));
     let read = FunctionIr::single_block(
         Isa::X86_64,
         vec![assign(V1, member.clone()), Stmt::ret(Expr::reg(V1, 64))],
     );
-    let stored = FunctionIr::single_block(
+    let mut stored = FunctionIr::single_block(
         Isa::X86_64,
         vec![
             assign(V1, member),
@@ -481,9 +481,15 @@ fn a_value_that_a_declaration_gives_does_not_move() {
                     width: 1,
                 },
             },
-            Stmt::ret(Expr::reg(V1, 64)),
+            Stmt::ret(Expr::reg(V1, 8)),
         ],
     );
+    stored.debug_locals.push(DebugLocal {
+        name: "member".into(),
+        ty: CType::int(1, false),
+        slot: -8,
+        size: 1,
+    });
     let declared = [V1].into_iter().collect();
     type Fold = fn(&mut FunctionIr, &rustc_hash::FxHashSet<u16>);
     let folds: [(FunctionIr, Fold); 2] = [

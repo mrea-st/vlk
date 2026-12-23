@@ -3,8 +3,8 @@
  *
  * Standard input holds records of a 32-bit code length, the code, sixteen
  * 64-bit registers in encoding order, the flags, zmm0 to zmm31 as eight
- * 64-bit slots each, lowest first, and k0 to k7. For each record the code
- * runs from that state (rsp and r15 excepted, which the harness keeps), and
+ * 64-bit slots each, lowest first, k0 to k7, and the memory at BUFFER. For
+ * each record the code runs from that state (rsp and r15 excepted, which the harness keeps), and
  * standard output receives the same state after it, then a byte: zero, or
  * the signal the code raised. */
 
@@ -20,7 +20,10 @@ typedef struct {
     uint64_t flags;
     uint64_t vectors[32][8];
     uint64_t masks[8];
+    uint64_t memory[24];
 } State;
+
+#define BUFFER ((void *)0x600000000000)
 
 void vlk_enter(State *state, void *code);
 
@@ -141,6 +144,11 @@ int main(void) {
         perror("mmap");
         return 1;
     }
+    if (mmap(BUFFER, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1,
+             0) != BUFFER) {
+        perror("mmap buffer");
+        return 1;
+    }
     int faults[] = {SIGILL, SIGFPE, SIGSEGV, SIGBUS, SIGTRAP};
     for (size_t i = 0; i < sizeof faults / sizeof *faults; i++) {
         struct sigaction action;
@@ -161,7 +169,9 @@ int main(void) {
         unsigned char status = (unsigned char)sigsetjmp(recovery, 1);
         if (status == 0) {
             State running = state;
+            memcpy(BUFFER, state.memory, sizeof state.memory);
             vlk_enter(&running, page);
+            memcpy(running.memory, BUFFER, sizeof running.memory);
             result = running;
         }
         State out = result;

@@ -340,6 +340,7 @@ fn an_analysis_read_back_from_its_bytes_renders_as_it_did() {
             binary
                 .render_analysis(analysis, &BTreeMap::new(), &[], None)
                 .expect("the analysis renders")
+                .0
                 .code
         };
         let mut compared = 0;

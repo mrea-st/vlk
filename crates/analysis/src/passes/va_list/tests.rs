@@ -1713,3 +1713,26 @@ fn an_argument_read_where_it_arrives_is_recovered() {
         assert_eq!(instructions.len(), 2, "{}", ir.render());
     }
 }
+
+#[test]
+fn registers_are_saved_once_where_the_function_starts_with_its_loop() {
+    let argument = Expr::reg(Convention::Lp64.arguments()[0], 64);
+    let mut ir = function(
+        Isa::RiscV64,
+        false,
+        vec![
+            vec![
+                put(Expr::Const(0x4000), argument.clone(), 8),
+                branch(vlk_ir::ir::Cond::Ne, value(1, 8), 0, 0),
+            ],
+            vec![give(argument)],
+        ],
+    );
+    ir.convention = Convention::Lp64;
+    let layout = joined(16);
+    let mut used = FxHashSet::from_iter([variable(1)]);
+    let read = read_registers_from_saves(&ir, layout, LIST, &mut used).expect("read from saves");
+    let entry = &read.blocks[0];
+    assert_eq!(vlk_ir::ir::cfg::Cfg::of(&read).entries(entry.start), 0);
+    assert_eq!(entry.stmts.len(), Convention::Lp64.arguments().len() + 1);
+}

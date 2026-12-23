@@ -1,7 +1,7 @@
 # API hashes
 
-An indirect call can use an address returned by a function that walks a table of names and
-compares their hashes with a constant. vlk follows the call result and comparison operands
+A program can look up the address of a function by walking a table of names and comparing their
+hashes with a constant. vlk follows the call result and comparison operands
 through the IR and evaluates the recovered hash routine on a small bundled list of Windows and C
 library export names. It does not identify hash routines by instruction bytes or substitute a
 built-in hash formula.
@@ -11,13 +11,13 @@ Results appear in `apiHashes` in function summaries: CLI `--summary`, JavaScript
 
 | Field | Meaning |
 | --- | --- |
-| `block`, `statement` | The call's position in the optimized IR, not an instruction address. |
+| `block`, `statement` | The position of the indirect call through the address, or of the call of the resolver when nothing calls it. It is a position in the optimized IR, not an instruction address. |
 | `resolver` | The function that returns the address. |
 | `routine` | The hash function for a separate hash call, or the resolver itself when vlk emulates the whole lookup. |
 | `hash` | The constant compared with. |
 | `candidates` | Matching names: none when no name matched, several on a collision. |
-| `complete` | `false` when other names may match or a budget stopped the evaluation. |
-| `indirectCall` | Whether the result is invoked, rather than returned as on i386. |
+| `complete` | Whether every name was compared: those of the bundled list, or those of the tables an emulated resolver walks. It is `false` when a budget stopped the evaluation, and when an emulated resolver returned at its first match. |
+| `use` | What the caller does with the address: `called`, `stored` or `returned`. |
 
 Matching names also appear in C comments; the indirect call itself stays unchanged and gets no
 inferred prototype. A match identifies the export selected in vlk's model of the process; it
@@ -26,8 +26,8 @@ whether the table contains that export.
 
 ## Supported lookups
 
-The analysis needs a direct resolver call with constant arguments and an indirect call through
-its result, or, on i386, a returned lookup result. For a separate hash function, vlk evaluates
+The analysis needs a direct resolver call with constant arguments whose result, with every bit
+of an address, is called, stored or returned. For a separate hash function, vlk evaluates
 the function on each name in [src/api_hashes/exports.txt](../src/api_hashes/exports.txt), as a
 zero-terminated byte string, or as UTF-16 when the routine reads 16-bit characters, with
 constant integer arguments.
@@ -39,9 +39,9 @@ module export tables; see [Windows processes](EMULATION.md#windows-processes). I
 `candidates` holds the returned name and collisions are not enumerated. Constant stack
 arguments are recovered from the call site.
 
-Supported architectures are x86-64, i386 and AArch64 for ELF, and x86-64 and i386 for Windows
-resolver emulation. Go images are skipped. The i386 fixtures return the lookup result instead of
-calling it, since an indirect call there often has an unknown argument count.
+Separate hash functions are evaluated on every architecture. Emulating a whole resolver needs a
+process image for it to walk, which exists for ELF and, on x86-64 and i386, for Windows. Go images
+are skipped.
 
 Each scan allows 2,000,000 IR statements and name evaluations in total. A whole-resolver
 evaluation allows at most 200,000 IR steps, and a separate hash-name evaluation 10,000 IR

@@ -213,7 +213,7 @@ pub fn import_argument_type(
                 .and_then(|param| match &param.ty {
                     CType::Int { bytes: 1 | 2, .. } => Some(CType::I32),
                     CType::Int { bytes: 4 | 8, .. } => Some(param.ty.clone()),
-                    CType::Named(name) if name == "_Bool" => Some(CType::I32),
+                    ty if ty.is_bool() => Some(CType::I32),
                     CType::Pointer(inner)
                         if match inner.as_ref() {
                             CType::Void | CType::Int { .. } => true,
@@ -281,7 +281,7 @@ fn unused_argument_type(image: &Image, analysis: &Analysis, value: &Expr) -> CTy
         if ty.is_pointer() {
             return CType::pointer_to(CType::Named("const void".into()));
         }
-        if ty == CType::Named("_Bool".into()) {
+        if ty.is_bool() {
             return ty;
         }
     }
@@ -295,7 +295,7 @@ fn unused_argument_type(image: &Image, analysis: &Analysis, value: &Expr) -> CTy
 }
 
 pub fn merge(left: &CType, right: &CType) -> CType {
-    if left == &CType::Named("_Bool".into()) || right == &CType::Named("_Bool".into()) {
+    if left.is_bool() || right.is_bool() {
         return CType::Named("_Bool".into());
     }
     if left == right {

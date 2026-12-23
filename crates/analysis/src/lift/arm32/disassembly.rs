@@ -29,8 +29,44 @@ pub(super) fn unsupported_declaration(image: &Image, address: u64) -> bool {
     )
 }
 
-pub fn disassembly(image: &Image, bytes: &[u8], addr: u64, max: usize) -> Vec<RawInstruction> {
-    let (decoded, stop) = decode(image, bytes, addr);
+/// Whether the code after `instruction`, which always runs, is not reached through it.
+fn exits(instruction: &Instruction) -> bool {
+    match instruction.opcode {
+        Opcode::B
+        | Opcode::BX
+        | Opcode::BXJ
+        | Opcode::TBB
+        | Opcode::TBH
+        | Opcode::UDF
+        | Opcode::ERET
+        | Opcode::RFE(..) => true,
+        Opcode::BL | Opcode::BLX | Opcode::STR | Opcode::CMP => false,
+        Opcode::POP | Opcode::LDM(..) => instruction
+            .operands
+            .iter()
+            .any(|operand| matches!(operand, Operand::RegList(list) if list & (1 << 15) != 0)),
+        _ => matches!(instruction.operands[0], Operand::Reg(register) if register.number() == 15),
+    }
+}
+
+/// The instructions of `bytes`, with `first_exit` those up to the first that ends the code.
+pub fn disassembly(
+    image: &Image,
+    bytes: &[u8],
+    addr: u64,
+    max: usize,
+    first_exit: bool,
+) -> Vec<RawInstruction> {
+    let (mut decoded, mut stop) = decode(image, bytes, addr);
+    if first_exit
+        && let Some(exit) = decoded.iter().position(|decoded| {
+            matches!(&decoded.instruction, Step::Execute { condition: None, instruction, .. }
+                if exits(instruction))
+        })
+    {
+        decoded.truncate(exit + 1);
+        stop = None;
+    }
     let mut literal_values = [None; 16];
     let mut lines: Vec<_> = decoded
         .iter()

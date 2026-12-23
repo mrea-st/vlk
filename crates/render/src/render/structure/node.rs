@@ -272,11 +272,11 @@ pub(in crate::render) fn ends(nodes: &[Node]) -> bool {
         Some(Node::Break { .. } | Node::Continue { .. }) => true,
         Some(Node::Forever { body }) => !breaks_out(body),
         Some(Node::If { then, els, .. }) => ends(then) && ends(els),
-        Some(Node::Switch {
-            arms,
-            default: Some(default),
-            ..
-        }) => arms.iter().all(|(_, body)| leaves(body)) && leaves(default),
+        // Without a default, the cases are all the values the index takes.
+        Some(Node::Switch { arms, default, .. }) => {
+            arms.iter().all(|(_, body)| leaves(body))
+                && default.as_ref().is_none_or(|default| leaves(default))
+        }
         _ => false,
     }
 }

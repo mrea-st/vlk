@@ -8,42 +8,47 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-TARGETS = ("elf", "pe", "macho", "functions", "decompile", "script_request", "mcp_request")
-MAGICS = {
-    b"\x7fELF": "elf",
-    b"MZ": "pe",
-    b"\xcf\xfa\xed\xfe": "macho",
-    b"\xce\xfa\xed\xfe": "macho",
-    b"\xfe\xed\xfa\xcf": "macho",
-    b"\xfe\xed\xfa\xce": "macho",
-    b"\xca\xfe\xba\xbe": "macho",
-}
+TARGETS = tuple(
+    target["name"] for target in tomllib.loads((ROOT / "fuzz/Cargo.toml").read_text())["bin"]
+)
+SEED_BYTES = 65536
+
+
+def is_text(data):
+    try:
+        data.decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    return b"\0" not in data
 
 
 def seed():
     for target in TARGETS:
         (ROOT / "fuzz/corpus" / target).mkdir(parents=True, exist_ok=True)
     count = 0
-    for path in sorted((ROOT / "tests/fixtures").rglob("*")):
-        if not path.is_file() or path.stat().st_size > 65536:
-            continue
-        data = path.read_bytes()
-        kind = next((kind for magic, kind in MAGICS.items() if data.startswith(magic)), None)
-        if kind is None:
-            continue
-        digest = hashlib.sha256(data).hexdigest()
-        for target in (kind, "functions", "decompile"):
-            (ROOT / "fuzz/corpus" / target / digest).write_bytes(data)
-        count += 1
+    # Every format the loader reads has fixtures here; a file that is none of them seeds the
+    # refusal.
+    for directory in ("tests/fixtures", "tests/data"):
+        for path in sorted((ROOT / directory).rglob("*")):
+            if not path.is_file() or path.stat().st_size > SEED_BYTES:
+                continue
+            data = path.read_bytes()
+            if is_text(data):
+                continue
+            digest = hashlib.sha256(data).hexdigest()
+            for target in ("open", "functions", "decompile"):
+                (ROOT / "fuzz/corpus" / target / digest).write_bytes(data)
+            count += 1
     # Each variant enters the real serde request decoder; no supplied script is executed.
     requests = {
         "script_request": [
-            b'{"op":"open","path":"binary","arch":"arm64e"}',
-            b'{"op":"functions","bin":"binary"}',
-            b'{"op":"decompile","bin":{"path":"binary","arch":"x86_64"},"addr":"0x0"}',
-            b'{"op":"navigate","bin":"binary","query":{}}',
+            b'{"op":"open","bin":{"path":"binary","options":{"arch":"arm64e"}}}',
+            b'{"op":"functions","bin":{"path":"binary"}}',
+            b'{"op":"decompile","bin":{"path":"binary","options":{"member":"a.o"}},"target":"0x0"}',
+            b'{"op":"decompileMany","bin":{"path":"binary","options":{"cache":false}},"targets":["main"]}',
         ],
         "mcp_request": [
             b'{"id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}',
@@ -56,7 +61,7 @@ def seed():
     for target, values in requests.items():
         for data in values:
             (ROOT / "fuzz/corpus" / target / hashlib.sha256(data).hexdigest()).write_bytes(data)
-    print(f"Seeded {count} binary fixtures (at most 65536 bytes each).", flush=True)
+    print(f"Seeded {count} binary fixtures (at most {SEED_BYTES} bytes each).", flush=True)
 
 
 def run(target, args):
@@ -68,7 +73,7 @@ def run(target, args):
         log = directory / f"{number}.log"
         command = [
             "cargo", "+nightly", "fuzz", "run", "--target-dir", "target/fuzz", target,
-            "--", f"-max_total_time={args.seconds}", "-max_len=65536", "-timeout=10",
+            "--", f"-max_total_time={args.seconds}", f"-max_len={SEED_BYTES}", "-timeout=10",
             "-rss_limit_mb=2048", "-print_final_stats=1",
         ]
         started = time.monotonic()

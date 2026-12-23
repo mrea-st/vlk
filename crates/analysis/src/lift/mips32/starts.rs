@@ -262,8 +262,8 @@ pub(in crate::lift) fn units(
                 | Op::CompactBranch { .. },
                 Some(target),
             ) => Flow::Branch(target),
-            (Op::Break, _) => Flow::End,
-            _ if instruction.always_traps() => Flow::End,
+            (Op::Break, _) => Flow::Trap,
+            _ if instruction.always_traps() => Flow::Trap,
             _ => Flow::Next,
         };
         let opens = |index: usize| {

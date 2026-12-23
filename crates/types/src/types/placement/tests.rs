@@ -501,3 +501,334 @@ fn words_past_the_last_argument_register_go_on_the_stack() {
         );
     }
 }
+
+fn long_double(size: u64) -> TypeLayout {
+    TypeLayout {
+        size,
+        alignment: Some(16),
+        kind: LayoutKind::LongDouble,
+        trivial: true,
+    }
+}
+
+fn aligned(alignment: u64, layout: TypeLayout) -> TypeLayout {
+    TypeLayout {
+        size: layout.size.next_multiple_of(alignment),
+        alignment: Some(alignment),
+        ..layout
+    }
+}
+
+#[test]
+fn aggregates_of_long_doubles_go_in_float_registers() {
+    let pair = aligned(16, object(vec![long_double(16), long_double(16)]));
+    for (convention, registers) in [
+        (Convention::Aapcs64, [34, 35, 36, 37]),
+        (Convention::Elfv2, [38, 39, 40, 41]),
+    ] {
+        let abi = allocate(convention, &[float(), pair.clone()], Some(&pair)).unwrap();
+        let expected = |skipped: u16| {
+            let step = if convention == Convention::Aapcs64 {
+                2
+            } else {
+                1
+            };
+            registers.map(|register| AbiLocation::Register(register - skipped * step))
+        };
+        assert_eq!(locations(&abi.arguments[1].passing), expected(0));
+        assert_eq!(locations(&abi.result.unwrap().passing), expected(1));
+    }
+}
+
+#[test]
+fn windows_and_apple_align_a_structure_as_its_type_is_aligned() {
+    let wide = aligned(16, object(vec![integer()]));
+    let place = |convention, format, before: usize, named| {
+        let arguments = [vec![integer(); before], vec![wide.clone()]].concat();
+        let abi = Abi::new(convention, format)
+            .place(&arguments, named, None)
+            .unwrap();
+        locations(&abi.arguments[before].passing)
+    };
+    let pair = [AbiLocation::Register(2), AbiLocation::Register(3)];
+    assert_eq!(place(Convention::Aapcs64, Format::Pe, 1, None), pair);
+    let next = [AbiLocation::Register(1), AbiLocation::Register(2)];
+    assert_eq!(place(Convention::Aapcs64, Format::Elf, 1, None), next);
+    for (convention, format, before, named) in [
+        (Convention::AppleArm64, Format::MachO, 9, None),
+        (Convention::Aapcs64, Format::Pe, 9, Some(1)),
+    ] {
+        let [AbiLocation::Stack(offset)] = place(convention, format, before, named)[..] else {
+            panic!("{convention:?} does not pass it on the stack");
+        };
+        assert_eq!(offset, 16, "{convention:?}");
+    }
+    let [AbiLocation::Stack(0)] = place(Convention::Aapcs64, Format::Pe, 7, Some(1))[..] else {
+        panic!("split between a register and the stack");
+    };
+}
+
+fn narrow(size: u64, kind: LayoutKind) -> TypeLayout {
+    TypeLayout {
+        size,
+        alignment: Some(size),
+        kind,
+        trivial: true,
+    }
+}
+
+fn word() -> TypeLayout {
+    narrow(4, LayoutKind::Integer)
+}
+
+#[test]
+fn i386_aligns_every_argument_to_a_word() {
+    let wide = aligned(16, object(vec![word()]));
+    let abi = allocate(Convention::Cdecl, &[word(), wide, word()], None).unwrap();
+    let begin = Convention::Cdecl.stack_arguments().unwrap();
+    let places: Vec<_> = abi
+        .arguments
+        .iter()
+        .flat_map(|value| locations(&value.passing))
+        .collect();
+    assert_eq!(
+        places,
+        [0, 4, 20].map(|offset| AbiLocation::Stack(begin + offset))
+    );
+}
+
+#[test]
+fn windows_passes_an_aligned_structure_by_address_on_i386() {
+    let inner = aligned(16, object(vec![word()]));
+    let outer = aligned(16, object(vec![inner.clone()]));
+    let place = |convention, layout: &TypeLayout, named| {
+        let abi = Abi::new(convention, Format::Pe)
+            .place(&[word(), layout.clone()], named, None)
+            .unwrap();
+        abi.arguments[1].passing.clone()
+    };
+    for layout in [&inner, &outer] {
+        assert!(matches!(
+            place(Convention::Cdecl, layout, None),
+            Passing::Indirect {
+                pointer: AbiLocation::Stack(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            place(Convention::Cdecl, layout, Some(1)),
+            Passing::Direct(_)
+        ));
+        assert!(matches!(
+            place(Convention::Fastcall, layout, None),
+            Passing::Indirect {
+                pointer: AbiLocation::Register(_),
+                ..
+            }
+        ));
+    }
+    let double = object(vec![float()]);
+    assert!(matches!(
+        place(Convention::Cdecl, &double, None),
+        Passing::Direct(_)
+    ));
+}
+
+#[test]
+fn apple_returns_small_structures_in_registers_on_i386() {
+    let result = |layout: &TypeLayout| {
+        Abi::new(Convention::Cdecl, Format::MachO)
+            .place(&[], None, Some(layout))
+            .unwrap()
+            .result
+            .unwrap()
+            .passing
+    };
+    assert_eq!(
+        locations(&result(&object(vec![word(), word()]))),
+        [AbiLocation::Register(0), AbiLocation::Register(2)]
+    );
+    assert_eq!(
+        locations(&result(&object(vec![float()]))),
+        [AbiLocation::Register(318)]
+    );
+    assert!(matches!(
+        result(&object(vec![float(), float()])),
+        Passing::Indirect { .. }
+    ));
+}
+
+#[test]
+fn fastcall_keeps_its_registers_from_a_result_in_memory() {
+    let large = aligned(4, object(vec![word(), word(), word()]));
+    let place = |format, wide_uses_registers, arguments: &[TypeLayout]| {
+        let abi = Abi {
+            wide_uses_registers,
+            ..Abi::new(Convention::Fastcall, format)
+        }
+        .place(arguments, None, Some(&large))
+        .unwrap();
+        let last = locations(&abi.arguments.last().unwrap().passing)[0];
+        (locations(&abi.result.unwrap().passing)[0], last)
+    };
+    let [first, second] =
+        [0, 1].map(|at| AbiLocation::Register(Convention::Fastcall.arguments()[at]));
+    let begin = Convention::Fastcall.stack_arguments().unwrap();
+    let stack = AbiLocation::Stack(begin);
+    assert_eq!(place(Format::Pe, false, &[word()]), (stack, first));
+    assert_eq!(place(Format::Pe, true, &[word()]), (first, second));
+    let small = aligned(4, object(vec![word()]));
+    let after = [small, word()];
+    assert_eq!(place(Format::Pe, false, &after), (stack, first));
+    assert_eq!(place(Format::Elf, false, &after), (stack, second));
+}
+
+fn single() -> TypeLayout {
+    narrow(4, LayoutKind::Float(Precision::Single))
+}
+
+#[test]
+fn a_structure_of_one_float_goes_as_the_float_under_regparm() {
+    let arguments = [
+        aligned(4, object(vec![single()])),
+        object(vec![float()]),
+        word(),
+    ];
+    let abi = allocate(Convention::Regparm, &arguments, None).unwrap();
+    let begin = Convention::Regparm.stack_arguments().unwrap();
+    let places: Vec<_> = abi
+        .arguments
+        .iter()
+        .flat_map(|value| locations(&value.passing))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            AbiLocation::Stack(begin),
+            AbiLocation::Stack(begin + 4),
+            AbiLocation::Register(Convention::Regparm.arguments()[0]),
+        ]
+    );
+}
+
+#[test]
+fn a_variadic_arm_function_returns_a_float_in_general_registers() {
+    let result = |named| {
+        Abi::new(Convention::Aapcs32, Format::Elf)
+            .place(&[word()], named, Some(&float()))
+            .unwrap()
+            .result
+            .unwrap()
+            .passing
+    };
+    assert_eq!(locations(&result(None)), [AbiLocation::Register(64)]);
+    assert_eq!(
+        locations(&result(Some(1))),
+        [AbiLocation::Register(0), AbiLocation::Register(1)]
+    );
+}
+
+#[test]
+fn elfv2_right_justifies_a_structure_of_less_than_a_doubleword() {
+    let place = |layout: TypeLayout| {
+        let arguments = [
+            vec![layout.clone()],
+            vec![integer(); 7],
+            vec![layout.clone()],
+        ]
+        .concat();
+        let abi = Abi {
+            big_endian: true,
+            ..Abi::new(Convention::Elfv2, Format::Elf)
+        }
+        .place(&arguments, None, Some(&layout))
+        .unwrap();
+        let begin = Convention::Elfv2.stack_arguments().unwrap();
+        let first = |value: &ValueAbi| match &value.passing {
+            Passing::Direct(pieces) => pieces.last().unwrap().clone(),
+            Passing::Indirect { .. } => panic!("by address"),
+        };
+        let AbiLocation::Stack(offset) = first(&abi.arguments[8]).location else {
+            panic!("not on the stack");
+        };
+        (
+            first(&abi.arguments[0]).low,
+            first(&abi.result.unwrap()).low,
+            offset - begin,
+        )
+    };
+    let small = aligned(4, object(vec![word()]));
+    assert_eq!(place(small), (0, 0, 4));
+    let longer = aligned(4, object(vec![word(), word(), word()]));
+    let (register, result, _) = place(longer);
+    assert_eq!((register, result), (4, 4));
+}
+
+#[test]
+fn elfv2_copies_every_float_of_an_unnamed_structure() {
+    let copies = |big_endian, before: usize| {
+        let floats = aligned(4, object(vec![single(), single(), single()]));
+        let arguments = [vec![integer(); before], vec![floats]].concat();
+        let abi = Abi {
+            big_endian,
+            ..Abi::new(Convention::Elfv2, Format::Elf)
+        }
+        .place(&arguments, Some(1), None)
+        .unwrap();
+        let Passing::Direct(pieces) = &abi.arguments[before].passing else {
+            panic!("by address");
+        };
+        pieces
+            .iter()
+            .map(|piece| piece.copy.unwrap())
+            .collect::<Vec<_>>()
+    };
+    let registers = Convention::Elfv2.arguments();
+    let [first, second] = [1, 2].map(|at| AbiLocation::Register(registers[at]));
+    assert_eq!(copies(false, 1), [(first, 0), (first, 4), (second, 0)]);
+    assert_eq!(copies(true, 1), [(first, 4), (first, 0), (second, 4)]);
+    let begin = Convention::Elfv2.stack_arguments().unwrap();
+    assert_eq!(
+        copies(false, 8),
+        [0, 4, 8].map(|offset| (AbiLocation::Stack(begin + offset), 0))
+    );
+}
+
+#[test]
+fn n64_left_justifies_a_float_on_the_stack() {
+    let arguments = [vec![integer(); 8], vec![single(), word()]].concat();
+    let abi = Abi {
+        big_endian: true,
+        ..Abi::new(Convention::N64, Format::Elf)
+    }
+    .place(&arguments, None, None)
+    .unwrap();
+    let begin = Convention::N64.stack_arguments().unwrap();
+    let place = |at: usize| locations(&abi.arguments[at].passing);
+    assert_eq!(place(8), [AbiLocation::Stack(begin)]);
+    assert_eq!(place(9), [AbiLocation::Stack(begin + 12)]);
+}
+
+#[test]
+fn o32_passes_no_float_in_a_float_register_after_the_address_of_a_result() {
+    let large = aligned(4, object(vec![word(), word(), word()]));
+    let abi = allocate(Convention::O32, &[float()], Some(&large)).unwrap();
+    let registers = Convention::O32.arguments();
+    assert_eq!(
+        locations(&abi.arguments[0].passing),
+        [2, 3].map(|at| AbiLocation::Register(registers[at]))
+    );
+}
+
+#[test]
+fn riscv_passes_a_structure_of_a_float_and_a_pointer_in_general_registers() {
+    let place = |other: LayoutKind| {
+        let layout = object(vec![float(), narrow(8, other)]);
+        let abi = allocate(Convention::Lp64, &[layout], None).unwrap();
+        locations(&abi.arguments[0].passing)
+    };
+    let [first, second] = [0, 1].map(|at| AbiLocation::Register(Convention::Lp64.arguments()[at]));
+    let float = AbiLocation::Register(Convention::Lp64.float_arguments()[0]);
+    assert_eq!(place(LayoutKind::Pointer), [first, second]);
+    assert_eq!(place(LayoutKind::Integer), [float, first]);
+}

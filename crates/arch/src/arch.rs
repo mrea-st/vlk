@@ -102,6 +102,13 @@ pub mod aarch64 {
     /// The low 64 bits of v0; each vector register is a pair of slots, low
     /// half first.
     pub const V0: u16 = 32;
+
+    /// The page the instruction `word` at `pc` forms, where it is an `adrp`.
+    pub fn page(word: u32, pc: u64) -> Option<u64> {
+        let immediate = (word >> 5 & 0x7_ffff) << 2 | word >> 29 & 3;
+        let pages = i64::from((immediate << 11) as i32 >> 11);
+        (word & 0x9f00_0000 == 0x9000_0000).then(|| (pc & !0xfff).wrapping_add_signed(pages << 12))
+    }
 }
 
 pub mod riscv64 {

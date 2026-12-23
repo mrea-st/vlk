@@ -122,7 +122,11 @@ fn decode(
         Isa::AArch64 => Ok(aarch64(bytes, addr, max_lines, extent)),
         Isa::Arm32 if image.byte_order() == Some(object::Endianness::Little) || image.arm_be8 => {
             Ok(crate::lift::arm32_disassembly(
-                image, bytes, addr, max_lines,
+                image,
+                bytes,
+                addr,
+                max_lines,
+                extent == Extent::FirstExit,
             ))
         }
         Isa::RiscV32 | Isa::RiscV64 => Ok(riscv64(image, bytes, addr, max_lines, extent)),
@@ -911,14 +915,12 @@ fn comment(
 
 fn function_name(image: &Image, address: u64) -> Option<String> {
     let address = image.code_address(address);
-    let (start, function) = image.functions.range(..=address).next_back()?;
+    let function = image.function_containing(address)?;
     let name = function.name.as_deref()?;
-    if *start == address {
-        return Some(name.to_owned());
-    }
-    let size = function.size?;
-    let end = start.checked_add(size)?;
-    (address < end).then(|| format!("{name}+0x{:x}", address - start))
+    Some(match address - function.addr {
+        0 => name.to_owned(),
+        offset => format!("{name}+0x{offset:x}"),
+    })
 }
 
 fn quoted(text: &str) -> String {

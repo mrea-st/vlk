@@ -711,9 +711,6 @@ pub(super) fn end_of_sections(
         .and_then(|end| end.checked_next_multiple_of(alignment))
 }
 
-/// What relocating a MIPS object adds to it: the global offset table a
-/// linker would build, through which position-independent code reaches
-/// what it names.
 /// The release 6 PC-relative relocations: a branch or call's 21- or
 /// 26-bit word offset, a load's 19-bit word or 18-bit doubleword offset.
 pub(super) const R_MIPS_PC21_S2: object::elf::RelocationType = object::elf::RelocationType(60);
@@ -742,6 +739,9 @@ pub(super) fn with_pc_offset(word: u32, (bits, scale): (u32, u32), pc: u64, valu
     word & !mask | (value.wrapping_sub(from) >> scale) as u32 & mask
 }
 
+/// What relocating a MIPS object adds to it: the global offset table a
+/// linker would build, through which position-independent code reaches
+/// what it names.
 pub(super) struct MipsTable {
     pub address: u64,
     pub bytes: Vec<u8>,

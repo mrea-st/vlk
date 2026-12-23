@@ -577,3 +577,34 @@ fn sessions_open_a_settled_input_again_without_reading_it() {
         .input_digest;
     assert_ne!(first, second);
 }
+
+#[test]
+fn a_session_keeps_the_analysis_where_the_options_name_no_other_place() {
+    let directory = directory("session-default");
+    let input = directory.join("input.o");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tail_calls.o");
+    fs::copy(fixture, &input).unwrap();
+    let beside = directory.join("input.o.vlk-cache");
+    let _ = fs::remove_file(&beside);
+    let elsewhere = directory.join("elsewhere");
+    let _ = fs::remove_file(&elsewhere);
+
+    let mut session = Session::default();
+    session.open(&input).unwrap();
+    drop(session);
+    assert!(!beside.exists(), "the library was asked for no cache");
+
+    let mut session = Session::with_cache(Location::Path(elsewhere.clone()));
+    let off = OpenOptions {
+        cache: Some(Location::Enabled(false)),
+        ..OpenOptions::default()
+    };
+    session.open_with(&input, &off).unwrap();
+    drop(session);
+    assert!(!elsewhere.exists(), "the options come before the session");
+
+    let mut session = Session::with_cache(Location::Path(elsewhere.clone()));
+    session.open(&input).unwrap();
+    drop(session);
+    assert!(elsewhere.exists() && !beside.exists());
+}

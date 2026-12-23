@@ -617,10 +617,9 @@ fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
             }),
         ],
     );
-    let passes: [fn(&mut FunctionIr); 4] = [
+    let passes: [fn(&mut FunctionIr); 3] = [
         inline_local_copies,
         crate::passes::dce::dce,
-        crate::passes::dce::dce_flow,
         crate::passes::frame::elide_callee_saves,
     ];
     for pass in passes {
@@ -781,4 +780,106 @@ fn the_address_of_an_updated_object_stays_in_the_accesses() {
     assert_eq!(folded(update(&named, &one)), [update(&place, &one)]);
     // Read as a number as well, the sum keeps its name.
     assert_eq!(folded(update(&named, &named)).len(), 2);
+}
+
+#[test]
+fn a_volatile_value_is_read_where_the_program_reads_it() {
+    let (value, sum) = (6, VARIABLE_BASE);
+    let read = || Expr::bin(BinOp::Add, Expr::reg(value, 64), Expr::Const(1));
+    let given = |value| {
+        Stmt::assign(
+            RegRef {
+                index: sum,
+                width: 64,
+            },
+            value,
+        )
+    };
+    let store = || Stmt::store(Expr::reg(7, 64), Expr::Const(7), 8);
+    let returned = |value| Stmt::ret(value);
+    for (ty, moves) in [("volatile uint64_t", false), ("uint64_t", true)] {
+        for between in [false, true] {
+            let mut stmts = vec![given(read())];
+            stmts.extend(between.then(store));
+            stmts.push(returned(Expr::reg(sum, 64)));
+            let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+            ir.params.push(Param {
+                index: value,
+                name: "value".to_owned(),
+                ty: CType::Named(ty.to_owned()),
+            });
+            for pass in [
+                super::copy_propagate,
+                super::inline_local_copies,
+                crate::passes::read_once::fold_values_read_once,
+            ] {
+                let mut folded = ir.clone();
+                pass(&mut folded);
+                assert!(
+                    moves || !between || folded.blocks[0].stmts == ir.blocks[0].stmts,
+                    "{ty}: {}",
+                    folded.render()
+                );
+            }
+            super::copy_propagate(&mut ir);
+            assert_eq!(
+                ir.blocks[0].stmts.last() == Some(&returned(read())),
+                moves || !between,
+                "{ty}: {}",
+                ir.render()
+            );
+        }
+        // Read twice, it may have changed between.
+        let copy = given(Expr::reg(value, 64));
+        let named = Expr::reg(sum, 64);
+        let doubled = returned(Expr::bin(BinOp::Add, named.clone(), named));
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![copy.clone(), doubled]);
+        ir.params.push(Param {
+            index: value,
+            name: "value".to_owned(),
+            ty: CType::Named(ty.to_owned()),
+        });
+        super::copy_propagate(&mut ir);
+        assert_eq!(
+            ir.blocks[0].stmts[0] != copy,
+            moves,
+            "{ty}: {}",
+            ir.render()
+        );
+    }
+}
+
+#[test]
+fn an_offset_moves_into_each_address_it_starts() {
+    let register = 64;
+    let word = |base: Expr, offset| Expr::Load {
+        addr: Box::new(Expr::bin(BinOp::Add, base, Expr::Const(offset))),
+        width: 8,
+        signed: false,
+    };
+    let offset = || Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(16));
+    let base = || Expr::reg(register, 64);
+    for (reader, moves) in [
+        (
+            Expr::bin(BinOp::Xor, word(base(), 0), word(base(), 8)),
+            true,
+        ),
+        (Expr::bin(BinOp::Xor, word(base(), 0), base()), false),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                Stmt::assign(
+                    RegRef {
+                        index: register,
+                        width: 64,
+                    },
+                    offset(),
+                ),
+                returns(reader),
+            ],
+        );
+        copy_propagate(&mut ir);
+        assert_eq!(ir.blocks[0].stmts.len() == 1, moves, "{}", ir.render());
+    }
 }

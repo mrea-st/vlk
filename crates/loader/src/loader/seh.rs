@@ -24,11 +24,7 @@ pub struct Scope {
 }
 
 fn word(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes(
-        bytes[offset..offset + 4]
-            .try_into()
-            .expect("a four-byte slice always fits a u32"),
-    )
+    super::discover::read_word(bytes, offset).expect("each field lies in its record")
 }
 
 use super::image_reads::bounded_bytes as read_bytes;

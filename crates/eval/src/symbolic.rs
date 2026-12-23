@@ -1,6 +1,7 @@
 mod solver;
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -121,8 +122,10 @@ pub fn explore(
     binary: &dyn crate::emulation::Executable,
     start: &str,
     options: &Options,
+    deadline: Option<Instant>,
 ) -> vlk_base::error::Result<Report> {
     let state = State::new(binary, start, options)?;
+    state.limit(deadline);
     state.explore(binary, options)
 }
 
@@ -162,11 +165,12 @@ pub fn solve(
     binary: &dyn crate::emulation::Executable,
     start: &str,
     options: &Options,
+    deadline: Option<Instant>,
 ) -> vlk_base::error::Result<Report> {
     if options.returns.is_none() || !options.find.is_empty() {
         return Err(invalid("solve requires returns and no find addresses"));
     }
-    explore(binary, start, options)
+    explore(binary, start, options, deadline)
 }
 /// One conditional branch side that was not shown to be feasible.
 #[derive(Clone, Debug, Serialize)]
@@ -195,8 +199,10 @@ pub fn branch_feasibility(
     binary: &dyn crate::emulation::Executable,
     start: &str,
     options: &Options,
+    deadline: Option<Instant>,
 ) -> vlk_base::error::Result<FeasibilityReport> {
     let state = State::new(binary, start, options)?;
+    state.limit(deadline);
     state.branch_feasibility(binary, options)
 }
 

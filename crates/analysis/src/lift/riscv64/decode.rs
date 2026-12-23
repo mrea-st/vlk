@@ -247,6 +247,16 @@ pub struct Instruction {
 }
 
 impl Instruction {
+    /// Whether this always traps, as a write to a read-only status register
+    /// does.
+    pub(crate) fn always_traps(&self) -> bool {
+        match self.op {
+            Op::Ebreak | Op::Illegal => true,
+            Op::Csr { op, .. } => (op == Csr::Write || self.rs1 != 0) && self.imm >> 10 & 3 == 3,
+            _ => false,
+        }
+    }
+
     pub(super) fn new(op: Op) -> Self {
         Self {
             op,

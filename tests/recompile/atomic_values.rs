@@ -165,7 +165,7 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
         ],
     );
     vlk::passes::memory::forward_stored_values(&mut saved);
-    vlk::passes::memory::forward_spilled_variables(&mut saved);
+    vlk::passes::memory::forward_stored_values(&mut saved);
     let code = vlk::render::render(&saved, &[], &Default::default(), &[]);
     assert!(!code.contains("return a;"), "{code}");
     text.push_str(&code);
@@ -242,7 +242,7 @@ fn incoming_and_atomic_frame_slots_are_not_forwarded() {
             ],
         );
         vlk::passes::memory::forward_stored_values(&mut ir);
-        vlk::passes::memory::forward_spilled_variables(&mut ir);
+        vlk::passes::memory::forward_stored_values(&mut ir);
         vlk::passes::memory::promote_frame_slots(&mut ir);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(!code.contains("return a;"), "{}\n{code}", ir.render());

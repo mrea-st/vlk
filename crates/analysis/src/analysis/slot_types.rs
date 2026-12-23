@@ -72,6 +72,22 @@ pub fn slot_types<'p>(
                         {
                             constant_slots.insert(slot);
                         }
+                        match value {
+                            Expr::Reg { index, .. } => walk
+                                .found
+                                .copies
+                                .push((Place::Slot(slot), Place::Register(*index, *width))),
+                            Expr::Const(bits) if *width == 4 && just_below_zero(*bits) => {
+                                walk.found.negative.insert(slot);
+                            }
+                            _ => {
+                                if let Some(source) = walk.loaded_whole(value, *width) {
+                                    walk.found
+                                        .copies
+                                        .push((Place::Slot(slot), Place::Slot(source)));
+                                }
+                            }
+                        }
                         let ty = match value {
                             Expr::Reg { index, .. } => typed(*index),
                             Expr::Apply { op, .. } => op.result_precision().map(float_type),
@@ -93,6 +109,9 @@ pub fn slot_types<'p>(
                     if let Expr::Load { addr, width, .. } = value
                         && let Some(slot) = walk.local(addr)
                     {
+                        walk.found
+                            .copies
+                            .push((Place::Register(dest.index, *width), Place::Slot(slot)));
                         match typed(dest.index) {
                             Some(ty) => walk.found.strong.push((slot, ty)),
                             // A value loaded into a variable no type is known
@@ -235,6 +254,14 @@ pub fn slot_types<'p>(
     for (slot, signed) in evidence.signs {
         *signs.entry(slot).or_insert(signed) |= signed;
     }
+    for slot in signed_through_copies(&signs, &evidence.copies) {
+        signs.entry(slot).or_insert(true);
+    }
+    // No read tells the sign of a slot the function only writes, so the
+    // constant is taken for the number it is closest to.
+    for slot in evidence.negative.difference(&evidence.read) {
+        signs.entry(*slot).or_insert(true);
+    }
     let points_to = points_to
         .into_iter()
         .filter_map(|(slot, target)| target.map(|target| (slot, target)))
@@ -245,6 +272,51 @@ pub fn slot_types<'p>(
         signs,
         points_to,
     }
+}
+
+/// Whether 32 bits are in the range, down to -32768, where a constant is far
+/// more often a small negative number than an address or a mask.
+fn just_below_zero(bits: u64) -> bool {
+    (-(1 << 15)..0).contains(&(bits as u32 as i32))
+}
+
+/// The slots whose value a copy takes to a slot that a signed operation reads.
+/// One that only unsigned operations read keeps its sign, and so does what is
+/// copied to it. A read that extends with zeros tells nothing: that is how a
+/// 32-bit register is loaded.
+fn signed_through_copies(signs: &FxHashMap<i64, bool>, copies: &[(Place, Place)]) -> Vec<i64> {
+    let mut sources: FxHashMap<Place, Vec<Place>> = FxHashMap::default();
+    for (copy, source) in copies {
+        sources.entry(*copy).or_default().push(*source);
+    }
+    let mut open: Vec<Place> = signs
+        .iter()
+        .filter(|(_, signed)| **signed)
+        .map(|(slot, _)| Place::Slot(*slot))
+        .collect();
+    let mut seen: FxHashSet<Place> = open.iter().copied().collect();
+    let mut found = Vec::new();
+    while let Some(place) = open.pop() {
+        for source in sources.get(&place).into_iter().flatten() {
+            if matches!(source, Place::Slot(slot) if signs.get(slot) == Some(&false)) {
+                continue;
+            }
+            if seen.insert(*source) {
+                open.push(*source);
+                if let Place::Slot(slot) = source {
+                    found.push(*slot);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Where a copied value is: a slot, or a register with the bytes that are copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Place {
+    Slot(i64),
+    Register(u16, u8),
 }
 
 pub fn char_pointer(ty: &CType) -> bool {
@@ -261,6 +333,12 @@ struct Evidence {
     weak: Vec<(i64, CType)>,
     /// The slots signed (`true`) and unsigned operations read.
     signs: Vec<(i64, bool)>,
+    /// Each place a value is copied to, with the place it comes from.
+    copies: Vec<(Place, Place)>,
+    /// The slots a constant just below zero is stored to.
+    negative: FxHashSet<i64>,
+    /// The slots the function reads in any way.
+    read: FxHashSet<i64>,
     integer_uses: FxHashSet<i64>,
     /// Offset arithmetic outside a memory address reads a spilled pointer as an integer.
     offsets: FxHashSet<i64>,
@@ -285,6 +363,16 @@ impl Walk<'_> {
                 rhs,
             } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => self.loaded(lhs),
             Expr::SignExtend { value, .. } => self.loaded(value),
+            _ => None,
+        }
+    }
+
+    /// The slot a value is read from when it is all of `width` bytes there.
+    fn loaded_whole(&self, value: &Expr, width: u8) -> Option<i64> {
+        match value {
+            Expr::Load {
+                addr, width: read, ..
+            } if *read == width => self.local(addr),
             _ => None,
         }
     }
@@ -341,6 +429,7 @@ impl Walk<'_> {
     fn visit_in_address(&mut self, expr: &Expr, address: bool) {
         match expr {
             Expr::Load { addr, width, .. } => {
+                self.found.read.extend(self.state.stack(addr));
                 self.address(addr, CType::int(*width, false));
                 self.visit_in_address(addr, true);
                 return;
@@ -353,6 +442,7 @@ impl Walk<'_> {
                         (op.argument_precision(), arg)
                         && u32::from(*width) * 8 == u32::from(precision.bits())
                     {
+                        self.found.read.extend(self.state.stack(addr));
                         match self.loaded(arg) {
                             Some(slot) => self.found.weak.push((slot, float_type(precision))),
                             None => self.address(addr, float_type(precision)),

@@ -1292,7 +1292,10 @@ fn passed_value(isa: Isa, kind: CallKind, abi: Abi, value: &ValueAbi) -> Option<
     };
     let mut parts = Vec::new();
     for piece in pieces {
-        match (piece.copy.unwrap_or(piece.location), piece.class) {
+        match (
+            piece.copy.map_or(piece.location, |(place, _)| place),
+            piece.class,
+        ) {
             (AbiLocation::Register(register), Some(RegisterClass::Simd))
                 if piece.copy.is_none() =>
             {
@@ -1310,30 +1313,28 @@ fn passed_value(isa: Isa, kind: CallKind, abi: Abi, value: &ValueAbi) -> Option<
             }
         }
     }
-    if value.size > 8 {
-        return long_double(isa, parts);
+    // The x87 format fills ten bytes: the rest is padding the callee ignores.
+    let x87 = value.size > 8 && matches!(isa, Isa::I386 | Isa::X86_64);
+    if x87 {
+        parts.truncate(10_usize.div_ceil(usize::from(word)));
     }
-    match <[Expr; 2]>::try_from(parts) {
-        Ok([high, low]) if abi.big_endian => Some(super::pairs32::join(low, high)),
-        Ok([low, high]) => Some(super::pairs32::join(low, high)),
-        Err(mut parts) => parts.pop(),
+    let mut halves: Vec<Expr> = if word == 4 {
+        let join = |words: &[Expr]| match words {
+            [high, low] if abi.big_endian => super::pairs32::join(low.clone(), high.clone()),
+            [low, high] => super::pairs32::join(low.clone(), high.clone()),
+            words => words[0].clone(),
+        };
+        parts.chunks(2).map(join).collect()
+    } else {
+        parts
+    };
+    if value.size <= 8 {
+        return halves.pop();
     }
-}
-
-/// The `long double` made of the argument words `words`. The x87 format
-/// fills ten bytes: of the word at its eighth byte only the sign and the
-/// exponent count, and the bytes past them are padding the callee ignores.
-pub(crate) fn long_double(isa: Isa, mut words: Vec<Expr>) -> Option<Expr> {
-    if matches!(isa, Isa::I386 | Isa::X86_64) {
-        let word = usize::from(vlk_arch::arch::pointer_bytes(isa));
-        if let Some(Expr::Load { width, .. }) = words.get_mut(8 / word) {
-            *width = 2;
-        }
+    if x87 && let Some(Expr::Load { width, .. }) = halves.get_mut(1) {
+        *width = 2;
     }
-    Some(Expr::apply(
-        vlk_ir::ir::Operation::LongDouble(u8::try_from(words.len()).ok()?),
-        words,
-    ))
+    Some(Expr::apply(vlk_ir::ir::Operation::LongDouble, halves))
 }
 
 /// Whether the function at `target` has the name of a variadic library

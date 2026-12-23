@@ -318,6 +318,7 @@ pub(super) fn recover_for(
 ) -> Signature {
     let image = program.image();
     let convention = crate::lift::convention_of(program, function.addr);
+    let stored = crate::lift::only_stored(program, function.addr);
     let mut signature = recover_in(
         blocks,
         landing_pads,
@@ -325,6 +326,7 @@ pub(super) fn recover_for(
         convention,
         image.go_code(function.addr),
         &|stmt| vlk_prototypes::prototypes::called(image, stmt),
+        stored,
         typing,
     );
     if function
@@ -339,6 +341,7 @@ pub(super) fn recover_for(
             image.isa,
             convention,
             &|stmt| vlk_prototypes::prototypes::called(image, stmt),
+            stored,
             typing,
         );
     }
@@ -474,6 +477,35 @@ fn follow_wasm_type(signature: &mut Signature, ty: &vlk_loader::loader::wasm::Fu
     };
 }
 
+/// Takes from `inputs` the registers in `stored` that the body reads only to store:
+/// nothing reads the value then.
+fn drop_stored(inputs: &mut RegisterInputs, blocks: &[Block], stored: Registers) {
+    let only_stores = |register: u16| {
+        inputs.read_at[&register].iter().all(|(block, position)| {
+            let StmtKind::Store { addr, .. } = &blocks[*block].stmts[*position].kind else {
+                return false;
+            };
+            let mut address = FxHashSet::default();
+            vlk_ir::ir::visit::collect_reads(addr, &mut address);
+            !address.contains(&register)
+        })
+    };
+    let dropped: Vec<u16> = inputs
+        .inputs
+        .iter()
+        .copied()
+        .filter(|register| stored.contains(*register) && only_stores(*register))
+        .collect();
+    for register in dropped {
+        inputs.inputs.remove(&register);
+        inputs.incoming.remove(register);
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The registers a body reads depend on its blocks, its convention and the prototypes of the functions it calls together."
+)]
 fn add_register_parameters(
     signature: &mut Signature,
     blocks: &[Block],
@@ -481,6 +513,7 @@ fn add_register_parameters(
     isa: Isa,
     convention: Convention,
     callees: CalleePrototypeLookup<'_>,
+    stored: Registers,
     typing: Typing,
 ) {
     let registers: Vec<u16> = match isa {
@@ -492,13 +525,8 @@ fn add_register_parameters(
     ir.convention = convention;
     ir.blocks = blocks.to_vec();
     ir.landing_pads = landing_pads.to_vec();
-    if isa == Isa::I386 {
-        crate::passes::frame_slots::settle_i386(&mut ir);
-    }
-    crate::passes::frame::elide_frame_pointer(&mut ir);
-    crate::passes::frame::elide_callee_saves(&mut ir);
     crate::passes::frame_slots::settle(&mut ir);
-    let recovered = register_inputs(
+    let mut recovered = register_inputs(
         &ir.blocks,
         landing_pads,
         isa,
@@ -511,6 +539,7 @@ fn add_register_parameters(
     if !recovered.known_inputs {
         return;
     }
+    drop_stored(&mut recovered, &ir.blocks, stored);
     // A result register returned as it came, and read nowhere else, tells
     // of no argument: the function may as well return nothing.
     let passed_through = |register: u16| {
@@ -562,10 +591,16 @@ pub fn recover_with(
         convention,
         go,
         callees,
+        Registers::default(),
         Typing::Typed,
     )
 }
 
+/// `stored` are the registers whose value on entry the body stores and never reads.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The registers a body reads depend on its blocks, its convention and the prototypes of the functions it calls together."
+)]
 fn recover_in(
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
@@ -573,19 +608,14 @@ fn recover_in(
     convention: Convention,
     go: bool,
     callees: CalleePrototypeLookup<'_>,
+    stored: Registers,
     typing: Typing,
 ) -> Signature {
     let (arguments, float_arguments) = match isa {
         Isa::Unsupported => (&[][..], &[][..]),
         _ => (convention.arguments(), convention.float_arguments()),
     };
-    let RegisterInputs {
-        mut inputs,
-        read_at,
-        mut incoming,
-        wide_inputs,
-        known_inputs,
-    } = register_inputs(
+    let mut recovered = register_inputs(
         blocks,
         landing_pads,
         isa,
@@ -595,6 +625,14 @@ fn recover_in(
         float_arguments,
         callees,
     );
+    drop_stored(&mut recovered, blocks, stored);
+    let RegisterInputs {
+        mut inputs,
+        read_at,
+        mut incoming,
+        wide_inputs,
+        known_inputs,
+    } = recovered;
     if isa == Isa::AArch64
         && let Some(register) = stored_unset(blocks, float_arguments, &read_at)
     {
@@ -1028,33 +1066,28 @@ fn parameter_types(
                 } else {
                     note_integer_loads(value, origin, &mut pointer_elements);
                 }
-                if let Expr::Apply { op, args } = partial_write_source(value, dest.index) {
-                    let read_as = vector_operand_type(*op);
-                    for arg in args {
-                        if let Expr::Load { addr, width, .. } = arg
-                            && (read_as != Some(None)
-                                || op.argument_precision().map(|p| u32::from(p.bits()))
-                                    == Some(u32::from(*width) * 8))
-                        {
-                            note(
-                                addr,
-                                *width,
-                                Some(dest.index),
-                                read_as,
-                                origin,
-                                &mut pointer_elements,
-                            );
-                        }
+                let mut operands = Vec::new();
+                operation_loads(value, &mut operands);
+                for (op, addr, width) in operands {
+                    let read_as = vector_operand_type(op);
+                    if read_as != Some(None)
+                        || op.argument_precision().map(|p| u32::from(p.bits()))
+                            == Some(u32::from(width) * 8)
+                    {
+                        note(
+                            addr,
+                            width,
+                            Some(dest.index),
+                            read_as,
+                            origin,
+                            &mut pointer_elements,
+                        );
                     }
                 }
             }
-            StmtKind::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::Atomic { width, .. },
-                inputs,
-                ..
-            } => {
-                if let Some(addr) = inputs.first() {
-                    note(addr, *width, None, None, origin, &mut pointer_elements);
+            StmtKind::Machine { .. } => {
+                if let Some((addr, width)) = stmt.machine_memory() {
+                    note(addr, width, None, None, origin, &mut pointer_elements);
                 }
             }
             StmtKind::Store {
@@ -1311,13 +1344,7 @@ fn register_inputs(
     ) && arguments.contains(&vlk_arch::arch::RETURN);
     let effects = blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(&stmt.kind, StmtKind::Store { .. } | StmtKind::Call(_))
-            || matches!(
-                &stmt.kind,
-                StmtKind::Machine {
-                    instruction: vlk_ir::ir::MachineInstruction::Atomic { .. },
-                    ..
-                }
-            )
+            || stmt.machine_access() != vlk_ir::ir::MachineAccess::None
     });
     let mut inputs: FxHashSet<u16> = FxHashSet::default();
     let mut read_at: FxHashMap<u16, Vec<(usize, usize)>> = FxHashMap::default();
@@ -1337,11 +1364,15 @@ fn register_inputs(
         lost: convention.clobbered().iter().copied().collect(),
         go,
     };
-    let entry: Vec<Registers> =
-        vlk_ir::ir::cfg::forward(&mut writes, blocks, &cfg, [(0, Registers::default())])
-            .into_iter()
-            .map(|entry| entry.unwrap_or(universe))
-            .collect();
+    let entry: Vec<Registers> = vlk_ir::ir::cfg::forward_on_known_ways(
+        &mut writes,
+        blocks,
+        &cfg,
+        [(0, Registers::default())],
+    )
+    .into_iter()
+    .map(|entry| entry.unwrap_or(universe))
+    .collect();
     let registers: Vec<Vec<_>> = if known_inputs {
         blocks
             .iter()
@@ -2130,17 +2161,11 @@ impl Origins {
         drop(analysis);
         // An instruction that writes memory where no store shows it leaves
         // only the private slots of a fixed frame as they were stored.
-        if blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            matches!(
-                &stmt.kind,
-                StmtKind::Machine {
-                    instruction: vlk_ir::ir::MachineInstruction::Atomic { .. }
-                        | vlk_ir::ir::MachineInstruction::ArmExclusive { .. }
-                        | vlk_ir::ir::MachineInstruction::ArmCacheZero,
-                    ..
-                }
-            )
-        }) {
+        if blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| stmt.machine_access() != vlk_ir::ir::MachineAccess::None)
+        {
             if !crate::passes::memory::fixed_private_frame_blocks(blocks, self.sp) {
                 found.1.clear();
             } else {
@@ -2281,6 +2306,19 @@ fn integer_loads<'e>(expr: &'e Expr, out: &mut Vec<(&'e Expr, u8)>) {
     }
 }
 
+/// The loads that are arguments of an operation in `expr`, with that operation.
+fn operation_loads<'e>(expr: &'e Expr, out: &mut Vec<(Operation, &'e Expr, u8)>) {
+    if let Expr::Apply { op, args } = expr {
+        out.extend(args.iter().filter_map(|arg| match arg {
+            Expr::Load { addr, width, .. } => Some((*op, addr.as_ref(), *width)),
+            _ => None,
+        }));
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        operation_loads(child, out);
+    }
+}
+
 fn copy_origin(expr: &Expr, origin: &FxHashMap<u16, u16>) -> Option<u16> {
     match expr {
         Expr::Bin {
@@ -2332,7 +2370,14 @@ fn vector_operand_type(op: Operation) -> Option<Option<u8>> {
         | Operation::Widen { bits, .. }
         | Operation::Narrow(bits)
         | Operation::SignBits(bits)
-        | Operation::SumLanes(bits) => Some(Some(bits / 8)),
+        | Operation::SumLanes(bits)
+        | Operation::SumLanesLong { bits, .. }
+        | Operation::Pack { from: bits, .. }
+        | Operation::Permute { bits, .. } => Some(Some(bits / 8)),
+        Operation::MultiplyAddPairs => Some(Some(2)),
+        Operation::SumAbsoluteDifferences | Operation::Lookup { .. } | Operation::Aes { .. } => {
+            Some(Some(1))
+        }
         _ if op.argument_precision().is_some() => Some(None),
         _ => None,
     }

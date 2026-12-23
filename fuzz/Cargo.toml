@@ -25,22 +25,8 @@ debug = 1
 overflow-checks = false
 
 [[bin]]
-name = "elf"
-path = "fuzz_targets/elf.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "pe"
-path = "fuzz_targets/pe.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "macho"
-path = "fuzz_targets/macho.rs"
+name = "open"
+path = "fuzz_targets/open.rs"
 test = false
 doc = false
 bench = false

@@ -2,57 +2,88 @@ use super::settle;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
+/// How far the stack pointer is from its value on entry as each block is entered.
+fn entries(ir: &FunctionIr) -> Vec<Option<i64>> {
+    super::displacements(ir)
+        .iter()
+        .map(|block| block[0])
+        .collect()
+}
+
 #[test]
 fn rounding_the_stack_pointer_moves_it_by_what_the_entry_alignment_fixes() {
-    use super::{Stack, Step};
+    use vlk_ir::ir::frame::{Address, Rules};
     use vlk_types::types::EntryAlignment;
-    let stack = |isa, alignment: Option<(u64, u64)>| {
+    let rules = |isa, alignment: Option<(u64, u64)>| {
         let mut ir = FunctionIr::single_block(isa, Vec::new());
         ir.entry_alignment =
             alignment.map(|(residue, modulus)| EntryAlignment { residue, modulus });
-        Stack::of(&ir)
+        Rules::of(&ir)
     };
-    let sp = |isa| vlk_arch::arch::stack_pointer(isa);
-    let with =
-        |isa, op, constant: u64| Expr::bin(op, Expr::reg(sp(isa), 64), Expr::Const(constant));
-    let round = |isa, bytes: u64| with(isa, BinOp::And, bytes.wrapping_neg());
-    let called = stack(Isa::X86_64, Some((8, 16)));
+    let round = |rules: Rules, from: i64, mask: u64| {
+        rules
+            .with_bits(BinOp::And, Address::stack(from), mask)?
+            .stack()
+    };
+    let down = |bytes: u64| bytes.wrapping_neg();
+    let called = rules(Isa::X86_64, Some((8, 16)));
     // After `push rbp` the stack pointer is aligned already; one slot
     // lower it is 8 past a multiple of 16.
-    assert_eq!(called.step(-8, &round(Isa::X86_64, 16)), Step::Moves(-8));
-    assert_eq!(called.step(-16, &round(Isa::X86_64, 16)), Step::Moves(-24));
+    assert_eq!(round(called, -8, down(16)), Some(-8));
+    assert_eq!(round(called, -16, down(16)), Some(-24));
     // The kernel's entry leaves it aligned: past the argument count it is not.
-    let entered = stack(Isa::X86_64, Some((0, 16)));
-    assert_eq!(entered.step(8, &round(Isa::X86_64, 16)), Step::Moves(0));
+    let entered = rules(Isa::X86_64, Some((0, 16)));
+    assert_eq!(round(entered, 8, down(16)), Some(0));
     // A mask finer than what is known, or nothing known.
-    assert_eq!(called.step(-8, &round(Isa::X86_64, 32)), Step::Unknown);
-    assert_eq!(
-        stack(Isa::X86_64, None).step(-8, &round(Isa::X86_64, 16)),
-        Step::Unknown
-    );
-    assert_eq!(
-        called.step(0, &with(Isa::X86_64, BinOp::Sub, 24)),
-        Step::Moves(-24)
-    );
-    assert_eq!(
-        called.step(0, &with(Isa::X86_64, BinOp::Add, 8)),
-        Step::Moves(8)
-    );
-    assert_eq!(
-        called.step(0, &with(Isa::X86_64, BinOp::Or, 8)),
-        Step::Unknown
-    );
-    assert_eq!(called.step(0, &Expr::reg(5, 64)), Step::Other);
+    assert_eq!(round(called, -8, down(32)), None);
+    assert_eq!(round(rules(Isa::X86_64, None), -8, down(16)), None);
     // A 32-bit mask keeps a 32-bit address's high half.
-    let i386 = stack(Isa::I386, Some((0, 4)));
-    assert_eq!(
-        i386.step(-6, &with(Isa::I386, BinOp::And, 0xffff_fffc)),
-        Step::Moves(-8)
-    );
-    assert_eq!(
-        i386.step(-8, &with(Isa::I386, BinOp::And, 0xffff_fff0)),
-        Step::Unknown
-    );
+    let i386 = rules(Isa::I386, Some((0, 4)));
+    assert_eq!(round(i386, -6, 0xffff_fffc), Some(-8));
+    assert_eq!(round(i386, -8, 0xffff_fff0), None);
+}
+
+#[test]
+fn a_slot_is_the_stack_pointer_and_constants() {
+    let sp = 31;
+    for frame in [i64::MIN, -16, 0, 16, i64::MAX] {
+        assert_eq!(
+            super::frame_slot(&Expr::reg(sp, 64), frame, sp),
+            Some(frame)
+        );
+        for delta in [i64::MIN, -1, 0, 1, i64::MAX] {
+            let constant = Expr::Const(delta as u64);
+            for (address, slot) in [
+                (
+                    Expr::bin(BinOp::Add, Expr::reg(sp, 64), constant.clone()),
+                    frame.checked_add(delta),
+                ),
+                (
+                    Expr::bin(BinOp::Add, constant.clone(), Expr::reg(sp, 64)),
+                    frame.checked_add(delta),
+                ),
+                (
+                    Expr::bin(BinOp::Sub, Expr::reg(sp, 64), constant.clone()),
+                    frame.checked_sub(delta),
+                ),
+            ] {
+                assert_eq!(super::frame_slot(&address, frame, sp), slot, "{address:?}");
+            }
+        }
+        for base in [Expr::reg(sp, 32), Expr::reg(0, 64), Expr::Const(0)] {
+            assert_eq!(super::frame_slot(&base, frame, sp), None);
+            for op in [BinOp::Add, BinOp::Sub] {
+                let address = Expr::bin(op, base.clone(), Expr::Const(8));
+                assert_eq!(super::frame_slot(&address, frame, sp), None);
+            }
+        }
+        for address in [
+            Expr::bin(BinOp::Sub, Expr::Const(8), Expr::reg(sp, 64)),
+            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::reg(0, 64)),
+        ] {
+            assert_eq!(super::frame_slot(&address, frame, sp), None);
+        }
+    }
 }
 
 #[test]
@@ -227,10 +258,7 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
         }],
     });
     ir.landing_pads = vec![(0x40, vec![(0x8, 0xc)])];
-    assert_eq!(
-        super::block_entry_frame_offsets(&ir, sp),
-        vec![Some(0), Some(-0x60)]
-    );
+    assert_eq!(entries(&ir), vec![Some(0), Some(-0x60)]);
 }
 
 fn invoke(isa: Isa, at: u64, pushed_args: u64) -> Stmt {
@@ -296,15 +324,9 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
         ir.landing_pads = vec![(0x40, vec![(0x4, 0x18)])];
         ir
     };
-    assert_eq!(
-        super::block_entry_frame_offsets(&function(0x10), sp),
-        vec![Some(0), Some(-0x20)]
-    );
+    assert_eq!(entries(&function(0x10)), vec![Some(0), Some(-0x20)]);
     // Calls that enter the pad at different depths leave its frame unknown.
-    assert_eq!(
-        super::block_entry_frame_offsets(&function(0), sp),
-        vec![Some(0), None]
-    );
+    assert_eq!(entries(&function(0)), vec![Some(0), None]);
     // A tail call after the frame is taken down unwinds to the caller.
     let mut tail = function(0x10);
     let mut jump = invoke(Isa::X86_64, 0x12, 0);
@@ -313,10 +335,7 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
     }
     tail.blocks[0].stmts.insert(6, moves(0x20, 0x11));
     tail.blocks[0].stmts.insert(7, jump);
-    assert_eq!(
-        super::block_entry_frame_offsets(&tail, sp),
-        vec![Some(0), Some(-0x20)]
-    );
+    assert_eq!(entries(&tail), vec![Some(0), Some(-0x20)]);
     // Settling the frame keeps the stack pointer still, so nothing is pushed, and
     // each call keeps how far below the entry the stack pointer was when it was made.
     let mut settled = function(0x10);
@@ -377,10 +396,7 @@ fn a_conflict_found_in_the_last_sweep_reaches_the_blocks_after_it() {
     .into_iter()
     .map(|(start, stmts)| vlk_ir::ir::Block { start, stmts })
     .collect();
-    assert_eq!(
-        super::block_entry_frame_offsets(&ir, sp),
-        vec![Some(0), None, None, None, None, None]
-    );
+    assert_eq!(entries(&ir), vec![Some(0), None, None, None, None, None]);
 }
 
 #[test]
@@ -408,23 +424,14 @@ fn a_stack_pointer_set_from_a_narrow_copy_moves_by_its_displacement() {
             Stmt::ret(Expr::Const(0)),
         ],
     );
-    super::restore_from_copies(&mut ir);
+    settle(&mut ir);
     assert_eq!(
-        ir.blocks[0].stmts[1],
-        Stmt::assign(
-            RegRef {
-                index: sp,
-                width: 64
-            },
-            Expr::Bin {
-                op: BinOp::Add,
-                lhs: Box::new(Expr::reg(sp, 64)),
-                rhs: Box::new(Expr::Const(-16i64 as u64)),
-            },
-        ),
+        ir.blocks[0].stmts,
+        [Stmt::ret(Expr::Const(0),)],
         "{}",
         ir.render()
     );
+    assert_eq!(ir.frame_bottom, -16);
 }
 
 /// `push ebp; mov ebp, esp`, a local whose address leaves the function,
@@ -465,7 +472,7 @@ fn a_saved_frame_pointer_goes_with_its_restore_where_a_local_escapes() {
             Stmt::ret(Expr::reg(0, 64)),
         ],
     );
-    super::settle_i386(&mut ir);
+    settle(&mut ir);
     assert!(
         !ir.blocks[0]
             .stmts

@@ -95,7 +95,7 @@ fn crackme_paths_match_concrete_execution() {
             ] {
                 let options = options(&binary, name);
                 let start = Instant::now();
-                let report = symbolic::explore(&binary, name, &options).unwrap();
+                let report = symbolic::explore(&binary, name, &options, None).unwrap();
                 eprintln!(
                     "{arch} O{opt} {name}: {:?}, {} states",
                     start.elapsed(),
@@ -193,17 +193,17 @@ fn deterministic_search_and_budgets() {
     }
     let binary = binary("aarch64", 2);
     let options = options(&binary, "password");
-    let first = symbolic::explore(&binary, "password", &options).unwrap();
+    let first = symbolic::explore(&binary, "password", &options, None).unwrap();
     assert_eq!(
         first,
-        symbolic::explore(&binary, "password", &options).unwrap()
+        symbolic::explore(&binary, "password", &options, None).unwrap()
     );
     let short = Options {
         step_limit: 1,
         ..options.clone()
     };
     assert_eq!(
-        symbolic::explore(&binary, "password", &short)
+        symbolic::explore(&binary, "password", &short, None)
             .unwrap()
             .reason,
         "step budget"
@@ -213,7 +213,7 @@ fn deterministic_search_and_budgets() {
         ..options.clone()
     };
     assert_eq!(
-        symbolic::explore(&binary, "password", &short)
+        symbolic::explore(&binary, "password", &short, None)
             .unwrap()
             .reason,
         "path budget"
@@ -223,7 +223,7 @@ fn deterministic_search_and_budgets() {
         ..options.clone()
     };
     assert!(
-        !symbolic::explore(&binary, "password", &avoided)
+        !symbolic::explore(&binary, "password", &avoided, None)
             .unwrap()
             .found
     );
@@ -237,7 +237,7 @@ fn deterministic_search_and_budgets() {
     options.argument_values.clear();
     options.memory.clear();
     assert!(
-        symbolic::explore(&binary, "recurse", &options)
+        symbolic::explore(&binary, "recurse", &options, None)
             .unwrap()
             .found
     );
@@ -375,7 +375,7 @@ fn address_enumeration_reports_incomplete_search() {
     let binary = binary("x86_64", 0);
     let mut options = options(&binary, "indirect");
     options.address_limit = 1;
-    let report = symbolic::explore(&binary, "indirect", &options).unwrap();
+    let report = symbolic::explore(&binary, "indirect", &options, None).unwrap();
     assert!(
         !report.found,
         "first array element does not satisfy the check"
@@ -386,7 +386,7 @@ fn address_enumeration_reports_incomplete_search() {
     );
     options.address_limit = 4;
     assert!(
-        symbolic::explore(&binary, "indirect", &options)
+        symbolic::explore(&binary, "indirect", &options, None)
             .unwrap()
             .found
     );
@@ -590,7 +590,7 @@ fn imported_stop_addresses_are_rejected_instead_of_ignored() {
         .next()
         .expect("imported stream hook");
     options.avoid = vec![Word::Text(format!("0x{slot:x}"))];
-    let error = symbolic::explore(&binary, "getchar_password", &options)
+    let error = symbolic::explore(&binary, "getchar_password", &options, None)
         .expect_err("imported stop is unsupported");
     assert!(error.to_string().contains("imported address"));
 }
@@ -653,7 +653,7 @@ fn library_models_solve_for_inputs_the_library_accepts() {
                 "stdin": stdin, "argv": argv, "stdinDescriptors": [7],
                 "returns": {"eq": 1}, "pathLimit": 4096
             }));
-            let report = symbolic::solve(&binary, name, &options).unwrap();
+            let report = symbolic::solve(&binary, name, &options, None).unwrap();
             assert!(report.found, "{label}: {report:?}");
             let inputs = report.inputs.unwrap();
             let argv: Vec<String> = inputs
@@ -690,14 +690,14 @@ fn thirteen_decimal_relations_preserve_symbolic_values() {
             "stdin": 1, "returns": {"eq":1}, "pathLimit":128
         }))
         .unwrap();
-        let report = symbolic::solve(&binary, "scan_many", &short).unwrap();
+        let report = symbolic::solve(&binary, "scan_many", &short, None).unwrap();
         assert!(!report.found, "{arch}: {report:?}");
         assert_eq!(report.reason, "paths exhausted", "{arch}: {report:?}");
         let options: Options = serde_json::from_value(json!({
             "stdin": 143, "returns": {"eq":1}, "pathLimit":4096
         }))
         .unwrap();
-        let report = symbolic::solve(&binary, "scan_many", &options).unwrap();
+        let report = symbolic::solve(&binary, "scan_many", &options, None).unwrap();
         assert!(report.found, "{arch}: {report:?}");
         let inputs = report.inputs.unwrap();
         let replay = serde_json::from_value(json!({
@@ -777,7 +777,7 @@ fn ten_digit_scan_preserves_signed_int_limits() {
             "stdin": 11, "returns": {"eq": 1}, "pathLimit": 256
         }))
         .unwrap();
-        let report = symbolic::solve(&binary, "scan_signed_min", &options)
+        let report = symbolic::solve(&binary, "scan_signed_min", &options, None)
             .expect("signed int scan succeeds");
         assert!(report.found, "{arch}: {report:?}");
         let inputs = report.inputs.expect("successful scan returns input");
@@ -807,7 +807,7 @@ fn scanf_integer_does_not_stop_before_a_digit() {
         "stdin": 12, "returns": {"eq": 1}, "pathLimit": 128
     }))
     .expect("symbolic scanf options");
-    let report = symbolic::solve(&binary, "scan_digit_after_no_eof", &options)
+    let report = symbolic::solve(&binary, "scan_digit_after_no_eof", &options, None)
         .expect("scanf search succeeds");
     assert!(!report.found, "{report:?}");
 }
@@ -832,7 +832,7 @@ fn stack_switch_and_branch_proofs() {
             ] {
                 let options = serde_json::from_value(options).expect("search options");
                 let report =
-                    symbolic::solve(&binary, name, &options).expect("scalar return search");
+                    symbolic::solve(&binary, name, &options, None).expect("scalar return search");
                 assert!(report.found, "{arch} O{opt} {name}: {report:?}");
                 let inputs = report.inputs.expect("scalar inputs");
                 let count = inputs.arguments.keys().max().copied().unwrap_or(0) + 1;
@@ -859,8 +859,8 @@ fn stack_switch_and_branch_proofs() {
             ] {
                 let options: Options =
                     serde_json::from_value(json!({"arguments":[0,1]})).expect("branch options");
-                let report =
-                    symbolic::branch_feasibility(&binary, name, &options).expect("branch proof");
+                let report = symbolic::branch_feasibility(&binary, name, &options, None)
+                    .expect("branch proof");
                 assert!(report.complete, "{arch} O{opt} {name}: {report:?}");
                 assert!(report.branches.iter().all(|b| b.status == "unsat"));
                 if opt == 0 && matches!(name, "even_predicate" | "square_predicate") {
@@ -940,7 +940,8 @@ fn integer_and_case_models_match_native_edges() {
             let options: Options =
                 serde_json::from_value(json!({"argumentValues":[c],"returns":{"eq":expected}}))
                     .expect("case options");
-            let report = symbolic::solve(&binary, "case_value", &options).expect("case solve");
+            let report =
+                symbolic::solve(&binary, "case_value", &options, None).expect("case solve");
             assert!(report.found, "{arch} {c}: {report:?}");
             let setup =
                 serde_json::from_value(json!({"arguments":[c]})).expect("case replay options");
@@ -963,7 +964,8 @@ fn a_loop_without_unknown_values_is_one_path() {
                 json!({"argumentValues":[2000],"returns":{"eq":3000},"stepLimit":1000000}),
             )
             .expect("loop options");
-            let report = symbolic::solve(&binary, "counted_loop", &options).expect("loop search");
+            let report =
+                symbolic::solve(&binary, "counted_loop", &options, None).expect("loop search");
             assert!(report.found, "{arch} O{opt}: {report:?}");
             assert_eq!(report.paths, 1, "{arch} O{opt}");
         }
@@ -989,7 +991,8 @@ fn a_conditional_move_does_not_split_the_path() {
         let options: Options =
             serde_json::from_value(json!({"arguments":[0],"returns":{"eq":expected}}))
                 .expect("selection options");
-        let report = symbolic::solve(&binary, "selected", &options).expect("selection search");
+        let report =
+            symbolic::solve(&binary, "selected", &options, None).expect("selection search");
         assert!(report.found, "{arch}: {report:?}");
         assert_eq!(report.paths, 1, "{arch}");
         let inputs = report.inputs.expect("selection inputs");
@@ -1013,11 +1016,11 @@ fn incomplete_branch_search_does_not_claim_unsat() {
     let options: Options =
         serde_json::from_value(json!({"arguments":[0],"pathLimit":1})).expect("bounded options");
     // Its only branch goes one way, so one path is the whole search.
-    let report =
-        symbolic::branch_feasibility(&binary, "even_predicate", &options).expect("whole proof");
+    let report = symbolic::branch_feasibility(&binary, "even_predicate", &options, None)
+        .expect("whole proof");
     assert!(report.complete, "{report:?}");
-    let report =
-        symbolic::branch_feasibility(&binary, "even_then_equal", &options).expect("bounded proof");
+    let report = symbolic::branch_feasibility(&binary, "even_then_equal", &options, None)
+        .expect("bounded proof");
     assert!(!report.complete, "{report:?}");
     assert!(!report.branches.is_empty());
     assert!(report.branches.iter().all(|b| {
@@ -1035,7 +1038,7 @@ fn incomplete_branch_search_does_not_claim_unsat() {
         let options: Options = serde_json::from_value(json!({"arguments":[0],"returns":condition}))
             .expect("return condition");
         let report =
-            symbolic::solve(&binary, "normal_predicate", &options).expect("comparison solve");
+            symbolic::solve(&binary, "normal_predicate", &options, None).expect("comparison solve");
         assert!(report.found, "{report:?}");
         let inputs = report.inputs.expect("comparison inputs");
         let setup = serde_json::from_value(json!({"arguments":[inputs.arguments[&0]]}))
@@ -1078,7 +1081,7 @@ fn signed_return_constants_accept_numbers_and_strings() {
                 serde_json::from_value(json!({"arguments":[0],"returns":condition}))
                     .expect("signed condition");
             let report =
-                symbolic::solve(&binary, "signed_identity", &options).expect("signed solve");
+                symbolic::solve(&binary, "signed_identity", &options, None).expect("signed solve");
             assert!(report.found, "{report:?}");
             let inputs = report.inputs.expect("signed inputs");
             let setup = serde_json::from_value(json!({"arguments":[inputs.arguments[&0]]}))
@@ -1174,7 +1177,7 @@ fn unreachable_conditional_instructions_are_reported() {
         let binary = binary(arch, 0);
         let options =
             serde_json::from_value(json!({"arguments":[0]})).expect("unreachable options");
-        let report = symbolic::branch_feasibility(&binary, "unreachable_branches", &options)
+        let report = symbolic::branch_feasibility(&binary, "unreachable_branches", &options, None)
             .expect("unreachable proof");
         assert!(report.complete, "{report:?}");
         assert!(report.branches.iter().all(|b| b.status == "unsat"));
@@ -1243,8 +1246,8 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
                 serde_json::from_value(json!({"find":[target], "argumentValues":["0x10000000"]}))
                     .expect("static entry stop options");
             for name in ["tail_length", "nested_tail"] {
-                let report =
-                    symbolic::explore(&binary, name, &stop_options).expect("stop at static entry");
+                let report = symbolic::explore(&binary, name, &stop_options, None)
+                    .expect("stop at static entry");
                 assert!(report.found, "{arch} {name}: {report:?}");
                 assert_eq!(report.path.last(), Some(&format!("0x{target:x}")));
                 assert!(
@@ -1261,7 +1264,8 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
                     "returns":{"eq":expected}
                 }))
                 .expect("tail options");
-                let report = symbolic::solve(&binary, name, &options).expect("solve tail call");
+                let report =
+                    symbolic::solve(&binary, name, &options, None).expect("solve tail call");
                 assert!(report.found, "{arch} {ambiguous} {name}: {report:?}");
                 let modeled = report
                     .diagnostics
@@ -1290,7 +1294,7 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
                     "returns":{"eq":"0xffffffffffffffff"}
                 }))
                 .expect("impossible return options");
-                let report = symbolic::solve(&binary, "tail_length", &options)
+                let report = symbolic::solve(&binary, "tail_length", &options, None)
                     .expect("search with identified model");
                 assert!(!report.found, "{arch}: {report:?}");
                 assert_eq!(report.reason, "paths exhausted", "{arch}: {report:?}");
@@ -1616,7 +1620,7 @@ fn tail_libc_models_read_stack_arguments_at_function_entry_offsets() {
             "returns":{"eq":7}
         }))
         .expect("stack scan options");
-        let report = symbolic::solve(&binary, "tail_scan", &options).expect("tail scan");
+        let report = symbolic::solve(&binary, "tail_scan", &options, None).expect("tail scan");
         assert!(report.found, "{arch}: {report:?}");
         let inputs = report.inputs.expect("scan inputs");
         let bytes: Vec<_> = inputs.memory.values().copied().collect();
@@ -1813,7 +1817,8 @@ fn i386_tail_library_returns_use_eax() {
         let binary = binary("i386", opt);
         let options: Options =
             serde_json::from_value(json!({"returns":{"eq":"0xffffffff"}})).expect("EOF options");
-        let report = symbolic::solve(&binary, "tail_getchar", &options).expect("tail input model");
+        let report =
+            symbolic::solve(&binary, "tail_getchar", &options, None).expect("tail input model");
         assert!(report.found, "O{opt}: {report:?}");
         let replay = emulation::run(
             &binary,
@@ -1841,7 +1846,7 @@ fn import_diagnostics_preserve_all_paths_avoided() {
             "avoid":[binary.find("success").expect("success").addr, binary.find("failure").expect("failure").addr]
         })).expect("avoided paths options");
         let report =
-            symbolic::explore(&binary, "getchar_password", &options).expect("avoid search");
+            symbolic::explore(&binary, "getchar_password", &options, None).expect("avoid search");
         assert!(!report.found, "{arch}: {report:?}");
         assert_eq!(report.reason, "all paths avoided", "{arch}: {report:?}");
         assert!(
@@ -1852,4 +1857,21 @@ fn import_diagnostics_preserve_all_paths_avoided() {
             "{arch}: {report:?}"
         );
     }
+}
+
+#[test]
+fn a_search_ends_at_its_deadline() {
+    if !solver_available() {
+        return;
+    }
+    let binary = binary("x86_64", 0);
+    let mut search = options(&binary, "recurse");
+    let past = Some(Instant::now());
+    let error = symbolic::explore(&binary, "recurse", &search, past).expect_err("no time is left");
+    assert!(matches!(error, vlk::error::Error::TimedOut), "{error}");
+    search.find.clear();
+    search.avoid.clear();
+    let error = symbolic::branch_feasibility(&binary, "recurse", &search, past)
+        .expect_err("no time is left");
+    assert!(matches!(error, vlk::error::Error::TimedOut), "{error}");
 }

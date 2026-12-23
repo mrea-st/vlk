@@ -110,6 +110,19 @@ NOINLINE int case_unknown(int value) {
 }
 #endif
 
+Function resolved;
+NOINLINE void store_ror13(void) { resolved = resolve_ror13(0xe3a01db3u); }
+NOINLINE Function return_ror13(void) { return resolve_ror13(0xe3a01db3u); }
+
+struct Entry { u32 key; u32 value; };
+struct Entry entries[4];
+NOINLINE struct Entry *find_entry(u32 key) {
+    for (usize index = 0; index < 4; ++index)
+        if (entries[index].key == key) return &entries[index];
+    return (struct Entry *)0;
+}
+NOINLINE struct Entry *return_entry(void) { return find_entry(7); }
+
 struct LoadedModule { struct LoadedModule *next; const unsigned char *image; };
 struct LoadedModule *loaded_modules;
 static u32 read32(const unsigned char *pointer) {

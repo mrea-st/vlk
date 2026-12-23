@@ -744,33 +744,77 @@ fn branches_outside_the_function_use_a_target_adapter() {
 }
 
 #[test]
-fn syscall_numbers_do_not_depend_on_host_macros() {
-    let ir = synthetic_ir(
-        "target_syscall",
-        vec![],
-        CType::U64,
-        vec![
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    args: Some(vec![Expr::Const(60), Expr::Const(42)]),
-                    outputs: vlk::ir::fallback_call_outputs(
-                        Convention::SyscallX86,
-                        vlk::target::Isa::X86_64,
-                        None,
-                    ),
-                    ..Call::new(vlk::types::CallKind::Syscall, Convention::SyscallX86)
-                }),
-            },
-            Stmt::ret(Expr::reg(0, 64)),
-        ],
+fn a_system_call_leaves_what_the_instruction_does() {
+    let printed = |name: &str, isa, convention, value: fn(&[vlk::ir::CallOutput]) -> Expr| {
+        let outputs = vlk::ir::fallback_call_outputs(convention, isa, None);
+        let result = value(&outputs);
+        let call = Stmt {
+            at: None,
+            kind: StmtKind::Call(Call {
+                args: Some(vec![Expr::Const(3), Expr::Const(42)]),
+                outputs,
+                ..Call::new(vlk::types::CallKind::Syscall, convention)
+            }),
+        };
+        let ir = FunctionIr {
+            name: Some(name.to_owned()),
+            ret_type: CType::U64,
+            ..FunctionIr::single_block(isa, vec![call, Stmt::ret(result)])
+        };
+        vlk::render::render(&ir, &[], &Default::default(), &[])
+    };
+    let result = |outputs: &[vlk::ir::CallOutput]| Expr::reg(outputs[0].dest.index, 64);
+    let result_or_failure = |outputs: &[vlk::ir::CallOutput]| {
+        let (value, failed) = (&outputs[0], outputs.last().expect("a failure register"));
+        let value = Expr::reg(value.dest.index, 64);
+        Expr::Select {
+            cond: Cond::Ne,
+            lhs: Box::new(Expr::reg(failed.dest.index, failed.dest.width)),
+            rhs: Box::new(Expr::Const(0)),
+            then: Box::new(Expr::bin(BinOp::Add, value.clone(), Expr::Const(1000))),
+            els: Box::new(value),
+        }
+    };
+    let negated = printed("negated", Isa::X86_64, Convention::SyscallX86, result);
+    assert!(
+        negated.contains("syscall(3 /* SYS_close */, 42)"),
+        "{negated}"
     );
-    let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(code.contains("linux_exit(42)"), "{code}");
-    run_printed(
-        &code,
-        "uint64_t linux_exit(uint64_t status) { return status == 42 ? 73 : 0; }",
-        "return target_syscall() != 73;",
+    let unread = printed("unread", Isa::X86_64, Convention::SyscallX86, |_| {
+        Expr::Const(0)
+    });
+    assert!(!unread.contains("vlk_syscall_result"), "{unread}");
+    let mut code = format!("{negated}{unread}");
+    for (name, isa, convention) in [
+        ("flagged_mips", Isa::Mips64, Convention::SyscallMips64),
+        (
+            "flagged_powerpc",
+            Isa::PowerPc64,
+            Convention::SyscallPowerPc64,
+        ),
+    ] {
+        code += &printed(name, isa, convention, result_or_failure);
+    }
+    common::compiler::run_c(
+        "system_calls",
+        &format!(
+            "{HEADER}#include <errno.h>
+#include <unistd.h>
+static int fails;
+static long system_call(long number, ...) {{
+    if (fails) {{ errno = EBADF; return -1; }}
+    return number;
+}}
+#define syscall system_call
+{}
+int main(void) {{
+    if (negated() != 3 || flagged_mips() != 3 || flagged_powerpc() != 3) return 1;
+    fails = 1;
+    if (negated() != (uint64_t)-EBADF || unread() != 0) return 2;
+    return flagged_mips() != 1000 + EBADF || flagged_powerpc() != 1000 + EBADF;
+}}",
+            vlk::render::combine(&code)
+        ),
     );
 }
 

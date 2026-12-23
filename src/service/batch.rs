@@ -602,7 +602,7 @@ impl Binary {
                         .collect()
                 };
                 let addr = code[position];
-                let rendered = self.render_shared(addr, &analysis, Some(&parameters), request);
+                let rendered = self.render_shared(addr, analysis, Some(&parameters), request);
                 finish(position, rendered);
             }
         });
@@ -640,7 +640,7 @@ impl Binary {
 
     fn render_one(&self, addr: u64, request: &Request<'_>) -> Rendered {
         let analysis = self.shared_one(addr, request)?;
-        self.render_shared(addr, &analysis, None, request)
+        self.render_shared(addr, analysis, None, request)
     }
 
     /// Renders the shared analysis of `addr`, with its calls to the
@@ -648,7 +648,7 @@ impl Binary {
     fn render_shared(
         &self,
         addr: u64,
-        analysis: &Analysis,
+        mut analysis: Analysis,
         parameters: Option<&FxHashMap<u64, Placed>>,
         request: &Request<'_>,
     ) -> Rendered {
@@ -660,18 +660,17 @@ impl Binary {
         } else {
             Vec::new()
         };
-        let typed = parameters.map(|parameters| {
-            let mut typed = analysis.clone();
-            crate::analysis::sharing::apply(&mut typed, parameters);
-            typed
-        });
+        if let Some(parameters) = parameters {
+            crate::analysis::sharing::apply(&mut analysis, parameters);
+        }
         Ok(self
             .render_analysis(
-                typed.as_ref().unwrap_or(analysis),
+                &analysis,
                 request.overrides,
                 &decoded_strings,
                 request.deadline,
             )?
+            .0
             .code)
     }
 }

@@ -6,7 +6,10 @@ mod summary;
 
 use vlk_loader::loader::Image;
 
-pub use facts::{Facts, I386, I386Scan, ImportArguments, Kinds, Undecided, VirtualTables};
+pub use facts::{
+    Facts, I386, I386Inputs, I386Scan, ImportArguments, Kinds, ResultUse, ResultsShown, Undecided,
+    VirtualTables,
+};
 pub use lifts::{Body, Lifts};
 pub use memo::Memo;
 pub use summary::{ParameterKinds, Returned, Summary};

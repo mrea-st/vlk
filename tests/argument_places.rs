@@ -44,7 +44,7 @@ const fn abi(convention: Convention, format: Format) -> Abi {
         format,
         floats: FloatAbi::Double,
         big_endian: false,
-        wide_uses_registers: true,
+        wide_uses_registers: false,
     }
 }
 
@@ -530,6 +530,14 @@ fn signature(target: &Target, random: &mut Random) -> Signature {
     }
 }
 
+/// Statements that copy an object byte by byte, one of whose sides is fixed
+/// memory: a compiler may call `memcpy` for a structure assigned whole.
+fn copied(size: u64, to: &str, from: &str) -> String {
+    (0..size)
+        .map(|at| format!("((volatile char *){to})[{at}] = ((volatile char *){from})[{at}]; "))
+        .collect()
+}
+
 fn source(target: &Target, signatures: &[Signature]) -> String {
     let mut text = String::new();
     for (number, signature) in signatures.iter().enumerate() {
@@ -575,21 +583,23 @@ fn source(target: &Target, signatures: &[Signature]) -> String {
             )
             .expect("a string");
         }
-        for index in 0..signature.arguments.len() {
-            let value = if index < named {
-                format!("a{index}")
+        for (index, argument) in signature.arguments.iter().enumerate() {
+            let ty = format!("t{number}_{index}");
+            if index >= named {
+                writeln!(text, "{ty} a{index} = __builtin_va_arg(list, {ty});").expect("a string");
+            }
+            let to = format!("{:#x}", TAKEN + index as u64 * 64);
+            let copy = if argument.layout.is_composite() {
+                copied(argument.layout.size, &to, &format!("&a{index}"))
             } else {
-                format!("__builtin_va_arg(list, t{number}_{index})")
+                format!("*(volatile {ty} *){to} = a{index};")
             };
-            writeln!(
-                text,
-                "*(volatile t{number}_{index} *){:#x} = {value};",
-                TAKEN + index as u64 * 64
-            )
-            .expect("a string");
+            writeln!(text, "{copy}").expect("a string");
         }
-        if signature.result.is_some() {
-            writeln!(text, "return *(r{number} *){GIVEN:#x};").expect("a string");
+        if let Some(result) = &signature.result {
+            let ty = format!("r{number}");
+            let copy = copied(result.layout.size, "&result", &format!("{GIVEN:#x}"));
+            writeln!(text, "{ty} result; {copy} return result;").expect("a string");
         }
         text.push_str("}\n");
     }
@@ -689,6 +699,18 @@ fn widens(target: &Target, piece: &AbiPiece) -> bool {
         && isa(target).powerpc()
 }
 
+/// The bits of the float of `bytes` bytes an x87 register holds as an
+/// extended value.
+fn narrowed(significand: u64, top: u64, bytes: u64) -> u64 {
+    let exponent = (top & 0x7fff) as i32 - 16383 - 63;
+    let sign = if top >> 15 & 1 == 1 { -1.0 } else { 1.0 };
+    let value = sign * significand as f64 * 2f64.powi(exponent);
+    match bytes {
+        4 => u64::from((value as f32).to_bits()),
+        _ => value.to_bits(),
+    }
+}
+
 /// The registers and memory a call finds.
 #[derive(Default)]
 struct State {
@@ -745,8 +767,17 @@ impl State {
             } else if signed && raw >> (bits - 1) & 1 == 1 {
                 filled |= unused;
             }
-            if let Some(AbiLocation::Register(copy)) = piece.copy {
-                self.registers.insert(copy, filled);
+            match piece.copy {
+                Some((AbiLocation::Register(copy), low)) => {
+                    let bits = (u64::MAX >> (64 - bits)) << (low * 8);
+                    let before = self.registers.get(&copy).copied().unwrap_or(u64::MAX);
+                    let value = before & !bits | raw << (low * 8);
+                    self.registers.insert(copy, value);
+                }
+                Some((stack, _)) => self.put(target, stack, bytes),
+                None => {}
+            }
+            if piece.copy.is_some() {
                 filled = !filled;
             }
             self.registers.insert(register, filled);
@@ -794,7 +825,12 @@ fn returned(
         let AbiLocation::Register(register) = piece.location else {
             return None;
         };
-        let mut value = *registers.get(&register)?;
+        let mut value = if register == vlk::arch::x86::X87_RESULT {
+            let part = |high| registers.get(&vlk::arch::x86::st(0, high)).copied();
+            narrowed(part(false)?, part(true)?, piece.bytes)
+        } else {
+            *registers.get(&register)?
+        };
         if widens(target, piece) {
             value = u64::from((f64::from_bits(value) as f32).to_bits());
         }
@@ -917,6 +953,81 @@ const OPTIONS: &[&str] = &[
     "-ffreestanding",
 ];
 
+/// A kind of argument that this compiler passes elsewhere than [`Abi::place`]
+/// says, and why the latter holds.
+struct Disagreement {
+    targets: &'static [&'static str],
+    concerns: fn(&Signature) -> bool,
+    reason: &'static str,
+}
+
+fn has_scalar(signature: &Signature, kind: &LayoutKind, size: u64) -> bool {
+    signature
+        .arguments
+        .iter()
+        .any(|ty| ty.layout.kind == *kind && ty.layout.size == size)
+}
+
+const DISAGREEMENTS: &[Disagreement] = &[
+    Disagreement {
+        targets: &["mips64", "mips64el"],
+        concerns: |signature| has_scalar(signature, &LayoutKind::Integer, 16),
+        reason: "the n64 document does not mention 128-bit integers; the system's own \
+                 compiler starts one at an even register, as it does any value \
+                 aligned to 16 bytes, and this one at any register",
+    },
+    Disagreement {
+        targets: &["i386-regparm"],
+        concerns: |signature| has_scalar(signature, &LayoutKind::LongDouble, 12),
+        reason: "the compiler that defines `regparm` counts no register for a \
+                 `long double`, which goes on the stack, and this one counts three",
+    },
+    Disagreement {
+        targets: &["powerpc"],
+        concerns: |signature| {
+            signature.named.is_some_and(|named| {
+                signature.arguments[named..]
+                    .iter()
+                    .any(|ty| ty.layout.is_composite() && ty.layout.alignment > Some(4))
+            })
+        },
+        reason: "the address of a structure is a word aligned as one, and this \
+                 compiler's calls pass it so, but its `va_arg` aligns the place of the \
+                 address as the structure",
+    },
+];
+
+/// The signatures the compiler disagrees on, without those it is known to.
+/// A known disagreement that is no more is one too.
+fn unexpected(
+    target: &Target,
+    signatures: &[Signature],
+    wrong: Vec<(usize, String)>,
+) -> Vec<String> {
+    let known: Vec<_> = DISAGREEMENTS
+        .iter()
+        .filter(|known| known.targets.contains(&target.name))
+        .collect();
+    let agreed = known
+        .iter()
+        .filter(|known| {
+            !wrong
+                .iter()
+                .any(|(number, _)| (known.concerns)(&signatures[*number]))
+        })
+        .map(|known| format!("{}: no longer so: {}", target.name, known.reason));
+    wrong
+        .iter()
+        .filter(|(number, _)| {
+            !known
+                .iter()
+                .any(|known| (known.concerns)(&signatures[*number]))
+        })
+        .map(|(number, error)| format!("{} f{number}: {error}", target.name))
+        .chain(agreed)
+        .collect()
+}
+
 #[test]
 fn values_go_where_the_compiler_passes_them() {
     let wrong: Vec<String> = common::in_parallel(TARGETS, |target| {
@@ -934,16 +1045,17 @@ fn values_go_where_the_compiler_passes_them() {
         let image =
             vlk::lift::load(&object).unwrap_or_else(|error| panic!("{}: {error}", target.name));
         let program = Program::new(image);
-        signatures
+        let wrong = signatures
             .iter()
             .enumerate()
             .filter_map(|(number, signature)| {
                 let name = format!("f{number}");
                 check(target, &program, &name, signature, &mut random)
                     .err()
-                    .map(|error| format!("{} {name}: {error}", target.name))
+                    .map(|error| (number, error))
             })
-            .collect()
+            .collect();
+        unexpected(target, &signatures, wrong)
     })
     .concat();
     assert!(

@@ -276,17 +276,26 @@ fn microsoft_lengths_follow_the_runtime() {
 #[test]
 fn the_dialect_is_the_runtime_a_pe_image_imports() {
     use vlk_base::target::{Format, Isa};
-    let mut image = vlk_loader::loader::Image::from_code(Isa::X86_64, 0x1000, Vec::new());
-    assert_eq!(Dialect::of(&image), Dialect::Posix);
-    image.format = Format::Pe;
-    image
-        .qualified_imports
-        .insert(0x2000, "ucrtbase.dll!printf".to_owned());
-    assert_eq!(Dialect::of(&image), Dialect::Microsoft);
-    image
-        .qualified_imports
-        .insert(0x2008, "cygwin1.dll!printf".to_owned());
-    assert_eq!(Dialect::of(&image), Dialect::Posix);
+    let image = |imports: &[&str]| {
+        let mut image = vlk_loader::loader::Image::from_code(Isa::X86_64, 0x1000, Vec::new());
+        image.qualified_imports = (0x2000..)
+            .step_by(8)
+            .zip(imports.iter().map(|import| (*import).to_owned()))
+            .collect();
+        image
+    };
+    assert_eq!(Dialect::of(&image(&[])), Dialect::Posix);
+    for (imports, dialect) in [
+        (&["ucrtbase.dll!printf"][..], Dialect::Microsoft),
+        (
+            &["ucrtbase.dll!printf", "cygwin1.dll!printf"],
+            Dialect::Posix,
+        ),
+    ] {
+        let mut image = image(imports);
+        image.format = Format::Pe;
+        assert_eq!(Dialect::of(&image), dialect, "{imports:?}");
+    }
 }
 
 #[test]

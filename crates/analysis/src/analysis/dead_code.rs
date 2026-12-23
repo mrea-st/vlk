@@ -137,8 +137,7 @@ fn in_frame(addr: &Expr, sp: u16) -> bool {
         } if **rhs == Expr::Const(0xffff_ffff) => lhs,
         addr => addr,
     };
-    crate::passes::frame_slots::checked_frame_slot(addr, 0, sp)
-        .is_some_and(|slot| slot.abs() < 0x1_0000)
+    crate::passes::frame_slots::frame_slot(addr, 0, sp).is_some_and(|slot| slot.abs() < 0x1_0000)
 }
 
 /// The constant that a sum of a constant and indexes counts from.

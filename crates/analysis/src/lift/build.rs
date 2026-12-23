@@ -44,7 +44,7 @@ fn begin<M: Machine>(machine: &mut M, calls: &mut calls::Calls, carried: &Carrie
     let state = &mut machine.out().flags;
     state.pending = carried.entry.get(&address).map(|(_, flags)| flags.clone());
     state.touched = false;
-    state.wanted.set(false);
+    state.wanted.set(0);
     machine.enter_block();
 }
 

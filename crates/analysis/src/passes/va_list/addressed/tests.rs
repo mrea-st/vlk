@@ -1,6 +1,6 @@
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Convention, Param};
 
 const AREA: i64 = -64;

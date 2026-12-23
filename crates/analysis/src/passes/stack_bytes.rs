@@ -4,29 +4,48 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use super::stack_origins::{Origins, address, origin, origins, transfer};
-use vlk_ir::ir::{Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use super::stack_origins::address;
+use vlk_ir::ir::cfg::Place;
+use vlk_ir::ir::frame::{Frame, State};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::CType;
 
 const MAX_FRAME_BYTES: usize = 64 * 8;
 type InitializedBytes = [bool; MAX_FRAME_BYTES];
 
+/// Where the stack arguments are, from the stack pointer on entry.
 #[derive(Clone, Copy)]
-struct Frame {
+struct Area {
     sp: u16,
     start: i64,
     limit: i64,
+    /// The bytes of a word of the stack.
+    word: u8,
+}
+
+/// A stack parameter's place in the area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Parameter {
+    pub offset: usize,
+    pub bytes: u8,
+    pub position: usize,
+}
+
+impl Parameter {
+    fn holds(&self, offset: usize, width: u8) -> bool {
+        self.offset <= offset
+            && offset + usize::from(width) <= self.offset + usize::from(self.bytes)
+    }
 }
 
 /// The incoming stack arguments' area as one byte array: the variable set to
-/// its start as the function's first statement, its size, the offset of
-/// each stack parameter in it by the parameter's position, and the
-/// accesses through it.
+/// its start as the function's first statement, its size, the stack
+/// parameters in it, and the accesses through it.
 #[derive(Clone)]
 pub struct Incoming {
     pub register: u16,
     pub size: usize,
-    pub parameters: Vec<(usize, usize)>,
+    pub parameters: Vec<Parameter>,
     pub accesses: BTreeSet<(usize, u8)>,
 }
 
@@ -46,33 +65,41 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Incoming> {
 }
 
 struct IncomingParameters {
-    parameters: Vec<(usize, usize)>,
+    parameters: Vec<Parameter>,
     initialized: InitializedBytes,
     size: usize,
 }
 
 /// The stack parameters starting `start` bytes above the entry stack
-/// pointer; `None` unless each is an aligned 8-byte integer inside the
-/// frame limit and no two overlap.
-fn incoming_parameters(ir: &FunctionIr, start: i64) -> Option<IncomingParameters> {
+/// pointer; `None` unless each is an aligned integer of one word or of eight
+/// bytes inside the frame limit and no two overlap.
+fn incoming_parameters(ir: &FunctionIr, start: i64, word: u8) -> Option<IncomingParameters> {
     let mut parameters = Vec::new();
     let mut initialized = [false; MAX_FRAME_BYTES];
     let mut size = 0;
     for param in &ir.stack_params {
-        if param.size != 8 || !matches!(param.ty, CType::Int { bytes: 8, .. }) {
+        let bytes = match param.ty {
+            CType::Int { bytes, .. } if bytes == word || bytes == 8 => bytes,
+            _ => return None,
+        };
+        if param.size != u64::from(bytes) {
             return None;
         }
         let offset = param.offset.checked_sub(start)?;
         let offset = usize::try_from(offset).ok()?;
-        let end = offset.checked_add(8)?;
-        if offset % 8 != 0
+        let end = offset.checked_add(bytes.into())?;
+        if offset % usize::from(word) != 0
             || end > MAX_FRAME_BYTES
             || initialized[offset..end].iter().any(|bit| *bit)
         {
             return None;
         }
         initialized[offset..end].fill(true);
-        parameters.push((offset, param.position));
+        parameters.push(Parameter {
+            offset,
+            bytes,
+            position: param.position,
+        });
         size = size.max(end);
     }
     Some(IncomingParameters {
@@ -84,9 +111,8 @@ fn incoming_parameters(ir: &FunctionIr, start: i64) -> Option<IncomingParameters
 
 /// What the rewrite starts from.
 struct Entry {
+    area: Area,
     frame: Frame,
-    /// Where registers point in the frame as each block starts.
-    origins: Vec<Option<Origins>>,
     incoming: IncomingParameters,
     register: u16,
 }
@@ -101,18 +127,18 @@ impl Entry {
         let start = ir.convention.stack_arguments()?;
         let limit = start.checked_add(MAX_FRAME_BYTES as i64)?;
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
-        let incoming = incoming_parameters(ir, start)?;
-        let mut entry = Origins::from([(sp, Some(0))]);
-        for (&variable, &register) in &ir.variable_registers {
-            if register == sp && variable != sp {
-                entry.insert(variable, None);
-            }
-        }
-        let origins = origins(ir, &entry)?;
-        reaches_arguments(ir, &origins, start).then_some(())?;
+        let word = vlk_arch::arch::pointer_bytes(ir.isa);
+        let incoming = incoming_parameters(ir, start, word)?;
+        let frame = Frame::of(ir);
+        reaches_arguments(ir, &frame, start).then_some(())?;
         Some(Self {
-            frame: Frame { sp, start, limit },
-            origins,
+            area: Area {
+                sp,
+                start,
+                limit,
+                word,
+            },
+            frame,
             incoming,
             register: ir.unused_variable()?,
         })
@@ -121,36 +147,38 @@ impl Entry {
 
 /// Whether an access of the function is to its stack arguments, which start
 /// at `start`.
-fn reaches_arguments(ir: &FunctionIr, origins: &[Option<Origins>], start: i64) -> bool {
-    fn reaches(addr: &Expr, state: &Origins, start: i64) -> bool {
-        matches!(origin(addr, state), Some(Some(offset)) if offset >= start)
+fn reaches_arguments(ir: &FunctionIr, frame: &Frame, start: i64) -> bool {
+    fn reaches(addr: &Expr, state: &State, start: i64) -> bool {
+        state.stack(addr).is_some_and(|offset| offset >= start)
     }
-    fn loads(expr: &Expr, state: &Origins, start: i64) -> bool {
+    fn loads(expr: &Expr, state: &State, start: i64) -> bool {
         matches!(expr, Expr::Load { addr, .. } if reaches(addr, state, start))
             || vlk_ir::ir::visit::children(expr)
                 .into_iter()
                 .any(|child| loads(child, state, start))
     }
-    ir.blocks.iter().zip(origins).any(|(block, entry)| {
-        let Some(mut state) = entry.clone() else {
-            return false;
-        };
-        block.stmts.iter().any(|stmt| {
-            let found = matches!(&stmt.kind, StmtKind::Store { addr, .. } if reaches(addr, &state, start))
-                || stmt
-                    .operands()
-                    .into_iter()
-                    .any(|expr| loads(expr, &state, start));
-            transfer(stmt, &mut state);
-            found
-        })
-    })
+    let mut found = false;
+    frame.visit(&ir.blocks, |state, _, stmt| {
+        found |= matches!(&stmt.kind, StmtKind::Store { addr, .. } if reaches(addr, state, start))
+            || stmt
+                .operands()
+                .into_iter()
+                .any(|expr| loads(expr, state, start));
+    });
+    found
+}
+
+/// How far from the stack pointer on entry `expr` points: `Some(None)` where
+/// that is not known and it may point into the frame, `None` where it does not.
+fn origin(expr: &Expr, state: &State) -> Option<Option<i64>> {
+    let value = state.value(expr);
+    value.may_point().then(|| value.stack())
 }
 
 fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> {
     let Entry {
+        area,
         frame,
-        origins: entries,
         incoming:
             IncomingParameters {
                 parameters,
@@ -159,7 +187,9 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
             },
         register,
     } = entry;
-    let Frame { sp, start, .. } = frame;
+    let Area {
+        sp, start, word, ..
+    } = area;
     let mut plan = Incoming {
         register,
         size,
@@ -171,24 +201,24 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
     let variable_registers = &ir.variable_registers;
     let mut blocks = Vec::new();
     for (block, body) in ir.blocks.iter().enumerate() {
-        let mut state = entries[block].clone()?;
+        let mut state = frame.entry(block)?.clone();
         let mut rewritten = Vec::new();
         let mut block_facts = Vec::new();
-        for original in &body.stmts {
+        for (position, original) in body.stmts.iter().enumerate() {
             let mut stmt = original.clone();
             let unnamed = stmt.unnamed_call_reads();
-            if state.keys().any(|register| {
-                unnamed.contains(register)
-                    || variable_registers
-                        .get(register)
-                        .is_some_and(|physical| unnamed.contains(physical))
-            }) {
+            let points = |register: &u16| state.register(*register).may_point();
+            if unnamed.iter().any(points)
+                || variable_registers
+                    .iter()
+                    .any(|(variable, physical)| points(variable) && unnamed.contains(physical))
+            {
                 return None;
             }
             let mut accesses = Vec::new();
             let remove = if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
                 match origin(value, &state) {
-                    Some(Some(_)) if dest.width == 64 => true,
+                    Some(Some(_)) if dest.width >= word * 8 => true,
                     Some(_) => return None,
                     None if dest.index == sp => return None,
                     None => false,
@@ -201,9 +231,9 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
                     StmtKind::Store {
                         addr, value, width, ..
                     } => {
-                        rewrite_value(value, &state, frame, &mut plan, &mut accesses)?;
+                        rewrite_value(value, &state, area, &mut plan, &mut accesses)?;
                         if let Some(offset) =
-                            rewrite_address(addr, *width, &state, frame, &mut plan, &mut accesses)?
+                            rewrite_address(addr, *width, &state, area, &mut plan, &mut accesses)?
                         {
                             accesses.push((offset, *width, true));
                         }
@@ -212,17 +242,21 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
                     StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. } => return None,
                     _ => {
                         for value in stmt.operands_mut() {
-                            rewrite_value(value, &state, frame, &mut plan, &mut accesses)?;
+                            rewrite_value(value, &state, area, &mut plan, &mut accesses)?;
                         }
                     }
                 }
                 for &(offset, width, _) in &accesses {
-                    crossing |= offset % 8 + usize::from(width) > 8;
+                    crossing |= offset % usize::from(word) + usize::from(width) > usize::from(word)
+                        && !plan
+                            .parameters
+                            .iter()
+                            .any(|parameter| parameter.holds(offset, width));
                 }
                 block_facts.extend(accesses);
                 rewritten.push(stmt);
             }
-            transfer(original, &mut state);
+            state.step(Place { block, position }, original);
         }
         blocks.push(rewritten);
         block_accesses.push(block_facts);
@@ -234,15 +268,14 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
                 !plan
                     .parameters
                     .iter()
-                    .any(|&(start, _)| start <= offset && offset + usize::from(width) <= start + 8)
+                    .any(|parameter| parameter.holds(offset, width))
             })
         {
             return None;
         }
-        let root = Origins::from([(plan.register, Some(start))]);
         for stmt in blocks.iter_mut().flatten() {
             for value in stmt.operands_mut() {
-                restore_frame(value, &root, sp)?;
+                restore_frame(value, plan.register, area);
             }
         }
         for (block, stmts) in ir.blocks.iter_mut().zip(blocks) {
@@ -266,35 +299,48 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
     Some(Some(plan))
 }
 
-fn restore_frame(expr: &mut Expr, root: &Origins, sp: u16) -> Option<()> {
-    if let Some(offset) = origin(expr, root) {
-        *expr = address(sp, offset?);
-        return Some(());
-    }
-    for child in vlk_ir::ir::visit::children_mut(expr) {
-        restore_frame(child, root, sp)?;
-    }
-    Some(())
+/// Counts from the stack pointer again what was counted from the array.
+fn restore_frame(expr: &mut Expr, register: u16, area: Area) {
+    let is_array = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if *index == register);
+    let offset = match &mut *expr {
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } if is_array(lhs)
+            && let Expr::Const(offset) = rhs.as_ref() =>
+        {
+            *offset as i64
+        }
+        expr if is_array(expr) => 0,
+        expr => {
+            for child in vlk_ir::ir::visit::children_mut(expr) {
+                restore_frame(child, register, area);
+            }
+            return;
+        }
+    };
+    *expr = address(area.sp, area.start + offset);
 }
 
 fn rewrite_value(
     expr: &mut Expr,
-    state: &Origins,
-    frame: Frame,
+    state: &State,
+    area: Area,
     plan: &mut Incoming,
     block_accesses: &mut Vec<(usize, u8, bool)>,
 ) -> Option<()> {
     if let Expr::Load { addr, width, .. } = expr {
-        if let Some(offset) = rewrite_address(addr, *width, state, frame, plan, block_accesses)? {
+        if let Some(offset) = rewrite_address(addr, *width, state, area, plan, block_accesses)? {
             block_accesses.push((offset, *width, false));
         }
         return Some(());
     }
-    if matches!(expr, Expr::Reg { index, .. } if state.contains_key(index)) {
+    if matches!(expr, Expr::Reg { index, .. } if state.register(*index).may_point()) {
         return None;
     }
     for child in vlk_ir::ir::visit::children_mut(expr) {
-        rewrite_value(child, state, frame, plan, block_accesses)?;
+        rewrite_value(child, state, area, plan, block_accesses)?;
     }
     Some(())
 }
@@ -302,8 +348,8 @@ fn rewrite_value(
 fn rewrite_address(
     expr: &mut Expr,
     width: u8,
-    state: &Origins,
-    frame: Frame,
+    state: &State,
+    area: Area,
     plan: &mut Incoming,
     block_accesses: &mut Vec<(usize, u8, bool)>,
 ) -> Option<Option<usize>> {
@@ -313,17 +359,17 @@ fn rewrite_address(
                 return None;
             }
             let end = offset.checked_add(i64::from(width))?;
-            if offset < frame.start {
-                if end > frame.start {
+            if offset < area.start {
+                if end > area.start {
                     return None;
                 }
-                *expr = address(frame.sp, offset);
+                *expr = address(area.sp, offset);
                 return Some(None);
             }
-            if end > frame.limit {
+            if end > area.limit {
                 return None;
             }
-            let offset = offset.checked_sub(frame.start)?;
+            let offset = offset.checked_sub(area.start)?;
             let offset = usize::try_from(offset).ok()?;
             plan.size = plan.size.max(offset.checked_add(usize::from(width))?);
             plan.accesses.insert((offset, width));
@@ -333,7 +379,7 @@ fn rewrite_address(
         Some(None) => None,
         None => {
             // A non-frame address may itself be loaded from the incoming frame.
-            rewrite_value(expr, state, frame, plan, block_accesses)?;
+            rewrite_value(expr, state, area, plan, block_accesses)?;
             Some(None)
         }
     }

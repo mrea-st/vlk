@@ -45,7 +45,7 @@ pub(crate) fn imported_float_abi(image: &Image, variadic: bool) -> FloatAbi {
 /// result.
 pub(crate) fn bits(program: &Program, address: u64) -> Option<vlk_ir::ir::FloatBits> {
     let image = program.image();
-    let (params, ret) = super::pairs32::declared_scalars(image, address).or_else(|| {
+    let (params, ret) = super::pairs32::declared_scalars(program, address).or_else(|| {
         super::pairs32::inference::declaration(program, address, 2)
             .map(|declaration| (declaration.params, declaration.ret.unwrap_or(CType::Void)))
     })?;

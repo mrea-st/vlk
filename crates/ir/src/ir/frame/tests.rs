@@ -259,3 +259,27 @@ fn a_call_sees_an_address_a_slot_holds_once_one_has_left_the_function() {
         assert_eq!(kept(between), Value::MayPoint, "{what}");
     }
 }
+
+#[test]
+fn an_unknown_case_brings_what_was_known_at_its_switch() {
+    for (open, expected) in [
+        (false, Value::At(Address::stack(-16))),
+        (true, Value::MayPoint),
+    ] {
+        let switch = Stmt {
+            at: None,
+            kind: StmtKind::Switch {
+                index: Expr::reg(0, 64),
+                cases: vec![(0, 0x10)],
+                default: None,
+                open,
+            },
+        };
+        let ir = function(vec![
+            vec![set(9, past(SP, -8)), switch],
+            vec![set(9, past(SP, -16))],
+            Vec::new(),
+        ]);
+        assert_eq!(end(&ir).register(9), expected);
+    }
+}

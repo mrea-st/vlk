@@ -448,10 +448,10 @@ pub enum Operation {
     /// The values a function returns in several registers, the first in the
     /// return register; as a value, the first.
     Results,
-    /// The target's `long double` made of this many argument words, each
-    /// as wide as an address, in the order memory holds them; as a value,
-    /// the first word. Only a call passes it.
-    LongDouble(u8),
+    /// The target's `long double` made of its two 64-bit halves, in the order
+    /// memory holds them: of the x87 format the significand, and the sign
+    /// and exponent. As a value, the first half.
+    LongDouble,
     /// The argument list at the address in the argument, or for a list that
     /// is a pointer the pointer itself, as a call takes it: that value.
     VaList,
@@ -637,7 +637,7 @@ impl Operation {
             | Operation::ReciprocalEstimate { .. } => 1,
             Operation::Permute { tables, .. } => 1 + usize::from(tables),
             Operation::Lookup { tables } => 2 + usize::from(tables),
-            Operation::LongDouble(words) => usize::from(words),
+            Operation::LongDouble => 2,
             Operation::Compress { parts, .. } => 2 + usize::from(parts),
             Operation::Undefined => 0,
             Operation::String(StringFunction::Length) => 1,
@@ -1097,6 +1097,34 @@ impl MachineInstruction {
                 | Self::ArmFloatStatus { .. }
         )
     }
+
+    /// Whether what other threads write may become visible across it.
+    #[must_use]
+    pub fn orders_memory(&self) -> bool {
+        match self {
+            Self::Atomic { .. }
+            | Self::ArmExclusive { .. }
+            | Self::ArmBarrier { .. }
+            | Self::Fence(_)
+            | Self::X86Fence { .. } => true,
+            Self::ArmSystem { .. }
+            | Self::RiscvCsr { .. }
+            | Self::MipsFloatControl { .. }
+            | Self::ArmFloatStatus { .. }
+            | Self::RiscvRounded { .. }
+            | Self::X87Word { .. }
+            | Self::ArmCacheZero
+            | Self::ArmPacGeneric
+            | Self::Cpuid
+            | Self::Xgetbv
+            | Self::Rdtsc
+            | Self::Rdtscp
+            | Self::ReadFlags
+            | Self::WriteFlags
+            | Self::VaStart(_)
+            | Self::VaArg(_) => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1362,6 +1390,27 @@ impl From<Call> for Stmt {
 }
 
 impl Stmt {
+    /// The memory it accesses, when it is a machine instruction.
+    #[must_use]
+    pub fn machine_access(&self) -> MachineAccess {
+        match &self.kind {
+            StmtKind::Machine { instruction, .. } => instruction.access(),
+            _ => MachineAccess::None,
+        }
+    }
+
+    /// The address and the number of the bytes a machine instruction accesses, when they
+    /// are known.
+    #[must_use]
+    pub fn machine_memory(&self) -> Option<(&Expr, u8)> {
+        match (&self.kind, self.machine_access()) {
+            (StmtKind::Machine { inputs, .. }, MachineAccess::Bytes(bytes)) => {
+                Some((inputs.first()?, bytes))
+            }
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub fn with_origin(self, at: Option<u64>) -> Self {
         Self { at, ..self }
@@ -1584,6 +1633,10 @@ pub struct FunctionIr {
     /// The lowest offset from the stack pointer on entry that the stack
     /// pointer reaches once its adjustments are gone; 0 while they remain.
     pub frame_bottom: i64,
+    /// The ranges of the frame, by offset from the stack pointer on entry, that the
+    /// function reached through one pointer before its accesses named their slots:
+    /// each is one object.
+    pub pointed_ranges: Vec<(i64, i64)>,
     pub entry_alignment: Option<EntryAlignment>,
     /// The argument registers the function's declaration gives integers
     /// narrower than them, and how the convention has the caller extend each.
@@ -1613,6 +1666,18 @@ pub struct FunctionIr {
 }
 
 impl FunctionIr {
+    /// The precision the return register holds a float result in.
+    pub fn held_result(&self) -> Option<Precision> {
+        self.ret_type.held(self.isa, self.float_abi).precision()
+    }
+
+    /// Whether the register of `param` holds its float in another precision than the
+    /// declaration gives it.
+    pub fn widened(&self, param: &Param) -> bool {
+        self.convention.float_arguments().contains(&param.index)
+            && param.ty.held(self.isa, self.float_abi) != param.ty
+    }
+
     pub fn callee(&self, address: u64) -> Option<&Callee> {
         self.callees.get(&address)
     }
@@ -1661,6 +1726,7 @@ impl FunctionIr {
             saved_slots: Vec::new(),
             slot_types: Default::default(),
             frame_bottom: 0,
+            pointed_ranges: Vec::new(),
             entry_alignment: None,
             entry_extensions: Default::default(),
             result_extensions: Default::default(),

@@ -704,6 +704,10 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             };
             Some(*target)
         }
+        // The address of a local, masked to the bits of a pointer.
+        Expr::Bin { op: BinOp::And, .. } if super::expr::local_plus_offset(expr, ctx).is_some() => {
+            pointer_target(super::expr::as_pointer(expr, ctx), ctx)
+        }
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
             ..

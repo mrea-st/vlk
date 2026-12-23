@@ -47,6 +47,12 @@ pub(crate) fn text(image: &Image, address: u64) -> Option<&str> {
     std::str::from_utf8(&bytes[..end]).ok()
 }
 
+/// The `width`-byte unsigned value `at` bytes into `bytes`.
+pub(crate) fn field(bytes: &[u8], at: usize, width: usize, little: bool) -> Option<u64> {
+    let end = at.checked_add(width)?;
+    Some(unsigned(bytes.get(at..end)?, little))
+}
+
 pub(crate) fn unsigned(bytes: &[u8], little: bool) -> u64 {
     let mut value = 0u64;
     if little {

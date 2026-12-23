@@ -1227,6 +1227,77 @@ fn a_power_of_two_shifted_back_out_is_one_shift() {
 }
 
 #[test]
+fn an_address_in_the_frame_of_a_32_bit_target_needs_no_mask() {
+    let bin = |op, value, by| Expr::bin(op, value, Expr::Const(by));
+    let word = |value| bin(BinOp::And, value, 0xffff_ffff);
+    let load = |addr| Expr::Load {
+        addr: Box::new(addr),
+        width: 4,
+        signed: false,
+    };
+    for (isa, narrow) in [(Isa::Arm32, true), (Isa::I386, true), (Isa::X86_64, false)] {
+        let local = bin(
+            BinOp::Add,
+            Expr::reg(vlk_arch::arch::stack_pointer(isa), 64),
+            -44i64 as u64,
+        );
+        let element = |index| Expr::bin(BinOp::Add, local.clone(), bin(BinOp::Shl, index, 2));
+        let any = element(Expr::reg(1, 32));
+        let few = element(bin(BinOp::And, Expr::reg(1, 32), 7));
+        let given = |value| {
+            Stmt::assign(
+                RegRef {
+                    index: 2,
+                    width: 64,
+                },
+                value,
+            )
+        };
+        let after_eight = |value| bin(BinOp::Add, value, 8);
+        let other = after_eight(Expr::reg(3, 64));
+        let kept = [Stmt::store(word(other.clone()), Expr::reg(1, 32), 4)];
+        // An index without a bound may lead past the end of the address space.
+        let unbounded = [
+            given(word(any.clone())),
+            Stmt::store(other.clone(), after_eight(word(any.clone())), 8),
+        ];
+        let redundant = [
+            (
+                Stmt::store(word(any.clone()), load(word(few.clone())), 4),
+                Stmt::store(any.clone(), load(few.clone()), 4),
+            ),
+            (given(word(few.clone())), given(few)),
+            // Only the low half of the sum is stored.
+            (
+                Stmt::store(other.clone(), after_eight(word(any.clone())), 4),
+                Stmt::store(other.clone(), after_eight(any.clone()), 4),
+            ),
+        ];
+        let unchanged = kept
+            .into_iter()
+            .chain(unbounded)
+            .map(|stmt| (stmt.clone(), stmt));
+        for (before, after) in redundant.into_iter().chain(unchanged) {
+            let expected = if narrow { after } else { before.clone() };
+            let mut ir = FunctionIr::single_block(isa, vec![before]);
+            simplify(&mut ir);
+            assert_eq!(ir.blocks[0].stmts, [expected], "{isa:?}");
+        }
+    }
+}
+
+#[test]
+fn the_distance_between_two_places_counted_from_one_is_a_number() {
+    let at =
+        |base: u16, by: i64| Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(by as u64));
+    let distance = |from, to| super::algebraic(Expr::bin(BinOp::Sub, from, to));
+    assert_eq!(distance(at(4, -17), at(4, -20)), Expr::Const(3));
+    assert_eq!(distance(Expr::reg(4, 64), at(4, -20)), Expr::Const(20));
+    let apart = Expr::bin(BinOp::Sub, at(4, -17), at(5, -20));
+    assert_eq!(super::algebraic(apart.clone()), apart);
+}
+
+#[test]
 fn a_masked_word_shifted_up_stays_a_shift() {
     let load = Expr::Load {
         addr: Box::new(Expr::reg(1, 64)),

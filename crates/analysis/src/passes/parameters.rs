@@ -265,9 +265,9 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
     let spill_range = crate::passes::memory::spill_range(ir);
     let slot_of = |addr: &Expr| match addr {
         _ if !slots
-            || !crate::passes::frame_slots::checked_frame_slot(addr, 0, sp).is_some_and(
-                |offset| crate::passes::memory::private_slot(offset, 1, spill_range),
-            )
+            || !crate::passes::frame_slots::frame_slot(addr, 0, sp).is_some_and(|offset| {
+                crate::passes::memory::private_slot(offset, 1, spill_range)
+            })
             || (atomics
                 && (!private_frame
                     || !crate::passes::memory::private_address(
@@ -757,7 +757,7 @@ fn set_on_entry(ir: &mut FunctionIr, holder: u16, param: u16) {
         .params
         .iter()
         .find(|held| held.index == param)
-        .map(|held| held.ty.clone())
+        .map(|held| held.ty.held(ir.isa, ir.float_abi))
     {
         ir.value_types.insert(holder, ty);
     }
@@ -820,7 +820,7 @@ pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
 
 /// Whether a statement gives `register` a value, as the C would show it: a
 /// call that only may change it does not.
-fn assigned(ir: &FunctionIr, register: u16) -> bool {
+pub(super) fn assigned(ir: &FunctionIr, register: u16) -> bool {
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)

@@ -22,7 +22,12 @@ fn header_prototypes_print_arguments_results_and_record_fields() {
         let indexed = binary.decompile(address, None).unwrap();
         assert!(indexed.contains(".gr_gid"), "{indexed}");
         let combined = vlk::render::combine(&format!("{group}{indexed}"));
-        assert_eq!(combined.matches("struct group {").count(), 1, "{combined}");
+        assert_eq!(
+            combined.matches("#include <grp.h>").count(),
+            1,
+            "{combined}"
+        );
+        assert!(!combined.contains("struct group {"), "{combined}");
         syntax::run_printed(
             &format!(
                 "struct group;\nint getgrgid_r(unsigned int, struct group *, char *, size_t, struct group **);\n{combined}"

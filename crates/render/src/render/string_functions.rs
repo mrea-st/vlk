@@ -917,6 +917,24 @@ impl Search<'_> {
                 None => runs.push((start, BTreeSet::from([0]))),
             }
         }
+        // A byte tested before the loop is the first of the string whose next byte the
+        // loop reads first.
+        let before = self
+            .known
+            .iter()
+            .flat_map(|test| [&test.lhs, &test.rhs])
+            .filter_map(|side| match side {
+                Expr::Load { addr, .. } => Some(addr),
+                _ => None,
+            });
+        for address in before {
+            for (first, offsets) in &mut runs {
+                let lowest = offsets.iter().map(|offset| *offset as i64).min()?;
+                if subtract(*address.clone(), first.clone()) == Expr::Const((lowest - 1) as u64) {
+                    offsets.insert((lowest - 1) as u64);
+                }
+            }
+        }
         // Offsets below the first one seen wrap around.
         for (first, offsets) in &mut runs {
             let lowest = offsets.iter().map(|offset| *offset as i64).min()?;
@@ -1337,7 +1355,10 @@ impl Rewrite<'_, '_> {
         while at < nodes.len() {
             if let Some((new, consumed)) = self.replaced(&nodes[at..], &state) {
                 let inserted = new.len();
-                nodes.splice(at..at + consumed, new);
+                let guarded = at > 0 && returns_length_of_empty(&nodes[at - 1], &new);
+                let start = at - usize::from(guarded);
+                nodes.splice(start..at + consumed, new);
+                at = start;
                 // The bodies of an `if` the loop decided are still to be looked at.
                 for node in &mut nodes[at..at + inserted] {
                     for body in node.bodies_mut() {
@@ -1539,6 +1560,49 @@ impl Rewrite<'_, '_> {
         self.replaced.extend(written);
         Some((new, consumed))
     }
+}
+
+/// Whether `guard` returns for the empty string what `new`, which asks for the length of
+/// that string, returns for it as well.
+fn returns_length_of_empty(guard: &Node, new: &[Node]) -> bool {
+    fn emptied(value: &mut Expr, string: &Expr) -> bool {
+        if let Expr::Apply {
+            op: Operation::String(StringFunction::Length),
+            args,
+        } = value
+            && subtract(args[0].clone(), string.clone()) == Expr::Const(0)
+        {
+            *value = Expr::Const(0);
+            return true;
+        }
+        vlk_ir::ir::visit::children_mut(value)
+            .into_iter()
+            .any(|child| emptied(child, string))
+    }
+    let returned = |nodes: &[Node]| match nodes {
+        [
+            Node::Stmt(Stmt {
+                kind: StmtKind::Ret { value },
+                ..
+            }),
+        ] => Some(value.clone()),
+        _ => None,
+    };
+    let Node::If {
+        cond: Cond::Eq,
+        lhs: Expr::Load { addr, width: 1, .. },
+        rhs: Expr::Const(0),
+        then,
+        els,
+        ..
+    } = guard
+    else {
+        return false;
+    };
+    let (Some(empty), Some(mut result)) = (returned(then), returned(new)) else {
+        return false;
+    };
+    els.is_empty() && emptied(&mut result, addr) && sum(result) == sum(empty)
 }
 
 fn calls_string_function(value: &Expr) -> bool {

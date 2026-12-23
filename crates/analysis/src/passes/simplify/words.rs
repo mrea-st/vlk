@@ -156,10 +156,9 @@ pub(super) fn record_packed(stmt: &Stmt, packed: &mut FxHashMap<u16, (Expr, Expr
     };
     let constants = FxHashMap::default();
     let word = |word: Expr| {
-        simplify_expr(
-            Expr::bin(BinOp::And, word, Expr::constant(0xffff_ffff)),
-            &constants,
-        )
+        let mut word = Expr::bin(BinOp::And, word, Expr::Const(WORD));
+        simplify_expr(&mut word, &constants);
+        word
     };
     let (low, high) = (word(low), word(high));
     let size = crate::passes::copies::expr_size;

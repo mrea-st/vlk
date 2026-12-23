@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use serde_json::json;
 use vlk::emulation;
+use vlk::ir::{Expr, StmtKind};
 use vlk::service::Binary;
 use vlk::symbolic;
 
@@ -14,9 +15,47 @@ fn fixtures() -> &'static Path {
     DIRECTORY.get_or_init(|| common::built("make_raw_linux_fixtures.sh", &[]))
 }
 
+fn symbol(path: &Path, name: &str) -> u64 {
+    use object::{Object, ObjectSymbol};
+    let data = std::fs::read(path).expect("the fixture reads");
+    let file = object::File::parse(&*data).expect("the fixture is an object file");
+    file.symbols()
+        .find(|symbol| symbol.name() == Ok(name))
+        .unwrap_or_else(|| panic!("no symbol {name}"))
+        .address()
+}
+
+/// A program that prints the system calls `io_entry` makes and what it returns:
+/// the call numbered `read` gives 3, and the other 7 and then the error `EFAULT`.
+fn recorded_system_calls(code: &str, read: u64) -> String {
+    format!(
+        "#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
+static int failing;
+static long recorded(long number, long first, long second, long third) {{
+    printf(\"%ld %ld %ld %ld\\n\", number, first, second, third);
+    if (number == {read})
+        return 3;
+    if (!failing)
+        return 7;
+    errno = EFAULT;
+    return -1;
+}}
+#define syscall recorded
+{code}
+int main(void) {{
+    for (; failing < 2; failing++)
+        printf(\"returned %d\\n\", (int)io_entry());
+    return 0;
+}}
+"
+    )
+}
+
 #[test]
 fn linux_syscalls_capture_short_reads_writes_exit_and_unknown_numbers() {
-    for arch in ["x86_64", "i386", "aarch64"] {
+    for (arch, read, write) in [("x86_64", 0, 1), ("i386", 3, 4), ("aarch64", 63, 64)] {
         let mut binary = Binary::open(&fixtures().join(format!("{arch}.elf"))).expect("ELF opens");
         for input in ["", "a", "abcd", "abcdef"] {
             let options =
@@ -42,30 +81,19 @@ fn linux_syscalls_capture_short_reads_writes_exit_and_unknown_numbers() {
         );
         let address = binary.find("io_entry").expect("entry exists").addr;
         let code = binary.decompile(address, None).expect("entry renders");
-        assert!(
-            code.contains("linux_read(") && code.contains("linux_write("),
-            "{arch}: {code}"
-        );
         assert!(!code.contains("unsupported"), "{arch}: {code}");
-        let source = fixtures().join(format!("{arch}-rendered.c"));
-        std::fs::write(&source, &code).expect("rendered source writes");
-        let output = Command::new("clang")
-            .args([
-                "-std=c17",
-                "-Werror=implicit-function-declaration",
-                "-fsyntax-only",
-            ])
-            .arg(&source)
-            .output()
-            .expect("rendered C compiler starts");
-        assert!(
-            output.status.success(),
-            "{arch}: {}\n{code}",
-            String::from_utf8_lossy(&output.stderr)
+        common::compiler::compiles(arch, &code);
+        let buffer = symbol(&fixtures().join(format!("{arch}.elf")), "buffer");
+        let calls = format!("{read} 0 {buffer} 4\n{write} 1 {buffer} 3\n");
+        assert_eq!(
+            common::compiler::run_c(arch, &recorded_system_calls(&code, read)),
+            format!("{calls}returned 7\n{calls}returned -14\n"),
+            "{arch}: {code}"
         );
         let options = serde_json::from_value(json!({"stdin": 4, "returns": {"eq": 4}}))
             .expect("symbolic I/O options");
-        let report = symbolic::explore(&binary, "io_entry", &options).expect("symbolic I/O starts");
+        let report =
+            symbolic::explore(&binary, "io_entry", &options, None).expect("symbolic I/O starts");
         assert!(
             report.found,
             "{arch}: {} {:?}",
@@ -76,8 +104,8 @@ fn linux_syscalls_capture_short_reads_writes_exit_and_unknown_numbers() {
         if arch == "i386" {
             let options = serde_json::from_value(json!({"stdin": 4, "returns": {"eq": 4}}))
                 .expect("nested syscall options");
-            let report =
-                symbolic::explore(&binary, "nested", &options).expect("nested syscall exploration");
+            let report = symbolic::explore(&binary, "nested", &options, None)
+                .expect("nested syscall exploration");
             assert!(report.found, "{} {:?}", report.reason, report.diagnostics);
         }
         for name in ["terminate", "terminate_group", "unknown"] {
@@ -147,7 +175,23 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
     assert_eq!(params[0].index, 0, "the helper reads rax");
     let main = binary.find("main").expect("main exists").addr;
     let code = binary.decompile(main, None).expect("main renders");
-    assert!(code.contains("linux_read("), "{code}");
+    let input = symbol(&path, "input");
+    let analysis = binary.analysis(main, None).expect("main analyzes");
+    let system_calls: Vec<_> = analysis
+        .ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Call(call) if call.convention.is_system_call() => call.args.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        system_calls,
+        [&[0, 0, input, 128].map(Expr::Const)[..]],
+        "{code}"
+    );
     assert!(code.contains("__builtin_memset"), "{code}");
     assert!(!code.contains("unsupported"), "{code}");
     let options =
@@ -159,7 +203,7 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
     let failure = binary.find("failure").expect("failure exists").addr;
     let setup = json!({"stdin": 9, "find": [format!("0x{success:x}")], "avoid": [format!("0x{failure:x}")], "stepLimit": 200000, "pathLimit": 4096});
     let options = serde_json::from_value(setup).expect("symbolic options");
-    let report = symbolic::explore(&binary, "main", &options).expect("exploration starts");
+    let report = symbolic::explore(&binary, "main", &options, None).expect("exploration starts");
     assert!(report.found, "{} {:?}", report.reason, report.diagnostics);
     let inputs = report.inputs.expect("found input");
     assert_eq!(inputs.stdin, b"swordfish");

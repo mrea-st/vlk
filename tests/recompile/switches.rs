@@ -932,3 +932,283 @@ fn callers_pass_arguments_only_a_jump_table_case_reads() {
         .expect("the caller decompiles");
     assert!(code.contains("pick(a0, 1, 2, 3, 4)"), "{code}");
 }
+
+#[test]
+fn printed_switch_ranges_preserve_cases_across_negative_one_and_zero() {
+    let mut candidates = Vec::new();
+    for signed in [false, true] {
+        for chained in [false, true] {
+            let name = format!("switch_zero_{}_{}", u8::from(signed), u8::from(chained));
+            let mut blocks = Vec::new();
+            if chained {
+                for (position, value) in [u64::MAX, 0, 1, 17].into_iter().enumerate() {
+                    blocks.push(Block {
+                        start: position as u64 * 0x10,
+                        stmts: vec![Stmt {
+                            at: None,
+                            kind: StmtKind::Brif {
+                                cond: Cond::Eq,
+                                lhs: Expr::reg(7, 64),
+                                rhs: Expr::Const(value),
+                                target: if value == 17 { 0x120 } else { 0x100 },
+                            },
+                        }],
+                    });
+                }
+            } else {
+                blocks.push(Block {
+                    start: 0,
+                    stmts: vec![Stmt {
+                        at: None,
+                        kind: StmtKind::Switch {
+                            index: Expr::reg(7, 64),
+                            cases: vec![(-1, 0x100), (0, 0x100), (1, 0x100), (17, 0x120)],
+                            default: Some(0x40),
+                            open: false,
+                        },
+                    }],
+                });
+            }
+            blocks.extend([
+                Block {
+                    start: 0x40,
+                    stmts: vec![Stmt::ret(Expr::Const(99))],
+                },
+                Block {
+                    start: 0x100,
+                    stmts: vec![Stmt::ret(Expr::Const(11))],
+                },
+                Block {
+                    start: 0x120,
+                    stmts: vec![Stmt::ret(Expr::Const(12))],
+                },
+            ]);
+            let ir = sc_ir(
+                &name,
+                vec![if signed { CType::I64 } else { CType::U64 }],
+                blocks,
+            );
+            let rows = [
+                u64::MAX - 1,
+                u64::MAX,
+                0,
+                1,
+                2,
+                17,
+                18,
+                1 << 63,
+                (1 << 63) - 1,
+            ];
+            let candidate =
+                printed_candidate(ir, rows.into_iter().map(|value| vec![value]).collect());
+            assert!(candidate.code.contains("switch ("), "{}", candidate.code);
+            if signed {
+                assert!(
+                    candidate.code.contains("case -1 ... 1:"),
+                    "{}",
+                    candidate.code
+                );
+            } else {
+                assert!(
+                    !candidate.code.contains("case -1 ... 1:"),
+                    "{}",
+                    candidate.code
+                );
+                for value in [-1, 0, 1] {
+                    assert!(
+                        candidate.code.contains(&format!("case {value}:")),
+                        "{}",
+                        candidate.code
+                    );
+                }
+            }
+            candidates.push(candidate);
+        }
+    }
+    check_candidates("switch-zero-ranges", candidates, Mode::Registers, &[]);
+}
+
+#[test]
+fn printed_sparse_equality_dispatch_preserves_cases_and_effects() {
+    let mut candidates = Vec::new();
+    for (name, width, mixed, effect) in [
+        ("sparse_eq32", 32, false, false),
+        ("sparse_ne64", 64, true, false),
+        ("sparse_effect64", 64, false, true),
+        ("sparse_high64", 64, true, false),
+    ] {
+        let high = name == "sparse_high64";
+        let values = if high {
+            [1, 1 << 63, u64::MAX]
+        } else {
+            [1, 1000, 10000]
+        };
+        let rows = if high {
+            [
+                0,
+                1,
+                2,
+                (1 << 63) - 1,
+                1 << 63,
+                (1 << 63) + 1,
+                u64::MAX - 1,
+                u64::MAX,
+                0x1_0000_0001,
+                1000,
+                10000,
+                0x1234,
+            ]
+        } else {
+            [
+                0,
+                1,
+                2,
+                999,
+                1000,
+                1001,
+                9999,
+                10000,
+                10001,
+                u64::MAX,
+                0x1234_5678_0000_03e8,
+                0x8000_0000,
+            ]
+        };
+        let body = |position: usize| Block {
+            start: 0x100 + position as u64 * 0x20,
+            stmts: vec![
+                sc_store(SC_COUNTER, Expr::Const(position as u64 + 11)),
+                Stmt::ret(Expr::Const(position as u64 + 11)),
+            ],
+        };
+        let mut blocks = Vec::new();
+        let mut later = Vec::new();
+        for (position, value) in values.iter().enumerate() {
+            let inverse = mixed && position == 1;
+            let next = if position == 2 {
+                0x80
+            } else {
+                (position as u64 + 1) * 0x20
+            };
+            let mut stmts = Vec::new();
+            if position == 0 && effect {
+                stmts.push(sc_store(
+                    SC_RIGHT,
+                    Expr::bin(BinOp::Add, sc_load(SC_RIGHT), Expr::Const(1)),
+                ));
+            }
+            stmts.push(Stmt {
+                at: None,
+                kind: StmtKind::Brif {
+                    cond: if inverse { Cond::Ne } else { Cond::Eq },
+                    lhs: Expr::reg(7, width),
+                    rhs: Expr::Const(*value),
+                    target: if inverse { next } else { body(position).start },
+                },
+            });
+            blocks.push(Block {
+                start: position as u64 * 0x20,
+                stmts,
+            });
+            if inverse {
+                blocks.push(body(position));
+            } else {
+                later.push(body(position));
+            }
+        }
+        blocks.push(Block {
+            start: 0x80,
+            stmts: vec![
+                sc_store(SC_COUNTER, Expr::Const(99)),
+                Stmt::ret(Expr::Const(99)),
+            ],
+        });
+        blocks.extend(later);
+        let mut ir = sc_ir(
+            name,
+            vec![if width == 32 { CType::U32 } else { CType::U64 }],
+            blocks,
+        );
+        ir.ret_type = CType::U64;
+        let inputs = rows.into_iter().map(|value| vec![value]).collect();
+        let candidate = printed_candidate(ir, inputs);
+        for value in values {
+            assert!(
+                candidate.code.contains(&format!("case {}:", value as i64)),
+                "{}",
+                candidate.code
+            );
+        }
+        let fixture = Fixture {
+            name: "sparse dispatch oracle".into(),
+            convention: eval::Convention {
+                arguments: Convention::SysV.arguments(),
+                ..Default::default()
+            },
+            entry_registers: Vec::new(),
+            initial_memory: Vec::new(),
+            functions: 1,
+            excluded: BTreeMap::new(),
+            candidates: Vec::new(),
+        };
+        for (trial, input) in candidate.inputs.iter().enumerate() {
+            let discriminant = if width == 32 {
+                input[0] & 0xffff_ffff
+            } else {
+                input[0]
+            };
+            let wanted = if high {
+                match discriminant {
+                    1 => 11,
+                    0x8000_0000_0000_0000 => 12,
+                    u64::MAX => 13,
+                    _ => 99,
+                }
+            } else {
+                match discriminant {
+                    1 => 11,
+                    1000 => 12,
+                    10000 => 13,
+                    _ => 99,
+                }
+            };
+            let mut expected: BTreeMap<u64, u8> = (REGION..REGION + REGION_SIZE)
+                .map(|address| (address, eval::hash(trial as u64, address) as u8))
+                .collect();
+            let mut updates = vec![(SC_COUNTER, wanted)];
+            if effect {
+                let original = u64::from_le_bytes(std::array::from_fn(|offset| {
+                    expected[&(SC_RIGHT + offset as u64)]
+                }));
+                updates.push((SC_RIGHT, original.wrapping_add(1)));
+            }
+            for (address, value) in updates {
+                for (offset, byte) in value.to_le_bytes().into_iter().enumerate() {
+                    expected.insert(address + offset as u64, byte);
+                }
+            }
+            let outcome = interpret(&fixture, &candidate, trial as u64, input, Mode::Memory)
+                .unwrap_or_else(|reason| panic!("{} trial {trial}: {reason}", candidate.label));
+            assert_eq!(
+                outcome,
+                Outcome::Return {
+                    value: wanted,
+                    calls: Vec::new(),
+                    memory: expected
+                },
+                "{} trial {trial}",
+                candidate.label
+            );
+        }
+        candidates.push(candidate);
+    }
+    assert_eq!(candidates.len(), 4);
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|candidate| candidate.inputs.len())
+            .sum::<usize>(),
+        48
+    );
+    check_candidates("sparse-equality-dispatch", candidates, Mode::Memory, &[]);
+}

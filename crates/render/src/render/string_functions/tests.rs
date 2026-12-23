@@ -249,6 +249,41 @@ fn a_search_that_code_follows_is_a_call_and_an_offset_from_it() {
 }
 
 #[test]
+fn a_search_whose_first_byte_is_tested_before_the_loop_is_one_call() {
+    let mut ir = scan(Isa::X86_64, false);
+    let test = |cond, addr, target| Stmt {
+        at: None,
+        kind: StmtKind::Brif {
+            cond,
+            lhs: load(addr),
+            rhs: Expr::Const(0),
+            target,
+        },
+    };
+    let next = Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::reg(3, 64));
+    ir.blocks[0].stmts = vec![
+        assign(3, Expr::Const(0)),
+        test(Cond::Eq, Expr::reg(2, 64), 30),
+    ];
+    ir.blocks[1].stmts = vec![
+        assign(3, Expr::bin(BinOp::Add, Expr::reg(3, 64), Expr::Const(1))),
+        test(Cond::Ne, next, 10),
+    ];
+    ir.blocks[2].stmts = vec![Stmt::ret(Expr::reg(3, 64))];
+    ir.blocks.push(Block {
+        start: 30,
+        stmts: vec![Stmt::ret(Expr::Const(0))],
+    });
+    let rendered = rendered(&ir);
+    assert_eq!(rendered.inline_functions.len(), 1, "{}", rendered.code);
+    assert!(
+        !rendered.code.contains("while") && !rendered.code.contains("if ("),
+        "{}",
+        rendered.code
+    );
+}
+
+#[test]
 fn different_steps_reads_and_writes_keep_the_loop() {
     for kind in 1..9 {
         let mut ir = scan(Isa::X86_64, false);

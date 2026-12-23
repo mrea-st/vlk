@@ -1225,7 +1225,7 @@ pub(crate) fn modeled(op: Operation) -> bool {
         Operation::Extended(op) => !matches!(op, ExtendedOp::Significand(_) | ExtendedOp::Top(_)),
         Operation::MultiplyAddPairs
         | Operation::Results
-        | Operation::LongDouble(_)
+        | Operation::LongDouble
         | Operation::VaList
         | Operation::String(_)
         | Operation::Undefined

@@ -545,8 +545,7 @@ fn held_origin(expr: &Expr, origin: &FxHashMap<u16, u16>, origins: &Origins) -> 
 }
 
 fn const_target(ty: &CType) -> bool {
-    matches!(ty, CType::Pointer(target)
-        if target.is_const())
+    matches!(ty, CType::Pointer(target) if target.is_const())
 }
 
 #[cfg(test)]

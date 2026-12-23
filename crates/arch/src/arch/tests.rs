@@ -2,6 +2,16 @@ use super::DataModel;
 use vlk_base::target::{Format, Isa};
 
 #[test]
+fn an_adrp_forms_a_page_on_either_side() {
+    let page = super::aarch64::page;
+    // adrp x16, +1 page; adrp x0, -1 page; adr x0, 0
+    assert_eq!(page(0xb000_0010, 0x2004), Some(0x3000));
+    assert_eq!(page(0xf0ff_ffe0, 0x2ffc), Some(0x1000));
+    assert_eq!(page(0xf0ff_ffe0, 0), Some(0xffff_ffff_ffff_f000));
+    assert_eq!(page(0x1000_0000, 0x2000), None);
+}
+
+#[test]
 fn long_follows_the_data_model_of_the_target() {
     let model = |isa, format| {
         let model = DataModel::of(isa, format);

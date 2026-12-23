@@ -25,7 +25,6 @@ pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     match ir.convention {
         Convention::SysV | Convention::Aapcs64 | Convention::AppleArm64 => sysv_saves(ir),
         Convention::PowerPc => powerpc_saves(ir),
-        Convention::Win64 => None,
         convention => pointer_saves(ir, convention.variadic()?.joined_saves()?),
     }
 }
@@ -550,17 +549,12 @@ pub(crate) fn further_arguments(
             skips_floats: true,
         };
     }
-    let found = if convention == Convention::Win64 {
-        // The caller provides the home area, just past the return address.
-        pointer_saves(&ir, (8, 8))
-    } else {
-        register_saves(&ir).or_else(|| {
-            let direct = with_direct_saves(&ir)?;
-            let saves = register_saves(&direct)?;
-            ir = direct;
-            Some(saves)
-        })
-    };
+    let found = register_saves(&ir).or_else(|| {
+        let direct = with_direct_saves(&ir)?;
+        let saves = register_saves(&direct)?;
+        ir = direct;
+        Some(saves)
+    });
     let Some(saves) = found else {
         return Further::default();
     };
