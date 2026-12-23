@@ -19,16 +19,8 @@ use super::lifted::Lifted;
 use super::stack_protector::drop_stack_protector;
 use super::{Analysis, constant_spills, go_types, refs, structures, summary, typing, variadic};
 
-fn apply_partial_return(ir: &mut FunctionIr, program: &Program) {
-    use super::results::{callers, read_past};
-    let addr = ir.addr;
-    typing::apply_partial_return(ir, &|low, unknown| {
-        !(unknown && callers(program, addr).is_empty()) && !read_past(program, addr, low, unknown)
-    });
-}
-
 /// Runs the pass at `site` unless the time is up.
-fn step<R>(
+fn checked_in_time<R>(
     deadline: Option<Instant>,
     site: &'static str,
     ir: &mut FunctionIr,
@@ -186,7 +178,7 @@ fn split_into_variables(
     // Guessed register arguments do not bound a callee's stack arguments.
     // Calls that save execution state can also reach the frame implicitly.
     let promote_slots = may_promote_frame_slots(ir, image);
-    step(deadline, "analysis::set_up_arguments", ir, |ir| {
+    checked_in_time(deadline, "analysis::set_up_arguments", ir, |ir| {
         set_up_arguments(ir, Some(image), declared, consumed)
     })?;
     passed(deadline)?;
@@ -196,11 +188,11 @@ fn split_into_variables(
     let general = registers_to_split(ir);
     // Bits no read looks at go first, so the variables they tied split apart;
     // a narrow return reads fewer of them.
-    step(
+    checked_in_time(
         deadline,
         "analysis::typing::apply_partial_return",
         ir,
-        |ir| apply_partial_return(ir, program),
+        |ir| typing::apply_partial_return(ir, program),
     )?;
     passed(deadline)?;
     crate::ssa::narrow_partial_writes(ir);
@@ -390,16 +382,16 @@ fn apply_types(
     passes::checked("analysis::typing::apply_width_types", ir, |ir| {
         typing::apply_width_types(ir, uniform_32, returned)
     });
-    step(deadline, "analysis::typing::apply_void_return", ir, |ir| {
+    checked_in_time(deadline, "analysis::typing::apply_void_return", ir, |ir| {
         typing::apply_void_return(ir)
     })?;
-    step(
+    checked_in_time(
         deadline,
         "analysis::typing::apply_partial_return",
         ir,
-        |ir| apply_partial_return(ir, program),
+        |ir| typing::apply_partial_return(ir, program),
     )?;
-    step(deadline, "analysis::apply_call_return", ir, |ir| {
+    checked_in_time(deadline, "analysis::apply_call_return", ir, |ir| {
         apply_call_return(ir, program)
     })?;
     passed(deadline)?;
@@ -446,7 +438,7 @@ fn recover_structures(
             name_indirect_result(ir)
         })
     };
-    step(
+    checked_in_time(
         deadline,
         "passes::widths::read_words",
         ir,
@@ -476,7 +468,7 @@ fn settle_frame(
 ) -> Result<Vec<refs::Reference>, Error> {
     let image = program.image();
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    step(deadline, "analysis::fold_constant_data", ir, |ir| {
+    checked_in_time(deadline, "analysis::fold_constant_data", ir, |ir| {
         super::constant_data::fold_constant_data(ir, image)
     })?;
     // A multiplier may be constant data, and a quotient right only in the bits the type of
@@ -491,11 +483,11 @@ fn settle_frame(
     passes::checked("lift::drop_global_pointer_saves", ir, |ir| {
         crate::lift::drop_global_pointer_saves(ir, image)
     });
-    step(deadline, "analysis::drop_stack_protector", ir, |ir| {
+    checked_in_time(deadline, "analysis::drop_stack_protector", ir, |ir| {
         drop_stack_protector(ir, image)
     })?;
     // Settling simplifies again, which can leave a table read unused.
-    step(deadline, "analysis::drop_dead_constant_reads", ir, |ir| {
+    checked_in_time(deadline, "analysis::drop_dead_constant_reads", ir, |ir| {
         drop_dead_constant_reads(ir, image)
     })?;
     passed(deadline)?;
@@ -568,7 +560,7 @@ fn apply_prototype_types(
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
     let image = program.image();
-    step(deadline, "analysis::typing::apply_prototypes", ir, |ir| {
+    checked_in_time(deadline, "analysis::typing::apply_prototypes", ir, |ir| {
         typing::apply_prototypes(ir, image)
     })?;
     passes::checked("analysis::pairs32::type_temporaries", ir, |ir| {
@@ -577,14 +569,14 @@ fn apply_prototype_types(
     passes::checked("prototypes::apply_records", ir, |ir| {
         prototypes::apply_records(ir, image)
     });
-    step(deadline, "analysis::variadic::mark_variadic", ir, |ir| {
+    checked_in_time(deadline, "analysis::variadic::mark_variadic", ir, |ir| {
         variadic::mark_variadic(ir);
         variadic::mark_stack_variadic(ir, program);
     })?;
-    step(deadline, "passes::coalesce::reuse_pointers", ir, |ir| {
+    checked_in_time(deadline, "passes::coalesce::reuse_pointers", ir, |ir| {
         passes::coalesce::reuse_pointers(ir)
     })?;
-    step(deadline, "analysis::go_types::apply", ir, |ir| {
+    checked_in_time(deadline, "analysis::go_types::apply", ir, |ir| {
         go_types::apply(ir, image)
     })?;
     Ok(())
@@ -607,7 +599,7 @@ fn cleanup_before_split(
     passes::checked("analysis::table_offsets::join", ir, |ir| {
         super::table_offsets::join(ir, program.image())
     });
-    step(deadline, "analysis::drop_folded_away", ir, |ir| {
+    checked_in_time(deadline, "analysis::drop_folded_away", ir, |ir| {
         drop_folded_away(ir, reached)
     })?;
     Ok(changes)

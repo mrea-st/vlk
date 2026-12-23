@@ -14,22 +14,23 @@ pub(super) fn definition_heading(
     } else {
         interface.ret_type.clone()
     };
-    let unused = ir
-        .callee(ir.addr)
-        .and_then(|own| own.unread.as_ref())
-        .filter(|_| {
-            interface.params.is_empty()
-                && interface.stack_params.is_empty()
-                && ir.declared_signature.is_none()
-        });
-    let parameters = match unused {
-        Some(types) => unused_signature(&types.params, reserved),
+    let parameters = match unread(ir, interface) {
+        Some(types) => unused_signature(types, reserved),
         None => logical.map_or_else(|| signature(ir, interface), abi::Plan::signature),
     };
     format!(
         "{} {{\n",
         declaration(&return_type, &format!("{}({parameters})", sanitize(name)))
     )
+}
+
+/// The types of what its callers pass a function that reads none of it.
+pub(super) fn unread<'a>(ir: &'a FunctionIr, interface: &Interface) -> Option<&'a [CType]> {
+    let unread = ir.callee(ir.addr)?.unread.as_ref()?;
+    (interface.params.is_empty()
+        && interface.stack_params.is_empty()
+        && ir.declared_signature.is_none())
+    .then_some(&unread.params)
 }
 
 /// One member per width from the widest, `union { int64_t as_i64; uint32_t as_u32[2]; }
@@ -99,10 +100,7 @@ pub(super) fn signature(ir: &FunctionIr, interface: &Interface) -> String {
     parts.join(", ")
 }
 
-pub(super) fn unused_signature(
-    types: &[CType],
-    reserved: &mut impl super::super::names::Taken,
-) -> String {
+fn unused_signature(types: &[CType], reserved: &mut impl super::super::names::Taken) -> String {
     if types.is_empty() {
         return "void".into();
     }

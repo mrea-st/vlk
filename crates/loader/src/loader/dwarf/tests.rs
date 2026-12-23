@@ -183,8 +183,9 @@ fn call_index_keeps_duplicate_addresses_for_compatibility_checks() {
 
 /// A copy of `int f(int, int)` named `name`, whose first parameter is in the
 /// first register on entry, and its second in the next where `both` is set
-/// and in no place otherwise.
-fn copy(name: &str, both: bool) -> std::sync::Arc<super::FunctionTypes> {
+/// and in no place otherwise. `source` is the name the source gives
+/// `f`, where the information has one, and `name` stands at the copy then.
+fn copy(name: &str, both: bool, source: Option<&str>) -> std::sync::Arc<super::FunctionTypes> {
     use super::testing::{abbreviations, patch, reference};
     const HEADER: usize = 11;
     let mut dies = vec![1, 0x0c, 0];
@@ -192,9 +193,17 @@ fn copy(name: &str, both: bool) -> std::sync::Arc<super::FunctionTypes> {
     dies.push(6);
     dies.extend(b"int\0\x04\x05");
     let origin = dies.len();
-    dies.extend([3, 1]);
+    if let Some(source) = source {
+        dies.push(19);
+        dies.extend(source.as_bytes());
+        dies.extend([0, 1]);
+    } else {
+        dies.extend([3, 1]);
+    }
     let mut types = vec![reference(&mut dies)];
-    dies.push(1);
+    if source.is_none() {
+        dies.push(1);
+    }
     let mut parameters = Vec::new();
     for _ in 0..2 {
         parameters.push(dies.len());
@@ -202,7 +211,13 @@ fn copy(name: &str, both: bool) -> std::sync::Arc<super::FunctionTypes> {
         types.push(reference(&mut dies));
     }
     dies.push(0);
-    dies.push(2);
+    if source.is_some() {
+        dies.push(20);
+        dies.extend(name.as_bytes());
+        dies.push(0);
+    } else {
+        dies.push(2);
+    }
     dies.extend(0x1000u64.to_le_bytes());
     let mut origins = vec![(reference(&mut dies), origin)];
     for (register, parameter) in parameters.into_iter().enumerate() {
@@ -234,18 +249,27 @@ fn a_changed_copy_keeps_only_what_its_own_entry_shows() {
     let types = |copy: &super::FunctionTypes| -> Vec<_> {
         copy.params.iter().map(|(_, ty)| ty.clone()).collect()
     };
-    let same = copy("f", false);
+    let same = copy("f", false, None);
     assert_eq!(same.ret, Some(int.clone()));
     assert_eq!(types(&same), [Some(int.clone()), Some(int.clone())]);
     // It may return nothing, and does not say so.
-    let kept = copy("f.constprop.0", true);
+    let kept = copy("f.constprop.0", true, None);
     assert_eq!(kept.ret, None);
     assert_eq!(types(&kept), [Some(int.clone()), Some(int)]);
-    let changed = copy("f.isra.0", false);
+    let changed = copy("f.isra.0", false, None);
     assert_eq!(
         (changed.ret.clone(), types(&changed)),
         (None, vec![None, None])
     );
+    let changed = copy("main.f.isra.0", false, Some("main.f"));
+    assert_eq!(
+        (changed.ret.clone(), types(&changed)),
+        (None, vec![None, None])
+    );
+    // The dot belongs to the name the source gives it.
+    let own = copy("main.f", false, Some("main.f"));
+    assert_eq!(own.ret, same.ret);
+    assert_eq!(types(&own), types(&same));
 }
 
 /// The first parameter of a local function went, and the second moved to its register.

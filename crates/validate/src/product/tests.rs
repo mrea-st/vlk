@@ -73,7 +73,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         compared: BTreeMap::new(),
         faulting_division: false,
         addressed_saves: false,
-        own_return: false,
+        own_return: BTreeMap::new(),
         frame_disputed: false,
         landing_pads: Vec::new(),
         separated: None,
@@ -81,6 +81,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         big_endian: false,
         stack_entries: (4, Default::default()),
         private_frame: None,
+        unseen_frame: None,
         calls_first: false,
         frame_addresses: Default::default(),
         frames: None,
@@ -4467,6 +4468,46 @@ fn a_frame_address_written_as_nested_offsets_is_followed_on_both_sides() {
 }
 
 #[test]
+fn clauses_are_satisfied_only_by_relations_that_keep_each_of_them() {
+    if !vlk_smt::smt::z3_available("relations of Horn clauses") {
+        return;
+    }
+    let clauses = "(set-logic HORN)\n(declare-fun p ((_ BitVec 8)) Bool)\n\
+                   (assert (forall ((x (_ BitVec 8))) (=> (= x #x00) (p x))))\n\
+                   (assert (forall ((x (_ BitVec 8))) (=> (and (p x) (bvult x #x10)) (p (bvadd x #x01)))))\n\
+                   (assert (forall ((x (_ BitVec 8))) (=> (and (p x) (= x #x11)) false)))\n(check-sat)\n";
+    let replies = |body: &str| {
+        let model = format!("((define-fun p ((x (_ BitVec 8))) Bool {body}))");
+        let query = horn::broken(clauses, &model, 1_000_000).expect("relations");
+        let mut solver = Solver::start().expect("z3");
+        let queries: Vec<&str> = query.split("(reset)\n").skip(1).collect();
+        assert_eq!(queries.len(), 3);
+        queries
+            .into_iter()
+            .map(|query| {
+                let query = query.replace("(check-sat)\n", "");
+                let reply = solver.answer(&query, 1_000_000, Strategy::WordLevel, &[]);
+                matches!(reply, Reply::Unsat)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(replies("(bvule x #x10)"), [true, true, true]);
+    // Relations z3 has given: nothing holds, though the start does.
+    assert_eq!(replies("false"), [false, true, true]);
+    assert_eq!(replies("(bvule x #x0f)"), [true, false, true]);
+    assert_eq!(replies("true"), [true, true, false]);
+    for model in [
+        "",
+        "()",
+        "((declare-fun p ((_ BitVec 8)) Bool))",
+        "((define-fun p",
+    ] {
+        let query = horn::broken(clauses, model, 1_000_000);
+        assert!(query.is_none_or(|query| !query.contains("define-fun p")));
+    }
+}
+
+#[test]
 fn horn_clauses_take_products_as_values_equal_where_their_arguments_are() {
     use super::abstraction::opaque_clause;
     if !vlk_smt::smt::z3_available("horn clause abstraction") {
@@ -8096,6 +8137,63 @@ fn a_run_with_a_pointer_into_an_unfollowed_frame_breaks_what_holds_only_while_it
         ..application.clone()
     };
     assert!(samples::broken(&followed, &candidates)[1].is_empty());
+}
+
+#[test]
+fn a_save_and_its_reload_may_go_from_a_function_that_switches_its_stack() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // rbx (3) is saved, the stack pointer (4) taken from memory, and the first one had
+    // again, from r12 or from memory by the instruction at 0x1050.
+    let pointed = |register| Expr::Load {
+        addr: Box::new(r(register)),
+        width: 8,
+        signed: false,
+    };
+    let function = |back: Expr, saves: bool, last: u16| {
+        let mut returned = assign(4, back);
+        returned.at = Some(0x1050);
+        let mut stmts = vec![assign(4, plus(4, -8))];
+        stmts.extend(saves.then(|| store(r(4), r(3))));
+        stmts.extend([
+            assign(12, r(4)),
+            assign(4, pointed(7)),
+            assign(3, plus(1, 1)),
+            store(r(4), r(3)),
+            returned,
+        ]);
+        stmts.extend((saves || last != 3).then(|| assign(last, pointed(4))));
+        stmts.extend([assign(4, plus(4, 8)), ret(r(0))]);
+        vec![block(0x1000, stmts)]
+    };
+    let application = |back: fn() -> Expr, last, own_return| Application {
+        own_return,
+        ..followed(function(back(), true, last), function(back(), false, last))
+    };
+    let kept: fn() -> Expr = || r(12);
+    let loaded: fn() -> Expr = || Expr::Load {
+        addr: Box::new(r(6)),
+        width: 8,
+        signed: false,
+    };
+    let own = || BTreeMap::from([(0x1050, -8)]);
+    let checked = |application: &Application| check(application, 50_000_000, 1_000_000_000);
+    let removed = application(kept, 3, BTreeMap::new());
+    assert_eq!(checked(&removed), Verdict::Proved);
+    assert!(assumed(&removed).contains(&Assumption::UnaddressedSaves));
+    let removed = application(loaded, 3, own());
+    assert_eq!(checked(&removed), Verdict::Proved);
+    assert!(assumed(&removed).contains(&Assumption::OwnReturn));
+    // Not known to be back, so that neither register is taken to be, or read into the result.
+    let lost = Application {
+        compared: [3, 4]
+            .map(|register| (register, (64, Compared::Unfollowed)))
+            .into(),
+        ..application(loaded, 3, BTreeMap::new())
+    };
+    assert_ne!(checked(&lost), Verdict::Proved);
+    assert!(not_proved(&checked(&application(loaded, 0, own()))));
 }
 
 #[test]

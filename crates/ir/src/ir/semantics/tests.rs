@@ -230,6 +230,22 @@ fn estimates_match_the_manuals_real_arithmetic() {
         apply_to(square_root, of, value)
     };
     for (square_root, value, result) in [
+        (false, 1f64.to_bits(), 0.998_046_875f64.to_bits()),
+        (false, 0x8003_ffff_ffff_ffff, 0xfff0_0000_0000_0000),
+        // 2^-1024, whose reciprocal is in range, and 2^1022, whose is subnormal.
+        (false, 0x0004_0000_0000_0000, 2046 << 52 | 255 << 44),
+        (false, 0x7fd0_0000_0000_0000, 511 << 43),
+        (false, 0xfff0_0000_0000_0001, 0xfff8_0000_0000_0001),
+        (true, 4f64.to_bits(), 0.499_023_437_5f64.to_bits()),
+        (true, 0x8000_0000_0000_0001, 0x7ff8_0000_0000_0000),
+        // 2^-1074.
+        (true, 0x0000_0000_0000_0001, 1559 << 52 | 255 << 44),
+    ] {
+        let of = Estimated::Double;
+        let op = Operation::ReciprocalEstimate { square_root, of };
+        assert_eq!(apply(op, &[value]), result, "{value:#x}");
+    }
+    for (square_root, value, result) in [
         (false, single(1.0), single(0.998_046_9)),
         (false, 0x0000_0000, 0x7f80_0000),
         (false, 0x801f_ffff, 0xff80_0000),

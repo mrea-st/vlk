@@ -1230,26 +1230,31 @@ fn x87_widens_and_rounds_the_floats_it_moves() {
 #[test]
 fn frndint_rounds_as_the_control_word_says() {
     // mov word [rsp - 8], control; fldcw [rsp - 8]; fld qword [rdi]; frndint;
-    // fstp qword [rsi]; ret
+    // fstp tbyte [rsi], which does not round; ret
+    let two = (1 << 63, 0x4000);
+    let three = (3 << 62, 0x4000);
     for (control, expected) in [
-        (0x037fu16, 2.0f64),
-        (0x077f, 2.0),
-        (0x0b7f, 3.0),
-        (0x0f7f, 2.0),
+        (0x037fu16, two),
+        (0x077f, two),
+        (0x0b7f, three),
+        (0x0f7f, two),
     ] {
         let [low, high] = control.to_le_bytes();
         let code = vec![
             0x66, 0xc7, 0x44, 0x24, 0xf8, low, high, 0xd9, 0x6c, 0x24, 0xf8, 0xdd, 0x07, 0xd9,
-            0xfc, 0xdd, 0x1e, 0xc3,
+            0xfc, 0xdb, 0x3e, 0xc3,
         ];
         let memory = memory_after(
             code,
             &[(4, 0x8000), (7, 0x1000), (6, 0x2000)],
             &[(0x1000, 2.5f64.to_bits())],
         );
-        let stored =
-            std::array::from_fn(|at| memory.get(&(0x2000 + at as u64)).copied().unwrap_or(0));
-        assert_eq!(f64::from_le_bytes(stored), expected, "{control:x}");
+        let byte = |at: usize| memory.get(&(0x2000 + at as u64)).copied().unwrap_or(0);
+        let stored = (
+            u64::from_le_bytes(std::array::from_fn(byte)),
+            u16::from_le_bytes([byte(8), byte(9)]),
+        );
+        assert_eq!(stored, expected, "{control:x}");
     }
 }
 

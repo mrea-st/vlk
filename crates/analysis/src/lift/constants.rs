@@ -120,8 +120,7 @@ fn slot(frame: &[u16], addr: &Expr, image: &Image) -> Option<Slot> {
 /// Whether a store of `width` bytes at `stored` writes some of the word of `bytes` bytes
 /// at `slot`.
 fn overlaps(stored: Slot, width: u8, slot: Slot, bytes: u8) -> bool {
-    let distance = stored.1.wrapping_sub(slot.1) as i64;
-    stored.0 == slot.0 && -i64::from(width) < distance && distance < i64::from(bytes)
+    stored.0 == slot.0 && !vlk_ir::ir::memory::apart(64, (stored.1, width), (slot.1, bytes))
 }
 
 #[derive(Clone, Default)]

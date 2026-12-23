@@ -151,8 +151,7 @@ pub fn physical_float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -
     )
 }
 
-/// The positions at which each callee takes a single-precision float, if it is passed
-/// in a vector register. A callee some call passes another number of arguments than it
+/// The positions of [`single_argument`] of each callee. A callee some call passes another number of arguments than it
 /// has parameters is left out.
 fn single_arguments(ir: &FunctionIr, prototypes: &Prototypes) -> BTreeMap<u64, Vec<usize>> {
     let mut found: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
@@ -204,7 +203,8 @@ fn single_argument(parameters: &[CType], position: usize) -> bool {
 }
 
 /// Passes only the low half of a register to a callee that takes a
-/// single-precision float in it.
+/// single-precision float in it, also where the float was written there and
+/// the rest is left of a parameter, as `cvtsi2ss xmm0, eax` leaves it.
 fn narrow_single_arguments(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) {
     let isa = ir.isa;
     let floats: FxHashSet<u16> = ir
@@ -225,12 +225,25 @@ fn narrow_single_arguments(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usiz
             continue;
         };
         for position in singles.get(target).into_iter().flatten() {
-            if let Some(arg) = args.get_mut(*position)
-                && let Expr::Reg { index, width: 64 } = arg
-                && floats.contains(index)
-            {
-                *arg = Expr::bin(BinOp::And, arg.clone(), Expr::number(0xffff_ffff));
-            }
+            let Some(arg) = args.get_mut(*position) else {
+                continue;
+            };
+            let whole = |expr: &Expr| matches!(expr, Expr::Reg { index, width: 64 } if floats.contains(index));
+            let low = match &*arg {
+                Expr::Bin {
+                    op: BinOp::Or,
+                    lhs,
+                    rhs,
+                    ..
+                } if matches!(lhs.as_ref(), Expr::Bin { op: BinOp::And, lhs, rhs, .. }
+                    if whole(lhs) && **rhs == Expr::number(0xffff_ffff_0000_0000)) =>
+                {
+                    rhs.as_ref()
+                }
+                arg if whole(arg) => arg,
+                _ => continue,
+            };
+            *arg = low.clone().low(32);
         }
     }
 }

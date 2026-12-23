@@ -263,6 +263,43 @@ impl Test {
         Self { holds, ..self }
     }
 
+    /// What the outcome says of each comparison of a joined condition: a side it rules out
+    /// was not chosen, and the other one gave it.
+    fn parts(self) -> Vec<Self> {
+        if matches!(self.cond, Cond::Eq | Cond::Ne)
+            && let (
+                Expr::Select {
+                    cond,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                    ..
+                },
+                Expr::Const(expected, _),
+            ) = (&self.lhs, &self.rhs)
+        {
+            for (ruled_out, chosen, holds) in [(then, els, false), (els, then, true)] {
+                if let Expr::Const(value, _) = **ruled_out
+                    && ((value == *expected) == (self.cond == Cond::Eq)) != self.holds
+                {
+                    let choice = Self {
+                        cond: *cond,
+                        lhs: *lhs.clone(),
+                        rhs: *rhs.clone(),
+                        holds,
+                    };
+                    let rest = Self {
+                        lhs: *chosen.clone(),
+                        ..self.clone()
+                    };
+                    return [choice, rest].into_iter().flat_map(Self::parts).collect();
+                }
+            }
+        }
+        vec![self]
+    }
+
     /// The sides of the condition and of those by which its sides choose a value.
     fn comparisons(&self) -> Vec<[&Expr; 2]> {
         fn choices<'e>(value: &'e Expr, found: &mut Vec<[&'e Expr; 2]>) {
@@ -1487,7 +1524,7 @@ impl Rewrite<'_, '_> {
                 let known = |holds| {
                     test.clone().map_or_else(State::default, |test| {
                         let mut state = state.clone();
-                        state.tests.push(test.holding(holds));
+                        state.tests.extend(test.holding(holds).parts());
                         state
                     })
                 };

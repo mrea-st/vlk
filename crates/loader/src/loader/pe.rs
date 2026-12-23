@@ -176,8 +176,8 @@ pub struct Import {
 }
 
 /// The imports that the import directory at `address` lists in an image of
-/// `size` bytes. A name that cannot be read ends its list, as in damaged
-/// images.
+/// `size` bytes. A slot whose name cannot be read, as in damaged images, is left
+/// out, and those after it are listed as another import of the library.
 pub fn imports(
     mapped: Mapped<'_, '_>,
     address: u32,
@@ -207,7 +207,7 @@ fn listed<const SIZE: usize>(
     width: usize,
     size: usize,
 ) -> Result<Vec<Import>, String> {
-    let mut imports = Vec::new();
+    let mut imports: Vec<Import> = Vec::new();
     // Tables that overlap could list more than the image holds.
     let mut left = size;
     let mut take = |bytes: usize| {
@@ -227,35 +227,44 @@ fn listed<const SIZE: usize>(
             break;
         };
         take(library.len())?;
+        if slots == 0 {
+            continue;
+        }
         let thunks = mapped(if names == 0 { slots } else { names }).unwrap_or_default();
         let by_number = 1 << (width * 8 - 1);
-        let mut functions = Vec::new();
-        for thunk in thunks.chunks_exact(width) {
+        let mut follows = false;
+        for (slot, thunk) in (slots..=u32::MAX)
+            .step_by(width)
+            .zip(thunks.chunks_exact(width))
+        {
             let thunk = unsigned(thunk, true);
             if thunk == 0 {
                 break;
             }
             take(width)?;
-            if thunk & by_number != 0 {
-                functions.push(Imported::Ordinal(thunk as u16));
-                continue;
-            }
-            // The name follows a hint of two bytes.
-            let Some(name) = u32::try_from(thunk)
-                .ok()
-                .and_then(|hint| text(mapped, hint.checked_add(2)?))
-            else {
-                break;
+            let function = if thunk & by_number != 0 {
+                Imported::Ordinal(thunk as u16)
+            } else {
+                // The name follows a hint of two bytes.
+                let Some(name) = u32::try_from(thunk)
+                    .ok()
+                    .and_then(|hint| text(mapped, hint.checked_add(2)?))
+                else {
+                    follows = false;
+                    continue;
+                };
+                take(name.len())?;
+                Imported::Name(name.to_owned())
             };
-            take(name.len())?;
-            functions.push(Imported::Name(name.to_owned()));
-        }
-        if !functions.is_empty() {
-            imports.push(Import {
-                library: library.to_owned(),
-                slots,
-                functions,
-            });
+            match imports.last_mut().filter(|_| follows) {
+                Some(import) => import.functions.push(function),
+                None => imports.push(Import {
+                    library: library.to_owned(),
+                    slots: slot,
+                    functions: vec![function],
+                }),
+            }
+            follows = true;
         }
     }
     Ok(imports)

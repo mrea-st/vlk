@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::loader::Image;
 use crate::loader::qualifiers::qualified;
-use vlk_types::types::abi::TypeLayout;
+use vlk_types::types::abi::{LayoutKind, TypeLayout};
 use vlk_types::types::calls::{FunctionSource, TypeSource};
 use vlk_types::types::{Abi, AbiIssue, CType, Definition, Member};
 
@@ -29,8 +29,11 @@ type Entry = gimli::UnitOffset<usize>;
 struct Types<'a> {
     unit: Unit<Reader<'a>>,
     left: std::cell::Cell<usize>,
-    /// Whether `long double` is the 128-bit format of IEEE 754.
-    quad: bool,
+    /// Where the names of its types are.
+    strings: Option<&'a Dwarf<Reader<'a>>>,
+    long_double: Option<vlk_base::target::LongDouble>,
+    /// How the target passes the 128-bit format of IEEE 754.
+    quad: Option<LayoutKind>,
     /// The sizes of the vectors a register passes.
     vectors: &'static [u64],
 }
@@ -49,7 +52,9 @@ impl<'a> Types<'a> {
         Self {
             unit,
             left: (1 << 16).into(),
-            quad: false,
+            strings: None,
+            long_double: None,
+            quad: None,
             vectors: &[],
         }
     }
@@ -60,17 +65,31 @@ impl<'a> Types<'a> {
         Self {
             unit,
             left: left.into(),
-            quad: false,
+            strings: None,
+            long_double: None,
+            quad: None,
             vectors: &[],
         }
     }
 
-    /// With the formats of the target of `image`.
-    fn on(self, image: &Image) -> Self {
+    /// With the formats of `image`, whose debug information `dwarf` is.
+    fn on(self, image: &Image, dwarf: &'a Dwarf<Reader<'a>>) -> Self {
         Self {
-            quad: vlk_arch::arch::quad_long_double(image.isa, image.format),
+            strings: Some(dwarf),
+            long_double: image.long_double,
+            quad: LayoutKind::quad(image.isa),
             vectors: vlk_arch::arch::vector_sizes(image.isa),
             ..self
+        }
+    }
+
+    /// The format of the float of 16 bytes that `name` names.
+    fn wide_float(&self, name: Option<&str>) -> Option<vlk_base::target::LongDouble> {
+        use vlk_base::target::LongDouble;
+        match name {
+            Some("_Float128" | "__float128" | "__ieee128") => Some(LongDouble::Quad),
+            Some("__ibm128") => Some(LongDouble::Pair),
+            _ => self.long_double,
         }
     }
 
@@ -188,6 +207,21 @@ fn name_of(
     entry: &gimli::DebuggingInformationEntry<Reader<'_>>,
 ) -> Option<String> {
     attribute_string(dwarf, unit, attribute(entry, gimli::DW_AT_name)?)
+}
+
+/// Whether the entry at `offset` gives `name` as its name, in the source or for the linker.
+fn is_name(dwarf: &Dwarf<Reader<'_>>, unit: &Unit<Reader<'_>>, offset: Entry, name: &str) -> bool {
+    let Ok(entry) = unit.entry(offset) else {
+        return false;
+    };
+    [
+        gimli::DW_AT_linkage_name,
+        gimli::DW_AT_MIPS_linkage_name,
+        gimli::DW_AT_name,
+    ]
+    .into_iter()
+    .filter_map(|at| dwarf.attr_string(unit, attribute(&entry, at)?).ok())
+    .any(|text| text.slice() == name.as_bytes())
 }
 
 fn resolve_low(
@@ -310,9 +344,12 @@ fn type_name(
                 attribute(&entry, gimli::DW_AT_encoding),
                 Some(AttributeValue::Encoding(gimli::DW_ATE_float))
             );
-            let quad = matches!(&ty, CType::Named(name) if matches!(name.as_str(), "_Float128" | "__float128"));
-            if quad || float && unit.quad && size == Some(16) {
-                return Some(CType::quad());
+            if float
+                && size == Some(16)
+                && let CType::Named(name) = &ty
+                && let Some(format) = unit.wide_float(Some(name))
+            {
+                return Some(CType::long_double(format));
             }
             if let (Some((bits, _)), Some(bytes)) = (ty.integer(), size)
                 && u64::from(bits) != bytes.saturating_mul(8)
@@ -721,7 +758,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         let Some(unit) = unit_at(&dwarf, unit) else {
             continue;
         };
-        let unit = Types::of_function(unit).on(image);
+        let unit = Types::of_function(unit).on(image, &dwarf);
         let Ok(entry) = unit.entry(entry_offset) else {
             continue;
         };
@@ -730,13 +767,17 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         // declared one, keeps the type and the parameters at its origin. A
         // variant the compiler made of a function, named with a suffix such
         // as `.isra.0`, may take and return other than its origin does, and
-        // where it returns another type says nothing of it.
+        // where it returns another type says nothing of it. Some languages have
+        // dots in the names themselves.
+        let origins_of_entry = origins(&unit, entry);
         let variant = image
             .functions
             .get(&addr)
             .and_then(|function| function.name.as_deref())
-            .is_some_and(|name| name.contains('.'));
-        let origins_of_entry = origins(&unit, entry);
+            .is_some_and(|name| {
+                let mut origins = origins_of_entry.iter();
+                name.contains('.') && !origins.any(|origin| is_name(&dwarf, &unit, *origin, name))
+            });
         let sources = if variant {
             &[][..]
         } else {
@@ -869,7 +910,8 @@ pub struct UnitTypes {
 impl UnitTypes {
     fn read(image: &Image, unit: u64, abi: Option<Abi>) -> Option<Self> {
         let dwarf = load(image);
-        let unit = Types::of_unit(unit_at(&dwarf, usize::try_from(unit).ok()?)?).on(image);
+        let unit = unit_at(&dwarf, usize::try_from(unit).ok()?)?;
+        let unit = Types::of_unit(unit).on(image, &dwarf);
         let definitions = definitions(&dwarf, &unit, abi);
         let members = structure_members(&dwarf, &unit, &definitions);
         Some(Self {
@@ -888,6 +930,30 @@ impl UnitTypes {
 pub struct TypeCache {
     functions: Mutex<FxHashMap<u64, Option<Arc<FunctionTypes>>>>,
     units: Mutex<FxHashMap<(u64, bool), UnitCell>>,
+    prologues: Mutex<FxHashMap<usize, Vec<u64>>>,
+}
+
+impl TypeCache {
+    /// Where the line table of `unit` ends the prologue of the function in `start..end`.
+    fn prologue_end(&self, unit: &Unit<Reader<'_>>, start: u64, end: u64) -> Option<u64> {
+        let key = unit.header.debug_info_offset()?.0;
+        let mut prologues = self.prologues.lock().expect("prologues lock");
+        let ends = prologues.entry(key).or_insert_with(|| {
+            let mut ends = Vec::new();
+            if let Some(program) = unit.line_program.clone() {
+                let mut rows = program.rows();
+                while let Ok(Some((_, row))) = rows.next_row() {
+                    if row.prologue_end() {
+                        ends.push(row.address());
+                    }
+                }
+            }
+            ends.sort_unstable();
+            ends
+        });
+        let first = ends.partition_point(|at| *at < start);
+        ends.get(first).copied().filter(|at| *at < end)
+    }
 }
 
 type UnitCell = Arc<OnceLock<Arc<UnitTypes>>>;

@@ -336,7 +336,7 @@ impl Calls {
             through
                 .as_ref()
                 .and_then(|expr| value(&self.known, expr, image, &self.rules))
-                .map(|(address, _)| address)
+                .map(|(address, _)| image.code_address(address))
         });
         if let (None, Some(through)) = (target, through) {
             // A call through a pointer takes the convention of this
@@ -494,7 +494,9 @@ impl Calls {
                     if let Some((target, _)) = value(&self.known, target, image, &self.rules) {
                         stmts[index] = Stmt {
                             at: *at,
-                            kind: StmtKind::Br { target },
+                            kind: StmtKind::Br {
+                                target: image.code_address(target),
+                            },
                         };
                     }
                 }
@@ -744,7 +746,7 @@ struct Held {
 }
 
 /// Where a call of a variadic function tells how many floating-point registers it
-/// passes: System V x86-64 calls count them in al, and 32-bit PowerPC calls set
+/// passes: System V x86-64 calls count them in al, and 32-bit `PowerPC` calls set
 /// condition bit 6 where they pass any.
 fn counts_floats_in(convention: Convention) -> Option<u16> {
     match convention {
@@ -1497,7 +1499,7 @@ pub(crate) fn variadic_arguments(
             size: u64::from(bytes),
             alignment: Some(if bytes == 12 { 4 } else { u64::from(bytes) }),
             kind: if bytes > 8 {
-                LayoutKind::LongDouble
+                abi.long_double()
             } else {
                 LayoutKind::Float(Precision::Double)
             },

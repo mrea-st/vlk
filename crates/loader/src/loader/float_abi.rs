@@ -1,5 +1,5 @@
 use object::read::{File as ObjFile, Object, ObjectSection};
-use vlk_base::target::FloatAbi;
+use vlk_base::target::{FloatAbi, LongDouble};
 
 /// The float ABI field of the MIPS ABI flags.
 fn mips_recorded(file: &ObjFile<'_>) -> Option<u8> {
@@ -23,24 +23,12 @@ pub(super) fn mips_wide_registers(file: &ObjFile<'_>) -> bool {
 
 /// The float ABI an ELF file records: RISC-V in its header flags, ARM in
 /// its header flags or build attributes, MIPS in its ABI flags or GNU
-/// attributes, PowerPC in its GNU attributes. Where MIPS or PowerPC
+/// attributes, `PowerPC` in its GNU attributes. Where MIPS or `PowerPC`
 /// records none, a file that calls the helpers doing float arithmetic in
 /// software has no float registers to pass floats in.
 pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
     let object::FileFlags::Elf { e_flags, .. } = file.flags() else {
         return FloatAbi::Double;
-    };
-    let section = |name: &str| {
-        file.section_by_name(name)
-            .and_then(|section| section.data().ok())
-    };
-    let attribute = |vendor: &str, tag: u64| {
-        section(if vendor == "aeabi" {
-            ".ARM.attributes"
-        } else {
-            ".gnu.attributes"
-        })
-        .and_then(|data| file_attribute(data, file.is_little_endian(), vendor, tag))
     };
     match file.architecture() {
         object::Architecture::Riscv32 | object::Architecture::Riscv64 => {
@@ -55,7 +43,7 @@ pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
                 FloatAbi::Double
             } else if e_flags.0 & object::elf::EF_ARM_ABI_FLOAT_SOFT != 0 {
                 FloatAbi::Soft
-            } else if attribute("aeabi", TAG_ABI_VFP_ARGS) == Some(1) {
+            } else if attribute(file, "aeabi", TAG_ABI_VFP_ARGS) == Some(1) {
                 FloatAbi::Double
             } else {
                 FloatAbi::Soft
@@ -65,7 +53,7 @@ pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
             let recorded = mips_recorded(file)
                 .map(u64::from)
                 .filter(|abi| *abi != 0)
-                .or_else(|| attribute("gnu", TAG_GNU_ABI_FP));
+                .or_else(|| attribute(file, "gnu", TAG_GNU_ABI_FP));
             match recorded {
                 Some(3) => FloatAbi::Soft,
                 Some(2) => FloatAbi::Single,
@@ -74,7 +62,7 @@ pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
             }
         }
         object::Architecture::PowerPc | object::Architecture::PowerPc64 => {
-            match attribute("gnu", TAG_GNU_ABI_FP).map(|abi| abi & 3) {
+            match attribute(file, "gnu", TAG_GNU_ABI_FP).map(|abi| abi & 3) {
                 Some(2) => FloatAbi::Soft,
                 Some(3) => FloatAbi::Single,
                 None if calls_arithmetic_helpers(file) => FloatAbi::Soft,
@@ -83,6 +71,33 @@ pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
         }
         _ => FloatAbi::Double,
     }
+}
+
+/// The format of `long double` where it is not one the instruction set tells: 64-bit
+/// `PowerPC` records it beside the float ABI.
+pub(super) fn long_double(
+    file: &ObjFile<'_>,
+    isa: vlk_base::target::Isa,
+    format: vlk_base::target::Format,
+) -> Option<LongDouble> {
+    let recorded = (file.architecture() == object::Architecture::PowerPc64)
+        .then(|| attribute(file, "gnu", TAG_GNU_ABI_FP))
+        .flatten();
+    match recorded.map(|abi| (abi >> 2) & 3) {
+        Some(3) => Some(LongDouble::Quad),
+        // A double.
+        Some(2) => None,
+        _ => vlk_arch::arch::long_double(isa, format),
+    }
+}
+
+fn attribute(file: &ObjFile<'_>, vendor: &str, tag: u64) -> Option<u64> {
+    let section = file.section_by_name(if vendor == "aeabi" {
+        ".ARM.attributes"
+    } else {
+        ".gnu.attributes"
+    })?;
+    file_attribute(section.data().ok()?, file.is_little_endian(), vendor, tag)
 }
 
 /// Whether the file names a helper that adds, subtracts, multiplies or

@@ -49,6 +49,15 @@ impl FloatAbi {
     }
 }
 
+/// The format of a `long double` whose 16 bytes a call passes as one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongDouble {
+    /// The 128-bit format of IEEE 754.
+    Quad,
+    /// The sum of two doubles, the larger first.
+    Pair,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Isa {
@@ -93,7 +102,7 @@ impl Isa {
         matches!(self, Isa::Mips32 | Isa::Mips64)
     }
 
-    /// Whether the instruction set is PowerPC of either register width.
+    /// Whether the instruction set is `PowerPC` of either register width.
     #[must_use]
     pub fn powerpc(self) -> bool {
         matches!(self, Isa::PowerPc | Isa::PowerPc64)

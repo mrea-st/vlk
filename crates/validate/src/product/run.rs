@@ -1080,7 +1080,7 @@ pub(super) fn run(
                 if application.addressed_saves {
                     script.trust(Assumption::UnaddressedSaves);
                 }
-                if application.own_return {
+                if !application.own_return.is_empty() {
                     script.trust(Assumption::OwnReturn);
                 }
                 for (&register, &(bits, compared)) in &application.compared {
@@ -1452,8 +1452,11 @@ pub(super) fn run(
                     let frame = before.frame.as_ref().filter(|_| application.calls_first)?;
                     frame.kept_past(old_stmt, *sp).then_some(*sp)
                 };
-                let owned =
-                    application.private_frame.or_else(first).and_then(|sp| {
+                let owned = application
+                    .private_frame
+                    .or(application.unseen_frame)
+                    .or_else(first)
+                    .and_then(|sp| {
                         match call_reach(old_stmt, application.convention, |addr| {
                             sp_offset(addr, sp)
                         })? {

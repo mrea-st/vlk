@@ -1,29 +1,18 @@
-use gimli::{Dwarf, EndianSlice, RunTimeEndian, SectionId};
 use vlk_types::types::CType;
 
-use super::super::testing::{information, patch, reference};
+use super::super::testing::{abbreviated, image, information, patch, reference};
 
 /// `typedef struct { int a; int b; } pair;` and a `pair *`, with the
 /// structure first, as compilers emit it.
 fn untagged() -> (Vec<u8>, Vec<u8>, usize) {
-    let mut abbrev = Vec::new();
-    type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
-    let entries: &[Abbreviation] = &[
+    let abbrev = abbreviated(&[
         (1, 0x11, true, &[]),
         (2, 0x24, false, &[(0x03, 0x08), (0x0b, 0x0b), (0x3e, 0x0b)]),
         (3, 0x13, true, &[(0x0b, 0x0b)]),
         (4, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13), (0x38, 0x0b)]),
         (5, 0x16, false, &[(0x03, 0x08), (0x49, 0x13)]),
         (6, 0x0f, false, &[(0x0b, 0x0b), (0x49, 0x13)]),
-    ];
-    for (code, tag, children, attributes) in entries {
-        abbrev.extend([*code, *tag, u8::from(*children)]);
-        for (name, form) in *attributes {
-            abbrev.extend([*name, *form]);
-        }
-        abbrev.extend([0, 0]);
-    }
-    abbrev.push(0);
+    ]);
     // Offsets within the unit count its 11-byte header.
     let header = 11;
     let mut dies = vec![1];
@@ -61,17 +50,8 @@ fn untagged() -> (Vec<u8>, Vec<u8>, usize) {
 #[test]
 fn a_structure_without_a_tag_takes_its_typedefs_name() {
     let (info, abbrev, pointer) = untagged();
-    let dwarf = Dwarf::load(|id| -> Result<_, gimli::Error> {
-        Ok(EndianSlice::new(
-            match id {
-                SectionId::DebugInfo => &info[..],
-                SectionId::DebugAbbrev => &abbrev[..],
-                _ => &[],
-            },
-            RunTimeEndian::Little,
-        ))
-    })
-    .unwrap();
+    let image = image(&info, &abbrev);
+    let dwarf = super::super::load(&image);
     let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
     assert_eq!(definitions.len(), 1);
@@ -85,22 +65,12 @@ fn a_structure_without_a_tag_takes_its_typedefs_name() {
 
 /// `struct inner { int a; int b; }; struct outer { int x; struct inner in; };`
 fn nested() -> (Vec<u8>, Vec<u8>) {
-    let mut abbrev = Vec::new();
-    type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
-    let entries: &[Abbreviation] = &[
+    let abbrev = abbreviated(&[
         (1, 0x11, true, &[]),
         (2, 0x24, false, &[(0x03, 0x08), (0x0b, 0x0b), (0x3e, 0x0b)]),
         (3, 0x13, true, &[(0x03, 0x08), (0x0b, 0x0b)]),
         (4, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13), (0x38, 0x0b)]),
-    ];
-    for (code, tag, children, attributes) in entries {
-        abbrev.extend([*code, *tag, u8::from(*children)]);
-        for (name, form) in *attributes {
-            abbrev.extend([*name, *form]);
-        }
-        abbrev.extend([0, 0]);
-    }
-    abbrev.push(0);
+    ]);
     let header = 11;
     let mut dies = vec![1];
     let integer = dies.len() + header;
@@ -136,17 +106,8 @@ fn nested() -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn a_structure_held_by_value_is_listed_beside_its_fields() {
     let (info, abbrev) = nested();
-    let dwarf = Dwarf::load(|id| -> Result<_, gimli::Error> {
-        Ok(EndianSlice::new(
-            match id {
-                SectionId::DebugInfo => &info[..],
-                SectionId::DebugAbbrev => &abbrev[..],
-                _ => &[],
-            },
-            RunTimeEndian::Little,
-        ))
-    })
-    .unwrap();
+    let image = image(&info, &abbrev);
+    let dwarf = super::super::load(&image);
     let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
     let found = super::structure_members(&dwarf, &unit, &definitions);
@@ -177,24 +138,14 @@ fn a_structure_held_by_value_is_listed_beside_its_fields() {
 
 /// `union word { int number; int code; }; struct token { int kind; union word u; };`
 fn union_held() -> (Vec<u8>, Vec<u8>) {
-    let mut abbrev = Vec::new();
-    type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
-    let entries: &[Abbreviation] = &[
+    let abbrev = abbreviated(&[
         (1, 0x11, true, &[]),
         (2, 0x24, false, &[(0x03, 0x08), (0x0b, 0x0b), (0x3e, 0x0b)]),
         (3, 0x13, true, &[(0x03, 0x08), (0x0b, 0x0b)]),
         (4, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13), (0x38, 0x0b)]),
         (5, 0x17, true, &[(0x03, 0x08), (0x0b, 0x0b)]),
         (6, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13)]),
-    ];
-    for (code, tag, children, attributes) in entries {
-        abbrev.extend([*code, *tag, u8::from(*children)]);
-        for (name, form) in *attributes {
-            abbrev.extend([*name, *form]);
-        }
-        abbrev.extend([0, 0]);
-    }
-    abbrev.push(0);
+    ]);
     let header = 11;
     let mut dies = vec![1];
     let integer = dies.len() + header;
@@ -236,17 +187,8 @@ fn union_held() -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn the_members_of_a_union_beyond_the_first_are_listed_apart() {
     let (info, abbrev) = union_held();
-    let dwarf = Dwarf::load(|id| -> Result<_, gimli::Error> {
-        Ok(EndianSlice::new(
-            match id {
-                SectionId::DebugInfo => &info[..],
-                SectionId::DebugAbbrev => &abbrev[..],
-                _ => &[],
-            },
-            RunTimeEndian::Little,
-        ))
-    })
-    .unwrap();
+    let image = image(&info, &abbrev);
+    let dwarf = super::super::load(&image);
     let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
     let found = super::structure_members(&dwarf, &unit, &definitions);
@@ -267,23 +209,13 @@ fn the_members_of_a_union_beyond_the_first_are_listed_apart() {
 /// `struct node { char *name; int count; };` for a target with 4-byte
 /// addresses, whose pointer type gives no size of its own.
 fn narrow_pointers() -> (Vec<u8>, Vec<u8>) {
-    let mut abbrev = Vec::new();
-    type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
-    let entries: &[Abbreviation] = &[
+    let abbrev = abbreviated(&[
         (1, 0x11, true, &[]),
         (2, 0x24, false, &[(0x03, 0x08), (0x0b, 0x0b), (0x3e, 0x0b)]),
         (3, 0x13, true, &[(0x03, 0x08), (0x0b, 0x0b)]),
         (4, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13), (0x38, 0x0b)]),
         (5, 0x0f, false, &[(0x49, 0x13)]),
-    ];
-    for (code, tag, children, attributes) in entries {
-        abbrev.extend([*code, *tag, u8::from(*children)]);
-        for (name, form) in *attributes {
-            abbrev.extend([*name, *form]);
-        }
-        abbrev.extend([0, 0]);
-    }
-    abbrev.push(0);
+    ]);
     let header = 11;
     let mut dies = vec![1];
     let integer = dies.len() + header;
@@ -322,17 +254,8 @@ fn narrow_pointers() -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn a_pointer_without_a_size_is_as_wide_as_the_units_addresses() {
     let (info, abbrev) = narrow_pointers();
-    let dwarf = Dwarf::load(|id| -> Result<_, gimli::Error> {
-        Ok(EndianSlice::new(
-            match id {
-                SectionId::DebugInfo => &info[..],
-                SectionId::DebugAbbrev => &abbrev[..],
-                _ => &[],
-            },
-            RunTimeEndian::Little,
-        ))
-    })
-    .unwrap();
+    let image = image(&info, &abbrev);
+    let dwarf = super::super::load(&image);
     let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
     assert_eq!(definitions.len(), 1);
@@ -348,22 +271,14 @@ fn a_pointer_without_a_size_is_as_wide_as_the_units_addresses() {
 /// `struct table { int counts[3]; int total; };` with the array's upper bound
 /// an implicit constant, which the abbreviation holds.
 fn implicit_bound() -> (Vec<u8>, Vec<u8>) {
-    let mut abbrev = Vec::new();
-    type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
-    let entries: &[Abbreviation] = &[
+    let mut abbrev = abbreviated(&[
         (1, 0x11, true, &[]),
         (2, 0x24, false, &[(0x03, 0x08), (0x0b, 0x0b), (0x3e, 0x0b)]),
         (3, 0x13, true, &[(0x03, 0x08), (0x0b, 0x0b)]),
         (4, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13), (0x38, 0x0b)]),
         (5, 0x01, true, &[(0x49, 0x13)]),
-    ];
-    for (code, tag, children, attributes) in entries {
-        abbrev.extend([*code, *tag, u8::from(*children)]);
-        for (name, form) in *attributes {
-            abbrev.extend([*name, *form]);
-        }
-        abbrev.extend([0, 0]);
-    }
+    ]);
+    abbrev.pop();
     // A subrange whose DW_AT_upper_bound is DW_FORM_implicit_const 2.
     abbrev.extend([6, 0x21, 0, 0x2f, 0x21, 2, 0, 0]);
     abbrev.push(0);
@@ -399,17 +314,8 @@ fn implicit_bound() -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn an_array_bound_given_as_an_implicit_constant_sizes_the_array() {
     let (info, abbrev) = implicit_bound();
-    let dwarf = Dwarf::load(|id| -> Result<_, gimli::Error> {
-        Ok(EndianSlice::new(
-            match id {
-                SectionId::DebugInfo => &info[..],
-                SectionId::DebugAbbrev => &abbrev[..],
-                _ => &[],
-            },
-            RunTimeEndian::Little,
-        ))
-    })
-    .unwrap();
+    let image = image(&info, &abbrev);
+    let dwarf = super::super::load(&image);
     let unit = super::Types::of_unit(dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);
     assert_eq!(definitions.len(), 1);
@@ -447,7 +353,7 @@ fn structures_that_share_the_next_expand_to_a_limit() {
     let at = reference(&mut dies);
     patch(&mut dies, at, inner);
     dies.extend([0, 0]);
-    let image = super::super::testing::image(&information(&dies), &abbrev);
+    let image = image(&information(&dies), &abbrev);
     let types = super::super::function_types(&image, 0x1000).expect("types");
     assert_eq!(
         types.param_layouts,
@@ -495,7 +401,7 @@ fn the_bytes_before_a_member_without_a_size_are_written_once() {
     for (at, target) in types {
         patch(&mut dies, at, target);
     }
-    let image = super::super::testing::image(&information(&dies), &abbreviations);
+    let image = image(&information(&dies), &abbreviations);
     let dwarf = super::super::load(&image);
     let unit = super::Types::of_unit(super::super::units(&dwarf).next().unwrap());
     let definitions = super::definitions(&dwarf, &unit, None);

@@ -86,6 +86,9 @@ pub struct Placed {
     /// The structures the parameters are, and those within them.
     structures: Vec<vlk_types::types::Structure>,
     returns: vlk_types::types::CType,
+    /// The positions of the pointers where the code alone declares the definition, whose
+    /// calls have the rest of its declaration and nothing of the above.
+    pointers: Vec<usize>,
 }
 
 /// The parameters of `ir` as its definition declares them, or None for a
@@ -109,7 +112,7 @@ fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<P
     // A definition that prints its declaration's aggregate parameters
     // takes them as the declaration says, not as recovered.
     if crate::passes::abi_plan::prints_declaration(ir) {
-        return None;
+        return shown_pointers(ir);
     }
     // The parameters, each with where a call passes it: a call lists
     // the integer registers, then the stack, then the float registers,
@@ -190,6 +193,27 @@ fn placed_parameters(ir: &vlk_ir::ir::FunctionIr, as_declared: bool) -> Option<P
         order,
         structures,
         returns: ir.ret_type.clone(),
+        pointers: Vec::new(),
+    })
+}
+
+fn shown_pointers(ir: &vlk_ir::ir::FunctionIr) -> Option<Placed> {
+    let abi = ir.declared_signature.as_ref()?.abi.as_ref().ok()?;
+    let arguments = abi.arguments.iter().enumerate();
+    let pointers: Vec<usize> = arguments
+        .filter(|(_, value)| {
+            crate::passes::abi_plan::recovered_type(ir, value)
+                .is_some_and(vlk_types::types::CType::is_pointer)
+        })
+        .map(|(position, _)| position)
+        .collect();
+    (!pointers.is_empty()).then(|| Placed {
+        convention: ir.convention,
+        types: Vec::new(),
+        order: Vec::new(),
+        structures: Vec::new(),
+        returns: vlk_types::types::CType::Void,
+        pointers,
     })
 }
 
@@ -238,6 +262,29 @@ pub fn definition(program: &Program, ir: &vlk_ir::ir::FunctionIr) -> Option<Plac
 pub fn apply(analysis: &mut Analysis, placed: &FxHashMap<u64, Placed>) {
     apply_parameters(analysis, placed);
     apply_returns(analysis, placed);
+    apply_pointers(analysis, placed);
+}
+
+/// Gives the declarations that `analysis` calls definitions of `placed` with the pointers
+/// those take. To what each points only the definition tells.
+fn apply_pointers(analysis: &mut Analysis, placed: &FxHashMap<u64, Placed>) {
+    use vlk_types::types::CType;
+    let targets: BTreeSet<u64> = calls(&analysis.ir).collect();
+    for target in targets {
+        let Some(placed) = placed.get(&target) else {
+            continue;
+        };
+        if placed.pointers.is_empty() {
+            continue;
+        }
+        if let Some(signature) = &mut analysis.ir.callee_mut(target).composite {
+            for position in &placed.pointers {
+                if let Some((_, ty)) = signature.params.get_mut(*position) {
+                    *ty = CType::pointer_to(CType::Void);
+                }
+            }
+        }
+    }
 }
 
 fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>) {
@@ -299,7 +346,9 @@ fn passing<'a>(
             }) => placed
                 .get(target)
                 .filter(|placed| {
-                    *convention == placed.convention && args.len() == placed.types.len()
+                    *convention == placed.convention
+                        && args.len() == placed.types.len()
+                        && placed.pointers.is_empty()
                 })
                 .filter(|_| seen.insert(*target))
                 .map(|placed| (*target, placed)),
@@ -351,6 +400,7 @@ pub fn share_parameters(
     for analysis in functions {
         apply_parameters(analysis, &parameters);
         apply_returns(analysis, &placed);
+        apply_pointers(analysis, &placed);
     }
 }
 

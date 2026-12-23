@@ -1,4 +1,4 @@
-use super::{apply_partial_return, apply_void_return};
+use super::{apply_partial_return_with, apply_void_return};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::CType;
@@ -528,7 +528,12 @@ fn apply_width_types(
     uniform_32: &rustc_hash::FxHashSet<u16>,
     narrow_return: &dyn Fn(u64) -> bool,
 ) {
-    let returned = crate::analysis::returned_width::returned_width(ir, narrow_return);
+    let image = vlk_loader::loader::Image::from_code(ir.isa, 0, Vec::new());
+    let program = vlk_program::program::Program::new(image);
+    let returned =
+        crate::analysis::returned_width::returned_width(ir, narrow_return).map(|returned| {
+            crate::analysis::returned_width::with_words(&program, ir, ir.addr, returned)
+        });
     super::apply_width_types(ir, uniform_32, returned.as_ref());
 }
 
@@ -830,18 +835,17 @@ fn pointer_return_inference_refuses_unknown_exceptional_and_cyclic_edges() {
         pointer_case(vec![Stmt::unsupported("unknown"), returned.clone()]),
         CType::I64,
     );
-    check_pointer_return(
-        pointer_case(vec![
-            Stmt::brif(
-                vlk_ir::ir::Cond::Eq,
-                Expr::reg(2, 64),
-                Expr::number(0),
-                0xffff,
-            ),
-            returned.clone(),
-        ]),
-        CType::I64,
-    );
+    let mut leaving = pointer_case(vec![Stmt::brif(
+        vlk_ir::ir::Cond::Eq,
+        Expr::reg(2, 64),
+        Expr::number(0),
+        0xffff,
+    )]);
+    leaving.blocks.push(Block {
+        start: 10,
+        stmts: vec![returned.clone()],
+    });
+    check_pointer_return(leaving, CType::I64);
     let mut exceptional = pointer_case(vec![
         pointer_import(vlk_ir::ir::VARIABLE_BASE),
         returned.clone(),
@@ -965,7 +969,7 @@ fn a_return_of_only_the_low_byte_is_a_byte() {
             flag.clone(),
         ))],
     );
-    apply_partial_return(&mut ir, &|_, _| false);
+    apply_partial_return_with(&mut ir, &|_, _| false);
     assert_eq!(ir.ret_type, CType::int(1, false));
     assert!(matches!(
         &ir.blocks[0].stmts[0].kind,
@@ -1005,7 +1009,7 @@ fn returns_r15(whole: bool) -> FunctionIr {
         ],
     );
     ir.ret_type = CType::U32;
-    apply_partial_return(&mut ir, &|_, _| false);
+    apply_partial_return_with(&mut ir, &|_, _| false);
     ir
 }
 
@@ -1036,7 +1040,7 @@ fn a_byte_put_into_a_value_that_is_returned_leaves_the_return_whole() {
         stmts.push(Stmt::ret(Expr::reg(0, 64)));
         let mut ir = FunctionIr::single_block(isa, stmts);
         ir.ret_type = CType::U64;
-        apply_partial_return(&mut ir, &|_, _| false);
+        apply_partial_return_with(&mut ir, &|_, _| false);
         ir.ret_type
     };
     let byte = CType::int(1, false);
@@ -1088,13 +1092,21 @@ fn a_byte_put_over_a_frame_address_is_all_that_is_returned() {
         );
         let ret = || Stmt::ret(Expr::reg(0, 64));
         for (start, stmts) in [
-            (1, vec![call, ret()]),
+            (
+                1,
+                vec![
+                    call,
+                    set(R14, Expr::reg(0, 64)),
+                    set(0, Expr::reg(R14, 64)),
+                    ret(),
+                ],
+            ),
             (2, vec![set(R14, merge), set(0, Expr::reg(R14, 64)), ret()]),
         ] {
             ir.blocks.push(vlk_ir::ir::Block { start, stmts });
         }
         ir.ret_type = CType::U64;
-        apply_partial_return(&mut ir, &|bits, unknown| {
+        apply_partial_return_with(&mut ir, &|bits, unknown| {
             bits == 0xff && read_alone(unknown)
         });
         ir.ret_type
@@ -1134,7 +1146,7 @@ fn a_byte_cleared_over_a_frame_address_is_returned_through_a_copy() {
             ],
         );
         ir.ret_type = CType::U64;
-        apply_partial_return(&mut ir, &|bits, _| bits == 0xff);
+        apply_partial_return_with(&mut ir, &|bits, _| bits == 0xff);
         ir.ret_type
     };
     let address = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(0x40));
@@ -1164,7 +1176,7 @@ fn a_byte_put_over_a_frame_address_written_out_is_all_that_is_returned() {
         };
         let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
         ir.ret_type = CType::U64;
-        apply_partial_return(&mut ir, &|_, _| true);
+        apply_partial_return_with(&mut ir, &|_, _| true);
         ir.ret_type
     };
     for copied in [false, true] {
@@ -1209,7 +1221,7 @@ fn bytes_joined_over_what_a_register_held_on_entry_are_returned_as_a_byte() {
             })
             .collect();
         ir.ret_type = CType::U64;
-        apply_partial_return(&mut ir, &|_, _| false);
+        apply_partial_return_with(&mut ir, &|_, _| false);
         ir.ret_type
     };
     assert_eq!(returned(&[0, 3]), CType::int(1, false));
@@ -1242,7 +1254,7 @@ fn a_frame_address_on_one_path_shows_the_width_on_the_others() {
             ir.blocks.push(vlk_ir::ir::Block { start, stmts });
         }
         ir.ret_type = CType::U64;
-        apply_partial_return(&mut ir, &|bits, _| bits == 0xff);
+        apply_partial_return_with(&mut ir, &|bits, _| bits == 0xff);
         ir.ret_type
     };
     let address = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(0x40));

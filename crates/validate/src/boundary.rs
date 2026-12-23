@@ -123,8 +123,9 @@ pub struct Returned {
     /// Whether a store through an address the walk does not follow, or a call, comes while
     /// a slot of the frame holds what a register entered with.
     pub addressed_saves: bool,
-    /// Whether the stack pointer is taken to come back where it was set from memory.
-    pub own_return: bool,
+    /// The instructions that set the stack pointer from memory to where it is taken to come
+    /// back, with how far from its value on entry that is.
+    pub own_return: BTreeMap<u64, i64>,
 }
 
 struct Walk<'a> {
@@ -504,6 +505,7 @@ pub fn changed(ir: &FunctionIr) -> Returned {
         for state in returns.values() {
             if let Held::Entry(entry) = state.register(sp)
                 && let Base::Set(block, position) = entry.base
+                && ir.blocks[block].stmts[position].at.is_some()
             {
                 placed
                     .entry((block, position))
@@ -553,7 +555,13 @@ pub fn changed(ir: &FunctionIr) -> Returned {
     Returned {
         left: found,
         addressed_saves: walk.addressed_saves.get(),
-        own_return: !walk.placed.is_empty(),
+        own_return: walk
+            .placed
+            .iter()
+            .filter_map(|(&(block, position), &offset)| {
+                Some((ir.blocks[block].stmts[position].at?, offset))
+            })
+            .collect(),
     }
 }
 
@@ -751,7 +759,8 @@ fn choose(expr: &mut Expr, known: (vlk_ir::ir::Cond, u8, &Expr, &Expr)) {
 
 /// The low bits that the code after each direct call in `ir` surely reads of the registers
 /// its convention returns results in, by callee and register. What another call, a machine
-/// instruction or the function's own caller reads of them is not counted.
+/// instruction or the function's own caller reads of them is not counted. Go's assembly
+/// functions return on the stack: the registers a call has their results in only count them.
 pub fn results_read(ir: &FunctionIr) -> BTreeMap<u64, Wanted> {
     let pointer = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
     let cfg = Cfg::of(ir);
@@ -832,7 +841,9 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
                     None if clobbers.contains(&register) => register,
                     None => continue,
                 };
-                if let (Some(target), Some(&bits)) = (target, wanted.get(&holding)) {
+                if let (Some(target), Some(&bits)) = (target, wanted.get(&holding))
+                    && !convention.go_assembly()
+                {
                     want(found.entry(*target).or_default(), register, bits);
                 }
             }

@@ -730,7 +730,7 @@ pub(super) fn load(
             read_only: false,
         });
     }
-    let mut image = Image::code_image(Isa::Wasm32, CODE, bytes::Bytes::Owned(contents));
+    let mut image = Image::code_image(Isa::Wasm32, CODE, bytes::Bytes::from(contents));
     image.input_digest = input_digest;
     image.format = Format::Wasm;
     image.sections = sections.into();

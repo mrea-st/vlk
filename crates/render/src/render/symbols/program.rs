@@ -39,6 +39,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             .map(|(address, name)| (*address, name.clone()))
             .collect(),
         target_format: image.byte_order().is_some().then_some(image.format),
+        long_double: image.long_double,
         dialect: vlk_prototypes::prototypes::Dialect::of(image),
         library_records: vlk_prototypes::prototypes::LibraryRecords::of(image),
         library_prototypes: import_prototypes

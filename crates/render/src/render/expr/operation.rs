@@ -191,8 +191,6 @@ fn is_float(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> bool {
 
 fn loaded(addr: &Expr, width: u8, precision: Precision, ctx: &Ctx<'_>) -> Printed {
     let value = |text, precedence| Printed::float(text, precision, precedence);
-    let unmasked = super::memory::unmasked_object_address(addr, ctx);
-    let addr = unmasked.as_ref();
     let wanted = CType::Named(precision.name().into());
     match lvalue(addr, &wanted, ctx) {
         Some(place) if place.ty.precision() == Some(precision) => value(place.text, place.strength),

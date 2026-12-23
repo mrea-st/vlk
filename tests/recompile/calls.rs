@@ -569,6 +569,7 @@ static __attribute__((noinline)) uint64_t width_callee(uint64_t value) {
             ],
         );
         ir = common::optimized(ir);
+        ir.callee_mut(0x1000).wide.insert(0);
         text.push_str(&vlk::render::render(&ir, &[], &symbols, &[]));
     }
     text.push_str(

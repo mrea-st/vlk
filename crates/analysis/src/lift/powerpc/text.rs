@@ -2,8 +2,8 @@
 //! toolchain's disassembler prints. Registers are written by number.
 
 use super::decode::{
-    Arith, Barrier, ConditionLogic, FloatArith, FloatTest, FloatUnary, Instruction, LaneOp, Logic,
-    Op, Rotate, Rounding, Second, Shift, Size, VectorMemory,
+    Arith, Barrier, ConditionLogic, ElementShift, FloatArith, FloatTest, FloatUnary, Instruction,
+    LaneOp, Logic, Op, Rotate, Rounding, Second, Shift, Size, VectorMemory,
 };
 
 fn branch_suffix(instruction: &Instruction) -> &'static str {
@@ -665,6 +665,23 @@ fn vector_text(instruction: &Instruction) -> String {
             }
         }
         Op::VectorShiftWords => format!("xxsldwi {xt}, {xa}, {xb}, {}", instruction.element()),
+        Op::VectorShiftBytes => format!("vsldoi {vt}, {va}, {vb}, {}", instruction.element()),
+        Op::VectorShiftWhole { right, bytes } => three(match (right, bytes) {
+            (false, false) => "vsl",
+            (true, false) => "vsr",
+            (false, true) => "vslo",
+            (true, true) => "vsro",
+        }),
+        Op::VectorShift { shift, bits } => {
+            let size = ["b", "h", "w", "d"][usize::from(bits.trailing_zeros() as u8 - 3)];
+            let name = match shift {
+                ElementShift::Left => "vsl",
+                ElementShift::Right => "vsr",
+                ElementShift::RightAlgebraic => "vsra",
+                ElementShift::Rotate => "vrl",
+            };
+            three(&format!("{name}{size}"))
+        }
         Op::VectorPermuteDoublewords => match (instruction.element(), xa == xb) {
             (2, true) => format!("xxswapd {xt}, {xa}"),
             (0, true) => format!("xxspltd {xt}, {xa}, 0"),

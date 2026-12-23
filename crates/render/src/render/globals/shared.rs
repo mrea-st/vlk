@@ -210,12 +210,37 @@ impl Shared {
             && group.views.iter().all(|(address, view, _)| {
                 view.key() == primary.key() && (address - start).is_multiple_of(primary.width())
             });
+        array |= extent > primary.width() || elements;
+        // Read-only data every function reads no further than it is known to reach is
+        // defined, so that the program compiles and runs without the binary.
+        let table = users
+            .iter()
+            .map(|(uses, _)| {
+                uses.tables.iter().find(|table| {
+                    table.address == start
+                        && array
+                        && matches!(primary, View::Unsigned(width) if width == table.width)
+                        && extent <= u64::from(table.width)
+                        && !base.bindings.contains_key(&start)
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+            .and_then(|tables| tables.into_iter().max_by_key(|table| table.values.len()));
+        // Reading the bits of a float says less of a datum than reading it as one.
+        if table.is_none()
+            && let Some((_, float, _)) = group.views.iter().find(|(address, view, _)| {
+                *address == start
+                    && matches!(view, View::Float(_))
+                    && view.width() == primary.width()
+            })
+        {
+            primary = *float;
+        }
         let ty = if extent > primary.width() && !elements {
             "uint8_t"
         } else {
             primary.ty()
         };
-        array |= extent > primary.width() || elements;
         let pointer = if array {
             name.to_owned()
         } else {
@@ -247,21 +272,6 @@ impl Shared {
             };
             self.written.insert((*address, view.key()), written);
         }
-        // Read-only data every function reads no further than it is known to reach is
-        // defined, so that the program compiles and runs without the binary.
-        let table = users
-            .iter()
-            .map(|(uses, _)| {
-                uses.tables.iter().find(|table| {
-                    table.address == start
-                        && array
-                        && matches!(primary, View::Unsigned(width) if width == table.width)
-                        && extent <= u64::from(table.width)
-                        && !base.bindings.contains_key(&start)
-                })
-            })
-            .collect::<Option<Vec<_>>>()
-            .and_then(|tables| tables.into_iter().max_by_key(|table| table.values.len()));
         if let Some(table) = table {
             let text = table_definition(ty, name, table, /* signed */ false);
             self.declarations.push(Definition::object(None, text));
@@ -461,6 +471,31 @@ mod tests {
             assert_eq!(
                 declarations(&order),
                 ["static const uint8_t g_b50[3] = {10, 20, 35}; /* address: 0xb50 */"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_datum_read_as_a_float_and_as_its_bits_is_a_float() {
+        let read = |view| Uses {
+            views: [("g_b50".to_owned(), (0xb50, view, false))]
+                .into_iter()
+                .collect(),
+            tables: Vec::new(),
+            ..reader(4, &[])
+        };
+        let (bits, float) = (
+            read(View::Unsigned(4)),
+            read(View::Float(Precision::Single)),
+        );
+        let code = format!("*{OPEN}g_b50{CLOSE}");
+        for order in [[&bits, &float], [&float, &bits]] {
+            let shared = Shared::of(order.iter().map(|uses| (*uses, code.as_str())));
+            assert_eq!(shared.written(&float, &code), "g_b50");
+            assert_eq!(shared.written(&bits, &code), "*((uint32_t *)(&g_b50))");
+            assert_eq!(
+                declarations(&order),
+                ["extern float g_b50; /* address: 0xb50 */"]
             );
         }
     }

@@ -456,9 +456,19 @@ fn printed_frame_branch_comparisons_keep_direct_constants() {
     let text = binary
         .decompile(address, None)
         .expect("printed branch comparisons");
-    assert!(text.contains("!= 1"), "{text}");
-    assert!(text.contains("== 2"), "{text}");
-    assert!(!text.contains("- 1 != 0"), "{text}");
+    for constant in [1, 2, 3] {
+        let compared = ["==", "!="].map(|relation| format!("x {relation} {constant})"));
+        assert!(
+            compared.iter().any(|compared| text.contains(compared)),
+            "{text}"
+        );
+        for relation in ["==", "!="] {
+            assert!(
+                !text.contains(&format!("- {constant} {relation} 0")),
+                "{text}"
+            );
+        }
+    }
 }
 
 #[test]

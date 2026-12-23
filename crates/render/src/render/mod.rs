@@ -16,6 +16,7 @@ pub(crate) mod function;
 mod globals;
 mod go_values;
 mod helpers;
+mod host_addresses;
 mod initializers;
 mod int;
 mod interface;

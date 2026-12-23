@@ -301,6 +301,40 @@ fn choices_by_class_compute_what_the_interpreter_does() {
 
 #[test]
 fn estimates_compute_what_the_interpreter_does() {
+    const SINGLES: [u64; 15] = [
+        0,
+        1,
+        0x1f_ffff,
+        0x20_0000,
+        0x40_0000,
+        0x7f_ffff,
+        0x80_0000,
+        0x3f80_0000,
+        0x4049_0fdb,
+        0x7e7f_ffff,
+        0x7e80_0000,
+        0x7f12_3456,
+        0x7f80_0000,
+        0x7f80_0001,
+        0x7fc0_0001,
+    ];
+    const DOUBLES: [u64; 15] = [
+        0,
+        1,
+        0x0003_ffff_ffff_ffff,
+        0x0004_0000_0000_0000,
+        0x0008_0000_0000_0000,
+        0x000f_ffff_ffff_ffff,
+        0x0010_0000_0000_0000,
+        0x3ff0_0000_0000_0000,
+        0x4009_21fb_5444_2d18,
+        0x7fcf_ffff_ffff_ffff,
+        0x7fd0_0000_0000_0000,
+        0x7fe1_2345_6789_abcd,
+        0x7ff0_0000_0000_0000,
+        0x7ff0_0000_0000_0001,
+        0x7ff8_0000_0000_0001,
+    ];
     let helpers = Helpers::default();
     let mut checks = String::new();
     for square_root in [false, true] {
@@ -308,27 +342,17 @@ fn estimates_compute_what_the_interpreter_does() {
             Estimated::Fraction,
             Estimated::Single { flushed: true },
             Estimated::Single { flushed: false },
+            Estimated::Double,
         ] {
             let op = Operation::ReciprocalEstimate { square_root, of };
             let name = called(op, &helpers);
-            for sign in [0, 1 << 31] {
-                for value in [
-                    0,
-                    1,
-                    0x1f_ffff,
-                    0x20_0000,
-                    0x40_0000,
-                    0x7f_ffff,
-                    0x80_0000,
-                    0x3f80_0000,
-                    0x4049_0fdb,
-                    0x7e7f_ffff,
-                    0x7e80_0000,
-                    0x7f12_3456,
-                    0x7f80_0000,
-                    0x7f80_0001,
-                    0x7fc0_0001,
-                ] {
+            let (values, negative) = if of == Estimated::Double {
+                (DOUBLES, 1 << 63)
+            } else {
+                (SINGLES, 1 << 31)
+            };
+            for sign in [0, negative] {
+                for value in values {
                     let value: u64 = sign | value;
                     let expected = semantics::apply(op, &[value]);
                     checks.push_str(&format!(

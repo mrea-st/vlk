@@ -934,7 +934,7 @@ fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
         (CType::U32, low(), "sub_1000(a0);"),
         (CType::I32, low(), "sub_1000(a0);"),
         (CType::I32, Expr::reg(0, 32), "sub_1000(a0);"),
-        (CType::I64, low(), "sub_1000((uint32_t)a0);"),
+        (CType::I64, low(), "sub_1000(a0 & 0xffffffff);"),
     ] {
         let text = render_param(ty, false, arg);
         assert!(text.contains(expected), "{text}");
@@ -994,6 +994,30 @@ fn an_undeclared_callee_returns_one_register_unless_a_call_takes_two_as_one_valu
 }
 
 #[test]
+fn a_callee_that_returns_the_bits_of_a_float_is_declared_to_return_it() {
+    let mut call = call(0x1000, vec![]);
+    if let StmtKind::Call(Call {
+        outputs,
+        convention,
+        ..
+    }) = &mut call.kind
+    {
+        *outputs = vec![output(0, VARIABLE_BASE, 64)];
+        *convention = Convention::Aapcs32;
+    }
+    let result = Stmt::ret(Expr::reg(VARIABLE_BASE, 64));
+    let mut ir = FunctionIr::single_block(Isa::Arm32, vec![call, result]);
+    ir.convention = Convention::Aapcs32;
+    ir.callee_mut(0x1000).float_bits = Some(vlk_ir::ir::FloatBits {
+        arguments: Vec::new(),
+        result: Some(vlk_types::types::Precision::Double),
+    });
+    let text = crate::render::render(&ir, &[], &Default::default(), &[]);
+    assert!(text.contains("double sub_1000("), "{text}");
+    assert!(text.contains(".value = sub_1000()"), "{text}");
+}
+
+#[test]
 fn a_selector_is_noted_only_where_the_register_holds_no_parameter() {
     let send = || call(0x1000, vec![Expr::reg(0, 64), Expr::reg(1, 64)]);
     let selector = Expr::Load {
@@ -1029,5 +1053,9 @@ fn a_selector_is_noted_only_where_the_register_holds_no_parameter() {
         ..Default::default()
     };
     let text = crate::render::render(&ir, &[], &symbols, &[]);
-    assert!(!text.contains("@selector"), "{text}");
+    assert!(text.contains("objc_msgSend(a0, a1);"), "{text}");
+    assert!(
+        text.contains("objc_msgSend(a0, v1 /* @selector(count) */);"),
+        "{text}"
+    );
 }

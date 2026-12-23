@@ -163,9 +163,8 @@ pub(super) fn extract(
             );
         }
     }
-    // A narrow string whose NUL ends it inside a wide reading of the same
-    // bytes, as text packed after another does, is what they are.
-    let narrow: rustc_hash::FxHashMap<u64, usize> = result[first..]
+    // Bytes that a narrow string ended by a NUL holds are not the first unit of a wide one.
+    let narrow: Vec<(u64, u64)> = result[first..]
         .iter()
         .filter(|literal| {
             literal.encoding != wide
@@ -174,15 +173,22 @@ pub(super) fn extract(
                     .and_then(|start| bytes.get(start + literal.bytes))
                     == Some(&0)
         })
-        .map(|literal| (literal.addr, literal.bytes))
+        .map(|literal| {
+            (
+                literal.addr,
+                literal.addr.saturating_add(literal.bytes as u64),
+            )
+        })
         .collect();
-    let mut at = first;
+    let inside = |addr: u64| {
+        let after = narrow.partition_point(|(start, _)| *start <= addr);
+        after
+            .checked_sub(1)
+            .is_some_and(|last| addr.saturating_add(1) < narrow[last].1)
+    };
+    let mut at = 0;
     result.retain(|literal| {
         at += 1;
-        at <= first
-            || literal.encoding != wide
-            || narrow
-                .get(&literal.addr)
-                .is_none_or(|bytes| *bytes >= literal.bytes)
+        at <= first || literal.encoding != wide || !inside(literal.addr)
     });
 }

@@ -106,6 +106,48 @@ fn an_unused_read_of_a_constant_table_goes_through_a_32_bit_address_too() {
 }
 
 #[test]
+fn an_unused_read_goes_where_a_register_holds_the_scaled_index() {
+    use super::drop_dead_constant_reads;
+    use vlk_base::target::Isa;
+    use vlk_ir::ir::{BinOp, FunctionIr, Origin, VARIABLE_BASE};
+    use vlk_loader::loader::{Image, Section};
+    let mut image = Image::from_code(Isa::Mips32, 0x1000, vec![0; 0x20]);
+    image.sections[0].size = 0x10;
+    image.sections.push(Section {
+        name: ".rodata".to_owned(),
+        vaddr: 0x2000,
+        size: 0x10,
+        file_offset: Some(0x10),
+        file_size: 0x10,
+        executable: false,
+        loaded: true,
+        read_only: true,
+    });
+    let scaled = Expr::bin(BinOp::Shl, Expr::reg(4, 64), Expr::number(2));
+    let moved = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(2));
+    for (held, kept) in [(scaled, 1), (moved, 2)] {
+        let address = Expr::bin(
+            BinOp::Add,
+            Expr::reg(5, 64),
+            Expr::literal(0x2000, Origin::Unknown),
+        );
+        let mut ir = FunctionIr::single_block(Isa::Mips32, Vec::new());
+        ir.blocks = vec![
+            block(0, vec![crate::testing::assign(5, held)]),
+            block(
+                4,
+                vec![
+                    crate::testing::assign(VARIABLE_BASE, Expr::load(address, 4)),
+                    ret(),
+                ],
+            ),
+        ];
+        drop_dead_constant_reads(&mut ir, &image);
+        assert_eq!(ir.blocks[1].stmts.len(), kept, "{}", ir.render());
+    }
+}
+
+#[test]
 fn an_unused_read_goes_where_the_index_a_check_bounds_stays_in_the_table() {
     use super::drop_dead_constant_reads;
     use vlk_base::target::Isa;
@@ -237,4 +279,14 @@ fn an_unused_read_of_a_volatile_variable_stays() {
         drop_dead_constant_reads(&mut ir, &image);
         assert_eq!(ir.blocks[0].stmts.len(), kept, "{ty}");
     }
+}
+
+#[test]
+fn a_constant_subtracted_from_an_index_moves_the_base_of_a_table() {
+    use vlk_ir::ir::BinOp;
+    // table[i - 1]: 0x2000 + (i << 2) - 4
+    let index = Expr::bin(BinOp::Shl, Expr::reg(4, 64), Expr::number(2));
+    let sum = Expr::unfolded(BinOp::Add, Expr::address(0x2000), index);
+    let addr = Expr::unfolded(BinOp::Sub, sum, Expr::number(4));
+    assert_eq!(super::based_at(&addr, &|_| None), Some(0x1ffc));
 }

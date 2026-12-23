@@ -780,6 +780,7 @@ pub fn function_candidates(
         return Err("reads a register that is not a parameter");
     }
     let image = binary.image();
+    let scales = index_scales(&ir);
     let mut inputs: Vec<Vec<u64>> = (0..trials::TRIALS)
         .map(|trial| {
             let registers = trials::registers(image, trial);
@@ -803,10 +804,14 @@ pub fn function_candidates(
                             ir.big_endian,
                         );
                     }
-                    registers
+                    let value = registers
                         .iter()
                         .find(|(register, _)| *register == param.index)
-                        .map_or_else(|| eval::hash(trial, u64::from(param.index)), |r| r.1)
+                        .map_or_else(|| eval::hash(trial, u64::from(param.index)), |r| r.1);
+                    match scales.get(&param.index) {
+                        Some(scale) => index_input(value, *scale),
+                        None => value,
+                    }
                 })
                 .collect()
         })
@@ -854,10 +859,21 @@ pub fn function_candidates(
     }];
     // Each further value a structure of results holds compares as
     // the value the function returns.
+    let first = &mut candidates[0];
+    let members = returned_members(&first.code);
+    let word = first.ir.ret_type.clone();
+    let returned = |ty: &CType| match ty.precision() {
+        Some(_) => ty.clone(),
+        None => word.clone(),
+    };
+    if let Some(ty) = members.first() {
+        first.ir.ret_type = returned(ty);
+    }
     let first = &candidates[0];
     let mut further = Vec::new();
-    for member in 1..returned_members(&first.code) {
+    for (member, ty) in members.iter().enumerate().skip(1) {
         let mut ir = first.ir.clone();
+        ir.ret_type = returned(ty);
         let mut held = true;
         for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
@@ -891,6 +907,63 @@ pub fn function_candidates(
     }
     candidates.extend(further);
     Ok(candidates)
+}
+
+/// The parameters a function of a 32-bit target adds to a pointer parameter as an index,
+/// each with the largest size of an element it is multiplied by.
+fn index_scales(ir: &FunctionIr) -> BTreeMap<u16, i64> {
+    fn collect(expr: &Expr, pointers: &[u16], scales: &mut BTreeMap<u16, i64>) {
+        let mut terms = Vec::new();
+        vlk::ir::visit::sum_terms(expr, false, &mut terms);
+        let terms: Vec<(&Expr, i64)> = terms
+            .into_iter()
+            .map(|(term, _)| {
+                let (index, scale) = vlk::ir::visit::scaled(vlk::ir::visit::unmasked(term, 32));
+                let scale = i64::from(scale as i32).abs();
+                (vlk::ir::visit::unmasked(index, 32), scale)
+            })
+            .collect();
+        let pointer = |(term, scale): &(&Expr, i64)| {
+            *scale == 1 && matches!(term, Expr::Reg { index, .. } if pointers.contains(index))
+        };
+        if terms.iter().any(pointer) {
+            for (term, scale) in &terms {
+                if let Expr::Reg { index, .. } = term {
+                    let known = scales.entry(*index).or_insert(1);
+                    *known = (*known).max(*scale);
+                }
+            }
+        }
+        for child in vlk::ir::visit::children(expr) {
+            collect(child, pointers, scales);
+        }
+    }
+    let mut scales = BTreeMap::new();
+    if vlk::arch::pointer_bytes(ir.isa) == 4 {
+        let pointers: Vec<u16> = ir
+            .params
+            .iter()
+            .filter(|param| param.ty.is_pointer())
+            .map(|param| param.index)
+            .collect();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            for expr in stmt.operands() {
+                collect(expr, &pointers, &mut scales);
+            }
+        }
+    }
+    scales
+}
+
+/// `value`, or an index near the pointer where the offset of its element is no signed word:
+/// such an offset is undefined in C, and wraps on the target but not on the host.
+fn index_input(value: u64, scale: i64) -> u64 {
+    let index = i64::from(value as i32);
+    if i32::try_from(index * scale).is_ok() {
+        return value;
+    }
+    let near = index % (REGION_SIZE as i64 / scale).max(1);
+    u64::from(near as u32)
 }
 
 /// The bits of a float argument for one trial.
@@ -931,13 +1004,28 @@ pub fn returns_several(code: &str) -> bool {
         .any(|line| line.starts_with("struct vlk_results") && line.ends_with(") {"))
 }
 
-pub fn returned_members(code: &str) -> usize {
-    code.lines()
-        .filter(|line| line.ends_with(") {"))
-        .find_map(|line| line.strip_prefix("struct vlk_results"))
-        .and_then(|rest| rest.split(' ').next())
-        .and_then(|count| count.parse().ok())
-        .unwrap_or(0)
+/// The types of the values the function in `code` returns in a structure of several.
+pub fn returned_members(code: &str) -> Vec<CType> {
+    let Some(tag) = code
+        .lines()
+        .filter(|line| line.starts_with("struct vlk_results") && line.ends_with(") {"))
+        .find_map(|line| line.split(' ').nth(1))
+    else {
+        return Vec::new();
+    };
+    let start = format!("struct {tag} {{ ");
+    let members = code
+        .lines()
+        .find_map(|line| line.strip_prefix(&start)?.strip_suffix("; };"))
+        .unwrap_or_else(|| panic!("no definition of struct {tag}:\n{code}"));
+    members
+        .split("; ")
+        .map(|member| match member.split(' ').next() {
+            Some("int64_t") => CType::I64,
+            Some(float @ ("float" | "double")) => CType::Named(float.to_owned()),
+            _ => panic!("a result of an unknown type: {member}"),
+        })
+        .collect()
 }
 
 pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(), &'static str> {
@@ -2689,17 +2777,14 @@ pub fn program(
                 Mode::Memory => format!("({ty})a[{position}]"),
             })
             .collect();
-        let call = format!("vlk_f{index}({})", arguments.join(", "));
-        if candidate.void {
-            writeln!(text, "    case {index}: {call}; return 0;")
-        } else if returns_several(&candidate.code) {
+        let mut call = format!("vlk_f{index}({})", arguments.join(", "));
+        if returns_several(&candidate.code) {
             // The interpreter's value of several results is the first;
             // the candidates for the others return each alone.
-            writeln!(
-                text,
-                "    case {index}: return (uint64_t){call}.r{};",
-                candidate.member
-            )
+            write!(call, ".r{}", candidate.member).expect("writing to a String");
+        }
+        if candidate.void {
+            writeln!(text, "    case {index}: {call}; return 0;")
         } else {
             let convert = match candidate.ir.ret_type.precision() {
                 Some(Precision::Single) => "vlk_float_bits",

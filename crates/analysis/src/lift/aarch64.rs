@@ -981,6 +981,9 @@ fn decode_word(word: [u8; 4]) -> Instruction {
     } else {
         word
     };
+    if let Some(instruction) = widening_product(u32::from_le_bytes(word)) {
+        return instruction;
+    }
     let mut reader = ReaderBuilder::<u64, u8>::read_at(&word[..], 0);
     match a64::InstDecoder::default().decode(&mut reader) {
         Ok(mut instruction) if !reserved(word) && !same_single_doubles(&instruction) => {
@@ -989,6 +992,42 @@ fn decode_word(word: [u8; 4]) -> Instruction {
         }
         _ => Instruction::default(),
     }
+}
+
+/// The products of halves added to singles. The decoder does not know those of two vectors,
+/// and by an element takes the ones of the upper halves for the ones of the lower.
+fn widening_product(word: u32) -> Option<Instruction> {
+    use a64::{Opcode, SIMDSizeCode};
+    let opcode = match (word & 0xbfe0_fc00, word & 0xbfc0_f400) {
+        (0x0e20_ec00, _) | (_, 0x0f80_0000) => Opcode::FMLAL,
+        (0x0ea0_ec00, _) | (_, 0x0f80_4000) => Opcode::FMLSL,
+        (0x2e20_cc00, _) | (_, 0x2f80_8000) => Opcode::FMLAL2,
+        (0x2ea0_cc00, _) | (_, 0x2f80_c000) => Opcode::FMLSL2,
+        _ => return None,
+    };
+    let field = |low: u32, bits: u32| (word >> low & ((1 << bits) - 1)) as u16;
+    let size = if field(30, 1) == 1 {
+        SIMDSizeCode::Q
+    } else {
+        SIMDSizeCode::D
+    };
+    let vector = |number, lane| Operand::SIMDRegisterElements(size, number, lane);
+    let by_element = field(24, 1) == 1;
+    let factor = if by_element {
+        let index = (field(11, 1) << 2 | field(20, 2)) as u8;
+        Operand::SIMDRegisterElementsLane(SIMDSizeCode::Q, field(16, 4), SIMDSizeCode::H, index)
+    } else {
+        vector(field(16, 5), SIMDSizeCode::H)
+    };
+    Some(Instruction {
+        opcode,
+        operands: [
+            vector(field(0, 5), SIMDSizeCode::S),
+            vector(field(5, 5), SIMDSizeCode::H),
+            factor,
+            Operand::Nothing,
+        ],
+    })
 }
 
 fn undecodable(instruction: &Instruction) -> bool {

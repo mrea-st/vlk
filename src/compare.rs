@@ -12,10 +12,10 @@ use serde::Serialize;
 
 use crate::deadline::passed;
 use crate::error::Result;
-use crate::ir::Expr;
 use crate::loader::Function;
 use crate::project::Target;
 use crate::service::{Binary, Printing};
+use crate::similar;
 use crate::target::Isa;
 use crate::types::{CType, Convention};
 use crate::xrefs::Xref;
@@ -114,14 +114,8 @@ impl Entry {
                 self.origins.push(target);
             }
         }
-        for block in &ir.blocks {
-            self.block_starts.push(block.start);
-            for statement in &block.stmts {
-                for operand in statement.operands() {
-                    constants(operand, &mut self.constants);
-                }
-            }
-        }
+        self.block_starts
+            .extend(ir.blocks.iter().map(|block| block.start));
     }
 }
 
@@ -206,15 +200,16 @@ impl Snapshot {
                 origins: Vec::new(),
             };
             match binary.analysis(entry.function.addr, deadline) {
-                Ok(analysis) => entry.record_analysis(&analysis.ir),
+                Ok(analysis) => {
+                    entry.record_analysis(&analysis.ir);
+                    let constants = similar::constants(&analysis.ir);
+                    entry.constants = similar::numbers(constants, binary.image());
+                }
                 Err(error) => {
                     let failure = snapshot.failures.entry(entry.function.addr);
                     failure.or_insert_with(|| error.to_string());
                 }
             }
-            entry
-                .constants
-                .retain(|value| binary.image().section_at(*value).is_none());
             match code {
                 Ok(unit) => entry.code = Some(unit.code()),
                 Err(error) => {
@@ -226,15 +221,6 @@ impl Snapshot {
         }
         passed(deadline)?;
         Ok(snapshot)
-    }
-}
-
-fn constants(expression: &Expr, values: &mut BTreeSet<u64>) {
-    if let Expr::Const(value, _) = expression {
-        values.insert(*value);
-    }
-    for child in crate::ir::visit::children(expression) {
-        constants(child, values);
     }
 }
 

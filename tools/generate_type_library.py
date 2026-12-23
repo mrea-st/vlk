@@ -122,6 +122,15 @@ def extract(clang, sdk, target, source, extensions=True):
     typedefs = {n["name"]: n["type"].get("desugaredQualType", n["type"]["qualType"])
                 for n in nodes if n.get("kind") == "TypedefDecl"}
     aliased = {n["name"]: n["type"]["qualType"] for n in nodes if n.get("kind") == "TypedefDecl"}
+    # Records the headers name by a typedef that printed code can use: its headers are
+    # compiled with the default feature macros.
+    plain_args = compiler_args(clang, sdk, target, extensions=False) + ["-fsyntax-only", str(source)]
+    plain_nodes = json.loads(run(plain_args + ["-Xclang", "-ast-dump=json"]))["inner"]
+    public_names = {}
+    for name in sorted({n["name"] for n in plain_nodes if n.get("kind") == "TypedefDecl"}):
+        record = typedefs.get(name, "")
+        if not name.startswith("_") and re.fullmatch(r"(?:struct|union) _\w+", record):
+            public_names.setdefault(record, []).append(name)
     enum_nodes = [n for n in nodes if n.get("kind") == "EnumDecl"]
     enum_names = {n["id"]: "enum " + n["name"] for n in enum_nodes if n.get("name")}
     enum_spellings = {}
@@ -227,6 +236,11 @@ def extract(clang, sdk, target, source, extensions=True):
             qualifier = "const " if pointee.startswith("const ") else ""
             pointee = pointee.removeprefix("const ").strip()
             record = re.fullmatch(r"(?:const )?((?:struct|union) \w+)", inner or "")
+            public = public_names.get(record[1], []) if record else []
+            if "mingw" not in target and len(public) == 1:
+                # A tag of one library's own, by the name every library gives the type.
+                used_typedefs.add(public[0])
+                return f"{qualifier}{public[0]} *"
             unprintable = inner is None or (record is not None and record[1] not in layouts)
             if unprintable and pointee.startswith("_"):
                 # An internal name, as __sigset_t, by the public one it stands for.

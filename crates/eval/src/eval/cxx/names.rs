@@ -491,6 +491,7 @@ fn string_operation(name: &str, parameters: &[&str]) -> Option<StringOperation> 
                 "unsigned long",
             ],
         ) => Operation::Mutate,
+        ("_M_mutate", ["unsigned long", "unsigned long", "unsigned long"]) => Operation::OpenGap,
         ("compare", ["unsigned long", "unsigned long", rest @ ..]) => Operation::Compare {
             part: true,
             with: characters(rest)?,
@@ -573,6 +574,10 @@ mod tests {
             (
                 "__ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEEC1B9nqe230104ILi0EEEPKcRKS4_",
                 Call::String(Layout::Llvm, StringOperation::Construct(Some(text))),
+            ),
+            (
+                "_ZNSs9_M_mutateEmmm",
+                Call::String(Layout::GnuCow, StringOperation::OpenGap),
             ),
             (
                 "_ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St5_Setw",

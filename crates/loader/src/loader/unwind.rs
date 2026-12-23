@@ -9,8 +9,8 @@ mod pe;
 pub use lsda::Region;
 
 use gimli::{
-    BaseAddresses, CfaRule, CieOrFde, EhFrame, FrameDescriptionEntry, Register, RunTimeEndian,
-    UnwindContext, UnwindSection,
+    BaseAddresses, CfaRule, CieOrFde, DebugFrame, EhFrame, FrameDescriptionEntry, Register,
+    RunTimeEndian, UnwindContext, UnwindSection,
 };
 
 use crate::loader::Image;
@@ -49,7 +49,8 @@ pub(super) fn architecture(isa: Isa) -> Option<Architecture> {
         Isa::RiscV32 | Isa::RiscV64 => (Register(2), Register(1), 0),
         Isa::Mips32 | Isa::Mips64 => (Register(29), Register(31), 0),
         Isa::PowerPc | Isa::PowerPc64 => (Register(1), Register(65), 0),
-        Isa::Arm32 | Isa::Wasm32 | Isa::Unsupported => return None,
+        Isa::Arm32 => (Register(13), Register(14), 0),
+        Isa::Wasm32 | Isa::Unsupported => return None,
     };
     Some(Architecture {
         stack,
@@ -73,15 +74,15 @@ fn eh_frame_and_bases(image: &Image) -> Option<(EhFrame<Slice<'_>>, BaseAddresse
 }
 
 /// The frame descriptions of a table, as far as it can be read.
-fn descriptions<'table>(
-    eh_frame: &'table EhFrame<Slice<'table>>,
+fn descriptions<'table, 'data: 'table, S: UnwindSection<Slice<'data>>>(
+    section: &'table S,
     bases: &'table BaseAddresses,
-) -> impl Iterator<Item = FrameDescriptionEntry<Slice<'table>>> {
-    let mut entries = eh_frame.entries(bases);
+) -> impl Iterator<Item = FrameDescriptionEntry<Slice<'data>>> {
+    let mut entries = section.entries(bases);
     std::iter::from_fn(move || {
         loop {
             if let CieOrFde::Fde(partial) = entries.next().ok()??
-                && let Ok(fde) = partial.parse(EhFrame::cie_from_offset)
+                && let Ok(fde) = partial.parse(S::cie_from_offset)
             {
                 return Some(fde);
             }
@@ -155,24 +156,43 @@ pub(crate) struct StackRow {
     pub args_size: u64,
 }
 
-/// Every row of every frame description, by address. A frame address kept
-/// in another register than the stack pointer means a frame is set up.
+/// Every row of every frame description, by address: those the program is unwound by, and
+/// those of the debug information for code the former leave out. A frame address kept in
+/// another register than the stack pointer means a frame is set up.
 pub(crate) fn stack_rows(image: &Image) -> Vec<StackRow> {
-    let Some((eh_frame, bases)) = eh_frame_and_bases(image) else {
+    let Some(architecture) = architecture(image.isa) else {
         return Vec::new();
     };
-    let Some(Architecture {
+    let mut rows = eh_frame_and_bases(image).map_or_else(Vec::new, |(eh_frame, bases)| {
+        section_rows(&eh_frame, &bases, &architecture)
+    });
+    let debug = super::dwarf::section(image, gimli::SectionId::DebugFrame);
+    let mut debug_frame = DebugFrame::new(debug, super::dwarf::order(image));
+    debug_frame.set_address_size(vlk_arch::arch::pointer_bytes(image.isa));
+    let mut others = section_rows(&debug_frame, &BaseAddresses::default(), &architecture);
+    others.retain(|row| {
+        let next = rows.partition_point(|known| known.start < row.end);
+        next == 0 || rows[next - 1].end <= row.start
+    });
+    rows.append(&mut others);
+    rows.sort_by_key(|row| row.start);
+    rows
+}
+
+fn section_rows<'data, S: UnwindSection<Slice<'data>>>(
+    section: &S,
+    bases: &BaseAddresses,
+    architecture: &Architecture,
+) -> Vec<StackRow> {
+    let Architecture {
         stack,
         entry_offset,
         ..
-    }) = architecture(image.isa)
-    else {
-        return Vec::new();
-    };
+    } = architecture;
     let mut context = Box::new(UnwindContext::new());
     let mut rows = Vec::new();
-    for fde in descriptions(&eh_frame, &bases) {
-        let Ok(mut unwind_rows) = fde.rows(&eh_frame, &bases, &mut context) else {
+    for fde in descriptions(section, bases) {
+        let Ok(mut unwind_rows) = fde.rows(section, bases, &mut context) else {
             continue;
         };
         while let Ok(Some(row)) = unwind_rows.next_row() {
@@ -182,7 +202,7 @@ pub(crate) fn stack_rows(image: &Image) -> Vec<StackRow> {
             rows.push(StackRow {
                 start: row.start_address(),
                 end: row.end_address(),
-                at_entry: *register == stack && *offset == entry_offset,
+                at_entry: register == stack && offset == entry_offset,
                 cfa: (*register, *offset),
                 args_size: row.saved_args_size(),
             });
@@ -233,6 +253,7 @@ mod tests {
             (Isa::I386, (4, 8, 4)),
             (Isa::X86_64, (7, 16, 8)),
             (Isa::AArch64, (31, 30, 0)),
+            (Isa::Arm32, (13, 14, 0)),
         ] {
             let facts = super::architecture(isa).expect("supported unwind architecture");
             assert_eq!(
@@ -240,9 +261,7 @@ mod tests {
                 (Register(expected.0), Register(expected.1), expected.2)
             );
         }
-        for isa in [Isa::Arm32, Isa::Unsupported] {
-            assert!(super::architecture(isa).is_none());
-        }
+        assert!(super::architecture(Isa::Unsupported).is_none());
         let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
             .join("tests/fixtures/cold_gcc");
         let image = crate::loader::load_file(&path).expect("loads");

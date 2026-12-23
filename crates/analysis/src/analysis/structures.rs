@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_arch::arch::{pointer_bits, pointer_bytes};
 use vlk_ir::ir::frame::Frame;
+use vlk_ir::ir::visit::address_terms;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Member, Structure, structure_prefix};
@@ -11,9 +12,9 @@ mod accesses;
 mod members;
 mod pointers;
 
-pub(super) use accesses::Accesses;
+use accesses::Held;
 pub(crate) use accesses::Strides;
-use accesses::{Held, address_terms, summed_constant};
+pub(super) use accesses::{Accesses, Copies, Settings, constant_of, summed_constant};
 pub use members::{Layout, element_name, extent};
 
 /// What the names of the structures of the function at `addr` start with: no other

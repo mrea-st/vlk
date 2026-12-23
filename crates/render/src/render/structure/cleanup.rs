@@ -14,26 +14,32 @@ use vlk_ir::ir::{Expr, Stmt, StmtKind};
 /// Moves the code some ways out of a construct skip into the ways that run it, where that
 /// repeats few lines, so that all of them go on to the same place without a jump.
 pub(super) fn fold_forward_exits(nodes: &mut Vec<Node>, entries: &FxHashSet<u64>) {
-    let mut jumps = jumps_and_entries(nodes, entries);
-    fold_skipped(nodes, None, node::NESTING, &mut jumps);
+    fold_skipped(nodes, None, node::NESTING, &mut Ways::of(nodes, entries));
 }
 
-/// How often each label is jumped to or entered from outside.
-fn jumps_and_entries(nodes: &[Node], entries: &FxHashSet<u64>) -> FxHashMap<u64, usize> {
-    let mut jumps = node::jumps(nodes);
-    for entry in entries {
-        *jumps.entry(*entry).or_default() += 1;
+/// The ways to each label that no code before it runs on into.
+struct Ways<'a> {
+    /// How often each is jumped to or entered from outside.
+    counts: FxHashMap<u64, usize>,
+    entries: &'a FxHashSet<u64>,
+}
+
+impl<'a> Ways<'a> {
+    fn of(nodes: &[Node], entries: &'a FxHashSet<u64>) -> Self {
+        let mut counts = node::jumps(nodes);
+        for entry in entries {
+            *counts.entry(*entry).or_default() += 1;
+        }
+        Ways { counts, entries }
     }
-    jumps
+
+    fn to(&self, label: u64) -> usize {
+        self.counts.get(&label).copied().unwrap_or(0)
+    }
 }
 
 /// The same, where the end of `nodes` runs on to `follow` and `room` levels may nest in them.
-fn fold_skipped(
-    nodes: &mut Vec<Node>,
-    follow: Option<u64>,
-    room: usize,
-    jumps: &mut FxHashMap<u64, usize>,
-) {
+fn fold_skipped(nodes: &mut Vec<Node>, follow: Option<u64>, room: usize, ways: &mut Ways<'_>) {
     let inner = room.saturating_sub(1);
     for position in (0..nodes.len()).rev() {
         let next = match nodes.get(position + 1) {
@@ -41,18 +47,18 @@ fn fold_skipped(
             Some(_) => None,
             None => follow,
         };
-        fold_arms(&mut nodes[position], next, inner, jumps);
-        while let Some(target) = fold_after(nodes, position, follow, room, jumps) {
+        fold_arms(&mut nodes[position], next, inner, ways);
+        while let Some(target) = fold_after(nodes, position, follow, room, ways) {
             // The arms now run on to the label, which can take in jumps nested deeper.
-            fold_arms(&mut nodes[position], Some(target), inner, jumps);
+            fold_arms(&mut nodes[position], Some(target), inner, ways);
         }
     }
 }
 
-fn fold_arms(node: &mut Node, follow: Option<u64>, room: usize, jumps: &mut FxHashMap<u64, usize>) {
+fn fold_arms(node: &mut Node, follow: Option<u64>, room: usize, ways: &mut Ways<'_>) {
     let follow = follow.filter(|_| matches!(node, Node::If { .. }));
     for body in node.bodies_mut() {
-        fold_skipped(body, follow, room, jumps);
+        fold_skipped(body, follow, room, ways);
     }
 }
 
@@ -199,7 +205,7 @@ fn fold_after(
     position: usize,
     follow: Option<u64>,
     room: usize,
-    jumps: &mut FxHashMap<u64, usize>,
+    ways: &mut Ways<'_>,
 ) -> Option<u64> {
     if !matches!(
         nodes[position],
@@ -255,7 +261,7 @@ fn fold_after(
         None
     });
     // The label before the code stays with it unless all jumps to it are replaced.
-    let first = first.filter(|label| jumps.get(label).copied().unwrap_or(0) == entering);
+    let first = first.filter(|label| ways.to(*label) == entering);
     let copies = others + if first.is_some() { entering } else { 0 };
     let code = &nodes[position + usize::from(first.is_some())..end - 1];
     let plain = |node: &Node| {
@@ -267,14 +273,22 @@ fn fold_after(
             })
         )
     };
-    // A label that is jumped to from elsewhere stays where it is.
+    // Code jumped to from elsewhere takes its label along where it has one place to go, if that
+    // leaves fewer jumps.
     let inside = node::jumps(code);
-    let entered = code.iter().any(|node| {
-        matches!(node, Node::Label(label)
-            if jumps.get(label).copied().unwrap_or(0) > inside.get(label).copied().unwrap_or(0))
-    });
+    let entered = |label: u64| ways.to(label) > inside.get(&label).copied().unwrap_or(0);
+    let labels = || {
+        code.iter().filter_map(|node| match node {
+            Node::Label(label) => Some(*label),
+            _ => None,
+        })
+    };
+    let moves = copies == 1
+        && falls_only
+        && skipping > entering
+        && !labels().any(|label| ways.entries.contains(&label));
     let fits = !tests
-        && !entered
+        && (moves || !labels().any(entered))
         && copies > 0
         && node::height(code) < room
         && if copies == 1 {
@@ -291,7 +305,7 @@ fn fold_after(
     if first.is_some() {
         code.remove(0);
     }
-    *jumps.entry(target).or_default() -= skipping;
+    *ways.counts.entry(target).or_default() -= skipping;
     let mut remaining = copies;
     let mut take = || {
         remaining -= 1;

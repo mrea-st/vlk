@@ -72,6 +72,15 @@ fn integer_estimate(a: &str, square_root: bool) -> String {
 
 fn float_estimate(a: &str, square_root: bool, of: Estimated) -> String {
     let flushed = of == Estimated::Single { flushed: true };
+    // The bits of the fraction and of the exponent.
+    let (fraction, exponent) = if of == Estimated::Double {
+        (52, 11)
+    } else {
+        (23, 8)
+    };
+    let one = 1u64 << fraction;
+    let exponents = (1u64 << exponent) - 1;
+    let bias = exponents >> 1;
     let number = |value: u64| constant(value);
     let estimate = |index: String| {
         shift(
@@ -80,29 +89,40 @@ fn float_estimate(a: &str, square_root: bool, of: Estimated) -> String {
                 estimate_table(&index, square_root),
                 number(255)
             ),
-            15,
+            u64::from(fraction - 8),
         )
     };
     // The fraction's top eight bits after a one, or its top seven after 01.
-    let top = |from: u64| {
+    let top = |from: u32| {
         format!(
             "(bvor {} (bvlshr fraction {}))",
-            number(1 << (23 - from)),
-            number(from)
+            number(one >> from),
+            number(from.into())
         )
     };
     let finite = if square_root {
         let scaled = format!(
             "(ite (= ((_ extract 0 0) exponent) #b1) {} {})",
-            top(16),
-            top(15)
+            top(fraction - 7),
+            top(fraction - 8)
         );
-        let power = format!("(bvudiv (bvsub {} exponent) {})", number(380), number(2));
-        format!("(bvor {} {})", shift(power, 23), estimate(scaled))
+        let power = format!(
+            "(bvudiv (bvsub {} exponent) {})",
+            number(3 * bias - 1),
+            number(2)
+        );
+        format!(
+            "(bvor {} {})",
+            shift(power, fraction.into()),
+            estimate(scaled)
+        )
     } else {
         let normal = format!(
             "(bvor sign {} fraction)",
-            shift(format!("(bvsub {} exponent)", number(253)), 23)
+            shift(
+                format!("(bvsub {} exponent)", number(2 * bias - 1)),
+                fraction.into()
+            )
         );
         let least = |exponent: u64, by: u64, otherwise: String| {
             let result = if flushed {
@@ -110,7 +130,7 @@ fn float_estimate(a: &str, square_root: bool, of: Estimated) -> String {
             } else {
                 format!(
                     "(bvor sign (bvlshr (bvor fraction {}) {}))",
-                    number(1 << 23),
+                    number(one),
                     number(by)
                 )
             };
@@ -119,18 +139,21 @@ fn float_estimate(a: &str, square_root: bool, of: Estimated) -> String {
                 number(exponent)
             )
         };
-        let result = least(253, 1, least(254, 2, normal));
-        format!("(let ((fraction {})) {result})", estimate(top(15)))
+        let result = least(2 * bias - 1, 1, least(2 * bias, 2, normal));
+        format!(
+            "(let ((fraction {})) {result})",
+            estimate(top(fraction - 8))
+        )
     };
     // A subnormal has the exponent and the fraction it would have with its first one before
     // the point.
     let finite = if flushed {
         finite
     } else {
-        let first = (0..23).fold(number(0), |found, bit| {
+        let first = (0..fraction).fold(number(0), |found, bit| {
             format!(
                 "(ite (= ((_ extract {bit} {bit}) fraction) #b1) {} {found})",
-                number(23 - bit)
+                number(u64::from(fraction - bit))
             )
         });
         format!(
@@ -139,20 +162,20 @@ fn float_estimate(a: &str, square_root: bool, of: Estimated) -> String {
             number(0),
             number(0),
             number(1),
-            number(0x7f_ffff)
+            number(one - 1)
         )
     };
-    let infinity = format!("(bvor sign {})", number(0x7f80_0000));
-    let default_nan = number(0x7fc0_0000);
+    let infinity = format!("(bvor sign {})", number(exponents << fraction));
+    let default_nan = number(exponents << fraction | one >> 1);
     let nan = if flushed {
         default_nan.clone()
     } else {
-        format!("(bvor sign {} fraction)", number(0x7fc0_0000))
+        format!("(bvor sign {default_nan} fraction)")
     };
     let least = match (flushed, square_root) {
-        (true, _) => number(1 << 23),
+        (true, _) => number(one),
         (false, true) => number(1),
-        (false, false) => number(1 << 21),
+        (false, false) => number(one >> 2),
     };
     let zero = format!("(and (= exponent {}) (bvult fraction {least}))", number(0));
     let special = format!(
@@ -171,10 +194,10 @@ fn float_estimate(a: &str, square_root: bool, of: Estimated) -> String {
     };
     format!(
         "(let ((sign (bvand {a} {})) (exponent {}) (fraction {})) (ite (= exponent {}) {special} (ite {zero} {infinity} {finite})))",
-        number(0x8000_0000),
-        field(a, 23, 8),
-        field(a, 0, 23),
-        number(255)
+        number(1 << (fraction + exponent)),
+        field(a, fraction, exponent),
+        field(a, 0, fraction),
+        number(exponents)
     )
 }
 
@@ -459,10 +482,9 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
             square_root,
             of: Estimated::Fraction,
         } => return Some(integer_estimate(a, square_root)),
-        Operation::ReciprocalEstimate {
-            square_root,
-            of: of @ Estimated::Single { .. },
-        } => return Some(float_estimate(a, square_root, of)),
+        Operation::ReciprocalEstimate { square_root, of } => {
+            return Some(float_estimate(a, square_root, of));
+        }
         Operation::SumLanes(bits) => {
             let bits = u32::from(bits);
             for value in args {

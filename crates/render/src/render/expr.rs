@@ -15,7 +15,7 @@ pub(crate) use memo::Memo;
 pub(super) use memory::byte_pointer;
 pub(super) use memory::local_offset_integer;
 pub(crate) use memory::local_plus_offset;
-pub(super) use memory::{as_pointer, copy_address, lvalue, unmasked_object_address};
+pub(super) use memory::{as_pointer, copy_address, lvalue};
 use memory::{byte_sum, load};
 pub(super) use operation::bits_to_float;
 pub(in crate::render) use operation::float_argument;
@@ -870,13 +870,6 @@ fn arithmetic(
             printed.address_integer()
         } else if pointer && matches!(expr, Expr::Const(..)) {
             print_in(expr, ctx, bits, ConstantUse::Hex)
-        } else if pointer
-            && vlk_arch::arch::pointer_bytes(ctx.isa) == 4
-            && printed.unsigned_bits() >= 32
-        {
-            // A 32-bit target's addresses wrap at 32 bits, so an offset moves a
-            // pointer by its low 32 bits with their sign.
-            print_in(expr, ctx, 32, usage).cast(32, true, 32)
         } else {
             printed
         }
@@ -1346,15 +1339,21 @@ fn high_product(lhs: &Expr, rhs: &Expr, signed: bool, ctx: &Ctx<'_>) -> Printed 
 }
 
 fn declared_constant(value: &Expr, printed: Printed, declared: Option<Declared>) -> Printed {
-    if let Expr::Const(value, _) = value
-        && let Some(declared) = declared
-        && !printed.is_pointer()
-        && declared.integer
-        && declared.signed
-    {
-        return signed_constant(*value, declared.bits);
+    let Expr::Const(value, _) = value else {
+        return printed;
+    };
+    let Some(declared) = declared.filter(|declared| declared.integer && !printed.is_pointer())
+    else {
+        return printed;
+    };
+    let kept = value & vlk_ir::ir::semantics::mask(declared.bits);
+    if declared.signed {
+        signed_constant(*value, declared.bits)
+    } else if declared.bits > 8 && kept != *value {
+        constant(kept, ConstantUse::Number)
+    } else {
+        printed
     }
-    printed
 }
 
 /// A constant operand of a signed operation `width` bits wide, as the

@@ -63,6 +63,7 @@ pub(in crate::eval) enum Operation {
     Insert(Characters),
     Replace(Characters),
     Mutate,
+    OpenGap,
     Find(Search, Characters),
     Compare {
         part: bool,
@@ -624,6 +625,14 @@ pub(super) fn execute<D: Domain>(
             } else {
                 characters(domain, layout, Characters::Counted, 3)?
             };
+            splice(domain, object, layout, (position, count), added)?;
+            object
+        }
+        // The caller writes the new characters itself.
+        Operation::OpenGap => {
+            let (position, count) = (domain.argument(1)?, domain.argument(2)?);
+            let length = domain.argument(3)?;
+            let added = vec![domain.constant(0); bounded(domain, length)?];
             splice(domain, object, layout, (position, count), added)?;
             object
         }

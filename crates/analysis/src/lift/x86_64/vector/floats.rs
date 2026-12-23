@@ -4,7 +4,7 @@ use iced_x86::{Instruction, MandatoryPrefix, MemorySize, OpCodeTableKind, OpKind
 
 use super::super::{BinOp, Cond, Expr, Lifter, Mnemonic, Operation, Precision};
 use super::form::{Form, lane, length, packed};
-use crate::lift::lanes::{complement, computed_as, computed_from, lanewise};
+use crate::lift::lanes::{complement, computed_as, computed_from, lanewise, replicate};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{Limit, Rounding, Unrepresentable};
 
@@ -186,23 +186,34 @@ impl FusedMultiply {
     }
 
     pub(in super::super) fn value(&self, index: usize, lanes: [Expr; 3]) -> Expr {
-        let precision = self.floats.precision();
-        let negate = |value: &mut Expr| {
-            let args = vec![std::mem::replace(value, Expr::number(0))];
-            *value = Expr::apply(Operation::FloatNegate(precision), args);
-        };
-        self.floats
-            .through(self.rounding, lanes.to_vec(), |mut args| {
-                if self.negated_product {
-                    negate(&mut args[0]);
-                }
-                if self.subtracted[index & 1] {
-                    negate(&mut args[2]);
-                }
-                let op = Operation::FloatMulAdd(precision);
-                Expr::apply(op.rounded(self.rounding), args)
-            })
+        let negated = (self.negated_product, self.subtracted[index & 1]);
+        fused(self.floats, self.rounding, lanes, negated)
     }
+}
+
+/// The product of the first two added to the third, rounded once, the product or the addend
+/// negated.
+pub(super) fn fused(
+    floats: Floats,
+    rounding: Rounding,
+    lanes: [Expr; 3],
+    (product, addend): (bool, bool),
+) -> Expr {
+    let precision = floats.precision();
+    let negate = |value: &mut Expr| {
+        let args = vec![std::mem::replace(value, Expr::number(0))];
+        *value = Expr::apply(Operation::FloatNegate(precision), args);
+    };
+    floats.through(rounding, lanes.to_vec(), |mut args| {
+        if product {
+            negate(&mut args[0]);
+        }
+        if addend {
+            negate(&mut args[2]);
+        }
+        let op = Operation::FloatMulAdd(precision);
+        Expr::apply(op.rounded(rounding), args)
+    })
 }
 
 /// `f` of the lanes at each place of the sources.
@@ -591,7 +602,8 @@ fn half_by_double(form: &Form) -> Option<([Operation; 2], u32, u32)> {
 fn to_halves(form: &Form, lifter: &mut Lifter) -> Option<()> {
     let op = Operation::FloatToHalf(Precision::Single).rounded(rounding(form.ins.immediate8()));
     let lanes = 2 * form.parts;
-    let values = each_lane(&form.read(1)?, lanes, &[op], 32, 16);
+    let narrow = |value| Expr::apply(op, vec![value]);
+    let values = each_lane(&form.read(1)?, lanes, narrow, 32, 16);
     if form.ins.op0_kind() == OpKind::Memory {
         form.store_lanes(lifter, values, (lanes, 16))
     } else {
@@ -609,7 +621,7 @@ fn convert(form: &Form, lifter: &mut Lifter) -> Option<()> {
         return to_halves(form, lifter);
     }
     if let Some((operations, from, to)) = half_by_double(form) {
-        return converted(form, lifter, &operations, from, to);
+        return converted(form, lifter, |value| applied(&operations, value), from, to);
     }
     // The width of the lanes read and of those written.
     let (op, from, to) = match form.ins.mnemonic() {
@@ -663,23 +675,93 @@ fn convert(form: &Form, lifter: &mut Lifter) -> Option<()> {
         ),
         Vcvtps2phx => (Operation::FloatToHalf(Single), 32, 16),
         Vcvtpd2ph => (Operation::FloatToHalf(Double), 64, 16),
-        _ => return None,
+        _ => return narrow_format(form, lifter),
     };
-    converted(form, lifter, &[op.rounded(form.rounding)], from, to)
+    let op = op.rounded(form.rounding);
+    converted(form, lifter, |value| Expr::apply(op, vec![value]), from, to)
 }
 
-/// Writes the lanes of `from` bits of the only source, as `operations` make them, in as many
-/// of `to` bits.
+/// A single as the bfloat nearest to it, a subnormal as a zero.
+fn to_bfloat(value: Expr) -> Expr {
+    const INFINITY: u64 = 0x7f80_0000;
+    let and = |value: &Expr, bits| Expr::bin(BinOp::And, value.clone(), Expr::number(bits));
+    let last = Expr::bin(BinOp::Shr, value.clone(), Expr::number(16));
+    let half = Expr::bin(BinOp::Add, and(&last, 1), Expr::number(0x7fff));
+    let number = Expr::select(
+        Cond::Eq,
+        64,
+        and(&value, INFINITY),
+        Expr::number(0),
+        and(&value, 0x8000_0000),
+        Expr::bin(BinOp::Add, value.clone(), half),
+    );
+    let kept = Expr::select(
+        Cond::Hi,
+        64,
+        and(&value, 0x7fff_ffff),
+        Expr::number(INFINITY),
+        Expr::bin(BinOp::Or, value, Expr::number(0x40_0000)),
+        number,
+    );
+    Expr::bin(BinOp::Shr, kept, Expr::number(16))
+}
+
+/// The conversions between singles and the formats of 16 bits that round to nearest
+/// whatever the mode. The even and the odd ones of a vector are the halves of its lanes of
+/// 32 bits.
+fn narrow_format(form: &Form, lifter: &mut Lifter) -> Option<()> {
+    use Mnemonic::*;
+    let half = |value| {
+        let (to, quiet) = (Precision::Single, true);
+        Expr::apply(Operation::HalfToFloat { to, quiet }, vec![value])
+    };
+    let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff));
+    // A bfloat is the upper half of a single.
+    let up = |value| Expr::bin(BinOp::Shl, value, Expr::number(16));
+    let down = |value| Expr::bin(BinOp::Shr, value, Expr::number(16));
+    let mut each = |f: &dyn Fn(Expr) -> Expr, to| converted(form, lifter, f, 32, to);
+    match form.ins.mnemonic() {
+        Vcvtneeph2ps => each(&|value| half(low(value)), 32),
+        Vcvtneoph2ps => each(&|value| half(down(value)), 32),
+        Vcvtneebf162ps => each(&|value| up(low(value)), 32),
+        Vcvtneobf162ps => each(&|value| up(down(value)), 32),
+        Vcvtneps2bf16 => each(&to_bfloat, 16),
+        Vcvtne2ps2bf16 => two_to_bfloats(form, lifter),
+        mnemonic @ (Vbcstnesh2ps | Vbcstnebf162ps) => {
+            let single = |element| {
+                if mnemonic == Vbcstnesh2ps {
+                    half(element)
+                } else {
+                    up(element)
+                }
+            };
+            let slot = replicate(single(form.element(1, 2)?), 32);
+            form.write(lifter, vec![slot; form.parts], 32)
+        }
+        _ => None,
+    }
+}
+
+/// The second source gives the lower lanes. It is read as a whole, whatever the opmask.
+fn two_to_bfloats(form: &Form, lifter: &mut Lifter) -> Option<()> {
+    let (high, low) = form.sources()?;
+    let singles = [low, high].concat();
+    let lanes = 2 * singles.len();
+    form.write(lifter, each_lane(&singles, lanes, to_bfloat, 32, 16), 16)
+}
+
+/// Writes the lanes of `from` bits of the only source, as `f` makes them, in as many of `to`
+/// bits.
 fn converted(
     form: &Form,
     lifter: &mut Lifter,
-    operations: &[Operation],
+    f: impl Fn(Expr) -> Expr,
     from: u32,
     to: u32,
 ) -> Option<()> {
     if form.ins.op0_register().is_mm() {
         let source = form.read_lanes(lifter, 1, 2, from)?;
-        let value = each_lane(&source, 2, operations, from, to).pop()?;
+        let value = each_lane(&source, 2, f, from, to).pop()?;
         return lifter.write_multimedia(form.ins, value);
     }
     // The longer of the two vectors is full.
@@ -689,7 +771,7 @@ fn converted(
         length(form.ins, 1)? * (64 / from) as usize
     };
     let source = form.read_lanes(lifter, 1, lanes, from)?;
-    let mut values = each_lane(&source, lanes, operations, from, to);
+    let mut values = each_lane(&source, lanes, f, from, to);
     // The legacy encodings too clear what is left of the register.
     if from > to && form.legacy() {
         values.push(Expr::number(0));
@@ -697,22 +779,22 @@ fn converted(
     form.write_lanes(lifter, values, (lanes, to))
 }
 
-/// The first `lanes` lanes of `from` bits, each as `operations` one after the other make it.
+fn applied(operations: &[Operation], value: Expr) -> Expr {
+    operations
+        .iter()
+        .fold(value, |value, op| Expr::apply(*op, vec![value]))
+}
+
+/// The first `lanes` lanes of `from` bits, each as `f` makes it.
 fn each_lane(
     source: &[Expr],
     lanes: usize,
-    operations: &[Operation],
+    f: impl Fn(Expr) -> Expr,
     from: u32,
     to: u32,
 ) -> Vec<Expr> {
     let lanes = (0..lanes)
-        .map(|index| {
-            operations
-                .iter()
-                .fold(lane(source, index, from), |value, op| {
-                    Expr::apply(*op, vec![value])
-                })
-        })
+        .map(|index| f(lane(source, index, from)))
         .collect();
     packed(lanes, to)
 }

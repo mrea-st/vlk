@@ -3,13 +3,14 @@ use std::time::Instant;
 use serde_json::{Map, Value, json};
 
 use crate::loader::Image;
+use crate::loader::image_reads::unsigned;
 use vlk_arch::arch::DataModel;
 use vlk_base::deadline::passed;
 use vlk_base::error::Result;
 use vlk_base::target::{Format, Isa};
 use vlk_types::types::{CType, Definition, Member, Precision};
 
-use super::{bytes, error, little_endian, pointer_width, span, unsigned};
+use super::{bytes, error, little_endian, pointer_width, span};
 
 const MAX_VALUES: u64 = 65536;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;

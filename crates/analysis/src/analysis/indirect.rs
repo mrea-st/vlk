@@ -224,13 +224,9 @@ impl Tracker<'_> {
         (addr, width): (Value, u8),
         exposed: bool,
     ) -> bool {
-        let overlap = |a: u64, b: u64| {
-            let distance = if vlk_arch::arch::pointer_bytes(self.program.image().isa) == 4 {
-                i64::from((a as u32).wrapping_sub(b as u32) as i32)
-            } else {
-                a.wrapping_sub(b) as i64
-            };
-            distance < i64::from(width) && distance > -i64::from(stored_width)
+        let bits = u32::from(vlk_arch::arch::pointer_bits(self.program.image().isa));
+        let overlap = |stored: u64, addr: u64| {
+            !vlk_ir::ir::memory::apart(bits, (stored, stored_width), (addr, width))
         };
         match (stored, addr) {
             (Value::Sym(a, x), Value::Sym(b, y)) if a == b => overlap(x, y),

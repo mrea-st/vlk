@@ -847,9 +847,19 @@ fn comment(
         }
         return relocation.cloned();
     }
+    // What a function decodes in place is read decoded.
+    let text = |address: u64| {
+        let decoded = decoded_strings
+            .iter()
+            .find(|string| string.addr == address)
+            .map(|string| &string.text);
+        decoded
+            .or_else(|| literals.get(&address))
+            .map(|text| quoted(text))
+    };
     if let Some(reference) = instruction.reference {
-        if let Some(text) = literals.get(&reference.address) {
-            return Some(quoted(text));
+        if let Some(text) = text(reference.address) {
+            return Some(text);
         }
         match reference.kind {
             ReferenceKind::Branch => {
@@ -880,8 +890,8 @@ fn comment(
                             return Some(name.to_owned());
                         }
                         crate::loader::Pointer::Address(address) => {
-                            if let Some(text) = literals.get(&address) {
-                                return Some(quoted(text));
+                            if let Some(text) = text(address) {
+                                return Some(text);
                             }
                             if let Some(name) = image.data_symbols.get(&address) {
                                 return Some(name.clone());
@@ -904,12 +914,6 @@ fn comment(
                     return Some(name);
                 }
             }
-        }
-        if let Some(string) = decoded_strings
-            .iter()
-            .find(|string| string.addr == reference.address)
-        {
-            return Some(quoted(&string.text));
         }
     }
     None

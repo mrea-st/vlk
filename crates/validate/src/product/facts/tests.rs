@@ -310,3 +310,38 @@ fn a_frame_address_a_landing_pad_hands_on_escapes() {
     assert!(!frame_private(&blocks, &pads, SP));
     assert!(!frame_private(&blocks, &[(0x80, vec![(0, 0x20)])], SP));
 }
+
+#[test]
+fn a_frame_address_kept_in_the_frame_is_seen_by_no_callee() {
+    let none = || call(Some(Vec::new()));
+    let frame = |offset: i64| frame(offset as u64);
+    // The stack pointer is taken from memory, and the one before it kept there.
+    let kept = |slot: i64, then: Vec<Stmt>| {
+        let mut stmts = vec![
+            assign(2, frame(0)),
+            assign(SP, load(r(7))),
+            assign(SP, frame(-16)),
+            store(frame(slot), r(2)),
+            store(frame(8), r(1)),
+        ];
+        stmts.extend(then);
+        stmts.push(ret());
+        one(stmts)
+    };
+    let unseen = |blocks: &[Block]| frame_unseen(blocks, &[], SP, Convention::SysV);
+    let read = |slot| assign(1, load(frame(slot)));
+    let out = || store(r(9), r(1));
+    let blocks = kept(0, vec![none(), read(8), out()]);
+    assert!(!frame_private(&blocks, &[], SP));
+    assert!(unseen(&blocks));
+    for blocks in [
+        // Read back and stored elsewhere, read by a callee, below one's arguments, and at a
+        // place that is lost.
+        kept(0, vec![none(), read(0), out()]),
+        kept(0, vec![call(None)]),
+        kept(-8, vec![none()]),
+        kept(0, vec![assign(SP, load(r(7))), none()]),
+    ] {
+        assert!(!unseen(&blocks), "{blocks:?}");
+    }
+}

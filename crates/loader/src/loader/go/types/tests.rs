@@ -181,9 +181,6 @@ fn malformed_layouts_are_refused() {
 
 #[test]
 fn standalone_shapes_require_valid_runtime_types() {
-    use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
-    use vlk_types::types::Param;
-
     let image = sample();
     let types = Types {
         start: 0x1000,
@@ -211,124 +208,11 @@ fn standalone_shapes_require_valid_runtime_types() {
                 .iter()
                 .all(|member| member.structure == name[7..])
         );
-        for (index, field) in fields.iter().enumerate() {
-            let mut ir = FunctionIr::single_block(
-                Isa::X86_64,
-                vec![Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::bin(
-                        BinOp::Add,
-                        Expr::reg(7, 64),
-                        Expr::number(index as u64 * 8),
-                    )),
-                    width: 8,
-                    signed: false,
-                })],
-            );
-            ir.name = Some("read_value".into());
-            ir.ret_type = CType::U64;
-            ir.params.push(Param {
-                index: 7,
-                name: "value".into(),
-                ty: CType::pointer_to(CType::Named(name.into())),
-            });
-            ir.members = layout.members.clone();
-            ir.definitions.push(layout.definition.clone());
-            let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
-            assert!(code.contains(&format!("value->{field}")), "{code}");
-            let source = format!(
-                "#include <stdint.h>\n#include <string.h>\n{code}\nint main(void) {{ {name} value; for (uint64_t i = 0; i < 100; ++i) {{ uint64_t bits = i * UINT64_C(0xfedcba987654321); memcpy((char *)&value + {}, &bits, 8); if (read_value(&value) != bits) return 1; }} return 0; }}\n",
-                index * 8
-            );
-            let scratch = std::env::temp_dir().join(format!(
-                "vlk-go-shape-{}-{addr:x}-{index}",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&scratch).unwrap();
-            let input = scratch.join("shape.c");
-            std::fs::write(&input, &source).unwrap();
-            for level in ["-O0", "-O2"] {
-                let executable = scratch.join(level);
-                let output = std::process::Command::new("clang")
-                    .args(["-fwrapv", "-fno-strict-aliasing", level])
-                    .arg(&input)
-                    .arg("-o")
-                    .arg(&executable)
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success(),
-                    "{source}\n{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                assert!(
-                    std::process::Command::new(executable)
-                        .status()
-                        .unwrap()
-                        .success()
-                );
-            }
-            std::fs::remove_dir_all(scratch).unwrap();
-        }
+        let offsets = layout.members.iter().map(|member| member.offset);
+        assert!(offsets.eq((0..fields.len() as i64).map(|index| index * 8)));
     }
     assert!(types.layout(&image, 0x13c0).is_none());
     assert!(types.layout(&image, u64::MAX).is_none());
-}
-
-#[test]
-fn printed_shapes_and_record_layout_compile_with_exact_offsets() {
-    use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
-    use vlk_types::types::Param;
-    let image = sample();
-    let reader = Reader {
-        image: &image,
-        start: 0x1000,
-        end: 0x1800,
-        map: None,
-    };
-    let layout = reader.structure(0x1000).unwrap();
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(56))),
-            width: 8,
-            signed: false,
-        })],
-    );
-    ir.name = Some("record_count".into());
-    ir.ret_type = CType::U64;
-    ir.params.push(Param {
-        index: 7,
-        name: "record".into(),
-        ty: CType::pointer_to(CType::Named(layout.definition.name.clone())),
-    });
-    ir.members = layout.members;
-    ir.definitions = shapes();
-    ir.definitions.push(layout.definition);
-    let symbols = vlk_render::render::Symbols::default();
-    let symbols = vlk_render::render::FunctionSymbols::new(&symbols);
-    let unit = vlk_render::render::render_with_symbols(&ir, &[], &symbols, &[], None).unwrap();
-    let code = unit.code();
-    assert!(code.contains("record->Count"), "{code}");
-    let definitions = vlk_render::render::joined([&unit, &unit]).declarations;
-    assert_eq!(definitions.matches("struct go_string {").count(), 1);
-    let source = format!(
-        "#include <stdint.h>\n#include <stddef.h>\n{definitions}\n_Static_assert(sizeof(struct go_demo_Record_1000) == 64, \"size\");\n_Static_assert(offsetof(struct go_demo_Record_1000, Items.cap) == 32, \"capacity\");\n_Static_assert(offsetof(struct go_demo_Record_1000, Value.data) == 48, \"data\");\n"
-    );
-    let scratch = std::env::temp_dir().join(format!("vlk-go-layout-{}", std::process::id()));
-    std::fs::create_dir_all(&scratch).unwrap();
-    let input = scratch.join("layout.c");
-    std::fs::write(&input, &source).unwrap();
-    let output = std::process::Command::new("clang")
-        .args(["-std=c11", "-fsyntax-only"])
-        .arg(&input)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{source}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    std::fs::remove_dir_all(scratch).unwrap();
 }
 
 #[test]

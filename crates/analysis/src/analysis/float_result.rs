@@ -92,6 +92,12 @@ fn read_after_calls(
                         if !called {
                             return false;
                         }
+                        // Every return names the integer register, whatever the function
+                        // returns: it hands on what the call left.
+                        if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+                            ends_in_call = true;
+                            return false;
+                        }
                         // A write of one half of the register reads the other only to keep it.
                         called = !statement_writes_register(stmt, register);
                         stmt.operands().into_iter().any(|operand| {

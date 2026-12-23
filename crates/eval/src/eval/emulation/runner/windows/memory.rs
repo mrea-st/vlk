@@ -1,5 +1,8 @@
 use crate::emulation::{Access, HEAP_SIZE};
 
+use object::pe::{IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_WRITE};
+use vlk_loader::loader::pe::Headers;
+
 use super::{Runner, Stop};
 
 pub(super) struct HeapBlock {
@@ -182,17 +185,27 @@ impl Runner<'_> {
             return self.windows_failure(998);
         }
         self.check_memory_range(args[3], 4, /* write */ true)?;
-        let section = self.program.image().section_at(args[0]);
+        let image = self.program.image();
+        let headers = Headers::parse(image.input()).map_err(Stop::Error)?;
+        let section = args[0].checked_sub(headers.base).and_then(|address| {
+            headers.sections.iter().find(|section| {
+                address
+                    .checked_sub(section.address.into())
+                    .is_some_and(|displacement| displacement < section.size().into())
+            })
+        });
         // A writable page of a file is copied when it is first written.
         let written = (start..start + 0x1000).any(|at| self.machine.memory.contains_key(&at));
         let initial = section.map_or(0x04, |section| {
-            match (section.executable, section.read_only, written) {
-                (true, true, _) => 0x20,
-                (true, false, true) => 0x40,
-                (true, false, false) => 0x80,
-                (false, true, _) => 0x02,
-                (false, false, true) => 0x04,
-                (false, false, false) => 0x08,
+            let executable = section.characteristics & IMAGE_SCN_MEM_EXECUTE.0 != 0;
+            let writable = section.characteristics & IMAGE_SCN_MEM_WRITE.0 != 0;
+            match (executable, writable, written) {
+                (true, false, _) => 0x20,
+                (true, true, true) => 0x40,
+                (true, true, false) => 0x80,
+                (false, false, _) => 0x02,
+                (false, true, true) => 0x04,
+                (false, true, false) => 0x08,
             }
         });
         let protections = &self.windows_state().protections;

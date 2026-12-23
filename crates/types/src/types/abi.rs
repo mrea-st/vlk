@@ -35,6 +35,19 @@ pub struct LayoutField {
     pub layout: TypeLayout,
 }
 
+impl LayoutKind {
+    /// How the target passes the 128-bit format of IEEE 754; none where nothing places it.
+    #[must_use]
+    pub fn quad(isa: vlk_base::target::Isa) -> Option<Self> {
+        use vlk_base::target::Isa;
+        match isa {
+            Isa::RiscV64 | Isa::AArch64 => Some(Self::LongDouble),
+            Isa::PowerPc64 => Some(Self::Vector),
+            _ => None,
+        }
+    }
+}
+
 impl TypeLayout {
     /// Whether the value is an array, structure or union.
     #[must_use]

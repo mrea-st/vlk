@@ -1262,7 +1262,7 @@ fn a_32_bit_pointer_to_pointers_moves_by_bytes() {
     let text = CType::pointer_to(CType::int(1, true));
     ir.params = vec![Param::new(0, "p", CType::pointer_to(text))];
     let code = rendered(&ir);
-    assert!(code.contains("(uint8_t *)p + 8"), "{code}");
+    assert!(code.contains("(uint8_t *)p + 0x8"), "{code}");
 }
 
 #[test]
@@ -2625,17 +2625,13 @@ fn global_views_do_not_shadow_unnamed_functions() {
 fn physical_call_arguments_keep_zero_extension_without_callee_width_evidence() {
     let masked = |mask| Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(mask));
     let cases = [
-        (
-            CType::I32,
-            masked(0xffff_ffff),
-            "sub_1000(a0 & 0xffffffff);",
-        ),
+        (CType::I32, masked(0xffff_ffff), "sub_1000(a0);"),
         (
             CType::I64,
             masked(0xffff_ffff),
             "sub_1000(a0 & 0xffffffff);",
         ),
-        (CType::I32, Expr::reg(7, 32), "sub_1000((uint32_t)a0);"),
+        (CType::I32, Expr::reg(7, 32), "sub_1000(a0);"),
         (CType::I64, Expr::reg(7, 32), "sub_1000((uint32_t)a0);"),
         (CType::U32, masked(0xffff_ffff), "sub_1000(a0);"),
         (CType::U32, masked(0xff), "sub_1000(a0 & 0xff);"),
@@ -2683,7 +2679,11 @@ fn physical_vector_widths_share_one_integer_storage_name() {
             Isa::AArch64 => vlk_arch::arch::aarch64::V0,
             _ => vlk_arch::arch::x86::XMM0,
         };
-        for width in [16, 32, 64] {
+        for (width, constant) in [
+            (16, "0x3210"),
+            (32, "0x76543210"),
+            (64, "0xfedcba9876543210"),
+        ] {
             let ir = FunctionIr::single_block(
                 isa,
                 vec![
@@ -2692,9 +2692,7 @@ fn physical_vector_widths_share_one_integer_storage_name() {
                 ],
             );
             let code = rendered(&ir);
-            let name = "v1";
-            assert!(code.contains(&format!("uint64_t {name};")), "{code}");
-            assert!(code.contains(&format!("{name} = ")), "{code}");
+            assert!(code.contains(&format!("{constant};")), "{code}");
             if isa == Isa::AArch64 {
                 assert!(!code.contains("s0"), "{code}");
             }
@@ -2724,9 +2722,14 @@ fn physical_vector_storage_preserves_upper_zero_and_name_collisions() {
         ty: CType::U64,
     });
     let code = rendered(&ir);
-    assert!(code.contains("uint64_t v1;"), "{code}");
-    assert!(code.contains("uint64_t v2;"), "{code}");
-    assert!(code.contains("v2 = 0;"), "{code}");
+    assert!(
+        code.contains("vector = { .low.u16 = 0xbc00, .high.u8 = 0 };"),
+        "{code}"
+    );
+    assert!(
+        code.contains("return vector.low.u16 ^ vector.high.u8;"),
+        "{code}"
+    );
     assert!(!code.contains("s0"), "{code}");
 }
 
@@ -2750,12 +2753,10 @@ fn physical_vector_float_operations_use_representation_conversions() {
         ],
     );
     let code = rendered(&ir);
+    assert!(code.contains("float v1 = 1.5e0f;"), "{code}");
+    assert!(code.contains("float v2 = 2.25e0f;"), "{code}");
     assert!(
-        code.contains("union { uint32_t bits; float value; }"),
-        "{code}"
-    );
-    assert!(
-        code.contains("union { float value; uint32_t bits; }"),
+        code.contains("union { float value; uint32_t bits; }){ .value = v1 + v2 }).bits"),
         "{code}"
     );
     assert!(!code.contains("float d0"), "{code}");
@@ -2793,7 +2794,7 @@ fn physical_vector_constants_remain_numeric_when_symbols_share_the_bits() {
     let ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            assign(low, Expr::address(0x1000)),
+            assign(low, Expr::number(0x1000)),
             Stmt::ret(Expr::reg(low, 64)),
         ],
     );
@@ -2805,7 +2806,7 @@ fn physical_vector_constants_remain_numeric_when_symbols_share_the_bits() {
             symbols.data.insert(0x1000, "raw_symbol".to_owned());
         }
         let code = render(&ir, &[], &symbols, &[]);
-        assert!(code.contains("v1 = 0x1000;"), "{code}");
+        assert!(code.contains("return 0x1000;"), "{code}");
         assert!(!code.contains("raw_symbol"), "{code}");
     }
 }
@@ -2827,9 +2828,8 @@ fn overwritten_float_formals_use_raw_storage_without_an_entry_capture() {
     });
     let code = rendered(&ir);
     assert!(code.contains("(float input)"), "{code}");
-    assert!(code.contains("uint64_t v1;"), "{code}");
     assert!(!code.contains(".value = input"), "{code}");
-    assert!(code.contains("v1 = 0x123456783fc00000"), "{code}");
+    assert!(code.contains("return 0x123456783fc00000;"), "{code}");
     // A landing pad at a block reads no more of the formal than the body
     // does; one at no known block may read all of it.
     ir.landing_pads.push((0, vec![(0, 4)]));
@@ -2870,9 +2870,7 @@ fn floating_entry_is_captured_once_before_a_full_width_overwrite() {
     let code = rendered(&ir);
     assert!(code.contains("(const float input)"), "{code}");
     assert_eq!(code.matches(".value = input").count(), 1, "{code}");
-    assert!(code.contains("uint64_t v2 ="), "{code}");
-    assert!(code.contains("v2 = 0x123456783fc00000"), "{code}");
-    assert!(!code.contains("float v2"), "{code}");
+    assert!(code.contains("int64_t v2 = 0x123456783fc00000;"), "{code}");
 }
 
 #[test]
@@ -2936,6 +2934,25 @@ fn readonly_floating_views_keep_a_capture_for_raw_integer_reads() {
     assert!(code.contains("uint64_t v1 ="), "{code}");
     assert_eq!(code.matches("{ .value = a }").count(), 1, "{code}");
     assert!(!code.contains("uint64_t d1"), "{code}");
+}
+
+#[test]
+fn a_register_keeps_its_own_bits_of_a_constant() {
+    let low = vlk_arch::arch::aarch64::V0;
+    for (width, expected) in [(16, "0x3210;"), (32, "0x76543210;")] {
+        let set = |width, value| Stmt::assign(RegRef::new(low, width), Expr::number(value));
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                set(64, u64::MAX),
+                set(width, 0xfedc_ba98_7654_3210),
+                Stmt::ret(Expr::reg(low, 64)),
+            ],
+        );
+        ir.ret_type = CType::U64;
+        let code = rendered(&ir);
+        assert!(code.contains(expected), "{code}");
+    }
 }
 
 #[test]
@@ -3210,7 +3227,7 @@ fn constant_table_names_only_rename_global_memory_accesses() {
         constant_names: FxHashMap::from_iter([(0x1000, "aes_sbox".to_owned())]),
         ..Symbols::default()
     };
-    let number = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(Expr::address(0x1000))]);
+    let number = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(Expr::number(0x1000))]);
     assert_eq!(
         render(&number, &[], &symbols, &[(0x1000, 256)]),
         render(&number, &[], &Symbols::default(), &[(0x1000, 256)])
@@ -3304,26 +3321,29 @@ fn walked_frame_object_offsets_cover_every_address_into_the_object() {
 
 #[test]
 fn a_cast_to_long_before_one_to_double_names_no_long_double() {
-    let check = |code| {
-        let format = Some(vlk_base::target::Format::Elf);
-        super::function::long_double_check(vlk_base::target::Isa::X86_64, format, code)
-    };
+    let check =
+        |code| super::function::long_double_check(vlk_base::target::Isa::X86_64, None, code);
     assert!(check("long double x = y;").is_some());
     assert_eq!(check("return (long)(double)x;"), None);
     assert_eq!(check("/* long */ double x;"), None);
 }
 
 #[test]
-fn a_quad_long_double_is_asked_of_the_compiler() {
-    use vlk_base::target::{Format, Isa};
-    let check = |code| {
-        super::function::long_double_check(Isa::RiscV64, Some(Format::Elf), code)
-            .is_some_and(|check| check.contains("__LDBL_MANT_DIG__ != 113"))
-    };
-    assert!(check("sinl(x);"));
-    assert!(check("long double x = y;"));
-    assert!(!check("return sin(x);"));
-    assert!(!check("_Float128 x = y;"));
+fn a_long_double_of_the_target_is_asked_of_the_compiler() {
+    use vlk_base::target::{Isa, LongDouble};
+    for (isa, format, digits) in [
+        (Isa::RiscV64, LongDouble::Quad, "__LDBL_MANT_DIG__ != 113"),
+        (Isa::PowerPc64, LongDouble::Pair, "__LDBL_MANT_DIG__ != 106"),
+    ] {
+        let check = |code| {
+            super::function::long_double_check(isa, Some(format), code)
+                .is_some_and(|check| check.contains(digits))
+        };
+        assert!(check("sinl(x);"));
+        assert!(check("long double x = y;"));
+        assert!(!check("return sin(x);"));
+        assert!(!check("_Float128 x = y;"));
+    }
 }
 
 #[test]
@@ -4354,6 +4374,40 @@ fn a_value_of_a_case_not_known_is_not_said_never_to_come() {
         let text = rendered(&ir);
         assert_eq!(text.contains("__builtin_trap();"), open, "{text}");
         assert_eq!(text.contains("__builtin_unreachable();"), !open, "{text}");
+    }
+}
+
+/// `ldrsh x8, [x0]; udiv x0, x8, x1`, where the halfwords at x0 are declared unsigned.
+#[test]
+fn a_signed_load_divided_without_a_sign_keeps_the_sign_it_was_read_with() {
+    let load = |signed| Expr::Load {
+        addr: Box::new(Expr::reg(0, 64)),
+        width: 2,
+        signed,
+    };
+    for (signed, dividend) in [(true, "(int16_t)*a0"), (false, "*a0")] {
+        for (op, name) in [(BinOp::DivU, "/"), (BinOp::ModU, "%")] {
+            let value = Expr::bin(op, load(signed), Expr::reg(1, 64));
+            let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(value)]);
+            ir.ret_type = CType::U64;
+            ir.params = vec![
+                Param {
+                    index: 0,
+                    name: "a0".into(),
+                    ty: CType::pointer_to(CType::Named("uint16_t".to_owned())),
+                },
+                Param {
+                    index: 1,
+                    name: "a1".into(),
+                    ty: CType::U64,
+                },
+            ];
+            let text = render(&ir, &[], &Symbols::default(), &[]);
+            assert!(
+                text.contains(&format!("return {dividend} {name} a1;")),
+                "{text}"
+            );
+        }
     }
 }
 

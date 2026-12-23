@@ -401,22 +401,6 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         return Some(Assignment::increment(target));
     }
     let pointer = ctx.known(dest.index).pointer.as_ref();
-    // Pointer arithmetic of a 32-bit target wraps at 32 bits itself.
-    let value = match value {
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if pointer.is_some()
-            && vlk_arch::arch::pointer_bytes(ctx.isa) == 4
-            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
-            && expr::print(lhs, ctx, 64).is_pointer() =>
-        {
-            lhs.as_ref()
-        }
-        value => value,
-    };
     let updates = vlk_ir::ir::visit::reads_register(value, dest.index);
     let declared = declared.map(|declared| expr::Declared {
         bits: if updates && ctx.known(dest.index).wraps {
@@ -426,8 +410,17 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         },
         ..declared
     });
-    let printed = expr::print_declared_value(value, ctx, declared);
     let bits = declared.map_or(64, |declared| declared.bits);
+    // The register keeps its own bits of a constant, where the variable holds more.
+    let cut = match value {
+        Expr::Const(constant, origin) if u32::from(dest.width) < bits => Some(Expr::literal(
+            constant & vlk_ir::ir::semantics::mask(u32::from(dest.width)),
+            *origin,
+        )),
+        _ => None,
+    };
+    let value = cut.as_ref().unwrap_or(value);
+    let printed = expr::print_declared_value(value, ctx, declared);
     Some(Assignment::of(
         target,
         conformed(value, printed, pointer, ctx),

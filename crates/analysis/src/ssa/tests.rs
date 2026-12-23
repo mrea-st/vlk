@@ -448,6 +448,19 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             },
         })
     };
+    let held_switch = |times| {
+        let held = vlk_ir::ir::TEMP_BASE;
+        let mut ir = masked_switch(1);
+        let stmts = &mut ir.blocks[0].stmts;
+        let StmtKind::Switch { index, .. } = &mut stmts[0].kind else {
+            unreachable!("the function is its switch");
+        };
+        let value = std::mem::replace(index, Expr::reg(held, 64));
+        for _ in 0..times {
+            stmts.insert(0, crate::testing::assign(held, value.clone()));
+        }
+        ir
+    };
     let negation = |precision| {
         single(ret(Expr::apply(
             Operation::FloatNegate(precision),
@@ -602,6 +615,18 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             masked_switch(1),
             Vec::new(),
             Some(vec![(0, 1)]),
+        ),
+        (
+            "a switch on a variable with a case for each value it is given".into(),
+            held_switch(1),
+            Vec::new(),
+            Some(vec![(0, 1)]),
+        ),
+        (
+            "a switch on a variable written twice".into(),
+            held_switch(2),
+            Vec::new(),
+            None,
         ),
         (
             "a counter compared by its low byte in a loop".into(),
@@ -1778,4 +1803,40 @@ fn a_result_cut_to_a_word_is_not_taken_for_its_extension() {
         let ssa = build(&ir).expect("SSA form");
         assert_eq!(super::extended_values(&ssa).len(), usize::from(extended));
     }
+}
+
+#[test]
+fn an_operation_on_32_bits_reads_the_low_half_of_a_register() {
+    // x0 / 3 and x0 < 3 at 32 bits, and an unsigned x0 of 32 bits as a double
+    let x0 = || Expr::reg(32, 64);
+    let quotient = Expr::Bin {
+        op: BinOp::DivU,
+        lhs: Box::new(x0()),
+        rhs: Box::new(Expr::number(3)),
+        width: 32,
+    };
+    let compared = Expr::Select {
+        cond: Cond::Cc,
+        lhs: Box::new(x0()),
+        rhs: Box::new(Expr::number(3)),
+        then: Box::new(Expr::number(1)),
+        els: Box::new(Expr::number(0)),
+        width: 32,
+    };
+    let float = Expr::Apply {
+        op: Operation::IntToFloat {
+            to: Precision::Double,
+            bits: 32,
+            signed: false,
+        },
+        args: vec![x0()],
+    };
+    for value in [quotient, compared, float] {
+        assert_eq!(
+            super::read_for(&value, 32, u64::MAX),
+            Some(0xffff_ffff),
+            "{value:?}"
+        );
+    }
+    assert_eq!(super::read_for(&x0(), 33, u64::MAX), None);
 }

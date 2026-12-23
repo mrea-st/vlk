@@ -4,8 +4,10 @@
 //! architecture numbers them. Each operation on lanes acts on the two
 //! doublewords apart.
 
+use super::super::lanes::window;
 use super::decode::{
-    FloatArith, FloatTest, FloatUnary, Instruction, LaneOp, Logic, Op, ScalarOperands, VectorMemory,
+    ElementShift, FloatArith, FloatTest, FloatUnary, Instruction, LaneOp, Logic, Op,
+    ScalarOperands, VectorMemory,
 };
 use super::{HELD, Lifter, low, precision, sign_extend, to_double, to_single};
 use vlk_arch::arch::powerpc::{condition, doublewords};
@@ -59,6 +61,76 @@ fn lanes(op: LaneOp, bits: u8, a: Expr, b: Expr) -> Expr {
         (LaneOp::Sub, 64) => Expr::bin(BinOp::Sub, a, b),
         _ => Expr::apply(Operation::Lanes(op, bits), vec![a, b]),
     }
+}
+
+/// Each element of `bits` of `value` shifted by the element of `count`, whose bits above
+/// those that count up to the element's width are ignored.
+fn shifted(shift: ElementShift, bits: u8, value: Expr, count: Expr) -> Expr {
+    let ones = ones_per_element(bits);
+    let count = Expr::bin(
+        BinOp::And,
+        count,
+        Expr::number((u64::from(bits) - 1) * ones),
+    );
+    let whole = match shift {
+        ElementShift::Left => Some(BinOp::Shl),
+        ElementShift::Right => Some(BinOp::Shr),
+        ElementShift::RightAlgebraic => Some(BinOp::Sar),
+        ElementShift::Rotate => None,
+    };
+    if let Some(op) = whole.filter(|_| bits == 64) {
+        return Expr::bin(op, value, count);
+    }
+    // A count below zero shifts to the right.
+    let below = |by: u64| lanes(LaneOp::Sub, bits, count.clone(), Expr::number(by * ones));
+    let right = || lanes(LaneOp::Sub, bits, Expr::number(0), count.clone());
+    let unsigned = LaneOp::ShiftVariableUnsigned;
+    match shift {
+        ElementShift::Left => lanes(unsigned, bits, value, count),
+        ElementShift::Right => lanes(unsigned, bits, value, right()),
+        ElementShift::RightAlgebraic => lanes(LaneOp::ShiftVariableSigned, bits, value, right()),
+        ElementShift::Rotate => Expr::bin(
+            BinOp::Or,
+            lanes(unsigned, bits, value.clone(), count.clone()),
+            lanes(unsigned, bits, value, below(bits.into())),
+        ),
+    }
+}
+
+/// Both doublewords of a register shifted as one value, by the count of bits that `counted`
+/// leaves of `count`.
+fn shifted_whole(
+    right: bool,
+    counted: u64,
+    (first, second): (Expr, Expr),
+    count: Expr,
+) -> (Expr, Expr) {
+    let masked = |mask| Expr::bin(BinOp::And, count.clone(), Expr::number(mask));
+    let by = || masked(counted & 63);
+    let (away, back) = if right {
+        (BinOp::Shr, BinOp::Shl)
+    } else {
+        (BinOp::Shl, BinOp::Shr)
+    };
+    let (from, into) = if right {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    // Shifted back in two steps, as a count of zero moves nothing.
+    let moved = Expr::bin(
+        back,
+        Expr::bin(back, from.clone(), Expr::number(1)),
+        Expr::bin(BinOp::Xor, by(), Expr::number(63)),
+    );
+    let mut from = Expr::bin(away, from, by());
+    let mut into = Expr::bin(BinOp::Or, Expr::bin(away, into, by()), moved);
+    if counted & 64 != 0 {
+        let past = |then, els| Expr::choice(Cond::Ne, masked(64), Expr::number(0), then, els);
+        into = past(from.clone(), into);
+        from = past(Expr::number(0), from);
+    }
+    if right { (from, into) } else { (into, from) }
 }
 
 impl Lifter<'_> {
@@ -441,21 +513,24 @@ impl Lifter<'_> {
                 };
                 (convert(first(xb)), convert(second(xb)))
             }
-            Op::VectorShiftWords => {
-                let words = [first(xa), second(xa), first(xb), second(xb)];
-                let start = usize::from(instruction.element());
-                let from = |start: usize| {
-                    if start.is_multiple_of(2) {
-                        return words[start / 2].clone();
-                    }
-                    Expr::bin(
-                        BinOp::Or,
-                        Expr::bin(BinOp::Shl, words[start / 2].clone(), Expr::number(32)),
-                        Expr::bin(BinOp::Shr, words[start / 2 + 1].clone(), Expr::number(32)),
-                    )
+            Op::VectorShiftWords | Op::VectorShiftBytes => {
+                let parts = [second(xb), first(xb), second(xa), first(xa)];
+                let part = if instruction.op == Op::VectorShiftWords {
+                    32
+                } else {
+                    8
                 };
-                (from(start), from(start + 2))
+                let start = 128 - part * u64::from(instruction.element());
+                (window(&parts, start + 64), window(&parts, start))
             }
+            Op::VectorShiftWhole { right, bytes } => {
+                let counted = if bytes { 0x78 } else { 7 };
+                shifted_whole(right, counted, (first(xa), second(xa)), second(xb))
+            }
+            Op::VectorShift { shift, bits } => (
+                shifted(shift, bits, first(xa), first(xb)),
+                shifted(shift, bits, second(xa), second(xb)),
+            ),
             Op::VectorPermuteDoublewords => {
                 let choice = instruction.element();
                 let pick = |register, second_one| {

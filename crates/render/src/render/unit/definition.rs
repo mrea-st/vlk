@@ -10,11 +10,16 @@ const QUAD_DEFINITION: &str = "\
 #if !defined(__FLT128_MANT_DIG__)
 #if __LDBL_MANT_DIG__ == 113
 typedef long double _Float128;
-#elif defined(__SIZEOF_FLOAT128__)
+#elif defined(__SIZEOF_FLOAT128__) || defined(__FLOAT128__)
 typedef __float128 _Float128;
 #else
 #error \"this code needs the 128-bit float of IEEE 754: compile it for a target that has one\"
 #endif
+#endif";
+
+const PAIR_OF_DOUBLES_CHECK: &str = "\
+#if !defined(__LONG_DOUBLE_IBM128__) && !defined(__LONG_DOUBLE_IEEE128__)
+#error \"this code needs the float made of two doubles: compile it for 64-bit PowerPC\"
 #endif";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -173,6 +178,11 @@ impl Definition {
     /// `_Float128`, never as a type of another format.
     pub(in crate::render) fn quad() -> Self {
         Self::of(Group::Builtin, QUAD_DEFINITION)
+    }
+
+    /// `__ibm128`, which only a compiler for `PowerPC` has.
+    pub(in crate::render) fn pair_of_doubles() -> Self {
+        Self::of(Group::Builtin, PAIR_OF_DOUBLES_CHECK)
     }
 
     /// `struct name;`

@@ -270,9 +270,6 @@ Object readers and debug-information parsers:
 
 | Harness | Input domain and checked property |
 | --- | --- |
-| `elf32_tables`, `elf64_tables` | Fixed ELF header, a null section and one arbitrary section with 0–24 data bytes; raw section data and REL/RELA arrays. |
-| `pe32_tables`, `pe64_tables` | Fixed PE layout, one section, 0–1 COFF relocations, arbitrary section offsets and sizes. |
-| `macho32_tables`, `macho64_tables` | One segment command and section, 0–1 relocations, arbitrary offsets, addresses and sizes. |
 | `instruction_word` | 0–8 bytes, every offset; succeeds exactly when four bytes fit and returns their little-endian value. |
 | `image_ranges` | 0–16 bytes, every base, offset and size; exact range success, length and bytes. |
 | `relocation_words` | 0–16 bytes, every offset and 32/64-bit value; valid writes read back, invalid writes change nothing. |
@@ -280,8 +277,6 @@ Object readers and debug-information parsers:
 | `leb_readers`, `leb_round_trip` | 0–10 arbitrary bytes, and every `u64`; exact LEB128 values and consumption, overflow and truncation rejected. |
 | `encoded_pointers` | 0–16 bytes, every base and encoding, 4/8-byte widths; exception pointer decoding with sign extension, PC-relative addition and overflow rejection. |
 | `codeview_records` | 0–16 bytes and every length; exact slices, bounded numeric reads and record counts. |
-| `dwarf_units` | Prefixes of a 12-byte DWARF32 version-4 unit; success exactly for the complete unit, with exact header fields. |
-| `unwind_entries`, `unwind_fde32`, `unwind_fde64` | One version-1 CIE, and one 32- or 64-bit FDE; fields match and iteration terminates. |
 | `bit_fields` | Every 64-bit value and width 1–64; masks, low bits and sign extension. |
 | `vector_window` | Every pair of 64-bit constants and offsets 0–63; agrees with a 128-bit shift. |
 | `chained_pointer_*` | One eight-byte chained fixup pointer per format (1, 2, 6, 7, 9, 10, 12) with arbitrary payload and base; rebase value, authentication, bind ordinal and addend, and termination. |
@@ -290,10 +285,9 @@ Object readers and debug-information parsers:
 | `go_table_walk` | At most two Go function entries, 0–16 data bytes, 0–8 name bytes, every text base; bounded output and nonwrapping addresses. |
 | `go_table_offsets` | One entry with every offset and text base; exact acceptance and output. |
 
-The ELF checks do not build symbol tables or relocation maps, and the PE checks do not call
-section-name lookup. These harnesses do not cover arbitrary section counts, big-endian objects,
-compressed debug data, DIE traversal, executing unwind instructions, applying every format's
-relocations, whole-file fixup application or export-trie decoding; normal tests such as
+These harnesses do not cover the headers and tables of object files and debug information, which
+libraries read, compressed debug data, DIE traversal, executing unwind instructions, applying every
+format's relocations, whole-file fixup application or export-trie decoding; normal tests such as
 [crates/loader/src/loader/macho/fixups/tests.rs](../crates/loader/src/loader/macho/fixups/tests.rs)
 and `cyclic_export_tries_finish_loading` exercise those paths.
 

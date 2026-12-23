@@ -182,9 +182,10 @@ pub(super) fn known(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Option<Pri
         (_, Expr::Bin { op, lhs, rhs, .. }) => {
             let value = || any(significand, lhs, ctx);
             match (op, rhs.as_ref()) {
-                (BinOp::Xor, Expr::Const(0x8000, _)) => {
-                    Some(Printed::opaque(negated(&value().within(12, true).text), 12))
-                }
+                (BinOp::Xor, Expr::Const(0x8000, _)) => Some(Printed::opaque(
+                    negated(&value().within(12, false).text),
+                    12,
+                )),
                 (BinOp::And, Expr::Const(0x7fff, _)) => Some(Printed::opaque(
                     format!("__builtin_fabsl({})", value().text),
                     13,

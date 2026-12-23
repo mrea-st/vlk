@@ -48,6 +48,7 @@ pub struct Symbols {
     pub variadic_functions: FxHashMap<u64, usize>,
     /// The object format of a target of known byte order.
     pub target_format: Option<vlk_base::target::Format>,
+    pub long_double: Option<vlk_base::target::LongDouble>,
     /// The records the library of the target declares.
     pub library_records: vlk_prototypes::prototypes::LibraryRecords,
     /// Target-specific declarations of imported functions, keyed by printed name.

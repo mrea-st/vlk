@@ -248,6 +248,20 @@ fn vector_cases(case: &mut impl FnMut(&str)) {
         for name in ["vmaxs", "vmaxu", "vmins", "vminu"] {
             vector(&format!("{name}{size} 4, 2, 3"));
         }
+        for name in ["vsl", "vsr", "vsra", "vrl"] {
+            vector(&format!("{name}{size} 4, 2, 3"));
+            vector(&format!("{name}{size} 4, 3, 3"));
+        }
+    }
+    // vsl and vsr are defined only where every byte holds the same count.
+    for name in ["vsl", "vsr", "vslo", "vsro"] {
+        vector(&format!("vspltb 5, 3, 15\n{name} 4, 2, 5"));
+    }
+    for start in [0, 1, 7, 8, 9, 15] {
+        vector(&format!("vsldoi 4, 2, 3, {start}"));
+    }
+    for start in 0..4 {
+        vector(&format!("xxsldwi 36, 34, 35, {start}"));
     }
     vector("vmuluwm 4, 2, 3");
     // Each byte of the choice names one of the 32 of the two sources.

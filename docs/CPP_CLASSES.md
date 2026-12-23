@@ -22,11 +22,11 @@ member displacement, without asserting a fixed object offset. MSVC tables also r
 `constructionDisplacement`, the displacement of a construction-time vtordisp field; Itanium
 tables use `null`.
 
-Class recovery supports little-endian 32-bit and 64-bit ELF and Mach-O Itanium descriptors
+Class recovery supports 32-bit and 64-bit ELF and Mach-O Itanium descriptors
 (`__class_type_info`, `__si_class_type_info`, `__vmi_class_type_info`), which must be
 identified by symbols or relocation or binding names, and PE MSVC complete object locators and
-class hierarchies on x86 and x64. MSVC simple class and namespace names are decoded;
-unsupported decorated names are omitted. Unrecognized or malformed descriptors are skipped.
+class hierarchies on x86 and x64. MSVC names are decoded, templates included; a class whose
+name cannot be decoded, such as one local to a function, keeps its decorated name. Unrecognized or malformed descriptors are skipped.
 
 ## Virtual calls
 
@@ -64,8 +64,8 @@ The ranges are machine-code intervals with exclusive ends. Itanium clauses name 
 that dispatches the selector, and several clauses can share that pad. Cleanup actions are kept
 separate from catches. Nested source `try` blocks can share a call-site entry, so the comments
 keep the table's ranges and action order rather than inventing source scopes. ELF and Mach-O
-LSDA references are read, and Windows x64 `__CxxFrameHandler3` tables give protected ranges and
-typed handler funclets; `__CxxFrameHandler4` tables are not decoded. The handler code itself
+LSDA references are read, and Windows x64 and ARM64 `__CxxFrameHandler3` and
+`__CxxFrameHandler4` tables give protected ranges and typed handler funclets. The handler code itself
 stays as machine-level C, since C has no exception dispatch.
 
 ## Tests

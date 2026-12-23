@@ -312,6 +312,15 @@ static inline uint32_t vlk_estimate(uint32_t a, int square_root) {
     );
     let flag = u8::from(square_root);
     let flushed = Estimated::Single { flushed: true };
+    // The format of a float that is not flushed.
+    let (word, widened, bits, exponents) = if of == Estimated::Double {
+        ("uint64_t", "(uint64_t)", 52, 2047u64)
+    } else {
+        ("uint32_t", "", 23, 255)
+    };
+    let mask = (1u64 << bits) - 1;
+    let (infinity, quiet, least) = (exponents << bits, 1u64 << (bits - 1), 1u64 << (bits - 2));
+    let (sign, unused, most) = (infinity + (1 << bits), bits - 8, exponents - 2);
     let body = match (square_root, of) {
         (_, Estimated::Fraction) => format!(
             "static inline uint64_t {name}(uint64_t a) {{
@@ -346,32 +355,36 @@ static inline uint32_t vlk_estimate(uint32_t a, int square_root) {
         ),
         (false, _) => format!(
             "static inline uint64_t {name}(uint64_t a) {{
-    uint32_t x = (uint32_t)a, sign = x & 0x80000000u, fraction = x & 0x7fffff;
-    int exponent = (int)((x >> 23) & 255);
-    if (exponent == 255) return fraction ? x | 0x400000u : sign;
-    if (exponent == 0 && fraction < 0x200000) return sign | 0x7f800000u;
-    if (exponent == 0) for (exponent = 1; !(fraction >> 23); --exponent) fraction <<= 1;
-    fraction &= 0x7fffff;
-    uint32_t significand = vlk_estimate(256 | fraction >> 15, 0) << 15;
-    if (exponent >= 253) return sign | significand >> (exponent - 252);
-    return sign | (uint32_t)(253 - exponent) << 23 | (significand & 0x7fffff);
+    {word} x = ({word})a, sign = x & {sign:#x}u, fraction = x & {mask:#x};
+    int exponent = (int)((x >> {bits}) & {exponents});
+    if (exponent == {exponents}) return fraction ? x | {quiet:#x}u : sign;
+    if (exponent == 0 && fraction < {least:#x}) return sign | {infinity:#x}u;
+    if (exponent == 0) for (exponent = 1; !(fraction >> {bits}); --exponent) fraction <<= 1;
+    fraction &= {mask:#x};
+    {word} significand = {widened}vlk_estimate(256 | fraction >> {unused}, 0) << {unused};
+    if (exponent >= {most}) return sign | significand >> (exponent - {});
+    return sign | ({word})({most} - exponent) << {bits} | (significand & {mask:#x});
 }}
-"
+",
+            most - 1
         ),
         (true, _) => format!(
             "static inline uint64_t {name}(uint64_t a) {{
-    uint32_t x = (uint32_t)a, sign = x & 0x80000000u, fraction = x & 0x7fffff;
-    int exponent = (int)((x >> 23) & 255);
-    if (exponent == 255 && fraction) return x | 0x400000u;
-    if (exponent == 0 && fraction == 0) return sign | 0x7f800000u;
-    if (sign) return 0x7fc00000u;
-    if (exponent == 255) return 0;
-    if (exponent == 0) for (exponent = 1; !(fraction >> 23); --exponent) fraction <<= 1;
-    fraction &= 0x7fffff;
-    uint32_t scaled = exponent & 1 ? 128 | fraction >> 16 : 256 | fraction >> 15;
-    return (uint32_t)((380 - exponent) / 2) << 23 | (vlk_estimate(scaled, 1) & 255) << 15;
+    {word} x = ({word})a, sign = x & {sign:#x}u, fraction = x & {mask:#x};
+    int exponent = (int)((x >> {bits}) & {exponents});
+    if (exponent == {exponents} && fraction) return x | {quiet:#x}u;
+    if (exponent == 0 && fraction == 0) return sign | {infinity:#x}u;
+    if (sign) return {:#x}u;
+    if (exponent == {exponents}) return 0;
+    if (exponent == 0) for (exponent = 1; !(fraction >> {bits}); --exponent) fraction <<= 1;
+    fraction &= {mask:#x};
+    uint32_t scaled = exponent & 1 ? 128 | fraction >> {} : 256 | fraction >> {unused};
+    return ({word})(({} - exponent) / 2) << {bits} | {widened}(vlk_estimate(scaled, 1) & 255) << {unused};
 }}
-"
+",
+            infinity | quiet,
+            unused + 1,
+            3 * (exponents >> 1) - 1
         ),
     };
     Some(format!("{shared}{}", guarded(&name, &body)))

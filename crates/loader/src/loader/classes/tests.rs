@@ -81,6 +81,26 @@ fn truncated_and_overflowing_type_names_are_unknown() {
 }
 
 #[test]
+fn pe_classes_keep_names_that_are_no_plain_ones() {
+    for (decorated, expected) in [
+        (".?AU?$A@H@n@@\0", "n::A<int>"),
+        (".?AUM@?1??f@@\0", "?AUM@?1??f@@"),
+    ] {
+        let mut image = fixture("dll");
+        let class = |image: &Image, name: &str| {
+            let classes = msvc::read(image);
+            classes.into_iter().find(|class| class.name == name)
+        };
+        let before = class(&image, "Multiple").unwrap();
+        patch(&mut image, before.type_info + 16, decorated.as_bytes());
+        let after = class(&image, expected).unwrap();
+        assert_eq!(after.type_info, before.type_info);
+        assert_eq!(after.bases.len(), before.bases.len());
+        assert_eq!(after.vtables.len(), before.vtables.len());
+    }
+}
+
+#[test]
 fn malformed_32_bit_descriptors_do_not_hide_later_classes() {
     for architecture in ["i386", "arm", "thumb"] {
         let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(

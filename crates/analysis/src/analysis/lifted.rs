@@ -718,7 +718,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     if image.isa.mips() {
         keep_registers_read_after_calls(&mut blocks);
     }
-    let declaration = lift::pairs32::declared(program, function.addr).or_else(|| {
+    let stated = lift::pairs32::declared(program, function.addr);
+    let shown_places = stated.is_none();
+    let declaration = stated.or_else(|| {
         let types = super::wide_values::function_types(program, function.addr)?;
         Some(lift::pairs32::Declared {
             types: types.into(),
@@ -810,6 +812,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         stack_removed: lift::callee_cleanup(program, function.addr),
         params: signature.params,
         declared_signature,
+        shown_places,
         stack_params,
         stack_spills: vlk_loader::loader::go::stack_spills(image, function.addr),
         debug_globals: declaration

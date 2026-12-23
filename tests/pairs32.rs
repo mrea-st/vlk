@@ -561,20 +561,106 @@ int two_arrays(int i) {
                     !printed.contains("vlk_entry_stack_pointer"),
                     "{target} {level}: {printed}"
                 );
-                // This host's pointers are wider than the target's. Only where the address
-                // is passed as the pointer it is, not through a word, can they be run.
-                if !matches!(function, "masked_index" | "kept_index") {
-                    code.push_str(&printed);
-                }
+                code.push_str(&printed);
             }
             if level == "-O0" || target.starts_with("i386") {
                 continue;
             }
             code.push_str(
-                "int main(void) { for (int i = 0; i < 8; i++) { int is = i * 3 + 1; if (any_index(i) != is || i > 0 && next_index(i - 1) != is || previous_index(i + 1) != is || previous_element(i + 1) != is || beside_scalar(i + 1) != is + 100 || two_arrays(i + 1) != is + (i == 7 ? 100 : is) + 100) return i + 1; } return 0; }\n",
+                "int main(void) { for (int i = 0; i < 8; i++) { int is = i * 3 + 1; if (any_index(i) != is || i > 0 && next_index(i - 1) != is || previous_index(i + 1) != is || previous_element(i + 1) != is || beside_scalar(i + 1) != is + 100 || two_arrays(i + 1) != is + (i == 7 ? 100 : is) + 100 || masked_index(i + 8) != is || kept_index(i) != 2 * is) return i + 1; } return 0; }\n",
             );
             common::compiler::run_c_with(
                 "element-address",
+                &["-Werror", "-Wno-unused-variable"],
+                &format!(
+                    "#include <stdint.h>\n#include <stdbool.h>\n{}",
+                    program.joined(&code)
+                ),
+            );
+        }
+    }
+}
+
+/// This host's pointers are wider than the target's: a sum with one keeps all of it, and
+/// counts what is added with its sign.
+#[test]
+fn an_index_below_a_pointer_reaches_the_memory_there() {
+    let program = common::Program::default();
+    let source = "\
+__attribute__((weak)) void fill(int *p) { for (int k = 0; k < 8; k++) p[k] = k * 3 + 1; }
+__attribute__((weak)) int first(int *p) { return p[0]; }
+__attribute__((weak)) int around(int *p, int i) { return p[i] + p[i - 1]; }
+int from_middle(int i) { int a[8]; fill(a); return around(&a[4], i - 4); }
+int back(int *p, int n) { while (n-- > 0) p--; return *p; }
+int replace(int *p, int i, int v) { int old = p[i]; p[i] = v; return old; }
+int byte_below(signed char *p, int i) { return p[8 + i]; }
+int distance(int *p, int *q) { return q - p; }
+int previous_index(int i) { int a[8]; fill(a); return first(&a[i - 1]); }
+int previous_element(int i) { int a[8]; fill(a); return a[i - 1]; }
+";
+    let check = "\
+int main(void) {
+    int m[8];
+    signed char b[8];
+    for (int i = 0; i < 8; i++) { m[i] = i * 3 + 1; b[i] = -i; }
+    for (int i = 0; i < 8; i++) {
+        int is = i * 3 + 1;
+        if (i > 0 && around(m + 4, i - 4) != 2 * is - 3) return 1;
+        if (i > 0 && from_middle(i) != 2 * is - 3) return 7;
+        if (back(m + 7, 7 - i) != is) return 2;
+        if (replace(m + 4, i - 4, 50) != is || replace(m + 4, i - 4, is) != 50) return 3;
+        if (byte_below(b, i - 8) != -i) return 4;
+        if (distance(m + 4, m + i) != i - 4) return 5;
+        if (previous_index(i + 1) != is || previous_element(i + 1) != is) return 6;
+    }
+    return 0;
+}
+";
+    for (target, emulation) in [
+        ("i386-linux-gnu", "elf_i386"),
+        ("armv7a-linux-gnueabihf", "armelf_linux_eabi"),
+        ("mipsel-linux-gnu", "elf32ltsmip"),
+        ("powerpc-linux-gnu", "elf32ppc"),
+        ("riscv32-linux-gnu", "elf32lriscv"),
+    ] {
+        for level in ["-O0", "-O2"] {
+            let flags = [
+                "-target",
+                target,
+                "-g",
+                level,
+                "-fno-pic",
+                "-fno-vectorize",
+                "-fno-slp-vectorize",
+            ];
+            let Some(object) = common::compiler::object_file("index-below", &flags, source) else {
+                continue;
+            };
+            let image = common::compiler::link(
+                "index-below-linked",
+                &["-m", emulation, "-e", "around"],
+                &[&object],
+            );
+            let mut binary = Binary::open(&image).unwrap();
+            let mut code = String::new();
+            for function in [
+                "fill",
+                "first",
+                "around",
+                "from_middle",
+                "back",
+                "replace",
+                "byte_below",
+                "distance",
+                "previous_index",
+                "previous_element",
+            ] {
+                let address = binary.find(function).unwrap().addr;
+                code.push_str(&program.decompile(&mut binary, address, None).unwrap());
+            }
+            code.push_str(check);
+            common::compiler::run_c_with(
+                "index-below",
                 &["-Werror", "-Wno-unused-variable"],
                 &format!(
                     "#include <stdint.h>\n#include <stdbool.h>\n{}",

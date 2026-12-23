@@ -45,6 +45,7 @@ const fn abi(convention: Convention, format: Format) -> Abi {
         floats: FloatAbi::Double,
         big_endian: false,
         wide_uses_registers: false,
+        quad_long_double: false,
     }
 }
 

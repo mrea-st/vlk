@@ -30,9 +30,7 @@ vlk-base.workspace = true
 vlk-types.workspace = true
 
 [dev-dependencies]
-vlk-ir = { path = "../ir" }
 vlk-analysis = { path = "../analysis" }
-vlk-render = { path = "../render" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 memmap2.workspace = true

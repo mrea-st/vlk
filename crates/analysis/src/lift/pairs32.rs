@@ -5,12 +5,12 @@ mod vfp;
 
 use std::sync::Arc;
 
-use vlk_base::target::{FloatAbi, Format, Isa};
+use vlk_base::target::{FloatAbi, Format, Isa, LongDouble};
 use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_loader::loader::dwarf::{self, FunctionTypes, UnitTypes};
 use vlk_program::program::Program;
-use vlk_types::types::abi::TypeLayout;
+use vlk_types::types::abi::{LayoutKind, TypeLayout};
 use vlk_types::types::{
     Abi, AbiIssue, AbiLocation, AbiPiece, CType, Convention, Passing, Precision, RegisterClass,
     SignatureAbi, ValueAbi,
@@ -53,14 +53,14 @@ pub(crate) struct Declared {
 /// else, for an ARM function its code shows to return two to four floats
 /// or doubles in VFP registers, a declaration that returns a structure of
 /// them, as the standard returns such a homogeneous aggregate. One that
-/// takes or returns quads is declared as its name tells.
+/// takes or returns floats of 16 bytes is declared as its name tells.
 pub(crate) fn declared(program: &Program, address: u64) -> Option<Declared> {
     let image = program.image();
     if let Some(types) = dwarf::function_types(image, address) {
         let unit = dwarf::unit_types(image, &types);
         return Some(Declared { types, unit });
     }
-    if let Some(types) = quad_function(image, address) {
+    if let Some(types) = wide_float_function(image, address) {
         return Some(Declared {
             types: Arc::new(types),
             unit: Arc::new(UnitTypes::default()),
@@ -72,26 +72,30 @@ pub(crate) fn declared(program: &Program, address: u64) -> Option<Declared> {
 /// The declaration alone of what [`declared`] finds.
 pub(crate) fn function_types(program: &Program, address: u64) -> Option<Arc<FunctionTypes>> {
     dwarf::function_types(program.image(), address)
-        .or_else(|| quad_function(program.image(), address).map(Arc::new))
+        .or_else(|| wide_float_function(program.image(), address).map(Arc::new))
         .or_else(|| homogeneous_result(program, address).map(|declared| declared.types))
 }
 
 /// The declaration of the function at `address` where its name is that of a runtime or
-/// library function that takes or returns IEEE quads, for which no code tells that the
-/// registers of one belong together.
-pub(crate) fn quad_function(image: &Image, address: u64) -> Option<FunctionTypes> {
-    use vlk_prototypes::prototypes::{quad_library, quad_runtime};
-    if !vlk_arch::arch::quad_long_double(image.isa, image.format)
-        || !image.functions.contains_key(&address)
-    {
-        return None;
-    }
+/// library function that takes or returns floats of 16 bytes, for which no code tells that
+/// the registers of one belong together.
+pub(crate) fn wide_float_function(image: &Image, address: u64) -> Option<FunctionTypes> {
+    use vlk_prototypes::prototypes::{long_double_library, wide_float_runtime};
+    LayoutKind::quad(image.isa).filter(|_| image.functions.contains_key(&address))?;
     let abi = image.platform_abi().ok()?;
     let (name, outside) = callee_name(image, address)?;
-    let prototype = quad_runtime(name)
-        .cloned()
-        .or_else(|| quad_library(name).filter(|_| outside))?;
-    let layout = |ty: &CType| value_layout(ty, vlk_arch::arch::pointer_bytes(image.isa));
+    let library = || {
+        // The C library names a function on quads so where `long double` may be another
+        // format.
+        let quad = name.strip_prefix("__")?.strip_suffix("ieee128");
+        match quad {
+            Some(name) => long_double_library(&format!("{name}l"), LongDouble::Quad),
+            None => long_double_library(name, image.long_double?),
+        }
+    };
+    let prototype =
+        wide_float_runtime(name, image.isa).or_else(|| library().filter(|_| outside))?;
+    let layout = |ty: &CType| value_layout(ty, image.isa);
     let params = prototype.params.into_iter();
     let params = params.map(|ty| {
         let layout = layout(&ty).ok_or(AbiIssue::UnsupportedType);
@@ -106,9 +110,10 @@ pub(crate) fn quad_function(image: &Image, address: u64) -> Option<FunctionTypes
 }
 
 /// The layout of a scalar in memory, one of 16 bytes included.
-pub(crate) fn value_layout(ty: &CType, word: u8) -> Option<TypeLayout> {
-    use vlk_types::types::abi::LayoutKind;
+pub(crate) fn value_layout(ty: &CType, isa: Isa) -> Option<TypeLayout> {
     let (size, kind) = if ty.is_quad() {
+        (16, LayoutKind::quad(isa)?)
+    } else if ty.is_pair_of_doubles() {
         (16, LayoutKind::LongDouble)
     } else if ty.is_vector() {
         (16, LayoutKind::Vector)
@@ -117,7 +122,7 @@ pub(crate) fn value_layout(ty: &CType, word: u8) -> Option<TypeLayout> {
     } else if let Some((bits, _)) = ty.integer() {
         (u64::from(bits / 8), LayoutKind::Integer)
     } else {
-        return scalar_layout(ty, word);
+        return scalar_layout(ty, vlk_arch::arch::pointer_bytes(isa));
     };
     Some(TypeLayout {
         size,
@@ -172,7 +177,6 @@ fn homogeneous_result(program: &Program, address: u64) -> Option<Declared> {
 /// The layout of a scalar as a call passes it. An integer fills its slot of
 /// `word` bytes.
 pub(crate) fn scalar_layout(ty: &CType, word: u8) -> Option<TypeLayout> {
-    use vlk_types::types::abi::LayoutKind;
     if *ty == CType::Void || !supported(ty) && ty.precision().is_none() {
         return None;
     }
@@ -195,7 +199,7 @@ pub(crate) fn scalar_layout(ty: &CType, word: u8) -> Option<TypeLayout> {
 /// A declaration with `params` that returns a structure of `count` members
 /// of `precision`, which the structure's definition declares.
 fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8) -> Declared {
-    use vlk_types::types::abi::{LayoutField, LayoutKind};
+    use vlk_types::types::abi::LayoutField;
     let element = vfp::float(precision);
     let bytes = u64::from(precision.bits() / 8);
     let CType::Named(element_name) = &element else {
@@ -1123,7 +1127,7 @@ fn location_value(
 /// The value a result piece of `bytes` in `register` reads as at a return:
 /// a register holds a word in its low 32 bits, and under the ARM standard a
 /// float in a single register is half of its double register. A
-/// PowerPC register holds a float as a double.
+/// `PowerPC` register holds a float as a double.
 pub(crate) fn result_register(
     profile: vlk_types::types::Convention,
     register: u16,

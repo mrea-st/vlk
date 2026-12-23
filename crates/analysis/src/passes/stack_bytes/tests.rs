@@ -614,6 +614,65 @@ fn a_store_past_the_parameters_that_nothing_reads_stays_in_the_callers_memory() 
     }
 }
 
+/// A pointer and a float read whole stay parameters beside the array, and a float read in
+/// part is taken into it.
+#[test]
+fn a_pointer_or_float_read_alone_stays_outside_the_array() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::I386);
+    let double = || CType::Named("double".to_owned());
+    let prepared = |reads: &[(i64, u8)]| {
+        let mut stmts: Vec<Stmt> = reads
+            .iter()
+            .map(|&(offset, width)| {
+                Stmt::store(
+                    Expr::number(0x1000),
+                    Expr::load(at(sp, offset), width),
+                    width,
+                )
+            })
+            .collect();
+        stmts.push(Stmt::ret(Expr::number(0)));
+        let mut ir = FunctionIr::single_block(Isa::I386, stmts);
+        ir.convention = Convention::Cdecl;
+        let types = [
+            CType::pointer_to(CType::U32),
+            CType::U32,
+            CType::U32,
+            double(),
+        ];
+        ir.stack_params = types
+            .into_iter()
+            .zip([(4, 4), (8, 4), (12, 4), (16, 8)])
+            .enumerate()
+            .map(|(position, (ty, (offset, size)))| StackParam {
+                offset,
+                size,
+                name: format!("a{position}"),
+                ty,
+                position,
+            })
+            .collect();
+        prepare(&mut ir).map(|plan| (plan, ir))
+    };
+    let positions = |plan: &Incoming| -> Vec<usize> {
+        let parameters = plan.parameters.iter();
+        parameters.map(|parameter| parameter.position).collect()
+    };
+    let (plan, ir) = prepared(&[(4, 4), (8, 8), (16, 8)]).unwrap();
+    assert_eq!(positions(&plan), [1, 2]);
+    assert_eq!(plan.accesses, BTreeSet::from([(4, 8)]));
+    let read = |statement: usize| match &ir.blocks[0].stmts[statement].kind {
+        StmtKind::Store { value, .. } => value.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(read(1), Expr::load(at(sp, 4), 4));
+    assert_eq!(read(2), Expr::load(at(plan.register, 4), 8));
+    assert_eq!(read(3), Expr::load(at(sp, 16), 8));
+    let (plan, _) = prepared(&[(4, 4), (12, 8)]).unwrap();
+    assert_eq!(positions(&plan), [1, 2, 3]);
+    assert!(prepared(&[(6, 4)]).is_none());
+}
+
 #[test]
 fn a_read_across_two_of_many_parameters_makes_an_array_of_all() {
     let sp = vlk_arch::arch::stack_pointer(Isa::I386);

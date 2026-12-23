@@ -93,6 +93,40 @@ fn cpp_frame_handler3_catches_are_printed_and_named() {
     }
 }
 
+#[test]
+fn arm64_exception_tables_are_read() {
+    let built = common::built("make_arm64_seh_fixtures.sh", &[]);
+    for (file, name, expected) in [
+        (
+            "seh.dll",
+            "seh_except",
+            &["handler: __C_specific_handler", "__except (filter at "][..],
+        ),
+        (
+            "seh.dll",
+            "seh_finally",
+            &["__finally (termination handler at "],
+        ),
+        ("seh.dll", "seh_nested", &["__except (1)", "__finally ("]),
+        (
+            "seh_cpp.dll",
+            "cpp_catch",
+            &[
+                "Windows ARM64 exception handler: __CxxFrameHandler3",
+                "C++ try states [0, 0]: catch handler at ",
+                "catch (...)",
+            ],
+        ),
+    ] {
+        let mut binary = vlk::service::Binary::open(&built.join(file)).unwrap();
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        for expected in expected {
+            assert!(code.contains(expected), "{name}: {expected}: {code}");
+        }
+    }
+}
+
 /// The returns the exception paths reach outside the normal flow all read the local the
 /// normal flow assigned.
 #[test]

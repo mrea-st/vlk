@@ -182,3 +182,34 @@ fn a_store_elsewhere_leaves_a_half_read_from_memory() {
     assert_eq!(stored(16), returned(rounded(low, high.clone())));
     assert_eq!(stored(12), beside);
 }
+
+/// The sum of a value and itself, computed from a sum that reads the value before.
+#[test]
+fn halves_whose_first_writes_what_the_second_reads_are_joined_together_or_not_at_all() {
+    let sum = |low, high| {
+        let args = [low, high, low, high].map(|register| Expr::reg(register, 64));
+        [
+            ExtendedOp::Significand(ExtendedArithmetic::Add),
+            ExtendedOp::Top(ExtendedArithmetic::Add),
+        ]
+        .map(|op| Expr::apply(Operation::Extended(op), args.to_vec()))
+    };
+    let (next_low, next_high) = (VARIABLE_BASE + 3, VARIABLE_BASE + 4);
+    let write = |[low, high]: [u16; 2], [significand, top]: [Expr; 2]| {
+        [assign(low, significand), assign(high, top)]
+    };
+    let stmts = [
+        write([LOW, HIGH], doubled()),
+        write([next_low, next_high], sum(LOW, HIGH)),
+        write([LOW, HIGH], sum(next_low, next_high)),
+    ]
+    .concat();
+    let stmts = [
+        stmts,
+        vec![returned(rounded(Expr::reg(LOW, 64), Expr::reg(HIGH, 64)))],
+    ]
+    .concat();
+    let mut ir = FunctionIr::single_block(Isa::I386, stmts.clone());
+    join_halves(&mut ir);
+    assert_eq!(ir.blocks[0].stmts, stmts);
+}

@@ -39,9 +39,9 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
             .is_some_and(vlk_loader::loader::Section::fixed)
     };
     drop_dead(ir, &mut |_, value| {
-        loads(value)
-            .iter()
-            .all(|(addr, width)| !volatile.holds(addr, *width) || based_at(addr).is_some_and(fixed))
+        loads(value).iter().all(|(addr, width)| {
+            !volatile.holds(addr, *width) || based_at(addr, &|_| None).is_some_and(fixed)
+        })
     });
     let mut unknown = Vec::new();
     drop_dead(ir, &mut |at, value| {
@@ -80,6 +80,7 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
             .zip(loads(named))
             .all(|((addr, _), (named, width))| {
                 !volatile.holds(addr, width)
+                    || based_at(named, &|value| ranges.assigned(value)).is_some_and(fixed)
                     || ranges
                         .eval(named, *block, MAX_GUARD_DEPTH)
                         .is_some_and(|fact| {
@@ -120,39 +121,31 @@ pub(super) fn drop_dead(
 }
 
 /// The place in the image that `addr` counts from. A constant whose origin is unknown is
-/// one where nothing else in the sum can be a pointer: the rest is constant or scaled.
-fn based_at(addr: &Expr) -> Option<u64> {
+/// one where nothing else in the sum can be a pointer: the rest is constant or scaled, or
+/// a register `assigned` tells was given a scaled value.
+fn based_at<'a>(addr: &'a Expr, assigned: &dyn Fn(u16) -> Option<&'a Expr>) -> Option<u64> {
     let sum = vlk_ir::ir::visit::low_word(addr);
-    let mut terms = vec![sum];
-    let mut constants = Vec::new();
-    let mut scaled = true;
-    while let Some(term) = terms.pop() {
-        match term {
-            Expr::Bin {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-                ..
-            } => terms.extend([lhs.as_ref(), rhs.as_ref()]),
-            Expr::Const(value, _) => constants.push((term, *value)),
-            other => {
-                scaled &= matches!(
-                    other,
-                    Expr::Bin {
-                        op: BinOp::Mul | BinOp::Shl,
-                        ..
-                    }
-                );
-            }
-        }
-    }
-    constants
+    let mut terms = Vec::new();
+    vlk_ir::ir::visit::sum_terms(sum, false, &mut terms);
+    let scaled = terms.iter().all(|&(term, _)| {
+        let value = match term {
+            Expr::Reg { index, .. } => assigned(*index).unwrap_or(term),
+            _ => term,
+        };
+        matches!(term, Expr::Const(..))
+            || matches!(
+                vlk_ir::ir::visit::low_word(value),
+                Expr::Bin {
+                    op: BinOp::Mul | BinOp::Shl,
+                    ..
+                }
+            )
+    });
+    terms
         .iter()
-        .any(|(term, _)| term.is_address() || scaled && term.place().is_some())
+        .any(|(term, negative)| !negative && term.is_address() || scaled && term.place().is_some())
         .then(|| {
-            let base = constants
-                .iter()
-                .fold(0u64, |sum, (_, value)| sum.wrapping_add(*value));
+            let base = super::structures::constant_of(&terms);
             if std::ptr::eq(sum, addr) {
                 base
             } else {

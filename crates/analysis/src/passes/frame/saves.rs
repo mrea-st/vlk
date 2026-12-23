@@ -56,6 +56,7 @@ fn elide(ir: &mut FunctionIr) {
     });
     let mut dropped: FxHashSet<Place> = FxHashSet::default();
     let mut saved = Vec::new();
+    let popped = popped_elsewhere(ir);
     for (address, (register, bytes)) in slots {
         let round_trip: Vec<&Touch> = touches
             .iter()
@@ -64,6 +65,10 @@ fn elide(ir: &mut FunctionIr) {
                     && !touch.address.apart(touch.bytes, address, bytes)
             })
             .collect();
+        let popped = popped.iter().filter(|(_, other)| *other == register);
+        if !popped.clone().all(|(place, _)| unread.contains(place)) {
+            continue;
+        }
         let whole = |touch: &&Touch| {
             touch.address == address
                 && touch.bytes == bytes
@@ -95,6 +100,7 @@ fn elide(ir: &mut FunctionIr) {
             dropped.extend(overwritten);
         }
         dropped.extend(round_trip.iter().map(|touch| touch.place));
+        dropped.extend(popped.map(|(place, _)| *place));
         if address.base == Base::Stack {
             saved.push(address.offset);
         }
@@ -116,6 +122,37 @@ fn elide(ir: &mut FunctionIr) {
             !dropped.contains(&place)
         });
     }
+}
+
+/// Where the function takes its stack pointer from elsewhere than its frame, as when it
+/// comes back from another stack, the loads through one that points at no known place, with
+/// the register each sets. The stack pointer may point into the frame again there, and such
+/// a load is then the restore of a save.
+fn popped_elsewhere(ir: &FunctionIr) -> Vec<(Place, u16)> {
+    let sp = stack_pointer(ir.isa);
+    let mut popped = Vec::new();
+    let mut switched = false;
+    Frame::of(ir).visit(&ir.blocks, |state, place, stmt| match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } if dest.index == sp => {
+            let mut framed = false;
+            named(value, state, &mut |_| framed = true);
+            switched |= !framed;
+        }
+        StmtKind::Assign {
+            dest,
+            value: Expr::Load { addr, .. },
+            ..
+        } if matches!(addr.as_ref(), Expr::Reg { index, .. } if *index == sp)
+            && state.value(addr).in_frame().is_none() =>
+        {
+            popped.push((place, dest.index));
+        }
+        _ => {}
+    });
+    if !switched {
+        popped.clear();
+    }
+    popped
 }
 
 /// The assignments to registers that nothing reads before they are set again.

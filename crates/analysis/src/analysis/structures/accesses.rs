@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::{pointer_bits, pointer_bytes};
+use vlk_ir::ir::visit::address_terms;
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, MachineAccess, Stmt, StmtKind, visit};
 use vlk_types::types::CType;
 
 use super::members::{self, Layout};
-use super::{FrameSlots, field_type, index_constants, pointers, settle};
+use super::{FrameSlots, field_type, holds_pointer, index_constants, pointers, settle};
 
 /// Where a statement is: its block and its place there.
 type Position = (usize, usize);
@@ -19,37 +20,6 @@ struct MemoryAccess {
     at: Position,
     width: u8,
     signed: Option<bool>,
-}
-
-/// The terms of the sum `expr`, each with whether it is subtracted. Addresses of 32 bits
-/// add up modulo 2^32, so a wrap to 32 bits inside one changes nothing.
-pub(super) fn address_terms<'e>(
-    expr: &'e Expr,
-    negative: bool,
-    pointer: u8,
-    out: &mut Vec<(&'e Expr, bool)>,
-) {
-    match visit::unmasked(expr, u32::from(pointer) * 8) {
-        Expr::Bin {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => {
-            address_terms(lhs, negative, pointer, out);
-            address_terms(rhs, negative, pointer, out);
-        }
-        Expr::Bin {
-            op: BinOp::Sub,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(..)) => {
-            address_terms(lhs, negative, pointer, out);
-            address_terms(rhs, !negative, pointer, out);
-        }
-        other => out.push((other, negative)),
-    }
 }
 
 /// The terms of [`address_terms`] but the constants that are subtracted.
@@ -104,9 +74,14 @@ fn repeated(value: &Expr) -> Option<(&Expr, u64)> {
 }
 
 /// The constant terms of the sum `expr`, added up.
-pub(super) fn summed_constant(expr: &Expr) -> u64 {
+pub(crate) fn summed_constant(expr: &Expr) -> u64 {
     let mut terms = Vec::new();
     visit::sum_terms(expr, false, &mut terms);
+    constant_of(&terms)
+}
+
+/// The constants among the `terms` of a sum, added up.
+pub(crate) fn constant_of(terms: &[(&Expr, bool)]) -> u64 {
     terms.iter().fold(0u64, |sum, (term, negative)| match term {
         Expr::Const(value, _) if *negative => sum.wrapping_sub(*value),
         Expr::Const(value, _) => sum.wrapping_add(*value),
@@ -256,23 +231,30 @@ impl Holders<'_> {
 /// Each register the function writes, with the register each definition copies whole,
 /// if it is such a copy: of the register itself, or a whole load of a frame slot that
 /// only ever holds it.
-struct Copies {
+pub(crate) struct Copies {
     sources: BTreeMap<u16, Vec<Option<u16>>>,
     copied_to: FxHashMap<u16, Vec<u16>>,
 }
 
 impl Copies {
-    fn of(ir: &FunctionIr, frame: &FrameSlots) -> Self {
+    pub(crate) fn of(ir: &FunctionIr, frame: &FrameSlots) -> Self {
         let bits = pointer_bits(ir.isa);
-        let mut sources: BTreeMap<u16, Vec<Option<u16>>> = BTreeMap::new();
+        // A parameter holds what the caller passed before any copy.
+        let mut sources: BTreeMap<u16, Vec<Option<u16>>> = ir
+            .params
+            .iter()
+            .map(|param| (param.index, vec![None]))
+            .collect();
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             let source = match &stmt.kind {
-                StmtKind::Assign { dest, value, .. } if dest.width == bits => match value {
-                    Expr::Reg { index, width } if *width == bits => Some(*index),
-                    _ => frame
-                        .loaded(value)
-                        .and_then(|slot| frame.held.get(&slot).copied()),
-                },
+                StmtKind::Assign { dest, value, .. } if holds_pointer(dest.width, bits) => {
+                    match value {
+                        Expr::Reg { index, width } if holds_pointer(*width, bits) => Some(*index),
+                        _ => frame
+                            .loaded(value)
+                            .and_then(|slot| frame.held.get(&slot).copied()),
+                    }
+                }
                 _ => None,
             };
             visit::for_each_write(stmt, |register| {
@@ -308,8 +290,9 @@ impl Copies {
         aliases
     }
 
-    /// The register `base` copies, through copies every definition of which is one.
-    fn copied_from(&self, base: u16) -> u16 {
+    /// The register `base` copies, through copies every definition of which is one, from
+    /// registers that are `taken`.
+    pub(crate) fn copied_from(&self, base: u16, taken: impl Fn(u16) -> bool) -> u16 {
         let mut root = base;
         let mut seen = vec![root];
         loop {
@@ -320,7 +303,10 @@ impl Copies {
             let Some(Some(source)) = others.next().copied() else {
                 return root;
             };
-            if others.any(|other| *other != Some(source)) || seen.contains(&source) {
+            if others.any(|other| *other != Some(source))
+                || seen.contains(&source)
+                || !taken(source)
+            {
                 return root;
             }
             root = source;
@@ -441,37 +427,70 @@ impl Writes {
     }
 }
 
+/// How often the code sets each register, to tell those that hold one value throughout.
+#[derive(Default)]
+pub(crate) struct Settings {
+    counts: FxHashMap<u16, usize>,
+    params: FxHashSet<u16>,
+}
+
+impl Settings {
+    pub(crate) fn of(ir: &FunctionIr) -> Self {
+        let mut counts: FxHashMap<u16, usize> = FxHashMap::default();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            let mut count = |register| *counts.entry(register).or_insert(0) += 1;
+            match &stmt.kind {
+                // What a call clobbers is the machine's: a parameter read after it is
+                // still the parameter.
+                StmtKind::Call(call) => {
+                    let set: FxHashSet<u16> = call
+                        .outputs
+                        .iter()
+                        .map(|output| output.dest.index)
+                        .collect();
+                    set.into_iter().for_each(&mut count);
+                }
+                _ => visit::statement_writes(stmt)
+                    .into_iter()
+                    .for_each(&mut count),
+            }
+        }
+        let params: FxHashSet<u16> = ir.params.iter().map(|param| param.index).collect();
+        // A variable some way reads before it is set may hold its last value there.
+        for register in vlk_ir::ir::cfg::live_in(ir).into_iter().take(1).flatten() {
+            if !params.contains(&register) {
+                *counts.entry(register).or_insert(0) += 1;
+            }
+        }
+        Settings { counts, params }
+    }
+
+    /// Whether `register` is a parameter that is never set or a variable set once.
+    pub(crate) fn single(&self, register: u16) -> bool {
+        let count = self.counts.get(&register).copied().unwrap_or(0);
+        if self.params.contains(&register) {
+            count == 0
+        } else {
+            count == 1 && register >= vlk_ir::ir::TEMP_BASE
+        }
+    }
+}
+
 /// The registers that hold a scaled index (`i << n`, `i * k`, `i + i * k`).
 #[derive(Default)]
 struct Indexes {
     /// The index and the scale of each, with the place of its assignment.
     scaled: FxHashMap<u16, (Expr, u64, Position)>,
-    /// Each register that is written or holds a value on entry, with whether it
-    /// never holds another.
-    single: FxHashMap<u16, bool>,
+    settings: Settings,
 }
 
 impl Indexes {
     fn of(ir: &FunctionIr) -> Self {
-        let mut single: FxHashMap<u16, bool> = vlk_ir::ir::cfg::live_in(ir)
-            .into_iter()
-            .take(1)
-            .flatten()
-            .map(|register| (register, true))
-            .collect();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            let assigns = matches!(&stmt.kind, StmtKind::Assign { .. });
-            visit::for_each_write(stmt, |register| {
-                single
-                    .entry(register)
-                    .and_modify(|single| *single = false)
-                    .or_insert(assigns);
-            });
-        }
+        let settings = Settings::of(ir);
         let scaled = positions(ir)
             .filter_map(|(at, stmt)| match &stmt.kind {
                 StmtKind::Assign { dest, value, .. }
-                    if dest.index >= vlk_ir::ir::VARIABLE_BASE && single[&dest.index] =>
+                    if dest.index >= vlk_ir::ir::VARIABLE_BASE && settings.single(dest.index) =>
                 {
                     let (index, scale) = index_scale(value)?;
                     Some((dest.index, (index.clone(), scale, at)))
@@ -479,7 +498,7 @@ impl Indexes {
                 _ => None,
             })
             .collect();
-        Indexes { scaled, single }
+        Indexes { scaled, settings }
     }
 
     /// The index and the scale that `register` holds, where the index reads the same at
@@ -503,10 +522,7 @@ impl Indexes {
                         ))
             })
         } else {
-            !memory
-                && reads
-                    .iter()
-                    .all(|register| self.single.get(register).copied().unwrap_or(true))
+            !memory && reads.iter().all(|register| self.settings.single(*register))
         };
         same.then_some((index, *scale))
     }
@@ -943,7 +959,7 @@ impl Accesses {
     /// The fields read through `base` and the registers and slots holding what it
     /// copies, or the copies of it.
     pub(in crate::analysis) fn layout_at_least(&self, base: u16, minimum: usize) -> Option<Layout> {
-        let holders = self.holding(self.copies.among(self.copies.copied_from(base)));
+        let holders = self.holding(self.copies.among(self.copies.copied_from(base, |_| true)));
         self.layout(&holders, &FxHashMap::default(), minimum)
     }
 

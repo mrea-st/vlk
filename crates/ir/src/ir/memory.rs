@@ -253,6 +253,13 @@ pub fn frame_addresses_escape(blocks: &[Block], sp: u16) -> bool {
         })
 }
 
+/// Whether two ranges, each an address and a number of bytes, share no byte where
+/// addresses have `bits` bits and go on at zero past the last one.
+pub fn apart(bits: u32, (one, bytes): (u64, u8), (other, other_bytes): (u64, u8)) -> bool {
+    let distance = |from: u64, to: u64| to.wrapping_sub(from) & super::semantics::mask(bits);
+    distance(one, other) >= u64::from(bytes) && distance(other, one) >= u64::from(other_bytes)
+}
+
 /// True when the two accesses provably touch different bytes: the same base
 /// at constant offsets whose ranges do not meet.
 pub fn disjoint(a: &Expr, a_width: u8, b: &Expr, b_width: u8) -> bool {
@@ -270,11 +277,8 @@ pub fn disjoint(a: &Expr, a_width: u8, b: &Expr, b_width: u8) -> bool {
         }
     }
     if let (Some((a_base, a_offset)), Some((b_base, b_offset))) = (wrapped(a), wrapped(b)) {
-        if a_base != b_base {
-            return false;
-        }
-        let apart = b_offset.wrapping_sub(a_offset).rem_euclid(1 << 32);
-        return apart >= i64::from(a_width) && (1 << 32) - apart >= i64::from(b_width);
+        return a_base == b_base
+            && apart(32, (a_offset as u64, a_width), (b_offset as u64, b_width));
     }
     let (a_base, a_offset) = split_offset(a);
     let (b_base, b_offset) = split_offset(b);

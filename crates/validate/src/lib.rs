@@ -886,6 +886,9 @@ fn whole(
         big_endian: original.big_endian,
         stack_entries: (sp, stack_entries),
         private_frame,
+        unseen_frame: (private_frame.is_none()
+            && product::frame_unseen(before, &original.landing_pads, sp, original.convention))
+        .then_some(sp),
         calls_first,
         frame_addresses,
         frames,
@@ -907,7 +910,7 @@ fn whole(
         narrowed: narrowed(original, ir, boundary),
         compared: compared(original, boundary),
         addressed_saves: boundary.returns.addressed_saves,
-        own_return: boundary.returns.own_return,
+        own_return: boundary.returns.own_return.clone(),
         faulting_division: ZeroDivisor::of(original.isa) == ZeroDivisor::Faults
             && before
                 .iter()

@@ -1,4 +1,5 @@
 use super::{Dialect, LIBRARY, RUNTIME, conversion_types, of, parse, parse_type, runtime};
+use vlk_base::target::{Isa, LongDouble};
 use vlk_types::types::CType;
 
 #[test]
@@ -490,7 +491,7 @@ fn a_register_holds_an_address_for_an_argument_list() {
 #[test]
 fn functions_on_long_double_are_declared_like_those_on_double() {
     let declared = |name| {
-        let prototype = super::quad_library(name)?;
+        let prototype = super::long_double_library(name, LongDouble::Quad)?;
         let params: Vec<_> = prototype.params.iter().map(ToString::to_string).collect();
         Some(format!("{} ({})", prototype.ret, params.join(", ")))
     };
@@ -506,6 +507,25 @@ fn functions_on_long_double_are_declared_like_those_on_double() {
     for name in ["sin", "ceil", "l", "total", "nexttowardl"] {
         assert_eq!(declared(name), None, "{name}");
     }
-    let add = super::quad_runtime("__addtf3").expect("known");
-    assert_eq!(add.params, [CType::quad(), CType::quad()]);
+    let sine = super::long_double_library("sinl", LongDouble::Pair).expect("known");
+    assert_eq!(sine.params, [CType::pair_of_doubles()]);
+    assert_eq!(sine.ret, CType::pair_of_doubles());
+}
+
+#[test]
+fn the_runtime_names_the_format_of_its_floats_of_16_bytes() {
+    let (quad, pair) = (CType::quad(), CType::pair_of_doubles());
+    for (isa, name, param, ret) in [
+        (Isa::RiscV64, "__addtf3", &quad, &quad),
+        (Isa::PowerPc64, "__addkf3", &quad, &quad),
+        (Isa::PowerPc64, "__powikf2", &quad, &quad),
+        (Isa::PowerPc64, "__powitf2", &pair, &pair),
+        (Isa::PowerPc64, "__gcc_qadd", &pair, &pair),
+        (Isa::PowerPc64, "__extendkftf2", &quad, &pair),
+    ] {
+        let known = super::wide_float_runtime(name, isa).expect("known");
+        assert_eq!((&known.params[0], &known.ret), (param, ret), "{name}");
+    }
+    assert!(super::wide_float_runtime("__addkf3", Isa::RiscV64).is_none());
+    assert!(super::wide_float_runtime("__gcc_qadd", Isa::RiscV64).is_none());
 }

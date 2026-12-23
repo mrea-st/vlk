@@ -48,6 +48,9 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
         return None;
     }
     let mut returned: Option<[bool; 2]> = None;
+    // Whether some return hands on a long double a call left. Making a float of one takes
+    // an instruction, so the function returns no less.
+    let mut handed_on = false;
     let mut held = None;
     let mut left = None;
     for (index, block) in blocks.iter().enumerate() {
@@ -64,7 +67,11 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
         let precisions = if returns_extended(value)
             || left.get_or_insert_with(|| left_by_calls(blocks))[index]
         {
-            held.get_or_insert_with(|| crate::passes::x87::top_at_ends(blocks, isa))[index]
+            let precisions =
+                held.get_or_insert_with(|| crate::passes::x87::top_at_ends(blocks, isa))[index];
+            handed_on |= precisions == [false; 2]
+                && left.get_or_insert_with(|| left_by_calls(blocks))[index];
+            precisions
         } else {
             // The callee's result is the function's own.
             let call = before.iter().rev().find(|stmt| {
@@ -82,7 +89,10 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
                 .find(|output| output.register == X87_RESULT);
             match float {
                 Some(output) => [output.dest.width == 32, output.dest.width == 64],
-                None if lift::leaves_extended(call) => [false; 2],
+                None if lift::leaves_extended(call) => {
+                    handed_on = true;
+                    [false; 2]
+                }
                 None => return None,
             }
         };
@@ -97,6 +107,7 @@ pub(super) fn x87_result(program: &Program, addr: u64, blocks: &[Block]) -> Opti
         _ if isa == Isa::X86_64 => X87Result::Extended,
         [_, true] => X87Result::Float(Precision::Double),
         [true, false] => X87Result::Float(Precision::Single),
+        [false, false] if handed_on => X87Result::Extended,
         [false, false] => taken_by_callers(program, addr).unwrap_or(X87Result::Extended),
     })
 }

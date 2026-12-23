@@ -121,7 +121,7 @@ fn a_listing_goes_on_after_code_that_does_not_decode() {
         (Isa::RiscV64, &[0x13, 0, 0, 0], &[0x7f, 0, 0, 0]),
         (Isa::RiscV64, &[0x01, 0], &[0, 0]),
         (Isa::Mips32, &[0, 0, 0, 0], &[0x28, 0, 0, 0]),
-        (Isa::PowerPc, &[0x60, 0, 0, 0], &[0, 0, 0, 0]),
+        (Isa::PowerPc, &[0x60, 0, 0, 0], &[0, 0, 0, 1]),
     ];
     for (isa, nop, reserved) in cases {
         let code = [nop, reserved, nop].concat();

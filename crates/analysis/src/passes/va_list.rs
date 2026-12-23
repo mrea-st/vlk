@@ -617,6 +617,9 @@ fn recover_reads(ir: &mut FunctionIr, layout: Variadic, facts: &Facts<'_>) -> Op
         return None;
     }
     propagate_frame_addresses(&mut candidate, layout, sp);
+    for block in &mut candidate.blocks {
+        pass_stored_lists(&mut block.stmts, layout.list.descriptor().pointer, sp);
+    }
     if layout.list == ListLayout::PowerPc {
         join_word_pairs(&mut candidate, sp, &mut used);
     }
@@ -1168,27 +1171,36 @@ fn split_setups(
     let pointer = descriptor.pointer;
     let step = descriptor.stack_slots[0].0;
     let first = layout.incoming(ir.params.len() as i64);
+    let ir = crate::analysis::variadic::with_saves_first(ir)
+        .filter(|direct| crate::analysis::variadic::register_saves(direct).is_some())
+        .unwrap_or_else(|| ir.clone());
+    let ir = &ir;
     let stmts = &ir.blocks[0].stmts;
     let initial = |stmt: &Stmt, at: i64| {
         matches!(&stmt.kind, StmtKind::Store { addr, value, width, .. }
             if *width == pointer && slot(addr, sp) == Some(at) && slot(value, sp) == Some(first))
     };
-    let Some(from) = stmts.iter().position(|stmt| match stmt {
-        Stmt {
-            kind: StmtKind::Assign { value, .. },
-            ..
-        } => slot(value, sp).is_none() && mentions_arguments(value, first, sp),
-        Stmt {
-            kind: StmtKind::Store { value, .. },
-            ..
-        } => slot(value, sp) != Some(first) && mentions_arguments(value, first, sp),
-        stmt => stmt
-            .operands()
-            .into_iter()
-            .any(|expr| mentions_arguments(expr, first, sp)),
-    }) else {
-        return Vec::new();
-    };
+    let ends =
+        |stmt: &Stmt| stmt.targets().next().is_some() || !vlk_ir::ir::cfg::runs_on(Some(stmt));
+    // Another block may be the first to read an argument.
+    let last = stmts.len() - usize::from(stmts.last().is_some_and(ends));
+    let from = stmts
+        .iter()
+        .position(|stmt| match stmt {
+            Stmt {
+                kind: StmtKind::Assign { value, .. },
+                ..
+            } => slot(value, sp).is_none() && mentions_arguments(value, first, sp),
+            Stmt {
+                kind: StmtKind::Store { value, .. },
+                ..
+            } => slot(value, sp) != Some(first) && mentions_arguments(value, first, sp),
+            stmt => stmt
+                .operands()
+                .into_iter()
+                .any(|expr| mentions_arguments(expr, first, sp)),
+        })
+        .unwrap_or(last);
     let starts: FxHashSet<u64> = ir.blocks.iter().map(|block| block.start).collect();
     let Some(start) = (ir.blocks[0].start..).find(|start| !starts.contains(start)) else {
         return Vec::new();
@@ -1264,11 +1276,10 @@ fn split_setups(
         && let Some(list) = fresh_register(used)
     {
         let mut split = whole.clone();
-        let mut rest = split.blocks[0].stmts.split_off(from);
-        for (position, argument) in &order.passed {
+        for ((block, position), argument) in &order.passed {
             if let StmtKind::Call(Call {
                 args: Some(args), ..
-            }) = &mut rest[position - from].kind
+            }) = &mut split.blocks[*block].stmts[*position].kind
             {
                 args[*argument] = Expr::Load {
                     addr: Box::new(address(sp, at)),
@@ -1277,13 +1288,13 @@ fn split_setups(
                 };
             }
         }
-        for (count, position) in order.reads.iter().enumerate().rev() {
-            let next = first + step * (count as i64 + 1);
-            rest.insert(
-                position - from,
-                set_slot(at, address(sp, next), pointer, sp),
-            );
+        for ((block, position), count) in order.reads.iter().rev() {
+            let next = first + step * (*count as i64 + 1);
+            split.blocks[*block]
+                .stmts
+                .insert(*position, set_slot(at, address(sp, next), pointer, sp));
         }
+        let rest = split.blocks[0].stmts.split_off(from);
         split.blocks[0]
             .stmts
             .push(set_slot(at, address(sp, first), pointer, sp));
@@ -1294,6 +1305,50 @@ fn split_setups(
         found.push(split);
     }
     found
+}
+
+/// Gives the calls of `stmts`, a block, what a slot was set to in place of the slot, if that
+/// is an address in the frame or what another slot still holds: code that passes arguments
+/// on the stack stores a list there.
+fn pass_stored_lists(stmts: &mut [Stmt], pointer: u8, sp: u16) {
+    let read = |expr: &Expr| match expr {
+        Expr::Load { addr, width, .. } if *width == pointer => {
+            slot(addr, sp).map(|at| (at, pointer))
+        }
+        _ => None,
+    };
+    let mut held: FxHashMap<(i64, u8), Expr> = FxHashMap::default();
+    for stmt in stmts {
+        if let StmtKind::Call(Call {
+            args: Some(args), ..
+        }) = &mut stmt.kind
+        {
+            for arg in args {
+                if let Some(value) = read(arg).and_then(|place| held.get(&place)) {
+                    *arg = value.clone();
+                }
+            }
+        }
+        match &stmt.kind {
+            StmtKind::Store {
+                addr, value, width, ..
+            } if let Some(at) = slot(addr, sp) => {
+                let place = (at, *width);
+                let apart = |other| super::frame_slots::apart(other, place);
+                held.retain(|other, value| apart(*other) && read(value).is_none_or(apart));
+                let source = read(value);
+                if *width == pointer && (slot(value, sp).is_some() || source.is_some_and(apart)) {
+                    let value = source
+                        .and_then(|source| held.get(&source))
+                        .unwrap_or(value)
+                        .clone();
+                    held.insert(place, value);
+                }
+            }
+            StmtKind::Assign { .. } => {}
+            _ => held.clear(),
+        }
+    }
 }
 
 fn set_slot(at: i64, value: Expr, width: u8, sp: u16) -> Stmt {
@@ -1369,28 +1424,34 @@ fn read_arguments_once(stmts: &mut Vec<Stmt>, first: i64, sp: u16, used: &mut Fx
     }
 }
 
-/// The statements of the first block that take a list no slot keeps.
+/// The statements that take a list no slot keeps, by block and position.
 #[derive(Default)]
 struct Order {
-    /// Those that read an argument.
-    reads: Vec<usize>,
+    /// Those that read an argument, and how many were read before.
+    reads: Vec<((usize, usize), usize)>,
     /// The calls that take the list past those read before, and as which
     /// argument.
-    passed: Vec<(usize, usize)>,
+    passed: Vec<((usize, usize), usize)>,
 }
 
-/// Where the first block, from `from` on, reads the arguments from `first`
-/// on, each `step` bytes past the last, once and in order, and hands on the
-/// address of the next one; none when anything else in the function reads
-/// them or uses their addresses. `takes` tells whether a call may take a list
-/// as an argument.
-fn reads_in_order(
-    ir: &FunctionIr,
-    from: usize,
-    (step, first): (i64, i64),
+/// What one statement takes of the arguments on the stack.
+#[derive(Default)]
+struct Taken {
+    /// The offset and the width of the one it reads.
+    read: Option<(i64, u8)>,
+    /// The argument that hands on the address of one, and its offset.
+    passed: Option<(usize, i64)>,
+}
+
+/// What `stmt` takes of the arguments from `first` on; none when it reads
+/// several or uses an address otherwise. `takes` tells whether a call may take
+/// a list as an argument.
+fn taken_by(
+    stmt: &Stmt,
+    first: i64,
     sp: u16,
     takes: &dyn Fn(&Stmt, usize) -> bool,
-) -> Option<Order> {
+) -> Option<Taken> {
     fn collect(expr: &Expr, first: i64, sp: u16, found: &mut Vec<Option<(i64, u8)>>) {
         if let Expr::Load { addr, width, .. } = expr
             && let Some(offset) = slot(addr, sp)
@@ -1410,71 +1471,109 @@ fn reads_in_order(
             }
         }
     }
+    let mut found = Vec::new();
+    let mut passed = None;
+    match &stmt.kind {
+        // A variable that keeps the address, which goes when nothing reads it.
+        StmtKind::Assign { value, .. } if slot(value, sp).is_some() => {}
+        StmtKind::Store { addr, value, .. }
+            if slot(addr, sp).is_some_and(|at| at < first) && slot(value, sp).is_some() => {}
+        StmtKind::Call(Call {
+            args: Some(args),
+            through,
+            ..
+        }) => {
+            for (argument, expr) in args.iter().enumerate() {
+                match slot(expr, sp) {
+                    Some(at) if at >= first && passed.is_none() && takes(stmt, argument) => {
+                        passed = Some((argument, at));
+                    }
+                    _ => collect(expr, first, sp, &mut found),
+                }
+            }
+            for expr in through.iter() {
+                collect(expr, first, sp, &mut found);
+            }
+        }
+        _ => {
+            for expr in stmt.operands() {
+                collect(expr, first, sp, &mut found);
+            }
+        }
+    }
+    let read = match found.as_slice() {
+        [] => None,
+        [Some(read)] => Some(*read),
+        _ => return None,
+    };
+    Some(Taken { read, passed })
+}
+
+/// Where the code, in the first block from `from` on, reads the arguments from
+/// `first` on, each `step` bytes past the last, once and in order on every way,
+/// and hands on the address of the next one; none when anything else reads
+/// them or uses their addresses.
+fn reads_in_order(
+    ir: &FunctionIr,
+    from: usize,
+    (step, first): (i64, i64),
+    sp: u16,
+    takes: &dyn Fn(&Stmt, usize) -> bool,
+) -> Option<Order> {
+    let taken: Vec<Vec<Taken>> = ir
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(block, contents)| {
+            contents
+                .stmts
+                .iter()
+                .enumerate()
+                .map(|(position, stmt)| {
+                    if (block, position) < (0, from) {
+                        Some(Taken::default())
+                    } else {
+                        taken_by(stmt, first, sp, takes)
+                    }
+                })
+                .collect()
+        })
+        .collect::<Option<_>>()?;
+    // How many arguments were read, unless that depends on the way.
+    let mut counts = vlk_ir::ir::cfg::analysis(
+        |count: &mut Option<usize>, at: vlk_ir::ir::cfg::Place, _: &Stmt| {
+            if taken[at.block][at.position].read.is_some() {
+                *count = count.map(|count| count + 1);
+            }
+        },
+        |known: &mut Option<usize>, other: &Option<usize>| {
+            let differ = known.is_some() && known != other;
+            if differ {
+                *known = None;
+            }
+            differ
+        },
+    );
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let entries = vlk_ir::ir::cfg::forward(&mut counts, &ir.blocks, &cfg, [(0, Some(0))]);
     let mut order = Order::default();
-    for (block, contents) in ir.blocks.iter().enumerate() {
-        for (position, stmt) in contents.stmts.iter().enumerate() {
-            if block == 0 && position < from {
-                continue;
-            }
-            let mut found = Vec::new();
-            let mut given = None;
-            match stmt {
-                // A variable that keeps the address, which goes when nothing
-                // reads it.
-                Stmt {
-                    kind: StmtKind::Assign { value, .. },
-                    ..
-                } if slot(value, sp).is_some() => {}
-                Stmt {
-                    kind: StmtKind::Store { addr, value, .. },
-                    ..
-                } if slot(addr, sp).is_some_and(|at| at < first) && slot(value, sp).is_some() => {}
-                Stmt {
-                    kind:
-                        StmtKind::Call(Call {
-                            args: Some(args),
-                            through,
-                            ..
-                        }),
-                    ..
-                } => {
-                    for (argument, expr) in args.iter().enumerate() {
-                        match slot(expr, sp) {
-                            Some(at) if at >= first && given.is_none() && takes(stmt, argument) => {
-                                given = Some((argument, at));
-                            }
-                            _ => collect(expr, first, sp, &mut found),
-                        }
-                    }
-                    for expr in through.iter() {
-                        collect(expr, first, sp, &mut found);
-                    }
-                }
-                stmt => {
-                    for expr in stmt.operands() {
-                        collect(expr, first, sp, &mut found);
-                    }
-                }
-            }
-            match found.as_slice() {
-                [] => {}
-                [Some((offset, width))]
-                    if block == 0
-                        && i64::from(*width) <= step
-                        && *offset
-                            == first
-                                + step * order.reads.len() as i64
-                                + padding(step, *width, ir.big_endian) =>
-                {
-                    order.reads.push(position);
-                }
-                _ => return None,
-            }
-            if let Some((argument, at)) = given {
-                if block != 0 || at != first + step * order.reads.len() as i64 {
+    for (block, (contents, entry)) in taken.iter().zip(entries).enumerate() {
+        let mut count = entry.flatten();
+        for (position, Taken { read, passed }) in contents.iter().enumerate() {
+            if let Some((offset, width)) = read {
+                let before = count?;
+                let at = first + step * before as i64 + padding(step, *width, ir.big_endian);
+                if i64::from(*width) > step || *offset != at {
                     return None;
                 }
-                order.passed.push((position, argument));
+                order.reads.push(((block, position), before));
+                count = Some(before + 1);
+            }
+            if let Some((argument, at)) = passed {
+                if *at != first + step * count? as i64 {
+                    return None;
+                }
+                order.passed.push(((block, position), *argument));
             }
         }
     }
@@ -2483,6 +2582,14 @@ fn list_reached(ir: &FunctionIr, list: &List) -> bool {
                 Some(offset) => !list.holds(offset) && takes_address(value, list),
                 None => takes_address(addr, list) || takes_address(value, list),
             },
+            Stmt {
+                kind:
+                    StmtKind::Machine {
+                        instruction: MachineInstruction::VaStart(_) | MachineInstruction::VaArg(_),
+                        ..
+                    },
+                ..
+            } => false,
             stmt => stmt
                 .operands()
                 .into_iter()
@@ -2612,10 +2719,12 @@ fn takes_address(expr: &Expr, list: &List) -> bool {
     {
         return false;
     }
-    slot(expr, list.sp).is_some_and(|offset| list.holds(offset))
-        || vlk_ir::ir::visit::children(expr)
+    match slot(expr, list.sp) {
+        Some(offset) => list.holds(offset),
+        None => vlk_ir::ir::visit::children(expr)
             .into_iter()
-            .any(|expr| takes_address(expr, list))
+            .any(|expr| takes_address(expr, list)),
+    }
 }
 
 /// Reads as signed each narrow argument whose uses, all of them, need no

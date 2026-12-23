@@ -875,7 +875,8 @@ fn printed_aggregate_struct_fixtures_match_independent_oracles() {
                         }
                         assert!(!code.contains("__builtin_memcpy"), "{code}");
                         assert!(!code.contains("*(uint32_t *)"), "{code}");
-                        assert!(!code.contains("(uint32_t)"), "{code}");
+                        // Each sum of two signed members may wrap.
+                        assert_eq!(code.matches("(uint32_t)").count(), 2, "{code}");
                         assert!(!code.contains("local_"), "{code}");
                     }
                     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
@@ -1689,7 +1690,10 @@ fn aggregate_field_names_preserve_c_type_names() {
     definition.fields[0] = "t".into();
     definition.members[0] = definition.members[0].replace(" x;", " t;");
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(code.contains("uint32_t uint64_t_2 = uint64.t;"), "{code}");
+    assert!(
+        code.contains("result.t = (uint32_t)uint64.t + b.t;"),
+        "{code}"
+    );
     let (inputs, upper) = aggregate_inputs(&[8, 8], 12);
     let candidate = aggregate_candidate(ir, inputs, upper);
     check_candidates(

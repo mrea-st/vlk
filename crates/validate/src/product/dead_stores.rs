@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 use vlk_ir::ir::memory::{CallReach, NARROW_FRAME, call_reach, sp_offset};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind};
 
-use super::frame::{FrameAddresses, kept_frame, unwound_frame_addresses};
+use super::frame::{FrameAddresses, kept_frame, switched_frame, unwound_frame_addresses};
 use super::walk::{Graph, Outside, Walk, Way, walk};
 use super::{Application, Assumption};
 
@@ -24,6 +24,8 @@ pub(super) struct Frame {
     reached: Vec<Vec<bool>>,
     /// Whether other addresses may reach the frame too.
     pub(super) escaped: bool,
+    /// Whether the function takes its stack pointer from elsewhere than the frame.
+    switched: bool,
 }
 
 impl Frame {
@@ -32,11 +34,21 @@ impl Frame {
         let sp = application.stack_entries.0;
         let blocks = [&application.before, &application.after][side];
         let landing_pads = &application.landing_pads;
+        let mut switched = false;
         let (states, escaped) = match kept_frame(blocks, sp, landing_pads) {
             Some(states) => (states, false),
             None if landing_pads.is_empty() => {
-                let entries = application.frame_addresses[side].as_deref()?;
-                (escaped_states(blocks, sp, entries)?, true)
+                let states = match application.frame_addresses[side].as_deref() {
+                    Some(entries) => escaped_states(blocks, sp, entries)?,
+                    None => {
+                        switched = true;
+                        let narrow = application.narrow_stack.is_some();
+                        let taken = &application.own_return;
+                        let states = switched_frame(blocks, sp, narrow, taken)?;
+                        states.iter().flatten().all(near).then_some(states)?
+                    }
+                };
+                (states, true)
             }
             None => {
                 let narrow = application.narrow_stack.is_some();
@@ -79,6 +91,7 @@ impl Frame {
             states,
             loads,
             escaped,
+            switched,
         })
     }
 
@@ -140,6 +153,15 @@ fn loads_of(expr: &Expr, state: &FrameAddresses, loads: &mut Vec<(i64, u8)>) {
     }
 }
 
+/// Whether the frame bases are followed: past this distance one read at 32 bits is not.
+fn near(state: &FrameAddresses) -> bool {
+    !state.narrow
+        || state
+            .bases
+            .values()
+            .all(|offset| offset.unsigned_abs() < NARROW_FRAME.unsigned_abs())
+}
+
 /// What is held of the frame before each statement where [`FrameAddresses`] follows it
 /// from `entries`.
 fn escaped_states(
@@ -147,14 +169,6 @@ fn escaped_states(
     sp: u16,
     entries: &[FrameAddresses],
 ) -> Option<Vec<Vec<FrameAddresses>>> {
-    // Past this distance an address read at 32 bits is not followed.
-    let followed = |state: &FrameAddresses| {
-        !state.narrow
-            || state
-                .bases
-                .values()
-                .all(|offset| offset.unsigned_abs() < NARROW_FRAME.unsigned_abs())
-    };
     blocks
         .iter()
         .zip(entries)
@@ -166,7 +180,7 @@ fn escaped_states(
                 .map(|stmt| {
                     let before = state.clone();
                     state.step(stmt, sp)?;
-                    followed(&before).then_some(before)
+                    near(&before).then_some(before)
                 })
                 .collect()
         })
@@ -769,6 +783,15 @@ fn dead(
         })
     {
         return Err(unfollowed);
+    }
+    if frame.switched {
+        // A return may then be from a stack pointer that points into the frame unseen.
+        if application.compared.contains_key(&sp) {
+            return Err(unfollowed);
+        }
+        if !application.own_return.is_empty() {
+            trusted.insert(Assumption::OwnReturn);
+        }
     }
     let moves =
         |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp);

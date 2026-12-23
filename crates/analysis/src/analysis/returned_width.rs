@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use crate::ssa::Ssa;
 use crate::ssa::ranges::{Fact, expression};
 use vlk_base::target::Isa;
-use vlk_ir::ir::semantics::{mask, width};
+use vlk_ir::ir::semantics::{evaluate, mask, width};
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, StmtKind};
 use vlk_program::program::Program;
 
@@ -277,6 +277,17 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
     } = reaching(&ssa, narrow_return);
     let mut entry: Vec<(u16, u16)> = ssa.entry.iter().map(|(from, to)| (*from, *to)).collect();
     entry.sort_unstable();
+    let mut order: Vec<u16> = definitions.keys().copied().collect();
+    order.sort_unstable();
+    // A constant may take several instructions, whose parts are wider than it.
+    let mut constants: FxHashMap<u16, u64> = FxHashMap::default();
+    for index in order {
+        if let Definition::Assigned(value, bits) = &definitions[&index]
+            && let Some(value) = evaluate(value, &|read| constants.get(&read).copied())
+        {
+            constants.insert(index, value & mask(u32::from(*bits)));
+        }
+    }
     let mut known: FxHashMap<u16, Upper> = FxHashMap::default();
     let of = |known: &FxHashMap<u16, Upper>, value: u16| match known.get(&value) {
         Some(upper) => *upper,
@@ -305,6 +316,9 @@ pub fn returned_width(ir: &FunctionIr, narrow_return: &dyn Fn(u64) -> bool) -> O
         let definition = &definitions[&index];
         let read = |value: u16| of(&known, value);
         let upper = match definition {
+            Definition::Assigned(..) if constants.contains_key(&index) => {
+                upper(&Expr::number(constants[&index]), &read)
+            }
             Definition::Assigned(value, _) if steps(index, value, &definitions) => {
                 Upper::COUNTED.join(Upper::COMPUTED)
             }

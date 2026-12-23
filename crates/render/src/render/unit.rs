@@ -224,6 +224,7 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     definitions.declare_as(&prototypes);
     for (ty, definition) in [
         (CType::quad(), Definition::quad()),
+        (CType::pair_of_doubles(), Definition::pair_of_doubles()),
         (CType::vector(), Definition::vector()),
     ] {
         let named = |text: &str| super::function::code_mentions(text, &ty.to_string());

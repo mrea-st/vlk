@@ -74,8 +74,11 @@ fn library_format_and_distant_integer_parameters_compile() {
         let address = binary.find(function).unwrap().addr;
         let expected = program.decompile(&mut binary, address, None).unwrap();
         if function == "main" {
-            assert!(expected.contains("pointer_bits(envp)"), "{expected}");
-            assert!(expected.contains("pointer_bits();"), "{expected}");
+            assert!(
+                expected.contains("pointer_bits((uintptr_t)envp)"),
+                "{expected}"
+            );
+            assert!(expected.contains("pointer_bits(uint64_t);"), "{expected}");
         }
     }
     let mut ir = binary.analysis(address, None).unwrap().ir.clone();

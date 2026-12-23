@@ -32,7 +32,7 @@ The repository is a Cargo workspace. Each crate depends only on the crates liste
 | `vlk-types` | `types` | C types, calling conventions, ABI layouts |
 | `vlk-arch` | `arch` | register numbers and names of each instruction set |
 | `vlk-ir` | `ir` | the intermediate representation and its semantics |
-| `vlk-loader` | `loader`, `memory`, `tables` | file formats, debug information, the `Image` |
+| `vlk-loader` | `loader`, `tables` | file formats, debug information, the `Image` |
 | `vlk-program` | `program` | an `Image` together with the results cached while analysing it |
 | `vlk-prototypes` | `prototypes` | prototypes of library functions and system calls |
 | `vlk-analysis` | `lift`, `analysis`, `passes`, `ssa` | lifting, analyses and optimization passes |
@@ -371,9 +371,8 @@ These features use emulation:
   agents; [src/serve.rs](../src/serve.rs) serves the same API as newline-delimited JSON.
 - [src/xrefs.rs](../src/xrefs.rs) indexes cross references and the call graph, and provides string
   and constant queries and function summaries.
-- [crates/loader/src/memory.rs](../crates/loader/src/memory.rs) searches bytes and reads typed
-  values from sections; [crates/loader/src/tables.rs](../crates/loader/src/tables.rs) recognizes
-  standard constant tables.
+- [src/memory.rs](../src/memory.rs) searches bytes and reads typed values from sections;
+  [crates/loader/src/tables.rs](../crates/loader/src/tables.rs) recognizes standard constant tables.
 - [crates/sigs/src/sigs/bytes.rs](../crates/sigs/src/sigs/bytes.rs) matches byte signatures to
   identify stripped library functions.
 - [src/compare.rs](../src/compare.rs) matches functions between program versions;

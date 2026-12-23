@@ -724,7 +724,8 @@ fn calls_pass_what_the_format_of_a_local_function_asks_for() {
             _ => 8,
         }];
         let floats: &[&str] = match target.name {
-            "aarch64" | "powerpc" => &["a8", "a9", "a10", "a11", "a12", "a13", "a14", "a15"],
+            "aarch64" => &["a8", "a9", "a10", "a11", "a12", "a13", "a14", "a15"],
+            // The caller says on 32-bit PowerPC, in a condition bit, that it passes none.
             _ => &[],
         };
         let mut literal = Ok(());

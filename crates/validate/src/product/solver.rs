@@ -763,7 +763,11 @@ pub(crate) fn recalled(
 }
 
 fn horn_key((digest, rlimit): (Digest, u64)) -> Digest {
-    kept_key(&["horn", &format!("{digest:?}"), &rlimit.to_string()])
+    kept_key(&[
+        "horn with relations checked",
+        &format!("{digest:?}"),
+        &rlimit.to_string(),
+    ])
 }
 
 /// The key of a reply kept across runs: a digest of the parts of what was asked.

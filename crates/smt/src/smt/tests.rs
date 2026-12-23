@@ -572,6 +572,7 @@ fn a_reciprocal_estimate_reads_its_operand_a_few_times() {
             Estimated::Fraction,
             Estimated::Single { flushed: true },
             Estimated::Single { flushed: false },
+            Estimated::Double,
         ] {
             let estimate = Expr::Apply {
                 op: Operation::ReciprocalEstimate { square_root, of },
@@ -777,4 +778,38 @@ fn functions_read_and_write_memory_in_their_byte_order() {
         wrong.function(format!("half/{big_endian}"), &masked, &narrow(2 - past));
         wrong.refuted().check();
     }
+}
+
+/// A new z3 is judged by this test without [`HORN_OPTIONS`]: 5.4.1 fails it so.
+#[test]
+fn horn_clauses_a_loop_breaks_are_not_satisfiable() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    if !z3_available("Horn clauses") {
+        return;
+    }
+    // x counts from 0 to `bound`; only below 4 is it its own low two bits.
+    let answer = |bound: u32| {
+        let mut z3 = Command::new("z3")
+            .args(["-in", "-smt2", "-T:60"])
+            .args(HORN_OPTIONS)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("z3");
+        write!(
+            z3.stdin.take().expect("its input"),
+            "(set-logic HORN)\n(declare-fun p ((_ BitVec 13)) Bool)\n\
+             (assert (p (_ bv0 13)))\n\
+             (assert (forall ((x (_ BitVec 13))) (=> (and (p x) (bvult x (_ bv{bound} 13))) \
+             (p (bvadd x (_ bv1 13))))))\n\
+             (assert (forall ((x (_ BitVec 13))) (=> (and (p x) \
+             (not (= ((_ zero_extend 11) ((_ extract 1 0) x)) x))) false)))\n(check-sat)\n"
+        )
+        .expect("z3 reads the clauses");
+        let output = z3.wait_with_output().expect("z3 answers");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    assert_eq!(answer(3), "sat");
+    assert_eq!(answer(4), "unsat");
 }

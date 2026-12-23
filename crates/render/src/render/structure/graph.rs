@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{self, Cfg, Dominators, JumpEnds, UnusedStarts};
+use vlk_ir::ir::visit::statement_destinations;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Stmt, StmtKind, semantics};
 
 /// The function with every rewrite made that reads better.
@@ -505,9 +506,39 @@ fn stored_operand(stmts: &[Stmt], operand: &Expr) -> Expr {
     operand.clone()
 }
 
-/// A compiler that knows `i == n` where a loop ends sends the exit straight to where a
-/// later `if (i != n)` would go, making that place a join only a goto reaches. Through the
-/// test again, the exit meets the other paths before it.
+/// Where a block goes on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Taken,
+    Fallen,
+    End,
+}
+
+/// A way on from a block, with a test whose outcome is known there.
+struct Way<'a> {
+    block: usize,
+    known: Fact<'a>,
+    edge: Edge,
+}
+
+/// Whether the test of `exit` has the same outcome after `arm` as before it.
+fn keeps(arm: &Block, exit: &Exit) -> bool {
+    use vlk_ir::ir::visit;
+
+    let sides = [&exit.lhs, &exit.rhs];
+    !sides.iter().any(|side| visit::reads_memory(side))
+        && !arm.stmts.iter().any(|stmt| {
+            visit::statement_writes(stmt).iter().any(|written| {
+                sides
+                    .iter()
+                    .any(|side| visit::reads_register(side, *written))
+            })
+        })
+}
+
+/// A compiler that knows `i == n` where a loop ends or in the arm of an `if` sends the way on
+/// straight to where a later `if (i != n)` would go, making that place a join only a goto
+/// reaches. Through the test again, that way meets the other paths before it.
 fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
     let graph = Cfg::normal(&ir.blocks);
     let ends = JumpEnds::new(&ir.blocks, &graph.index);
@@ -515,7 +546,7 @@ fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
     let (tests, sources): (Vec<&Exit>, Vec<&Exit>) = exits
         .iter()
         .partition(|exit| ir.blocks[exit.block].stmts.len() == 1);
-    if tests.is_empty() || sources.is_empty() {
+    if tests.is_empty() {
         return None;
     }
     // Which blocks go to each place, past those that only jump.
@@ -530,80 +561,109 @@ fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
             entering.entry(end).or_default().push(block);
         }
     }
-    let mut leading: FxHashMap<u64, Vec<(&Exit, bool)>> = FxHashMap::default();
+    let mut leading: FxHashMap<u64, Vec<Way>> = FxHashMap::default();
     for source in sources {
-        leading
-            .entry(source.taken)
-            .or_default()
-            .push((source, true));
-        leading
-            .entry(source.otherwise)
-            .or_default()
-            .push((source, false));
+        for (place, holds, edge) in [
+            (source.taken, true, Edge::Taken),
+            (source.otherwise, false, Edge::Fallen),
+        ] {
+            leading.entry(place).or_default().push(Way {
+                block: source.block,
+                known: (source.test(), holds),
+                edge,
+            });
+        }
+    }
+    for exit in exits.iter().filter(|exit| exit.taken != exit.otherwise) {
+        for (arm, holds) in [(exit.taken, true), (exit.otherwise, false)] {
+            if let Some(arm) = graph.index.get(&arm).copied()
+                && let [_] = graph.predecessors[arm].as_slice()
+                && let [next] = graph.successors[arm].as_slice()
+                && keeps(&ir.blocks[arm], exit)
+            {
+                let place = ends.of(ir.blocks[*next].start);
+                leading.entry(place).or_default().push(Way {
+                    block: arm,
+                    known: (exit.test(), holds),
+                    edge: Edge::End,
+                });
+            }
+        }
     }
     let number = numbered(&graph);
     let loops = loops(&graph);
-    let mut taken: Vec<(usize, u64)> = Vec::new();
-    let mut fallen: Vec<(usize, u64)> = Vec::new();
+    let mut sent: Vec<(usize, Edge, u64)> = Vec::new();
     for test in tests {
         for (place, outcome) in [(test.taken, true), (test.otherwise, false)] {
-            let again: Vec<(&Exit, bool)> = leading
+            let again: Vec<&Way> = leading
                 .get(&place)
                 .into_iter()
                 .flatten()
-                .copied()
-                .filter(|(source, holds)| {
+                .filter(|way| {
                     // Going back to the test would make a loop, and going to it past the start
                     // of its loop would give that a second one.
-                    number[source.block] < number[test.block]
+                    number[way.block] < number[test.block]
                         && loops
-                            .left(test.block, source.block)
+                            .left(test.block, way.block)
                             .all(|header| header == test.block)
-                        && implied((source.test(), *holds), test.test()) == Some(outcome)
+                        && implied(way.known, test.test()) == Some(outcome)
                 })
                 .collect();
-            // The place is no join any more when only the test still goes there.
+            // Then all ways to the place come through the test.
             let settles = entering.get(&place).is_some_and(|entering| {
                 entering.iter().all(|from| {
-                    *from == test.block || again.iter().any(|(source, _)| source.block == *from)
+                    graph.dominators().dominates(test.block, *from)
+                        || again.iter().any(|way| way.block == *from)
                 })
             });
-            if again.is_empty() || !settles {
+            if !settles {
                 continue;
             }
             let start = ir.blocks[test.block].start;
-            for (source, holds) in again {
-                let edges = if holds { &mut taken } else { &mut fallen };
-                if !edges.iter().any(|(block, _)| *block == source.block) {
-                    edges.push((source.block, start));
+            for way in again {
+                let known = |(block, edge, _): &(usize, Edge, u64)| {
+                    *block == way.block && *edge == way.edge
+                };
+                if !sent.iter().any(known) {
+                    sent.push((way.block, way.edge, start));
                 }
             }
         }
     }
-    if taken.is_empty() && fallen.is_empty() {
+    if sent.is_empty() {
         return None;
     }
     let mut rewritten = ir.clone();
     let mut starts = UnusedStarts::of(ir);
-    for (block, start) in taken {
-        if let Some(Stmt {
-            kind: StmtKind::Brif { target, .. },
-            ..
-        }) = rewritten.blocks[block].stmts.last_mut()
-        {
-            *target = start;
+    // Later positions first, so the earlier ones stay where they were.
+    sent.sort_by_key(|(block, _, _)| std::cmp::Reverse(*block));
+    for (block, edge, start) in sent {
+        match (edge, rewritten.blocks[block].stmts.last_mut()) {
+            (
+                Edge::Taken,
+                Some(Stmt {
+                    kind: StmtKind::Brif { target, .. },
+                    ..
+                }),
+            )
+            | (
+                Edge::End,
+                Some(Stmt {
+                    kind: StmtKind::Br { target },
+                    ..
+                }),
+            ) => *target = start,
+            _ => {
+                let jump = Block {
+                    start: starts.take(),
+                    stmts: vec![Stmt::branch(start)],
+                };
+                rewritten.blocks.insert(block + 1, jump);
+            }
         }
     }
-    // Later positions first, so the earlier ones stay where they were.
-    fallen.sort_unstable_by_key(|(block, _)| std::cmp::Reverse(*block));
-    for (block, start) in fallen {
-        let jump = Block {
-            start: starts.take(),
-            stmts: vec![Stmt::branch(start)],
-        };
-        rewritten.blocks.insert(block + 1, jump);
-    }
-    Some(rewritten)
+    // Both ways on from an earlier copy of a test may lead through that now.
+    Some(without_repeated_tests(&rewritten).unwrap_or(rewritten))
 }
 
 /// `base + offset`, taken at `bits` bits.
@@ -723,14 +783,22 @@ fn with_one_entry(ir: &FunctionIr) -> Option<FunctionIr> {
         let Some(above) = dominators.idom[header].filter(|_| !pending.is_empty()) else {
             continue;
         };
-        let mut inside = vec![false; ir.blocks.len()];
-        inside[header] = true;
+        let mut returns = vec![false; ir.blocks.len()];
+        returns[header] = true;
         while let Some(block) = pending.pop() {
             if block != above
                 && number[block] != usize::MAX
-                && !std::mem::replace(&mut inside[block], true)
+                && !std::mem::replace(&mut returns[block], true)
             {
                 pending.extend(&graph.predecessors[block]);
+            }
+        }
+        // Code before the loop leads to its header too, but is not reached from there.
+        let mut inside = vec![false; ir.blocks.len()];
+        pending.push(header);
+        while let Some(block) = pending.pop() {
+            if returns[block] && !std::mem::replace(&mut inside[block], true) {
+                pending.extend(&graph.successors[block]);
             }
         }
         let entries: Vec<usize> = (0..ir.blocks.len())
@@ -742,9 +810,13 @@ fn with_one_entry(ir: &FunctionIr) -> Option<FunctionIr> {
             })
             .collect();
         if let [one, other] = entries[..]
-            && let Some((_, code)) = [(one, other), (other, one)]
+            && let Some((_, (_, code))) = [(one, other), (other, one)]
                 .into_iter()
-                .filter_map(|(entry, start)| code_to(entry, start, &inside))
+                .filter_map(|(entry, start)| {
+                    // From a start that leaves the loop no way in has to jump past it.
+                    let leaves = graph.successors[start].iter().any(|next| !inside[*next]);
+                    Some((!leaves, code_to(entry, start, &inside)?))
+                })
                 .min()
         {
             let mut from = graph.predecessors[code[0]].clone();
@@ -885,8 +957,9 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
         let leaving =
             super::exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[shared].start);
         let mut goes_on = None;
-        let lines = match (leaving, graph.successors[shared].as_slice()) {
-            (None, [next]) => {
+        // Lines that others pass by on the way to the same place are made again without it.
+        let passed = match graph.successors[shared].as_slice() {
+            [next] => {
                 let next = ends.of(ir.blocks[*next].start);
                 let Some(next) = graph.index.get(&next) else {
                     continue;
@@ -910,8 +983,15 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
                         .all(|stmt| plain(stmt) || matches!(stmt.kind, StmtKind::Call(_))))
                 .then_some(steps)
             }
-            // What leaves is passed by where the ways to other shared code cross those to it.
-            (Some(_), next) => leaving.filter(|_| {
+            _ => None,
+        };
+        // What leaves is passed by where the ways to other shared code cross those to it.
+        let lines = passed.or_else(|| {
+            let next = &graph.successors[shared];
+            if returns_what_is_set(ir, &graph, &loops, shared, &from) {
+                return Some(0);
+            }
+            leaving.filter(|_| {
                 own[above] <= depth[above]
                     || dominators.children(above).iter().any(|other| {
                         *other != shared
@@ -920,9 +1000,8 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
                                 || joins(*other)
                                     && copied.iter().all(|(code, _)| code[0] != *other))
                     })
-            }),
-            _ => None,
-        };
+            })
+        });
         let repeats = lines.is_some_and(|lines| {
             super::node::repeats_well(lines * (from.len() - 1), 1)
                 && from.iter().all(|from| number[*from] < number[shared])
@@ -936,10 +1015,66 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
             // The block before runs on into the lines.
             let stays = from.iter().position(|from| from + 1 == shared);
             from.swap_remove(stays.unwrap_or(from.len() - 1));
-            copied.extend(from.into_iter().map(|from| (vec![shared], vec![from])));
+            let code: Vec<usize> = if passed.is_some() {
+                vec![shared]
+            } else {
+                let next = |block: &usize| match graph.successors[*block].as_slice() {
+                    [next] => Some(*next),
+                    _ => None,
+                };
+                std::iter::successors(Some(shared), next).collect()
+            };
+            copied.extend(from.into_iter().map(|from| (code.clone(), vec![from])));
         }
     }
     made_again(ir, copied)
+}
+
+/// Whether `shared` only returns a variable that each of the ways from `from` sets last, so that
+/// each can return its own value in place of that. A loop left there goes on with the variable.
+fn returns_what_is_set(
+    ir: &FunctionIr,
+    graph: &Cfg,
+    loops: &super::dominance::Loops,
+    shared: usize,
+    from: &[usize],
+) -> bool {
+    let [
+        Stmt {
+            kind:
+                StmtKind::Ret {
+                    value: Expr::Reg { index, .. },
+                    ..
+                },
+            ..
+        },
+    ] = ir.blocks[shared].stmts.as_slice()
+    else {
+        return false;
+    };
+    let sets = |stmt: &Stmt| {
+        statement_destinations(stmt)
+            .iter()
+            .any(|dest| dest.index == *index)
+    };
+    let before_jump = |block: &usize| {
+        let jumps = matches!(
+            ir.blocks[*block].stmts.as_slice(),
+            [Stmt {
+                kind: StmtKind::Br { .. },
+                ..
+            }]
+        );
+        match graph.predecessors[*block].as_slice() {
+            [before] if jumps => Some(*before),
+            _ => None,
+        }
+    };
+    from.iter().all(|from| {
+        loops.left(*from, shared).next().is_none()
+            && std::iter::successors(Some(*from), before_jump)
+                .any(|block| ir.blocks[block].stmts.iter().any(sets))
+    })
 }
 
 fn plain(stmt: &Stmt) -> bool {
@@ -956,7 +1091,6 @@ fn made_again(ir: &FunctionIr, copied: Vec<(Vec<usize>, Vec<usize>)>) -> Option<
         return None;
     }
     let mut rewritten = ir.clone();
-    let index = cfg::index(&ir.blocks);
     let mut starts = UnusedStarts::of(ir);
     let redirect = |stmts: &mut [Stmt], places: &FxHashMap<u64, u64>| {
         for target in stmts.iter_mut().flat_map(Stmt::targets_mut) {
@@ -985,12 +1119,6 @@ fn made_again(ir: &FunctionIr, copied: Vec<(Vec<usize>, Vec<usize>)>) -> Option<
             }
         }
         let end = ir.blocks.len();
-        if let Some(code) = super::exits::leaving_code(&ir.blocks, &index, first) {
-            let stmts = code.into_iter().cloned().collect();
-            let start = places[&first];
-            added.push((end, Block { start, stmts }));
-            continue;
-        }
         for block in code {
             let mut stmts = ir.blocks[block].stmts.clone();
             redirect(&mut stmts, &places);
@@ -1133,16 +1261,28 @@ type Test<'a> = (Cond, u8, &'a Expr, &'a Expr);
 type Fact<'a> = (Test<'a>, bool);
 
 /// What a test comes to where `fact` is known to hold or not: when the
-/// two compare the same values, or when the test's operands come to constants once each
-/// selection made on the fact's comparison takes the side the fact decides.
+/// two compare the same values, or when the test's operands come to constants once a value
+/// equal to a constant is that and each selection made on the fact's comparison takes the side
+/// the fact decides.
 fn implied(fact: Fact<'_>, test: Test<'_>) -> Option<bool> {
     if let Some(outcome) = same_comparison(fact, test) {
         return Some(outcome);
     }
     use vlk_ir::ir::semantics;
     let (cond, width, lhs, rhs) = test;
+    let ((known, known_width, left, right), holds) = fact;
+    let equal = width == known_width
+        && (known == Cond::Eq) == holds
+        && matches!(known, Cond::Eq | Cond::Ne);
     let value = |operand: &Expr| {
-        let mut operand = operand.clone();
+        let mut operand = match (left, right) {
+            (value, constant @ Expr::Const(..)) | (constant @ Expr::Const(..), value)
+                if equal && operand == value =>
+            {
+                constant.clone()
+            }
+            _ => operand.clone(),
+        };
         decide(&mut operand, fact);
         semantics::evaluate(&operand, &|_| None)
     };

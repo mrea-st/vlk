@@ -104,6 +104,7 @@ fn evidence() -> Evidence {
         numbers: FxHashMap::default(),
         carried: FxHashSet::default(),
         products: FxHashSet::default(),
+        numbered: FxHashMap::default(),
         bitwise: FxHashMap::default(),
         floats: None,
         stack_floats: std::collections::BTreeMap::new(),
@@ -154,7 +155,9 @@ fn the_high_word_of_a_widening_product_belongs_to_its_low_word() {
     assert!(low.low_of.is_some());
     assert_eq!(high.high_of, low.low_of);
     // Another product is a value of its own.
-    let other = evidence.eval(&product, &state);
+    let square = Expr::bin(BinOp::Mul, word(Expr::reg(0, 64)), word(Expr::reg(0, 64)));
+    let other = evidence.eval(&square, &state);
+    assert!(other.low_of.is_some());
     assert_ne!(other.low_of, low.low_of);
     // A shift by anything else takes no word of it.
     let shifted = evidence.eval(
@@ -448,6 +451,29 @@ fn the_words_of_a_shifted_value_belong_together() {
     ));
 }
 
+/// PowerPC computes each word of a product with an instruction of its own.
+#[test]
+fn the_two_words_of_a_product_computed_apart_belong_together() {
+    let (mut evidence, mut state) = (evidence(), State::default());
+    for (register, input) in [(4, 0), (5, 1)] {
+        state.registers.insert(register, Value::input(input));
+    }
+    let register = |index| word(Expr::reg(index, 64));
+    let product = |a, b| Expr::bin(BinOp::Mul, register(a), register(b));
+    values(
+        &mut evidence,
+        &mut state,
+        &[
+            (0, word(product(4, 5))),
+            (1, Expr::bin(BinOp::Shr, product(5, 4), Expr::number(32))),
+            (2, Expr::bin(BinOp::Shr, product(4, 4), Expr::number(32))),
+        ],
+    );
+    assert!(state.registers[&0].low_of.is_some());
+    assert_eq!(state.registers[&0].low_of, state.registers[&1].high_of);
+    assert_ne!(state.registers[&0].low_of, state.registers[&2].high_of);
+}
+
 /// ARM adds a pair of words to the 64 bits of a product.
 #[test]
 fn a_product_with_more_added_keeps_its_two_words() {
@@ -646,7 +672,12 @@ fn a_borrow_taken_away_with_the_high_word_joins_the_words_of_the_difference() {
     let register = |index| word(Expr::reg(index, 64));
     let product = Expr::bin(BinOp::Mul, register(4), register(5));
     let high = Expr::bin(BinOp::Shr, Expr::reg(50, 64), Expr::number(32));
-    let (mut evidence, mut state) = (evidence(), State::default());
+    // Only a processor without a carry flag computes the borrow into a register.
+    let mut evidence = Evidence {
+        isa: Isa::RiscV32,
+        ..evidence()
+    };
+    let mut state = State::default();
     let values = values(
         &mut evidence,
         &mut state,
@@ -764,4 +795,63 @@ fn a_double_in_general_registers_is_returned_in_both_words() {
         let ret = declaration(&program, 0, 2).and_then(|declaration| declaration.ret);
         assert_eq!(ret, Some(CType::U64), "{isa:?} {words:x?}");
     }
+}
+
+/// The register of the high word is one any function may write.
+#[test]
+fn what_a_division_or_a_loop_leaves_in_the_second_result_register_is_not_returned() {
+    let result = |code: &[u8]| {
+        let mut code = code.to_vec();
+        code.resize(code.len().next_multiple_of(4), 0x90);
+        let words: Vec<u32> = code
+            .as_chunks()
+            .0
+            .iter()
+            .map(|&word| u32::from_le_bytes(word))
+            .collect();
+        let program = program_of(Isa::I386, FloatAbi::Soft, &words, &[(0, "f")]);
+        declaration(&program, 0, 2).and_then(|declaration| declaration.ret)
+    };
+    let narrow: [(&str, &[u8]); 5] = [
+        (
+            "cdq; idiv",
+            &[0x8b, 0x44, 0x24, 0x04, 0x99, 0xf7, 0x7c, 0x24, 0x08, 0xc3],
+        ),
+        (
+            "mul by the inverse of 10",
+            &[
+                0x8b, 0x4c, 0x24, 0x04, 0xba, 0xcd, 0xcc, 0xcc, 0xcc, 0x89, 0xc8, 0xf7, 0xe2, 0x89,
+                0xd0, 0xc1, 0xe8, 0x03, 0xc3,
+            ],
+        ),
+        (
+            "mul by the inverse of 7",
+            &[
+                0x8b, 0x4c, 0x24, 0x04, 0xba, 0x25, 0x49, 0x92, 0x24, 0x89, 0xc8, 0xf7, 0xe2, 0x89,
+                0xc8, 0x29, 0xd0, 0xd1, 0xe8, 0x01, 0xd0, 0xc1, 0xe8, 0x02, 0xc3,
+            ],
+        ),
+        (
+            "imul by the inverse of 7",
+            &[
+                0x8b, 0x4c, 0x24, 0x04, 0xb8, 0x93, 0x24, 0x49, 0x92, 0xf7, 0xe9, 0x01, 0xca, 0x89,
+                0xd0, 0xc1, 0xe8, 0x1f, 0xc1, 0xfa, 0x02, 0x01, 0xd0, 0xc3,
+            ],
+        ),
+        (
+            "a counter beside a sum",
+            &[
+                0x8b, 0x4c, 0x24, 0x04, 0x31, 0xc0, 0x31, 0xd2, 0x03, 0x04, 0x91, 0x83, 0xc2, 0x01,
+                0x3b, 0x54, 0x24, 0x08, 0x75, 0xf4, 0xc3,
+            ],
+        ),
+    ];
+    for (code, bytes) in narrow {
+        assert_ne!(result(bytes), Some(CType::U64), "{code}");
+    }
+    // mov eax, [esp + 4]; mul dword ptr [esp + 8]; ret
+    assert_eq!(
+        result(&[0x8b, 0x44, 0x24, 0x04, 0xf7, 0x64, 0x24, 0x08, 0xc3]),
+        Some(CType::U64)
+    );
 }

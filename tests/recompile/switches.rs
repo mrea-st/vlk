@@ -169,10 +169,7 @@ fn printed_switch_default_traps() {
     assert!(candidate.code.contains("default:"), "{}", candidate.code);
     assert!(!candidate.code.contains("goto "), "{}", candidate.code);
     assert!(candidate.code.contains("sub_200();"), "{}", candidate.code);
-    candidate.code = format!(
-        "_Noreturn static uint64_t sub_200(void) {{ __builtin_trap(); }}\n{}",
-        candidate.code
-    );
+    candidate.callees.insert("sub_200".to_owned(), 0x200);
     check_candidates("switch-default-trap", vec![candidate], Mode::Registers, &[]);
 }
 

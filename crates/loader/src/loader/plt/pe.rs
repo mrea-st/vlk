@@ -42,9 +42,6 @@ fn named_imports<Pe: object::read::pe::ImageNtHeaders>(
         .and_then(|at| pe::delayed_imports(&mapped, at, width, size).ok());
     let mut imports = FxHashMap::default();
     for import in [bound, delayed].into_iter().flatten().flatten() {
-        if import.slots == 0 {
-            continue;
-        }
         let library = import.library.to_ascii_lowercase();
         let slots = file
             .relative_address_base()

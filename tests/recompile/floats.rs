@@ -165,6 +165,7 @@ fn printed_masked_float_operands_preserve_result_bits() {
 
 #[test]
 fn printed_scalar_half_immediate_wrappers_preserve_raw_patterns() {
+    let functions = common::Program::default();
     let mut source = String::from(
         "#include <stdint.h>\n#include <inttypes.h>\n#include <stdio.h>\n#include <stdbool.h>\n",
     );
@@ -252,7 +253,7 @@ fn printed_scalar_half_immediate_wrappers_preserve_raw_patterns() {
             );
             let suffix = if optimized { "optimized" } else { "raw" };
             ir.name = Some(format!("half_{suffix}_{immediate}"));
-            source.push_str(&vlk::render::render(&ir, &[], &Default::default(), &[]));
+            source.push_str(&functions.render(&ir, &[], &Default::default(), &[]));
             source.push('\n');
         }
         if native {
@@ -264,6 +265,7 @@ fn printed_scalar_half_immediate_wrappers_preserve_raw_patterns() {
         }
     }
     body.push_str("return 0;\n}\n");
+    let mut source = functions.joined(&source);
     source.push_str(&body);
     let input = scratch.join("half.c");
     std::fs::write(&input, source).unwrap();
@@ -1251,9 +1253,10 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
                     "{name}"
                 );
                 let text = vlk::render::render(&ir, &[], &Default::default(), &[]);
-                if case != "readonly" {
-                    let slot = if case == "overwritten" { "v2" } else { "v1" };
-                    assert!(text.contains(&format!("uint64_t {slot} =")), "{text}");
+                match case {
+                    "mixed_raw" => assert!(text.contains("uint64_t v1 ="), "{text}"),
+                    "overwritten" => assert!(text.contains(&format!("{ty} v2 =")), "{text}"),
+                    _ => {}
                 }
                 source.push_str(&text);
                 if case == "mixed_raw" {

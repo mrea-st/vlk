@@ -1,12 +1,13 @@
 //! The exponent, the significand and the fraction of floats, and the choices made by their
 //! class.
 
-use super::super::{Cond, Expr, Lifter, Mnemonic, Operation, Precision};
+use super::super::{Cond, Expr, Lifter, Mnemonic, Operation, Precision, memory_address};
 use super::floats::{Floats, fraction_rounded, rounding};
 use super::form::{Form, lane, packed};
+use crate::analysis::constant_data::constant;
 use vlk_ir::ir::{ChosenSign, SignificandInterval};
 
-/// The operands an instruction reads.
+/// The operands an instruction computes with, but for the table of a fix-up.
 fn operands(mnemonic: Mnemonic) -> Option<&'static [u32]> {
     use Mnemonic::*;
     Some(match mnemonic {
@@ -15,7 +16,7 @@ fn operands(mnemonic: Mnemonic) -> Option<&'static [u32]> {
         Vgetexpsh | Vgetexpss | Vgetexpsd | Vgetmantsh | Vgetmantss | Vgetmantsd | Vreducesh
         | Vreducess | Vreducesd => &[2],
         Vrangeps | Vrangepd | Vrangess | Vrangesd => &[1, 2],
-        Vfixupimmps | Vfixupimmpd | Vfixupimmss | Vfixupimmsd => &[0, 1, 2],
+        Vfixupimmps | Vfixupimmpd | Vfixupimmss | Vfixupimmsd => &[0, 1],
         _ => return None,
     })
 }
@@ -56,6 +57,22 @@ fn operation(mnemonic: Mnemonic, precision: Precision, immediate: u8) -> Option<
     })
 }
 
+/// The table that fixes up lane `index`, if it is the same on every run and leaves nothing
+/// open: its 2 makes a NaN quiet, and no manual says what it makes of the numbers and the
+/// infinities, whose places are the last six.
+fn table(form: &Form, lifter: &Lifter, index: usize, bits: u32) -> Option<Expr> {
+    let Expr::Const(start, _) = memory_address(form.ins)? else {
+        return None;
+    };
+    let bytes = bits / 8;
+    let index = if form.ins.is_broadcast() { 0 } else { index };
+    let address = start.checked_add(index as u64 * u64::from(bytes))?;
+    let table = constant(lifter.image, address, bytes as u8)?;
+    (2..8)
+        .all(|place| table >> (4 * place) & 15 != 2)
+        .then(|| Expr::number(table))
+}
+
 pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     let mnemonic = form.ins.mnemonic();
     let operands = operands(mnemonic)?;
@@ -63,6 +80,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     let (precision, bits) = (floats.precision(), floats.bits);
     let immediate = form.ins.immediate8();
     let operation = operation(mnemonic, precision, immediate);
+    let fixes_up = matches!(operation, Some(Operation::FloatFixup(_)));
     let computed = |lanes| {
         floats.through(rounding(immediate), lanes, |mut args| match operation {
             Some(operation) => Expr::apply(operation, args),
@@ -70,10 +88,13 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         })
     };
     if floats.scalar {
-        let args = operands
+        let mut args = operands
             .iter()
             .map(|index| form.lowest(lifter, *index, bits))
-            .collect::<Option<_>>()?;
+            .collect::<Option<Vec<_>>>()?;
+        if fixes_up {
+            args.push(table(form, lifter, 0, bits)?);
+        }
         return form.write_low(lifter, computed(args), bits);
     }
     let sources = operands
@@ -82,14 +103,16 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         .collect::<Option<Vec<_>>>()?;
     let lanes = (0..form.parts * (64 / bits) as usize)
         .map(|index| {
-            computed(
-                sources
-                    .iter()
-                    .map(|source| lane(source, index, bits))
-                    .collect(),
-            )
+            let mut args: Vec<Expr> = sources
+                .iter()
+                .map(|source| lane(source, index, bits))
+                .collect();
+            if fixes_up {
+                args.push(table(form, lifter, index, bits)?);
+            }
+            Some(computed(args))
         })
-        .collect();
+        .collect::<Option<_>>()?;
     form.write(lifter, packed(lanes, bits), bits)
 }
 

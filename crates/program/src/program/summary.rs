@@ -70,6 +70,9 @@ impl Returned {
 pub struct WideValues {
     pub params: Vec<(u16, vlk_types::types::CType)>,
     pub result: Option<(u16, vlk_types::types::CType)>,
+    /// The first integer argument register where the function returns such a value and
+    /// otherwise leaves the register alone, which is then no argument.
+    pub unread: Option<u16>,
 }
 
 /// What the types of a function's parameters tell the analysis of a caller

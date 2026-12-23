@@ -9,7 +9,7 @@ use serde::Serialize;
 use crate::deadline::passed;
 use crate::error::{Error, Result};
 use crate::ir::{Expr, FunctionIr, Stmt, StmtKind};
-use crate::loader::Function;
+use crate::loader::{Function, Image};
 use crate::service::Binary;
 
 const FEATURES: [(&str, f64); 6] = [
@@ -114,10 +114,7 @@ impl Index {
             let mut features = Features::from_ir(ir);
             features.bags[1] = calls.remove(&function.addr).unwrap_or_default();
             features.bags[3] = strings.remove(&function.addr).unwrap_or_default();
-            // A number that is an address says nothing about what the function does.
-            let mut numbers = constants(ir);
-            numbers.retain(|number| binary.image().section_at(*number).is_none());
-            features.bags[2] = numbers
+            features.bags[2] = numbers(constants(ir), binary.image())
                 .into_iter()
                 .map(|number| (Cow::Owned(number.to_string()), 1))
                 .collect();
@@ -281,18 +278,27 @@ impl Features {
     }
 }
 
-/// The numbers the statements of a function hold.
-fn constants(ir: &FunctionIr) -> BTreeSet<u64> {
+/// The constants of a function, each with whether it may be an address.
+pub(crate) fn constants(ir: &FunctionIr) -> BTreeSet<(u64, bool)> {
     let statements = ir.blocks.iter().flat_map(|block| &block.stmts);
     let mut pending: Vec<&Expr> = statements.flat_map(Stmt::operands).collect();
     let mut constants = BTreeSet::new();
     while let Some(expression) = pending.pop() {
         if let Expr::Const(value, _) = expression {
-            constants.insert(*value);
+            constants.insert((*value, expression.place().is_some()));
         }
         pending.extend(crate::ir::visit::children(expression));
     }
     constants
+}
+
+/// The constants that are no address, which says nothing about what a function does.
+pub(crate) fn numbers(constants: BTreeSet<(u64, bool)>, image: &Image) -> BTreeSet<u64> {
+    constants
+        .into_iter()
+        .filter(|(value, place)| !place || image.section_at(*value).is_none())
+        .map(|(value, _)| value)
+        .collect()
 }
 
 fn expression(root: &Expr, operations: &mut Bag) {
@@ -355,6 +361,22 @@ mod tests {
         assert_eq!(overlap(&left, &Bag::new()), 0.0);
         let large = Bag::from([("add".into(), u64::MAX)]);
         assert_eq!(overlap(&large, &large), 1.0);
+    }
+
+    /// The sections of an object file start at zero, where small numbers would lie too.
+    #[test]
+    fn a_number_that_equals_an_address_is_a_feature() {
+        let image = Image::from_code(Isa::X86_64, 0, vec![0; 64]);
+        let ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                Stmt::ret(Expr::number(4)),
+                Stmt::ret(Expr::address(8)),
+                Stmt::ret(Expr::literal(16, crate::ir::Origin::Unknown)),
+                Stmt::ret(Expr::literal(100, crate::ir::Origin::Unknown)),
+            ],
+        );
+        assert_eq!(numbers(constants(&ir), &image), BTreeSet::from([4, 100]));
     }
 
     #[test]

@@ -56,19 +56,19 @@ pub enum Convention {
     /// A Linux system call on RISC-V: the number in a7, then the arguments
     /// in a0 to a5; it overwrites a0.
     SyscallRiscv,
-    /// The 32-bit PowerPC System V convention: eight integer arguments in
+    /// The 32-bit `PowerPC` System V convention: eight integer arguments in
     /// r3 to r10 and eight floats in f1 to f8; a 64-bit integer takes two
     /// registers, high word first.
     PowerPc,
-    /// A Linux system call on 32-bit PowerPC: the number in r0, then the
+    /// A Linux system call on 32-bit `PowerPC`: the number in r0, then the
     /// arguments in r3 to r8; it overwrites r0 and r3 to r12, and sets cr0's
     /// summary overflow bit when the call failed.
     SyscallPowerPc,
-    /// The 64-bit PowerPC ELF v2 convention: each argument has a doubleword
+    /// The 64-bit `PowerPC` ELF v2 convention: each argument has a doubleword
     /// place, an integer in r3 to r10 by its place and a float in the next of
     /// f1 to f13; the stack holds the places past the eighth.
     Elfv2,
-    /// A Linux system call on 64-bit PowerPC, passed as on 32-bit PowerPC.
+    /// A Linux system call on 64-bit `PowerPC`, passed as on 32-bit `PowerPC`.
     SyscallPowerPc64,
     /// Go's write barrier on x86-64: it takes nothing, keeps every other
     /// general register, and returns in r11 where to record the pointers
@@ -168,7 +168,7 @@ impl Convention {
     /// - MIPS n64 keeps every 32-bit value sign-extended, `unsigned int` too,
     ///   and extends narrower types by their own signedness; o32 promotes
     ///   bytes and halfwords to words.
-    /// - PowerPC extends every integer narrower than its register by its
+    /// - `PowerPC` extends every integer narrower than its register by its
     ///   own signedness (ELF v2 and the 32-bit System V supplement).
     /// - The 32-bit Arm ABI extends an integer narrower than a word to a word.
     /// - Apple's `AArch64` ABI has the caller extend an argument narrower
@@ -198,7 +198,7 @@ impl Convention {
     /// How a register that returns a result of type `ty` holds it, where the
     /// processor-specific ABI has the callee fix the bits above the type's:
     /// as the first argument of that type for RISC-V, MIPS n64, the 32-bit
-    /// Arm ABI and PowerPC. MIPS o32 and Apple's `AArch64` ABI say nothing of
+    /// Arm ABI and `PowerPC`. MIPS o32 and Apple's `AArch64` ABI say nothing of
     /// the bits a narrow result leaves.
     #[must_use]
     pub fn result_extension(self, ty: &super::CType) -> Option<Extension> {
@@ -384,8 +384,8 @@ impl Convention {
 
     /// Whether a floating-point argument past the named ones of a variadic call takes the
     /// next integer register or stack slot, as the bits of its value or, on Windows x64 and
-    /// PowerPC ELF v2, beside a copy in a float register. System V x86-64, `AArch64` other than
-    /// on Windows, and 32-bit PowerPC pass it in a float register instead.
+    /// `PowerPC` ELF v2, beside a copy in a float register. System V x86-64, `AArch64` other than
+    /// on Windows, and 32-bit `PowerPC` pass it in a float register instead.
     #[must_use]
     pub fn unnamed_floats_take_integer_places(self) -> bool {
         matches!(
@@ -443,6 +443,16 @@ impl Convention {
                     | Self::N64
                     | Self::Elfv2
             )
+    }
+
+    /// The first doublewords of the registers that pass vectors, where scalar floats go in
+    /// others: v2 to v13 under ELF v2, of which the first eight return them.
+    #[must_use]
+    pub fn vector_arguments(self) -> &'static [u16] {
+        match self {
+            Self::Elfv2 => &[136, 138, 140, 142, 144, 146, 148, 150, 152, 154, 156, 158],
+            _ => &[],
+        }
     }
 
     /// The registers that return floats. A structure of floats of one type comes back in

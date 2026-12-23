@@ -1269,6 +1269,51 @@ fn float_forms_match_the_processor() {
         0x9ec2_6020, // scvtf h0, x1, #40
         0x9ec2_3020, // scvtf h0, x1, #52
         0x9ec3_1020, // ucvtf h0, x1, #60
+        0x6e82_c420, // fcmla v0.4s, v1.4s, v2.4s, #0
+        0x6e82_cc20, // fcmla v0.4s, v1.4s, v2.4s, #90
+        0x6e82_d420, // fcmla v0.4s, v1.4s, v2.4s, #180
+        0x6e82_dc20, // fcmla v0.4s, v1.4s, v2.4s, #270
+        0x2e82_cc20, // fcmla v0.2s, v1.2s, v2.2s, #90
+        0x6ec2_c420, // fcmla v0.2d, v1.2d, v2.2d, #0
+        0x6ec2_dc20, // fcmla v0.2d, v1.2d, v2.2d, #270
+        0x6ec1_d400, // fcmla v0.2d, v0.2d, v1.2d, #180
+        0x6e42_c420, // fcmla v0.8h, v1.8h, v2.8h, #0
+        0x6e42_dc20, // fcmla v0.8h, v1.8h, v2.8h, #270
+        0x2e42_d420, // fcmla v0.4h, v1.4h, v2.4h, #180
+        0x6f82_1820, // fcmla v0.4s, v1.4s, v2.s[1], #0
+        0x6f82_7020, // fcmla v0.4s, v1.4s, v2.s[0], #270
+        0x6f42_3820, // fcmla v0.8h, v1.8h, v2.h[2], #90
+        0x2f62_5020, // fcmla v0.4h, v1.4h, v2.h[1], #180
+        0x6e82_e420, // fcadd v0.4s, v1.4s, v2.4s, #90
+        0x6e82_f420, // fcadd v0.4s, v1.4s, v2.4s, #270
+        0x2e82_f420, // fcadd v0.2s, v1.2s, v2.2s, #270
+        0x6ec2_e420, // fcadd v0.2d, v1.2d, v2.2d, #90
+        0x6ec1_f400, // fcadd v0.2d, v0.2d, v1.2d, #270
+        0x6e42_e420, // fcadd v0.8h, v1.8h, v2.8h, #90
+        0x2e42_f420, // fcadd v0.4h, v1.4h, v2.4h, #270
+        0x4e22_ec20, // fmlal v0.4s, v1.4h, v2.4h
+        0x0e22_ec20, // fmlal v0.2s, v1.2h, v2.2h
+        0x6e22_cc20, // fmlal2 v0.4s, v1.4h, v2.4h
+        0x2e22_cc20, // fmlal2 v0.2s, v1.2h, v2.2h
+        0x4ea2_ec20, // fmlsl v0.4s, v1.4h, v2.4h
+        0x0ea2_ec20, // fmlsl v0.2s, v1.2h, v2.2h
+        0x6ea2_cc20, // fmlsl2 v0.4s, v1.4h, v2.4h
+        0x2ea2_cc20, // fmlsl2 v0.2s, v1.2h, v2.2h
+        0x4f92_0820, // fmlal v0.4s, v1.4h, v2.h[5]
+        0x0fb2_0020, // fmlal v0.2s, v1.2h, v2.h[3]
+        0x6fa2_8820, // fmlal2 v0.4s, v1.4h, v2.h[6]
+        0x2f82_8020, // fmlal2 v0.2s, v1.2h, v2.h[0]
+        0x4f92_4020, // fmlsl v0.4s, v1.4h, v2.h[1]
+        0x0f82_4820, // fmlsl v0.2s, v1.2h, v2.h[4]
+        0x6fb2_c820, // fmlsl2 v0.4s, v1.4h, v2.h[7]
+        0x2fa2_c020, // fmlsl2 v0.2s, v1.2h, v2.h[2]
+        0x5ee1_f820, // frecpx d0, d1
+        0x5ea1_f820, // frecpx s0, s1
+        0x5ef9_f820, // frecpx h0, h1
+        0x5ee1_d820, // frecpe d0, d1
+        0x7ee1_d820, // frsqrte d0, d1
+        0x4ee1_d820, // frecpe v0.2d, v1.2d
+        0x6ee1_d820, // frsqrte v0.2d, v1.2d
     ] {
         let ir = lift_words(&[word, RET]).expect("lifts");
         assert!(unsupported(&ir).is_none(), "{word:08x}: {}", ir.render());

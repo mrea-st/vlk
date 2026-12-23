@@ -1,3 +1,4 @@
+use super::Ways;
 use crate::render::structure::Node;
 use crate::render::structure::node::{self, breaks_out, ends, jumps, leaves, merge_origins};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -6,13 +7,13 @@ use vlk_ir::ir::{Call, Cond, Expr, Stmt, StmtKind};
 /// Orders case bodies along their edges so those edges can
 /// fall through. Bodies are moved once, without copying a shared suffix.
 pub(crate) fn order_switch_cases(nodes: &mut [Node], entries: &FxHashSet<u64>) {
-    order_cases(nodes, &mut super::jumps_and_entries(nodes, entries));
+    order_cases(nodes, &mut Ways::of(nodes, entries));
 }
 
-fn order_cases(nodes: &mut [Node], counts: &mut FxHashMap<u64, usize>) {
+fn order_cases(nodes: &mut [Node], ways: &mut Ways<'_>) {
     for node in nodes {
         for body in node.bodies_mut() {
-            order_cases(body, counts);
+            order_cases(body, ways);
         }
         let Node::Switch { arms, default, .. } = node else {
             continue;
@@ -97,7 +98,7 @@ fn order_cases(nodes: &mut [Node], counts: &mut FxHashMap<u64, usize>) {
             let body = &mut arms[position].1;
             // Let the forward-exit folds see the next case without moving it.
             body.push(Node::Label(target));
-            super::fold_skipped(body, None, node::NESTING, counts);
+            super::fold_skipped(body, None, node::NESTING, ways);
             super::drop_jumps_to_next(body, None);
             body.pop();
         }

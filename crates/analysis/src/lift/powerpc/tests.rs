@@ -517,6 +517,83 @@ fn a_double_moves_to_the_single_in_the_first_word_and_back() {
 }
 
 #[test]
+fn vectors_shift_by_element_and_as_a_whole() {
+    // mtvsrd 34, 3; mtvsrd 35, 4; xxmrghd 36, 34, 35; xxmrghd 35, 35, 34; vmr 2, 4;
+    // the shift of v2 by v3 into v4; mfvsrd 3, 36, after xxswapd 36, 36 for the second half
+    let (a, b) = (0x8123_4567_89ab_cdef_u64, 0x0102_030c_3f07_4204_u64);
+    let elements = |bits: u32, value: u64, count: u64, op: &dyn Fn(u64, u32) -> u64| {
+        let ones = u64::MAX >> (64 - bits);
+        (0..64 / bits).fold(0, |out, index| {
+            let at = index * bits;
+            let by = (count >> at) as u32 & (bits - 1);
+            out | (op(value >> at & ones, by) & ones) << at
+        })
+    };
+    let mut cases = Vec::new();
+    for (index, bits) in [8u32, 16, 32, 64].into_iter().enumerate() {
+        let left = |value: u64, by: u32| value << by;
+        let right = |value: u64, by: u32| value >> by;
+        let signed =
+            |value: u64, by: u32| ((value << (64 - bits)) as i64 >> (64 - bits) >> by) as u64;
+        let rotated = |value: u64, by: u32| value << by | (value >> 1) >> (bits - 1 - by);
+        let long = |xo: [u32; 4]| xo[index];
+        for (xo, op) in [
+            (
+                long([260, 324, 388, 1476]),
+                &left as &dyn Fn(u64, u32) -> u64,
+            ),
+            (long([516, 580, 644, 1732]), &right),
+            (long([772, 836, 900, 964]), &signed),
+            (long([4, 68, 132, 196]), &rotated),
+        ] {
+            cases.push((xo, elements(bits, a, b, op), elements(bits, b, a, op)));
+        }
+    }
+    // The last byte of v3, 0xef: seven bits, or thirteen bytes.
+    let whole = u128::from(a) << 64 | u128::from(b);
+    let halves = |value: u128| ((value >> 64) as u64, value as u64);
+    for (xo, value) in [
+        (452, whole << 7),
+        (708, whole >> 7),
+        (1036, whole << 104),
+        (1100, whole >> 104),
+        (44, whole),
+        (44 | 3 << 6, whole << 24 | u128::from(b) >> 40),
+        (
+            44 | 11 << 6,
+            whole << 88 | (u128::from(b) << 64 | u128::from(a)) >> 40,
+        ),
+    ] {
+        let (high, low) = halves(value);
+        cases.push((xo, high, low));
+    }
+    for (xo, high, low) in cases {
+        for (second, expected) in [(false, high), (true, low)] {
+            let mut words = vec![
+                0x7c43_0167,
+                0x7c64_0167,
+                0xf082_1857,
+                0xf063_1057,
+                0x1044_2484,
+                4 << 26 | 4 << 21 | 2 << 16 | 3 << 11 | xo,
+            ];
+            if second {
+                words.push(0xf084_2257);
+            }
+            words.extend([0x7c83_0067, RETURN]);
+            let bytes = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let ir = testing::lifted(Isa::PowerPc64, bytes);
+            let outcome = eval::run(&ir, &testing::setup(&[(0, a), (1, b)]));
+            assert!(
+                matches!(outcome, eval::Outcome::Return { value, .. } if value == expected),
+                "{xo} {second}: {expected:x} {outcome:x?}\n{}",
+                ir.render()
+            );
+        }
+    }
+}
+
+#[test]
 fn every_word_that_decodes_can_be_lifted() {
     for isa in [Isa::PowerPc, Isa::PowerPc64] {
         let wide = isa == Isa::PowerPc64;

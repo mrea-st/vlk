@@ -1,6 +1,7 @@
 //! Vector instructions in the legacy, VEX and EVEX encodings. A VEX or EVEX write
 //! clears the bits of the register above it, a legacy one keeps them.
 
+mod complex;
 mod float_parts;
 mod floats;
 mod form;
@@ -45,4 +46,5 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
         .or_else(|| super::float::lift(&form, lifter))
         .or_else(|| floats::lift(&form, lifter))
         .or_else(|| float_parts::lift(&form, lifter))
+        .or_else(|| complex::lift(&form, lifter))
 }

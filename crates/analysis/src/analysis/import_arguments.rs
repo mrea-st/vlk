@@ -709,7 +709,7 @@ pub(super) fn undeclared(image: &Image, addr: u64) -> bool {
     };
     function.is_import_stub()
         && super::summary::by_name(image, addr).arguments.is_none()
-        && crate::lift::pairs32::quad_function(image, addr).is_none()
+        && crate::lift::pairs32::wide_float_function(image, addr).is_none()
         && !matches!(super::calls::declaration(image, addr), Ok(Some(_)))
 }
 

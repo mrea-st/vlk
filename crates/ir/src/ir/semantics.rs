@@ -86,7 +86,11 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::LongDouble
             | Operation::VaList
             | Operation::String(StringFunction::Length | StringFunction::Find)
-            | Operation::ExtendSignificand { .. } => 64,
+            | Operation::ExtendSignificand { .. }
+            | Operation::ReciprocalEstimate {
+                of: Estimated::Double,
+                ..
+            } => 64,
             Operation::String(StringFunction::Compare | StringFunction::CompareCounted) => 32,
             Operation::SumLanesLong { bits, .. } => 2 * u32::from(*bits),
             Operation::Crc32 { .. } | Operation::ReciprocalEstimate { .. } => 32,
@@ -462,6 +466,10 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::ExtendTop(p)
         | Operation::FloatQuiet(p) => p.bits(),
         Operation::HalfToFloat { .. } => 16,
+        Operation::ReciprocalEstimate {
+            of: Estimated::Double,
+            ..
+        } => 64,
         Operation::ReciprocalEstimate { .. } => 32,
         Operation::Lanes(..)
         | Operation::InterleaveLow(_)
@@ -626,7 +634,7 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             Rounding::NearestEven,
             args,
         )
-        .unwrap_or_else(|| apply(Operation::FloatAdd(precision), args)),
+        .unwrap_or_else(|| rounded::invalid_scale(precision, args)),
         Operation::FloatChoice {
             precision,
             larger,
@@ -935,8 +943,15 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
         } => u64::from(integer_estimate(args[0] as u32, square_root)),
         Operation::ReciprocalEstimate {
             square_root,
-            of: of @ Estimated::Single { .. },
-        } => u64::from(float_estimate(args[0] as u32, square_root, of)),
+            of: Estimated::Single { flushed },
+        } => {
+            let value = args[0] & mask(32);
+            parts::reciprocal_estimate(Precision::Single, (square_root, flushed), value)
+        }
+        Operation::ReciprocalEstimate {
+            square_root,
+            of: Estimated::Double,
+        } => parts::reciprocal_estimate(Precision::Double, (square_root, false), args[0]),
         Operation::Aes { round, high } => {
             let state = u128::from(args[0]) | (u128::from(args[1]) << 64);
             let key = u128::from(args[2]) | (u128::from(args[3]) << 64);
@@ -979,54 +994,6 @@ fn integer_estimate(value: u32, square_root: bool) -> u32 {
         u32::MAX
     } else {
         estimate(top, square_root) << 23
-    }
-}
-
-fn float_estimate(value: u32, square_root: bool, of: Estimated) -> u32 {
-    let flushed = of == Estimated::Single { flushed: true };
-    const DEFAULT_NAN: u32 = 0x7fc0_0000;
-    const QUIET: u32 = 0x40_0000;
-    const FRACTION: u32 = 0x7f_ffff;
-    let sign = value & 0x8000_0000;
-    let infinity = sign | 0x7f80_0000;
-    let mut exponent = (value >> 23 & 255) as i32;
-    let mut fraction = value & FRACTION;
-    if exponent == 255 && fraction != 0 {
-        return if flushed { DEFAULT_NAN } else { value | QUIET };
-    }
-    if exponent == 0 && (flushed || fraction == 0) {
-        return infinity;
-    }
-    if square_root && sign != 0 {
-        return DEFAULT_NAN;
-    }
-    if exponent == 255 {
-        return sign;
-    }
-    if exponent == 0 {
-        // The reciprocal of a value below 2^-128 is out of range.
-        if !square_root && fraction < 1 << 21 {
-            return infinity;
-        }
-        let shift = fraction.leading_zeros() - 8;
-        exponent = 1 - shift as i32;
-        fraction = fraction << shift & FRACTION;
-    }
-    if square_root {
-        // An even exponent scales the operand to [1/2, 1), an odd one to [1/4, 1/2).
-        let scaled = if exponent & 1 == 0 {
-            256 | fraction >> 15
-        } else {
-            128 | fraction >> 16
-        };
-        let estimate = estimate(scaled, true);
-        return (((380 - exponent) / 2) as u32) << 23 | (estimate & 255) << 15;
-    }
-    let significand = estimate(256 | fraction >> 15, false) << 15;
-    match 253 - exponent {
-        power @ 1.. => sign | (power as u32) << 23 | significand & FRACTION,
-        _ if flushed => sign,
-        power => sign | significand >> (1 - power),
     }
 }
 

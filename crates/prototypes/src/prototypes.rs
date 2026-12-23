@@ -5,6 +5,7 @@
 use rustc_hash::FxHashMap;
 use std::sync::{LazyLock, OnceLock};
 
+use vlk_base::target::LongDouble;
 use vlk_ir::ir::{Call, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CType, Convention};
@@ -16,7 +17,7 @@ pub mod headers;
 pub mod syscalls;
 mod tables;
 pub use generated::variable;
-use tables::{DEMANGLED, LIBRARY, QUAD_LIBRARY, QUAD_RUNTIME, RUNTIME};
+use tables::{DEMANGLED, LIBRARY, PAIR_RUNTIME, QUAD_LIBRARY, QUAD_RUNTIME, RUNTIME};
 
 #[derive(Clone)]
 pub struct LibraryVariable {
@@ -382,32 +383,60 @@ pub fn runtime(name: &str) -> Option<&'static Prototype> {
     runtime_table().get(name)
 }
 
-/// The declaration of a function of the compiler's runtime that takes or returns
-/// `_Float128`.
+impl Prototype {
+    /// With each quad as a `long double` of `format`.
+    fn with_quads_as(&self, format: LongDouble) -> Self {
+        let written = |ty: &CType| match ty {
+            ty if ty.is_quad() => CType::long_double(format),
+            ty => ty.clone(),
+        };
+        Self {
+            params: self.params.iter().map(written).collect(),
+            ret: written(&self.ret),
+            ..self.clone()
+        }
+    }
+}
+
+/// The declaration of a function of the compiler's runtime that takes or returns floats of
+/// 16 bytes. `PowerPC` names one on quads with `kf`, and with `tf` as others do one on the
+/// other format it has.
 #[must_use]
-pub fn quad_runtime(name: &str) -> Option<&'static Prototype> {
-    static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE
-        .get_or_init(|| table(QUAD_RUNTIME))
-        .get(undecorated(name, false))
+pub fn wide_float_runtime(name: &str, isa: vlk_base::target::Isa) -> Option<Prototype> {
+    static QUADS: OnceLock<Table> = OnceLock::new();
+    static PAIRS: OnceLock<Table> = OnceLock::new();
+    let name = undecorated(name, false);
+    let quads = QUADS.get_or_init(|| table(QUAD_RUNTIME));
+    if isa != vlk_base::target::Isa::PowerPc64 {
+        return quads.get(name).cloned();
+    }
+    if let Some(prototype) = PAIRS.get_or_init(|| table(PAIR_RUNTIME)).get(name) {
+        return Some(prototype.clone());
+    }
+    if name.contains("kf") {
+        return quads.get(name.replacen("kf", "tf", 1).as_str()).cloned();
+    }
+    let prototype = quads.get(name)?;
+    Some(prototype.with_quads_as(LongDouble::Pair))
 }
 
 /// The declaration of a function of the C library that takes or returns `long double`,
-/// with `_Float128` for that type, whose format it has. C names one of `<math.h>` like
-/// the function on `double` with an `l` after it, and gives it the same parameters but
-/// for that type.
+/// with the type of its `format`. C names one of `<math.h>` like the function on `double`
+/// with an `l` after it, and gives it the same parameters but for that type.
 #[must_use]
-pub fn quad_library(name: &str) -> Option<Prototype> {
+pub fn long_double_library(name: &str, format: LongDouble) -> Option<Prototype> {
     static TABLE: OnceLock<Table> = OnceLock::new();
     let name = undecorated(name, false);
     if let Some(prototype) = TABLE.get_or_init(|| table(QUAD_LIBRARY)).get(name) {
-        return Some(prototype.clone());
+        return Some(prototype.with_quads_as(format));
     }
     let header = headers::header(headers::Platform::Linux, headers::Declared::Function, name);
     let double = of(name.strip_suffix('l')?, false).filter(|_| header == Some("math.h"))?;
     let widened = |ty: &CType| match ty {
-        CType::Pointer(target) if target.precision().is_some() => CType::pointer_to(CType::quad()),
-        ty if ty.precision().is_some() => CType::quad(),
+        CType::Pointer(target) if target.precision().is_some() => {
+            CType::pointer_to(CType::long_double(format))
+        }
+        ty if ty.precision().is_some() => CType::long_double(format),
         ty => ty.clone(),
     };
     Some(Prototype {

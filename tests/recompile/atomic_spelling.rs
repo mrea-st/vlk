@@ -217,10 +217,10 @@ fn printed_compare_exchange_keeps_a_wider_expected_test() {
             },
         ]);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
+        assert!(!code.contains("uint8_t expected"), "{code}");
         if expected > 255 {
-            assert!(code.contains("uint8_t expected"), "{code}");
-        } else {
-            assert!(!code.contains("uint8_t expected"), "{code}");
+            // A byte equals no such value, and the test says so.
+            assert!(code.contains("!= 0x101"), "{code}");
         }
         assert!(
             code.contains("__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE"),

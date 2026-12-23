@@ -899,8 +899,6 @@ dependencies = [
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",
- "vlk-ir",
- "vlk-render",
  "vlk-types",
 ]
 

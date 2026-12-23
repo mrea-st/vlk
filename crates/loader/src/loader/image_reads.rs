@@ -32,7 +32,9 @@ pub(crate) fn field(bytes: &[u8], at: usize, width: usize, little: bool) -> Opti
     Some(unsigned(bytes.get(at..end)?, little))
 }
 
-pub(crate) fn unsigned(bytes: &[u8], little: bool) -> u64 {
+/// The unsigned value all of `bytes` hold.
+#[must_use]
+pub fn unsigned(bytes: &[u8], little: bool) -> u64 {
     let mut value = 0u64;
     if little {
         for byte in bytes.iter().rev() {

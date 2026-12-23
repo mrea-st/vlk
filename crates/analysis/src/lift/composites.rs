@@ -33,7 +33,7 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: super::Summari
         if let Some(args) = args
             && let Some(register) = widen(program, &summaries(*target), *target, args)
         {
-            *outputs = wide_values::halves(register);
+            *outputs = wide_values::halves(program.image().isa, register);
             if let Some(clobbers) = clobbers {
                 for output in outputs.iter() {
                     clobbers.insert(output.register);
@@ -104,25 +104,26 @@ pub(super) fn call(program: &Program, stmt: &mut Stmt, summaries: super::Summari
 /// Gives each argument of 16 bytes in a vector register its upper half. The register the
 /// call returns such a value in.
 fn widen(program: &Program, summary: &Summary, target: u64, args: &mut Vec<Expr>) -> Option<u16> {
-    summary.arguments.as_ref()?;
+    let given = &summary.arguments.as_ref()?.values;
     let values = wide_values::of(program, target)?;
     let params = wide_values::parameters(program.image(), summary, &values)?;
-    if args.len() != params.len() {
+    if args.len() != given.len() {
         return None;
     }
-    *args = std::mem::take(args)
-        .into_iter()
-        .zip(&params)
-        .flat_map(|(arg, (ty, _))| {
-            let upper = match arg {
-                Expr::Reg { index, .. } if ty.is_quad() || ty.is_vector() => {
-                    Some(Expr::reg(index + 1, 64))
-                }
-                _ => None,
-            };
-            std::iter::once(arg).chain(upper)
-        })
-        .collect();
+    let mut passed = Vec::new();
+    for (register, ty, _) in &params {
+        if ty.is_quad() || ty.is_vector() {
+            let upper = wide_values::upper_half(program.image().isa, *register);
+            passed.extend([*register, upper].map(|half| Expr::reg(half, 64)));
+        } else {
+            let at = given.iter().position(|value| {
+                matches!(&value.passing, Passing::Direct(pieces)
+                    if pieces[0].location == AbiLocation::Register(*register))
+            })?;
+            passed.push(args[at].clone());
+        }
+    }
+    *args = passed;
     values.result.as_ref().map(|(register, _)| *register)
 }
 

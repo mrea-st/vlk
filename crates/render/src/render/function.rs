@@ -7,6 +7,7 @@ mod register_names;
 mod signature;
 mod types;
 
+use super::host_addresses::{Addresses, Slot};
 use super::names::Names;
 use super::unit::{Definition, Unit};
 use definitions::{debug_definitions, union_views};
@@ -17,7 +18,7 @@ use register_names::{
     variable_reservations,
 };
 pub(crate) use signature::declaration;
-use signature::{definition_heading, union_declaration, unused_signature};
+use signature::{definition_heading, union_declaration};
 pub(super) use types::scales;
 use types::{
     StructureMembers, body_variable_types, capture_declaration, declared, machine_registers,
@@ -32,6 +33,7 @@ use super::{
     Reference, Rendered, Stmt, StmtKind, Symbols, abi, calls, expr, globals, naming,
     registers_read_narrow, render_nodes, stack_bytes, stack_pointer, type_of, variables,
 };
+use rustc_hash::FxHashSet;
 use std::time::Instant;
 use vlk_base::deadline::passed;
 use vlk_base::error::Result;
@@ -416,7 +418,7 @@ struct PreparedBody<'a> {
 fn render_with(
     ir: &FunctionIr,
     references: &[Reference],
-    locals: Locals,
+    mut locals: Locals,
     symbols: &FunctionSymbols<'_>,
     data_ranges: &[(u64, u64)],
     entry: EntryStorage<'_>,
@@ -631,13 +633,54 @@ fn render_with(
             }
         }
     }
-    let argument_slots = locals.argument_slots;
-    let caller_argument = locals.caller_argument;
     let results = super::results::own(ir, interface);
     let frame_origins = super::provenance::frame_origins(ir);
+    let pointers: Vec<u16> = registers
+        .iter()
+        .filter(|(_, known)| known.pointer.is_some())
+        .map(|(index, _)| index)
+        .chain(frame_origins.keys().copied())
+        .chain(incoming.iter().map(|incoming| incoming.register()))
+        .chain(
+            logical
+                .iter()
+                .flat_map(|plan| plan.pointers.iter().map(|pointer| pointer.register)),
+        )
+        .collect();
+    let stack_pointer = vlk_arch::arch::stack_pointer(ir.isa);
+    let words: FxHashSet<&str> = locals
+        .declarations
+        .iter()
+        .filter(|local| {
+            let integer = local.ty.as_ref().is_none_or(|ty| ty.integer().is_some());
+            local.width == 4 && local.size == 0 && local.fields.is_empty() && integer
+        })
+        .map(|local| local.name.as_str())
+        .collect();
+    let slot = |address: &Expr| {
+        let key = super::places::key(address, stack_pointer)?;
+        let variable = locals.places.get(key)?.variable.as_ref()?;
+        if variable.ty.is_pointer() {
+            return Some(Slot::Pointer);
+        }
+        words.get(variable.name.as_str()).copied().map(Slot::Word)
+    };
+    let in_data = |address: u64| {
+        data_ranges
+            .iter()
+            .any(|(start, size)| address.wrapping_sub(*start) < *size)
+    };
+    let addresses = Addresses::of(ir, pointers, &slot, &in_data);
+    let widened = addresses
+        .as_ref()
+        .map(|addresses| addresses.widened(ir, &mut nodes));
+    let computed = addresses.iter().flat_map(|addresses| addresses.registers());
     // Declared `uintptr_t`, they compute in the host's address width.
-    let mut wrapping = rustc_hash::FxHashSet::default();
-    for index in super::provenance::address_locals(ir, &frame_origins) {
+    let mut wrapping = FxHashSet::default();
+    for index in super::provenance::address_locals(ir, &frame_origins)
+        .into_iter()
+        .chain(computed)
+    {
         let known = registers.at(index);
         known.address = true;
         if let Some(declared) = &mut known.declared
@@ -651,6 +694,15 @@ fn render_with(
             }
         }
     }
+    let holding: FxHashSet<String> = addresses
+        .iter()
+        .flat_map(|addresses| addresses.words())
+        .map(str::to_owned)
+        .collect();
+    locals.hold_addresses(&holding);
+    let argument_slots = locals.argument_slots;
+    let caller_argument = locals.caller_argument;
+    let ir = widened.as_ref().unwrap_or(ir);
     for index in vlk_analysis::ssa::needed_as_words(ir, wrapping) {
         registers.at(index).wraps = true;
         value_bits.remove(&index);
@@ -904,7 +956,7 @@ fn render_with(
     let text = output.text();
     let kept = self::code_names(&text).collect();
     output.definitions.extend(ctx.helpers.definitions(&kept));
-    if let Some(check) = long_double_check(ir.isa, symbols.target_format, &output.code()) {
+    if let Some(check) = long_double_check(ir.isa, symbols.long_double, &output.code()) {
         output.definitions.add(Definition::helper(check));
     }
     if vector_groups
@@ -951,9 +1003,10 @@ fn render_with(
     if variadic.is_some() {
         output.definitions.add(Definition::include("stdarg.h"));
     }
-    let parameters: Vec<&CType> = match logical {
-        Some(plan) => plan.param_types().collect(),
-        None => interface.parameters().map(|(_, ty)| ty).collect(),
+    let parameters: Vec<&CType> = match (signature::unread(ir, interface), logical) {
+        (Some(types), _) => types.iter().collect(),
+        (None, Some(plan)) => plan.param_types().collect(),
+        (None, None) => interface.parameters().map(|(_, ty)| ty).collect(),
     };
     output.definitions.name(parameters.iter().copied());
     let code = output.text();
@@ -1286,10 +1339,10 @@ fn identifiers(text: &str) -> impl Iterator<Item = (Place, &str)> {
 /// library's functions on it.
 pub(super) fn long_double_check(
     isa: vlk_base::target::Isa,
-    format: Option<vlk_base::target::Format>,
+    format: Option<vlk_base::target::LongDouble>,
     code: &str,
 ) -> Option<&'static str> {
-    use vlk_base::target::Isa;
+    use vlk_base::target::{Isa, LongDouble};
     let named = || {
         code_names(code)
             .zip(code_names(code).skip(1))
@@ -1299,17 +1352,24 @@ pub(super) fn long_double_check(
                 (first, second) == ("long", "double") && apart == "long ".len()
             })
     };
-    let passed =
-        || code_names(code).any(|name| vlk_prototypes::prototypes::quad_library(name).is_some());
+    let passed = |format| {
+        let declared = |name| vlk_prototypes::prototypes::long_double_library(name, format);
+        code_names(code).any(|name| declared(name).is_some())
+    };
     if matches!(isa, Isa::I386 | Isa::X86_64) {
         named().then_some(
             "#if __LDBL_MANT_DIG__ != 64\n#error \"this code needs the 80-bit long double of x86: compile it for x86, not for Microsoft's compiler\"\n#endif",
         )
-    } else if format.is_some_and(|format| vlk_arch::arch::quad_long_double(isa, format)) {
-        (named() || passed()).then_some(
-            "#if __LDBL_MANT_DIG__ != 113\n#error \"this code needs a long double of 128 bits: compile it for a target that has one\"\n#endif",
-        )
     } else {
-        None
+        format
+            .filter(|format| named() || passed(*format))
+            .map(|format| match format {
+                LongDouble::Quad => {
+                    "#if __LDBL_MANT_DIG__ != 113\n#error \"this code needs a long double of 128 bits: compile it for a target that has one\"\n#endif"
+                }
+                LongDouble::Pair => {
+                    "#if __LDBL_MANT_DIG__ != 106\n#error \"this code needs a long double made of two doubles: compile it for 64-bit PowerPC with one\"\n#endif"
+                }
+            })
     }
 }

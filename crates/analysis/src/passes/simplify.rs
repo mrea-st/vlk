@@ -39,6 +39,13 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let volatile = MayBeVolatile::of(ir);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
+    // The conversion to the type of the result reads no more.
+    let returned = match ir.ret_type.integer() {
+        Some((bits @ (8 | 16), _)) if !ir.ret_type.is_bool() => {
+            Some(vlk_ir::ir::semantics::mask(bits))
+        }
+        _ => None,
+    };
     for block in &mut ir.blocks {
         let mut constants: FxHashMap<u16, Expr> = FxHashMap::default();
         let mut signs = Signs::default();
@@ -50,6 +57,9 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
                 rejoin(operand, &words);
             }
             simplify_stmt(stmt, &mut constants);
+            if let (Some(kept), StmtKind::Ret { value, .. }) = (returned, &mut stmt.kind) {
+                read_in(value, kept);
+            }
             if narrow {
                 unmask_frame_addresses(stmt, sp);
             }

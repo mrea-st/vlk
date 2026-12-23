@@ -316,6 +316,26 @@ impl CType {
         self.unqualified() == Self::quad()
     }
 
+    /// The sum of two doubles, whatever `long double` is on the target.
+    #[must_use]
+    pub fn pair_of_doubles() -> Self {
+        CType::Named("__ibm128".to_owned())
+    }
+
+    #[must_use]
+    pub fn is_pair_of_doubles(&self) -> bool {
+        self.unqualified() == Self::pair_of_doubles()
+    }
+
+    /// The type of a `long double` of `format`, which the name `long double` leaves open.
+    #[must_use]
+    pub fn long_double(format: vlk_base::target::LongDouble) -> Self {
+        match format {
+            vlk_base::target::LongDouble::Quad => Self::quad(),
+            vlk_base::target::LongDouble::Pair => Self::pair_of_doubles(),
+        }
+    }
+
     /// A vector of 16 bytes, whatever its lanes: the compiler's own type, which it passes
     /// in a vector register as it does no structure.
     #[must_use]
@@ -860,7 +880,7 @@ impl Precision {
     }
 
     /// The precision a register holds a float of this one in: a float register of
-    /// PowerPC holds every float as a double.
+    /// `PowerPC` holds every float as a double.
     #[must_use]
     pub fn held(self, isa: vlk_base::target::Isa, abi: vlk_base::target::FloatAbi) -> Self {
         if isa.powerpc() && abi.in_registers(u64::from(self.bits() / 8)) {

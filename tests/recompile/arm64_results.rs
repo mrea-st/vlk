@@ -264,17 +264,19 @@ ret
 .size consume_mixed, .-consume_mixed
 ",
     );
-    let address = binary.find("mixed_arguments").unwrap().addr;
-    let printed = binary.decompile(address, None).unwrap();
+    let program = common::Program::default();
+    let mut decompile = |name: &str| {
+        let address = binary.find(name).unwrap().addr;
+        program.decompile(&mut binary, address, None).unwrap()
+    };
+    let callee = decompile("consume_mixed");
+    let printed = decompile("mixed_arguments");
     assert!(
         printed.contains("uint64_t v") || printed.contains("int64_t v"),
         "{printed}"
     );
-    let code = format!(
-        "static uint64_t consume_mixed(uint64_t a0, uint64_t a1, uint64_t a2) {{ (void)a0; return a2 ^ a1; }}\n{printed}"
-    );
     syntax::run_printed(
-        &code,
+        &program.joined(&format!("{callee}{printed}")),
         "",
         "uint64_t values[] = {0, 0xffff, 0x80000000, 0xffffffff, UINT64_C(0x8123456789abcdef), UINT64_MAX};
          for (unsigned i = 0; i < 6; ++i) {

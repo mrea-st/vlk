@@ -247,6 +247,30 @@ impl FrameAddresses {
         self.bases.contains_key(&sp).then_some(())
     }
 
+    /// [`Self::step`], going on where the stack pointer is set to a place not known, but for
+    /// what `taken` gives, as [`switched_frame`] has it.
+    fn step_taking(&mut self, stmt: &Stmt, sp: u16, taken: &BTreeMap<u64, i64>) -> Option<()> {
+        if self.step(stmt, sp).is_some() {
+            return Some(());
+        }
+        match &stmt.kind {
+            StmtKind::Unsupported { .. } => return None,
+            StmtKind::Assign { dest, .. } if dest.index == sp => {
+                match stmt.at.and_then(|at| taken.get(&at)) {
+                    Some(&offset) => {
+                        self.bases.insert(sp, offset);
+                        self.others.remove(&sp);
+                    }
+                    None => {
+                        self.others.insert(sp);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
     /// Whether `addr` may be somewhere in the frame, but not at a place that is known.
     pub fn may_point(&self, addr: &Expr) -> bool {
         self.offset(addr).is_none() && !self.outside(addr)
@@ -319,15 +343,77 @@ pub fn unwound_frame_addresses(
         landing_pads,
         index: &index,
     };
-    let entries = walk(&mut Addresses { sp }, graph, (0, 0), start).ok()?;
+    let mut addresses = Addresses { sp, taken: None };
+    let entries = walk(&mut addresses, graph, (0, 0), start).ok()?;
     entries.into_iter().collect()
 }
 
-struct Addresses {
+/// What is held of the frame before each statement of a function that takes its stack
+/// pointer from elsewhere than its frame, as to run a callee on another stack. `taken` gives
+/// by instruction how far from the stack pointer on entry the function has it again. Any
+/// other stack pointer it takes may be a frame address at no known place, and where ways
+/// that bring different ones meet, so is that one. None where the stack pointer is
+/// followed throughout.
+pub(super) fn switched_frame(
+    blocks: &[Block],
     sp: u16,
+    narrow: bool,
+    taken: &BTreeMap<u64, i64>,
+) -> Option<Vec<Vec<FrameAddresses>>> {
+    let sets =
+        |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == sp);
+    let stmts = || blocks.iter().flat_map(|block| &block.stmts);
+    if !taken
+        .keys()
+        .all(|at| stmts().any(|stmt| stmt.at == Some(*at) && sets(stmt)))
+    {
+        return None;
+    }
+    let start = FrameAddresses {
+        bases: FrameBases::from([(sp, 0)]),
+        others: BTreeSet::new(),
+        escaped: false,
+        narrow,
+    };
+    let index = cfg::index(blocks);
+    let graph = Graph {
+        blocks,
+        landing_pads: &[],
+        index: &index,
+    };
+    let mut addresses = Addresses {
+        sp,
+        taken: Some(taken),
+    };
+    let entries = walk(&mut addresses, graph, (0, 0), start).ok()?;
+    let states: Vec<Vec<FrameAddresses>> = blocks
+        .iter()
+        .zip(entries)
+        .map(|(block, entry)| {
+            let mut state = entry?;
+            block
+                .stmts
+                .iter()
+                .map(|stmt| {
+                    let before = state.clone();
+                    state.step_taking(stmt, sp, taken)?;
+                    Some(before)
+                })
+                .collect()
+        })
+        .collect::<Option<_>>()?;
+    let lost = |state: &FrameAddresses| !state.bases.contains_key(&sp);
+    (!taken.is_empty() || states.iter().flatten().any(lost)).then_some(states)
 }
 
-impl Walk for Addresses {
+struct Addresses<'a> {
+    sp: u16,
+    /// Where stack pointers from elsewhere than the frame are followed, what [`switched_frame`]
+    /// knows of them.
+    taken: Option<&'a BTreeMap<u64, i64>>,
+}
+
+impl Walk for Addresses<'_> {
     type State = FrameAddresses;
     type Stop = ();
 
@@ -337,11 +423,15 @@ impl Walk for Addresses {
         _: (usize, usize),
         stmt: &Stmt,
     ) -> Result<Way, ()> {
-        state.step(stmt, self.sp).map(|()| Way::On).ok_or(())
+        let followed = match self.taken {
+            Some(taken) => state.step_taking(stmt, self.sp, taken),
+            None => state.step(stmt, self.sp),
+        };
+        followed.map(|()| Way::On).ok_or(())
     }
 
     fn join(&self, known: &FrameAddresses, other: &FrameAddresses) -> Result<FrameAddresses, ()> {
-        if known.bases.get(&self.sp) != other.bases.get(&self.sp) {
+        if self.taken.is_none() && known.bases.get(&self.sp) != other.bases.get(&self.sp) {
             return Err(());
         }
         Ok(known.join(other))

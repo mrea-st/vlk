@@ -308,43 +308,8 @@ pub(super) fn address_locals(
                 pending.extend(vlk_ir::ir::visit::children(expr));
             }
         }
-        addresses.extend(computed_from_frame(ir, frame_origins));
     }
     addresses
-}
-
-/// The registers that point into the frame or hold what is computed from such an address
-/// and an offset, known or not.
-fn computed_from_frame(
-    ir: &vlk_ir::ir::FunctionIr,
-    frame_origins: &FxHashMap<u16, i64>,
-) -> FxHashSet<u16> {
-    fn points(value: &Expr, pointers: &FxHashSet<u16>) -> bool {
-        match value {
-            Expr::Reg { index, .. } => pointers.contains(index),
-            Expr::Bin { op, lhs, rhs, .. } => match op {
-                BinOp::Add => points(lhs, pointers) || points(rhs, pointers),
-                BinOp::Sub => points(lhs, pointers) && !points(rhs, pointers),
-                BinOp::And => points(lhs, pointers) && matches!(**rhs, Expr::Const(..)),
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-    let mut pointers: FxHashSet<u16> = frame_origins.keys().copied().collect();
-    loop {
-        let known = pointers.len();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
-                && points(value, &pointers)
-            {
-                pointers.insert(dest.index);
-            }
-        }
-        if pointers.len() == known {
-            return pointers;
-        }
-    }
 }
 
 #[cfg(test)]

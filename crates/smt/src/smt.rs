@@ -645,6 +645,10 @@ pub fn z3_available(what: &str) -> bool {
     }
 }
 
+/// How z3 is asked about Horn clauses. Without this option 5.4.1 calls some clauses satisfiable
+/// that are not.
+pub const HORN_OPTIONS: [&str; 1] = ["fp.spacer.use_iuc=false"];
+
 /// Equivalence obligations, proved by [`Proofs::check`]. A case's name up to its first
 /// `/` names the rule it checks. A case whose two sides are the same tree is one the
 /// rule left as it was, which proves nothing about the rule: [`Proofs::check`] fails

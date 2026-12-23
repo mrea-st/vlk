@@ -272,6 +272,8 @@ pub enum Estimated {
     /// A single. With `flushed`, subnormals count as zeros and a NaN gives the default NaN,
     /// as always in 32-bit Advanced SIMD; without, a NaN gives itself made quiet.
     Single { flushed: bool },
+    /// A double, its subnormals and NaNs treated as those of a single not flushed.
+    Double,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -469,7 +471,8 @@ pub enum Operation {
         refused: bool,
     },
     /// The bits of a float, of the second operand, or of a constant, as the four bits of the
-    /// table in the last operand say that the class of the second operand selects.
+    /// table in the last operand say that the class of the second operand selects. What the
+    /// table's 2 gives for a number, the manual leaves open: only a NaN may select it.
     FloatFixup(Precision),
     /// One when the comparison holds and zero otherwise; a NaN makes the
     /// ordered comparisons false and `FloatUnordered` true.
@@ -656,7 +659,7 @@ pub enum Operation {
     FloatQuiet(Precision),
     Extended(ExtendedOp),
     /// The estimate Advanced SIMD gives, to 8 bits, of the reciprocal or,
-    /// with `square_root`, of the reciprocal square root of a 32-bit value.
+    /// with `square_root`, of the reciprocal square root.
     ReciprocalEstimate {
         square_root: bool,
         of: Estimated,
@@ -1203,7 +1206,7 @@ impl RoundedOperation {
     }
 }
 
-/// An access of the PowerPC floating-point status and control register.
+/// An access of the `PowerPC` floating-point status and control register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FloatStatus {
     /// Into the output (`mffs`).
@@ -1953,6 +1956,9 @@ pub struct FunctionIr {
     pub params: Vec<Param>,
     /// The source declaration and its ABI mapping, separate from physical inputs.
     pub declared_signature: Option<DeclaredSignature>,
+    /// Whether that declaration is only of the places of the values, as the code shows
+    /// them: an integer has the type its register has in `params`.
+    pub shown_places: bool,
     /// Parameters the debug info places in the caller's stack frame.
     pub stack_params: Vec<StackParam>,
     /// Entry-stack bounds of register argument spill storage, when known.
@@ -2076,6 +2082,7 @@ impl FunctionIr {
             stack_removed: None,
             params: Vec::new(),
             declared_signature: None,
+            shown_places: false,
             stack_params: Vec::new(),
             stack_spills: None,
             debug_locals: Vec::new(),

@@ -222,7 +222,9 @@ fn aggregate(
                     Expr::apply(Operation::FloatConvert { from, to }, vec![value.clone()])
                 });
             let value = single.as_ref().unwrap_or(value);
-            let text = crate::render::expr::print_value_at(value, ctx, word as u32 * 8, false).text;
+            let text = crate::render::expr::print_value_at(value, ctx, word as u32 * 8, false)
+                .address_integer()
+                .text;
             match piece.start(word, ctx.ir.big_endian) * 8 {
                 0 => text,
                 shift => format!("({})({text}) << {shift}", type_of(word as u8, false)),

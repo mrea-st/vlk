@@ -29,7 +29,6 @@ pub(super) fn assignment(
     width: u8,
     ctx: &Ctx<'_>,
 ) -> Option<Assignment> {
-    let addr = expr::unmasked_object_address(addr, ctx);
     let bits = u32::from(width) * 8;
     let precision = value_precision(value, ctx);
     let integer = CType::int(width, false);
@@ -37,14 +36,14 @@ pub(super) fn assignment(
         Some(precision) if precision.bits() / 8 == width => CType::Named(precision.name().into()),
         _ => integer.clone(),
     };
-    let mut place = expr::lvalue(&addr, &wanted, ctx)?;
+    let mut place = expr::lvalue(addr, &wanted, ctx)?;
     if let Some(held) = place.ty.precision() {
         // A variable takes the float an integer holds the bits of.
         if precision == Some(held) || precision.is_none() && place.variable {
             let value = expr::float_assignment(value, held, ctx);
             return Some(Assignment::plain(place.text, value));
         }
-        place = place.seen_as(&integer, &addr, ctx);
+        place = place.seen_as(&integer, addr, ctx);
     }
     let pointer = place.ty.is_pointer();
     let printed = if pointer {

@@ -1,9 +1,6 @@
 use std::fs;
-use std::ops::Deref;
-#[cfg(target_os = "linux")]
-use std::ops::Range;
+use std::ops::{Deref, Range};
 use std::path::Path;
-#[cfg(target_os = "linux")]
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
@@ -11,28 +8,40 @@ use memmap2::Mmap;
 
 use vlk_base::error::{Error, Result};
 
+/// A part of a file's bytes, which its copies share.
 #[derive(Debug, Clone)]
-pub enum Bytes {
+pub struct Bytes {
+    storage: Storage,
+    range: Range<usize>,
+}
+
+#[derive(Debug, Clone)]
+enum Storage {
     #[cfg(target_os = "linux")]
-    Mapped {
-        map: Arc<Mmap>,
-        range: Range<usize>,
-    },
-    Owned(Vec<u8>),
+    Mapped(Arc<Mmap>),
+    Owned(Arc<[u8]>),
+}
+
+impl From<Vec<u8>> for Bytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            range: 0..bytes.len(),
+            storage: Storage::Owned(bytes.into()),
+        }
+    }
 }
 
 impl Bytes {
     pub fn read(path: &Path) -> Result<Self> {
         #[cfg(target_os = "linux")]
         if let Ok(map) = snapshot(path) {
-            let range = 0..map.len();
-            return Ok(Self::Mapped {
-                map: Arc::new(map),
-                range,
+            return Ok(Self {
+                range: 0..map.len(),
+                storage: Storage::Mapped(Arc::new(map)),
             });
         }
         match fs::read(path) {
-            Ok(bytes) => Ok(Self::Owned(bytes)),
+            Ok(bytes) => Ok(Self::from(bytes)),
             Err(source) => Err(Error::Io {
                 path: path.to_owned(),
                 source,
@@ -41,23 +50,15 @@ impl Bytes {
     }
 
     pub(super) fn slice(&self, offset: u64, len: usize) -> Option<Self> {
-        let Ok(start) = usize::try_from(offset) else {
-            return None;
-        };
+        let start = self
+            .range
+            .start
+            .checked_add(usize::try_from(offset).ok()?)?;
         let end = start.checked_add(len)?;
-        let bytes = self.get(start..end)?;
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Mapped { map, range } => {
-                let start = range.start.checked_add(start)?;
-                let end = start.checked_add(len)?;
-                Some(Self::Mapped {
-                    map: Arc::clone(map),
-                    range: start..end,
-                })
-            }
-            Self::Owned(_) => Some(Self::Owned(bytes.to_vec())),
-        }
+        (end <= self.range.end).then(|| Self {
+            storage: self.storage.clone(),
+            range: start..end,
+        })
     }
 
     pub(super) fn digest(&self) -> [u8; 32] {
@@ -71,20 +72,7 @@ impl Bytes {
 
     #[cfg(test)]
     pub(super) fn extend(&mut self, bytes: Vec<u8>) {
-        self.to_mut().extend(bytes);
-    }
-
-    #[cfg(any(test, feature = "testing"))]
-    fn to_mut(&mut self) -> &mut Vec<u8> {
-        #[cfg(target_os = "linux")]
-        if let Self::Mapped { .. } = self {
-            *self = Self::Owned(self.to_vec());
-        }
-        match self {
-            Self::Owned(bytes) => bytes,
-            #[cfg(target_os = "linux")]
-            Self::Mapped { .. } => unreachable!("converted to owned bytes"),
-        }
+        *self = Self::from([self.as_slice(), &bytes].concat());
     }
 }
 
@@ -92,10 +80,10 @@ impl Deref for Bytes {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
-        match self {
+        match &self.storage {
             #[cfg(target_os = "linux")]
-            Self::Mapped { map, range } => &map[range.clone()],
-            Self::Owned(bytes) => bytes,
+            Storage::Mapped(map) => &map[self.range.clone()],
+            Storage::Owned(bytes) => &bytes[self.range.clone()],
         }
     }
 }
@@ -103,7 +91,15 @@ impl Deref for Bytes {
 #[cfg(any(test, feature = "testing"))]
 impl std::ops::DerefMut for Bytes {
     fn deref_mut(&mut self) -> &mut [u8] {
-        self.to_mut()
+        #[cfg(target_os = "linux")]
+        if let Storage::Mapped(_) = self.storage {
+            *self = Self::from(self.to_vec());
+        }
+        match &mut self.storage {
+            Storage::Owned(bytes) => &mut Arc::make_mut(bytes)[self.range.clone()],
+            #[cfg(target_os = "linux")]
+            Storage::Mapped(_) => unreachable!("converted to owned bytes"),
+        }
     }
 }
 
@@ -149,11 +145,24 @@ mod tests {
             .join("target/mapped-input-test");
         fs::write(&path, b"original bytes").unwrap();
         let bytes = Bytes::read(&path).unwrap();
-        assert!(matches!(bytes, Bytes::Mapped { .. }));
+        assert!(matches!(bytes.storage, Storage::Mapped(_)));
         fs::write(&path, b"changed").unwrap();
         fs::remove_file(&path).unwrap();
         assert_eq!(&*bytes, b"original bytes");
         assert_eq!(&*bytes.slice(2, 6).unwrap(), b"iginal");
+    }
+
+    #[test]
+    fn a_part_shares_the_bytes_until_it_is_written() {
+        let whole = Bytes::from(b"original bytes".to_vec());
+        let mut part = whole.slice(2, 6).unwrap();
+        assert_eq!(part.as_ptr(), whole[2..].as_ptr());
+        assert_eq!(&*part.slice(2, 4).unwrap(), b"inal");
+        assert!(part.slice(2, 5).is_none());
+        assert!(part.slice(u64::MAX, 1).is_none());
+        part[0] = b'I';
+        assert_eq!(&*part, b"Iginal");
+        assert_eq!(&*whole, b"original bytes");
     }
 
     #[test]

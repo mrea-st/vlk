@@ -497,45 +497,12 @@ fn automatic_string_recovery_does_not_assume_stdin_is_empty() {
 fn windows_arm64_long_uses_four_bytes() {
     let path = matrix::fixtures().join("arm64.dll");
     let binary = Binary::open(&path).expect("Windows ARM64 format fixture");
-    for (function, imported) in [("print_long", "printf"), ("scan_long", "sscanf")] {
-        let options = vlk::emulation::Options::default();
-        let report = vlk::emulation::run(&binary, function, &options, None).expect("PE execution");
-        // The PE import thunk has not resolved its target. Keep the compiled
-        // argument state and invoke the hook through an explicit import slot.
-        assert_eq!(report.reason, "error");
-        assert!(
-            report
-                .error
-                .as_ref()
-                .expect("import stop")
-                .contains("unmapped code")
-        );
-        let slot = binary
-            .image()
-            .imports
-            .iter()
-            .find(|(_, name)| name.as_str() == imported)
-            .map(|(&address, _)| address)
-            .expect("import slot");
-        let mut registers = report.registers;
-        registers.insert("x16".into(), vlk::addr::format(slot));
-        let memory: Vec<Value> = report
-            .memory
-            .iter()
-            .map(|region| json!({"address":region.address,"bytes":region.bytes}))
-            .collect();
-        let mut options = json!({"registers":registers,"memory":memory});
-        if function == "scan_long" {
-            options["reads"] = json!([{"address":registers["x2"],"length":8,"format":"hex"}]);
-        }
-        let result = matrix::run(&binary, "invoke_import", options);
-        assert_eq!(result["reason"], "return", "{result}");
-        if function == "print_long" {
-            assert_eq!(result["stdout"], "-1|18446744073709551615");
-        } else {
-            assert_eq!(result["reads"][0]["value"], "e5 ff ff ff 78 56 34 12");
-        }
-    }
+    let printed = matrix::run(&binary, "print_long", json!({}));
+    assert_eq!(printed["reason"], "return", "{printed}");
+    assert_eq!(printed["stdout"], "-1|18446744073709551615");
+    // It returns whether it read -27 and kept the marker behind those four bytes.
+    let scanned = matrix::run(&binary, "scan_long", json!({}));
+    assert_eq!(matrix::value(&scanned), 1, "{scanned}");
 }
 
 #[test]

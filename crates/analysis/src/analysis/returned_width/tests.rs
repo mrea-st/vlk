@@ -112,6 +112,23 @@ fn constants_alone_do_not_tell_the_width() {
 }
 
 #[test]
+fn a_constant_made_of_parts_is_as_wide_as_their_sum() {
+    for (upper, lower, expected) in [
+        (0x4000, -0x660, Width::Constant),
+        (-0x12000, -0x345, Width::Word),
+        (0x7fff_f000, 0x7ff + 0x801, Width::Wide),
+    ] {
+        let part = Expr::number(lower as u64);
+        let stmts = vec![
+            assign(10, Expr::number(upper as u64)),
+            assign(10, Expr::bin(BinOp::Add, Expr::reg(10, 64), part)),
+            ret(Expr::reg(10, 64)),
+        ];
+        assert_eq!(width(Isa::RiscV64, stmts).0, expected, "{upper:#x}");
+    }
+}
+
+#[test]
 fn a_value_held_since_entry_is_as_wide_as_its_register() {
     let mut ir = FunctionIr::single_block(
         Isa::RiscV64,

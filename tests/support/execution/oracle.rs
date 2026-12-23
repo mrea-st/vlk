@@ -1742,30 +1742,45 @@ fn declared_result(signature: &vlk::types::DeclaredSignature) -> Option<Object> 
 /// The structure the printed code makes of the registers the function
 /// returns several values in: a member of a register for each.
 fn several_results(code: &str, ir: &FunctionIr) -> Option<Object> {
-    let count = crate::support::execution::returned_members(code);
-    let registers = ir.convention.results().get(..count)?;
-    returns_several(code).then(|| Object {
-        ty: format!("struct vlk_results{count}"),
+    let members = crate::support::execution::returned_members(code);
+    let mut integers = ir.convention.integer_results().iter();
+    let mut floats = ir.convention.float_results().iter();
+    let mut pieces = Vec::new();
+    let (mut size, mut alignment) = (0u64, 1);
+    for ty in &members {
+        let (register, class, bytes) = match ty.precision() {
+            Some(precision) => (floats.next()?, RegisterClass::Simd, precision.bits() / 8),
+            None => (integers.next()?, RegisterClass::Integer, 8),
+        };
+        let bytes = u64::from(bytes);
+        let object_offset = size.next_multiple_of(bytes);
+        pieces.push(AbiPiece {
+            low: 0,
+            copy: None,
+            location: AbiLocation::Register(*register),
+            object_offset,
+            bytes,
+            class: Some(class),
+        });
+        size = object_offset + bytes;
+        alignment = alignment.max(bytes);
+    }
+    let ty = code
+        .lines()
+        .filter(|line| line.starts_with("struct vlk_results") && line.ends_with(") {"))
+        .find_map(|line| line.split(' ').nth(1))?;
+    Some(Object {
+        ty: format!("struct {ty}"),
         layout: None,
         abi: ValueAbi {
             aggregate: true,
-            size: 8 * count as u64,
-            alignment: 8,
-            defined_bits: vec![(0, 64 * count as u64)],
-            passing: Passing::Direct(
-                registers
-                    .iter()
-                    .enumerate()
-                    .map(|(position, register)| AbiPiece {
-                        low: 0,
-                        copy: None,
-                        location: AbiLocation::Register(*register),
-                        object_offset: 8 * position as u64,
-                        bytes: 8,
-                        class: Some(RegisterClass::Integer),
-                    })
-                    .collect(),
-            ),
+            size: size.next_multiple_of(alignment),
+            alignment,
+            defined_bits: pieces
+                .iter()
+                .map(|piece| (8 * piece.object_offset, 8 * piece.bytes))
+                .collect(),
+            passing: Passing::Direct(pieces),
         },
     })
 }
@@ -2664,6 +2679,9 @@ pub fn interpret(
         touched: BTreeSet::new(),
         flip,
         narrow_returns: &case.narrow_returns,
+        halves: (isa == Isa::I386).then(|| unit.convention.results()),
+        seed: trial.seed,
+        ordinal: 0,
         on_call: |call: &eval::Call, at: Option<u64>, state: &dyn eval::CallState| {
             let base = state.register(sp).wrapping_add(offset as u64);
             let words: Vec<u64> = (0..slots as u64)
@@ -2739,6 +2757,11 @@ struct Watched<'a, F> {
     on_call: F,
     flip: Flip,
     narrow_returns: &'a BTreeMap<u64, (u32, bool)>,
+    /// The registers of the halves of a 64-bit result, which the lifter has a
+    /// call return whole in the first.
+    halves: Option<&'static [u16]>,
+    seed: u64,
+    ordinal: u64,
     blocks: BTreeSet<u64>,
     undefined: Option<u64>,
     touched: BTreeSet<u64>,
@@ -2746,10 +2769,18 @@ struct Watched<'a, F> {
 
 impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer for Watched<'_, F> {
     fn call(&mut self, call: &eval::Call, at: Option<u64>, state: &dyn eval::CallState) {
+        self.ordinal += 1;
         (self.on_call)(call, at, state);
     }
 
-    fn result(&mut self, target: Option<u64>, _: u16, value: u64) -> u64 {
+    fn result(&mut self, target: Option<u64>, register: u16, value: u64) -> u64 {
+        let value = match self.halves {
+            Some([low, high, ..]) if *low == register => {
+                let high = eval::hash(self.seed ^ self.ordinal, 0x2_0000 + u64::from(*high));
+                value & mask(32) | high << 32
+            }
+            _ => value,
+        };
         match target.and_then(|target| self.narrow_returns.get(&target)) {
             Some((bits, proved))
                 if self.flip == Flip::All || self.flip == Flip::Proved && *proved =>

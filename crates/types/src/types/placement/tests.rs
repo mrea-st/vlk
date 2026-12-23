@@ -94,6 +94,182 @@ fn a_vector_is_passed_in_the_two_halves_of_one_register() {
 }
 
 #[test]
+fn each_convention_places_a_vector_or_refuses_it() {
+    let vector = TypeLayout {
+        size: 16,
+        alignment: Some(16),
+        kind: LayoutKind::Vector,
+        trivial: true,
+    };
+    let word = |convention: Convention| TypeLayout {
+        size: convention.stack_slot_bytes() as u64,
+        alignment: Some(convention.stack_slot_bytes() as u64),
+        ..integer()
+    };
+    let place = |convention, format, floats| {
+        let arguments = [word(convention), vector.clone()];
+        let abi = Abi {
+            floats,
+            ..Abi::new(convention, format)
+        };
+        let placed = abi.place(&arguments, None, Some(&vector))?;
+        Ok::<_, AbiIssue>((
+            placed.arguments[1].passing.clone(),
+            placed.result.unwrap().passing,
+        ))
+    };
+    let register = |index: &u16| AbiLocation::Register(*index);
+    let registers = |indices: &[u16]| indices.iter().map(register).collect::<Vec<_>>();
+    let elf = |convention, floats| place(convention, Format::Elf, floats).unwrap();
+
+    // d0 and d1, or r2, r3 and the stack, and back in r0 to r3.
+    let (taken, returned) = elf(Convention::Aapcs32, FloatAbi::Double);
+    assert_eq!(locations(&taken), registers(&[64, 65]));
+    assert_eq!(locations(&returned), registers(&[64, 65]));
+    // A vector begins at an even register, and a later double fills the gap.
+    let double = narrow(8, LayoutKind::Float(Precision::Double));
+    let abi = Abi {
+        floats: FloatAbi::Double,
+        ..Abi::new(Convention::Aapcs32, Format::Elf)
+    };
+    let placed = abi.place(&[double.clone(), vector.clone(), double], None, None);
+    let places: Vec<_> = placed
+        .unwrap()
+        .arguments
+        .iter()
+        .map(|value| locations(&value.passing))
+        .collect();
+    assert_eq!(
+        places,
+        [registers(&[64]), registers(&[66, 67]), registers(&[65])]
+    );
+    let (taken, returned) = elf(Convention::Aapcs32, FloatAbi::Soft);
+    let general = Convention::Aapcs32.arguments();
+    assert_eq!(locations(&taken)[..2], registers(&general[2..]));
+    assert_eq!(locations(&returned), registers(general));
+
+    // Two words like an integer, from any register on RISC-V and an even one on MIPS.
+    let (taken, returned) = elf(Convention::Lp64, FloatAbi::Double);
+    let general = Convention::Lp64.arguments();
+    assert_eq!(locations(&taken), registers(&general[1..3]));
+    assert_eq!(locations(&returned), registers(&general[..2]));
+    let (taken, returned) = elf(Convention::N64, FloatAbi::Double);
+    let general = Convention::N64.arguments();
+    assert_eq!(locations(&taken), registers(&general[2..4]));
+    let results = Convention::N64.integer_results();
+    assert_eq!(locations(&returned), registers(results));
+
+    // By reference where it is wider than two words.
+    let (taken, returned) = elf(Convention::Ilp32, FloatAbi::Double);
+    assert!(matches!(taken, Passing::Indirect { .. }));
+    assert!(matches!(returned, Passing::Indirect { .. }));
+    let (_, returned) = elf(Convention::O32, FloatAbi::Double);
+    assert!(matches!(returned, Passing::Indirect { .. }));
+
+    for (convention, format) in [
+        (Convention::PowerPc, Format::Elf),
+        (Convention::GoAmd64, Format::Elf),
+        (Convention::GoArm64, Format::Elf),
+        (Convention::Wasm, Format::Wasm),
+    ] {
+        let placed = Abi::new(convention, format).place(std::slice::from_ref(&vector), None, None);
+        assert_eq!(placed, Err(AbiIssue::UnsupportedType), "{convention:?}");
+    }
+}
+
+#[test]
+fn i386_passes_the_first_vectors_in_xmm_registers() {
+    let vector = TypeLayout {
+        size: 16,
+        alignment: Some(16),
+        kind: LayoutKind::Vector,
+        trivial: true,
+    };
+    let mut arguments = vec![word()];
+    arguments.extend(vec![vector.clone(); 5]);
+    let place =
+        |format, named| Abi::new(Convention::Cdecl, format).place(&arguments, named, Some(&vector));
+    let first = |value: &ValueAbi| locations(&value.passing)[0];
+    let begin = Convention::Cdecl.stack_arguments().unwrap();
+    for (format, last) in [(Format::Elf, 3), (Format::MachO, 4)] {
+        let placed = place(format, None).unwrap();
+        for (value, slot) in placed.arguments[1..=last].iter().zip([18, 20, 22, 24]) {
+            let halves = [slot, slot + 1].map(AbiLocation::Register);
+            assert_eq!(locations(&value.passing), halves);
+        }
+        assert_eq!(
+            first(&placed.arguments[last + 1]),
+            AbiLocation::Stack(begin + 16)
+        );
+        assert_eq!(first(&placed.result.unwrap()), AbiLocation::Register(18));
+    }
+    let placed = place(Format::Pe, None).unwrap();
+    assert!(matches!(
+        placed.arguments[4].passing,
+        Passing::Indirect { .. }
+    ));
+    // A variadic function has all its arguments on the stack.
+    let placed = place(Format::Elf, Some(2)).unwrap();
+    assert_eq!(first(&placed.arguments[1]), AbiLocation::Stack(begin + 16));
+}
+
+/// Section 2.2.3.3: a vector goes in the next of v2 to v13 and leaves two doublewords of
+/// the parameter area unused, from an even one on. An IEEE quad is passed as one, and the
+/// two doubles of the other `long double` as doubles.
+#[test]
+fn elfv2_passes_vectors_apart_from_floats() {
+    let vector = TypeLayout {
+        size: 16,
+        alignment: Some(16),
+        kind: LayoutKind::Vector,
+        trivial: true,
+    };
+    let register = AbiLocation::Register;
+    let general = Convention::Elfv2.arguments();
+    let arguments = [integer(), vector.clone(), float(), integer()];
+    let placed = allocate(Convention::Elfv2, &arguments, Some(&vector)).unwrap();
+    // The low doubleword of v2 comes first in little-endian memory.
+    let whole = [register(137), register(136)];
+    assert_eq!(locations(&placed.arguments[1].passing), whole);
+    assert_eq!(locations(&placed.arguments[2].passing), [register(37)]);
+    assert_eq!(
+        locations(&placed.arguments[3].passing),
+        [register(general[5])]
+    );
+    assert_eq!(locations(&placed.result.unwrap().passing), whole);
+
+    let abi = Abi::new(Convention::Elfv2, Format::Elf);
+    let big = Abi {
+        big_endian: true,
+        ..abi
+    };
+    let placed = big.place(std::slice::from_ref(&vector), None, None);
+    let first = locations(&placed.unwrap().arguments[0].passing);
+    assert_eq!(first, [register(136), register(137)]);
+
+    // Past the last register, and unnamed, they are words.
+    let many = vec![vector.clone(); 13];
+    let placed = allocate(Convention::Elfv2, &many, None).unwrap();
+    let begin = Convention::Elfv2.stack_arguments().unwrap();
+    assert_eq!(
+        locations(&placed.arguments[12].passing),
+        [AbiLocation::Stack(begin + 128)]
+    );
+    let placed = abi.place(&[integer(), vector], Some(1), None).unwrap();
+    assert_eq!(
+        locations(&placed.arguments[1].passing),
+        [register(general[2]), register(general[3])]
+    );
+
+    let quads = Abi {
+        quad_long_double: true,
+        ..abi
+    };
+    assert_eq!(quads.long_double(), LayoutKind::Vector);
+    assert_eq!(abi.long_double(), LayoutKind::LongDouble);
+}
+
+#[test]
 fn sysv_mixed_pieces_use_independent_banks_and_result_registers() {
     let mixed = object(vec![float(), integer()]);
     let abi = allocate(
@@ -511,8 +687,8 @@ fn unknown_bit_field_alignment_keeps_defined_bits_and_natural_representative() {
     }
 }
 
-/// RISC-V and PowerPC split a structure between the last argument register
-/// and the stack, 64-bit MIPS does too, and PowerPC and MIPS leave the place
+/// RISC-V and `PowerPC` split a structure between the last argument register
+/// and the stack, 64-bit MIPS does too, and `PowerPC` and MIPS leave the place
 /// of a value a float register takes unused.
 #[test]
 fn words_past_the_last_argument_register_go_on_the_stack() {

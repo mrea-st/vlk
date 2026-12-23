@@ -40,10 +40,24 @@ pub fn image_of(contents: &[(&str, &[u8])]) -> Image {
     image
 }
 
-pub fn abbreviations() -> Vec<u8> {
+/// A code, a tag, whether it has children, and the attributes with their forms.
+type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
+
+pub fn abbreviated(entries: &[Abbreviation]) -> Vec<u8> {
     let mut bytes = Vec::new();
-    type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
-    let entries: &[Abbreviation] = &[
+    for (code, tag, children, attributes) in entries {
+        bytes.extend([*code, *tag, u8::from(*children)]);
+        for (name, form) in *attributes {
+            bytes.extend([*name, *form]);
+        }
+        bytes.extend([0, 0]);
+    }
+    bytes.push(0);
+    bytes
+}
+
+pub fn abbreviations() -> Vec<u8> {
+    abbreviated(&[
         (1, 0x11, true, &[(0x13, 0x05)]),
         (2, 0x2e, true, &[(0x11, 0x01), (0x31, 0x13)]),
         (3, 0x2e, true, &[(0x27, 0x0c), (0x49, 0x13), (0x36, 0x0b)]),
@@ -72,16 +86,9 @@ pub fn abbreviations() -> Vec<u8> {
         (16, 0x04, true, &[(0x03, 0x08), (0x49, 0x13)]),
         (17, 0x28, false, &[(0x03, 0x08), (0x1c, 0x0b)]),
         (18, 0x05, false, &[(0x31, 0x13), (0x02, 0x18)]),
-    ];
-    for (code, tag, children, attributes) in entries {
-        bytes.extend([*code, *tag, u8::from(*children)]);
-        for (name, form) in *attributes {
-            bytes.extend([*name, *form]);
-        }
-        bytes.extend([0, 0]);
-    }
-    bytes.push(0);
-    bytes
+        (19, 0x2e, true, &[(0x03, 0x08), (0x27, 0x0c), (0x49, 0x13)]),
+        (20, 0x2e, true, &[(0x6e, 0x08), (0x11, 0x01), (0x31, 0x13)]),
+    ])
 }
 
 pub fn reference(dies: &mut Vec<u8>) -> usize {

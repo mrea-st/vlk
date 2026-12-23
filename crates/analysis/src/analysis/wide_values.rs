@@ -1,6 +1,7 @@
 //! The values of 16 bytes that a function nothing declares takes and returns in vector
-//! registers of `AArch64`, as its code shows: an instruction on a scalar clears the upper
-//! half of the register it writes and reads no upper half.
+//! registers of `AArch64` and 64-bit `PowerPC`, as its code shows. On `AArch64` an instruction
+//! on a scalar clears the upper half of the register it writes and reads no upper half; on
+//! `PowerPC` scalars are passed in other registers.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use vlk_loader::loader::dwarf::FunctionTypes;
 use vlk_program::program::{Program, Returned, Summary, WideValues};
 use vlk_types::types::abi::TypeLayout;
 use vlk_types::types::{
-    AbiIssue, AbiLocation, CType, DeclaredSignature, Passing, RegisterClass, ValueAbi,
+    AbiLocation, CType, Convention, DeclaredSignature, Passing, RegisterClass, ValueAbi,
 };
 
 use crate::lift::pairs32;
@@ -30,7 +31,7 @@ pub(crate) fn of(program: &Program, address: u64) -> Option<Arc<WideValues>> {
 fn found(program: &Program, address: u64, passes: u8) -> Option<Arc<WideValues>> {
     let image = program.image();
     let function = image.functions.get(&address)?;
-    if image.isa != Isa::AArch64
+    if !matches!(image.isa, Isa::AArch64 | Isa::PowerPc64)
         || image.byte_order() == Some(object::Endianness::Big)
         || function.is_import_stub()
         || image.go_code(address)
@@ -45,18 +46,44 @@ fn found(program: &Program, address: u64, passes: u8) -> Option<Arc<WideValues>>
     })
 }
 
-/// The parameters of a function with `values` among them, as its `summary` places them;
-/// none where that leaves out one or places one elsewhere than a declaration would.
+/// The low halves of the registers that pass vectors.
+fn low_halves(convention: Convention) -> Vec<u16> {
+    match convention.vector_arguments() {
+        [] => convention.float_arguments().to_vec(),
+        // The second doubleword is the low one.
+        firsts => firsts.iter().map(|first| first + 1).collect(),
+    }
+}
+
+pub(crate) fn upper_half(isa: Isa, low: u16) -> u16 {
+    if isa.powerpc() { low - 1 } else { low + 1 }
+}
+
+/// Whether the slot holds part of a vector and never a scalar a call passes.
+fn vector_alone(isa: Isa, register: u16) -> bool {
+    use vlk_arch::arch::{powerpc, vector_half};
+    vector_half(isa, register) == Some(true)
+        || isa.powerpc() && (powerpc::V0..powerpc::V0 + 64).contains(&register)
+}
+
+/// The parameters of a function with `values` among them, each by its register or that of
+/// its low half, as its `summary` places them; none where that leaves out one or places
+/// one elsewhere than a declaration would.
 pub(crate) fn parameters(
     image: &Image,
     summary: &Summary,
     values: &WideValues,
-) -> Option<Vec<(CType, Result<TypeLayout, AbiIssue>)>> {
+) -> Option<Vec<(u16, CType, TypeLayout)>> {
     let arguments = summary.arguments.as_ref()?;
     if summary.indirect_result || arguments.further.is_some() {
         return None;
     }
-    let mut registers = Vec::new();
+    let abi = image.platform_abi().ok()?;
+    let general = abi.convention.arguments();
+    let wide = |register: u16| {
+        let mut params = values.params.iter();
+        params.find(|(wide, _)| *wide == register).map(|(_, ty)| ty)
+    };
     let mut params = Vec::new();
     for value in &arguments.values {
         let Passing::Direct(pieces) = &value.passing else {
@@ -68,31 +95,45 @@ pub(crate) fn parameters(
         let AbiLocation::Register(register) = piece.location else {
             return None;
         };
-        let wide = values.params.iter().find(|(wide, _)| *wide == register);
-        let ty = match wide {
-            Some((_, ty)) => ty.clone(),
+        let ty = match wide(register) {
+            Some(ty) => ty.clone(),
             None if piece.class != Some(RegisterClass::Simd) => CType::I64,
             None if piece.bytes == 4 => CType::Named("float".to_owned()),
             None => CType::Named("double".to_owned()),
         };
-        let layout = pairs32::value_layout(&ty, 8).ok_or(AbiIssue::UnsupportedType);
-        registers.push(register);
-        params.push((ty, layout));
+        params.push((register, ty));
     }
-    let convention = image.platform_abi().ok()?.convention;
-    let in_order = |places: &[u16]| {
-        let taken = registers
-            .iter()
-            .filter(|register| places.contains(register));
-        taken.zip(places).all(|(register, place)| register == place)
-    };
-    (in_order(convention.arguments())
-        && in_order(convention.float_arguments())
-        && values
-            .params
-            .iter()
-            .all(|(register, _)| registers.contains(register)))
-    .then_some(params)
+    let mut integers = params
+        .iter()
+        .filter(|(register, _)| general.contains(register));
+    if values.unread.is_some() && integers.next().is_some() && integers.next().is_none() {
+        params.retain(|(register, _)| Some(*register) != values.unread);
+    }
+    if !abi.convention.vector_arguments().is_empty() {
+        // The summary has none of these. One the code leaves alone still has its place.
+        let lows = low_halves(abi.convention);
+        let taken = lows.iter().rposition(|low| wide(*low).is_some());
+        for low in lows.into_iter().take(taken.map_or(0, |last| last + 1)) {
+            params.push((low, wide(low).cloned().unwrap_or_else(CType::vector)));
+        }
+    }
+    let params = params.into_iter().map(|(register, ty)| {
+        let layout = pairs32::value_layout(&ty, image.isa)?;
+        Some((register, ty, layout))
+    });
+    let params: Vec<_> = params.collect::<Option<_>>()?;
+    let layouts: Vec<_> = params.iter().map(|(.., layout)| layout.clone()).collect();
+    let placed = abi.place(&layouts, None, None).ok()?;
+    let mut places = params.iter().zip(&placed.arguments);
+    let agree = places.all(|((register, ..), value)| {
+        matches!(&value.passing, Passing::Direct(pieces)
+            if pieces[0].location == AbiLocation::Register(*register))
+    });
+    let all = values
+        .params
+        .iter()
+        .all(|(wide, _)| params.iter().any(|(register, ..)| register == wide));
+    (agree && all).then_some(params)
 }
 
 /// The declaration of the function at `address` where it takes or returns such a value.
@@ -110,20 +151,22 @@ pub(crate) fn function_types(program: &Program, address: u64) -> Option<Function
     };
     let ret = match ret {
         Some(ty) => {
-            let layout = pairs32::value_layout(&ty, 8)?;
+            let layout = pairs32::value_layout(&ty, image.isa)?;
             Some((ty, layout))
         }
         None => None,
     };
+    let params = params.into_iter().map(|(_, ty, layout)| (ty, Ok(layout)));
     Some(pairs32::undescribed(
-        params,
+        params.collect(),
         ret,
         image.platform_abi().ok()?,
     ))
 }
 
-/// The two halves of the vector register from `register` on, as a call returns them.
-pub(crate) fn halves(register: u16) -> Vec<CallOutput> {
+/// The two halves of the vector register whose low one is `register`, as a call returns
+/// them.
+pub(crate) fn halves(isa: Isa, register: u16) -> Vec<CallOutput> {
     let half = |register| CallOutput {
         register,
         dest: vlk_ir::ir::RegRef {
@@ -131,7 +174,7 @@ pub(crate) fn halves(register: u16) -> Vec<CallOutput> {
             width: 64,
         },
     };
-    vec![half(register), half(register + 1)]
+    vec![half(register), half(upper_half(isa, register))]
 }
 
 fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
@@ -147,20 +190,25 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
             }
         }
     }
-    let upper = |register| vlk_arch::arch::vector_half(image.isa, register) == Some(true);
+    let alone = |register| vector_alone(image.isa, register);
     let touched = |stmt: &Stmt| {
         matches!(&stmt.kind, StmtKind::Assign { dest, value, .. }
-            if upper(dest.index) && !matches!(value, Expr::Const(..)))
+            if alone(dest.index)
+                && (image.isa.powerpc() || !matches!(value, Expr::Const(..))))
             || stmt
                 .operands()
                 .into_iter()
-                .any(|operand| vlk_ir::ir::visit::reads_any(operand, upper))
+                .any(|operand| vlk_ir::ir::visit::reads_any(operand, alone))
     };
     if calls.is_empty() && !ir.blocks.iter().flat_map(|block| &block.stmts).any(touched) {
         return None;
     }
-    let first = *convention.float_results().first()?;
-    let returned = vec![Expr::reg(first, 64), Expr::reg(first + 1, 64)];
+    let lows = low_halves(convention);
+    let first = *lows.first()?;
+    let returned = vec![
+        Expr::reg(first, 64),
+        Expr::reg(upper_half(image.isa, first), 64),
+    ];
     super::lifted::set_returns(&mut ir.blocks, &Expr::apply(Operation::Results, returned));
     let ssa = crate::ssa::build(&ir)?;
     let values = Values::of(&ssa, &calls);
@@ -168,9 +216,14 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     let mut result = None;
     let mut taken = Taken {
         values: &values,
-        arguments: convention.float_arguments(),
+        arguments: &lows,
         params: BTreeMap::new(),
     };
+    let integer = convention.arguments().first().copied();
+    let unread = integer.filter(|register| {
+        let entered = ssa.entry.get(register);
+        entered.is_none_or(|value| !used.contains(value))
+    });
     for (block, body) in ssa.ir.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             match &stmt.kind {
@@ -206,7 +259,8 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
                     };
                     for (arg, register) in args.iter().zip(registers) {
                         let wide = passed.params.iter().find(|(low, _)| {
-                            matches!(register, Expr::Reg { index, .. } if *index == low + 1)
+                            matches!(register, Expr::Reg { index, .. }
+                                if *index == upper_half(image.isa, *low))
                         });
                         let ty = wide.map(|(_, ty)| ty);
                         for_each_expr_read(arg, &mut |value| taken.at(value, ty, false));
@@ -231,16 +285,18 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     }
     Some(WideValues {
         params: taken.params(),
+        unread: unread.filter(|_| result.is_some()),
         result: result.map(|ty| (first, ty)),
     })
 }
 
 /// The values of 16 bytes a call passes and returns in vector registers. It reads no other
-/// upper half, whatever else it passes.
+/// upper half, whatever else it passes; of the rest only the integers are kept.
 fn called(program: &Program, stmt: &mut Stmt, passes: u8) -> Option<Arc<WideValues>> {
     let StmtKind::Call(Call {
         target,
         through,
+        convention,
         args,
         outputs,
         ..
@@ -251,30 +307,49 @@ fn called(program: &Program, stmt: &mut Stmt, passes: u8) -> Option<Arc<WideValu
     let target = target.filter(|_| through.is_none());
     if let Some(signature) = target.and_then(|target| super::abi::composite_result(program, target))
     {
-        return declared(&signature).map(Arc::new);
+        return declared(program.image().isa, &signature).map(Arc::new);
     }
     let values = target.and_then(|target| found(program, target, passes.checked_sub(1)?));
-    let passed = values.iter().flat_map(|values| &values.params);
-    let passed = passed.flat_map(|(low, _)| [Expr::reg(*low, 64), Expr::reg(low + 1, 64)]);
-    *args = Some(passed.collect());
+    let isa = program.image().isa;
+    let general = convention.arguments();
+    let unread = values.as_ref().and_then(|values| values.unread);
+    let mut passed = match args.take() {
+        Some(args) => args,
+        // Nothing tells whether it passes the first.
+        None => general
+            .iter()
+            .take(1)
+            .map(|index| Expr::reg(*index, 64))
+            .collect(),
+    };
+    passed.retain(|arg| {
+        matches!(arg, Expr::Reg { index, .. }
+            if general.contains(index) && Some(*index) != unread)
+    });
+    for (low, _) in values.iter().flat_map(|values| &values.params) {
+        passed.extend([*low, upper_half(isa, *low)].map(|half| Expr::reg(half, 64)));
+    }
+    *args = Some(passed);
     if let Some((register, _)) = values.as_ref().and_then(|values| values.result.as_ref()) {
-        *outputs = halves(*register);
+        *outputs = halves(isa, *register);
     }
     values
 }
 
-fn declared(signature: &DeclaredSignature) -> Option<WideValues> {
+fn declared(isa: Isa, signature: &DeclaredSignature) -> Option<WideValues> {
     let abi = signature.abi.as_ref().ok()?;
     let wide = |ty: &CType, value: &ValueAbi| {
         let Passing::Direct(pieces) = &value.passing else {
             return None;
         };
         match pieces.as_slice() {
-            [low, _] if !value.aggregate && low.class == Some(RegisterClass::Simd) => {
-                match low.location {
-                    AbiLocation::Register(register) => Some((register, ty.unqualified())),
-                    AbiLocation::Stack(_) => None,
-                }
+            [low, high] if !value.aggregate && low.class == Some(RegisterClass::Simd) => {
+                let AbiLocation::Register(register) = low.location else {
+                    return None;
+                };
+                // The two doubles of a pair are in two registers.
+                (high.location == AbiLocation::Register(upper_half(isa, register)))
+                    .then(|| (register, ty.unqualified()))
             }
             _ => None,
         }
@@ -288,6 +363,7 @@ fn declared(signature: &DeclaredSignature) -> Option<WideValues> {
             .result
             .as_ref()
             .and_then(|value| wide(&signature.ret, value)),
+        unread: None,
     })
 }
 
@@ -343,10 +419,11 @@ impl<'a> Values<'a> {
                     .get(&(block, position))
                     .and_then(|values| values.result.as_ref())
                 {
+                    let halves = [*register, upper_half(ssa.ir.isa, *register)];
                     let outputs = stmt.call_outputs().iter();
                     made.extend(
                         outputs
-                            .filter(|output| [*register, register + 1].contains(&output.register))
+                            .filter(|output| halves.contains(&output.register))
                             .map(|output| (output.dest.index, Made::Returned(ty))),
                     );
                 }
@@ -370,9 +447,8 @@ impl<'a> Values<'a> {
             Expr::Const(..) => Some((Vec::new(), false)),
             Expr::Reg { index, .. } => {
                 let register = self.ssa.register_of(*index);
-                (register >= vlk_ir::ir::TEMP_BASE
-                    || vlk_arch::arch::vector_half(self.ssa.ir.isa, register) == Some(true))
-                .then(|| (vec![*index], false))
+                (register >= vlk_ir::ir::TEMP_BASE || vector_alone(self.ssa.ir.isa, register))
+                    .then(|| (vec![*index], false))
             }
             Expr::Bin {
                 op: BinOp::And | BinOp::Or | BinOp::Xor,
@@ -411,6 +487,10 @@ impl<'a> Values<'a> {
                 }
                 Some(Made::Returned(ty)) => found.push((value, Origin::Made(Some(*ty)))),
                 Some(Made::Computed(expr)) => match self.kept(expr) {
+                    // On AArch64 a scalar leaves a zero.
+                    Some((from, _)) if from.is_empty() && self.ssa.ir.isa.powerpc() => {
+                        found.push((value, Origin::Made(None)));
+                    }
                     Some((from, masks)) => {
                         pending.extend(from.into_iter().map(|value| (value, masked || masks)));
                     }
@@ -454,11 +534,12 @@ impl<'a> Values<'a> {
     }
 }
 
-/// The argument registers whose upper half the function reads as its caller left it: the
-/// type of each, and whether it only stores it.
+/// The argument registers whose upper half the function reads as its caller left it, or
+/// either half where they pass no scalar: the type of each, and whether it only stores it.
 struct Taken<'a> {
     values: &'a Values<'a>,
-    arguments: &'static [u16],
+    /// The low halves of the argument registers.
+    arguments: &'a [u16],
     params: BTreeMap<u16, (CType, bool)>,
 }
 
@@ -468,9 +549,13 @@ impl Taken<'_> {
             let Origin::Entry(register) = origin else {
                 continue;
             };
-            let low = register.wrapping_sub(1);
-            if self.arguments.contains(&low) {
-                let param = self.params.entry(low).or_insert((CType::vector(), true));
+            let isa = self.values.ssa.ir.isa;
+            let low = self.arguments.iter().find(|low| {
+                upper_half(isa, **low) == register
+                    || **low == register && vector_alone(isa, register)
+            });
+            if let Some(low) = low {
+                let param = self.params.entry(*low).or_insert((CType::vector(), true));
                 settle(&mut param.0, ty);
                 param.1 &= stored;
             }

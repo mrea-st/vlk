@@ -89,7 +89,7 @@ pub fn data(image: &Image, deadline: Option<Instant>) -> Result<Vec<DataMatch>> 
         if section.executable {
             continue;
         }
-        let Some(bytes) = crate::memory::section_bytes(image, section) else {
+        let Some(bytes) = image.section_bytes(section) else {
             continue;
         };
         for pattern in patterns() {

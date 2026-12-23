@@ -113,6 +113,7 @@ fn sweep(ir: &mut FunctionIr, growth: &mut usize) -> bool {
                 count(stmt, &mut here);
             }
             let whole = |register: u16| here.get(&register) == totals.get(&register);
+            let before = *growth;
             let mut changed: Vec<Stmt> = stmts[position..position + length].to_vec();
             let mut any = false;
             for (offset, stmt) in changed.iter_mut().enumerate() {
@@ -120,6 +121,22 @@ fn sweep(ir: &mut FunctionIr, growth: &mut usize) -> bool {
                 for operand in stmt.operands_mut() {
                     any |= join(operand, &sources, &whole, growth, at, ir);
                 }
+            }
+            // The first half may write what the second is computed from: then both stay.
+            if let [
+                Stmt {
+                    kind: StmtKind::Assign { value, .. },
+                    ..
+                },
+                Stmt {
+                    kind: StmtKind::Assign { value: next, .. },
+                    ..
+                },
+            ] = changed.as_slice()
+                && other(value).as_ref() != Some(next)
+            {
+                *growth = before;
+                any = false;
             }
             if any {
                 for (register, count) in here {

@@ -34,14 +34,6 @@ pub(crate) fn pointer_width(image: &Image) -> Result<u64> {
     Ok(u64::from(vlk_arch::arch::pointer_bytes(image.isa)))
 }
 
-pub fn section_bytes<'image>(image: &'image Image, section: &Section) -> Option<&'image [u8]> {
-    if !section.loaded {
-        return None;
-    }
-    let offset = section.file_offset?;
-    image.read(offset, image.section_file_size(section))
-}
-
 pub(crate) fn span(image: &Image, address: u64, size: u64) -> Result<(&Section, u64)> {
     let Some(end) = address.checked_add(size) else {
         return Err(error(format!(
@@ -78,7 +70,7 @@ pub(crate) fn bytes(image: &Image, address: u64, size: u64) -> Result<Cow<'_, [u
         }
         return Ok(Cow::Owned(vec![0; size]));
     }
-    if let Some(section_bytes) = section_bytes(image, section)
+    if let Some(section_bytes) = image.section_bytes(section)
         && let Some(end) = start.checked_add(size)
     {
         if let Some(requested_bytes) = section_bytes.get(start..end) {
@@ -97,8 +89,6 @@ pub(crate) fn bytes(image: &Image, address: u64, size: u64) -> Result<Cow<'_, [u
         "read at 0x{address:x} of {size} bytes: section file data is truncated"
     )))
 }
-
-pub(crate) use crate::loader::image_reads::unsigned;
 
 #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -280,7 +270,7 @@ pub fn search(
         ) else {
             continue;
         };
-        let file_data = match section_bytes(image, section) {
+        let file_data = match image.section_bytes(section) {
             Some(bytes) => bytes,
             None if section.file_offset.is_none() && image.section_file_size(section) == 0 => &[],
             None => continue,

@@ -2,7 +2,7 @@
 //! al is nonzero); those past its named parameters are no parameters, and the
 //! pseudo-C reads `...` for them.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::visit::low_word;
@@ -467,16 +467,14 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
 /// keeps the address of that area 8 bytes on.
 fn powerpc_count(ir: &FunctionIr, area: u64) -> Option<usize> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let stmts = &ir.blocks[0].stmts;
-    stmts.iter().find_map(|stmt| {
-        let StmtKind::Store { addr, value, .. } = &stmt.kind else {
-            return None;
-        };
-        if slot(value, sp) != Some(area) {
-            return None;
-        }
-        let list = slot(addr, sp)?.wrapping_sub(8);
-        stmts.iter().find_map(|stmt| match &stmt.kind {
+    ir.blocks.iter().find_map(|block| {
+        let list = block.stmts.iter().find_map(|stmt| match &stmt.kind {
+            StmtKind::Store { addr, value, .. } if slot(value, sp) == Some(area) => {
+                Some(slot(addr, sp)?.wrapping_sub(8))
+            }
+            _ => None,
+        })?;
+        block.stmts.iter().find_map(|stmt| match &stmt.kind {
             StmtKind::Store {
                 addr,
                 value: Expr::Const(count, _),
@@ -936,51 +934,80 @@ fn slot(addr: &Expr, sp: u16) -> Option<u64> {
 /// where it saves some from copies.
 fn saves_made_direct(ir: &mut FunctionIr) -> Option<RegisterSaves> {
     register_saves(ir).or_else(|| {
-        let direct = with_direct_saves(ir)?;
+        let direct = with_saves_first(ir)?;
         let saves = register_saves(&direct)?;
         *ir = direct;
         Some(saves)
     })
 }
 
-/// The function with each entry store of a copy of an argument register
-/// storing the register itself, as one that also passes the argument on
-/// may save it from the copy. None when there is no such store.
-fn with_direct_saves(ir: &FunctionIr) -> Option<FunctionIr> {
+/// The function with what its first block saves of the argument registers stored first,
+/// from the register itself: other code may come between the saves, and one that also
+/// passes the argument on may save it from a copy. None when that changes nothing.
+pub(crate) fn with_saves_first(ir: &FunctionIr) -> Option<FunctionIr> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let arguments = ir.convention.arguments();
     let mut direct = ir.clone();
-    // Each copy, the argument register it holds and how many of its bits.
-    let mut copies: Vec<(u16, u16, u8)> = Vec::new();
-    let mut written: FxHashSet<u16> = FxHashSet::default();
+    // The registers that hold an argument as it came in: which, and how many of its bits.
+    let mut held: FxHashMap<u16, (u16, u8)> = ir
+        .convention
+        .arguments()
+        .iter()
+        .map(|register| (*register, (*register, 64)))
+        .collect();
+    // The bytes of the frame that what stays before the next save reads or writes; none
+    // where that is not known.
+    let mut touched = Some(Vec::new());
+    let (mut saves, mut rest) = (Vec::new(), Vec::new());
     let mut found = false;
-    for stmt in &mut direct.blocks.first_mut()?.stmts {
+    for mut stmt in std::mem::take(&mut direct.blocks.first_mut()?.stmts) {
         if let StmtKind::Store {
             addr, value, width, ..
         } = &mut stmt.kind
-            && slot(addr, sp).is_some()
+            && let Some(at) = slot(addr, sp)
             && let Expr::Reg { index, .. } = value
-            && let Some((_, argument, _)) = copies
-                .iter()
-                .find(|(copy, _, bits)| copy == index && *bits >= 8 * *width)
+            && let Some((argument, bits)) = held.get(index)
+            && *bits >= 8 * *width
+            && touched.as_ref().is_some_and(|touched: &Vec<(i64, u8)>| {
+                let save = (at as i64, *width);
+                touched
+                    .iter()
+                    .all(|range| crate::passes::frame_slots::apart(*range, save))
+            })
         {
+            found |= index != argument || !rest.is_empty();
             *index = *argument;
-            found = true;
+            saves.push(stmt);
+            continue;
         }
-        let writes = vlk_ir::ir::visit::statement_writes(stmt);
-        copies.retain(|(copy, argument, _)| !writes.contains(copy) && !writes.contains(argument));
-        written.extend(writes);
-        if let StmtKind::Assign {
-            dest,
-            value: Expr::Reg { index, width },
-            ..
-        } = &mut stmt.kind
-            && arguments.contains(index)
-            && !written.contains(index)
-        {
-            copies.push((dest.index, *index, dest.width.min(*width)));
+        let mut touch = |addr: &Expr, width: u8| match (slot(addr, sp), &mut touched) {
+            (Some(at), Some(touched)) => touched.push((at as i64, width)),
+            _ => touched = None,
+        };
+        for (addr, width) in vlk_ir::ir::visit::statement_loads(&stmt) {
+            touch(addr, width);
         }
+        let mut copy = None;
+        match &stmt.kind {
+            StmtKind::Store { addr, width, .. } => touch(addr, *width),
+            StmtKind::Assign { dest, value, .. } => {
+                let word = low_word(value);
+                if let Expr::Reg { index, width } = word
+                    && let Some((argument, bits)) = held.get(index)
+                {
+                    let whole = if word == value { *width } else { 32 };
+                    copy = Some((dest.index, (*argument, dest.width.min(whole).min(*bits))));
+                }
+            }
+            _ => touched = None,
+        }
+        for register in vlk_ir::ir::visit::statement_writes(&stmt) {
+            held.remove(&register);
+        }
+        held.extend(copy);
+        rest.push(stmt);
     }
+    saves.extend(rest);
+    direct.blocks[0].stmts = saves;
     found.then_some(direct)
 }
 
@@ -1004,7 +1031,14 @@ pub(crate) fn mark_stack_variadic(ir: &mut FunctionIr, program: &super::Program)
         if ir.convention == Convention::AppleArm64 {
             name_unread(ir, from);
         }
-        ir.variadic = from != 0 && from == ir.params.len() + ir.stack_params.len();
+        // An argument the function takes from the list before it hands the list on is read
+        // from its place on the stack, as a named one is.
+        let registers = ir.convention.arguments().len();
+        let stacked = from.saturating_sub(registers);
+        if from != 0 && ir.params.len() == from.min(registers) && ir.stack_params.len() >= stacked {
+            ir.stack_params.truncate(stacked);
+            ir.variadic = true;
+        }
     }
 }
 

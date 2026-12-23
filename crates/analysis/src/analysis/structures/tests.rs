@@ -42,6 +42,16 @@ fn element(base: Expr, index: Expr, scale: u64, offset: u64) -> Expr {
     )
 }
 
+fn pointer_and_index() -> Vec<Param> {
+    let mut params = pointer_function(Vec::new()).params;
+    params.push(Param {
+        index: 6,
+        name: "a1".to_owned(),
+        ty: CType::U64,
+    });
+    params
+}
+
 fn pointer_function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
     ir.params = vec![Param {
@@ -360,6 +370,69 @@ fn an_index_scaled_in_a_register_of_its_own_is_put_back() {
 }
 
 #[test]
+fn an_index_scaled_before_a_call_is_put_back_after_it() {
+    // v = a1 << 4; f(); then, in the next block, a0[v].0 = 0; a0[v].8 = 0
+    let scaled = VARIABLE_BASE;
+    let at = |offset: u64| {
+        Expr::bin(
+            BinOp::Add,
+            Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(scaled, 64)),
+            Expr::number(offset),
+        )
+    };
+    let call = Stmt {
+        at: None,
+        kind: StmtKind::Call(vlk_ir::ir::Call {
+            target: Some(0x1000),
+            args: Some(Vec::new()),
+            ..vlk_ir::ir::Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::SysV,
+            )
+        }),
+    };
+    let mut ir = crate::testing::function(
+        Isa::X86_64,
+        vec![
+            vec![
+                assign(
+                    scaled,
+                    Expr::bin(BinOp::Shl, Expr::reg(6, 64), Expr::number(4)),
+                ),
+                call,
+            ],
+            vec![
+                Stmt::store(at(0), Expr::number(0), 8),
+                Stmt::store(at(8), Expr::number(0), 4),
+                Stmt::ret(Expr::number(0)),
+            ],
+        ],
+    );
+    ir.params = pointer_and_index();
+    recover(&mut ir);
+    let StmtKind::Store { addr, .. } = &ir.blocks[1].stmts[0].kind else {
+        panic!("a store");
+    };
+    assert_eq!(*addr, element(Expr::reg(7, 64), Expr::reg(6, 64), 0x10, 0));
+}
+
+#[test]
+fn a_parameter_that_takes_another_pointer_later_is_no_copy_of_it() {
+    // a1 = a0; a0->0 = 0
+    let mut ir = pointer_function(vec![
+        assign(6, Expr::reg(7, 64)),
+        Stmt::store(Expr::reg(7, 64), Expr::number(0), 8),
+        Stmt::ret(Expr::number(0)),
+    ]);
+    let source = |ir: &FunctionIr| {
+        super::Copies::of(ir, &super::FrameSlots::of(ir)).copied_from(6, |_| true)
+    };
+    assert_eq!(source(&ir), 7);
+    ir.params = pointer_and_index();
+    assert_eq!(source(&ir), 6);
+}
+
+#[test]
 fn an_index_scaled_before_its_register_takes_the_next_one_stays() {
     // v = a1 << 4; a1 = *a2; then, in the next block, a0[v].0 = 0; a0[v].8 = 0
     let scaled = VARIABLE_BASE;
@@ -387,7 +460,7 @@ fn an_index_scaled_before_its_register_takes_the_next_one_stays() {
             ],
         ],
     );
-    ir.params = pointer_function(Vec::new()).params;
+    ir.params = pointer_and_index();
     recover(&mut ir);
     assert_eq!(ir.blocks[0].stmts.len(), 2);
     let StmtKind::Store { addr, .. } = &ir.blocks[1].stmts[0].kind else {
@@ -921,4 +994,31 @@ fn a_pointer_kept_in_a_declared_slot_takes_the_declared_type() {
     assert_eq!(ir.value_types.get(&v2), Some(&declared));
     assert!(ir.structures.is_empty());
     assert_eq!(ir.slot_types.get(&-16), Some(&declared));
+}
+
+#[test]
+fn a_variable_read_before_it_is_set_holds_more_than_one_value() {
+    // 0: v = *a0; w = *a0, jump 1; 1: *w = u; u = w; jump 1
+    let (v, w, u) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
+    let load = || Expr::Load {
+        addr: Box::new(Expr::reg(7, 64)),
+        width: 8,
+        signed: false,
+    };
+    let mut ir = crate::testing::function(
+        Isa::X86_64,
+        vec![
+            vec![assign(v, load()), assign(w, load())],
+            vec![
+                Stmt::store(Expr::reg(w, 64), Expr::reg(u, 64), 8),
+                assign(u, Expr::reg(w, 64)),
+            ],
+        ],
+    );
+    ir.params = pointer_function(Vec::new()).params;
+    let start = ir.blocks[1].start;
+    ir.blocks[1].stmts.push(Stmt::branch(start));
+    let settings = super::Settings::of(&ir);
+    assert!(settings.single(7) && settings.single(v) && settings.single(w));
+    assert!(!settings.single(u));
 }

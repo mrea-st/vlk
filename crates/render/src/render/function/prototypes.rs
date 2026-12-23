@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap;
 use std::collections::BTreeSet;
 
-use super::{CType, FunctionIr, declaration, unused_signature, variables};
+use super::{CType, FunctionIr, declaration, variables};
 use crate::render::symbols::FunctionSymbols;
 use crate::render::unit::Definition;
 
@@ -15,6 +15,15 @@ pub(super) struct Input<'a> {
     pub(super) taken: &'a BTreeSet<String>,
     /// The functions called by name, and whether a call's value is read.
     pub(super) call_returns_used: &'a FxHashMap<String, bool>,
+}
+
+/// The parameters of a declaration that has no names for them.
+fn unnamed(types: &[CType]) -> String {
+    if types.is_empty() {
+        return "void".to_owned();
+    }
+    let types: Vec<String> = types.iter().map(ToString::to_string).collect();
+    types.join(", ")
 }
 
 /// `main` as the C runtime calls it.
@@ -40,6 +49,13 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
             .find_map(|at| ir.callee(*at)?.results.as_ref());
         if let Some(results) = results {
             return Some(CType::Named(crate::render::results::type_name(results)));
+        }
+        // Its calls are printed as this float, whichever register holds the bits.
+        let float = addresses
+            .iter()
+            .find_map(|at| ir.callee(*at)?.float_bits.as_ref()?.result);
+        if let Some(precision) = float {
+            return Some(CType::Named(precision.name().to_owned()));
         }
         let known = |types: &dyn Fn(&u64) -> Option<CType>| addresses.iter().find_map(types);
         known(&|at| ir.callee(*at)?.returns.clone())
@@ -153,15 +169,7 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
         let undeclared = || crate::render::calls::undeclared_result(ir, &addresses);
         if let Some(types) = called().find_map(|callee| callee.import_arguments.as_ref()) {
             let ty = returned(taken).unwrap_or_else(undeclared);
-            let params = if types.is_empty() {
-                "void".to_owned()
-            } else {
-                types
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
+            let params = unnamed(types);
             let specified = declaration(&ty, &format!("{taken}({params})"));
             let unspecified = declaration(&ty, &format!("{taken}()"));
             return Definition::function(taken, format!("{specified};"), Some(&ty), types)
@@ -182,10 +190,7 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
                 .iter()
                 .any(vlk_types::types::promoted_parameter)
             {
-                unused_signature(
-                    &types.params,
-                    &mut rustc_hash::FxHashSet::<String>::default(),
-                )
+                unnamed(&types.params)
             } else {
                 String::new()
             };
@@ -223,8 +228,7 @@ pub(super) fn callees(input: &Input<'_>) -> Vec<Definition> {
                     }
                 })
                 .collect();
-            let params =
-                unused_signature(&ordered, &mut rustc_hash::FxHashSet::<String>::default());
+            let params = unnamed(&ordered);
             return Definition::function(
                 taken,
                 format!("{};", declaration(&ret, &format!("{taken}({params})"))),

@@ -192,6 +192,7 @@ fn stack_words_and_call_results_match_original_c() {
                 assert!(linked.status.success(), "{linked:?}");
                 let mut binary = Binary::open(&image).unwrap();
                 let mut definitions = String::new();
+                let mut whole_product = false;
                 for function in functions {
                     let address = binary.find(function).unwrap().addr;
                     let code = program.decompile(&mut binary, address, None).unwrap();
@@ -213,24 +214,29 @@ fn stack_words_and_call_results_match_original_c() {
                             "{target}{mode}{level} {debug}: {code}"
                         );
                     }
-                    if matches!(
-                        function,
-                        "narrow_sum" | "narrow_live_high" | "preserve_high"
-                    ) {
-                        assert!(
-                            binary
-                                .analysis(address, None)
-                                .unwrap()
-                                .ir
-                                .ret_type
-                                .integer()
-                                .is_some_and(|(bits, _)| bits == 32),
-                            "{target}{mode}{level} {debug}: {code}"
-                        );
+                    let bits = binary
+                        .analysis(address, None)
+                        .unwrap()
+                        .ir
+                        .ret_type
+                        .integer();
+                    let bits = bits.map(|(bits, _)| bits);
+                    if matches!(function, "narrow_sum" | "preserve_high") {
+                        assert_eq!(bits, Some(32), "{target}{mode}{level} {debug}: {code}");
                     }
                     if function == "narrow_live_high" {
                         let listing = binary.disasm(address, 100).unwrap();
                         let instructions = vlk::disasm::format_lines(&listing).join("\n");
+                        // Only its type says that the high word of the product it leaves in
+                        // edx is not returned.
+                        whole_product = !debug
+                            && target.starts_with("i386")
+                            && instructions.split_whitespace().any(|word| word == "mul")
+                            && bits == Some(64);
+                        assert!(
+                            whole_product || bits == Some(32),
+                            "{target}{mode}{level} {debug} {gcc}: {code}"
+                        );
                         assert!(
                             instructions.contains(if target.starts_with("i386") {
                                 "edx"
@@ -261,6 +267,13 @@ fn stack_words_and_call_results_match_original_c() {
                     writeln!(checks, "if ((uint64_t)multiply_caller({y}) != (uint64_t)reference_multiply_caller({y}) || (uint64_t)return_caller({y}) != (uint64_t)reference_return_caller({y})) return 8;").unwrap();
                 }
                 for x in [0u32, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
+                    if whole_product {
+                        writeln!(
+                            checks,
+                            "if (narrow_live_high({x}u) != {x}u * UINT64_C(0x100000001)) return 9;"
+                        )
+                        .unwrap();
+                    }
                     writeln!(checks, "if ((uint32_t)use_live_high({x}u) != reference_use_live_high({x}u)) return 4;").unwrap();
                     writeln!(checks, "if ((uint32_t)preserve_high({x}u) != reference_preserve_high({x}u)) return 6;").unwrap();
                 }

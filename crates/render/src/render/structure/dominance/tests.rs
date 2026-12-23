@@ -1,7 +1,7 @@
 use super::{laid_out, structure};
 use crate::render::structure::Node;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, CallOutput, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 fn cleanup_joins() -> FunctionIr {
     let branch = |target| Stmt::branch(target);
@@ -825,4 +825,321 @@ fn a_test_before_a_loop_and_at_its_end_is_where_the_loop_starts() {
         ],
     );
     assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn an_exit_the_cases_of_a_switch_share_stands_behind_it_in_the_loop() {
+    let dispatch = Stmt {
+        at: None,
+        kind: StmtKind::Switch {
+            width: 64,
+            index: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(3)),
+            cases: vec![(0, 0x20), (1, 0x30), (2, 0x40)],
+            default: Some(0x50),
+            open: false,
+        },
+    };
+    let nodes = read(
+        "exit of the cases",
+        vec![
+            (0x00, vec![mark(1)]),
+            (0x10, vec![mark(2), dispatch]),
+            (0x20, vec![mark(3), bit(2, 0x60)]),
+            (0x28, again(2, 0x10).to_vec()),
+            (0x2c, vec![Stmt::branch(0x60)]),
+            (0x30, vec![mark(4), bit(3, 0x60)]),
+            (0x38, again(2, 0x10).to_vec()),
+            (0x3c, vec![Stmt::branch(0x60)]),
+            (0x40, vec![mark(5), bit(4, 0x60)]),
+            (0x48, again(2, 0x10).to_vec()),
+            (0x4c, vec![Stmt::branch(0x60)]),
+            (0x50, vec![mark(6), Stmt::branch(0x60)]),
+            (0x60, (7..27).map(mark).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn a_loop_entered_at_its_test_and_past_it_repeats_the_test() {
+    let left = Stmt::brif(Cond::Ne, Expr::reg(2, 64), Expr::number(0), 0x20);
+    let count = Expr::bin(BinOp::Sub, Expr::reg(2, 64), Expr::number(1));
+    let nodes = read(
+        "test or body",
+        vec![
+            (0x00, vec![bit(0, 0x20)]),
+            (
+                0x10,
+                (7..27).map(mark).chain([Stmt::branch(0x30)]).collect(),
+            ),
+            (0x20, vec![mark(1), assign(2, count)]),
+            (0x30, vec![left]),
+            (0x40, vec![ret()]),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn a_variable_set_on_every_way_to_its_return_is_returned_there() {
+    let result = vlk_ir::ir::VARIABLE_BASE;
+    let set = |value| assign(result, value);
+    let last = Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::number(1));
+    let nodes = read(
+        "own values",
+        vec![
+            (0x00, vec![set(Expr::number(1)), bit(0, 0x20)]),
+            (0x10, vec![set(last)]),
+            (0x20, vec![Stmt::ret(Expr::reg(result, 64))]),
+        ],
+    );
+    let one = |node: &Node| matches!(node, Node::Stmt(stmt) if *stmt == Stmt::ret(Expr::number(1)));
+    assert_eq!(count(&nodes, &one), 1, "{nodes:#?}");
+}
+
+#[test]
+fn a_variable_a_call_sets_on_one_way_to_its_return_is_returned_on_the_others() {
+    let result = vlk_ir::ir::VARIABLE_BASE;
+    let convention = vlk_types::types::Convention::SysV;
+    let call = Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            outputs: vec![CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: result,
+                    width: 64,
+                },
+            }],
+            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+        }),
+    };
+    let nodes = read(
+        "own values of calls",
+        vec![
+            (0x00, vec![assign(result, Expr::number(1)), bit(0, 0x20)]),
+            (0x10, vec![call, mark(1)]),
+            (0x20, vec![Stmt::ret(Expr::reg(result, 64))]),
+        ],
+    );
+    let one = |node: &Node| matches!(node, Node::Stmt(stmt) if *stmt == Stmt::ret(Expr::number(1)));
+    assert_eq!(count(&nodes, &one), 1, "{nodes:#?}");
+}
+
+#[test]
+fn cases_return_their_values_where_the_default_is_shared_with_the_range_check() {
+    let result = vlk_ir::ir::VARIABLE_BASE;
+    let set = |value| assign(result, Expr::number(value));
+    let dispatch = Stmt {
+        at: None,
+        kind: StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(1, 64),
+            cases: vec![(0, 0x10), (1, 0x20)],
+            default: Some(0x30),
+            open: false,
+        },
+    };
+    let nodes = read(
+        "values of cases",
+        vec![
+            (0x00, vec![mark(1), bit(4, 0x30)]),
+            (0x08, vec![dispatch]),
+            (0x10, vec![set(7), Stmt::branch(0x40)]),
+            (0x20, vec![set(11), Stmt::branch(0x40)]),
+            (0x30, vec![set(0)]),
+            (0x40, vec![Stmt::ret(Expr::reg(result, 64))]),
+        ],
+    );
+    for value in [7, 11] {
+        let own = |node: &Node| matches!(node, Node::Stmt(stmt) if *stmt == Stmt::ret(Expr::number(value)));
+        assert_eq!(count(&nodes, &own), 1, "{nodes:#?}");
+    }
+}
+
+#[test]
+fn a_variable_a_loop_computes_is_returned_once_behind_it() {
+    let result = vlk_ir::ir::VARIABLE_BASE;
+    let more = Expr::bin(BinOp::Add, Expr::reg(result, 64), Expr::reg(2, 64));
+    let none = Stmt::brif(Cond::Eq, Expr::reg(2, 64), Expr::number(0), 0x30);
+    let nodes = read(
+        "value of a loop",
+        vec![
+            (0x00, vec![assign(result, Expr::number(0)), none]),
+            (
+                0x20,
+                [vec![assign(result, more)], again(2, 0x20).to_vec()].concat(),
+            ),
+            (0x30, vec![Stmt::ret(Expr::reg(result, 64))]),
+        ],
+    );
+    let returns = |node: &Node| {
+        matches!(
+            node,
+            Node::Stmt(Stmt {
+                kind: StmtKind::Ret { .. },
+                ..
+            })
+        )
+    };
+    assert_eq!(count(&nodes, &returns), 1, "{nodes:#?}");
+}
+
+#[test]
+fn the_exit_that_cases_share_through_a_short_tail_is_said_once() {
+    let dispatch = Stmt {
+        at: None,
+        kind: StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(1, 64),
+            cases: vec![(0, 0x10), (1, 0x20)],
+            default: Some(0x40),
+            open: false,
+        },
+    };
+    let set = |value| assign(0, Expr::number(value));
+    for long in [4, 8] {
+        let nodes = read(
+            "short tail before the exit",
+            vec![
+                (0x00, vec![set(5), dispatch.clone()]),
+                (0x10, vec![set(7), Stmt::branch(0x30)]),
+                (0x20, vec![set(11), Stmt::branch(0x30)]),
+                (0x30, vec![mark(5), Stmt::branch(0x40)]),
+                (0x40, (11..11 + long).map(mark).chain([ret()]).collect()),
+            ],
+        );
+        let last = |node: &Node| matches!(node, Node::Stmt(stmt) if *stmt == mark(10 + long));
+        assert_eq!(count(&nodes, &last), 1, "{nodes:#?}");
+        assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+    }
+}
+
+#[test]
+fn code_one_way_falls_into_goes_there_though_it_is_jumped_to() {
+    let long = |from: u64| (from..from + 10).map(mark);
+    let nodes = read(
+        "other arm",
+        vec![
+            (0x00, vec![bit(0, 0x80)]),
+            (0x10, vec![mark(1), bit(1, 0x30)]),
+            (0x20, vec![mark(2), bit(2, 0x80)]),
+            (0x28, long(30).chain([Stmt::branch(0x40)]).collect()),
+            (0x30, long(40).collect()),
+            (0x40, long(50).chain([Stmt::branch(0x90)]).collect()),
+            (0x80, long(10).collect()),
+            (0x90, long(20).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 1, "{nodes:#?}");
+}
+
+#[test]
+fn a_loop_entered_twice_starts_where_it_leaves() {
+    let count = Expr::bin(BinOp::Sub, Expr::reg(2, 64), Expr::number(1));
+    let left = |target| Stmt::brif(Cond::Ne, Expr::reg(2, 64), Expr::number(0), target);
+    let long = |from: u64| (from..from + 10).map(mark);
+    let nodes = read(
+        "short body",
+        vec![
+            (0x00, vec![bit(0, 0x60)]),
+            (0x10, vec![mark(1), bit(1, 0x20)]),
+            (0x18, long(20).chain([Stmt::branch(0x30)]).collect()),
+            (0x20, vec![mark(2), assign(2, count)]),
+            (0x30, vec![left(0x20)]),
+            (0x40, vec![Stmt::branch(0x70)]),
+            (0x60, vec![mark(3)]),
+            (0x70, long(40).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn a_switch_breaks_to_the_rest_of_its_loop_before_the_exit_of_that() {
+    let dispatch = Stmt {
+        at: None,
+        kind: StmtKind::Switch {
+            width: 64,
+            index: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(3)),
+            cases: vec![(0, 0x20), (1, 0x30), (2, 0x40)],
+            default: Some(0x48),
+            open: false,
+        },
+    };
+    let long = |from: u64| (from..from + 20).map(mark);
+    let nodes = read(
+        "rest of the loop",
+        vec![
+            (0x00, vec![mark(1)]),
+            (0x08, vec![mark(2), bit(5, 0x50)]),
+            (0x10, vec![mark(3), dispatch]),
+            (0x20, vec![mark(4), bit(2, 0x60)]),
+            (0x28, vec![mark(5), Stmt::branch(0x50)]),
+            (0x30, vec![mark(6), bit(3, 0x60)]),
+            (0x38, vec![mark(7), Stmt::branch(0x50)]),
+            (0x40, vec![mark(8), Stmt::branch(0x50)]),
+            (0x48, vec![mark(9)]),
+            (0x50, long(10).chain(again(2, 0x08)).collect()),
+            (0x58, vec![ret()]),
+            (0x60, long(40).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 2, "{nodes:#?}");
+}
+
+#[test]
+fn an_arm_that_jumps_past_a_test_it_decided_goes_on_to_that() {
+    let equal = |value, target| Stmt::brif(Cond::Ne, Expr::reg(1, 64), Expr::number(value), target);
+    let long = |from: u64| (from..from + 10).map(mark);
+    let nodes = read(
+        "arms past tests",
+        vec![
+            (0x00, vec![equal(0, 0x20)]),
+            (0x10, long(10).chain([Stmt::branch(0x40)]).collect()),
+            (0x20, vec![equal(1, 0x40)]),
+            (0x30, long(20).chain([Stmt::branch(0x60)]).collect()),
+            (0x40, vec![equal(2, 0x60)]),
+            (0x50, long(30).collect()),
+            (0x60, vec![equal(3, 0x80)]),
+            (0x70, long(40).collect()),
+            (0x80, long(50).chain([ret()]).collect()),
+        ],
+    );
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn a_test_copied_to_the_end_of_a_loop_is_made_once() {
+    let short = |target| {
+        let limit = Expr::load(Expr::reg(1, 64), 8);
+        Stmt::brif(Cond::Cc, Expr::reg(6, 64), limit, target)
+    };
+    let long = |from: u64| (from..from + 10).map(mark);
+    let nodes = read(
+        "copied test",
+        vec![
+            (0x00, vec![mark(1), bit(4, 0x80)]),
+            (0x08, vec![mark(1), bit(0, 0x17)]),
+            (0x0c, vec![mark(6), bit(5, 0x80)]),
+            (0x10, vec![mark(2), bit(2, 0x40)]),
+            (0x14, again(2, 0x10).to_vec()),
+            (0x16, vec![Stmt::branch(0x28)]),
+            (0x17, vec![mark(7), bit(6, 0x80)]),
+            (0x18, vec![mark(3), bit(3, 0x40)]),
+            (0x20, again(2, 0x18).to_vec()),
+            (0x28, vec![assign(6, Expr::number(3)), short(0x80)]),
+            (0x30, vec![Stmt::branch(0x50)]),
+            (0x40, vec![short(0x80)]),
+            (0x50, long(20).chain([Stmt::branch(0x90)]).collect()),
+            (0x80, long(30).collect()),
+            (0x90, long(40).chain([ret()]).collect()),
+        ],
+    );
+    let test = |node: &Node| {
+        matches!(node, Node::If { lhs, rhs, .. }
+            if [lhs, rhs].iter().any(|side| **side == Expr::reg(6, 64)))
+    };
+    assert_eq!(count(&nodes, &test), 1, "{nodes:#?}");
 }

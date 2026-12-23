@@ -23,11 +23,15 @@ fn registers_without_32_bit_names_read_as_casts() {
 
 #[test]
 fn a_block_added_at_the_entry_starts_where_no_branch_leads() {
-    use crate::ir::{Cond, Expr, FunctionIr, Stmt};
+    use crate::ir::{Block, Cond, Expr, FunctionIr, Stmt};
     // It leads back to itself, and to code outside the function.
     let back = |target| Stmt::brif(Cond::Ne, Expr::reg(1, 64), Expr::number(0), target);
-    let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![back(1), back(0)]);
+    let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![back(1)]);
+    ir.blocks.push(Block {
+        start: 4,
+        stmts: vec![back(0)],
+    });
     ir.entry_statements();
-    assert_eq!(ir.blocks.len(), 2);
+    assert_eq!(ir.blocks.len(), 3);
     assert_ne!(ir.blocks[0].start, 1);
 }

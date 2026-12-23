@@ -434,9 +434,11 @@ impl Memory {
     /// from.
     fn apart(&self, one: Place, other: Place) -> bool {
         if one.base == other.base {
-            let ahead = other.offset.wrapping_sub(one.offset) & mask(self.bits);
-            let behind = one.offset.wrapping_sub(other.offset) & mask(self.bits);
-            return ahead >= u64::from(one.width) && behind >= u64::from(other.width);
+            return vlk_ir::ir::memory::apart(
+                self.bits,
+                (one.offset, one.width),
+                (other.offset, other.width),
+            );
         }
         let fixed = |place: Place| self.bases[place.base].is_empty();
         self.framed(one) && fixed(other) || fixed(one) && self.framed(other)

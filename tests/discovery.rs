@@ -48,12 +48,13 @@ fn called_and_file_entries_preserve_the_enclosing_code() {
         assert!(binary.image().functions.contains_key(&called));
         assert!(!binary.image().functions.contains_key(&address("uncalled")));
         assert!(binary.image().functions[&enclosing].size.unwrap() > called - enclosing);
-        let printed = binary.decompile(called, None).unwrap();
+        let program = common::Program::default();
+        let printed = program.decompile(&mut binary, called, None).unwrap();
         assert!(printed.contains("7"), "{printed}");
         let outer = binary.decompile(enclosing, None).unwrap();
         let outer_addend = if shared { 7 } else { 11 };
         assert!(outer.contains(&outer_addend.to_string()), "{outer}");
-        let caller_code = binary.decompile(caller, None).unwrap();
+        let caller_code = program.decompile(&mut binary, caller, None).unwrap();
         if entry == "caller" {
             assert!(
                 caller_code.contains(&format!("sub_{called:x}(")),
@@ -94,9 +95,9 @@ fn called_and_file_entries_preserve_the_enclosing_code() {
         );
         common::compiler::run_c("discovery-printed", &source);
         if entry == "caller" {
-            let result = common::result_register(binary.image().isa);
+            let code = program.joined(&format!("{printed}\n{caller_code}"));
             let source = format!(
-                "#include <stdint.h>\n{result} sub_{called:x}(int64_t value) {{ return (uint32_t)value+7u; }}\n{caller_code}\nint main(void) {{ uint32_t edges[]={{0x7fffffff,0xfffffff5,0xffffffff}}; for(unsigned i=0;i<259;i++) {{ uint32_t value=i<256?i:edges[i-256]; if((uint32_t)caller(value) != value+7u) return 1; }} return 0; }}"
+                "#include <stdint.h>\n{code}\nint main(void) {{ uint32_t edges[]={{0x7fffffff,0xfffffff5,0xffffffff}}; for(unsigned i=0;i<259;i++) {{ uint32_t value=i<256?i:edges[i-256]; if((uint32_t)caller(value) != value+7u) return 1; }} return 0; }}"
             );
             common::compiler::run_c("discovery-caller", &source);
         }

@@ -221,7 +221,7 @@ pub fn callees(
         else {
             return Err("calls a function the printed code does not name");
         };
-        let ty = result_type(ir, code, &name).ok_or("calls a function it does not declare")?;
+        let ty = result_type(code, &name).ok_or("calls a function it does not declare")?;
         if ty.contains("struct ") || ty.contains("union ") {
             return Err("calls a function that returns a structure");
         }
@@ -233,12 +233,11 @@ pub fn callees(
     Ok(callees)
 }
 
-/// The type the printed code declares `name` to return; the function
-/// itself needs no declaration.
-fn result_type(ir: &FunctionIr, code: &str, name: &str) -> Option<String> {
-    let declared = code
-        .lines()
-        .filter(|line| !line.starts_with(char::is_whitespace) && line.ends_with(");"))
+/// The type the printed code declares or defines `name` to return.
+fn result_type(code: &str, name: &str) -> Option<String> {
+    code.lines()
+        .filter(|line| !line.starts_with(char::is_whitespace))
+        .filter(|line| line.ends_with(");") || line.ends_with(") {"))
         .find_map(|line| {
             let before = &line[..line.find(&format!("{name}("))?];
             before.ends_with([' ', '*']).then(|| {
@@ -246,14 +245,7 @@ fn result_type(ir: &FunctionIr, code: &str, name: &str) -> Option<String> {
                 let ty = ty.strip_prefix("_Noreturn ").unwrap_or(ty);
                 ty.trim_start_matches("extern ").to_owned()
             })
-        });
-    declared.or_else(|| {
-        let own = ir.name.as_deref().map_or_else(
-            || format!("sub_{:x}", ir.blocks.first().map_or(0, |block| block.start)),
-            vlk::types::sanitize,
-        );
-        (own == name).then(|| ir.ret_type.to_string())
-    })
+        })
 }
 
 /// `code`, whose function is named `vlk_f{index}`, with each callee a
@@ -265,7 +257,7 @@ pub fn bound(candidate: &Candidate, code: String, index: usize) -> String {
     let mut stubs = String::new();
     let mut renamed = code;
     for (name, address) in &candidate.callees {
-        let ty = result_type(&candidate.ir, &candidate.code, name).expect("a declared callee");
+        let ty = result_type(&candidate.code, name).expect("a declared callee");
         let answer = Answer::of(&candidate.ir, *address, &ty);
         let stub = format!("vlk_c{index}_{name}");
         renamed = replace_c_identifier(&renamed, name, &stub);
@@ -350,8 +342,7 @@ impl<'a> Noted<'a> {
             .callees
             .iter()
             .map(|(name, address)| {
-                let ty =
-                    result_type(&candidate.ir, &candidate.code, name).expect("a declared callee");
+                let ty = result_type(&candidate.code, name).expect("a declared callee");
                 (*address, Answer::of(ir, *address, &ty))
             })
             .collect();

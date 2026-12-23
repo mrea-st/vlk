@@ -1,6 +1,7 @@
-//! The exponent and the significand of a float, and the choices x86 makes by its class.
+//! The exponent and the significand of a float, the estimate of its reciprocal, and the
+//! choices x86 makes by its class.
 
-use super::mask;
+use super::{estimate, mask};
 use crate::ir::{ChosenSign, SignificandInterval};
 use vlk_types::types::Precision;
 
@@ -142,6 +143,60 @@ pub(super) fn chosen(
         ChosenSign::Chosen => chosen,
         ChosenSign::Positive => magnitude,
         ChosenSign::Negative => layout.sign | magnitude,
+    }
+}
+
+pub(super) fn reciprocal_estimate(
+    precision: Precision,
+    (square_root, flushed): (bool, bool),
+    value: u64,
+) -> u64 {
+    let layout = Layout::new(precision);
+    let (magnitude, sign) = (layout.magnitude(value), value & layout.sign);
+    let default_nan = layout.infinity | layout.quiet;
+    if layout.nan(value) {
+        return if flushed {
+            default_nan
+        } else {
+            value | layout.quiet
+        };
+    }
+    let least = if flushed {
+        1 << layout.fraction
+    } else if square_root {
+        1
+    } else {
+        // The reciprocal of a smaller one is out of range.
+        1 << (layout.fraction - 2)
+    };
+    if magnitude < least {
+        return sign | layout.infinity;
+    }
+    if square_root && sign != 0 {
+        return default_nan;
+    }
+    if magnitude == layout.infinity {
+        return sign;
+    }
+    let (exponent, fraction) = layout.normal(value);
+    let unused = layout.fraction - 8;
+    let top = (fraction >> unused) as u32;
+    // For the square root an odd exponent scales the operand to [1/2, 1), an even one to
+    // [1/4, 1/2).
+    let (scaled, power) = if !square_root {
+        (256 | top, -1 - exponent)
+    } else if exponent & 1 != 0 {
+        (256 | top, (-1 - exponent) / 2)
+    } else {
+        (128 | top >> 1, -exponent / 2 - 1)
+    };
+    let significand = u64::from(estimate(scaled, square_root)) << unused;
+    match power + layout.bias {
+        power @ 1.. => {
+            sign | (power as u64) << layout.fraction | significand & mask(layout.fraction)
+        }
+        _ if flushed => sign,
+        power => sign | significand >> (1 - power),
     }
 }
 

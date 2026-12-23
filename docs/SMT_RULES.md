@@ -160,7 +160,7 @@ the replies to what it asks again: a change to the checker changes what it asks,
 kept reply says, so it needs no version to bump by hand. Only a reply the request alone
 decides is kept: unsat, sat with the values asked for, and undecided when Z3 used up the request's
 own work limit or found a model over integers; one cut short by the elapsed time, memory, an error
-or a stopped process is not. A proof rests only on unsat replies and on satisfiable Horn clauses,
+or a stopped process is not. A proof rests only on unsat replies and on Horn clauses whose relations were shown to hold,
 and a model only drops candidate invariants, so any model serves as well as another. The first run
 after a change to the checker asks everything and writes only the replies it used, so the store
 then holds what the checker asks; a run that reuses proofs keeps every reply as well.
@@ -403,7 +403,12 @@ a time, the application is checked as a whole:
   fails. Such a path counts only where the clauses hold no value the engine may choose: with a
   product, a floating-point computation or an operation without a model it is no counterexample.
   The engine runs in its own process, limited to 120 seconds and 2 GB; when it stops, the
-  verdict of the equations stands. A load whose value compares addresses with earlier stores
+  verdict of the equations stands. Its word that the clauses are satisfiable is not taken: Z3
+  5.4.1 has said so of clauses that are not, with relations that break them. The option
+  `fp.spacer.use_iuc=false` stopped that in every case tried, and a test of vlk-smt keeps the
+  smallest one found, for judging another version. Whatever the option does, a second process
+  is asked, without the Horn engine, for values that break each clause under the relations
+  given, and only where it finds none for any of them is the application proved. A load whose value compares addresses with earlier stores
   reaches the engine as the bytes read from the memory at the load, the same value by the
   read-over-write law: the engine handles those reads itself, and the comparisons made it take
   minutes on clauses it otherwise solved in under a second. A check that took guesses is made
@@ -526,6 +531,10 @@ The whole-function check assumes the following:
   keeps nothing it reads after the call, and only the arguments passed on the stack count. A call
   with unknown arguments between two functions of the AArch64 procedure call standard writes only
   the stack arguments in the caller's frame.
+- What a callee leaves of the caller's stack holds as well where the function stores an address of
+  its frame in the frame itself, at a constant from the stack pointer and past what any callee
+  takes from there: no callee gets it. It is said of the stack pointer at the call, also where the
+  function took that one from memory.
 - The room a caller leaves for register arguments is the function's own, and its caller reads
   nothing there afterwards: the 32 bytes past the return address on Windows x64, the first 16 of
   the caller's frame under MIPS O32, and for a function of Go's register convention the bytes its
@@ -538,6 +547,9 @@ The whole-function check assumes the following:
   or context in, nor Go's goroutine, which the function may store for a callee to read. The ways calls
   unwind are followed too: a landing pad that reads the slot other than to reload the register
   keeps the save.
+  The same holds of the stack pointer while the function has another one, taken from memory. Where
+  a return has to go back to the function's own caller, the place that one has in the frame is
+  known, and what it reads counts as read.
 - Memory and callees hold no address of a frame before a statement stores one, passes it to a
   callee or hands it to a machine instruction. A store to the frame may be removed, and two sides
   may leave its bytes different, where on every way the bytes are written again or the function

@@ -298,6 +298,24 @@ fn subtracting_a_negative_constant_adds_its_magnitude() {
     assert_eq!(*value, expected, "{}", ir.render());
 }
 
+/// A write of the low byte keeps the rest of the register, which no caller reads.
+#[test]
+fn a_byte_is_returned_without_what_its_register_held() {
+    let byte = Expr::Load {
+        addr: Box::new(Expr::reg(6, 64)),
+        width: 1,
+        signed: false,
+    };
+    let above = Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(!0xff));
+    let mut ir = FunctionIr::single_block(
+        Isa::I386,
+        vec![Stmt::ret(Expr::bin(BinOp::Or, above, byte.clone()))],
+    );
+    ir.ret_type = vlk_types::types::CType::int(1, false);
+    simplify(&mut ir);
+    assert_eq!(ir.blocks[0].stmts, [Stmt::ret(byte)]);
+}
+
 #[test]
 fn a_narrow_read_of_a_constant_keeps_its_low_bits() {
     let mut ir = FunctionIr::single_block(
@@ -842,13 +860,22 @@ fn a_difference_compared_with_zero_compares_its_sides() {
             target: 0x100,
         },
     };
-    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![branch, Stmt::ret(truth)]);
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![branch]);
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 4,
+        stmts: vec![Stmt::ret(truth)],
+    });
     simplify(&mut ir);
     let [
         Stmt {
             kind: StmtKind::Brif { lhs, rhs, .. },
             ..
         },
+    ] = &ir.blocks[0].stmts[..]
+    else {
+        panic!("{}", ir.render());
+    };
+    let [
         Stmt {
             kind:
                 StmtKind::Ret {
@@ -862,7 +889,7 @@ fn a_difference_compared_with_zero_compares_its_sides() {
                 },
             ..
         },
-    ] = &ir.blocks[0].stmts[..]
+    ] = &ir.blocks[1].stmts[..]
     else {
         panic!("{}", ir.render());
     };

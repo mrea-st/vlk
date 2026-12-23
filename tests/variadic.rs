@@ -1173,8 +1173,11 @@ fn single_and_wide_reads_recompile() {
                 assert!(code.contains("va_arg("), "{tag}: {code}");
                 assert!(!code.contains("vlk_entry_stack_pointer"), "{tag}: {code}");
                 // Only a value that reads an argument is kept over `va_end`.
-                if function_name.starts_with("sum_") || function_name == "keep_all" {
-                    assert!(!code.contains("variadic_result"), "{tag}: {code}");
+                for line in code
+                    .lines()
+                    .filter(|line| line.contains("variadic_result ="))
+                {
+                    assert!(line.contains("va_arg("), "{tag}: {code}");
                 }
                 // A pointer of a 32-bit target cannot hold one of the host's.
                 if name == "powerpc" && function.contains("int *kept") {

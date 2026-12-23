@@ -445,7 +445,7 @@ fn named_data_address_values_keep_the_address_and_arithmetic_immediates_stay_num
     assert!(!address.contains("void counter(void);"), "{address}");
 
     let arithmetic = global_returned(
-        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::address(0x1000)),
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(0x1000)),
         CType::U64,
         &[CType::U64],
     );

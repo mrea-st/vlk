@@ -237,7 +237,9 @@ impl Part {
                 };
                 match prototype.params.get(*position) {
                     Some(CType::Pointer(target)) => value.converted_to(target),
-                    Some(param) if param.integer().is_some() => value.address_integer(),
+                    Some(param) if param.integer().is_some() && !param.is_bool() => {
+                        value.address_integer()
+                    }
                     _ => value,
                 }
             }

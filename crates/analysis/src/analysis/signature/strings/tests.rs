@@ -238,8 +238,11 @@ fn compares(first: u64, second: u64) -> Vec<Block> {
                     byte_at(Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::reg(2, 64))),
                 ),
                 brif(Cond::Eq, Expr::reg(8, 64), Expr::number(first), 0x40),
-                brif(Cond::Eq, Expr::reg(8, 64), Expr::number(second), 0x20),
             ],
+        },
+        Block {
+            start: 0x14,
+            stmts: vec![brif(Cond::Eq, Expr::reg(8, 64), Expr::number(second), 0x20)],
         },
         Block {
             start: 0x18,
@@ -342,8 +345,11 @@ fn bytes_compared_with_or_copied_from_a_string_are_characters() {
         },
         Block {
             start: 0x18,
+            stmts: vec![brif(Cond::Ne, Expr::reg(8, 64), byte_at(at(1)), 0x40)],
+        },
+        Block {
+            start: 0x1c,
             stmts: vec![
-                brif(Cond::Ne, Expr::reg(8, 64), byte_at(at(1)), 0x40),
                 store(at(2), Expr::reg(8, 64), 1),
                 store(at(3), Expr::number(0x2a), 1),
                 assign(4, plus(4, 1)),

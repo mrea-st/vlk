@@ -178,7 +178,7 @@ pub struct Relocated {
     /// relocation is a distance.
     pub complete: bool,
     /// Every field in the code of an object that a relocation fills, branches and those of
-    /// MIPS and PowerPC included.
+    /// MIPS and `PowerPC` included.
     pub fields: BTreeSet<u64>,
     /// The words beside the ARM code of an object that relocations make the distance to an
     /// address from an instruction that adds its own.
@@ -219,10 +219,11 @@ pub struct Image {
     /// big-endian (`BE32`), as objects do, is turned so where its mapping
     /// symbols tell instructions from data.
     pub arm_be8: bool,
-    /// Whether 64-bit PowerPC code follows version 2 of the ELF ABI, as all little-endian
+    /// Whether 64-bit `PowerPC` code follows version 2 of the ELF ABI, as all little-endian
     /// code does and a big-endian file says of itself.
     pub powerpc_elfv2: bool,
     pub float_abi: vlk_base::target::FloatAbi,
+    pub long_double: Option<vlk_base::target::LongDouble>,
     pub mips: Mips,
     /// The bits x87 arithmetic keeps when a function starts, where the image tells.
     pub x87_precision: Option<super::x87::X87Precision>,
@@ -431,6 +432,14 @@ impl Image {
         section.file_size.min(section.size)
     }
 
+    /// The bytes the file has for a loaded section.
+    pub fn section_bytes(&self, section: &Section) -> Option<&[u8]> {
+        if !section.loaded {
+            return None;
+        }
+        self.read(section.file_offset?, self.section_file_size(section))
+    }
+
     pub fn byte_order(&self) -> Option<object::Endianness> {
         self.byte_order
     }
@@ -446,12 +455,13 @@ impl Image {
         vlk_types::types::Abi {
             floats: self.float_abi,
             big_endian: self.byte_order == Some(object::Endianness::Big),
+            quad_long_double: self.long_double == Some(vlk_base::target::LongDouble::Quad),
             ..vlk_types::types::Abi::new(convention, self.format)
         }
     }
 
     /// The convention of the image's platform, where the places of a
-    /// declaration's values are known. Of the 64-bit PowerPC ABIs only
+    /// declaration's values are known. Of the 64-bit `PowerPC` ABIs only
     /// version 2 is, and a 64-bit file that passes no doubles in registers
     /// follows a variant whose results are not read as declared.
     pub fn platform_abi(&self) -> Result<vlk_types::types::Abi, vlk_types::types::AbiIssue> {
@@ -473,8 +483,8 @@ impl Image {
     /// `address`: fixed before the image runs, unless the loader writes a
     /// value there that the file does not tell or the entry holds the zero a
     /// linker gives a symbol it leaves to the loader; a local entry is fixed,
-    /// zero too. 32-bit PowerPC code also reads the table's offset from a
-    /// word its code holds, and 64-bit PowerPC code reads addresses from its
+    /// zero too. 32-bit `PowerPC` code also reads the table's offset from a
+    /// word its code holds, and 64-bit `PowerPC` code reads addresses from its
     /// TOC.
     pub fn fixed_table_entry(&self, address: u64) -> Option<u64> {
         if self.imports.contains_key(&address)
@@ -534,6 +544,7 @@ impl Image {
             arm_be8: false,
             powerpc_elfv2: isa == Isa::PowerPc64,
             float_abi: vlk_base::target::FloatAbi::default(),
+            long_double: vlk_arch::arch::long_double(isa, Format::Elf),
             mips: Mips::default(),
             x87_precision: matches!(isa, Isa::I386 | Isa::X86_64)
                 .then_some(super::x87::X87Precision::Extended),
@@ -613,7 +624,7 @@ impl Image {
     }
 
     pub fn from_code(isa: Isa, addr: u64, code: Vec<u8>) -> Self {
-        Self::code_image(isa, addr, bytes::Bytes::Owned(code))
+        Self::code_image(isa, addr, bytes::Bytes::from(code))
     }
 
     /// Saves the complete recovered file, refusing to overwrite an existing path.

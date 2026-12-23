@@ -39,12 +39,15 @@ impl Plan {
                 bytes,
                 position,
             } = *parameter;
-            let name = &params
+            let param = params
                 .iter()
                 .find(|param| param.position == position)
-                .expect("a stack parameter in the incoming bytes")
-                .name;
-            let ty = format!("uint{}_t", u32::from(bytes) * 8);
+                .expect("a stack parameter in the incoming bytes");
+            let name = &param.name;
+            let ty = match param.ty.precision() {
+                Some(precision) => precision.name().to_owned(),
+                None => format!("uint{}_t", u32::from(bytes) * 8),
+            };
             format!(
                 "__builtin_memcpy({} + 0x{offset:x}, &({ty}){{({ty}){name}}}, {bytes});",
                 self.name

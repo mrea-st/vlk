@@ -178,7 +178,9 @@ fn logical_type(ty: &CType, value: &ValueAbi, returned: bool) -> Option<CType> {
         CType::Named(name) => match name.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["__int128"] | ["signed", "__int128"] | ["__int128", "signed"] => Some(integer(true)),
             ["unsigned", "__int128"] | ["__int128", "unsigned"] => Some(integer(false)),
-            _ if ty.is_quad() || ty.is_vector() => Some(ty.unqualified()),
+            _ if ty.is_quad() || ty.is_pair_of_doubles() || ty.is_vector() => {
+                Some(ty.unqualified())
+            }
             _ => None,
         },
         _ => None,
@@ -193,6 +195,23 @@ fn logical_type(ty: &CType, value: &ValueAbi, returned: bool) -> Option<CType> {
         return None;
     }
     Some(ty.clone())
+}
+
+/// The type the body gives a parameter whose declaration tells only its place.
+pub(crate) fn recovered_type<'ir>(ir: &'ir FunctionIr, value: &ValueAbi) -> Option<&'ir CType> {
+    let Passing::Direct(pieces) = &value.passing else {
+        return None;
+    };
+    let [piece] = pieces.as_slice() else {
+        return None;
+    };
+    if !ir.shown_places || piece.class != Some(RegisterClass::Integer) {
+        return None;
+    }
+    let held = |param: &&Param| piece.location == AbiLocation::Register(param.index);
+    let ty = &ir.params.iter().find(held)?.ty;
+    let whole = ty.integer().is_some_and(|(bits, _)| bits == 64);
+    (ty.is_pointer() || whole).then_some(ty)
 }
 
 struct ValidatedAbi<'ir> {
@@ -263,7 +282,13 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
         .params
         .iter()
         .zip(&abi.arguments)
-        .map(|((name, ty), value)| logical_type(ty, value, false).map(|ty| (sanitize(name), ty)))
+        .map(|((name, ty), value)| {
+            let ty = match recovered_type(ir, value) {
+                Some(ty) => ty.clone(),
+                None => logical_type(ty, value, false)?,
+            };
+            Some((sanitize(name), ty))
+        })
         .collect();
     let Some(params) = params else { return None };
     let ret = match &abi.result {
@@ -328,7 +353,7 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
 }
 
 /// The float narrower than its register that `piece` of a parameter is: a
-/// PowerPC register holds it as a double, others in their low bits. The
+/// `PowerPC` register holds it as a double, others in their low bits. The
 /// outer `None` is one the declaration does not name.
 fn held_float(
     ir: &FunctionIr,

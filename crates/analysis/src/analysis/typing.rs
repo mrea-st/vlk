@@ -638,16 +638,10 @@ fn narrow_only(
 /// call whose arguments are not known may.
 pub(super) fn reads_wide(blocks: &[vlk_ir::ir::Block], register: u16) -> bool {
     use vlk_ir::ir::{Call, StmtKind};
-    let (mut narrow, mut seen) = (true, false);
-    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        if matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })) {
-            return true;
-        }
-        for value in stmt.operands() {
-            scan_reads(value, register, false, &mut narrow, &mut seen);
-        }
-    }
-    !narrow
+    blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. }))
+            || crate::ssa::needed_by(stmt, register) >> 32 != 0
+    })
 }
 
 #[derive(Default)]
@@ -675,97 +669,15 @@ fn collect_uses(stmt: &vlk_ir::ir::Stmt, register: u16, output_live: bool, uses:
             if super::value_width::value_width_in(value, &Default::default()) <= 32);
         uses.wide_write |= dest.width > 32 && !narrow;
     }
-    for (position, value) in stmt.operands().into_iter().enumerate() {
+    let needs = crate::ssa::statement_demand(stmt, |_| u64::MAX);
+    for (value, needed) in stmt.operands().into_iter().zip(needs) {
         // A register passed whole takes the width the callee gives it.
         if call && matches!(value, Expr::Reg { width, .. } if *width > 32) {
             continue;
         }
-        // A 64-bit read feeding a 32-bit result uses only its low half.
-        let narrow = match &stmt.kind {
-            StmtKind::Assign { dest, .. } => dest.width <= 32,
-            StmtKind::Store { width, .. } => position == 1 && *width <= 4,
-            _ => false,
-        };
-        scan_reads(
-            value,
-            register,
-            narrow,
-            &mut uses.reads_narrow,
-            &mut uses.seen,
-        );
-    }
-}
-
-pub(crate) fn scan_reads(
-    expr: &vlk_ir::ir::Expr,
-    register: u16,
-    narrow: bool,
-    reads_narrow: &mut bool,
-    seen: &mut bool,
-) {
-    use vlk_ir::ir::{BinOp, Expr};
-    match expr {
-        Expr::Reg { index, width } => {
-            if *index != register {
-                return;
-            }
-            *seen = true;
-            if !narrow && *width > 32 {
-                *reads_narrow = false;
-            }
-        }
-        Expr::Const(..) => {}
-        Expr::Bin { op, lhs, rhs, .. } => {
-            // Everything under a mask within 32 bits reads at most 32 bits.
-            if *op == BinOp::And
-                && matches!(rhs.as_ref(), Expr::Const(mask, _) if *mask <= 0xffff_ffff)
-            {
-                scan_reads(lhs, register, true, reads_narrow, seen);
-                return;
-            }
-            // The low half of these results depends on the operands' low halves
-            // alone; that of a right shift or a division, or of anything shifted
-            // by a register, on every bit.
-            let low = matches!(
-                op,
-                BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::And
-                    | BinOp::Or
-                    | BinOp::Xor
-                    | BinOp::Shl
-            );
-            scan_reads(lhs, register, narrow && low, reads_narrow, seen);
-            scan_reads(
-                rhs,
-                register,
-                narrow && low && *op != BinOp::Shl,
-                reads_narrow,
-                seen,
-            );
-        }
-        Expr::Load { addr, .. } => scan_reads(addr, register, false, reads_narrow, seen),
-        // An extension reads only its value's low bytes.
-        Expr::SignExtend { value, .. } => scan_reads(value, register, true, reads_narrow, seen),
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
-            scan_reads(lhs, register, false, reads_narrow, seen);
-            scan_reads(rhs, register, false, reads_narrow, seen);
-            scan_reads(then, register, narrow, reads_narrow, seen);
-            scan_reads(els, register, narrow, reads_narrow, seen);
-        }
-        // An operation reads the bits it names, whatever masks its result.
-        Expr::Apply { op, args } => {
-            let narrow = vlk_ir::ir::semantics::argument_bits(*op) <= 32;
-            for arg in args {
-                scan_reads(arg, register, narrow, reads_narrow, seen);
-            }
+        if let Some(read) = crate::ssa::read_for(value, register, needed) {
+            uses.seen = true;
+            uses.reads_narrow &= read >> 32 == 0;
         }
     }
 }
@@ -1000,12 +912,21 @@ fn copied_partial_write(value: &Expr) -> Option<(&Expr, &Expr, u8)> {
     }
 }
 
+/// [`apply_partial_return_with`] for the callers `program` has.
+pub(super) fn apply_partial_return(ir: &mut FunctionIr, program: &vlk_program::program::Program) {
+    use super::results::{callers, read_past};
+    let addr = ir.addr;
+    apply_partial_return_with(ir, &|low, unknown| {
+        !(unknown && callers(program, addr).is_empty()) && !read_past(program, addr, low, unknown)
+    });
+}
+
 /// A function whose every return writes only the low byte or half-word of its return
 /// register (`sete al; ret`) returns that narrow value: the rest is what other code
 /// left there. Only x86 writes part of a register; elsewhere the merge is computed.
 /// `read_alone` tells whether every caller reads no more than some bits of the result, and
 /// takes whether callers that are not known count as reading more.
-pub(crate) fn apply_partial_return(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool) -> bool) {
+fn apply_partial_return_with(ir: &mut FunctionIr, read_alone: &dyn Fn(u64, bool) -> bool) {
     use vlk_base::target::Isa;
     use vlk_ir::ir::{Stmt, StmtKind};
     if !matches!(ir.isa, Isa::I386 | Isa::X86_64) {
@@ -1514,7 +1435,7 @@ pub(super) fn parameter_layouts(
                     kind: if size == 8 {
                         LayoutKind::Float(vlk_types::types::Precision::Double)
                     } else {
-                        LayoutKind::LongDouble
+                        abi.long_double()
                     },
                     trivial: true,
                 });

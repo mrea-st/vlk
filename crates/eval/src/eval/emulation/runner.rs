@@ -117,6 +117,8 @@ enum Stop {
     Error(String),
     Exception(windows::seh::Exception),
     Resume(u64),
+    /// The function ended in a jump to this one.
+    Jump(u64),
     ThreadExit(u32),
 }
 
@@ -585,6 +587,7 @@ impl Runner<'_> {
                 "error",
                 Some(format!("unhandled Windows continuation at 0x{address:x}")),
             ),
+            Stop::Jump(_) => unreachable!("a jump goes on at its target"),
             Stop::ThreadExit(code) => (
                 "error",
                 Some(format!("unhandled Windows thread exit {code}")),
@@ -779,7 +782,7 @@ impl Runner<'_> {
         let mut target = address;
         loop {
             let stopped = match self.execute_code(target, depth) {
-                Ok(next) => {
+                Ok(next) | Err(Stop::Jump(next)) => {
                     stack = stack.max(self.machine.register(pointer));
                     // What a function jumps to is not its own code.
                     depth = called + 1;
@@ -1571,6 +1574,10 @@ impl Runner<'_> {
                 self.external_result(convention, Some(0));
                 return Ok(());
             }
+        }
+        // The first call of string recovery is watched until it returns.
+        if kind == CallKind::Tail && (depth != 0 || self.recovery.is_none()) {
+            return Err(Stop::Jump(target));
         }
         let sp = vlk_arch::arch::stack_pointer(self.program.image().isa);
         let old_sp = self.eval(&Expr::reg(

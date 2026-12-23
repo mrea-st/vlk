@@ -126,6 +126,7 @@ pub(super) fn entry_place<'a>(
             let frame = frame_base(image, dwarf, unit, function, start, end);
             slot(
                 image,
+                unit,
                 self::expression(expression, unit, false)?,
                 frame,
                 start,
@@ -177,6 +178,7 @@ pub(super) fn entry_place<'a>(
 
 fn stack_offset(
     image: &Image,
+    unit: &Unit<Reader<'_>>,
     location: Location,
     start: u64,
     end: u64,
@@ -200,24 +202,29 @@ fn stack_offset(
             let rows = image
                 .stack_rows
                 .get_or_init(|| crate::loader::unwind::stack_rows(image));
-            let rows = rows.iter().filter(|row| row.start < end && row.end > start);
+            let rows = &rows[rows.partition_point(|row| row.end <= start)..];
+            let rows = &rows[..rows.partition_point(|row| row.start < end)];
             // A frame counted from the stack pointer is counted from where the function
             // moves it to, if it does.
-            let moved = frame_base && register == sp && rows.clone().any(|row| !row.at_entry);
-            let mut base = None;
-            for row in rows {
-                if row.cfa.0 != register || (moved && row.at_entry) {
-                    continue;
-                }
-                let value = entry_offset
-                    .checked_sub(row.cfa.1)
-                    .and_then(|base| base.checked_add(offset))?;
-                if base.is_some_and(|base| base != value) {
+            let moved = frame_base && register == sp && rows.iter().any(|row| !row.at_entry);
+            let mut heights = rows
+                .iter()
+                .filter(|row| row.cfa.0 == register && !(moved && row.at_entry))
+                .map(|row| row.cfa.1);
+            let mut height = heights.next()?;
+            // The compiler counts from the frame as the prologue leaves it: not while
+            // registers are pushed, nor where arguments are pushed for a call.
+            if heights.any(|other| other != height) {
+                let body = image.function_types.prologue_end(unit, start, end)?;
+                let row = rows
+                    .iter()
+                    .find(|row| (row.start..row.end).contains(&body))?;
+                if row.cfa.0 != register {
                     return None;
                 }
-                base = Some(value);
+                height = row.cfa.1;
             }
-            base
+            entry_offset.checked_sub(height)?.checked_add(offset)
         }
     }
 }
@@ -244,12 +251,13 @@ fn frame_base<'a>(
 ) -> Option<i64> {
     let base = attribute(function, gimli::DW_AT_frame_base)?;
     let base = location(dwarf, unit, base, start, end, true)?;
-    stack_offset(image, base, start, end, true)
+    stack_offset(image, unit, base, start, end, true)
 }
 
 /// The offset of `location` from the stack pointer on entry.
 fn slot(
     image: &Image,
+    unit: &Unit<Reader<'_>>,
     location: Location,
     frame: Option<i64>,
     start: u64,
@@ -257,7 +265,7 @@ fn slot(
 ) -> Option<i64> {
     match location {
         Location::Frame(offset) => frame?.checked_add(offset),
-        other => stack_offset(image, other, start, end, false),
+        other => stack_offset(image, unit, other, start, end, false),
     }
 }
 
@@ -343,7 +351,7 @@ pub fn read<'a>(
             }
             continue;
         }
-        let Some(slot) = slot(image, location, frame, start, end) else {
+        let Some(slot) = slot(image, unit, location, frame, start, end) else {
             continue;
         };
         if i64::try_from(size)

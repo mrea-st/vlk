@@ -242,12 +242,13 @@ pub fn operation_name(op: Operation) -> String {
             if square_root { "_sqrt" } else { "" }
         ),
         Operation::ReciprocalEstimate { square_root, of } => format!(
-            "reciprocal{}_estimate_{}32",
+            "reciprocal{}_estimate_{}",
             if square_root { "_sqrt" } else { "" },
             match of {
-                Estimated::Fraction => "u",
-                Estimated::Single { flushed: true } => "f",
-                Estimated::Single { flushed: false } => "gradual_f",
+                Estimated::Fraction => "u32",
+                Estimated::Single { flushed: true } => "f32",
+                Estimated::Single { flushed: false } => "gradual_f32",
+                Estimated::Double => "gradual_f64",
             }
         ),
         Operation::Lanes(op, bits) => format!("{}{bits}", lane_op_name(op)),

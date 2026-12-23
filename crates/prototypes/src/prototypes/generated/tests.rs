@@ -561,6 +561,26 @@ fn functions_the_headers_declare_have_their_prototypes() {
     assert_eq!(accept.params[1].to_string(), "struct sockaddr *");
 }
 
+/// Code of one platform compiles with the headers of the other.
+#[test]
+fn a_record_with_a_tag_of_its_library_is_called_by_its_public_name() {
+    let linux = &super::linux().targets["x86_64-linux-gnu"];
+    for (function, ty) in [
+        ("sigaltstack", "stack_t *"),
+        ("pthread_mutex_lock", "pthread_mutex_t *"),
+        ("pthread_attr_init", "pthread_attr_t *"),
+    ] {
+        for library in [super::macos_library(), linux] {
+            let prototype = library.prototype(function).unwrap();
+            assert_eq!(
+                prototype.params.last().unwrap().to_string(),
+                ty,
+                "{function}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_linux_data_is_made_from_the_headers_the_macos_data_is() {
     #[derive(serde::Deserialize)]

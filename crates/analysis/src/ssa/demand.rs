@@ -70,10 +70,7 @@ pub(crate) fn operand_demand(expr: &Expr, needed: u64) -> Needs {
         Expr::SignExtend { width, .. } => ([mask(u32::from(*width) * 8); 2], 0),
         Expr::Select { width, .. } => ([mask(u32::from(*width)); 2], needed),
         Expr::Apply { op, .. } => {
-            let bits = mask(
-                op.argument_precision()
-                    .map_or(64, |precision| u32::from(precision.bits())),
-            );
+            let bits = mask(vlk_ir::ir::semantics::argument_bits(*op));
             ([bits; 2], bits)
         }
         Expr::Load { .. } | Expr::Reg { .. } | Expr::Const(..) => ([ALL; 2], 0),
@@ -106,6 +103,18 @@ pub(crate) fn needed<'a>(stmts: impl IntoIterator<Item = &'a Stmt>) -> FxHashMap
         }
     }
     demand.bits
+}
+
+/// The bits of `register` that `expr` reads for its `needed` bits, where it reads any of it.
+pub(crate) fn read_for(expr: &Expr, register: u16, needed: u64) -> Option<u64> {
+    if let Expr::Reg { index, width } = expr {
+        return (*index == register).then(|| needed & mask(u32::from(*width)));
+    }
+    vlk_ir::ir::visit::children(expr)
+        .into_iter()
+        .zip(operand_demand(expr, needed))
+        .filter_map(|(child, needed)| read_for(child, register, needed))
+        .reduce(|one, other| one | other)
 }
 
 /// The bits of `register` that `stmt` needs where everything it sets is.
@@ -339,9 +348,38 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
     )
 }
 
-/// Whether a switch has a case for every value its index can be computed to.
-fn cases_cover(index: &Expr, cases: &[(i64, u64)]) -> bool {
+/// What the variable `register` of `ir` holds wherever it is read, where one statement
+/// alone writes it.
+fn only_value(ir: &FunctionIr, register: u16) -> Option<&Expr> {
+    if !vlk_ir::ir::is_temp(register) {
+        return None;
+    }
+    let mut found = None;
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let mut writes = false;
+        vlk_ir::ir::visit::for_each_write(stmt, |written| writes |= written == register);
+        if writes {
+            let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
+                return None;
+            };
+            if dest.width != 64 || found.replace(value).is_some() {
+                return None;
+            }
+        }
+    }
+    found
+}
+
+/// Whether a switch of `ir` has a case for every value its index can be computed to.
+fn cases_cover(ir: &FunctionIr, index: &Expr, cases: &[(i64, u64)]) -> bool {
     use super::ranges::{Fact, expression};
+    let index = match index {
+        Expr::Reg {
+            index: register,
+            width: 64,
+        } => only_value(ir, *register).unwrap_or(index),
+        index => index,
+    };
     let values: FxHashSet<u64> = cases.iter().map(|(value, _)| *value as u64).collect();
     expression(index, &|_, _| Some(Fact::TOP)).is_some_and(|fact| {
         fact.hi < values.len() as u64 && (0..=fact.hi).all(|value| values.contains(&value))
@@ -373,7 +411,7 @@ fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
                 cases,
                 default,
                 ..
-            } if (default.is_none() && !cases_cover(index, cases))
+            } if (default.is_none() && !cases_cover(ir, index, cases))
                 || cases.iter().any(|(_, target)| !starts.contains(target))
                 || default.is_some_and(|target| !starts.contains(&target)) =>
             {

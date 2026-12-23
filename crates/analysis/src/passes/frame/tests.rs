@@ -890,3 +890,47 @@ fn a_masked_store_makes_no_store_dead_and_a_masked_load_reads_one() {
         2
     );
 }
+
+/// Back from another stack, the function finds its save through a stack pointer it takes
+/// from memory.
+#[test]
+fn a_save_goes_only_with_the_restores_after_a_switch_of_the_stack() {
+    let taken = || assign(RSP, Expr::load(Expr::reg(0, 64), 8));
+    let allocated = || {
+        assign(
+            RSP,
+            Expr::bin(BinOp::Sub, Expr::reg(RSP, 64), Expr::reg(0, 64)),
+        )
+    };
+    let reads = || Stmt::store(Expr::number(0x1000), Expr::reg(RBP, 64), 8);
+    for (name, set, read, saves, loads) in [
+        ("taken from memory", taken(), None, 0, 0),
+        ("taken from memory and read", taken(), Some(reads()), 1, 2),
+        ("moved in the frame", allocated(), None, 0, 1),
+    ] {
+        let mut body = vec![set];
+        body.extend(restore());
+        let end = body.len() - 1;
+        body.splice(end..end, read);
+        let mut ir = frame_pointer_function(body);
+        elide_callee_saves(&mut ir);
+        let count = |wanted: fn(&Stmt) -> bool| {
+            let stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+            stmts.filter(|stmt| wanted(stmt)).count()
+        };
+        let saved = count(|stmt| {
+            matches!(&stmt.kind, StmtKind::Store { value: Expr::Reg { index, .. }, addr, .. }
+                if *index == RBP && matches!(addr, Expr::Reg { .. }))
+        });
+        let restored = count(|stmt| {
+            matches!(&stmt.kind, StmtKind::Assign { dest, value: Expr::Load { .. }, .. }
+                if dest.index == RBP)
+        });
+        assert_eq!(
+            (saved, restored),
+            (saves, loads),
+            "{name}:\n{}",
+            ir.render()
+        );
+    }
+}

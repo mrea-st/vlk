@@ -139,11 +139,19 @@ only_third:
         "",
         "uint32_t value=0x12345678; if(saved_address(&value)!=value) return 1;",
     );
-    let address = binary.find("calls_third").unwrap().addr;
-    let code = binary.decompile(address, None).unwrap();
+    let program = common::Program::default();
+    let mut decompile = |name: &str| {
+        let address = binary.find(name).unwrap().addr;
+        program.decompile(&mut binary, address, None).unwrap()
+    };
+    let callees = ["changes_first_two", "only_third"]
+        .map(&mut decompile)
+        .concat();
+    let code = decompile("calls_third");
     assert!(!code.contains("also returned by the call"), "{code}");
-    let code = format!(
-        "static int32_t changes_first_two(void) {{ return 9; }}\nstatic uint64_t only_third(uint64_t a, uint64_t b, uint64_t c) {{ (void)a; (void)b; return c; }}\n{code}"
+    syntax::run_printed(
+        &program.joined(&format!("{callees}{code}")),
+        "",
+        "if(calls_third()!=42) return 1;",
     );
-    syntax::run_printed(&code, "", "if(calls_third()!=42) return 1;");
 }

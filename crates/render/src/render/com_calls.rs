@@ -85,12 +85,8 @@ pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
         Some(receiver_ty),
         ctx,
     )
+    .within(13, false)
     .text;
-    let receiver = if receiver.starts_with(['(', '*', '&']) {
-        format!("({receiver})")
-    } else {
-        receiver
-    };
     Some(format!(
         "{receiver}->lpVtbl->{}({})",
         method.name,

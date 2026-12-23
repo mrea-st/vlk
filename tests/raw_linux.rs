@@ -42,7 +42,8 @@ static long recorded(long number, long first, long second, long third) {{
     errno = EFAULT;
     return -1;
 }}
-#define syscall recorded
+#define syscall(number, first, second, third) \\
+    recorded(number, (long)(first), (long)(second), (long)(third))
 {code}
 int main(void) {{
     for (; failing < 2; failing++)

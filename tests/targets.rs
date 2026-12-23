@@ -1159,6 +1159,23 @@ const KNOWN: &[(&str, &[&str], &str)] = &[(
     "without debug information the function is printed without `...`",
 )];
 
+/// Where a target's `va_list` is a pointer, printed code may use it as one. On x86-64 it
+/// is an array, but for functions of the Windows convention.
+const LIST_IS_POINTER: &str = "
+#include <stdarg.h>
+#if defined(__x86_64__) && !defined(_WIN32)
+#undef va_list
+#undef va_start
+#undef va_end
+#define va_list __builtin_ms_va_list
+#define va_start __builtin_ms_va_start
+#define va_end __builtin_ms_va_end
+#define VLK_LIST_ABI __attribute__((ms_abi))
+#else
+#define VLK_LIST_ABI
+#endif
+";
+
 const PROGRAMS: &[Program] = &[
     Program {
         source: "calls",
@@ -1278,7 +1295,16 @@ fn every_target_calls_as_the_source_does() {
         for name in program.functions {
             writeln!(text, "#undef {name}").expect("writing to a String");
         }
-        text.push_str(&vlk::render::join(&units));
+        let printed = vlk::render::join(&units);
+        if printed.contains("(uint64_t)varargs") {
+            text.push_str(LIST_IS_POINTER);
+            for name in program.functions {
+                writeln!(text, "VLK_LIST_ABI int {name}(int, ...);").expect("writing to a String");
+            }
+            text.push_str(&printed.replace("#include <stdarg.h>\n", ""));
+        } else {
+            text.push_str(&printed);
+        }
         text.push_str("\nint main(void) {\n    int failed = 0;\n");
         for (name, result, calls) in program.calls {
             let position = program

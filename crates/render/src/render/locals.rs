@@ -22,7 +22,7 @@ use vlk_analysis::passes::frame_objects::{FrameAccess, frame_accesses, stack_arg
 pub(super) use vlk_analysis::passes::frame_objects::{Layout, scalar_storage_size};
 use vlk_analysis::passes::frame_slots::displacements;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::stack_pointer;
 use vlk_types::types::unions::MemberIndex;
 
@@ -115,6 +115,23 @@ pub(crate) struct Locals {
 }
 
 impl Locals {
+    /// Declares the locals `names` as pointers to bytes.
+    pub(super) fn hold_addresses(&mut self, names: &FxHashSet<String>) {
+        let pointer = CType::pointer_to(CType::int(1, false));
+        for local in &mut self.declarations {
+            if names.contains(&local.name) {
+                local.ty = Some(pointer.clone());
+            }
+        }
+        for place in self.places.values_mut() {
+            if let Some(variable) = &mut place.variable
+                && names.contains(&variable.name)
+            {
+                variable.ty = pointer.clone();
+            }
+        }
+    }
+
     /// A byte pointer reloaded from a local that holds a char pointer is
     /// that char pointer.
     pub(super) fn type_char_reloads(
@@ -249,6 +266,17 @@ pub(super) fn stack_locals_with_roles(
     let frame = Frame::of(ir);
     type_storage(ir, &frame, variables, symbols, &mut objects);
     build_regions(&mut objects, enclosing, accesses);
+    if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
+        // A pointer of the host is wider and would move the fields after it.
+        let fields = objects.values_mut().flat_map(|local| &mut local.fields);
+        for field in fields {
+            for part in std::iter::once(&mut field.ty)
+                .chain(field.views.iter_mut().map(|view| &mut view.ty))
+            {
+                part.take_if(|ty| ty.is_pointer());
+            }
+        }
+    }
     objects.retain(|slot, _| !enclosing.contains_key(slot));
     let order = declaration_order(accesses, enclosing, &objects);
     name_storage(ir, symbols, roles, accesses, &order, &mut objects, names);

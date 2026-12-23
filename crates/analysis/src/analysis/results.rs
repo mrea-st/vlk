@@ -177,7 +177,7 @@ fn declared(image: &Image, addr: u64) -> bool {
         return true;
     };
     function.is_import_stub()
-        || crate::lift::pairs32::quad_function(image, addr).is_some()
+        || crate::lift::pairs32::wide_float_function(image, addr).is_some()
         || vlk_loader::loader::dwarf::function_types(image, addr)
             .is_some_and(|types| types.ret.is_some())
         || function
@@ -710,7 +710,8 @@ pub(super) fn read_past(program: &Program, addr: u64, low: u64, unknown: bool) -
     let mut seen = FxHashSet::from_iter([addr]);
     let mut pending = vec![addr];
     while let Some(callee) = pending.pop() {
-        for &caller in callers(program, callee).iter().chain([&callee]) {
+        let itself = calls_itself(program, callee).then_some(&callee);
+        for &caller in callers(program, callee).iter().chain(itself) {
             let Some(blocks) = body(program, caller) else {
                 return true;
             };
@@ -734,19 +735,29 @@ pub(super) fn read_past(program: &Program, addr: u64, low: u64, unknown: bool) -
     false
 }
 
+/// The functions the calls and jumps to `addr` lie in.
+fn reached_from(program: &Program, addr: u64) -> impl Iterator<Item = u64> {
+    let image = program.image();
+    let index = program
+        .facts()
+        .branches_to
+        .get_or_init(|| crate::lift::transfers(image));
+    index
+        .get(&addr)
+        .into_iter()
+        .flatten()
+        .filter_map(|site| Some(image.function_containing(*site)?.addr))
+}
+
+/// Whether the function at `addr` calls itself or jumps to its start.
+fn calls_itself(program: &Program, addr: u64) -> bool {
+    reached_from(program, addr).any(|from| from == addr)
+}
+
 /// The functions that call or jump to the one at `addr`, in order.
 pub fn callers(program: &Program, addr: u64) -> std::sync::Arc<[u64]> {
     program.facts().callers.get_or(addr, || {
-        let image = program.image();
-        let index = program
-            .facts()
-            .branches_to
-            .get_or_init(|| crate::lift::transfers(image));
-        let callers: std::collections::BTreeSet<u64> = index
-            .get(&addr)
-            .into_iter()
-            .flatten()
-            .filter_map(|site| Some(image.function_containing(*site)?.addr))
+        let callers: std::collections::BTreeSet<u64> = reached_from(program, addr)
             .filter(|caller| *caller != addr)
             .collect();
         callers.into_iter().collect()

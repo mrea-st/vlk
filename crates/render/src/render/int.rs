@@ -314,7 +314,7 @@ impl Printed {
         let binds = (self.precedence > parent || (self.precedence == parent && !right))
             && !(parent == 9 && self.precedence == 10)
             && !(matches!(parent, 4..=8) && matches!(self.precedence, 7 | 8));
-        if binds || self.precedence >= 12 {
+        if binds {
             self.clone()
         } else {
             Printed {
@@ -490,7 +490,7 @@ pub(crate) fn fit(mut printed: Printed, expr: &Expr, bits: u32, ctx: &Ctx<'_>) -
     {
         return printed.cast(width, false, ALL);
     }
-    if bits <= 64
+    if printed.exact < 64
         && let Some(width) = sign_bits(expr)
         && width <= printed.exact
     {

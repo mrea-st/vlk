@@ -35,6 +35,8 @@ pub mod iocs;
 #[doc(hidden)]
 pub mod mcp;
 #[doc(hidden)]
+pub mod memory;
+#[doc(hidden)]
 pub mod project;
 mod replace;
 #[doc(hidden)]
@@ -61,7 +63,7 @@ pub use vlk_eval::{emulation, eval, symbolic, unpack};
 #[doc(hidden)]
 pub use vlk_ir::ir;
 #[doc(hidden)]
-pub use vlk_loader::{loader, memory};
+pub use vlk_loader::loader;
 #[doc(hidden)]
 pub use vlk_program::program;
 #[doc(hidden)]

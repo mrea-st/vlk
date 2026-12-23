@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use vlk_base::target::Isa;
 use vlk_loader::loader::seh::{Handler, has_scope_table};
 
 /// The entries of `function` among `entries`, which the loader sorts by function.
@@ -9,18 +10,23 @@ fn entries_of<T>(entries: &[T], function: u64, owner: impl Fn(&T) -> u64) -> &[T
     &entries[first..first + count]
 }
 
-pub fn comments(handlers: &[Handler], function: u64) -> String {
+pub fn comments(handlers: &[Handler], isa: Isa, function: u64) -> String {
+    let machine = match isa {
+        Isa::AArch64 => "ARM64",
+        _ => "x64",
+    };
     let mut output = String::new();
     for handler in entries_of(handlers, function, |handler| handler.function) {
         let name = match handler.name.as_deref() {
             Some(name) if has_scope_table(name) => name,
             Some("__CxxFrameHandler3") => "__CxxFrameHandler3",
-            Some("__CxxFrameHandler4") => "__CxxFrameHandler4 (compressed tables not decoded)",
+            Some("__CxxFrameHandler4") => "__CxxFrameHandler4",
+            _ if !handler.catches.is_empty() => "unknown, with C++ tables",
             _ => "unknown (tables not decoded)",
         };
         let _ = writeln!(
             output,
-            "/* Windows x64 exception handler: {name} at {:#x}, data at {:#x}. */",
+            "/* Windows {machine} exception handler: {name} at {:#x}, data at {:#x}. */",
             handler.address, handler.data
         );
         let _ = writeln!(
@@ -108,7 +114,11 @@ mod tests {
 
     #[test]
     fn the_name_of_an_unknown_personality_is_not_printed() {
-        let output = comments(&[handler("unknown_personality*/", Vec::new())], 0x1000);
+        let output = comments(
+            &[handler("unknown_personality*/", Vec::new())],
+            Isa::X86_64,
+            0x1000,
+        );
         assert!(!output.contains("unknown_personality"));
         assert!(output.contains("unknown (tables not decoded)"));
     }
@@ -123,7 +133,11 @@ mod tests {
                 handler: 0x1000 + u64::from(filter),
                 target: Some(0x1030),
             };
-            let output = comments(&[handler("__C_specific_handler", vec![scope])], 0x1000);
+            let output = comments(
+                &[handler("__C_specific_handler", vec![scope])],
+                Isa::X86_64,
+                0x1000,
+            );
             assert!(output.contains(expected), "{output}");
         }
     }

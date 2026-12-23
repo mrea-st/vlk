@@ -151,7 +151,8 @@ pub(super) fn declared_alike(
     format: Option<vlk_base::target::Format>,
     name: &str,
 ) -> bool {
-    use vlk_prototypes::prototypes::{Prototype, of, quad_library};
+    use vlk_base::target::LongDouble;
+    use vlk_prototypes::prototypes::{Prototype, long_double_library, of};
     let macho = format == Some(vlk_base::target::Format::MachO);
     let alike = |prototype: &Prototype| {
         prototype.params.len() == signature.params.len()
@@ -165,7 +166,11 @@ pub(super) fn declared_alike(
                         || library.integer().is_some() && library.integer() == debug.integer()
                 })
     };
-    of(name, macho).is_some_and(alike) || quad_library(name).is_some_and(|known| alike(&known))
+    of(name, macho).is_some_and(alike)
+        || [LongDouble::Quad, LongDouble::Pair]
+            .iter()
+            .filter_map(|format| long_double_library(name, *format))
+            .any(|known| alike(&known))
 }
 
 #[cfg(test)]

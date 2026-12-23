@@ -284,16 +284,23 @@ fn a_return_from_another_stack_goes_back_to_the_caller() {
     };
     let other = || vec![assign(4, 64, load(plus(7, 0x38)))];
     // Back to the first stack, whose place the function keeps in memory.
-    let back = || vec![assign(0, 64, load(plus(7, 8))), assign(4, 64, r(0))];
-    assert_eq!(switched(other(), back()), (vec![], true));
-    assert_eq!(switched(vec![], vec![]), (vec![], false));
+    let back = || {
+        let mut set = assign(4, 64, r(0));
+        set.at = Some(0x30);
+        vec![assign(0, 64, load(plus(7, 8))), set]
+    };
+    assert_eq!(
+        switched(other(), back()),
+        (vec![], BTreeMap::from([(0x30, -8)]))
+    );
+    assert_eq!(switched(vec![], vec![]), (vec![], BTreeMap::new()));
     // Moved in the frame by an amount the walk does not know, or by one that is wrong.
     let moved = vec![assign(4, 64, Expr::bin(BinOp::Sub, r(4), r(0)))];
     assert_eq!(
         switched(vec![], moved),
         (
             vec![(4, Return::Unfollowed), (5, Return::Unfollowed)],
-            false
+            BTreeMap::new()
         )
     );
     assert_eq!(
@@ -321,4 +328,19 @@ fn a_caller_that_tested_the_source_of_a_bit_scan_reads_no_old_destination() {
     // Another register tested, and the source written again after the test.
     assert_eq!(read(6, vec![]).get(&2), Some(&64));
     assert_eq!(read(1, vec![assign(1, 64, r(6))]).get(&2), Some(&64));
+}
+
+#[test]
+fn a_result_of_go_assembly_is_read_from_no_register() {
+    let read = |convention| {
+        let mut called = call(0x40);
+        if let StmtKind::Call(call) = &mut called.kind {
+            call.convention = convention;
+        }
+        let stmts = vec![called, store(r(3), r(1)), ret()];
+        let ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        results_read(&ir).remove(&0x40).unwrap_or_default()
+    };
+    assert_eq!(read(Convention::GoAmd64).get(&1), Some(&64));
+    assert_eq!(read(Convention::GoAbi0), BTreeMap::new());
 }

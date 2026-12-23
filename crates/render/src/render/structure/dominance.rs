@@ -136,6 +136,8 @@ struct Graph<'a> {
     placed: FxHashSet<usize>,
     /// Short ends that several branches share, which stand after everything else.
     aside: FxHashSet<usize>,
+    /// Exits of a loop that stand in it, behind the switch that leads to them.
+    behind: FxHashSet<usize>,
     /// How many statements stand in the blocks each block dominates.
     sizes: Vec<usize>,
 }
@@ -274,6 +276,7 @@ impl<'a> Graph<'a> {
             leaving: FxHashMap::default(),
             placed: FxHashSet::default(),
             aside: FxHashSet::default(),
+            behind: FxHashSet::default(),
             sizes: blocks.iter().map(|block| block.stmts.len()).collect(),
         };
         graph.place(&by_order);
@@ -359,6 +362,7 @@ impl<'a> Graph<'a> {
             }
         }
         let mut placed = FxHashSet::default();
+        let mut behind = FxHashSet::default();
         // A short end is made again for each way there.
         let aside: FxHashSet<usize> = by_order
             .iter()
@@ -411,7 +415,27 @@ impl<'a> Graph<'a> {
                     .iter()
                     .any(|from| *from == header || self.successors[*from].contains(&header))
             };
-            let (single, shared): (Vec<usize>, Vec<usize>) = own.iter().copied().partition(single);
+            // The `break` of a switch leaves the switch alone. Where nothing in the loop follows
+            // it, it leads to the exits that stand there.
+            let leaves_switch = |exit: &usize| {
+                let ways = self.predecessors[*exit]
+                    .iter()
+                    .filter(|from| self.loops.innermost[**from] == Some(header));
+                self.joins[*exit]
+                    && ways.count() > 1
+                    && self.parent(*exit).is_some_and(|switch| {
+                        self.switches(switch)
+                            && self.loops.innermost[switch] == Some(header)
+                            && !self.children[switch].iter().any(|child| {
+                                self.joins[*child] && self.left_loop(switch, *child).is_none()
+                            })
+                            && self.onward(switch).iter().all(|place| *place == header)
+                    })
+            };
+            let (leave_switch, others): (Vec<usize>, Vec<usize>) =
+                own.iter().copied().partition(leaves_switch);
+            behind.extend(leave_switch);
+            let (single, shared): (Vec<usize>, Vec<usize>) = others.into_iter().partition(single);
             // No `break` in an arm of a switch leaves the loop.
             let in_arm = |exit: &usize| {
                 let above = |block: &usize| self.parent(*block).filter(|above| *above != header);
@@ -500,6 +524,7 @@ impl<'a> Graph<'a> {
         }
         self.placed = placed;
         self.aside = aside;
+        self.behind = behind;
     }
 
     fn switches(&self, block: usize) -> bool {
@@ -680,7 +705,10 @@ impl Builder<'_, '_> {
         self.apart.extend(aside);
         let within: Vec<usize> = children
             .into_iter()
-            .filter(|child| graph.left_loop(block, *child).is_none() && !graph.holds(block, *child))
+            .filter(|child| {
+                (graph.left_loop(block, *child).is_none() || graph.behind.contains(child))
+                    && !graph.holds(block, *child)
+            })
             .collect();
         let after: Vec<usize> = graph
             .leaving
@@ -688,7 +716,11 @@ impl Builder<'_, '_> {
             .into_iter()
             .flatten()
             .copied()
-            .filter(|exit| !graph.placed.contains(exit) && !graph.aside.contains(exit))
+            .filter(|exit| {
+                [&graph.placed, &graph.aside, &graph.behind]
+                    .iter()
+                    .all(|elsewhere| !elsewhere.contains(exit))
+            })
             .collect();
         let looped = graph.is_header(block) && self.open.len() <= NESTING;
         let end = if looped {

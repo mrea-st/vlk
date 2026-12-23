@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, CallKind, Structure};
 
-use super::structures::{Accesses, FrameSlots, Layout, Strides, element_name, holds_pointer};
+use super::structures::{
+    Accesses, Copies, FrameSlots, Layout, Settings, Strides, constant_of, element_name,
+    holds_pointer,
+};
 
 #[cfg(test)]
 mod tests;
@@ -22,47 +25,17 @@ enum Node {
     SlotField(usize, i64, u64),
 }
 
-/// A pointer in a register plus a constant: the register and the constant. An address
-/// computed at 32 bits is read without the wrap, which no object reaches.
-fn field_address(value: &Expr, bits: u8) -> Option<(u16, u64)> {
-    match vlk_ir::ir::visit::unmasked(value, bits.into()) {
-        Expr::Reg { index, width } if holds_pointer(*width, bits) => Some((*index, 0)),
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, width }, Expr::Const(offset, _))
-            | (Expr::Const(offset, _), Expr::Reg { index, width })
-                if holds_pointer(*width, bits) && *offset < 1 << 31 =>
-            {
-                Some((*index, *offset))
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// A pointer a frame slot holds plus a constant: the slot and the constant.
-fn slot_field(frame: &FrameSlots, value: &Expr) -> Option<(i64, u64)> {
-    match value {
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Add,
-            lhs,
-            rhs,
-            ..
-        } => match (lhs.as_ref(), rhs.as_ref()) {
-            (pointer, Expr::Const(offset, _)) | (Expr::Const(offset, _), pointer)
-                if *offset < 1 << 31 =>
-            {
-                frame.loaded(pointer).map(|slot| (slot, *offset))
-            }
-            _ => None,
-        },
-        pointer => frame.loaded(pointer).map(|slot| (slot, 0)),
-    }
+/// What `value` adds a constant to, and the constant. An address computed at 32 bits is
+/// read without the wrap, which no object reaches.
+fn field_address(value: &Expr, pointer: u8) -> Option<(&Expr, u64)> {
+    let mut terms = Vec::new();
+    vlk_ir::ir::visit::address_terms(value, false, pointer, &mut terms);
+    let offset = constant_of(&terms);
+    let mut others = terms
+        .iter()
+        .filter(|(term, _)| !matches!(term, Expr::Const(..)));
+    let (base, _) = others.next()?;
+    (others.next().is_none() && offset < 1 << 31).then_some((*base, offset))
 }
 
 fn immutable(value: &Expr, bits: u8, stable: &dyn Fn(u16) -> bool) -> bool {
@@ -72,10 +45,6 @@ fn immutable(value: &Expr, bits: u8, stable: &dyn Fn(u16) -> bool) -> bool {
         Expr::Bin { lhs, rhs, .. } => immutable(lhs, bits, stable) && immutable(rhs, bits, stable),
         _ => false,
     }
-}
-
-struct Components {
-    nodes: BTreeMap<Node, Vec<Node>>,
 }
 
 impl Node {
@@ -158,86 +127,34 @@ impl Summary {
     pub fn of(ir: &FunctionIr, data_ranges: &[(u64, u64)]) -> Self {
         let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
         let bits = pointer * 8;
-        let mut writes: FxHashMap<u16, usize> = FxHashMap::default();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            // Call clobbers describe machine registers, while the IR's
-            // live results have explicit destinations of their own.
-            let defined = match &stmt.kind {
-                StmtKind::Call(Call { outputs, .. }) => {
-                    let mut defined: Vec<u16> =
-                        outputs.iter().map(|output| output.dest.index).collect();
-                    defined.sort_unstable();
-                    defined.dedup();
-                    defined
-                }
-                _ => vlk_ir::ir::visit::statement_writes(stmt),
-            };
-            for register in defined {
-                *writes.entry(register).or_insert(0) += 1;
-            }
-        }
-        let stable = |register: u16| {
-            let count = writes.get(&register).copied().unwrap_or(0);
-            if ir.params.iter().any(|param| param.index == register) {
-                count == 0
-            } else {
-                count == 1 && register >= vlk_ir::ir::TEMP_BASE
-            }
-        };
+        let settings = Settings::of(ir);
+        let stable = |register: u16| settings.single(register);
         let data_address = |address: u64| {
             data_ranges
                 .iter()
                 .any(|(start, size)| address >= *start && address - start < *size)
         };
-        let mut copies = Vec::new();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Assign {
-                dest,
-                value: Expr::Reg { index, width },
-                ..
-            } = &stmt.kind
-                && holds_pointer(dest.width, bits)
-                && holds_pointer(*width, bits)
-                && stable(dest.index)
-                && stable(*index)
-            {
-                copies.push((Node::Register(0, dest.index), Node::Register(0, *index)));
-            }
-        }
-        let mut bases = BTreeMap::new();
-        for (root, aliases) in group_nodes(&copies).nodes {
-            for alias in aliases {
-                bases.insert(alias, root);
-            }
-        }
         // At -O0 a pointer passes through the frame slot holding it.
         let frame = FrameSlots::of(ir);
+        let copies = Copies::of(ir, &frame);
         let slot_node = |slot: i64| match frame.held.get(&slot) {
             Some(register) => stable(*register).then_some(Node::Register(0, *register)),
             None => Some(Node::Slot(0, slot)),
         };
         let field = |address: &Expr| {
-            let (register, offset) = match field_address(address, bits) {
-                Some(found) => found,
-                None => {
-                    let Some((slot, offset)) = slot_field(&frame, address) else {
-                        return None;
-                    };
-                    match slot_node(slot) {
-                        Some(Node::Register(_, register)) => (register, offset),
-                        Some(_) => return Some(Node::SlotField(0, slot, offset)),
-                        None => return None,
-                    }
-                }
+            let (base, offset) = field_address(address, pointer)?;
+            let register = match base {
+                Expr::Reg { index, width } if holds_pointer(*width, bits) => *index,
+                _ => match slot_node(frame.loaded(base)?)? {
+                    Node::Register(_, register) => register,
+                    Node::Slot(_, slot) => return Some(Node::SlotField(0, slot, offset)),
+                    _ => return None,
+                },
             };
             if !stable(register) {
                 return None;
             }
-            let base = Node::Register(0, register);
-            let Node::Register(_, register) = bases.get(&base).copied().unwrap_or(base) else {
-                return None;
-            };
-            Some(Node::Field(0, register, offset))
+            Some(Node::Field(0, copies.copied_from(register, stable), offset))
         };
         let mut computed: FxHashMap<&Expr, usize> = FxHashMap::default();
         for value in ir
@@ -563,23 +480,6 @@ fn root_of(roots: &mut BTreeMap<Node, Node>, mut node: Node) -> Node {
         node = above;
     }
     node
-}
-
-fn group_nodes(edges: &[(Node, Node)]) -> Components {
-    let mut roots: BTreeMap<Node, Node> = edges
-        .iter()
-        .flat_map(|(a, b)| [(*a, *a), (*b, *b)])
-        .collect();
-    for (a, b) in edges {
-        let (a, b) = (root_of(&mut roots, *a), root_of(&mut roots, *b));
-        roots.insert(a.max(b), a.min(b));
-    }
-    let mut components: BTreeMap<Node, Vec<Node>> = BTreeMap::new();
-    for node in roots.keys().copied().collect::<Vec<_>>() {
-        let root = root_of(&mut roots, node);
-        components.entry(root).or_default().push(node);
-    }
-    Components { nodes: components }
 }
 
 /// What a node's own accesses show of the structure it points at.

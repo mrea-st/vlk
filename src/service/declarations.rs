@@ -1026,10 +1026,7 @@ fn recovered_parameters_changed_by_promotions_keep_prototypes() {
             ..Default::default()
         };
         let code = render::render(&functions[1].ir, &[], &symbols, &[]);
-        assert!(
-            code.contains(&format!("narrow({ty} unused_arg_0);")),
-            "{code}"
-        );
+        assert!(code.contains(&format!("narrow({ty});")), "{code}");
         assert!(!code.contains("narrow();"), "{code}");
     }
 }
@@ -1231,9 +1228,6 @@ fn a_call_gathers_the_words_of_a_structure_its_callee_takes() {
         };
         let code = render::render(&caller.ir, &[], &symbols, &[]);
         assert!(code.contains(expected), "{code}");
-        assert!(
-            code.contains("last(int64_t unused_arg_0, struct last_a1 unused_arg_1);"),
-            "{code}"
-        );
+        assert!(code.contains("last(int64_t, struct last_a1);"), "{code}");
     }
 }

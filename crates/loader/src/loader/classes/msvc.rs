@@ -6,34 +6,31 @@ use super::{Base, Class, VirtualBase, Vtable};
 use crate::loader::Image;
 use crate::loader::image_reads::{unsigned, word};
 
-const PRIMITIVES: [(&str, &str); 6] = [
-    (".H", "int"),
-    (".I", "unsigned int"),
-    (".J", "long"),
-    (".N", "double"),
-    (".M", "float"),
-    (".D", "char"),
-];
-
-pub(crate) fn type_name(image: &Image, address: u64) -> Option<String> {
+fn decorated_name(image: &Image, address: u64) -> Option<&str> {
     let at = address.checked_add(2 * u64::from(vlk_arch::arch::pointer_bytes(image.isa)))?;
-    let name = super::text(image, at)?;
-    if let Some((_, name)) = PRIMITIVES.iter().find(|(tag, _)| *tag == name) {
-        return Some((*name).to_owned());
-    }
-    let name = name
-        .strip_prefix(".?AV")
-        .or_else(|| name.strip_prefix(".?AU"))?;
-    let name = name.strip_suffix("@@")?;
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_@".contains(&byte))
-    {
-        return None;
-    }
-    let parts: Vec<_> = name.split('@').rev().collect();
-    Some(parts.join("::"))
+    super::text(image, at)?.strip_prefix('.')
+}
+
+/// The type a descriptor names; a class whose name cannot be decoded, such as a local
+/// one, by its decorated name.
+pub(crate) fn type_name(image: &Image, address: u64) -> Option<String> {
+    let name = decorated_name(image, address)?;
+    super::decorated::type_name(name).or_else(|| {
+        let whole = is_class(name)
+            && name.len() > "?AV@@".len()
+            && name.ends_with('@')
+            && name.bytes().all(|byte| byte.is_ascii_graphic());
+        whole.then(|| name.to_owned())
+    })
+}
+
+fn is_class(decorated: &str) -> bool {
+    decorated.starts_with("?AV") || decorated.starts_with("?AU")
+}
+
+fn class_name(image: &Image, address: u64) -> Option<String> {
+    decorated_name(image, address).filter(|name| is_class(name))?;
+    type_name(image, address)
 }
 
 pub fn read(image: &Image) -> Vec<Class> {
@@ -66,7 +63,7 @@ pub fn read(image: &Image) -> Vec<Class> {
             if width == 8 && rva(20) != Some(locator) {
                 continue;
             }
-            let Some(name) = type_name(image, info) else {
+            let Some(name) = class_name(image, info) else {
                 continue;
             };
             let Some(bases) = bases(image, base, hierarchy, info) else {
@@ -111,9 +108,7 @@ pub fn read(image: &Image) -> Vec<Class> {
             let Some(info) = section.vaddr.checked_add(index as u64 * width) else {
                 break;
             };
-            let Some(name) = type_name(image, info)
-                .filter(|name| !PRIMITIVES.iter().any(|(_, primitive)| name == primitive))
-            else {
+            let Some(name) = class_name(image, info) else {
                 continue;
             };
             classes.entry(info).or_insert_with(|| Class {
@@ -190,7 +185,7 @@ fn bases(image: &Image, base: u64, hierarchy: u64, own: u64) -> Option<Vec<Base>
             return None;
         }
         next = end;
-        let name = type_name(image, info)?;
+        let name = class_name(image, info)?;
         let is_virtual = pointer as i32 != -1;
         out.push(Base {
             name,

@@ -986,27 +986,7 @@ fn parameter_types(
         .iter()
         .map(|param| (param.index, param.index))
         .collect();
-    // The entry block's spills of arguments seed the slots, so that a
-    // pointer moved on in its slot, reloaded before the slot is known,
-    // still holds its argument.
     let pointer = vlk_arch::arch::pointer_bytes(isa);
-    let mut spilled: FxHashMap<Expr, Option<u16>> = FxHashMap::default();
-    let mut written: FxHashSet<u16> = FxHashSet::default();
-    for stmt in blocks.first().map_or(&[][..], |block| &block.stmts) {
-        if let StmtKind::Store {
-            addr, value, width, ..
-        } = &stmt.kind
-            && *width == pointer
-            && let Some(index) = register_of(unwrapped(value, pointer))
-            && !written.contains(&index)
-            && let Some(param) = entry_origins.get(&index)
-        {
-            spilled.entry(addr.clone()).or_insert(Some(*param));
-        }
-        vlk_ir::ir::visit::for_each_write(stmt, |register| {
-            written.insert(register);
-        });
-    }
     let settle = |exact: bool| {
         let mut origins = Origins {
             entry: entry_origins.clone(),
@@ -1015,12 +995,13 @@ fn parameter_types(
                 .filter(|(register, _)| !definitions.contains_key(register))
                 .map(|(register, param)| (*register, *param))
                 .collect(),
-            slots: spilled.clone(),
+            slots: FxHashMap::default(),
             definitions: definitions.clone(),
             sp: vlk_arch::arch::stack_pointer(isa),
             pointer,
             exact,
         };
+        origins.slots = origins.saved(blocks);
         origins.settle(blocks);
         origins
     };
@@ -1041,11 +1022,9 @@ fn parameter_types(
                 read_as: Option<Option<u8>>,
                 origin: &FxHashMap<u16, u16>,
                 elements: &mut FxHashMap<u16, (bool, CType)>| {
-        // A byte read through a pointer a frame slot holds tells a string;
-        // wider reads through one are left to the registers.
         let Some(param) = base_register(addr, pointer)
             .and_then(|base| origin.get(&base).copied())
-            .or_else(|| (width == 1).then(|| origins.slot_origin(addr)).flatten())
+            .or_else(|| origins.slot_origin(addr))
         else {
             return;
         };
@@ -1588,17 +1567,10 @@ fn register_inputs(
                         }
                         _ => stmt.operands().into_iter().collect(),
                     };
-                    let (mut narrow, mut seen) = (true, false);
-                    for value in operands {
-                        crate::analysis::typing::scan_reads(
-                            value,
-                            register,
-                            false,
-                            &mut narrow,
-                            &mut seen,
-                        );
-                    }
-                    if !narrow {
+                    if operands.into_iter().any(|value| {
+                        crate::ssa::read_for(value, register, u64::MAX)
+                            .is_some_and(|read| read >> 32 != 0)
+                    }) {
                         wide_inputs.insert(register);
                     }
                 }
@@ -2050,7 +2022,7 @@ impl Origins {
     /// Walks until the origins agree with what a walk finds.
     ///
     /// A walk finds no less from more, so walks that start from nothing only
-    /// add. From the entry block's spills they need not go one way: two
+    /// add. From the slots of [`saved`](Self::saved) they need not go one way: two
     /// slots stored from each other can lose and regain their argument in
     /// turn. What loses it twice stays without, which bounds the changes.
     fn settle(&mut self, blocks: &[Block]) {
@@ -2074,6 +2046,38 @@ impl Origins {
             self.global = global;
             self.slots = slots;
         }
+    }
+
+    /// The slots some way through the function stores an argument in, with that argument:
+    /// a guess that lets a register saved and loaded anew within a loop, or a pointer
+    /// moved on in its slot, keep its argument where every store agrees.
+    fn saved(&self, blocks: &[Block]) -> FxHashMap<Expr, Option<u16>> {
+        let mut analysis = vlk_ir::ir::cfg::analysis(
+            |origin: &mut FxHashMap<u16, u16>, _, stmt| self.step(stmt, origin, None),
+            |known: &mut FxHashMap<u16, u16>, other: &FxHashMap<u16, u16>| {
+                let before = known.len();
+                for (register, param) in other {
+                    known.entry(*register).or_insert(*param);
+                }
+                known.len() != before
+            },
+        );
+        let cfg = vlk_ir::ir::cfg::Cfg::normal(blocks);
+        let entry =
+            vlk_ir::ir::cfg::forward(&mut analysis, blocks, &cfg, [(0, self.entry.clone())]);
+        let mut saved = FxHashMap::default();
+        vlk_ir::ir::cfg::visit(&mut analysis, blocks, &entry, |origin, _, stmt| {
+            if let StmtKind::Store {
+                addr, value, width, ..
+            } = &stmt.kind
+                && *width == self.pointer
+                && let Some(index) = register_of(unwrapped(value, self.pointer))
+                && let Some(param) = origin.get(&index)
+            {
+                saved.entry(addr.clone()).or_insert(Some(*param));
+            }
+        });
+        saved
     }
 
     fn walk(&self, blocks: &[Block], visit: &mut OriginVisit<'_>) -> FoundOrigins {

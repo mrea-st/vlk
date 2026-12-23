@@ -1,3 +1,4 @@
+mod decorated;
 mod itanium;
 mod msvc;
 mod references;

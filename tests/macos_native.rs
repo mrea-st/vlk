@@ -64,7 +64,8 @@ fn universal_slices_match_thin_images_and_original_file_offsets() {
 
 #[test]
 fn slices_keep_separate_project_files() {
-    let path = common::scratch("slices").join("universal.o");
+    let directory = common::scratch("slices");
+    let path = directory.join("universal.o");
     fs::copy(common::root().join("tests/universal/universal.o"), &path).unwrap();
     let run = |arch: &str, arguments: &[&str]| {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_vlk"))

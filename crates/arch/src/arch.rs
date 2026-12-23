@@ -671,14 +671,18 @@ impl DataModel {
     }
 }
 
-/// Whether C's `long double` is the 128-bit format of IEEE 754 on the target.
+/// The format of C's `long double` on the target, where a file does not record another.
 #[must_use]
-pub fn quad_long_double(isa: Isa, format: vlk_base::target::Format) -> bool {
-    use vlk_base::target::Format;
+pub fn long_double(
+    isa: Isa,
+    format: vlk_base::target::Format,
+) -> Option<vlk_base::target::LongDouble> {
+    use vlk_base::target::{Format, LongDouble};
     match isa {
-        Isa::RiscV64 => true,
-        Isa::AArch64 => !matches!(format, Format::Pe | Format::Coff | Format::MachO),
-        _ => false,
+        Isa::AArch64 if matches!(format, Format::Pe | Format::Coff | Format::MachO) => None,
+        Isa::RiscV64 | Isa::AArch64 => Some(LongDouble::Quad),
+        Isa::PowerPc64 => Some(LongDouble::Pair),
+        _ => None,
     }
 }
 
@@ -688,7 +692,7 @@ pub fn quad_long_double(isa: Isa, format: vlk_base::target::Format) -> bool {
 pub fn vector_sizes(isa: Isa) -> &'static [u64] {
     match isa {
         Isa::AArch64 => &[8, 16],
-        Isa::X86_64 => &[16],
+        Isa::X86_64 | Isa::PowerPc64 => &[16],
         _ => &[],
     }
 }

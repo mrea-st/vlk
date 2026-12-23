@@ -137,7 +137,11 @@ impl Binary {
     ) {
         let addr = ir.addr;
         let image = self.program.image();
-        unit.comment(&render::seh::comments(&image.exception_handlers, addr));
+        unit.comment(&render::seh::comments(
+            &image.exception_handlers,
+            image.isa,
+            addr,
+        ));
         unit.comment(&render::seh::cpp_comments(&image.exception_regions, addr));
         unit.comment(&render::classes::comments(ir, image));
         unit.comment(&self.unresolved_comments(ir));

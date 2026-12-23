@@ -2,17 +2,29 @@ use rustc_hash::FxHashSet;
 
 use crate::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 
-/// The ordered terms of a sum, splitting subtraction only of constants.
+/// The ordered terms of a sum, splitting subtraction only of constants, each with whether
+/// it is subtracted.
 pub fn sum_terms<'e>(expr: &'e Expr, negative: bool, out: &mut Vec<(&'e Expr, bool)>) {
-    match expr {
+    address_terms(expr, negative, 8, out);
+}
+
+/// [`sum_terms`] of an address of `pointer` bytes. Addresses of 32 bits add up modulo
+/// 2^32, so a wrap to 32 bits inside one changes nothing.
+pub fn address_terms<'e>(
+    expr: &'e Expr,
+    negative: bool,
+    pointer: u8,
+    out: &mut Vec<(&'e Expr, bool)>,
+) {
+    match unmasked(expr, u32::from(pointer) * 8) {
         Expr::Bin {
             op: BinOp::Add,
             lhs,
             rhs,
             ..
         } => {
-            sum_terms(lhs, negative, out);
-            sum_terms(rhs, negative, out);
+            address_terms(lhs, negative, pointer, out);
+            address_terms(rhs, negative, pointer, out);
         }
         Expr::Bin {
             op: BinOp::Sub,
@@ -20,8 +32,8 @@ pub fn sum_terms<'e>(expr: &'e Expr, negative: bool, out: &mut Vec<(&'e Expr, bo
             rhs,
             ..
         } if matches!(rhs.as_ref(), Expr::Const(..)) => {
-            sum_terms(lhs, negative, out);
-            sum_terms(rhs, !negative, out);
+            address_terms(lhs, negative, pointer, out);
+            address_terms(rhs, !negative, pointer, out);
         }
         other => out.push((other, negative)),
     }

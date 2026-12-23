@@ -915,6 +915,7 @@ fn constant_operations_agree_with_the_interpreter() {
             Estimated::Fraction,
             Estimated::Single { flushed: true },
             Estimated::Single { flushed: false },
+            Estimated::Double,
         ] {
             operations.push(Operation::ReciprocalEstimate { square_root, of });
         }
@@ -937,7 +938,7 @@ fn constant_operations_agree_with_the_interpreter() {
     }
     // Zeros, infinities, NaNs, subnormals and the ends of the half range, as
     // halves, singles and doubles.
-    const FLOAT_EDGES: [u64; 34] = [
+    const FLOAT_EDGES: [u64; 39] = [
         0,
         1,
         0x3ff,
@@ -972,6 +973,11 @@ fn constant_operations_agree_with_the_interpreter() {
         0x8000_0000_0000_0001,
         0xffef_ffff_ffff_ffff,
         0xff7f_ffff,
+        0x8003_ffff_ffff_ffff,
+        0x0004_0000_0000_0000,
+        0x7fd0_0000_0000_0000,
+        0xffe1_2345_6789_abcd,
+        0x4000_0000_0000_0000,
     ];
     for op in operations {
         let float = matches!(

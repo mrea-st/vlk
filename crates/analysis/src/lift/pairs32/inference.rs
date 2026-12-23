@@ -597,6 +597,8 @@ struct Evidence {
     carried: FxHashSet<u32>,
     /// The ids of the products.
     products: FxHashSet<u32>,
+    /// The products by their value numbers.
+    numbered: FxHashMap<u32, u32>,
     /// The operands of the bitwise operations computed.
     bitwise: FxHashMap<u32, (BinOp, Value, Value)>,
     /// Where the VFP variant of the ARM standard passes floats in float
@@ -1152,6 +1154,11 @@ impl Evidence {
                 .or_else(|| value.constant.map(|value| of(Computed::Constant(value))))
         };
         let (left, right) = (operand(left)?, operand(right)?);
+        let (left, right) = if matches!(op, BinOp::Add | BinOp::Mul) {
+            (left.min(right), left.max(right))
+        } else {
+            (left, right)
+        };
         Some(of(Computed::Operation(op, left, right)))
     }
 
@@ -1791,6 +1798,14 @@ impl Evidence {
             self.values += 1;
             self.values
         });
+        // The two words of a product may each be computed by an instruction of its own.
+        let fresh = if *op == BinOp::Mul
+            && let Some(number) = self.number(*op, left, right)
+        {
+            fresh.map(|id| *self.numbered.entry(number).or_insert(id))
+        } else {
+            fresh
+        };
         let long = fresh
             .filter(|_| *op == BinOp::Mul || left.product.is_some() || right.product.is_some());
         self.products.extend(long);
@@ -1950,6 +1965,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         numbers: FxHashMap::default(),
         carried: FxHashSet::default(),
         products: FxHashSet::default(),
+        numbered: FxHashMap::default(),
         bitwise: FxHashMap::default(),
         floats: (image.isa == Isa::Arm32
             && crate::lift::soft_float::float_abi_at(image, address).in_registers(8))

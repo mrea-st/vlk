@@ -64,7 +64,13 @@ fn printed_terminal_guards_keep_error_payloads_and_short_circuit_reads() {
                 .to_vec(),
         );
         if !different {
-            assert!(candidate.code.contains(" || "), "{}", candidate.code);
+            // The guard before the error, or the opposite one before the other return.
+            let guards = ["input == 0 || ", "input != 0 && "];
+            assert!(
+                guards.iter().any(|guard| candidate.code.contains(guard)),
+                "{}",
+                candidate.code
+            );
             assert_eq!(
                 candidate.code.matches("pointer[1] = 19;").count(),
                 1,
@@ -163,7 +169,8 @@ fn printed_identical_exits_preserve_constants_and_store_order() {
         assert!(candidate.code.contains("20"), "{}", candidate.code);
         if memory {
             assert_eq!(
-                candidate.code.matches("*pointer += 1;").count(),
+                candidate.code.matches("*pointer += 1;").count()
+                    + candidate.code.matches("++*pointer;").count(),
                 1,
                 "{}",
                 candidate.code

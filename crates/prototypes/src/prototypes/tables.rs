@@ -257,6 +257,16 @@ pub(super) const QUAD_RUNTIME: &[&str] = &[
     "_Float128 __floatuntitf(unsigned __int128)",
 ];
 
+/// That on pairs of doubles, where its names differ.
+pub(super) const PAIR_RUNTIME: &[&str] = &[
+    "__ibm128 __gcc_qadd(__ibm128, __ibm128)",
+    "__ibm128 __gcc_qsub(__ibm128, __ibm128)",
+    "__ibm128 __gcc_qmul(__ibm128, __ibm128)",
+    "__ibm128 __gcc_qdiv(__ibm128, __ibm128)",
+    "__ibm128 __extendkftf2(_Float128)",
+    "_Float128 __trunctfkf2(__ibm128)",
+];
+
 /// The C library's functions on `long double`, of that format, that are named like no
 /// function on `double`.
 pub(super) const QUAD_LIBRARY: &[&str] = &[

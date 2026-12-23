@@ -56,6 +56,15 @@ pub enum Shift {
     RightAlgebraicDoubleImmediate,
 }
 
+/// How the elements of a vector are shifted, each by its own count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElementShift {
+    Left,
+    Right,
+    RightAlgebraic,
+    Rotate,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rotate {
     /// rlwinm: rotate left by an immediate, then and with a mask.
@@ -353,6 +362,21 @@ pub enum Op {
     /// xxsldwi: four words of a pair of registers, from the word the
     /// instruction names.
     VectorShiftWords,
+    /// vsldoi: sixteen bytes of a pair of registers, from the byte the
+    /// instruction names.
+    VectorShiftBytes,
+    /// vsl and vsr: a whole register shifted by up to seven bits; vslo and
+    /// vsro: by up to fifteen bytes.
+    VectorShiftWhole {
+        right: bool,
+        bytes: bool,
+    },
+    /// vslb, vsrb, vsrab, vrlb and those of longer elements: each element
+    /// shifted by the low bits of that of the second source.
+    VectorShift {
+        shift: ElementShift,
+        bits: u8,
+    },
     /// xxmrghw and xxmrglw: the words of the first, or second, doublewords
     /// of both sources, taken in turn.
     VectorMergeWords {
@@ -614,6 +638,7 @@ impl Instruction {
     pub fn element(&self) -> u8 {
         match self.op {
             Op::VectorPermuteDoublewords | Op::VectorShiftWords => self.field(8, 2),
+            Op::VectorShiftBytes => self.field(6, 4),
             _ => self.field(16, 4),
         }
     }
@@ -953,6 +978,9 @@ fn vector(word: u32) -> Option<Op> {
     if word & 0x3f == 43 {
         return Some(Op::VectorPermute);
     }
+    if word & 0x43f == 44 {
+        return Some(Op::VectorShiftBytes);
+    }
     let xo = word & 0x7ff;
     let ra = (word >> 16) & 31;
     let rb = (word >> 11) & 31;
@@ -978,6 +1006,26 @@ fn vector(word: u32) -> Option<Op> {
         137 => Op::VectorLanes {
             op: LaneOp::Mul,
             bits: 32,
+        },
+        4 | 68 | 132 | 196 => Op::VectorShift {
+            shift: ElementShift::Rotate,
+            bits: bits as u8,
+        },
+        260 | 324 | 388 | 1476 => Op::VectorShift {
+            shift: ElementShift::Left,
+            bits: bits as u8,
+        },
+        516 | 580 | 644 | 1732 => Op::VectorShift {
+            shift: ElementShift::Right,
+            bits: bits as u8,
+        },
+        772 | 836 | 900 | 964 => Op::VectorShift {
+            shift: ElementShift::RightAlgebraic,
+            bits: bits as u8,
+        },
+        452 | 708 | 1036 | 1100 => Op::VectorShiftWhole {
+            right: matches!(xo, 708 | 1100),
+            bytes: matches!(xo, 1036 | 1100),
         },
         1028 => Op::VectorLogical(Logic::And),
         1092 => Op::VectorLogical(Logic::AndComplement),

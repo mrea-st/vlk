@@ -4,7 +4,8 @@ use super::indirect::{Edges, closed_normal_flow};
 use crate::passes::frame_slots::{apart, frame_slot};
 use vlk_ir::ir::frame::{Address, VolatileSlots};
 use vlk_ir::ir::memory::call_reach;
-use vlk_ir::ir::{Block, Call, Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
 struct StoredConstant {
@@ -15,7 +16,9 @@ struct StoredConstant {
 }
 
 pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
-    if forward_unshared(ir, crate::lift::offset_table(program.image())) {
+    let image = program.image();
+    let page = |stmt: &Stmt| keeps_page(image, stmt);
+    if forward_unshared(ir, crate::lift::offset_table(image), &page) {
         crate::passes::simplify::simplify(ir);
     }
     if !ir
@@ -143,21 +146,63 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
     }
 }
 
-/// Reads the constants the first block keeps in slots that no callee can
+/// A constant one statement alone keeps in the frame.
+struct Kept {
+    offset: i64,
+    value: Expr,
+    /// Whether the first block keeps it, before each read there.
+    first: bool,
+    /// Whether it is the page of an address, to which the code adds the rest.
+    page: bool,
+}
+
+/// Whether `stmt` stores what the `adrp` right before it gave, as `adrp x8, page;
+/// str x8, [sp, #8]` does. The address of an object that begins at the page has an
+/// instruction that adds its low part, zero.
+fn keeps_page(image: &Image, stmt: &Stmt) -> bool {
+    let (Some(at), StmtKind::Store { value, .. }) = (stmt.at, &stmt.kind) else {
+        return false;
+    };
+    let word = |at: u64| {
+        let bytes = image.read_vaddr(at, 4)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    };
+    let Expr::Const(value, _) = value else {
+        return false;
+    };
+    let before = at.wrapping_sub(4);
+    let (Some(adrp), Some(store)) = (word(before), word(at)) else {
+        return false;
+    };
+    // STR and STUR of a 64-bit register, at an offset from another.
+    let stores = store & 0xffc0_0000 == 0xf900_0000 || store & 0xffe0_0c00 == 0xf800_0000;
+    image.isa == vlk_base::target::Isa::AArch64
+        && stores
+        && store & 0x1f == adrp & 0x1f
+        && vlk_arch::arch::aarch64::page(adrp, before) == Some(*value)
+}
+
+/// Reads the constants kept in slots that no callee can
 /// reach, such as the address of the global offset table that
 /// position-independent i386 code keeps in an ordinary register, and so in the
 /// frame across a call.
-/// The slot is stored to once, and the function gives no frame address away: a
-/// callee given one may write all of the object it lies in, below it too. The
+/// The slot is stored to once, in the first block, and the function gives no frame address
+/// away: a callee given one may write all of the object it lies in, below it too. The
 /// address of the `offset_table` is of the compiler's own making and lies in no
-/// object, so that its slot only has to be below what is given away.
-fn forward_unshared(ir: &mut FunctionIr, offset_table: Option<u64>) -> bool {
+/// object, so that its slot only has to be below what is given away. So is what a statement
+/// stores that is a `page`, where each read only adds the low part of an address to it, and
+/// that is stored before each read in whatever block.
+fn forward_unshared(
+    ir: &mut FunctionIr,
+    offset_table: Option<u64>,
+    page: &dyn Fn(&Stmt) -> bool,
+) -> bool {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let bytes = vlk_arch::arch::pointer_bytes(ir.isa);
     let volatile = VolatileSlots::of(ir);
     let mut uses = FrameUses::default();
     let mut stores: Vec<(i64, u8)> = Vec::new();
-    let mut constants: Vec<(i64, Expr)> = Vec::new();
+    let mut constants: Vec<Kept> = Vec::new();
     let mut calls = Vec::new();
     for (index, block) in ir.blocks.iter().enumerate() {
         for stmt in &block.stmts {
@@ -179,15 +224,19 @@ fn forward_unshared(ir: &mut FunctionIr, offset_table: Option<u64>) -> bool {
                     continue;
                 };
                 stores.push((offset, *width));
-                // A load of the first block before the store would read
-                // what the slot held on entry.
                 if matches!(value, Expr::Const(..))
-                    && index == 0
                     && *width == bytes
                     && !volatile.hold(Address::stack(offset), bytes)
-                    && !uses.loads.iter().any(|load| !apart(*load, (offset, bytes)))
                 {
-                    constants.push((offset, value.clone()));
+                    constants.push(Kept {
+                        offset,
+                        value: value.clone(),
+                        // A load of the first block before the store would read
+                        // what the slot held on entry.
+                        first: index == 0
+                            && !uses.loads.iter().any(|load| !apart(*load, (offset, bytes))),
+                        page: page(stmt),
+                    });
                 }
                 continue;
             }
@@ -202,17 +251,20 @@ fn forward_unshared(ir: &mut FunctionIr, offset_table: Option<u64>) -> bool {
             }
         }
     }
-    constants.retain(|(offset, value)| {
-        let slot = (*offset, bytes);
-        let spilled = value
+    constants.retain(|kept| {
+        let offset = kept.offset;
+        let slot = (offset, bytes);
+        let spilled = kept
+            .value
             .place()
             .is_some_and(|place| Some(place) == offset_table);
         offset + i64::from(bytes) <= uses.given.min(0)
-            && (spilled || uses.given == i64::MAX)
+            && (kept.page && uses.whole.iter().all(|load| apart(*load, slot))
+                || kept.first && (spilled || uses.given == i64::MAX))
             && stores.iter().filter(|store| !apart(**store, slot)).count() == 1
             && calls.iter().all(|(call, reach)| match reach {
-                Some(reach) => reach.keeps(*offset, offset + i64::from(bytes)) == Some(true),
-                None => written_arguments(call, &stores, bytes).is_some_and(|end| end <= *offset),
+                Some(reach) => reach.keeps(offset, offset + i64::from(bytes)) == Some(true),
+                None => written_arguments(call, &stores, bytes).is_some_and(|end| end <= offset),
             })
     });
     if constants.is_empty() {
@@ -242,6 +294,8 @@ fn written_arguments(call: &Call, stores: &[(i64, u8)], bytes: u8) -> Option<i64
 /// How the expressions of a function use its frame.
 struct FrameUses {
     loads: Vec<(i64, u8)>,
+    /// Those of `loads` read for more than to add 1 to 4095 to them.
+    whole: Vec<(i64, u8)>,
     /// The lowest frame address used as a value; the lowest there is where
     /// one is computed from more than constants.
     /// Nothing says yet where the object it lies in ends, so a callee given
@@ -253,6 +307,7 @@ impl Default for FrameUses {
     fn default() -> Self {
         Self {
             loads: Vec::new(),
+            whole: Vec::new(),
             given: i64::MAX,
         }
     }
@@ -262,10 +317,22 @@ impl FrameUses {
     fn of(&mut self, expr: &Expr, sp: u16) {
         // An address may be kept to its 32 bits.
         let expr = vlk_ir::ir::visit::low_word(expr);
-        if let Expr::Load { addr, width, .. } = expr
+        if let Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+            ..
+        } = expr
+            && matches!(rhs.as_ref(), Expr::Const(1..=0xfff, _))
+            && let Expr::Load { addr, width, .. } = lhs.as_ref()
             && let Some(offset) = frame_slot(addr, 0, sp)
         {
             self.loads.push((offset, *width));
+        } else if let Expr::Load { addr, width, .. } = expr
+            && let Some(offset) = frame_slot(addr, 0, sp)
+        {
+            self.loads.push((offset, *width));
+            self.whole.push((offset, *width));
         } else if let Some(offset) = frame_slot(expr, 0, sp) {
             self.given = self.given.min(offset);
         } else {
@@ -285,13 +352,13 @@ impl FrameUses {
     }
 }
 
-fn read_constants(expr: &mut Expr, bytes: u8, constants: &[(i64, Expr)], sp: u16) -> bool {
+fn read_constants(expr: &mut Expr, bytes: u8, constants: &[Kept], sp: u16) -> bool {
     if let Expr::Load { addr, width, .. } = expr
         && *width == bytes
         && let Some(offset) = frame_slot(addr, 0, sp)
-        && let Some((_, value)) = constants.iter().find(|(slot, _)| *slot == offset)
+        && let Some(kept) = constants.iter().find(|kept| kept.offset == offset)
     {
-        *expr = value.clone().low(bytes * 8);
+        *expr = kept.value.clone().low(bytes * 8);
         return true;
     }
     let mut changed = false;
@@ -392,7 +459,6 @@ pub(super) fn writes_only_frame(program: &Program, address: u64, blocks: &[Block
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_ir::ir::{BinOp, Stmt};
 
     /// A caller that keeps 5 at a slot of its frame, passes the slot's
     /// address to the function at 0x100 and returns the slot.
@@ -610,8 +676,16 @@ mod tests {
             // Any other constant may be a member of the object the address lies in.
             let given = name == "a local above";
             let mut other = ir.clone();
-            assert_eq!(forward_unshared(&mut other, None), read && !given, "{name}");
-            assert_eq!(forward_unshared(&mut ir, Some(0x2000)), read, "{name}");
+            assert_eq!(
+                forward_unshared(&mut other, None, &|_| false),
+                read && !given,
+                "{name}"
+            );
+            assert_eq!(
+                forward_unshared(&mut ir, Some(0x2000), &|_| false),
+                read,
+                "{name}"
+            );
             let Some(Stmt {
                 kind: StmtKind::Ret { value, .. },
                 ..
@@ -620,6 +694,71 @@ mod tests {
                 panic!("{name}");
             };
             assert_eq!(*value == table(), read, "{name}");
+        }
+    }
+
+    /// A later block keeps an address at `sp + 8`, passes that of the local above it to a
+    /// callee and reads `[kept, #0xe38]`.
+    #[test]
+    fn only_a_page_the_code_adds_to_is_read_after_a_call_given_a_local_above() {
+        use vlk_base::target::Isa;
+        const ADRP_X8: u32 = 0xf000_0008; // adrp x8, 0x4000 from the page at 0x1000
+        const ADD_X8: u32 = 0x9100_0108; // add x8, x8, #0
+        const NOP: u32 = 0xd503_201f;
+        const STR_X8: u32 = 0xf900_07e8; // str x8, [sp, #8]
+        let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+        let at =
+            |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
+        let held = || Expr::load(at(-40), 8);
+        let field = || Expr::load(Expr::bin(BinOp::Add, held(), Expr::number(0xe38)), 8);
+        let page = [ADRP_X8, STR_X8];
+        let rows: [(&str, &[u32], Expr, bool); 6] = [
+            ("a page", &page, field(), true),
+            // struct { char *start; long n; } s = { object, 1 }; f(&s.n); s.start[0xe38],
+            // where `object` begins at the page and f sets the member before the one it is
+            // given: the code states the low part of the address of an object.
+            (
+                "an object at a page",
+                &[ADRP_X8, ADD_X8, STR_X8],
+                field(),
+                false,
+            ),
+            ("not right after", &[ADRP_X8, NOP, STR_X8], field(), false),
+            ("read whole", &page, held(), false),
+            (
+                "handed on too",
+                &page,
+                Expr::bin(BinOp::Xor, field(), held()),
+                false,
+            ),
+            (
+                "an index added",
+                &page,
+                Expr::load(Expr::bin(BinOp::Add, held(), Expr::reg(1, 64)), 8),
+                false,
+            ),
+        ];
+        for (name, code, last, read) in rows {
+            let bytes = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+            let image = Image::from_code(Isa::AArch64, 0x1000, bytes);
+            let kept = Stmt {
+                at: Some(0x1000 + 4 * (code.len() as u64 - 1)),
+                ..Stmt::store(at(-40), Expr::address(0x4000), 8)
+            };
+            let call = Call {
+                args: Some(vec![at(-32)]),
+                stack_depth: 48,
+                ..Call::to(0x2000, vlk_types::types::Convention::Aapcs64)
+            };
+            let mut ir = crate::testing::function(
+                Isa::AArch64,
+                vec![
+                    vec![Stmt::store(at(-32), Expr::number(1), 8)],
+                    vec![kept, Stmt::from(call), Stmt::ret(last)],
+                ],
+            );
+            let forwarded = forward_unshared(&mut ir, None, &|stmt| keeps_page(&image, stmt));
+            assert_eq!(forwarded, read, "{name}");
         }
     }
 }

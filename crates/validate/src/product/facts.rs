@@ -5,10 +5,55 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::walk::{Graph, Outside, Walk, Way, walk};
+use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
 use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind, cfg};
+use vlk_types::types::Convention;
 
 #[cfg(test)]
 mod tests;
+
+/// The registers that may hold a frame address, and the offsets from the stack pointer of
+/// the eight bytes that may.
+#[derive(Clone, Default, PartialEq)]
+struct Held {
+    registers: BTreeSet<u16>,
+    slots: BTreeSet<i64>,
+}
+
+impl Held {
+    /// Whether the value of `expr` may be a frame address or computed from one.
+    fn computes(&self, expr: &Expr, sp: u16) -> bool {
+        match expr {
+            Expr::Load { addr, width, .. } => match sp_offset(addr, sp) {
+                Some(read) => self
+                    .slots
+                    .iter()
+                    .any(|&slot| slot < read + i64::from(*width) && read < slot + 8),
+                None => !self.slots.is_empty() && self.computes(addr, sp),
+            },
+            Expr::Reg { index, .. } => self.registers.contains(index),
+            other => vlk_ir::ir::visit::children(other)
+                .into_iter()
+                .any(|child| self.computes(child, sp)),
+        }
+    }
+
+    /// Whether the callee of `call` may read one of the slots: where it may take arguments
+    /// from the stack that are not listed, or among those that are.
+    fn passes(&self, call: &Stmt, convention: Convention, sp: u16) -> bool {
+        if self.slots.is_empty() {
+            return false;
+        }
+        match call_reach(call, convention, |addr| sp_offset(addr, sp)) {
+            Some(CallReach::Stack { past, .. })
+                if !call.call().is_some_and(Call::may_pass_more) =>
+            {
+                self.slots.iter().any(|&slot| slot < past)
+            }
+            _ => true,
+        }
+    }
+}
 
 /// Whether `expr` computes with a register of `held` other than in the address of a load.
 fn computes_with(expr: &Expr, held: &BTreeSet<u16>) -> bool {
@@ -52,6 +97,116 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
         index: &index,
     };
     walk(&mut Private { sp }, graph, (0, 0), BTreeSet::from([sp])).is_ok()
+}
+
+/// Whether no callee gets an address in the function's frame. Unlike [`frame_private`] this
+/// allows one stored at the stack pointer plus a constant, where the stack pointer then
+/// stays or moves by constants and no callee may take the slot as an argument.
+#[must_use]
+pub fn frame_unseen(
+    blocks: &[Block],
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+    sp: u16,
+    convention: Convention,
+) -> bool {
+    let index = cfg::index(blocks);
+    let graph = Graph {
+        blocks,
+        landing_pads,
+        index: &index,
+    };
+    let start = Held {
+        registers: BTreeSet::from([sp]),
+        slots: BTreeSet::new(),
+    };
+    walk(&mut Unseen { sp, convention }, graph, (0, 0), start).is_ok()
+}
+
+struct Unseen {
+    sp: u16,
+    convention: Convention,
+}
+
+impl Walk for Unseen {
+    type State = Held;
+    type Stop = ();
+
+    fn step(&mut self, held: &mut Held, _: (usize, usize), stmt: &Stmt) -> Result<Way, ()> {
+        let sp = self.sp;
+        let escapes = match &stmt.kind {
+            StmtKind::Unsupported { .. }
+            | StmtKind::BrIndirect { .. }
+            | StmtKind::BrifFlags { .. } => true,
+            StmtKind::Assign { dest, value, .. } if dest.index == sp => {
+                match sp_offset(value, sp) {
+                    Some(by) if dest.width == 64 => {
+                        held.slots = held.slots.iter().map(|slot| slot - by).collect();
+                        false
+                    }
+                    _ => !held.slots.is_empty(),
+                }
+            }
+            StmtKind::Assign { dest, value, .. } => {
+                if held.computes(value, sp) {
+                    held.registers.insert(dest.index);
+                } else {
+                    held.registers.remove(&dest.index);
+                }
+                false
+            }
+            StmtKind::Store {
+                addr, value, width, ..
+            } if held.computes(value, sp) => match sp_offset(addr, sp) {
+                Some(slot) if *width == 8 => {
+                    held.slots.insert(slot);
+                    false
+                }
+                _ => true,
+            },
+            StmtKind::Store { .. } => false,
+            StmtKind::Ret { value, .. } => held.computes(value, sp),
+            StmtKind::Call(_) | StmtKind::Machine { .. } => {
+                let operands = stmt.operands();
+                let escapes = operands
+                    .into_iter()
+                    .any(|operand| held.computes(operand, sp))
+                    || implicit_reads(stmt)
+                        .into_iter()
+                        .any(|register| register != sp && held.registers.contains(&register))
+                    || held.passes(stmt, self.convention, sp);
+                vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                    if register != sp {
+                        held.registers.remove(&register);
+                    }
+                });
+                escapes
+            }
+            StmtKind::Brif { .. }
+            | StmtKind::Switch { .. }
+            | StmtKind::Br { .. }
+            | StmtKind::Trap(_)
+            | StmtKind::ExceptionReturn => false,
+        };
+        if escapes { Err(()) } else { Ok(Way::On) }
+    }
+
+    fn join(&self, known: &Held, other: &Held) -> Result<Held, ()> {
+        // The slots of ways that moved the stack pointer differently cannot be told apart.
+        if known.slots != other.slots {
+            return Err(());
+        }
+        Ok(Held {
+            registers: &known.registers | &other.registers,
+            slots: known.slots.clone(),
+        })
+    }
+
+    fn outside(&self, outside: Outside) -> Result<(), ()> {
+        match outside {
+            Outside::Branch | Outside::Unwinding => Err(()),
+            Outside::End => Ok(()),
+        }
+    }
 }
 
 struct Private {

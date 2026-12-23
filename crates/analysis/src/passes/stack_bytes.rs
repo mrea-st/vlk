@@ -66,21 +66,37 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Incoming> {
 
 struct IncomingParameters {
     parameters: Vec<Parameter>,
+    /// The positions of those that are pointers and those that are floats: neither is
+    /// taken into the array where the function only reads and writes it alone.
+    pointers: Vec<usize>,
+    floats: Vec<usize>,
     bytes: FxHashSet<usize>,
     size: usize,
 }
 
 /// The stack parameters starting `start` bytes above the entry stack
-/// pointer; `None` unless each is an aligned integer of one word or of eight
+/// pointer; `None` unless each is an aligned scalar of one word or of eight
 /// bytes inside the stack and no two overlap.
 fn incoming_parameters(ir: &FunctionIr, start: i64, word: u8) -> Option<IncomingParameters> {
     let mut parameters = Vec::new();
+    let (mut pointers, mut floats) = (Vec::new(), Vec::new());
     let mut held = FxHashSet::default();
     let mut size = 0;
     for param in &ir.stack_params {
         let bytes = match param.ty {
             CType::Int { bytes, .. } if bytes == word || bytes == 8 => bytes,
-            _ => return None,
+            CType::Pointer(_) => {
+                pointers.push(param.position);
+                word
+            }
+            _ => {
+                let bytes = param.ty.precision()?.bits() / 8;
+                if bytes != word && bytes != 8 {
+                    return None;
+                }
+                floats.push(param.position);
+                bytes
+            }
         };
         if param.size != u64::from(bytes) {
             return None;
@@ -103,6 +119,8 @@ fn incoming_parameters(ir: &FunctionIr, start: i64, word: u8) -> Option<Incoming
     }
     Some(IncomingParameters {
         parameters,
+        pointers,
+        floats,
         bytes: held,
         size,
     })
@@ -181,6 +199,8 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
         incoming:
             IncomingParameters {
                 parameters,
+                pointers,
+                floats,
                 bytes,
                 size,
             },
@@ -277,13 +297,47 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
         }
         for stmt in blocks.iter_mut().flatten() {
             for value in stmt.operands_mut() {
-                restore_frame(value, plan.register, area);
+                restore_frame(value, plan.register, area, &|_| true);
             }
         }
         for (block, stmts) in ir.blocks.iter_mut().zip(blocks) {
             block.stmts = stmts;
         }
         return Some(None);
+    }
+    let accesses = std::mem::take(&mut plan.accesses);
+    let overlaps = |parameter: &Parameter, offset: usize, width: u8| {
+        offset < parameter.offset + usize::from(parameter.bytes)
+            && parameter.offset < offset + usize::from(width)
+    };
+    let alone = |parameter: &Parameter| {
+        accesses.iter().all(|&(offset, width)| {
+            parameter.holds(offset, width) || !overlaps(parameter, offset, width)
+        })
+    };
+    let (apart, parameters): (Vec<_>, Vec<_>) =
+        plan.parameters.iter().copied().partition(|parameter| {
+            (pointers.contains(&parameter.position) || floats.contains(&parameter.position))
+                && alone(parameter)
+        });
+    if parameters
+        .iter()
+        .any(|parameter| pointers.contains(&parameter.position))
+    {
+        return None;
+    }
+    let is_apart = |offset: usize| apart.iter().any(|parameter| overlaps(parameter, offset, 1));
+    plan.parameters = parameters;
+    plan.accesses = accesses
+        .into_iter()
+        .filter(|&(offset, _)| !is_apart(offset))
+        .collect();
+    for stmt in blocks.iter_mut().flatten() {
+        for value in stmt.operands_mut() {
+            restore_frame(value, plan.register, area, &|offset| {
+                usize::try_from(offset).is_ok_and(is_apart)
+            });
+        }
     }
     for (block, stmts) in ir.blocks.iter_mut().zip(blocks) {
         block.stmts = stmts;
@@ -301,8 +355,9 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
     Some(Some(plan))
 }
 
-/// Counts from the stack pointer again what was counted from the array.
-fn restore_frame(expr: &mut Expr, register: u16, area: Area) {
+/// Counts from the stack pointer again what was counted from the array, at the offsets
+/// that are `wanted`.
+fn restore_frame(expr: &mut Expr, register: u16, area: Area, wanted: &dyn Fn(i64) -> bool) {
     let is_array = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if *index == register);
     let offset = match &mut *expr {
         Expr::Bin {
@@ -318,12 +373,14 @@ fn restore_frame(expr: &mut Expr, register: u16, area: Area) {
         expr if is_array(expr) => 0,
         expr => {
             for child in vlk_ir::ir::visit::children_mut(expr) {
-                restore_frame(child, register, area);
+                restore_frame(child, register, area, wanted);
             }
             return;
         }
     };
-    *expr = address(area.sp, area.start + offset);
+    if wanted(offset) {
+        *expr = address(area.sp, area.start + offset);
+    }
 }
 
 fn rewrite_value(

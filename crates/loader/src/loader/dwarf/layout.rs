@@ -1,11 +1,12 @@
 use super::aggregates::parts;
 use super::{
-    Types, aggregate_keyword, attribute, byte_count, is_alias, member_offset, plausible_type,
-    type_name, type_of, type_size, untagged_aggregate,
+    Types, aggregate_keyword, attribute, byte_count, is_alias, member_offset, name_of,
+    plausible_type, type_name, type_of, type_size, untagged_aggregate,
 };
 use crate::loader::aggregates::{Aggregate, Padding, laid_out};
 use crate::loader::language::Language;
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
+use vlk_base::target::LongDouble;
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
 use vlk_types::types::{AbiIssue, CType, Precision};
 
@@ -85,7 +86,16 @@ pub fn read(
                 Some(AttributeValue::Encoding(gimli::DW_ATE_float)) => match size {
                     4 => LayoutKind::Float(Precision::Single),
                     8 => LayoutKind::Float(Precision::Double),
-                    16 if unit.quad => LayoutKind::LongDouble,
+                    16 => {
+                        let name = unit.strings.and_then(|dwarf| name_of(dwarf, unit, &entry));
+                        match unit.wide_float(name.as_deref()) {
+                            Some(LongDouble::Quad) => {
+                                unit.quad.clone().ok_or(AbiIssue::UnsupportedType)?
+                            }
+                            Some(LongDouble::Pair) => LayoutKind::LongDouble,
+                            None => return Err(AbiIssue::UnsupportedType),
+                        }
+                    }
                     _ => return Err(AbiIssue::UnsupportedType),
                 },
                 _ => return Err(AbiIssue::UnsupportedType),

@@ -13,6 +13,3 @@ __declspec(dllexport) int scan_long(void) {
 
 _Static_assert(sizeof(long) == 4, "Windows ARM64 requires a four-byte long.");
 _Static_assert(sizeof(void *) == 8, "Windows ARM64 requires eight-byte pointers.");
-__declspec(dllexport) __attribute__((naked)) int invoke_import(void) {
-    __asm__("str x30, [sp, #-16]!\nblr x16\nldr x30, [sp], #16\nret");
-}

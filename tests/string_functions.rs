@@ -157,9 +157,13 @@ fn optimized_fixtures_compile_and_match_reference_execution() {
                     };
                     if expected_function.is_empty() {
                         negative += 1;
-                    } else if rendered.inline_functions.iter().any(|call| {
-                        call.function == expected_function && call.bytes == expected_bytes
-                    }) {
+                    } else if !["for (", "while ("]
+                        .iter()
+                        .any(|looped| rendered.code.contains(looped))
+                        && rendered.inline_functions.iter().any(|call| {
+                            call.function == expected_function && call.bytes == expected_bytes
+                        })
+                    {
                         recognized += 1;
                     } else {
                         missed += 1;

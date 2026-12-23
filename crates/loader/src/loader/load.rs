@@ -306,6 +306,7 @@ pub fn load_input(
                 || matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
                     if e_flags.ppc64_abi() == 2)),
         float_abi: float_abi::of(&file),
+        long_double: float_abi::long_double(&file, isa_of(file.architecture()), format_of(kind)),
         mips: mips(&file),
         x87_precision: None,
         entry,
@@ -313,7 +314,7 @@ pub fn load_input(
         exception_directory: seh::directory(&file),
         stripped,
         bytes: match relocated {
-            std::borrow::Cow::Owned(bytes) => bytes::Bytes::Owned(bytes),
+            std::borrow::Cow::Owned(bytes) => bytes::Bytes::from(bytes),
             std::borrow::Cow::Borrowed(bytes) => match input.slice(slice_offset, bytes.len()) {
                 Some(bytes) => bytes,
                 None => {
@@ -353,7 +354,7 @@ pub fn load_input(
         import_names: std::sync::OnceLock::new(),
         local_table: plt::mips_local_entries(&file),
         unknown_places,
-        ..Image::code_image(Isa::Unsupported, 0, bytes::Bytes::Owned(Vec::new()))
+        ..Image::code_image(Isa::Unsupported, 0, bytes::Bytes::from(Vec::new()))
     };
 
     for field in loader_relocations(&file) {
@@ -451,7 +452,7 @@ impl Input {
         if dyld_cache::is_cache(path) {
             let rebuilt = dyld_cache::open(path, member)?;
             return Ok(Self {
-                input: bytes::Bytes::Owned(rebuilt.bytes),
+                input: bytes::Bytes::from(rebuilt.bytes),
                 digest: rebuilt.digest,
                 packing: None,
                 recovered: None,
@@ -479,7 +480,7 @@ impl Input {
 fn select_input(input: bytes::Bytes, member: Option<&str>) -> Result<Input> {
     let input_digest = input.digest();
     let (input, image4) = match img4::payload(&input)? {
-        Some((bytes, container)) => (bytes::Bytes::Owned(bytes), Some(container)),
+        Some((bytes, container)) => (bytes::Bytes::from(bytes), Some(container)),
         None => (input, None),
     };
     if macho::fileset::is_fileset(&input) {
@@ -488,13 +489,13 @@ fn select_input(input: bytes::Bytes, member: Option<&str>) -> Result<Input> {
         return Ok(file);
     }
     let (input, container) = match container::select(&input, member)? {
-        Some((bytes, container)) => (bytes::Bytes::Owned(bytes), Some(container)),
+        Some((bytes, container)) => (bytes::Bytes::from(bytes), Some(container)),
         None => (input, image4),
     };
     let (input, packing, recovered) = if let Some(mut report) = packed::detect(&input) {
         let recovered = packed::unpack(&input, &mut report)?;
         (
-            bytes::Bytes::Owned(recovered.clone()),
+            bytes::Bytes::from(recovered.clone()),
             Some(report),
             Some(recovered),
         )
@@ -546,7 +547,7 @@ fn read_fileset(input: &[u8], digest: [u8; 32], member: Option<&str>) -> Result<
         }
     };
     Ok(Input {
-        input: bytes::Bytes::Owned(rebuilt.bytes),
+        input: bytes::Bytes::from(rebuilt.bytes),
         digest,
         packing: None,
         recovered: None,
@@ -1340,7 +1341,7 @@ fn constant_regions(
     regions
 }
 
-/// Whether the file is 64-bit PowerPC code under the first ELF ABI, whose
+/// Whether the file is 64-bit `PowerPC` code under the first ELF ABI, whose
 /// function symbols name descriptors in data: big-endian code that does not
 /// say it follows version 2.
 fn elf_v1(file: &ObjFile) -> bool {
@@ -1920,7 +1921,7 @@ pub fn load_unpacked(
     recovered: Vec<u8>,
     scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
 ) -> Result<Image> {
-    let input = select_input(bytes::Bytes::Owned(recovered.clone()), None)?;
+    let input = select_input(bytes::Bytes::from(recovered.clone()), None)?;
     let mut unpacked = load_input(Path::new("unpacked image"), input, None, scan, |_| false)?;
     unpacked.input_digest = packed.input_digest;
     unpacked.debug_path = packed.debug_path.clone();

@@ -15,7 +15,7 @@ use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, MachineInstruction, RegRef, Stm
 
 use super::counts::Counts;
 use super::{
-    ARGUMENT, FLOAT_TOP, Known, List, STACK, State, TOP, UNKNOWN, address, fresh_register,
+    ARGUMENT, FLOAT_TOP, Held, Known, List, STACK, State, TOP, UNKNOWN, address, fresh_register,
     list_reached, loop_seed, reads_double, reads_slots, references_ranges, slot, step_held,
     take_argument,
 };
@@ -848,15 +848,36 @@ fn agreed(
         .collect();
     registers.sort_unstable();
     registers.dedup();
+    // Whether each run ends with a field of the list in a register.
+    let holds = |register: u16, field: (i64, u8)| {
+        runs.iter()
+            .map(|run| &run.here.state)
+            .all(|state| state.regs.get(&register) == Some(&field_value(state, field, list.sp)))
+    };
+    let mut known = Known::default();
+    let mut hold = |register: u16, field: (i64, u8)| {
+        for exact in [false, true] {
+            known.insert((register, exact), Held { field, past: 0 });
+        }
+    };
     for register in registers {
         if let Some(field) = held(register) {
-            if runs
-                .iter()
-                .map(|run| &run.here.state)
-                .any(|state| state.regs.get(&register) != Some(&field_value(state, field, list.sp)))
-            {
+            if !holds(register, field) {
                 return None;
             }
+            hold(register, field);
+            continue;
+        }
+        // One the code keeps for the next turn.
+        if !entry.fields.is_empty()
+            && let Some(field) = list
+                .fields()
+                .into_iter()
+                .find(|field| holds(register, *field))
+        {
+            hold(register, field);
+            let value = Held { field, past: 0 }.read(list.sp);
+            left.push((Place::Register(register), value));
             continue;
         }
         let whole = Expr::reg(register, 64);
@@ -876,13 +897,18 @@ fn agreed(
             .copied()
             .filter(|before| within[*before])
             .collect();
-        let changed = ir.blocks[end.0].stmts[end.1..].iter().any(|stmt| {
-            matches!(&stmt.kind, StmtKind::Store { .. })
-                || entry.fields.iter().any(|(register, _)| {
-                    vlk_ir::ir::visit::statement_writes_register(stmt, *register)
+        let reached = list_reached(ir, list);
+        for stmt in &ir.blocks[end.0].stmts[end.1..] {
+            step_held(stmt, list, reached, &mut known);
+        }
+        let kept = entry.fields.iter().all(|(register, field)| {
+            known.get(&(*register, true))
+                == Some(&Held {
+                    field: *field,
+                    past: 0,
                 })
         });
-        if changed || again != [end.0] {
+        if !kept || again != [end.0] {
             return None;
         }
     }

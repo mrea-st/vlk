@@ -1,3 +1,5 @@
+mod compact;
+
 use super::unwind::lsda::Rows;
 use super::{Image, NameSource, unwind, upsert};
 use vlk_base::target::Isa;
@@ -72,10 +74,9 @@ pub(super) struct UnwindInfo<'data> {
     pub(super) register: u8,
     pub(super) distance: u8,
     pub(super) codes: &'data [[u8; 2]],
-    /// The place of what follows the codes, and the bytes there: a handler and its data,
-    /// or the entry of the code this one continues.
+    /// The place of what follows the codes: a handler and its data, or the entry of the
+    /// code this one continues.
     end: usize,
-    rest: &'data [u8],
 }
 
 impl<'data> UnwindInfo<'data> {
@@ -98,7 +99,6 @@ impl<'data> UnwindInfo<'data> {
             distance: frame >> 4,
             codes: codes.get(..count * 2)?.as_chunks().0,
             end,
-            rest: record.get(end..).unwrap_or_default(),
         })
     }
 
@@ -129,11 +129,67 @@ pub fn has_scope_table(name: &str) -> bool {
     )
 }
 
-pub(crate) fn read(image: &Image, frames: &[unwind::Frame], left: &mut Rows) -> Vec<Handler> {
-    if image.isa != Isa::X86_64 {
-        return Vec::new();
+/// Code with an exception handler: its start and size, and where its unwind record has
+/// the relative address of the handler, which the handler's data follow.
+struct Handled {
+    function: u64,
+    size: u64,
+    handler: u64,
+}
+
+fn handled(image: &Image, base: u64, directory: &[u8]) -> Vec<Handled> {
+    match image.isa {
+        Isa::X86_64 => entries(directory)
+            .filter_map(|[start, end, record]| {
+                let unwind = base.checked_add(record.into())?;
+                let info = UnwindInfo::at(image, unwind)
+                    .filter(|info| record & 3 == 0 && info.has_handler())?;
+                Some(Handled {
+                    function: base.checked_add(start.into())?,
+                    size: end.saturating_sub(start).into(),
+                    handler: unwind.checked_add(info.end as u64)?,
+                })
+            })
+            .collect(),
+        Isa::AArch64 => directory
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .filter_map(|entry| arm64_handled(image, base, word(entry, 0), word(entry, 4)))
+            .collect(),
+        _ => Vec::new(),
     }
-    let Some((base, entries)) = exception_directory(image) else {
+}
+
+fn arm64_handled(image: &Image, base: u64, start: u32, unwind: u32) -> Option<Handled> {
+    // Packed unwind data have no handler.
+    if unwind & 3 != 0 {
+        return None;
+    }
+    let record = base.checked_add(unwind.into())?;
+    let header = word(image.read_vaddr(record, 4)?, 0);
+    if header >> 18 & 3 != 0 || header >> 20 & 1 == 0 {
+        return None;
+    }
+    let one_epilogue = header >> 21 & 1 != 0;
+    let (mut epilogues, mut codes, mut words) = (header >> 22 & 31, header >> 27, 1);
+    if epilogues == 0 && codes == 0 {
+        let more = word(image.read_vaddr(record.checked_add(4)?, 4)?, 0);
+        (epilogues, codes, words) = (more & 0xffff, more >> 16 & 0xff, 2);
+    }
+    // The place of the only epilogue stands where the count of the others would.
+    if !one_epilogue {
+        words += epilogues;
+    }
+    Some(Handled {
+        function: base.checked_add(start.into())?,
+        size: u64::from(header & 0x3_ffff) * 4,
+        handler: record.checked_add(u64::from(words + codes) * 4)?,
+    })
+}
+
+pub(crate) fn read(image: &Image, frames: &[unwind::Frame], left: &mut Rows) -> Vec<Handler> {
+    let Some((base, directory)) = exception_directory(image) else {
         return Vec::new();
     };
     let frames: std::collections::BTreeMap<_, _> = frames
@@ -141,28 +197,21 @@ pub(crate) fn read(image: &Image, frames: &[unwind::Frame], left: &mut Rows) -> 
         .map(|frame| (frame.start, frame.size))
         .collect();
     let mut handlers = Vec::new();
-    for [start, end, record] in self::entries(entries) {
-        let (Some(function), Some(unwind)) = (
-            base.checked_add(u64::from(start)),
-            base.checked_add(u64::from(record)),
-        ) else {
-            continue;
-        };
-        let size = u64::from(end.saturating_sub(start));
-        if record & 3 != 0 || frames.get(&function) != Some(&size) {
+    for Handled {
+        function,
+        size,
+        handler,
+    } in handled(image, base, directory)
+    {
+        if frames.get(&function) != Some(&size) {
             continue;
         }
-        let Some(info) = UnwindInfo::at(image, unwind).filter(UnwindInfo::has_handler) else {
-            continue;
-        };
-        let (Some(handler_data), Some(bytes)) =
-            (unwind.checked_add(info.end as u64), info.rest.get(..8))
-        else {
+        let Some(bytes) = image.read_vaddr(handler, 8) else {
             continue;
         };
         let (Some(address), Some(table_address)) = (
             base.checked_add(u64::from(word(bytes, 0))),
-            handler_data.checked_add(4),
+            handler.checked_add(4),
         ) else {
             continue;
         };
@@ -219,22 +268,26 @@ pub(crate) fn read(image: &Image, frames: &[unwind::Frame], left: &mut Rows) -> 
                 }
             }
             _ => {
-                // The table tells what it is, whatever the handler is called.
-                if let Some((info, header)) = base
-                    .checked_add(u64::from(word(bytes, 4)))
-                    .and_then(|info| Some((info, function_info(image, info)?)))
-                {
-                    let tries = tries(image, base, header, left);
+                let info = base.checked_add(u64::from(word(bytes, 4)));
+                let tables = info.and_then(|info| {
+                    if has_compact_tables(handler.name.as_deref()) {
+                        return compact::tables(image, base, info, function, left);
+                    }
+                    // The table tells what it is, whatever the handler is called.
+                    let header = function_info(image, info)?;
+                    Some(tables(image, base, header, function, left))
+                });
+                if let (Some(info), Some(tables)) = (info, tables) {
                     handler.data = info;
-                    handler.catches = tries
+                    handler.catches = tables
+                        .tries
                         .iter()
                         .flat_map(|block| {
                             let caught = |catch: &Catch| (block.low, block.high, catch.address);
                             block.catches.iter().map(caught)
                         })
                         .collect();
-                    handler.regions =
-                        cpp_regions(image, base, header, function, &tries, &frames, left);
+                    handler.regions = cpp_regions(image, base, function, &tables, &frames, left);
                 }
             }
         }
@@ -250,6 +303,24 @@ fn function_info(image: &Image, address: u64) -> Option<&[u8]> {
     image
         .read_vaddr(address, 28)
         .filter(|header| matches!(word(header, 0) & 0x1fff_ffff, 0x1993_0520..=0x1993_0522))
+}
+
+fn has_compact_tables(handler: Option<&str>) -> bool {
+    matches!(handler, Some("__CxxFrameHandler4" | "__GSHandlerCheck_EH4"))
+}
+
+/// The exception tables of a C++ function.
+struct Tables {
+    tries: Vec<Try>,
+    /// The state the code from each address on is in, by address.
+    states: Vec<(u64, i32)>,
+}
+
+fn tables(image: &Image, base: u64, header: &[u8], function: u64, left: &mut Rows) -> Tables {
+    Tables {
+        tries: tries(image, base, header, left),
+        states: states(image, base, header, function, left).unwrap_or_default(),
+    }
 }
 
 /// A `try` block of a C++ function: the states its code is in, and its handlers.
@@ -318,45 +389,43 @@ fn caught(image: &Image, base: u64, catch: &Catch) -> String {
     name
 }
 
-fn cpp_regions(
+fn states(
     image: &Image,
     base: u64,
     header: &[u8],
     function: u64,
-    tries: &[Try],
+    left: &mut Rows,
+) -> Option<Vec<(u64, i32)>> {
+    let table = base.checked_add(word(header, 24).into())?;
+    let rows = image.read_vaddr(table, u64::from(word(header, 20)) * 8)?;
+    let rows = rows.as_chunks::<8>().0;
+    left.take(rows.len())?;
+    let mut states: Vec<(u64, i32)> = Vec::new();
+    for row in rows {
+        let address = base.checked_add(word(row, 0).into())?;
+        if states
+            .last()
+            .map_or(address != function, |&(previous, _)| previous >= address)
+        {
+            return None;
+        }
+        states.push((address, word(row, 4) as i32));
+    }
+    Some(states)
+}
+
+fn cpp_regions(
+    image: &Image,
+    base: u64,
+    function: u64,
+    Tables { tries, states }: &Tables,
     frames: &std::collections::BTreeMap<u64, u64>,
     left: &mut Rows,
 ) -> Vec<unwind::Region> {
     let mut regions = Vec::new();
-    let rva = |value| base.checked_add(u64::from(value));
-    let Some(ip_rows) = rva(word(header, 24))
-        .and_then(|ips| image.read_vaddr(ips, u64::from(word(header, 20)) * 8))
-    else {
-        return regions;
-    };
-    let ip_rows = ip_rows.as_chunks::<8>().0;
-    if left.take(ip_rows.len()).is_none() {
-        return regions;
-    }
-    let mut states: Vec<(u64, i32)> = Vec::new();
-    for ip in ip_rows {
-        let Some(address) = rva(word(ip, 0)) else {
-            return regions;
-        };
-        if states
-            .last()
-            .is_some_and(|&(previous, _)| previous >= address)
-        {
-            return regions;
-        }
-        states.push((address, word(ip, 4) as i32));
-    }
     let mut by_state: std::collections::BTreeMap<i32, Vec<usize>> = Default::default();
     for (index, (_, state)) in states.iter().enumerate() {
         by_state.entry(*state).or_default().push(index);
-    }
-    if states.first().map(|&(address, _)| address) != Some(function) {
-        return regions;
     }
     let handlers = tries.iter().flat_map(|block| &block.catches);
     let allowed: std::collections::BTreeSet<u64> = handlers

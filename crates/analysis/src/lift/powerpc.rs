@@ -1517,6 +1517,9 @@ impl<'a> Lifter<'a> {
             | Op::VectorLogical(_)
             | Op::VectorPermuteDoublewords
             | Op::VectorShiftWords
+            | Op::VectorShiftBytes
+            | Op::VectorShiftWhole { .. }
+            | Op::VectorShift { .. }
             | Op::VectorMergeWords { .. }
             | Op::VectorSplat { .. }
             | Op::VectorSplatImmediate { .. }

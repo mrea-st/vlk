@@ -570,7 +570,8 @@ fn mixed_width_pointer_variables_use_bytes_without_changing_accesses() {
 }
 
 /// An integer that is used as an address and spilled. The spill of a parameter is read as the
-/// parameter; one of two values is a variable that points to what is read through it.
+/// parameter; one of two values is a variable that points to what is read through it, unless
+/// it is read as an integer too.
 #[test]
 fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
     let mut candidates = Vec::new();
@@ -663,12 +664,12 @@ fn address_integer_spills_keep_pointer_offsets_and_integer_reads() {
             ir.isa = isa;
             let candidate = printed_candidate(ir, vec![vec![input, 0], vec![input, 1]]);
             let code = &candidate.code;
-            assert!(
-                code.lines()
-                    .any(|line| line.trim_start().starts_with("uint64_t *")),
-                "{code}"
-            );
-            assert!(!code.contains("*(uint64_t *)"), "{code}");
+            // One that is also read as an integer stays one.
+            let pointer = code
+                .lines()
+                .any(|line| line.trim_start().starts_with("uint64_t *"));
+            assert_eq!(pointer, name != "integer_read", "{code}");
+            assert_eq!(!pointer, code.contains("*(uint64_t *)"), "{code}");
             candidates.push(candidate);
         }
     }
@@ -731,11 +732,8 @@ fn anonymous_data_offsets_keep_integer_address_arithmetic() {
             candidate.code =
                 vlk::render::render(&candidate.ir, &[], &Default::default(), &[(0, 0x1000)]);
             assert!(!candidate.code.contains("const "), "{}", candidate.code);
-            assert!(
-                candidate.code.contains("(uintptr_t)p"),
-                "{}",
-                candidate.code
-            );
+            // The offset is a number, not the address of data.
+            assert!(!candidate.code.contains('&'), "{}", candidate.code);
             candidates.push(candidate);
         }
     }

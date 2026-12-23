@@ -72,6 +72,8 @@ fn has(feature: CpuidFeature) -> bool {
             CpuidFeature::AVX512DQ => std::arch::is_x86_feature_detected!("avx512dq"),
             CpuidFeature::AVX512VL => std::arch::is_x86_feature_detected!("avx512vl"),
             CpuidFeature::AVX512_FP16 => std::arch::is_x86_feature_detected!("avx512fp16"),
+            CpuidFeature::AVX512_BF16 => std::arch::is_x86_feature_detected!("avx512bf16"),
+            CpuidFeature::AVX_NE_CONVERT => std::arch::is_x86_feature_detected!("avxneconvert"),
             CpuidFeature::AVX512_VBMI => std::arch::is_x86_feature_detected!("avx512vbmi"),
             CpuidFeature::AVX512_VBMI2 => std::arch::is_x86_feature_detected!("avx512vbmi2"),
             CpuidFeature::AVX512_BITALG => std::arch::is_x86_feature_detected!("avx512bitalg"),
@@ -164,6 +166,12 @@ fn build(code: Code, seed: u64, available: &dyn Fn(CpuidFeature) -> bool) -> Opt
         let register = operand(kind, evex, hash(seed, 10 + u64::from(index)))?;
         instruction.set_op_kind(index, OpKind::Register);
         instruction.set_op_register(index, register);
+    }
+    let written = instruction.op0_register();
+    if info.requires_unique_dest_reg_num()
+        && (1..info.op_count()).any(|index| instruction.op_register(index) == written)
+    {
+        return None;
     }
     if info.can_use_op_mask_register() && !hash(seed, 1).is_multiple_of(3) {
         let mask = iced_x86::Register::values()
@@ -1219,68 +1227,83 @@ fn parts_of_floats_are_as_documented() {
             "{instruction}"
         );
     }
+}
 
-    // A value of each class, in the order the table has them.
+/// A table is applied where it is in memory that no run changes and says nothing the manual
+/// leaves open.
+#[test]
+fn floats_are_fixed_up_by_a_known_table() {
+    use std::f64::consts::FRAC_PI_2;
+    const QUIET: u64 = 0x7ff8_0000_0000_0001;
+    const SIGNALING: u64 = 0x7ff4_0000_0000_0001;
+    const TABLES: u64 = 0x100;
+    let bits = f64::to_bits;
+    // One of each class, in the order the table has them.
     let classes = [
         QUIET,
         SIGNALING,
         bits(-0.0),
         bits(1.0),
-        bits(-INFINITY),
-        bits(INFINITY),
+        bits(f64::NEG_INFINITY),
+        bits(f64::INFINITY),
         bits(-3.0),
         bits(5.0),
     ];
-    let half_pi = std::f64::consts::FRAC_PI_2;
+    let program = |table: u64, address: iced_x86::MemoryOperand| {
+        let code = Code::EVEX_Vfixupimmpd_zmm_k1z_zmm_zmmm512b64_imm8_sae;
+        let instruction =
+            Instruction::with4(code, Register::ZMM0, Register::ZMM1, address, 0).expect("a form");
+        let mut encoder = Encoder::new(64);
+        encoder.encode(&instruction, 0).expect("an encoding");
+        let mut bytes = encoder.take_buffer();
+        bytes.push(0xc3);
+        let length = bytes.len() as u64;
+        bytes.resize(TABLES as usize, 0);
+        bytes.extend([table; 8].into_iter().flat_map(u64::to_le_bytes));
+        let mut image = vlk_loader::loader::Image::from_code(Isa::X86_64, 0, bytes);
+        image.constant_sections.push(TABLES..TABLES + 64);
+        let program = vlk_program::program::Program::new(image);
+        let mut ir = vlk_ir::ir::FunctionIr::single_block(Isa::X86_64, Vec::new());
+        let entries = rustc_hash::FxHashSet::default();
+        ir.blocks =
+            crate::lift::lift_for_execution(&program, 0, length, &entries).expect("a function");
+        ir
+    };
+    let fixed = iced_x86::MemoryOperand::with_displ(TABLES, 4);
+    let mut repeated = fixed;
+    repeated.is_broadcast = true;
+    let registers = [zmm(0, [bits(9.0); 8]), zmm(1, classes)].concat();
     for (table, expected) in [
         (
-            0x7654_3210,
+            0x7654_3120,
             [
                 bits(9.0),
-                SIGNALING,
+                SIGNALING | 1 << 51,
+                bits(-0.0),
                 0xfff8_0000_0000_0000,
-                DEFAULT,
-                bits(-INFINITY),
-                bits(INFINITY),
-                bits(-INFINITY),
+                bits(f64::NEG_INFINITY),
+                bits(f64::INFINITY),
+                bits(f64::NEG_INFINITY),
                 bits(-0.0),
             ],
         ),
         (
             0xfedc_ba98,
-            [0.0, -1.0, 1.0, 0.5, 90.0, half_pi, f64::MAX, f64::MIN].map(bits),
-        ),
-        // Itself, made quiet, for the signaling one and the infinity of its sign elsewhere.
-        (
-            0x6666_6622,
-            [
-                QUIET,
-                SIGNALING | 1 << 51,
-                bits(-INFINITY),
-                bits(INFINITY),
-                bits(-INFINITY),
-                bits(INFINITY),
-                bits(-INFINITY),
-                bits(INFINITY),
-            ],
+            [0.0, -1.0, 1.0, 0.5, 90.0, FRAC_PI_2, f64::MAX, f64::MIN].map(bits),
         ),
     ] {
-        let mut registers = zmm(0, [bits(9.0); 8]);
-        registers.extend(zmm(1, classes));
-        registers.extend(zmm(2, [table; 8]));
-        let instruction = Instruction::with4(
-            Code::EVEX_Vfixupimmpd_zmm_k1z_zmm_zmmm512b64_imm8_sae,
-            ZMM0,
-            ZMM1,
-            ZMM2,
-            0,
-        )
-        .expect("an instruction");
-        assert_eq!(
-            slots(&run_lifted(&[instruction], &registers), 0),
-            expected,
-            "table {table:#x}"
-        );
+        for address in [fixed, repeated] {
+            let ir = program(table, address);
+            assert!(unsupported(&ir).is_none(), "{}", ir.render());
+            let after =
+                vlk_eval::eval::registers_after(&ir, &super::setup(&registers)).expect("runs");
+            assert_eq!(slots(&after, 0), expected, "table {table:#x}");
+        }
+    }
+    let elsewhere = iced_x86::MemoryOperand::with_base(Register::RBX);
+    for (table, address) in [(0x0000_0200, fixed), (0x2000_0000, fixed), (0, elsewhere)] {
+        let ir = program(table, address);
+        assert!(unsupported(&ir).is_some(), "{}", ir.render());
     }
 }
 
@@ -1385,6 +1408,173 @@ fn arithmetic_on_halves_gives_the_documented_results() {
     let word = Instruction::with2(Code::EVEX_Vmovw_xmm_r32m16, XMM0, EAX).expect("a move");
     let after = run_lifted(&[word], &[vec![(0, 0x1234_5678)], zmm(0, [9; 8])].concat());
     assert_eq!(slots(&after, 0), [0x5678, 0, 0, 0, 0, 0, 0, 0], "{word}");
+}
+
+/// Each half of a product of complex numbers is rounded twice, and an opmask chooses whole
+/// numbers.
+#[test]
+fn complex_products_of_halves_give_the_documented_results() {
+    use Register::{K1, XMM0, XMM1, XMM2, ZMM0, ZMM1, ZMM2};
+    let number = |real: u64, imaginary: u64| real | imaginary << 16;
+    let pair = |low, high| [low | high << 32, 0, 0, 0, 0, 0, 0, 0];
+    // 1 + 2i and 3 + 4i, then the square of 1 + 2^-10 with an imaginary part of zero.
+    let a = pair(number(0x3c00, 0x4000), number(0x3c01, 0));
+    let b = pair(number(0x4200, 0x4400), number(0x3c01, 0));
+    let old = pair(number(0x3c00, 0x3c00), number(0xbc02, 0x3c00));
+    let registers = [zmm(0, old), zmm(1, a), zmm(2, b)].concat();
+    for (code, expected) in [
+        // -5 + 10i.
+        (
+            Code::EVEX_Vfmulcph_zmm_k1z_zmm_zmmm512b32_er,
+            pair(number(0xc500, 0x4900), number(0x3c02, 0)),
+        ),
+        // 11 + 2i.
+        (
+            Code::EVEX_Vfcmulcph_zmm_k1z_zmm_zmmm512b32_er,
+            pair(number(0x4980, 0x4000), number(0x3c02, 0)),
+        ),
+        // The square less its rounded value is exact.
+        (
+            Code::EVEX_Vfmaddcph_zmm_k1z_zmm_zmmm512b32_er,
+            pair(number(0xc400, 0x4980), number(0x0010, 0x3c00)),
+        ),
+        (
+            Code::EVEX_Vfcmaddcph_zmm_k1z_zmm_zmmm512b32_er,
+            pair(number(0x4a00, 0x4200), number(0x0010, 0x3c00)),
+        ),
+    ] {
+        let instruction = Instruction::with3(code, ZMM0, ZMM1, ZMM2).expect("an instruction");
+        let after = run_lifted(&[instruction], &registers);
+        assert_eq!(slots(&after, 0), expected, "{instruction}");
+        let masked = with_mask(instruction, K1, false);
+        let after = run_lifted(&[masked], &[registers.clone(), vec![(K0 + 1, 1)]].concat());
+        assert_eq!(
+            slots(&after, 0)[0],
+            expected[0] & 0xffff_ffff | old[0] & !0xffff_ffff,
+            "{masked}"
+        );
+    }
+    let mut up = Instruction::with3(
+        Code::EVEX_Vfmulcph_zmm_k1z_zmm_zmmm512b32_er,
+        ZMM0,
+        ZMM1,
+        ZMM2,
+    )
+    .expect("an instruction");
+    up.set_rounding_control(RoundingControl::RoundUp);
+    let after = run_lifted(&[up], &registers);
+    assert_eq!(slots(&after, 0)[0] >> 32, number(0x3c03, 0), "{up}");
+    for (code, expected) in [
+        (
+            Code::EVEX_Vfmulcsh_xmm_k1z_xmm_xmmm32_er,
+            number(0xc500, 0x4900),
+        ),
+        (
+            Code::EVEX_Vfcmaddcsh_xmm_k1z_xmm_xmmm32_er,
+            number(0x4a00, 0x4200),
+        ),
+    ] {
+        let instruction = Instruction::with3(code, XMM0, XMM1, XMM2).expect("an instruction");
+        let after = run_lifted(&[instruction], &registers);
+        let expected = [expected | a[0] & !0xffff_ffff, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(slots(&after, 0), expected, "{instruction}");
+    }
+}
+
+/// These round to nearest, ties to even, whatever the mode, and take a subnormal single for
+/// a zero.
+#[test]
+fn bfloats_are_converted_as_documented() {
+    use Register::{RBX, XMM0, YMM0, YMM1, ZMM0, ZMM1, ZMM2};
+    let singles = [
+        (0x3f80_8000, 0x3f80),
+        (0x3f81_8000, 0x3f82),
+        (0xbf80_8001, 0xbf81),
+        (0x7f7f_ffff, 0x7f80),
+        (0x8000_0001, 0x8000),
+        (0xff80_0000, 0xff80),
+        (0x7f80_0001, 0x7fc0),
+        (0xffc1_0000, 0xffc1),
+    ];
+    let source: [u64; 8] = std::array::from_fn(|part| {
+        let single = |index: usize| singles[index % 8].0;
+        single(2 * part) | single(2 * part + 1) << 32
+    });
+    let expected: [u64; 2] = std::array::from_fn(|part| {
+        (0..4).fold(0, |slot, index| {
+            slot | singles[4 * part + index].1 << (16 * index)
+        })
+    });
+    let one = Instruction::with2(Code::VEX_Vcvtneps2bf16_xmm_ymmm256, XMM0, YMM1)
+        .expect("an instruction");
+    assert_eq!(
+        slots(&run_lifted(&[one], &zmm(1, source)), 0),
+        [expected[0], expected[1], 0, 0, 0, 0, 0, 0],
+        "{one}"
+    );
+    let two = Instruction::with3(
+        Code::EVEX_Vcvtne2ps2bf16_zmm_k1z_zmm_zmmm512b32,
+        ZMM0,
+        ZMM1,
+        ZMM2,
+    )
+    .expect("an instruction");
+    let after = run_lifted(&[two], &[zmm(1, [0; 8]), zmm(2, source)].concat());
+    assert_eq!(
+        slots(&after, 0),
+        [
+            expected[0],
+            expected[1],
+            expected[0],
+            expected[1],
+            0,
+            0,
+            0,
+            0
+        ],
+        "{two}"
+    );
+
+    // One, a signaling NaN, the least number and two as halves; as bfloats, others.
+    let memory: Vec<(u64, u64)> = (0..4)
+        .map(|word| (BUFFER + 8 * word, 0x4000_0001_7d01_3c00))
+        .collect();
+    let registers = [(3, BUFFER)];
+    let setup = vlk_eval::eval::Setup {
+        memory: &memory,
+        ..super::setup(&registers)
+    };
+    let first = iced_x86::MemoryOperand::with_base(RBX);
+    for (code, [low, high]) in [
+        (
+            Code::VEX_Vcvtneeph2ps_ymm_m256,
+            [0x3f80_0000, 0x3380_0000u64],
+        ),
+        (Code::VEX_Vcvtneoph2ps_ymm_m256, [0x7fe0_2000, 0x4000_0000]),
+        (
+            Code::VEX_Vcvtneebf162ps_ymm_m256,
+            [0x3c00_0000, 0x0001_0000],
+        ),
+        (
+            Code::VEX_Vcvtneobf162ps_ymm_m256,
+            [0x7d01_0000, 0x4000_0000],
+        ),
+        (Code::VEX_Vbcstnesh2ps_ymm_m16, [0x3f80_0000; 2]),
+        (Code::VEX_Vbcstnebf162ps_ymm_m16, [0x3c00_0000; 2]),
+    ] {
+        let instruction = Instruction::with2(code, YMM0, first).expect("an instruction");
+        let mut encoder = Encoder::new(64);
+        encoder.encode(&instruction, 0).expect("an encoding");
+        let mut code = encoder.take_buffer();
+        code.push(0xc3);
+        let ir = lifted(Isa::X86_64, code).expect("lifted");
+        assert!(unsupported(&ir).is_none(), "{}", ir.render());
+        let after = vlk_eval::eval::registers_after(&ir, &setup).expect("runs");
+        let slot = low | high << 32;
+        let slots: [u64; 4] =
+            std::array::from_fn(|part| after[&vector_slot(0, part as u16).expect("a slot")]);
+        assert_eq!(slots, [slot; 4], "{instruction}");
+    }
 }
 
 /// Halves are rounded as the immediate or the instruction names, and what is left of the

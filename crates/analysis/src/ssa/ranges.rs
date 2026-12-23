@@ -462,10 +462,10 @@ pub fn expression(expr: &Expr, read: &dyn Fn(u16, u32) -> Option<Fact>) -> Optio
             lhs,
             rhs,
             ..
-        } if matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff, _)) => {
-            let Expr::Const(low, _) = rhs.as_ref() else {
-                return None;
-            };
+        } if let Expr::Const(low, _) = rhs.as_ref()
+            && *low != 0
+            && low.wrapping_add(1).is_power_of_two() =>
+        {
             low_part(lhs, low.count_ones(), read)?
         }
         Expr::Bin {
@@ -1429,6 +1429,12 @@ impl<'a> Ranges<'a> {
         ranges
     }
 
+    /// What `value` is assigned, where that is all of it.
+    pub(crate) fn assigned(&self, value: u16) -> Option<&'a Expr> {
+        let (assigned, width) = self.definitions.get(&value)?;
+        (*width == 64).then_some(*assigned)
+    }
+
     /// The constant `value` is wherever it is defined.
     pub fn constant(&self, value: u16) -> Option<u64> {
         self.fact(value)?.singleton()
@@ -1767,9 +1773,8 @@ fn terminate(
                 .collect();
             targets.sort_unstable();
             targets.dedup();
-            if targets.is_empty()
-                || (kept.len() == cases.len() && default_kept == *default && !*open)
-            {
+            let whole = kept.len() == cases.len() && default_kept == *default;
+            if targets.is_empty() || whole && !*open && targets.len() > 1 {
                 return;
             }
             changes.cases += cases.len() - kept.len();
@@ -1777,6 +1782,7 @@ fn terminate(
                 changes.defaults += 1;
             }
             if let [target] = targets[..] {
+                changes.branches += usize::from(whole);
                 let at = stmts.pop().and_then(|stmt| stmt.at);
                 if Some(target) != next {
                     stmts.push(Stmt {

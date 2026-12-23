@@ -133,6 +133,57 @@ fn an_argument_kept_in_a_stack_slot_is_typed_by_its_loads() {
 }
 
 #[test]
+fn an_argument_saved_and_loaded_anew_within_a_loop_stays_a_pointer() {
+    // The loop saves the register that holds the argument, uses it for a count and loads
+    // it again; the code after the loop stores through it.
+    for kept in [true, false] {
+        let slot = Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(31, 64), Expr::number(8));
+        let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+        let again = Expr::Load {
+            addr: Box::new(slot.clone()),
+            width: 8,
+            signed: false,
+        };
+        let mut body = vec![Stmt::store(slot.clone(), Expr::reg(19, 64), 8)];
+        if !kept {
+            body.push(Stmt::store(slot, Expr::number(1), 8));
+        }
+        body.extend([
+            assign(19, Expr::number(3)),
+            assign(1, Expr::reg(19, 64)),
+            assign(19, again),
+            Stmt::branch(0x10),
+        ]);
+        let zero = Expr::number(0);
+        let ir = crate::testing::function(
+            Isa::AArch64,
+            vec![
+                vec![assign(19, Expr::reg(0, 64))],
+                vec![Stmt::brif(
+                    vlk_ir::ir::Cond::Eq,
+                    Expr::reg(1, 64),
+                    zero.clone(),
+                    0x30,
+                )],
+                body,
+                vec![
+                    Stmt::store(Expr::reg(19, 64), zero.clone(), 4),
+                    Stmt::ret(zero),
+                ],
+            ],
+        );
+        let signature = recover(
+            &ir.blocks,
+            Isa::AArch64,
+            Convention::of(Isa::AArch64, Format::Elf, false),
+            false,
+        );
+        assert_eq!(signature.params[0].index, 0);
+        assert_eq!(signature.params[0].ty.is_pointer(), kept);
+    }
+}
+
+#[test]
 fn go_assembly_results_follow_the_arguments_read() {
     // The stack pointer kept in r12 across a move to another stack, two
     // arguments read through it, the second a byte, then a result
@@ -349,11 +400,11 @@ fn go_runtime_result_registers_keep_input_reads() {
             ],
         }],
         Isa::AArch64,
-        Convention::Aapcs64,
+        Convention::GoArm64,
         true,
     );
     assert!(signature.params.iter().any(|param| param.index == 3));
-    assert!(signature.inputs.is_none());
+    assert!(signature.inputs.is_some_and(|inputs| inputs.contains(3)));
 }
 
 #[test]

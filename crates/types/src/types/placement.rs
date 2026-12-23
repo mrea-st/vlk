@@ -21,6 +21,8 @@ pub struct Abi {
     /// one too wide for them uses them up, and the address of a result takes
     /// the first. Compilers disagree on it.
     pub wide_uses_registers: bool,
+    /// Whether `long double` is an IEEE quad under ELF v2, not a pair of doubles.
+    pub quad_long_double: bool,
 }
 
 /// A scalar of a value, at its offset in bits.
@@ -283,12 +285,20 @@ impl Shape {
         }
     }
 
-    /// [`Shape::homogeneous`] of up to four floats no wider than `floats` passes.
+    fn holds_vector(&self) -> bool {
+        self.leaves.iter().any(|leaf| leaf.kind == LeafKind::Vector)
+    }
+
+    /// [`Shape::homogeneous`] of up to four floats no wider than `floats` passes. A vector
+    /// takes the registers of two doubles.
     fn homogeneous_floats(&self, floats: FloatAbi) -> Option<(Precision, u64)> {
         match self.homogeneous(4)? {
             (LeafKind::Float(precision), count) => floats
                 .in_registers(u64::from(precision.bits() / 8))
                 .then_some((precision, count)),
+            (LeafKind::Vector, count) => floats
+                .in_registers(8)
+                .then_some((Precision::Double, 2 * count)),
             _ => None,
         }
     }
@@ -299,6 +309,8 @@ impl Shape {
 struct Cursor {
     integer: usize,
     float: usize,
+    /// Registers that hold vectors and no scalar floats.
+    vector: usize,
     /// Bytes from where the stack arguments begin.
     stack: u64,
     /// The ARM singles s0 to s15 that are free, one bit each.
@@ -312,6 +324,7 @@ impl Default for Cursor {
         Self {
             integer: 0,
             float: 0,
+            vector: 0,
             stack: 0,
             singles: u16::MAX,
             leading: true,
@@ -353,6 +366,17 @@ impl Abi {
             floats: FloatAbi::Double,
             big_endian: false,
             wide_uses_registers: false,
+            quad_long_double: false,
+        }
+    }
+
+    /// The layout of a `long double` of more than eight bytes.
+    #[must_use]
+    pub fn long_double(self) -> LayoutKind {
+        if self.convention == Convention::Elfv2 && self.quad_long_double {
+            LayoutKind::Vector
+        } else {
+            LayoutKind::LongDouble
         }
     }
 
@@ -587,7 +611,25 @@ impl Abi {
         })
     }
 
+    /// Whether `shape` holds a vector that nothing here places. 32-bit `PowerPC` has registers
+    /// for one only in code built for them, and otherwise compilers disagree. WebAssembly
+    /// has a type of its own for one, and Go has none.
+    fn unplaced_vector(self, shape: &Shape) -> bool {
+        match self.convention {
+            Convention::PowerPc => shape.scalar() == Some(LeafKind::Vector),
+            Convention::Wasm
+            | Convention::GoAmd64
+            | Convention::GoArm64
+            | Convention::GoAbi0
+            | Convention::GoAbi0Arm64 => shape.holds_vector(),
+            _ => false,
+        }
+    }
+
     fn argument(self, shape: &Shape, role: Role, cursor: &mut Cursor) -> Result<Passing, AbiIssue> {
+        if self.unplaced_vector(shape) {
+            return Err(AbiIssue::UnsupportedType);
+        }
         match self.convention {
             Convention::SysV => self.system_v(shape, cursor),
             Convention::Win64 => self.win64(shape, role, cursor),
@@ -632,6 +674,9 @@ impl Abi {
         variadic: bool,
         cursor: &mut Cursor,
     ) -> Result<Passing, AbiIssue> {
+        if self.unplaced_vector(shape) {
+            return Err(AbiIssue::UnsupportedType);
+        }
         let integers = self.convention.integer_results();
         let general = |most: usize| {
             self.all_general(shape, integers, 0)
@@ -663,8 +708,12 @@ impl Abi {
                 // A variadic function follows the base standard.
                 let homogeneous = shape.homogeneous_floats(self.floats).filter(|_| !variadic);
                 if let Some((precision, count)) = homogeneous {
-                    let first = Cursor::default().singles(count, precision);
+                    let first = Cursor::default().singles(count, precision, 1);
                     first.map(|first| Passing::Direct(self.vfp(first, count, precision)))
+                } else if scalar == Some(LeafKind::Vector) {
+                    // r0 to r3, which pass the first argument too.
+                    self.all_general(shape, self.convention.arguments(), 0)
+                        .map(Passing::Direct)
                 } else if shape.composite && shape.size > 4 {
                     None
                 } else {
@@ -696,13 +745,18 @@ impl Abi {
                 Some(_) => general(2),
                 None => None,
             },
-            Convention::Elfv2 => match self.in_doublewords(shape) {
-                Some((precision, count)) => Some(Passing::Direct(self.members(
+            Convention::Elfv2 => match (shape.homogeneous(8), self.in_doublewords(shape)) {
+                (Some((LeafKind::Vector, count)), _) => Some(Passing::Direct(self.members(
+                    LeafKind::Vector,
+                    count,
+                    self.convention.vector_arguments(),
+                ))),
+                (_, Some((precision, count))) => Some(Passing::Direct(self.members(
                     LeafKind::Float(precision),
                     count,
                     &self.convention.float_arguments()[..8],
                 ))),
-                None => general(2),
+                _ => general(2),
             },
             Convention::Cdecl
             | Convention::Stdcall
@@ -760,8 +814,9 @@ impl Abi {
 
     /// A 16-byte value in the two halves of a vector register.
     fn vector(self, slot: u16, object_offset: u64) -> Vec<AbiPiece> {
-        // The first bytes are the high half on a big-endian target.
-        let (first, second) = if self.big_endian {
+        // The first bytes are the high half on a big-endian target. PowerPC numbers the
+        // doublewords from the high one.
+        let (first, second) = if self.big_endian != (self.convention == Convention::Elfv2) {
             (slot + 1, slot)
         } else {
             (slot, slot + 1)
@@ -772,7 +827,7 @@ impl Abi {
         ]
     }
 
-    /// PowerPC's `long double`, the sum of two doubles, the larger first.
+    /// `PowerPC`'s `long double`, the sum of two doubles, the larger first.
     fn pair_of_doubles(self, first: u16) -> Vec<AbiPiece> {
         vec![
             self.float_piece(first, 0, 0, 8),
@@ -978,7 +1033,9 @@ impl Abi {
             .homogeneous_floats(self.floats)
             .filter(|_| !role.variadic);
         if let Some((precision, count)) = homogeneous {
-            if let Some(first) = cursor.singles(count, precision) {
+            // A vector takes an even double register and the next.
+            let every = if shape.holds_vector() { 2 } else { 1 };
+            if let Some(first) = cursor.singles(count, precision, every) {
                 return Ok(Passing::Direct(self.vfp(first, count, precision)));
             }
             return self.on_stack(cursor, shape, 0, alignment).map(direct);
@@ -1242,29 +1299,38 @@ impl Abi {
     }
 
     fn elfv2(self, shape: &Shape, role: Role, cursor: &mut Cursor) -> Result<Passing, AbiIssue> {
-        let floats = self.convention.float_arguments();
-        let members = self
-            .in_doublewords(shape)
-            .map(|(precision, count)| (u64::from(precision.bits() / 8), count));
-        // An aggregate of floats is aligned as one of them is, a `long double` as its doubles.
-        let first = if shape.composite && shape.alignment >= 16 && members.is_none() {
-            cursor.integer.next_multiple_of(2)
-        } else {
-            cursor.integer
+        let vectors = match shape.homogeneous(8) {
+            Some((kind @ LeafKind::Vector, count)) => Some((kind, 16, count)),
+            _ => None,
         };
-        let Some((bytes, count)) = members.filter(|_| cursor.float < floats.len()) else {
+        let members = vectors.or_else(|| {
+            let (precision, count) = self.in_doublewords(shape)?;
+            let bytes = u64::from(precision.bits() / 8);
+            Some((LeafKind::Float(precision), bytes, count))
+        });
+        // An aggregate of floats is aligned as one of them is, a `long double` as its doubles.
+        let first =
+            if vectors.is_some() || shape.composite && shape.alignment >= 16 && members.is_none() {
+                cursor.integer.next_multiple_of(2)
+            } else {
+                cursor.integer
+            };
+        let (registers, used) = if vectors.is_some() {
+            (self.convention.vector_arguments(), &mut cursor.vector)
+        } else {
+            (self.convention.float_arguments(), &mut cursor.float)
+        };
+        let left = &registers[*used..];
+        // An unnamed vector goes in no vector register.
+        let Some((kind, bytes, count)) =
+            members.filter(|_| !left.is_empty() && (role.named || vectors.is_none()))
+        else {
             return self.at_places(shape, cursor, first, |_, _| None);
         };
-        let left = &floats[cursor.float..];
         let taken = left.len().min(usize::try_from(count).unwrap_or(usize::MAX));
-        cursor.float += taken;
+        *used += taken;
         let end = taken as u64 * bytes;
-        let mut pieces: Vec<_> = left
-            .iter()
-            .take(taken)
-            .zip(0..)
-            .map(|(index, member): (&u16, u64)| self.float_piece(*index, 0, member * bytes, bytes))
-            .collect();
+        let mut pieces = self.members(kind, count, left);
         let Passing::Direct(places) = self.at_places(shape, cursor, first, |_, _| None)? else {
             unreachable!("places are direct")
         };
@@ -1316,9 +1382,28 @@ impl Abi {
         {
             return self.by_reference(cursor);
         }
-        // The first three vectors have registers, which are not followed.
+        let apple = self.format == Format::MachO;
         if shape.scalar() == Some(LeafKind::Vector) {
-            return Err(AbiIssue::UnsupportedType);
+            // xmm0 on; a variadic function takes none there.
+            let registers = if apple { 4 } else { 3 };
+            if !role.variadic && cursor.vector < registers {
+                cursor.vector += 1;
+                let slot = 16 + 2 * cursor.vector as u16;
+                return Ok(Passing::Direct(self.vector(slot, 0)));
+            }
+            return match (self.windows(), role.variadic) {
+                (false, _) => self.on_stack(cursor, shape, 0, 16).map(direct),
+                (true, false) => self.by_reference(cursor),
+                (true, true) => Err(AbiIssue::UnsupportedType),
+            };
+        }
+        if shape.holds_vector() {
+            // Elsewhere compilers disagree on the alignment.
+            return if apple {
+                self.on_stack(cursor, shape, 0, 16).map(direct)
+            } else {
+                Err(AbiIssue::UnsupportedType)
+            };
         }
         let registers = self.convention.arguments();
         let integer = if shape.composite {
@@ -1471,15 +1556,15 @@ impl Abi {
 }
 
 impl Cursor {
-    /// The first of the free VFP registers for `count` floats in a row: a
-    /// float may take one that a double's alignment left. Once one goes on
-    /// the stack, all later ones do.
-    fn singles(&mut self, count: u64, precision: Precision) -> Option<u16> {
-        let step = u32::from(precision.bits() / 32);
-        let singles = u32::try_from(count).ok()? * step;
+    /// The first of the free VFP registers for `count` floats in a row, a multiple of
+    /// `every` of them from the first register: a float may take one that a double's
+    /// alignment left. Once one goes on the stack, all later ones do.
+    fn singles(&mut self, count: u64, precision: Precision, every: usize) -> Option<u16> {
+        let size = u32::from(precision.bits() / 32);
+        let singles = u32::try_from(count).ok()? * size;
         let mask = u16::try_from((1u32 << singles) - 1).ok()?;
         let first = (0..=16u32.checked_sub(singles)?)
-            .step_by(step as usize)
+            .step_by(size as usize * every)
             .find(|first| self.singles >> first & mask == mask);
         match first {
             Some(first) => self.singles &= !(mask << first),

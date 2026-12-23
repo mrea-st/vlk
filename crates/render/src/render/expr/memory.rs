@@ -114,70 +114,16 @@ fn address_base(addr: &Expr, ctx: &Ctx<'_>) -> Option<u16> {
     }
 }
 
-/// An object's address on a 32-bit target, without the masks that cut it to
-/// 32 bits: C pointer arithmetic there wraps the same way.
-pub(in crate::render) fn unmasked_object_address<'a>(
-    addr: &'a Expr,
-    ctx: &Ctx<'_>,
-) -> std::borrow::Cow<'a, Expr> {
-    fn cut<'e>(expr: &'e Expr, ctx: &Ctx<'_>) -> Option<&'e Expr> {
-        match expr {
-            Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-                ..
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
-                && (object_address(lhs, ctx)
-                    || address_base(lhs, ctx)
-                        .is_some_and(|base| ctx.known(base).pointer.is_some())) =>
-            {
-                Some(lhs)
-            }
-            _ => None,
-        }
-    }
-    if vlk_arch::arch::pointer_bytes(ctx.isa) != 4 {
-        return std::borrow::Cow::Borrowed(addr);
-    }
-    if let Some(inner) = cut(addr, ctx) {
-        return std::borrow::Cow::Borrowed(inner);
-    }
-    if let Expr::Bin {
-        op: BinOp::Add,
-        lhs,
-        rhs,
-        ..
-    } = addr
-        && let Expr::Const(rest, _) = rhs.as_ref()
-        && let Some(inner) = cut(lhs, ctx)
-    {
-        let (base, start) = match inner {
-            Expr::Bin { lhs, rhs, .. } => match (lhs.as_ref(), rhs.as_ref()) {
-                (base, Expr::Const(start, _)) => (base.clone(), *start),
-                _ => return std::borrow::Cow::Borrowed(addr),
-            },
-            base => (base.clone(), 0),
-        };
-        return std::borrow::Cow::Owned(match start.wrapping_add(*rest) {
-            0 => base,
-            offset => Expr::bin(BinOp::Add, base, Expr::number(offset)),
-        });
-    }
-    std::borrow::Cow::Borrowed(addr)
-}
-
 pub(in crate::render) fn copy_address(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
     if let Some(part) = ctx.parameter_part(addr, width) {
         return Some(part.address.clone());
     }
-    let addr = unmasked_object_address(addr, ctx);
-    object_address(&addr, ctx).then(|| {
-        let printed = print_address(&addr, ctx);
+    object_address(addr, ctx).then(|| {
+        let printed = print_address(addr, ctx);
         if printed.is_pointer() {
             printed.text
         } else {
-            pointer_cast("void", &addr, ctx)
+            pointer_cast("void", addr, ctx)
         }
     })
 }
@@ -191,8 +137,6 @@ pub(super) fn copied_load(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Strin
 }
 
 pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Printed {
-    let unmasked = unmasked_object_address(addr, ctx);
-    let addr = unmasked.as_ref();
     if let Some(read) = ctx
         .parameter_part(addr, width)
         .and_then(|part| part.read.as_ref())

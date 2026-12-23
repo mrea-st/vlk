@@ -222,6 +222,24 @@ fn packed(lanes: Vec<Expr>, bits: u8) -> Expr {
         .unwrap_or(Expr::number(0))
 }
 
+/// The lanes of `bits` of a vector, the lowest first.
+fn every_lane((low, high): (Expr, Expr), bits: u8, full: bool) -> Vec<Expr> {
+    let halves = if full { vec![low, high] } else { vec![low] };
+    halves
+        .into_iter()
+        .flat_map(|half| (0..64 / bits).map(move |index| lane(half.clone(), index, bits)))
+        .collect()
+}
+
+/// The vector such lanes make.
+fn gathered(lanes: &[Expr], bits: u8) -> (Expr, Expr) {
+    let mut halves = lanes
+        .chunks(usize::from(64 / bits))
+        .map(|lanes| packed(lanes.to_vec(), bits));
+    let mut half = || halves.next().unwrap_or(zero());
+    (half(), half())
+}
+
 /// The float lanes an instruction writes.
 struct Shape {
     dest: Vector,
@@ -429,6 +447,123 @@ fn product_extended(p: Precision, lane: Vec<Expr>) -> Expr {
     )
 }
 
+/// The sums or the products of complex numbers, each in two lanes, the real part first. The
+/// second one is turned by `rotation` degrees; a product takes one part of the first, and
+/// is added to the destination.
+fn complex(ins: &Instruction, shape: &Shape, rotation: u64) -> Option<(Expr, Expr)> {
+    let &Shape {
+        dest, precision, ..
+    } = shape;
+    let lanes = |source| widened(dest.bits, every_lane(source, dest.bits, dest.full));
+    let a = lanes(source(ins.operands[1])?);
+    let b = lanes(match ins.operands[2] {
+        // An index counts pairs.
+        Operand::SIMDRegisterElementsLane(size, number, element, index) => {
+            let pair = match element {
+                a64::SIMDSizeCode::H => a64::SIMDSizeCode::S,
+                a64::SIMDSizeCode::S => a64::SIMDSizeCode::D,
+                _ => return None,
+            };
+            source(Operand::SIMDRegisterElementsLane(size, number, pair, index))?
+        }
+        operand => source(operand)?,
+    });
+    let old = lanes(dest.halves());
+    let crossed = usize::from(!rotation.is_multiple_of(180));
+    let results: Vec<Expr> = (0..a.len())
+        .map(|index| {
+            let (real, imaginary) = (index & !1, index & 1);
+            let mut turned = b[real + (imaginary ^ crossed)].clone();
+            let negative = match rotation {
+                0 => false,
+                90 => imaginary == 0,
+                180 => true,
+                _ => imaginary != 0,
+            };
+            if negative {
+                turned = Expr::apply(Operation::FloatNegate(precision), vec![turned]);
+            }
+            let value = if ins.opcode == a64::Opcode::FCADD {
+                let args = vec![a[index].clone(), turned];
+                Expr::apply(Operation::FloatAdd(precision), args)
+            } else {
+                let args = vec![a[real + crossed].clone(), turned, old[index].clone()];
+                Expr::apply(Operation::FloatMulAdd(precision), args)
+            };
+            narrowed(dest.bits, value)
+        })
+        .collect();
+    Some(gathered(&results, dest.bits))
+}
+
+/// The products of halves, of the upper ones of the sources with `upper`, added to singles,
+/// each rounded once.
+fn widening_products(
+    ins: &Instruction,
+    dest: Vector,
+    (upper, subtracted): (bool, bool),
+) -> Option<(Expr, Expr)> {
+    let single = Precision::Single;
+    let widen = Operation::HalfToFloat {
+        to: single,
+        quiet: false,
+    };
+    let halves = |operand| {
+        let lanes = every_lane(source(operand)?, 16, dest.full);
+        let count = lanes.len() / 2;
+        let start = if upper { count } else { 0 };
+        let used = lanes.into_iter().skip(start).take(count);
+        Some(used.map(move |lane| Expr::apply(widen, vec![lane])))
+    };
+    let old = every_lane(dest.halves(), 32, dest.full);
+    let sums: Vec<Expr> = halves(ins.operands[1])?
+        .zip(halves(ins.operands[2])?)
+        .zip(old)
+        .map(|((mut a, b), old)| {
+            if subtracted {
+                a = Expr::apply(Operation::FloatNegate(single), vec![a]);
+            }
+            Expr::apply(Operation::FloatMulAdd(single), vec![a, b, old])
+        })
+        .collect();
+    Some(gathered(&sums, 32))
+}
+
+/// The float of `bits` with each bit of the exponent inverted and no fraction, or for a zero
+/// or a subnormal the largest power of two; a NaN is made quiet.
+fn exponent_inverted(bits: u8, value: Expr) -> Expr {
+    let fraction = match bits {
+        16 => 10,
+        32 => 23,
+        _ => 52,
+    };
+    let sign = 1u64 << (bits - 1);
+    let infinity = (sign - 1) & !mask(fraction);
+    let and = |value, bits| Expr::bin(BinOp::And, value, Expr::number(bits));
+    let exponent = and(value.clone(), infinity);
+    let inverted = Expr::bin(BinOp::Xor, value.clone(), Expr::number(infinity));
+    let number = Expr::select(
+        Cond::Eq,
+        64,
+        exponent,
+        zero(),
+        Expr::bin(
+            BinOp::Or,
+            and(value.clone(), sign),
+            Expr::number(infinity - (1 << fraction)),
+        ),
+        and(inverted, sign | infinity),
+    );
+    Expr::select(
+        Cond::Hi,
+        64,
+        and(value.clone(), sign - 1),
+        Expr::number(infinity),
+        Expr::bin(BinOp::Or, value, Expr::number(1 << (fraction - 1))),
+        number,
+    )
+}
+
 /// A scalar and its precision; a half as the double that holds it.
 fn scalar(lifter: &Lifter, operand: Operand) -> Option<(Expr, Precision)> {
     let (slot, bits) = simd(operand)?;
@@ -505,16 +640,24 @@ fn comparison(opcode: a64::Opcode, p: Precision) -> Option<(Operation, bool, boo
 }
 
 /// The result of an instruction that treats each float lane alike.
-fn lanes(ins: &Instruction, shape: &Shape, current: Rounding) -> Option<(Expr, Expr)> {
+fn lanes(ins: &Instruction, whole: &Shape, current: Rounding) -> Option<(Expr, Expr)> {
     use a64::Opcode as O;
     let ops = ins.operands;
     let &Shape {
         dest,
         scalar,
         precision: p,
-    } = shape;
+    } = whole;
     let shape = (dest.bits, dest.full, scalar);
     let fraction = immediate(ops[2]).unwrap_or(0);
+    match ins.opcode {
+        O::FCADD | O::FCMLA => return complex(ins, whole, immediate(ops[3])?),
+        O::FMLAL => return widening_products(ins, dest, (false, false)),
+        O::FMLAL2 => return widening_products(ins, dest, (true, false)),
+        O::FMLSL => return widening_products(ins, dest, (false, true)),
+        O::FMLSL2 => return widening_products(ins, dest, (true, true)),
+        _ => {}
+    }
     if let Some(op) = binary_operation(ins.opcode, p) {
         let args = [source(ops[1])?, source(ops[2])?];
         return Some(bit_lanes(shape, &args, |lane| {
@@ -585,13 +728,9 @@ fn lanes(ins: &Instruction, shape: &Shape, current: Rounding) -> Option<(Expr, E
             let args = [source(ops[1])?, source(ops[2])?];
             float_lanes(shape, &args, |lane| Expr::apply(op, lane))
         }
-        O::FRECPE | O::FRSQRTE if p == Precision::Single => {
-            let op = Operation::ReciprocalEstimate {
-                square_root: ins.opcode == O::FRSQRTE,
-                of: Estimated::Single { flushed: false },
-            };
-            float_lanes(shape, &[source(ops[1])?], |lane| Expr::apply(op, lane))
-        }
+        O::FRECPX => bit_lanes(shape, &[source(ops[1])?], |mut lane| {
+            exponent_inverted(dest.bits, lane.remove(0))
+        }),
         // The estimate has fewer bits than a half, and its table is the same.
         O::FRECPE | O::FRSQRTE if dest.bits == 16 => {
             let (single, half) = (Precision::Single, Operation::FloatToHalf(Precision::Single));
@@ -609,6 +748,16 @@ fn lanes(ins: &Instruction, shape: &Shape, current: Rounding) -> Option<(Expr, E
                     .fold(lane, |lane, op| vec![Expr::apply(op, lane)])
                     .remove(0)
             })
+        }
+        O::FRECPE | O::FRSQRTE => {
+            let op = Operation::ReciprocalEstimate {
+                square_root: ins.opcode == O::FRSQRTE,
+                of: match p {
+                    Precision::Single => Estimated::Single { flushed: false },
+                    Precision::Double => Estimated::Double,
+                },
+            };
+            bit_lanes(shape, &[source(ops[1])?], |lane| Expr::apply(op, lane))
         }
         O::URECPE | O::URSQRTE if dest.bits == 32 => {
             let op = Operation::ReciprocalEstimate {
@@ -654,18 +803,7 @@ fn lanes(ins: &Instruction, shape: &Shape, current: Rounding) -> Option<(Expr, E
                 numbers: matches!(ins.opcode, O::FMAXNMV | O::FMINNMV),
             };
             let from = vector(ops[1])?;
-            let (low, high) = source(ops[1])?;
-            let halves = if from.full {
-                vec![low, high]
-            } else {
-                vec![low]
-            };
-            let mut values: Vec<Expr> = halves
-                .into_iter()
-                .flat_map(|half| {
-                    (0..64 / from.bits).map(move |index| lane(half.clone(), index, from.bits))
-                })
-                .collect();
+            let mut values = every_lane(source(ops[1])?, from.bits, from.full);
             while values.len() > 1 {
                 values = values
                     .chunks(2)

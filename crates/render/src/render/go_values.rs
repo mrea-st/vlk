@@ -327,6 +327,74 @@ mod tests {
     use vlk_types::types::{CallKind, Param};
 
     #[test]
+    fn go_structures_have_their_layout_in_c() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/go_probe");
+        let image = vlk_analysis::lift::load(std::path::Path::new(path)).unwrap();
+        let types = vlk_loader::loader::go::types::read(&image);
+        let (mut units, mut checks) = (Vec::new(), String::new());
+        for layout in types.layouts.values() {
+            let name = &layout.definition.name;
+            let read = |member: &&vlk_types::types::Member| {
+                member.width == 8 && member.ty.integer().is_some()
+            };
+            let Some(member) = layout.members.iter().find(read) else {
+                continue;
+            };
+            let value = Expr::Load {
+                addr: Box::new(Expr::bin(
+                    vlk_ir::ir::BinOp::Add,
+                    Expr::reg(7, 64),
+                    Expr::number(member.offset as u64),
+                )),
+                width: 8,
+                signed: false,
+            };
+            let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
+            ir.name = Some("field".into());
+            ir.ret_type = CType::U64;
+            ir.params.push(Param {
+                index: 7,
+                name: "record".into(),
+                ty: CType::pointer_to(CType::Named(name.clone())),
+            });
+            ir.members.clone_from(&layout.members);
+            ir.definitions = vlk_loader::loader::go::types::shapes();
+            ir.definitions.extend(layout.held.iter().cloned());
+            ir.definitions.push(layout.definition.clone());
+            let symbols = Symbols::default();
+            let symbols = crate::render::FunctionSymbols::new(&symbols);
+            let unit = crate::render::render_with_symbols(&ir, &[], &symbols, &[], None).unwrap();
+            let code = unit.code();
+            assert!(code.contains(&format!("record->{}", member.name)), "{code}");
+            units.push(unit);
+            let size = layout.definition.size;
+            checks += &format!("_Static_assert(sizeof({name}) == {size}, \"\");\n");
+            for member in &layout.members {
+                let (field, offset) = (&member.name, member.offset);
+                checks += &format!(
+                    "_Static_assert(offsetof({name}, {field}) == {offset}, \"{field}\");\n"
+                );
+            }
+        }
+        assert!(types.layouts.values().any(|layout| !layout.held.is_empty()));
+        let definitions = crate::render::joined(&units).declarations;
+        assert_eq!(definitions.matches("struct go_string {").count(), 1);
+        let source = format!("#include <stdint.h>\n#include <stddef.h>\n{definitions}\n{checks}");
+        let mut compiler = std::process::Command::new("clang")
+            .args(["-std=c11", "-fsyntax-only", "-x", "c", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = compiler.stdin.take().unwrap();
+        std::io::Write::write_all(&mut input, source.as_bytes()).unwrap();
+        drop(input);
+        let output = compiler.wait_with_output().unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+    }
+
+    #[test]
     fn an_initializer_casts_only_a_value_of_another_type() {
         let int = CType::int(8, true);
         let bytes = CType::pointer_to(CType::int(1, false));

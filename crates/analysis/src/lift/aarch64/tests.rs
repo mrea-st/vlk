@@ -720,24 +720,24 @@ fn sqdmulh_status_accesses_stay_unsupported_after_optimization() {
 }
 
 #[test]
-fn forms_the_lifter_does_not_model_stay_unsupported() {
-    for (name, word, unsupported) in [
+fn arrangements_the_manual_reserves_stay_unsupported() {
+    for (name, word, reserved) in [
         // pmul has no form of 16-bit lanes.
-        ("pmul .4h", 0x2e62_9c20, Some("PMUL")),
-        ("sqdmulh h0, h1, h2", 0x5e62_b420, None),
-        ("sqdmulh s0, s1, s2", 0x5ea2_b420, None),
-        ("sqdmulh v0.4h, v1.4h, v2.h[0]", 0x0f42_c020, None),
-        ("sqdmulh v0.4s, v1.4s, v2.s[3]", 0x4fa2_c820, None),
+        ("pmul .4h", 0x2e62_9c20, true),
+        ("sqdmulh h0, h1, h2", 0x5e62_b420, false),
+        ("sqdmulh s0, s1, s2", 0x5ea2_b420, false),
+        ("sqdmulh v0.4h, v1.4h, v2.h[0]", 0x0f42_c020, false),
+        ("sqdmulh v0.4s, v1.4s, v2.s[3]", 0x4fa2_c820, false),
         // urhadd, uhadd, mul and smax on .2d lanes, which have no 64-bit
         // form, and on .4s lanes, which do.
-        ("urhadd .2d", 0x6ee2_1420, Some("URHADD")),
-        ("uhadd .2d", 0x6ee2_0420, Some("UHADD")),
-        ("mul .2d", 0x4ee2_9c20, Some("MUL")),
-        ("smax .2d", 0x4ee2_6420, Some("SMAX")),
-        ("urhadd .4s", 0x6ea2_1420, None),
-        ("uhadd .4s", 0x6ea2_0420, None),
-        ("mul .4s", 0x4ea2_9c20, None),
-        ("smax .4s", 0x4ea2_6420, None),
+        ("urhadd .2d", 0x6ee2_1420, true),
+        ("uhadd .2d", 0x6ee2_0420, true),
+        ("mul .2d", 0x4ee2_9c20, true),
+        ("smax .2d", 0x4ee2_6420, true),
+        ("urhadd .4s", 0x6ea2_1420, false),
+        ("uhadd .4s", 0x6ea2_0420, false),
+        ("mul .4s", 0x4ea2_9c20, false),
+        ("smax .4s", 0x4ea2_6420, false),
     ] {
         let ir = lifted(&[word, RET]);
         let texts: Vec<_> = ir
@@ -749,20 +749,21 @@ fn forms_the_lifter_does_not_model_stay_unsupported() {
                 _ => None,
             })
             .collect();
-        match unsupported {
-            Some(prefix) => {
-                assert!(
-                    texts.iter().any(|text| text.starts_with(prefix)),
-                    "{name}\n{}",
-                    ir.render()
-                );
-                assert_eq!(
-                    eval::run(&ir, &setup(&[])),
-                    Outcome::Unknown("unsupported instruction"),
-                    "{name}"
-                );
-            }
-            None => assert!(texts.is_empty(), "{name}\n{}", ir.render()),
+        if reserved {
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text.starts_with("undecodable instruction")),
+                "{name}\n{}",
+                ir.render()
+            );
+            assert_eq!(
+                eval::run(&ir, &setup(&[])),
+                Outcome::Unknown("unsupported instruction"),
+                "{name}"
+            );
+        } else {
+            assert!(texts.is_empty(), "{name}\n{}", ir.render());
         }
     }
 }

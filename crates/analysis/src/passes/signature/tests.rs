@@ -105,3 +105,32 @@ fn a_float_passed_on_whole_to_a_callee_taking_a_float_stays_one() {
     assert!(!kept(vec![CType::I32, double(), float()], 1));
     assert!(!kept(vec![double(), float(), CType::I32], 1));
 }
+
+#[test]
+fn a_float_written_into_the_register_of_a_parameter_is_passed_alone() {
+    let float = || CType::Named("float".into());
+    let converted = Expr::apply(
+        vlk_ir::ir::Operation::IntToFloat {
+            signed: true,
+            bits: 32,
+            to: vlk_types::types::Precision::Single,
+        },
+        vec![Expr::reg(1, 64)],
+    );
+    let upper = Expr::bin(
+        vlk_ir::ir::BinOp::And,
+        Expr::reg(V0, 64),
+        Expr::number(0xffff_ffff_0000_0000),
+    );
+    let mut ir =
+        passed_on_under_a_landing_pad(Expr::bin(vlk_ir::ir::BinOp::Or, upper, converted.clone()));
+    ir.params[0].ty = float();
+    let mut prototypes = super::Prototypes::default();
+    prototypes.parameters.insert(0x2000, vec![float()]);
+    super::physical_float_parameters(&mut ir, &prototypes);
+    assert_eq!(ir.params[0].ty, float());
+    let StmtKind::Call(Call { args, .. }) = &ir.blocks[0].stmts[0].kind else {
+        unreachable!("the function begins with its call");
+    };
+    assert_eq!(*args, Some(vec![converted.low(32)]));
+}

@@ -516,11 +516,7 @@ fn printed_immutable_integer_arguments_use_their_original_objects() {
                 .map(|x| vec![x, x.rotate_right(1)])
                 .collect();
             let candidate = aggregate_candidate(ir, inputs, vec![u64::MAX; 8]);
-            if bytes == 8 && !signed {
-                assert!(!candidate.code.contains("_bits"), "{}", candidate.code);
-            } else {
-                assert!(candidate.code.contains("_bits"), "{}", candidate.code);
-            }
+            assert!(!candidate.code.contains("_bits"), "{}", candidate.code);
             assert!(candidate.code.contains("value.value"), "{}", candidate.code);
             candidates.push(candidate);
         }

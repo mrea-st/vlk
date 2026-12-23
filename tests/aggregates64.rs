@@ -192,10 +192,21 @@ fn debug_information_declares_aggregates_as_the_source_does() {
 }
 
 /// Targets whose `long double` is an IEEE quad: in two integer registers, and in one
-/// vector register.
-const QUAD_TARGETS: &[&[&str]] = &[
-    &["--target=riscv64-linux-gnu", "-march=rv64gc", "-mabi=lp64d"],
-    &["--target=aarch64-linux-gnu"],
+/// vector register. The runtime's functions on quads have the letters in their names.
+const QUAD_TARGETS: &[(&[&str], &str)] = &[
+    (
+        &["--target=riscv64-linux-gnu", "-march=rv64gc", "-mabi=lp64d"],
+        "tf",
+    ),
+    (&["--target=aarch64-linux-gnu"], "tf"),
+    (
+        &[
+            "--target=powerpc64le-linux-gnu",
+            "-mabi=ieeelongdouble",
+            "-mfloat128",
+        ],
+        "kf",
+    ),
 ];
 
 /// A scalar of 16 bytes is one value where it is a parameter, an argument or a result,
@@ -214,10 +225,15 @@ fn scalars_of_two_registers_are_passed_whole() {
             return a + b + c + d + e + f + g + x;\n\
         }\n\
         wide split(wide x) { return last(1, 2, 3, 4, 5, 6, 7, x); }\n";
-    let cases = QUAD_TARGETS.iter().flat_map(|target| {
+    let quads = QUAD_TARGETS
+        .iter()
+        .map(|(target, _)| (*target, "_Float128"));
+    let pairs: &[&str] = &["--target=powerpc64le-linux-gnu"];
+    let targets = quads.chain([(pairs, "__ibm128")]);
+    let cases = targets.flat_map(|(target, float)| {
         ["-O1", "-O2"].into_iter().flat_map(move |level| {
-            [("long double", "_Float128"), ("__int128", "__int128")]
-                .map(|(wide, printed)| (*target, level, wide, printed))
+            [("long double", float), ("__int128", "__int128")]
+                .map(|(wide, printed)| (target, level, wide, printed))
         })
     });
     for (target, level, wide, printed) in cases {
@@ -271,8 +287,8 @@ fn functions_on_quads_are_declared_by_their_names() {
         long double parts(long double x, int *e) { return frexpl(x, e); }\n";
     let cases = QUAD_TARGETS
         .iter()
-        .flat_map(|target| ["-g", "-g0"].map(|debug| (*target, debug)));
-    for (target, debug) in cases {
+        .flat_map(|(target, letters)| ["-g", "-g0"].map(|debug| (*target, *letters, debug)));
+    for (target, letters, debug) in cases {
         let options = [target, &["-O2", debug]].concat();
         let Some(mut binary) = common::compiler::object("quad-names", &options, source) else {
             continue;
@@ -284,10 +300,11 @@ fn functions_on_quads_are_declared_by_their_names() {
             ("parts", "#include <math.h>"),
         ] {
             let code = common::printed(&mut binary, name);
-            assert!(code.contains(expected), "{debug}\n{code}");
+            let expected = expected.replace("tf", letters);
+            assert!(code.contains(&expected), "{debug}\n{code}");
             assert!(code.contains("typedef long double _Float128;"), "{code}");
             // No code tells which integer registers belong together.
-            if name == "sum" && !target[0].contains("riscv64") {
+            if name == "sum" && (debug == "-g" || !target[0].contains("riscv64")) {
                 assert!(code.contains("_Float128 sum(_Float128 "), "{debug}\n{code}");
             }
             for loss in ["also returned by", "unknown call", "unresolved call"] {
@@ -305,7 +322,11 @@ fn vectors_of_one_register_are_passed_whole() {
         wide twice(wide x) { return x + x; }\n\
         wide outer(wide x) { return twice(x) * x; }\n\
         void kept(wide *p) { *p = twice(*p); }\n";
-    for target in ["--target=aarch64-linux-gnu", "--target=x86_64-linux-gnu"] {
+    for target in [
+        "--target=aarch64-linux-gnu",
+        "--target=x86_64-linux-gnu",
+        "--target=powerpc64le-linux-gnu",
+    ] {
         let options = [target, "-O2", "-g", "-fno-inline"];
         let Some(mut binary) = common::compiler::object("wide-vectors", &options, source) else {
             continue;
@@ -331,7 +352,7 @@ fn vectors_of_one_register_are_passed_whole() {
 }
 
 /// The code of `AArch64` tells a vector from a scalar, which leaves no upper half and may
-/// still be masked in a whole register.
+/// still be masked in a whole register. `PowerPC` passes the two in different registers.
 #[test]
 fn vectors_are_told_from_scalars_without_debug_information() {
     let source = "\
@@ -342,21 +363,88 @@ fn vectors_are_told_from_scalars_without_debug_information() {
         void kept(wide *p) { *p = twice(*p); }\n\
         double sign(double x, double y) { return __builtin_copysign(x, y); }\n\
         void copied(wide *p, const wide *q) { *p = *q; }\n";
-    let options = ["--target=aarch64-linux-gnu", "-O2", "-fno-inline"];
-    let Some(mut binary) = common::compiler::object("shown-vectors", &options, source) else {
+    for target in [
+        "--target=aarch64-linux-gnu",
+        "--target=powerpc64le-linux-gnu",
+    ] {
+        let options = [target, "-O2", "-fno-inline"];
+        let Some(mut binary) = common::compiler::object("shown-vectors", &options, source) else {
+            continue;
+        };
+        for (name, declared, whole) in [
+            ("twice", "vlk_vector128 twice(vlk_vector128 a0) {", true),
+            ("outer", "vlk_vector128 outer(vlk_vector128 a0) {", true),
+            ("set", "vlk_vector128 a1) {", true),
+            ("kept", "vlk_vector128 twice(vlk_vector128", true),
+            ("sign", "double sign(double a0, double a1) {", false),
+            ("copied", "copied(", false),
+        ] {
+            let code = common::printed(&mut binary, name);
+            assert!(code.contains(declared), "{code}");
+            assert_eq!(code.contains("vlk_vector128"), whole, "{code}");
+            for loss in ["also returned by", "unknown call", "undefined"] {
+                assert!(!code.contains(loss), "{code}");
+            }
+        }
+    }
+}
+
+/// Beside a vector the code alone shows, a pointer keeps the type its uses give it.
+#[test]
+fn pointers_beside_shown_vectors_keep_their_types() {
+    let source = "\
+        typedef long long wide __attribute__((vector_size(16)));\n\
+        wide added(long long *p, wide x) { return x + (wide){*p, *p}; }\n\
+        wide handed(long long *p, wide x) { return added(p, x) + x; }\n";
+    for target in [
+        "--target=aarch64-linux-gnu",
+        "--target=powerpc64le-linux-gnu",
+    ] {
+        let options = [target, "-O2", "-fno-inline"];
+        let Some(mut binary) = common::compiler::object("shown-pointers", &options, source) else {
+            continue;
+        };
+        for name in ["added", "handed"] {
+            let code = common::printed(&mut binary, name);
+            let begin = format!("vlk_vector128 {name}(");
+            let line = code.lines().find(|line| line.starts_with(&begin));
+            let line = line.unwrap_or_else(|| panic!("{code}"));
+            assert!(line.ends_with("*a0, vlk_vector128 a1) {"), "{code}");
+        }
+    }
+}
+
+/// ELF v2 returns a vector in v2 whatever makes it, and takes one there beside integers
+/// and doubles, each kind in registers of its own.
+#[test]
+fn powerpc_vectors_are_shown_by_their_registers() {
+    let source = "\
+        typedef long long wide __attribute__((vector_size(16)));\n\
+        wide zero(void) { return (wide){0, 0}; }\n\
+        wide mixed(long a, wide x, wide y) { return y + (wide){a, a}; }\n\
+        wide passed(long a, wide x, wide y) { return mixed(a, x, y) + x; }\n";
+    let options = [
+        "--target=powerpc64le-linux-gnu",
+        "-mcpu=power8",
+        "-O2",
+        "-fno-inline",
+    ];
+    let Some(mut binary) = common::compiler::object("vector-registers", &options, source) else {
         return;
     };
-    for (name, declared, whole) in [
-        ("twice", "vlk_vector128 twice(vlk_vector128 a0) {", true),
-        ("outer", "vlk_vector128 outer(vlk_vector128 a0) {", true),
-        ("set", "vlk_vector128 a1) {", true),
-        ("kept", "vlk_vector128 twice(vlk_vector128", true),
-        ("sign", "double sign(double a0, double a1) {", false),
-        ("copied", "copied(", false),
+    for (name, declared) in [
+        ("zero", "vlk_vector128 zero(void) {"),
+        (
+            "mixed",
+            "vlk_vector128 mixed(int64_t a0, vlk_vector128 a1, vlk_vector128 a2) {",
+        ),
+        (
+            "passed",
+            "vlk_vector128 passed(int64_t a0, vlk_vector128 a1, vlk_vector128 a2) {",
+        ),
     ] {
         let code = common::printed(&mut binary, name);
         assert!(code.contains(declared), "{code}");
-        assert_eq!(code.contains("vlk_vector128"), whole, "{code}");
         for loss in ["also returned by", "unknown call", "undefined"] {
             assert!(!code.contains(loss), "{code}");
         }

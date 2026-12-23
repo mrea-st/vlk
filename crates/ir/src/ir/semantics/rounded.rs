@@ -2,7 +2,7 @@
 
 use super::exact::Exact;
 use super::extended::{Format, exact, quiet, round};
-use crate::ir::{RoundedOperation, Rounding};
+use crate::ir::{Operation, RoundedOperation, Rounding};
 use vlk_types::types::Precision;
 
 /// The operation on floats, and an integer, as bits, rounded to the format of its result;
@@ -53,6 +53,16 @@ fn scaled(precision: Precision, args: &[u64]) -> Exact {
     } else {
         value.product(factor)
     }
+}
+
+/// The NaN of a scaling that gives no number, which is that of the product with the factor.
+pub(super) fn invalid_scale(precision: Precision, args: &[u64]) -> u64 {
+    let below = match precision {
+        Precision::Double => f64::NEG_INFINITY.to_bits(),
+        Precision::Single => f32::NEG_INFINITY.to_bits().into(),
+    };
+    let factor = if args[1] == below { 0 } else { args[1] };
+    super::apply(Operation::FloatMul(precision), &[args[0], factor])
 }
 
 /// `2 - a * b`, or half of `3 - a * b`, rounded once; none where either is a NaN.

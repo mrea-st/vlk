@@ -7,8 +7,12 @@ fn fixture() -> Image {
 }
 
 fn write_word(image: &mut Image, address: u64, value: u32) {
+    write(image, address, &value.to_le_bytes());
+}
+
+fn write(image: &mut Image, address: u64, bytes: &[u8]) {
     let offset = image.virtual_offset(address).unwrap() as usize;
-    image.bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    image.bytes[offset..offset + bytes.len()].copy_from_slice(bytes);
 }
 
 #[test]
@@ -98,6 +102,113 @@ fn cpp_tables_are_known_by_their_number_and_version_2_unwind_data_is_read() {
     assert_eq!(unwind::frames(&image).len(), frames);
 }
 
+/// `value` as the compact tables write it.
+fn number(value: u32) -> Vec<u8> {
+    match value {
+        0..0x80 => vec![(value << 1) as u8],
+        0x80..0x4000 => (value << 2 | 1).to_le_bytes()[..2].to_vec(),
+        0x4000..0x20_0000 => (value << 3 | 3).to_le_bytes()[..3].to_vec(),
+        0x20_0000..0x1000_0000 => (value << 4 | 7).to_le_bytes().to_vec(),
+        _ => [&[15][..], &value.to_le_bytes()[..]].concat(),
+    }
+}
+
+#[test]
+fn compact_cpp_tables_say_what_the_others_do() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/seh_cpp.O2.dll");
+    for in_parts in [false, true] {
+        let mut image = crate::loader::load_file(&path).unwrap();
+        let (base, _) = exception_directory(&image).unwrap();
+        let handler = image
+            .exception_handlers
+            .iter()
+            .find(|handler| !handler.regions.is_empty())
+            .unwrap()
+            .clone();
+        let function = handler.function;
+        let size = unwind::frames(&image)
+            .iter()
+            .find(|frame| frame.start == function)
+            .unwrap()
+            .size;
+        let header = function_info(&image, handler.data).unwrap().to_vec();
+        let rows = &mut Rows::of(&image);
+        let tables = tables(&image, base, &header, function, rows);
+        // Each table fits where the longer one was.
+        let tried = base + u64::from(word(&header, 16));
+        let mut blocks = number(tables.tries.len() as u32);
+        for (row, block) in tables.tries.iter().enumerate() {
+            let row = image.read_vaddr(tried + 20 * row as u64, 20).unwrap();
+            let at = word(row, 16);
+            for state in [block.low as u32, block.high as u32, word(row, 8)] {
+                blocks.extend(number(state));
+            }
+            blocks.extend(at.to_le_bytes());
+            let mut handlers = number(block.catches.len() as u32);
+            for catch in &block.catches {
+                // The flags, the type and one place to go on at.
+                handlers.push(0x13);
+                handlers.extend(number(catch.flags));
+                handlers.extend(catch.descriptor.to_le_bytes());
+                handlers.extend(((catch.address - base) as u32).to_le_bytes());
+                handlers.extend(number(0x90));
+            }
+            write(&mut image, base + u64::from(at), &handlers);
+        }
+        write(&mut image, tried, &blocks);
+        let own: Vec<_> = tables
+            .states
+            .iter()
+            .filter(|(address, _)| (function..function + size).contains(address))
+            .collect();
+        let mut states = number(own.len() as u32);
+        let mut previous = function;
+        for (address, state) in own {
+            states.extend(number((address - previous) as u32));
+            states.extend(number((state + 1) as u32));
+            previous = *address;
+        }
+        let mut at = word(&header, 24);
+        write(&mut image, base + u64::from(at), &states);
+        if in_parts {
+            let parts = at + states.len() as u32;
+            let start = (function - base) as u32;
+            let mut table = number(1);
+            table.extend([start, at].map(u32::to_le_bytes).concat());
+            write(&mut image, base + u64::from(parts), &table);
+            at = parts;
+        }
+        let mut record = vec![0x10 | u8::from(in_parts) << 1];
+        record.extend(word(&header, 16).to_le_bytes());
+        record.extend(at.to_le_bytes());
+        write(&mut image, handler.data, &record);
+        image.functions.get_mut(&handler.address).unwrap().name = Some("__CxxFrameHandler4".into());
+        let found = read(&image, &unwind::frames(&image), &mut Rows::of(&image));
+        let found = found
+            .into_iter()
+            .find(|found| found.function == function)
+            .unwrap();
+        assert_eq!(found.catches, handler.catches);
+        let ranges = |regions: &[unwind::Region]| -> Vec<_> {
+            regions
+                .iter()
+                .filter(|region| (function..function + size).contains(&region.start))
+                .map(|region| {
+                    (
+                        region.start,
+                        region.end,
+                        region.landing_pad,
+                        region.catches.clone(),
+                    )
+                })
+                .collect()
+        };
+        assert!(!ranges(&handler.regions).is_empty());
+        assert_eq!(ranges(&found.regions), ranges(&handler.regions));
+    }
+}
+
 #[test]
 fn frames_that_share_a_table_give_a_limited_number_of_regions() {
     let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -112,16 +223,8 @@ fn frames_that_share_a_table_give_a_limited_number_of_regions() {
     let mut left = Rows::new(1000);
     let header = function_info(&image, handler.data).unwrap();
     let regions = |left: &mut Rows| {
-        let tries = tries(&image, base, header, left);
-        cpp_regions(
-            &image,
-            base,
-            header,
-            handler.function,
-            &tries,
-            &frames,
-            left,
-        )
+        let tables = tables(&image, base, header, handler.function, left);
+        cpp_regions(&image, base, handler.function, &tables, &frames, left)
     };
     assert_eq!(regions(&mut left).len(), handler.regions.len());
     let total: usize = (0..1000).map(|_| regions(&mut left).len()).sum();

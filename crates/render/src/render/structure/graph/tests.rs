@@ -439,3 +439,22 @@ fn a_test_at_another_width_tells_nothing() {
     // 0x1_0000_0001 passes at 32 bits only.
     assert!(super::without_repeated_tests(&shape(64, 32)).is_none());
 }
+
+#[test]
+fn a_value_equal_to_a_constant_decides_its_other_tests() {
+    use super::implied;
+    let (value, one, two) = (Expr::reg(1, 64), Expr::number(1), Expr::number(2));
+    let equal = ((Cond::Ne, 64, &value, &one), false);
+    assert_eq!(implied(equal, (Cond::Eq, 64, &value, &two)), Some(false));
+    assert_eq!(implied(equal, (Cond::Hi, 64, &two, &value)), Some(true));
+    // Equal low halves say nothing of the rest, nor does a value that is not the constant.
+    assert_eq!(
+        implied(
+            ((Cond::Eq, 32, &value, &one), true),
+            (Cond::Eq, 64, &value, &two)
+        ),
+        None
+    );
+    let other = ((Cond::Eq, 64, &value, &one), false);
+    assert_eq!(implied(other, (Cond::Eq, 64, &value, &two)), None);
+}

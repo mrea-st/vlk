@@ -596,6 +596,24 @@ fn a_bound_on_the_low_half_of_a_register_bounds_that_half_only() {
     assert_eq!((fact.lo, fact.hi), (0, 0xffff_ffff));
 }
 
+#[test]
+fn a_bound_on_a_few_bits_of_a_register_holds_where_they_are_taken_again() {
+    // if ((rdi & 7) >= 7) return 0; return rdi & 7;
+    let low = || Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::number(7));
+    let ir = function(vec![
+        vec![brif(Cond::Cs, low(), Expr::number(7), 0x20)],
+        vec![ret(low())],
+        vec![ret(Expr::number(0))],
+    ]);
+    let ssa = crate::ssa::build(&ir).expect("ssa");
+    let ranges = Ranges::solve(&ssa);
+    let StmtKind::Ret { value, .. } = &ssa.ir.blocks[1].stmts[0].kind else {
+        panic!("{}", ssa.ir.render());
+    };
+    let fact = ranges.eval(value, 1, 2).expect("a value");
+    assert_eq!((fact.lo, fact.hi), (0, 6));
+}
+
 const WORD: vlk_types::types::Extension = vlk_types::types::Extension {
     bits: 32,
     width: 64,
@@ -820,6 +838,35 @@ fn a_switch_with_unknown_cases_may_lead_to_any_block_after_it() {
             Expr::number(2)
         };
         assert_eq!(ir.blocks[3].stmts, [ret(returned)], "open: {open}");
+    }
+}
+
+#[test]
+fn a_switch_with_one_way_is_a_jump() {
+    for (index, cases, default) in [
+        (Expr::number(2), vec![(2, 0x20)], None),
+        (Expr::reg(RDI, 64), vec![(2, 0x20)], None),
+        (Expr::reg(RDI, 64), vec![(2, 0x20), (3, 0x20)], Some(0x20)),
+    ] {
+        let mut ir = function(vec![
+            vec![Stmt {
+                at: None,
+                kind: StmtKind::Switch {
+                    width: 64,
+                    index,
+                    cases,
+                    default,
+                    open: false,
+                },
+            }],
+            vec![ret(Expr::number(1))],
+            vec![ret(Expr::number(2))],
+        ]);
+        assert!(simplify(&mut ir).any());
+        let switches = |stmt: &Stmt| matches!(stmt.kind, StmtKind::Switch { .. });
+        assert!(!ir.blocks[0].stmts.iter().any(switches), "{ir:?}");
+        assert_eq!(ir.blocks.len(), 2, "{ir:?}");
+        assert_eq!(ir.blocks[1].stmts, [ret(Expr::number(2))]);
     }
 }
 

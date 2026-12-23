@@ -380,7 +380,7 @@ fn dwarf_call_unit(image: &Image, source: u64) -> Result<CallUnit, AbiIssue> {
     let dwarf = super::load(image);
     let unit = usize::try_from(source).ok();
     let unit = unit.and_then(|unit| super::unit_at(&dwarf, unit));
-    let unit = Types::of_unit(unit.ok_or(AbiIssue::UnknownLayout)?).on(image);
+    let unit = Types::of_unit(unit.ok_or(AbiIssue::UnknownLayout)?).on(image, &dwarf);
     let mut found = CallUnit::default();
     if unit_functions(image, &dwarf, &unit, &mut found.functions)? {
         found.graph = Arc::new(type_graph(image, &dwarf, &unit)?);
